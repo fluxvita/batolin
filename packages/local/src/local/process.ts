@@ -15,8 +15,10 @@ import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { SUPPORTED_VERSIONS } from "../protocol/limits.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
+import { AdapterDeclarations } from "./adapter-declarations.ts";
 import { adminHandlers } from "./admin.ts";
 import { Callers } from "./callers.ts";
+import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
@@ -24,7 +26,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
-import { Delivery, type UsageLimits } from "./delivery.ts";
+import { Delivery, NO_USAGE_LIMITS, type UsageLimits, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
@@ -53,6 +55,10 @@ export class LocalProcess {
   readonly queries: Queries | null;
   /** Batches, inbox.take and inbox.ack (B5); null without a store. */
   readonly delivery: Delivery | null;
+  /** Expiry and history cleanup (B5); null without a store. */
+  readonly cleanup: Cleanup | null;
+  /** What the adapters declared in their hello, by host kind. */
+  readonly declarations: AdapterDeclarations;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -82,6 +88,7 @@ export class LocalProcess {
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
+    this.declarations = extra.declarations ?? new AdapterDeclarations();
     let net: Connections | null = null;
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -120,8 +127,30 @@ export class LocalProcess {
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
           });
     const delivery = this.delivery;
+    this.cleanup =
+      store === null || messages === null
+        ? null
+        : new Cleanup({
+            store,
+            messages,
+            ...(extra.retention === undefined ? {} : { retention: extra.retention }),
+            reserved: (messageId, seat) => delivery?.isReserved(messageId, seat) === true,
+            log: (line) => log.write(line),
+          });
+    // Dedup records and the run log follow config.json's retention as it is now (4.15).
+    const retention = extra.retention;
+    if (store !== null && retention !== undefined) {
+      store.retention = () => {
+        const r = retention();
+        return { dedupMs: r.dedup_days * DAY_MS, eventsMs: r.log_days * DAY_MS };
+      };
+    }
     if (messages !== null && delivery !== null) {
-      messages.onQueued = (line, seats) => delivery.queued(line, seats);
+      messages.onQueued = (line, seats) => {
+        delivery.queued(line, seats);
+        // An on_message seat may start for it (4.8).
+        this.launcher?.poke();
+      };
       // Handed by an earlier local process, no turn seen since: unconfirmed (4.14).
       delivery.restarted();
     }
@@ -131,8 +160,10 @@ export class LocalProcess {
         identify: async (hello, conn) => {
           const caller = await this.callers.identify(hello, conn);
           // 4.6: the union of every adapter's host tags is kept, online or not.
-          if (caller.kind === "adapter")
-            store?.messaging.addHostTags(hello.adapter?.host_tags ?? []);
+          if (caller.kind === "adapter" && hello.adapter !== undefined) {
+            store?.messaging.addHostTags(hello.adapter.host_tags ?? []);
+            this.declarations.record(hello.adapter);
+          }
           return caller;
         },
         closed: (conn) => this.callers.closed(conn),
@@ -230,6 +261,8 @@ export class LocalProcess {
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.launcher?.start();
+    // Expiry and history now, then every hour (4.10, 4.12).
+    this.cleanup?.start();
   }
 
   /**
@@ -257,6 +290,7 @@ export class LocalProcess {
     if (this.isStopped) return;
     this.isStopped = true;
     this.launcher?.stop();
+    this.cleanup?.stop();
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     // The store closes first: a client finding no socket starts another local process, which
@@ -290,8 +324,12 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
-  /** The usage limits (4.10, step 2; default none). */
+  /** The usage limits (4.10, step 2; default none), shared with the launcher's WakeSource. */
   usage: UsageLimits;
+  /** What adapters declared in their hello (shared with the launcher's WakeSource). */
+  declarations: AdapterDeclarations;
+  /** config.json's retention (4.15). */
+  retention: () => Retention;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
   /** The local configuration, for rules.check (4.14). */
@@ -355,7 +393,13 @@ export function fileParts(stores: {
   rules: RulesStore;
 }): Pick<
   Registry,
-  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "truncateBytes"
+  | "rules"
+  | "config"
+  | "policy"
+  | "configInvalid"
+  | "launchTimeoutMs"
+  | "truncateBytes"
+  | "retention"
 > {
   const { config, rules } = stores;
   return {
@@ -368,6 +412,7 @@ export function fileParts(stores: {
         CONFIG_DEFAULTS.launcher.launch_timeout_seconds) * 1000,
     truncateBytes: () =>
       config.view().config?.delivery.truncate_bytes ?? CONFIG_DEFAULTS.delivery.truncate_bytes,
+    retention: () => config.view().config?.retention ?? { ...CONFIG_DEFAULTS.retention },
   };
 }
 
@@ -382,6 +427,10 @@ export function openLauncher(
   stores: { config: ConfigStore; rules: RulesStore },
   log: (line: string) => void,
   adapters: AdapterPort = NO_ADAPTERS,
+  shared: { declarations: AdapterDeclarations; usage: UsageLimits } = {
+    declarations: new AdapterDeclarations(),
+    usage: NO_USAGE_LIMITS,
+  },
 ): Launcher {
   return new Launcher({
     config: stores.config,
@@ -390,6 +439,16 @@ export function openLauncher(
     credentials: store.identities,
     adapters,
     record: (event) => store.appendEvent(event),
+    // A seat the launcher may start has no instance: its host's declared defaults (4.8).
+    wake: wakeSource(store, {
+      capabilities: (line, seat) => {
+        const kind = stores.config
+          .view()
+          .config?.seats.find((d) => d.line === line && d.name === seat)?.kind;
+        return kind === undefined ? undefined : shared.declarations.defaultCapabilities(kind);
+      },
+      usage: shared.usage,
+    }),
     socket: paths.socket,
     env: process.env,
     log,
@@ -408,12 +467,24 @@ export function localParts(
   adapters: AdapterPort = NO_ADAPTERS,
 ): Pick<
   Registry,
-  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "truncateBytes" | "launcher"
+  | "rules"
+  | "config"
+  | "policy"
+  | "configInvalid"
+  | "launchTimeoutMs"
+  | "truncateBytes"
+  | "retention"
+  | "launcher"
+  | "declarations"
+  | "usage"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
-  launcher = openLauncher(paths, store, stores, log, adapters);
-  return { ...fileParts(stores), launcher };
+  // One record of adapter declarations and one source of usage limits, for the launcher's
+  // WakeSource and for delivery alike.
+  const shared = { declarations: new AdapterDeclarations(), usage: NO_USAGE_LIMITS };
+  launcher = openLauncher(paths, store, stores, log, adapters, shared);
+  return { ...fileParts(stores), launcher, ...shared };
 }
 
 /**

@@ -609,7 +609,7 @@ describe("registering sources (4.14 source.register)", () => {
   });
 });
 
-describe("review of !18", () => {
+describe("identification edge cases", () => {
   // Fails if a process started after the shared snapshot is taken for one whose pid cannot be
   // checked (with the real ps): scripts and hooks start fresh processes all the time.
   it("identifies a process newer than the shared snapshot (real ps)", async (t) => {

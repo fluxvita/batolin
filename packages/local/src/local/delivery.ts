@@ -7,12 +7,13 @@
 // connection is gone first. Nothing is ever handed over twice (4.6: no automatic redelivery).
 
 import { ProtocolError } from "../protocol/errors.ts";
+import type { Capabilities } from "../protocol/hello.ts";
 import { LIMITS } from "../protocol/limits.ts";
 import { type DeliveryMode, MODES } from "../protocol/rules.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
 import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks } from "./format.ts";
-import type { Messages } from "./messages.ts";
+import { currentMode, type Messages } from "./messages.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
@@ -51,6 +52,32 @@ export interface Batch {
   ids: string[];
   mode: DeliveryMode;
   text: string;
+}
+
+/**
+ * For the launcher (4.8 `on_message`): whether a seat that has no instance has a queued
+ * message that can wake it. 4.6 item 4 goes by `capabilities` (the defaults the seat's host's
+ * adapter declared; unknown means nothing can be said to wake it), item 5 by the usage limits,
+ * the same ones delivery uses.
+ */
+export function wakeSource(
+  store: Store,
+  options: {
+    capabilities: (line: string, seat: string) => Capabilities | undefined;
+    usage?: UsageLimits;
+  },
+): { canWake(line: string, seat: string): boolean } {
+  const usage = options.usage ?? NO_USAGE_LIMITS;
+  return {
+    canWake: (line, seat) => {
+      const caps = options.capabilities(line, seat);
+      if (caps === undefined) return false;
+      return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
+        const mode = usage.limit(line, seat, d.sender, currentMode(caps, d.ceiling));
+        return mode === "now" || mode === "turn";
+      });
+    },
+  };
 }
 
 export interface DeliveryOptions {
@@ -118,6 +145,11 @@ export class Delivery {
   endWaits(): void {
     this.ending = true;
     for (const set of [...this.waiting.values()]) for (const w of [...set]) w();
+  }
+
+  /** Whether a delivery is in an inbox.take reply not yet written (being handed over). */
+  isReserved(messageId: string, seat: string): boolean {
+    return this.reserved.has(key(messageId, seat));
   }
 
   /** New deliveries were queued for these seats: wakes waiting takes. */
@@ -355,11 +387,14 @@ export class Delivery {
   }
 
   /**
-   * inbox.ack (4.14): `ids` of messages handed to this seat; `confirmed` (it entered the
-   * session) or `failed` (it certainly did not; `reason` goes to the run log only, never into a
-   * notice). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at `failed`,
-   * and the seat gets a notice. Every id must be a delivery of this seat now handed (or
-   * unconfirmed), or nothing is applied (`not_found`).
+   * inbox.ack (4.14 as of !57): `ids` of messages handed to this seat; `confirmed` (it entered
+   * the session) or `failed` (it certainly did not; `reason` goes to the run log only, never into
+   * a notice). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at `failed`,
+   * and the seat gets a notice. Only a handed delivery changes (4.14 as of !57): one in any
+   * other stage (confirmed, which is final; queued or held; stopped at failed; unconfirmed) is
+   * left as it is, with no error and no attempt counted. An id that is no delivery of this seat
+   * on this line (expired and removed, never existed, someone else's) is skipped and listed in
+   * `unknown`. A repeated id counts once.
    */
   private ack(ctx: RequestContext): unknown {
     const caller = ctx.caller;
@@ -385,14 +420,16 @@ export class Delivery {
     }
     const { line, name: seat } = caller;
     const store = this.o.store;
-    // The same id twice is one acknowledgement, not two attempts.
-    const rows = [...new Set(ids as string[])].map((id) => {
+    const rows: Row[] = [];
+    const unknown: string[] = [];
+    for (const id of new Set(ids as string[])) {
       const d = store.messaging.delivery(id, seat);
-      if (d === null || d.line !== line || (d.stage !== "handed" && d.stage !== "unconfirmed")) {
-        throw new ProtocolError("not_found", `${id} is not a message handed to ${seat}`);
+      if (d === null || d.line !== line) {
+        unknown.push(id);
+        continue;
       }
-      return d;
-    });
+      if (d.stage === "handed") rows.push(d); // anything else stays as it is
+    }
     const ts = new Date(this.now()).toISOString();
     let requeued = false;
     store.transaction(() => {
@@ -427,7 +464,7 @@ export class Delivery {
       }
     });
     if (requeued) this.queued(line, [seat]);
-    return null;
+    return { unknown };
   }
 }
 

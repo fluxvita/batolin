@@ -379,7 +379,7 @@ describe("the queue limit, half per sender (4.10)", () => {
     // The notice took no place in the queue: another sender still fits.
     const b = await w.seat("b");
     ok(await b.request("msg.publish", { subject: "seat.dev", body: "x" }));
-    // Only what will still be sent counts (4.10 as of !41): confirmed, unconfirmed and
+    // Only what will still be sent counts (4.10 as of !41): confirmed, handed, unconfirmed and
     // stopped-failed deliveries leave the count; each one frees a's half again.
     const db = (w.store as unknown as { db: import("node:sqlite").DatabaseSync }).db;
     const mark = (stage: string) =>
@@ -388,7 +388,7 @@ describe("the queue limit, half per sender (4.10)", () => {
           "UPDATE deliveries SET stage = ? WHERE seat = 'dev' AND sender = 'seat:a' AND stage = 'queued'",
         )
         .run(stage);
-    for (const stage of ["confirmed", "unconfirmed", "failed"]) {
+    for (const stage of ["confirmed", "handed", "unconfirmed", "failed"]) {
       mark(stage);
       ok(await a.request("msg.publish", { subject: "seat.dev", body: "x" }), stage);
       assert.equal(
@@ -591,7 +591,7 @@ describe("rules that change (4.4, 4.15)", () => {
   });
 });
 
-describe("review of !39", () => {
+describe("fallback, tightening, syncing and atomicity", () => {
   // Fails if the publisher's own normal subscription counts as a match and so keeps the message
   // from the fallback subscribers (4.4).
   it("the publisher's own subscription does not suppress the fallback", async (t) => {

@@ -213,8 +213,10 @@ export class Queries {
     return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
-      // Handed to a host that cannot confirm: handing over was the last step (4.14).
-      if (d.stage === "handed" && !d.awaitsAck) return [];
+      // Finished ones are not listed (4.14 as of !57): handed to a host that cannot confirm
+      // with a turn seen after it (a take's are at once). A handed one still waiting for its
+      // turn, or for an ack, is.
+      if (d.stage === "handed" && !d.awaitsAck && d.turnSeen) return [];
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
       const mode = d.modeUsed ?? currentMode(caps, d.ceiling);

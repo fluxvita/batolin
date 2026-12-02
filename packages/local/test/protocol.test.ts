@@ -641,7 +641,7 @@ describe("names (4.14)", () => {
   });
 });
 
-describe("robustness (review of !12)", () => {
+describe("robustness", () => {
   // Fails if a valid id loses its answer because the rest of the request is malformed.
   it("answers a malformed request with its id when the id is usable", async (t) => {
     const sb = await running(t);

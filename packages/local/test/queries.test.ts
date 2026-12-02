@@ -342,9 +342,13 @@ describe("queue.list (4.13, 4.14)", () => {
       [ids["unconfirmed"], "unconfirmed", "now"],
       [ids["failed"], "failed", "now"],
     ]);
-    // A host that cannot confirm: handing over was the last step.
-    for (const s of ["handed"])
-      raw(w.store).prepare("UPDATE deliveries SET stage = ? WHERE message_id = ?").run(s, held);
+    // A host that cannot confirm: handed and waiting for a turn start is listed (pushed, B6);
+    // once a turn has started after it, it is finished and not listed (4.14 as of !57).
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'handed', turn_seen = 0 WHERE message_id = ?")
+      .run(held);
+    assert.deepEqual(await list("none"), [[held, "handed", "hold"]]);
+    raw(w.store).prepare("UPDATE deliveries SET turn_seen = 1 WHERE message_id = ?").run(held);
     assert.deepEqual(await list("none"), []);
     assert.deepEqual([...QUEUE_STAGES].sort(), [
       "failed",
@@ -399,8 +403,8 @@ describe("queue.list (4.13, 4.14)", () => {
   });
 });
 
-describe("review of !43", () => {
-  // Fails if msg.recent's `before` tells a hidden message from a missing one (item 1).
+describe("probing, line scope, read receipts and paging", () => {
+  // Fails if msg.recent's `before` tells a hidden message from a missing one.
   it("a hidden before gives the same empty page as a missing one", async (t) => {
     const w = await world(t, {
       version: 1,
@@ -420,7 +424,7 @@ describe("review of !43", () => {
   });
 
   // Fails if msg.recent lets a message's sender or recipient past the deny filter (4.15 gives
-  // that only to msg.get) (item 2).
+  // that only to msg.get).
   it("a recipient sees its messages in msg.recent past a later deny (4.15 as of !45)", async (t) => {
     const w = await world(t, { version: 1, sources: GH });
     const dev = await w.seat("dev");
@@ -449,7 +453,7 @@ describe("review of !43", () => {
     );
   });
 
-  // Fails if an operator's msg.get reads outside its connection's line (item 3).
+  // Fails if an operator's msg.get reads outside its connection's line.
   it("an operator's msg.get stays on its line", async (t) => {
     const w = await world(t);
     await w.seat("dev");
@@ -459,7 +463,7 @@ describe("review of !43", () => {
     assert.equal(code(await other.request("msg.get", { [MSG_GET_ID]: m["id"] })), "not_found");
   });
 
-  // Fails if reading the object form does not confirm (item 4).
+  // Fails if reading the object form does not confirm.
   it("the object form confirms too", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev");
@@ -469,7 +473,7 @@ describe("review of !43", () => {
     assert.equal(w.store.messaging.delivery(m["id"] as string, "dev")?.stage, "confirmed");
   });
 
-  // Fails if a scan stops after its first page, or orders by id rather than time (item 4).
+  // Fails if a scan stops after its first page, or orders by id rather than time.
   it("scans past the first page; newest by time, not by id", async (t) => {
     const w = await world(t);
     const op = await w.open();
@@ -535,7 +539,7 @@ describe("review of !43", () => {
     );
   });
 
-  // Fails if log.query's page can exceed the frame limit (item 4).
+  // Fails if log.query's page can exceed the frame limit.
   it("log.query stops before the frame limit", async (t) => {
     const w = await world(t);
     const op = await w.open();
@@ -558,7 +562,7 @@ describe("review of !43", () => {
   });
 
   // Fails if log.follow ignores its subject filter, cannot be closed with stream.close, or
-  // drops without reporting lost (item 4).
+  // drops without reporting lost.
   it("log.follow: subject filter, stream.close, lost", async (t) => {
     const w = await world(t);
     const conn = await w.open();

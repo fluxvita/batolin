@@ -480,7 +480,7 @@ describe("system notices (4.6)", () => {
   });
 });
 
-describe("review of !31 and the revision of 4.6 (!35)", () => {
+describe("origins, refs and the full host-tag rules (4.6)", () => {
   const ext = { origin: "external", from: { kind: "source", name: "gh" } };
 
   // Fails if an origin that fails its check gets the lighter processing (an invalid value
@@ -693,7 +693,7 @@ describe("properties (4.6)", () => {
 
   // Fails if random bodies, refs and authors can break the structure: a section opened and not
   // closed (or closed early) by its marker, a head line holding a line break, an unbroken host
-  // tag, or text not ending with LF. (After the review's property test.)
+  // tag, or text not ending with LF.
   it("random content never breaks the block's structure", () => {
     const rnd = prng(2026);
     const pieces = [

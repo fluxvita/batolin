@@ -68,6 +68,14 @@ export interface QueueUsage {
   senderBytes: number;
 }
 
+/**
+ * A delivery (aliased `d`) not finished (4.10, 4.12): anything but confirmed, and handed with no
+ * ack awaited and a turn seen after it (a take's are at once). Unconfirmed and held ones finish
+ * when the recipient reads them (msg.get confirms them).
+ */
+const UNFINISHED_SQL =
+  "NOT (d.stage = 'confirmed' OR (d.stage = 'handed' AND d.awaits_ack = 0 AND d.turn_seen = 1))";
+
 const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
 
 export class Messaging {
@@ -345,6 +353,50 @@ export class Messaging {
       )
       .run(stage, attempts, this.ts(), messageId, seat);
     return stage;
+  }
+
+  /**
+   * Deliveries not finished whose message was accepted before `before` (4.10 expiry), with
+   * their message's subject. Finished: confirmed, or handed with no ack awaited and a turn seen.
+   */
+  unfinishedBefore(before: string): (Delivery & { subject: string })[] {
+    const rows = this.db
+      .prepare(
+        `SELECT d.*, m.subject FROM deliveries d JOIN messages m ON m.id = d.message_id
+         WHERE m.ts < ? AND ${UNFINISHED_SQL} ORDER BY d.message_id, d.seat`,
+      )
+      .all(before) as Record<string, string | number>[];
+    return rows.map((r) => ({ ...toDelivery(r), subject: r["subject"] as string }));
+  }
+
+  /**
+   * Removes finished messages (every delivery finished, or none) that are not among the newest
+   * `keep` finished messages of their subject on their line, or were accepted before `before`
+   * (4.12); their
+   * deliveries go with them. Inside the caller's transaction. Returns how many.
+   */
+  removeFinishedMessages(keep: number, before: string): number {
+    const ids = (
+      this.db
+        .prepare(
+          // Ranked among the finished messages only (4.12 as of !57): unfinished ones neither
+          // count towards the subject's number nor are removed.
+          `SELECT id FROM (
+             SELECT id, ts, ROW_NUMBER() OVER (PARTITION BY line, subject ORDER BY ts DESC, id DESC) AS rn
+             FROM messages m
+             WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND ${UNFINISHED_SQL})
+           ) AS ranked
+           WHERE rn > ? OR ts < ?`,
+        )
+        .all(keep, before) as { id: string }[]
+    ).map((x) => x.id);
+    const delDeliveries = this.db.prepare("DELETE FROM deliveries WHERE message_id = ?");
+    const delMessage = this.db.prepare("DELETE FROM messages WHERE id = ?");
+    for (const id of ids) {
+      delDeliveries.run(id);
+      delMessage.run(id);
+    }
+    return ids.length;
   }
 
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----

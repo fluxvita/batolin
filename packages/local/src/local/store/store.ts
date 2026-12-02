@@ -141,6 +141,14 @@ export class Store {
   /** Events inserted in the open transaction(), told to listeners after its commit. */
   private readonly pendingEvents: RunEvent[] = [];
   private inTransaction = false;
+  /**
+   * How long dedup records and run log events are kept (config.json's retention.dedup_days and
+   * log_days, 4.15); the initial values until the local process sets it.
+   */
+  retention: () => { dedupMs: number; eventsMs: number } = () => ({
+    dedupMs: DEDUP_RETENTION_MS,
+    eventsMs: EVENT_RETENTION_MS,
+  });
 
   private constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -409,7 +417,8 @@ export class Store {
     const seen = this.stmt["seenId"]?.get(message.id) as { ts: string } | undefined;
     // Within the window, or still stored (a message is never stored twice).
     const stored = this.stmt["messageById"]?.get(message.id) !== undefined;
-    if (stored || (seen !== undefined && Date.parse(seen.ts) >= now - DEDUP_RETENTION_MS)) {
+    const window = this.retention().dedupMs;
+    if (stored || (seen !== undefined && Date.parse(seen.ts) >= now - window)) {
       return message.id;
     }
     const dedup = this.dedupScope(message);
@@ -417,8 +426,7 @@ export class Store {
       const row = this.stmt["dedupGet"]?.get(...dedup) as
         | { message_id: string; ts: string }
         | undefined;
-      if (row !== undefined && Date.parse(row.ts) >= now - DEDUP_RETENTION_MS)
-        return row.message_id;
+      if (row !== undefined && Date.parse(row.ts) >= now - window) return row.message_id;
     }
     return null;
   }
@@ -452,13 +460,14 @@ export class Store {
   }
 
   /**
-   * Removes dedup records and run log events past their retention. Messages are removed with
-   * their delivery stages (a later step), never while still undelivered.
+   * Removes dedup records and run log events past their retention (Store.retention). Messages
+   * and their deliveries are cleaned up by cleanup.ts, which calls this too.
    */
   prune(): { dedup: number; ids: number; events: number } {
     const now = this.now();
-    const dedupBefore = new Date(now - DEDUP_RETENTION_MS).toISOString();
-    const eventsBefore = new Date(now - EVENT_RETENTION_MS).toISOString();
+    const { dedupMs, eventsMs } = this.retention();
+    const dedupBefore = new Date(now - dedupMs).toISOString();
+    const eventsBefore = new Date(now - eventsMs).toISOString();
     const dedup = Number(this.stmt["pruneDedup"]?.run(dedupBefore).changes ?? 0);
     const ids = Number(this.stmt["pruneSeen"]?.run(dedupBefore).changes ?? 0);
     const events = Number(this.stmt["pruneEvents"]?.run(eventsBefore).changes ?? 0);

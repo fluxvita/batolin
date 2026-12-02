@@ -347,6 +347,25 @@ describe("hand-over semantics (4.6, 4.14)", () => {
     assert.equal(stageOf(w.store, c["id"], "conf"), "handed");
   });
 
+  // Fails if a turn start after a delivery was marked unconfirmed finishes it: unconfirmed is
+  // sticky; only the recipient reading it ends it (4.14 as of !57).
+  it("unconfirmed stays unconfirmed through later turns; a read ends it", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    // Pushed (B6) while idle, then the adapter went away: unconfirmed.
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'unconfirmed', turn_seen = 0 WHERE message_id = ?")
+      .run(m["id"] as string);
+    await take(dev, { at: "turn_start" });
+    w.local.delivery?.turnStarted("default", "dev");
+    assert.equal(stageOf(w.store, m["id"], "dev"), "unconfirmed");
+    assert.equal(w.store.messaging.delivery(m["id"] as string, "dev")?.turnSeen, false);
+    ok(await dev.request("msg.get", { message_id: m["id"] }));
+    assert.equal(stageOf(w.store, m["id"], "dev"), "confirmed");
+  });
+
   // Fails if a restart does not mark unconfirmed what was handed to a host that cannot confirm
   // with no turn seen after it.
   it("a restart marks the unseen handed deliveries unconfirmed", async (t) => {
@@ -426,22 +445,51 @@ describe("inbox.ack (4.14)", () => {
 
   // Fails if an ack naming something not handed to this seat applies any part of it, or bad
   // parameters are accepted.
-  it("all or nothing; parameters", async (t) => {
+  it("unknown ids are skipped and listed; the rest go through (4.14 as of !57)", async (t) => {
     const { w, dev, orch, id } = await handed(t);
     const queued = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "queued" }));
-    assert.equal(
-      code(await dev.request("inbox.ack", { ids: [queued["id"]], stage: "confirmed" })),
-      "not_found",
-      "not handed yet",
-    );
     const other = ok(
       await orch.request("msg.publish", { subject: "seat.orch", body: "not dev's" }),
     );
-    assert.equal(
-      code(await dev.request("inbox.ack", { ids: [id, other["id"]], stage: "confirmed" })),
-      "not_found",
+    const missing = "01JDZ3K8Q2V7W5M9T4N6B1C0XA";
+    const r = ok(
+      await dev.request("inbox.ack", {
+        ids: [queued["id"], id, other["id"], missing],
+        stage: "confirmed",
+      }),
     );
-    assert.equal(stageOf(w.store, id, "dev"), "handed", "nothing applied");
+    assert.deepEqual(r, { unknown: [other["id"], missing] }, "only what is no delivery of dev's");
+    assert.equal(stageOf(w.store, id, "dev"), "confirmed", "the handed one went through");
+    assert.equal(stageOf(w.store, queued["id"], "dev"), "queued", "not handed yet: untouched");
+    // Confirming it again is not an error and adds nothing.
+    assert.deepEqual(ok(await dev.request("inbox.ack", { ids: [id], stage: "confirmed" })), {
+      unknown: [],
+    });
+    assert.equal(
+      w.store.events().filter((e) => e.type === "confirmed" && e.message_id === id).length,
+      1,
+    );
+    // Confirmed is final: a failed after it counts nothing and sends nothing back (!57).
+    ok(await dev.request("inbox.ack", { ids: [id], stage: "failed", reason: "late" }));
+    assert.equal(stageOf(w.store, id, "dev"), "confirmed");
+    assert.equal(w.store.messaging.delivery(id, "dev")?.attempts, 0);
+    // A delivery not handed (queued here) is left as it is, whatever the stage reported.
+    ok(await dev.request("inbox.ack", { ids: [queued["id"]], stage: "failed", reason: "x" }));
+    assert.equal(stageOf(w.store, queued["id"], "dev"), "queued");
+    assert.equal(w.store.messaging.delivery(queued["id"] as string, "dev")?.attempts, 0);
+    // An unconfirmed delivery is left as it is too: only reading it ends it.
+    const unconfirmed = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "unconfirmed" }),
+    );
+    const uid = unconfirmed["id"] as string;
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'unconfirmed' WHERE message_id = ?")
+      .run(uid);
+    for (const ack of [{ stage: "confirmed" }, { stage: "failed", reason: "x" }]) {
+      assert.deepEqual(ok(await dev.request("inbox.ack", { ids: [uid], ...ack })), { unknown: [] });
+      assert.equal(stageOf(w.store, uid, "dev"), "unconfirmed", ack.stage);
+      assert.equal(w.store.messaging.delivery(uid, "dev")?.attempts, 0, ack.stage);
+    }
     for (const params of [
       { ids: [], stage: "confirmed" },
       { ids: [id], stage: "done" },
@@ -463,13 +511,13 @@ describe("inbox.ack (4.14)", () => {
   });
 });
 
-describe("review of !48", () => {
+describe("waits, idle limits, acks across lines, and batching cost", () => {
   const waitingSize = (w: Awaited<ReturnType<typeof world>>) =>
     (w.local.delivery as unknown as { waiting: Map<string, Set<unknown>> }).waiting.size;
 
-  // Fails if a wait that ended leaves anything behind: a close listener on its connection
-  // (item 2), or, when that connection closes later, the removal of another wait's set
-  // (item 1: the other take would never be woken).
+  // Fails if a wait that ended leaves anything behind: a close listener on its connection, or,
+  // when that connection closes later, the removal of another wait's set (the other take would
+  // never be woken).
   it("a finished wait leaves no listener and cannot drop another's", async (t) => {
     const w = await world(t);
     const a = await w.seat("dev", TAKE_ALL);
@@ -505,7 +553,7 @@ describe("review of !48", () => {
   });
 
   // Fails if idle answers without a wakeable message because the wakeable one did not fit in
-  // max_bytes (item 3).
+  // max_bytes.
   it("idle: a wakeable message that does not fit means nothing goes", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev", TAKE_ALL);
@@ -521,7 +569,7 @@ describe("review of !48", () => {
     assert.equal(stageOf(w.store, p["id"], "dev"), "queued");
   });
 
-  // Fails if the same id named twice counts as two failed attempts (item 6).
+  // Fails if the same id named twice counts as two failed attempts.
   it("ack: repeated ids are one acknowledgement", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev", { push: [], take: ["turn"], confirms: true });
@@ -537,7 +585,7 @@ describe("review of !48", () => {
 
   // Fails if a seat of another line can acknowledge a delivery of this line's seat with the
   // same name.
-  it("ack: a delivery of another line is not found", async (t) => {
+  it("ack: a delivery of another line is unknown", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev", { push: [], take: ["turn"], confirms: true });
     const orch = await w.seat("orch");
@@ -553,14 +601,14 @@ describe("review of !48", () => {
     const elsewhere = await w.open({
       credential: w.store.identities.issueCredential("seat", "other", "dev").credential,
     });
-    assert.equal(
-      code(await elsewhere.request("inbox.ack", { ids: [m["id"]], stage: "confirmed" })),
-      "not_found",
+    assert.deepEqual(
+      ok(await elsewhere.request("inbox.ack", { ids: [m["id"]], stage: "confirmed" })),
+      { unknown: [m["id"]] },
     );
     assert.equal(stageOf(w.store, m["id"], "dev"), "handed");
   });
 
-  // Fails if forming batches grows faster than the queue (item 7: once quadratic).
+  // Fails if forming batches grows faster than the queue (once quadratic).
   it("batching is linear in the queue", async (t) => {
     const w = await world(t);
     await w.seat("dev", TAKE_ALL);
