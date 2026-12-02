@@ -1,0 +1,506 @@
+// The adapter and the hook on top of the protocol client, against a real local process (B1).
+// The B1 local process identifies every connection as an operator and refuses an adapter hello
+// with `not_allowed`; it has no adapter.attach. What can be tested now is tested here; the attach
+// tests wait for B6 and are skipped below, saying so.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { declaration } from "../src/adapters/claude-code/declaration.ts";
+import { parseHookInput } from "../src/adapters/claude-code/hook/input.ts";
+import { TAKE_MAX_BYTES } from "../src/adapters/claude-code/hook/output.ts";
+import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
+import { execHost } from "../src/adapters/claude-code/host.ts";
+import { hookSettingsPath } from "../src/adapters/claude-code/launch.ts";
+import { type AdapterHello, RequestError } from "../src/adapters/claude-code/link.ts";
+import {
+  clientExchange,
+  connectAdapter,
+  settingsWriter,
+  sweepSettingsTemps,
+} from "../src/adapters/claude-code/wire.ts";
+import { LocalUnavailable } from "../src/client.ts";
+import { UnsafeFileError } from "../src/files.ts";
+import { HOME_ENV } from "../src/home.ts";
+import type { RequestHandler } from "../src/local/connections.ts";
+import { identity, inProcess, removeTree, Sandbox, sleep, until } from "./helpers.ts";
+
+const SRC = fileURLToPath(new URL("../src/adapters/claude-code/", import.meta.url));
+const ADAPTER_MAIN = join(SRC, "main.ts");
+const HOOK_MAIN = join(SRC, "hook-main.ts");
+const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
+
+const hello = (): AdapterHello => ({
+  op: "hello",
+  v: 1,
+  client: { kind: "adapter", version: "0.0.0" },
+  pid: process.pid,
+  adapter: declaration("2.1.330"),
+});
+
+function plan(env: Record<string, string>) {
+  const input = parseHookInput({
+    session_id: SESSION,
+    permission_mode: "auto",
+    hook_event_name: "UserPromptSubmit",
+  });
+  assert.ok(input);
+  const p = planHook({
+    event: "UserPromptSubmit",
+    input,
+    identity: hookIdentity(env),
+    env,
+    pid: process.pid,
+    observedAt: Date.now(),
+    maxTakeBytes: TAKE_MAX_BYTES,
+    version: "0.0.0",
+  });
+  assert.ok(p);
+  return p;
+}
+
+/**
+ * A PATH that holds node and nothing else (a directory with one link to this node), so no test
+ * runs the real host even where `claude` is installed next to node.
+ */
+const NODE_ONLY_PATH = realpathSync(mkdtempSync(join(tmpdir(), "bn-")));
+symlinkSync(process.execPath, join(NODE_ONLY_PATH, "node"));
+after(() => removeTree(NODE_ONLY_PATH));
+
+// ---- the adapter's link ----
+
+test("the adapter connects without autospawning and is refused by the B1 local process", async (t) => {
+  const sb = new Sandbox(t);
+  await sb.hello(); // starts a local process
+  await assert.rejects(connectAdapter(hello(), { home: sb.home }), (e: unknown) => {
+    assert.ok(e instanceof RequestError, String(e));
+    assert.equal(e.code, "not_allowed");
+    return true;
+  });
+});
+
+test("the adapter never starts the local process", async (t) => {
+  const sb = new Sandbox(t);
+  await assert.rejects(connectAdapter(hello(), { home: sb.home }), LocalUnavailable);
+  assert.equal(sb.localPidOrNull(), null);
+  assert.deepEqual(readdirSync(sb.home), [], "nothing created in the data directory");
+  // A data directory that does not exist is not created either.
+  const missing = join(sb.home, "missing");
+  await assert.rejects(connectAdapter(hello(), { home: missing }), LocalUnavailable);
+  assert.throws(() => statSync(missing));
+});
+
+test.skip("adapter.attach: events reach the loop, and the stream ending closes the link (waits for B6: the B1 local process refuses an adapter hello and has no adapter.attach)", () => {});
+test.skip("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ack) over a real connection (waits for B6, as above)", () => {});
+
+// ---- the hook's exchange ----
+
+test("the hook's exchange sends hello and the requests in order over one connection", async (t) => {
+  const sb = new Sandbox(t);
+  const seen: { op: string; caller: string; params: Record<string, unknown> }[] = [];
+  const record =
+    (result: unknown): RequestHandler =>
+    ({ caller, request }) => {
+      seen.push({ op: request.op, caller: caller.kind, params: request.frame });
+      return result;
+    };
+  const batch = {
+    ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+    mode: "passive",
+    text: "batolin: 1 message\n",
+  };
+  await inProcess(t, sb, {
+    requests: [
+      ["seat.report", record(null)],
+      ["inbox.take", record({ batches: [batch], next: null })],
+    ],
+  }).start(identity(sb.home));
+  const env = { CLAUDE_CODE_SESSION_ID: SESSION };
+  const replies = await clientExchange({ home: sb.home })(plan(env), 2000);
+  assert.deepEqual(replies, [
+    { ok: true, result: {} }, // B1 replies {} for a handler that returns null
+    { ok: true, result: { batches: [batch], next: null } },
+  ]);
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["seat.report", "inbox.take"],
+  );
+  assert.equal(seen[1]?.params["at"], "turn_start");
+});
+
+test("the hook's exchange: an error reply is a reply; a refused hello rejects", async (t) => {
+  const sb = new Sandbox(t);
+  await sb.hello();
+  // B1 knows neither request: unknown_op, as replies.
+  const replies = await clientExchange({ home: sb.home })(
+    plan({ CLAUDE_CODE_SESSION_ID: SESSION }),
+    2000,
+  );
+  assert.deepEqual(
+    replies.map((r) => (r.ok ? "ok" : r.code)),
+    ["unknown_op", "unknown_op"],
+  );
+  // A credential is refused by B1: the exchange rejects (runHook stays silent).
+  await assert.rejects(
+    clientExchange({ home: sb.home })(plan({ BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" }), 2000),
+  );
+});
+
+test("the hook's exchange never starts the local process and gives up at the deadline", async (t) => {
+  const sb = new Sandbox(t);
+  await assert.rejects(
+    clientExchange({ home: sb.home })(plan({ CLAUDE_CODE_SESSION_ID: SESSION }), 2000),
+    LocalUnavailable,
+  );
+  assert.equal(sb.localPidOrNull(), null);
+  assert.deepEqual(readdirSync(sb.home), []);
+
+  // A listener that never answers hello: the exchange gives up at its deadline.
+  // The deadline aborts the connect: the client destroys its socket, so the server sees the
+  // connection close, and nothing is left half-open.
+  const held = new Set<Socket>();
+  let peerClosed = 0;
+  const server = createServer((socket) => {
+    held.add(socket);
+    socket.resume(); // read (and drop) what arrives, so the peer's close is seen
+    socket.on("close", () => {
+      peerClosed++;
+    });
+  });
+  await new Promise<void>((r) => server.listen(join(sb.home, "batolin.sock"), () => r()));
+  t.after(() => {
+    for (const s of held) s.destroy();
+    server.close();
+  });
+  const exchange = clientExchange({ home: sb.home })(
+    plan({ CLAUDE_CODE_SESSION_ID: SESSION }),
+    100,
+  );
+  assert.equal(
+    await settles(
+      exchange.catch(() => {}),
+      1000,
+    ),
+    true,
+    "gave up within 1 s",
+  );
+  await assert.rejects(exchange, /deadline/);
+  await until(() => peerClosed === 1, 2000);
+});
+
+test("the hook's exchange gives up at the deadline when a request is never answered", async (t) => {
+  const sb = new Sandbox(t);
+  await inProcess(t, sb, {
+    requests: [
+      ["seat.report", () => null],
+      ["inbox.take", () => new Promise(() => {})],
+    ],
+  }).start(identity(sb.home));
+  const exchange = clientExchange({ home: sb.home })(
+    plan({ CLAUDE_CODE_SESSION_ID: SESSION }),
+    200,
+  );
+  assert.equal(
+    await settles(
+      exchange.catch(() => {}),
+      1000,
+    ),
+    true,
+    "gave up within 1 s",
+  );
+  await assert.rejects(exchange, /deadline/);
+});
+
+// ---- the adapter's link, against a bare server ----
+
+/**
+ * A bare local-protocol server at the sandbox's socket: answers hello as an adapter, then hands
+ * every frame to `then`.
+ */
+async function bareServer(
+  t: { after: (fn: () => void) => void },
+  home: string,
+  then: (socket: Socket, frame: Record<string, unknown>) => void,
+): Promise<void> {
+  const held = new Set<Socket>();
+  const server = createServer((socket) => {
+    held.add(socket);
+    let buf = "";
+    socket.on("data", (chunk) => {
+      buf += String(chunk);
+      for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+        const frame = JSON.parse(buf.slice(0, i)) as Record<string, unknown>;
+        buf = buf.slice(i + 1);
+        if (frame["op"] === "hello") {
+          const limits = { frame: 4194304, body: 262144, batch: 1048576 };
+          const reply = { id: null, ok: true, v: 1, caller: { kind: "adapter" }, limits };
+          socket.write(`${JSON.stringify(reply)}\n`);
+        }
+        then(socket, frame);
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(join(home, "batolin.sock"), () => r()));
+  t.after(() => {
+    for (const s of held) s.destroy();
+    server.close();
+  });
+}
+
+const settles = (p: Promise<unknown>, ms: number) =>
+  Promise.race([p.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+
+test("the adapter's link closes when the connection is lost", async (t) => {
+  const sb = new Sandbox(t);
+  await bareServer(t, sb.home, (socket, frame) => {
+    if (frame["op"] === "hello") setTimeout(() => socket.destroy(), 50);
+  });
+  const link = await connectAdapter(hello(), { home: sb.home });
+  assert.equal(await settles(link.closed, 2000), true);
+});
+
+test("the adapter's link closes when the attach stream ends, the connection still open", async (t) => {
+  const sb = new Sandbox(t);
+  const events: unknown[] = [];
+  await bareServer(t, sb.home, (socket, frame) => {
+    if (frame["op"] !== "adapter.attach") return;
+    const id = frame["id"];
+    socket.write(`${JSON.stringify({ id, ok: true, result: {} })}\n`);
+    const instances = { event: "instances", stream: id, instances: [], scan: [{}] };
+    socket.write(`${JSON.stringify(instances)}\n`);
+    const end = { event: "end", stream: id, reason: "test" };
+    setTimeout(() => socket.write(`${JSON.stringify(end)}\n`), 50);
+  });
+  const link = await connectAdapter(hello(), { home: sb.home });
+  await link.attach(async (e) => {
+    events.push(e);
+  });
+  assert.equal(await settles(link.closed, 2000), true);
+  assert.deepEqual(events, [{ event: "instances", instances: [], scan: [{}] }]);
+});
+
+// ---- the hook settings file ----
+
+function tempHome(t: { after: (fn: () => void) => void }): string {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bw-")));
+  t.after(() => removeTree(home));
+  return home;
+}
+
+test("the settings file is written into the data directory, ours, mode 0600, one link", async (t) => {
+  const home = tempHome(t);
+  const path = hookSettingsPath(home);
+  await settingsWriter(home)(path, "{}\n");
+  const st = statSync(path);
+  assert.equal(readFileSync(path, "utf8"), "{}\n");
+  assert.equal(st.mode & 0o777, 0o600);
+  assert.equal(st.uid, process.geteuid?.());
+  assert.equal(st.nlink, 1);
+  assert.deepEqual(readdirSync(home), ["claude-code-hooks.json"], "no temporary file left");
+});
+
+test("the settings file: same content is left alone; new content replaces it atomically", async (t) => {
+  const home = tempHome(t);
+  const path = hookSettingsPath(home);
+  const write = settingsWriter(home);
+  await write(path, "a\n");
+  const ino = statSync(path).ino;
+  await write(path, "a\n");
+  assert.equal(statSync(path).ino, ino, "unchanged content: not rewritten");
+  await write(path, "b\n");
+  assert.equal(readFileSync(path, "utf8"), "b\n");
+  assert.notEqual(statSync(path).ino, ino, "replaced by rename, not rewritten in place");
+  assert.deepEqual(readdirSync(home), ["claude-code-hooks.json"]);
+});
+
+test("the settings file: a symbolic link or a second hard link there is replaced, its target untouched", async (t) => {
+  const home = tempHome(t);
+  const outside = tempHome(t);
+  const path = hookSettingsPath(home);
+  const target = join(outside, "target");
+  writeFileSync(target, "keep\n");
+  symlinkSync(target, path);
+  await settingsWriter(home)(path, "{}\n");
+  assert.equal(readFileSync(target, "utf8"), "keep\n");
+  assert.equal(statSync(path).nlink, 1);
+  assert.equal(readFileSync(path, "utf8"), "{}\n");
+
+  const other = join(outside, "other");
+  writeFileSync(other, "keep\n");
+  removeTree(path);
+  linkSync(other, path);
+  await settingsWriter(home)(path, "{}\n");
+  assert.equal(readFileSync(other, "utf8"), "keep\n");
+  assert.equal(statSync(path).nlink, 1);
+});
+
+test("the settings file is refused outside the data directory, and in an unsafe one", async (t) => {
+  const home = tempHome(t);
+  await assert.rejects(settingsWriter(home)(join(home, "sub", "x.json"), "{}"), UnsafeFileError);
+  const open = tempHome(t);
+  const { chmodSync } = await import("node:fs");
+  chmodSync(open, 0o755);
+  await assert.rejects(settingsWriter(open)(hookSettingsPath(open), "{}"));
+  assert.deepEqual(readdirSync(open), []);
+});
+
+test("a FIFO at the settings path neither blocks the event loop nor survives the write (needs O_NONBLOCK in openOwnFile, !12)", async (t) => {
+  const home = tempHome(t);
+  const path = hookSettingsPath(home);
+  execFileSync("mkfifo", [path]);
+  // In a child: a blocking open would freeze the whole process, test runner included.
+  const wire = fileURLToPath(new URL("../src/adapters/claude-code/wire.ts", import.meta.url));
+  const script = [
+    `import { settingsWriter } from ${JSON.stringify(wire)};`,
+    `try { await settingsWriter(${JSON.stringify(home)})(${JSON.stringify(path)}, "{}"); console.log("written"); }`,
+    `catch (e) { console.log("refused: " + e.message); }`,
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout.on("data", (d) => {
+    out += String(d);
+  });
+  const exited = await settles(new Promise((r) => child.on("close", r)), 3000);
+  if (!exited) child.kill("SIGKILL");
+  assert.ok(exited, "the write blocked on the FIFO");
+  // Either outcome leaves no FIFO behind: replaced by a regular file of ours, or refused.
+  assert.match(out, /^(written|refused)/);
+  if (out.startsWith("written")) assert.equal(statSync(path).isFile(), true);
+});
+
+test("leftover temporary settings files are swept: only matching names, only regular files", async (t) => {
+  const home = tempHome(t);
+  const path = hookSettingsPath(home);
+  writeFileSync(join(home, ".claude-code-hooks.json.4242.0123456789ab.tmp"), "x");
+  writeFileSync(join(home, ".claude-code-hooks.json.notes.tmp"), "x");
+  mkdirSync(join(home, ".claude-code-hooks.json.4243.0123456789ac.tmp"));
+  assert.equal(sweepSettingsTemps(home, path), 1);
+  assert.deepEqual(readdirSync(home).sort(), [
+    ".claude-code-hooks.json.4243.0123456789ac.tmp",
+    ".claude-code-hooks.json.notes.tmp",
+  ]);
+});
+
+test("`claude --version` gives up after its own short timeout", async (t) => {
+  const dir = tempHome(t);
+  const slow = join(dir, "slow-claude");
+  writeFileSync(slow, "#!/bin/sh\nexec sleep 10\n", { mode: 0o755 });
+  const host = execHost({ exe: slow, versionTimeoutMs: 100 });
+  const t0 = Date.now();
+  await assert.rejects(host.version({ PATH: NODE_ONLY_PATH }));
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+});
+
+// ---- entry points ----
+
+function run(
+  script: string,
+  env: NodeJS.ProcessEnv,
+  input?: string,
+): { done: Promise<{ code: number | null; stdout: string; stderr: string }>; kill: () => void } {
+  const child = spawn(process.execPath, [script, "hook", "claude-code", "UserPromptSubmit"], {
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d) => {
+    stdout += String(d);
+  });
+  child.stderr.on("data", (d) => {
+    stderr += String(d);
+  });
+  if (input !== undefined) child.stdin.end(input);
+  else child.stdin.end();
+  return {
+    done: new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr }))),
+    kill: () => child.kill("SIGTERM"),
+  };
+}
+
+test("the adapter's entry point starts, keeps retrying a refusing local process, and stops on SIGTERM", async (t) => {
+  const sb = new Sandbox(t);
+  await sb.hello();
+  const p = run(ADAPTER_MAIN, { [HOME_ENV]: sb.home, HOME: sb.home, PATH: NODE_ONLY_PATH });
+  t.after(() => p.kill());
+  // It connects and is refused (not_allowed), then backs off; no local process is started anew.
+  await sleep(500);
+  const pid = sb.localPid();
+  p.kill();
+  const r = await p.done;
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stderr, /not_allowed|not implemented/);
+  assert.equal(sb.localPid(), pid);
+});
+
+test("the adapter's entry point refuses an unsafe data directory", async (t) => {
+  const sb = new Sandbox(t);
+  const r = await run(ADAPTER_MAIN, {
+    [HOME_ENV]: join(sb.home, "missing"),
+    PATH: NODE_ONLY_PATH,
+  }).done;
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /refusing to start/);
+});
+
+test("the hook's entry point is silent and exits 0, with or without a local process", async (t) => {
+  const sb = new Sandbox(t);
+  const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
+  const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
+  const none = await run(HOOK_MAIN, env, input).done;
+  assert.deepEqual(none, { code: 0, stdout: "", stderr: "" });
+  assert.equal(sb.localPidOrNull(), null, "the hook did not start a local process");
+  await sb.hello();
+  const refused = await run(HOOK_MAIN, { ...env, BATOLIN: "1", BATOLIN_CREDENTIAL: "c" }, input)
+    .done;
+  assert.deepEqual(refused, { code: 0, stdout: "", stderr: "" });
+  const operator = await run(HOOK_MAIN, env, input).done;
+  assert.deepEqual(operator, { code: 0, stdout: "", stderr: "" });
+  // No input at all: still silent.
+  const empty = await run(HOOK_MAIN, env, "").done;
+  assert.equal(empty.code, 0);
+  assert.equal(empty.stdout, "");
+});
+
+test("the hook's entry point prints the taken batches as context", async (t) => {
+  const sb = new Sandbox(t);
+  const batch = {
+    ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+    mode: "passive",
+    text: "batolin: 1 message\n",
+  };
+  await inProcess(t, sb, {
+    requests: [
+      ["seat.report", () => null],
+      ["inbox.take", () => ({ batches: [batch], next: null })],
+    ],
+  }).start(identity(sb.home));
+  const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
+  const r = await run(
+    HOOK_MAIN,
+    { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION },
+    input,
+  ).done;
+  assert.equal(r.code, 0);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: batch.text },
+  });
+  await until(() => true);
+});

@@ -5,8 +5,8 @@
 //
 //   node packages/local/scripts/claude-code-loop-probe.ts <trusted directory>
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
 import { execCommand, execHost } from "../src/adapters/claude-code/host.ts";
 import type { AdapterEvent, AdapterLink } from "../src/adapters/claude-code/link.ts";
@@ -55,6 +55,8 @@ async function waitFor(pred: () => boolean, ms: number, what: string): Promise<v
 }
 
 const home = mkdtempSync("/tmp/btl-");
+const defaultHome = join(base["HOME"] ?? "", ".batolin");
+const defaultHomeBefore = existsSync(defaultHome);
 const line = `batolin-probe-adapter-${process.pid}`;
 const logs: string[] = [];
 const adapter = new ClaudeCodeAdapter({
@@ -65,8 +67,12 @@ const adapter = new ClaudeCodeAdapter({
     writeFileSync(path, content, { mode: 0o600 });
   },
   home,
-  // The stand-in hook entry; without BATOLIN_SOCKET it connects nowhere and stays silent.
-  batolinArgv: [process.execPath, new URL("./hook-entry.ts", import.meta.url).pathname],
+  // The real hook entry point. The session's environment has no BATOLIN_HOME, so the hook looks
+  // for the default data directory; it must neither create it nor affect the session.
+  batolinArgv: [
+    process.execPath,
+    new URL("../src/adapters/claude-code/hook-main.ts", import.meta.url).pathname,
+  ],
   env: base,
   version: "0.0.0",
   pid: process.pid,
@@ -145,6 +151,10 @@ try {
   });
   await waitFor(() => requests.some((r) => r.op === "adapter.exited"), 30_000, "exited");
   check(true, "adapter.exited after stop");
+  check(
+    existsSync(defaultHome) === defaultHomeBefore,
+    `the hook did not create ${defaultHome} (existed before: ${defaultHomeBefore})`,
+  );
 } catch (e) {
   check(false, `probe aborted: ${(e as Error).message}`);
 } finally {

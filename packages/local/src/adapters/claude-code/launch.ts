@@ -26,7 +26,8 @@ export function sessionName(line: string, seat: string): string {
  * commands in this user's sessions.
  */
 export function hookSettingsPath(home: string): string {
-  return join(home, "adapters", "claude-code", "settings.json");
+  // Directly in the data directory: a subdirectory would need its own checks (4.2).
+  return join(home, "claude-code-hooks.json");
 }
 
 /**

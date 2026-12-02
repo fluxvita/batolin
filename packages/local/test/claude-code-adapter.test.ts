@@ -858,7 +858,7 @@ test("launch: first start writes the settings, runs the command, reports started
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     await r.link.emit({ event: "launch", ...LAUNCH });
-    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/adapters/claude-code/settings.json");
+    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/claude-code-hooks.json");
     assert.ok(
       r.settings[0]?.[1].includes(
         "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",

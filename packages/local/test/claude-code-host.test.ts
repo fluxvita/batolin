@@ -378,7 +378,7 @@ const LAUNCH: LaunchEvent = {
 };
 
 test("buildLaunchCommand: first start", () => {
-  const cmd = buildLaunchCommand(LAUNCH, "/home/alice/.batolin/adapters/claude-code/settings.json");
+  const cmd = buildLaunchCommand(LAUNCH, "/home/alice/.batolin/claude-code-hooks.json");
   assert.deepEqual(cmd, {
     exe: "claude",
     args: [
@@ -388,7 +388,7 @@ test("buildLaunchCommand: first start", () => {
       "--name",
       "default:dev",
       "--settings",
-      "/home/alice/.batolin/adapters/claude-code/settings.json",
+      "/home/alice/.batolin/claude-code-hooks.json",
       "--permission-mode",
       "auto",
       "--",
@@ -527,7 +527,7 @@ test("resumeOutcome tells a continued session from a copy, using the list", () =
 test("hookSettings and its path", () => {
   assert.equal(
     hookSettingsPath("/home/alice/.batolin"),
-    "/home/alice/.batolin/adapters/claude-code/settings.json",
+    "/home/alice/.batolin/claude-code-hooks.json",
   );
   const settings = JSON.parse(hookSettings(["/opt/batolin bin/batolin", "hook", "claude-code"]));
   assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "UserPromptSubmit", "Stop"]);

@@ -40,6 +40,8 @@ export interface ExecHostOptions {
   /** The executable for listing and the version (`claude` unless configured). */
   exe?: string;
   timeoutMs?: number;
+  /** `claude --version` is quick; a host that hangs on it must not hold up start or stop. */
+  versionTimeoutMs?: number;
   concurrency?: number;
 }
 
@@ -77,7 +79,12 @@ export function execHost(options: ExecHostOptions = {}): Host {
   return {
     run,
     list: async (env) => parseSessionList(await run(plain(["agents", "--json"], env))),
-    version: async (env) => parseHostVersion(await run(plain(["--version"], env))),
+    version: async (env) =>
+      parseHostVersion(
+        await limiter.run(() =>
+          execCommand(plain(["--version"], env), options.versionTimeoutMs ?? 5_000),
+        ),
+      ),
     writeInbox,
   };
 }

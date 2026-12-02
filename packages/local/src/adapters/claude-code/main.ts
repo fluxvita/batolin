@@ -1,0 +1,69 @@
+// Entry point of the Claude Code adapter. The local process starts it (broker B6); until then it
+// is run directly:
+//
+//   node packages/local/src/adapters/claude-code/main.ts
+//
+// It finds the data directory as every client does (BATOLIN_HOME, else ~/.batolin), never starts
+// the local process, and runs until SIGTERM or SIGINT. Log lines go to stderr.
+
+import { extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
+import { VERSION } from "../../version.ts";
+import { ClaudeCodeAdapter } from "./adapter.ts";
+import { execHost } from "./host.ts";
+import { hookSettingsPath } from "./launch.ts";
+import { connectAdapter, settingsWriter, sweepSettingsTemps } from "./wire.ts";
+
+/**
+ * The hook command's executable until the CLI exists (step 2): node with the hook entry point
+ * next to this file, by absolute path (hook/command.ts).
+ */
+export const HOOK_MAIN = fileURLToPath(
+  new URL(`./hook-main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+
+process.stderr.on("error", () => {});
+const log = (line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`);
+
+let home: string;
+try {
+  home = checkHome(resolveHome()).path;
+} catch (error) {
+  if (error instanceof UnsafeHomeError) {
+    process.stderr.write(`batolin adapter: refusing to start: ${error.message}\n`);
+    process.exit(1);
+  }
+  throw error;
+}
+
+// Temporary settings files an interrupted write left behind.
+try {
+  const removed = sweepSettingsTemps(home, hookSettingsPath(home));
+  if (removed > 0) log(`removed ${removed} leftover temporary settings file(s)`);
+} catch (error) {
+  log(`cannot sweep leftover temporary settings files: ${(error as Error).message}`);
+}
+
+const env: Record<string, string> = {};
+for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+
+const adapter = new ClaudeCodeAdapter({
+  connect: (hello) => connectAdapter(hello, { home }),
+  host: execHost(),
+  writeSettings: settingsWriter(home),
+  home,
+  batolinArgv: [process.execPath, HOOK_MAIN],
+  env,
+  version: VERSION,
+  pid: process.pid,
+  log,
+});
+const running = adapter.run();
+const shutdown = () => {
+  adapter.stop();
+  void running.then(() => process.exit(0));
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+await running;
