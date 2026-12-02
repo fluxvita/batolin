@@ -32,6 +32,92 @@ const EVENTS_FILE_AND_OPTIONAL_LINE = `
   CREATE INDEX events_by_subject ON events (subject, ts);
 `;
 
+/**
+ * 4: launches by the launcher (4.8, 4.14 launch / adapter.started), and seats declared in the
+ * local configuration. SQLite cannot change a CHECK in place, so `seats` is rebuilt (copied,
+ * dropped, renamed) inside this migration's transaction.
+ */
+const LAUNCHES = `
+  CREATE TABLE seats_new (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT NOT NULL CHECK (registered_by IN ('operator', 'session', 'declared')),
+    instance_seq  INTEGER,
+    created       TEXT NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+  INSERT INTO seats_new (line, name, registered_by, instance_seq, created)
+    SELECT line, name, registered_by, instance_seq, created FROM seats;
+  DROP TABLE seats;
+  ALTER TABLE seats_new RENAME TO seats;
+
+  CREATE TABLE launches (
+    id             TEXT PRIMARY KEY,
+    line           TEXT NOT NULL,
+    seat           TEXT NOT NULL,
+    credential_id  TEXT NOT NULL,
+    -- The session resumed, or null for a fresh start.
+    resume_session TEXT,
+    state          TEXT NOT NULL CHECK (state IN ('pending', 'started', 'failed', 'orphaned', 'superseded')),
+    reason         TEXT,
+    instance_seq   INTEGER,
+    created        TEXT NOT NULL,
+    settled        TEXT
+  ) STRICT;
+  CREATE INDEX launches_by_seat ON launches (line, seat, created);
+  CREATE INDEX launches_by_credential ON launches (credential_id, created);
+`;
+
+/**
+ * The launcher's records (4.8): each seat's control state and the single values of its history,
+ * the restarts inside the backoff window (persisted so a local process that keeps crashing
+ * cannot reset the window), and every launch, keyed by the launch handle the identities issue
+ * (B4b). Times are Unix milliseconds.
+ */
+const LAUNCHER = `
+  CREATE TABLE launcher_seats (
+    line               TEXT NOT NULL,
+    name               TEXT NOT NULL,
+    paused             INTEGER NOT NULL DEFAULT 0,
+    failed_json        TEXT,
+    failed_at          INTEGER,
+    last_session_id    TEXT,
+    last_start         TEXT,
+    last_launch_start  TEXT,
+    resume_failed      TEXT,
+    last_exit_at       INTEGER,
+    last_exit_abnormal INTEGER,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+
+  CREATE TABLE launcher_restarts (
+    line TEXT NOT NULL,
+    name TEXT NOT NULL,
+    at   INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX launcher_restarts_by_seat ON launcher_restarts (line, name, at);
+
+  CREATE TABLE launcher_launches (
+    launch         TEXT PRIMARY KEY,
+    line           TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    mode           TEXT NOT NULL CHECK (mode IN ('fresh', 'resume')),
+    resume_session TEXT,
+    start          TEXT NOT NULL,
+    requested      INTEGER NOT NULL,
+    result         TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (result IN ('pending', 'started', 'failed', 'timeout', 'adapter_gone')),
+    result_at      INTEGER,
+    instance       TEXT,
+    session_id     TEXT,
+    stopped_by_us  INTEGER NOT NULL DEFAULT 0,
+    exited_at      INTEGER
+  ) STRICT;
+  CREATE INDEX launcher_launches_by_requested ON launcher_launches (requested);
+  CREATE INDEX launcher_launches_by_instance ON launcher_launches (instance);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -143,40 +229,8 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX credentials_by_holder ON credentials (kind, line, name);
   `,
   EVENTS_FILE_AND_OPTIONAL_LINE,
-
-  // 4: launches by the launcher (4.8, 4.14 launch / adapter.started), and seats declared in the
-  // local configuration. SQLite cannot change a CHECK in place, so `seats` is rebuilt (copied,
-  // dropped, renamed) inside this migration's transaction.
-  `
-  CREATE TABLE seats_new (
-    line          TEXT NOT NULL,
-    name          TEXT NOT NULL,
-    registered_by TEXT NOT NULL CHECK (registered_by IN ('operator', 'session', 'declared')),
-    instance_seq  INTEGER,
-    created       TEXT NOT NULL,
-    PRIMARY KEY (line, name)
-  ) STRICT;
-  INSERT INTO seats_new (line, name, registered_by, instance_seq, created)
-    SELECT line, name, registered_by, instance_seq, created FROM seats;
-  DROP TABLE seats;
-  ALTER TABLE seats_new RENAME TO seats;
-
-  CREATE TABLE launches (
-    id             TEXT PRIMARY KEY,
-    line           TEXT NOT NULL,
-    seat           TEXT NOT NULL,
-    credential_id  TEXT NOT NULL,
-    -- The session resumed, or null for a fresh start.
-    resume_session TEXT,
-    state          TEXT NOT NULL CHECK (state IN ('pending', 'started', 'failed', 'orphaned', 'superseded')),
-    reason         TEXT,
-    instance_seq   INTEGER,
-    created        TEXT NOT NULL,
-    settled        TEXT
-  ) STRICT;
-  CREATE INDEX launches_by_seat ON launches (line, seat, created);
-  CREATE INDEX launches_by_credential ON launches (credential_id, created);
-  `,
+  LAUNCHES,
+  LAUNCHER,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
@@ -188,4 +242,7 @@ export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
  * The index in MIGRATIONS of the launches migration: the schema version before it is this
  * number. Kept in one place so renumbering (when another migration lands first) is one move.
  */
-export const LAUNCH_MIGRATION = MIGRATIONS.length - 1;
+export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
+
+/** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
+export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

@@ -3,6 +3,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createOwnFile } from "../../files.ts";
 import { UnsafeHomeError } from "../../home.ts";
 import { Identities } from "./identities.ts";
+import { LauncherRecords } from "./launcher.ts";
 import { MIGRATIONS } from "./schema.ts";
 
 // The local store (decision 0002, "local storage"): SQLite through node:sqlite, in WAL mode
@@ -128,6 +129,8 @@ function checkExisting(path: string, suffixes: readonly string[]): void {
 export class Store {
   /** Seats, instances, sources and credentials. */
   readonly identities: Identities;
+  /** The launcher's records (4.8). */
+  readonly launcher: LauncherRecords;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -136,6 +139,7 @@ export class Store {
     this.db = db;
     this.now = now;
     this.identities = new Identities(db, now);
+    this.launcher = new LauncherRecords(db);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {

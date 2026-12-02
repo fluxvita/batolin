@@ -1,0 +1,795 @@
+// The launcher's driver (specification 4.8, 4.14): against the real local store, the real
+// configuration and rules stores over real files, a fake adapter port, fake launch credentials
+// that follow B4b's agreed semantics, and a manual clock.
+
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import {
+  type AdapterPort,
+  type InstanceRef,
+  type LaunchCredentials,
+  type LaunchEvent,
+  Launcher,
+  type LauncherOptions,
+  type Timers,
+} from "../src/launcher/driver.ts";
+import { BACKOFF } from "../src/launcher/plan.ts";
+import { localParts, openFileStores } from "../src/local/process.ts";
+import { type RunEvent, Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+
+const T0 = Date.parse("2026-12-02T10:00:00.000Z");
+
+/** A manual clock with timers that fire only when it is advanced. */
+class Clock implements Timers {
+  now = T0;
+  private seq = 0;
+  private readonly due = new Map<number, { at: number; fn: () => void }>();
+  set(fn: () => void, ms: number): unknown {
+    const id = ++this.seq;
+    this.due.set(id, { at: this.now + ms, fn });
+    return id;
+  }
+  clear(handle: unknown): void {
+    this.due.delete(handle as number);
+  }
+  /** Moves the clock on, firing the timers that fall due, in order. */
+  advance(ms: number): void {
+    const end = this.now + ms;
+    for (;;) {
+      const next = [...this.due.entries()]
+        .filter(([, d]) => d.at <= end)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (next === undefined) break;
+      this.due.delete(next[0]);
+      this.now = Math.max(this.now, next[1].at);
+      next[1].fn();
+    }
+    this.now = end;
+  }
+}
+
+/** The adapter side: records what it is asked; online per host kind. */
+class FakeAdapters implements AdapterPort {
+  readonly up = new Set<string>(["claude-code"]);
+  readonly launches: LaunchEvent[] = [];
+  readonly stops: InstanceRef[] = [];
+  online(kind: string): boolean {
+    return this.up.has(kind);
+  }
+  launch(_kind: string, event: LaunchEvent): void {
+    this.launches.push(event);
+  }
+  stop(_kind: string, ref: InstanceRef): void {
+    this.stops.push(ref);
+  }
+  last(): LaunchEvent {
+    const l = this.launches.at(-1);
+    assert.ok(l, "a launch was sent");
+    return l;
+  }
+}
+
+/**
+ * Launch credentials with the semantics !26 settled, in memory: bindStarted refuses a failed
+ * launch (its credential revoked) and one that is not the seat's latest; a timed-out or orphaned
+ * launch still binds while it is the latest.
+ */
+class FakeCredentials implements LaunchCredentials {
+  private n = 0;
+  private instances = 0;
+  readonly launches = new Map<
+    string,
+    { line: string; seat: string; resume: string | null; state: string }
+  >();
+  /** The seat's current session (the last bound), and its latest launch. */
+  readonly current = new Map<string, string>();
+  readonly latest = new Map<string, string>();
+  readonly failures: [string, string][] = [];
+  issueLaunchCredential(line: string, seat: string, resume: { sessionId: string } | null) {
+    const k = `${line}/${seat}`;
+    if (resume !== null && this.current.get(k) !== resume.sessionId) {
+      throw new Error(`cannot resume ${resume.sessionId}`);
+    }
+    const launch = `L${++this.n}`;
+    this.launches.set(launch, { line, seat, resume: resume?.sessionId ?? null, state: "pending" });
+    this.latest.set(k, launch);
+    return { credential: resume === null ? `bt1.secret${this.n}` : null, launch };
+  }
+  bindStarted(launch: string, started: { sessionId: string }) {
+    const l = this.launches.get(launch);
+    if (l === undefined || l.state === "failed") throw new Error(`launch ${launch} cannot start`);
+    const k = `${l.line}/${l.seat}`;
+    if (this.latest.get(k) !== launch) throw new Error(`launch ${launch} is not the latest`);
+    l.state = "started";
+    this.current.set(k, started.sessionId);
+    return { instance: `1.${++this.instances}` };
+  }
+  failLaunch(launch: string, reason: "failed" | "timeout" | "adapter_gone") {
+    const l = this.launches.get(launch);
+    if (l === undefined || l.state !== "pending") return;
+    l.state = reason === "failed" ? "failed" : "orphaned";
+    this.failures.push([launch, reason]);
+  }
+}
+
+function home(t: TestContext): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bld-")));
+  chmodSync(dir, 0o700);
+  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  t.after(() => removeTree(dir));
+  return dir;
+}
+
+const seat = (name: string, over: Record<string, unknown> = {}) => ({
+  line: "default",
+  name,
+  kind: "claude-code",
+  run: "always",
+  restart: "permanent",
+  start: { argv: ["claude", "--x"], cwd: "/srv/app", prompt: "You are dev.", env: { A: "1" } },
+  ...over,
+});
+
+function writeConfig(dir: string, doc: unknown): void {
+  writeFileSync(join(dir, "config.json"), typeof doc === "string" ? doc : JSON.stringify(doc), {
+    mode: 0o600,
+  });
+}
+
+interface World {
+  dir: string;
+  store: Store;
+  clock: Clock;
+  adapters: FakeAdapters;
+  credentials: FakeCredentials;
+  events: () => RunEvent[];
+  /** A launcher over this world; a second one stands for a restarted local process. */
+  launcher: (over?: Partial<LauncherOptions>) => Launcher;
+}
+
+function world(t: TestContext, config: unknown): World {
+  const dir = home(t);
+  writeConfig(dir, config);
+  const clock = new Clock();
+  const store = Store.open(join(dir, "local.db"), { now: () => clock.now });
+  t.after(() => store.close());
+  const { config: cs, rules } = openFileStores(
+    dir,
+    store,
+    () => {},
+    () => new Date(clock.now),
+  );
+  const adapters = new FakeAdapters();
+  const credentials = new FakeCredentials();
+  const launchers: Launcher[] = [];
+  t.after(() => {
+    for (const l of launchers) l.stop();
+  });
+  return {
+    dir,
+    store,
+    clock,
+    adapters,
+    credentials,
+    events: () => store.events().filter((e) => e.type !== "files"),
+    launcher: (over = {}) => {
+      const l = new Launcher({
+        config: cs,
+        rules,
+        records: store.launcher,
+        credentials,
+        adapters,
+        record: (e) => store.appendEvent(e),
+        socket: join(dir, "local.sock"),
+        env: { HOME: "/home/test", PATH: "/usr/bin", SECRET_OF_THE_SHELL: "x" },
+        now: () => clock.now,
+        random: () => 0.5,
+        timers: clock,
+        ...over,
+      });
+      launchers.push(l);
+      l.start();
+      return l;
+    },
+  };
+}
+
+const ONE = { version: 1, seats: [seat("dev")] };
+
+/** Reports the last launch started as session `sid`. */
+function startLast(w: World, l: Launcher, sid = "s-1") {
+  return l.started({
+    launch: w.adapters.last().launch,
+    host: "claude-code",
+    session_id: sid,
+    pid: 4242,
+  });
+}
+
+/** Moves the clock to the end of the seat's backoff, so its next launch goes out. */
+function afterBackoff(w: World, l: Launcher, seat = "dev"): void {
+  const r = l.reason("default", seat);
+  assert.ok(r?.code === "backoff", `in backoff: ${JSON.stringify(r)}`);
+  w.clock.advance(r.until - w.clock.now);
+}
+
+// Fails if the first launch is not sent, its environment leaks the local process's other
+// variables or lacks the integration variables, its start is not charged, or started does not
+// bind the credential, record the session and write the run log.
+test("first start: the launch event, a fresh credential, usage charged, started recorded", (t) => {
+  const w = world(t, ONE);
+  const charged: string[] = [];
+  const l = w.launcher({ usage: { chargeStart: (line, s) => charged.push(`${line}/${s}`) } });
+  assert.equal(w.adapters.launches.length, 1);
+  const ev = w.adapters.last();
+  assert.equal(ev.resume, null);
+  assert.deepEqual(ev.start.argv, ["claude", "--x"]);
+  assert.equal(ev.start.prompt, "You are dev.");
+  assert.deepEqual(
+    { ...ev.start.env },
+    {
+      HOME: "/home/test",
+      PATH: "/usr/bin",
+      A: "1",
+      BATOLIN: "1",
+      BATOLIN_LINE: "default",
+      BATOLIN_SEAT: "dev",
+      BATOLIN_SOCKET: join(w.dir, "local.sock"),
+      BATOLIN_CREDENTIAL: "bt1.secret1",
+    },
+  );
+  assert.deepEqual(charged, ["default/dev"]);
+  assert.deepEqual(startLast(w, l), { instance: "1.1" });
+  assert.equal(w.store.launcher.seat("default", "dev").lastSession?.session_id, "s-1");
+  assert.deepEqual(w.events(), [
+    {
+      ts: new Date(T0).toISOString(),
+      type: "started",
+      line: "default",
+      seat: "dev",
+      reason: "instance 1.1",
+    },
+  ]);
+  w.clock.advance(120_000);
+  assert.equal(w.adapters.launches.length, 1, "running: nothing more is launched");
+});
+
+// Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is
+// not counted as a restart.
+test("a crash: abnormal exit, backoff, then a resume counted as a restart", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  assert.equal(w.adapters.launches.length, 1, "inside the backoff");
+  assert.equal(l.reason("default", "dev")?.code, "backoff");
+  w.clock.advance(BACKOFF.initialMs);
+  assert.equal(w.adapters.launches.length, 2);
+  const ev = w.adapters.last();
+  assert.equal(ev.resume, "s-1");
+  assert.equal(
+    ev.start.env["BATOLIN_CREDENTIAL"],
+    undefined,
+    "a resume keeps the session's credential",
+  );
+  assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 1);
+  assert.deepEqual(
+    w.events().map((e) => [e.type, e.reason]),
+    [
+      ["started", "instance 1.1"],
+      ["exited", "instance 1.1 exited without batolin stopping it"],
+    ],
+  );
+});
+
+/** Crashes the seat's instance right after every start, `n` times. */
+function crashLoop(w: World, l: Launcher, n: number): void {
+  for (let i = 0; i < n; i++) {
+    const r = startLast(w, l, "s-1");
+    l.exited({ line: "default", seat: "dev", instance: r.instance });
+    if (l.reason("default", "dev")?.code === "backoff") afterBackoff(w, l);
+  }
+}
+
+// Fails if a restarted local process forgets the restarts in the window (Q4) or the failed
+// state, or seat clear leaves the history that would fail it again at once.
+test("the window limit survives a restart of the local process; failed persists; clear resets it", (t) => {
+  const w = world(t, ONE);
+  const first = w.launcher();
+  crashLoop(w, first, 3);
+  first.stop();
+  const second = w.launcher(); // the local process restarted
+  crashLoop(w, second, 3);
+  assert.equal(second.reason("default", "dev"), null);
+  assert.deepEqual(w.store.launcher.seat("default", "dev").failed, {
+    code: "too_many_restarts",
+    restarts: 5,
+    window_ms: BACKOFF.windowMs,
+  });
+  const failed = w.events().filter((e) => e.type === "failed");
+  assert.deepEqual(
+    failed.map((e) => e.reason),
+    [
+      "the local process restarted before the launch started", // left out by the first one
+      "restarted 5 times within 10 minutes",
+    ],
+  );
+  const launched = w.adapters.launches.length;
+  second.stop();
+  const third = w.launcher();
+  w.clock.advance(60 * 60_000);
+  assert.equal(w.adapters.launches.length, launched, "failed: nothing is started");
+  third.clearSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, launched + 1);
+  assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
+});
+
+// Fails if a limit is exceeded, the degraded event carries a line or repeats while the limit
+// still holds, or a held-back seat is never started once a slot frees.
+test("the shared limits: launches held back, degraded once without a line, started later", (t) => {
+  const w = world(t, {
+    version: 1,
+    seats: [seat("a"), seat("b")],
+    launcher: { max_instances: 1 },
+  });
+  const l = w.launcher();
+  assert.equal(w.adapters.launches.length, 1);
+  const held = w.adapters.last().seat === "a" ? "b" : "a";
+  const r = startLast(w, l);
+  assert.equal(l.reason("default", held)?.code, "limit_instances");
+  w.clock.advance(120_000);
+  assert.deepEqual(
+    w.events().filter((e) => e.type === "degraded"),
+    [{ ts: new Date(T0).toISOString(), type: "degraded", reason: "launcher_instances" }],
+  );
+  // The running one is stopped by a person: the slot frees and the other one starts.
+  l.pauseSeat("default", w.adapters.last().seat);
+  l.exited({ line: "default", seat: w.adapters.last().seat, instance: r.instance });
+  assert.equal(w.adapters.last().seat, held);
+});
+
+test("the starts-per-hour limit: degraded launcher_starts, and the next start when it frees", (t) => {
+  const w = world(t, { version: 1, seats: [seat("a")], launcher: { starts_per_hour: 2 } });
+  const l = w.launcher();
+  for (let i = 0; i < 2; i++) {
+    const r = startLast(w, l, "s-1");
+    l.exited({ line: "default", seat: "a", instance: r.instance });
+    afterBackoff(w, l, "a");
+  }
+  assert.equal(w.adapters.launches.length, 2);
+  assert.equal(l.reason("default", "a")?.code, "limit_starts_per_hour");
+  w.clock.advance(10 * 60_000); // rechecks while the limit holds
+  assert.deepEqual(
+    w
+      .events()
+      .filter((e) => e.type === "degraded")
+      .map((e) => [e.reason, e.line]),
+    [["launcher_starts", undefined]],
+  );
+  w.clock.advance(T0 + 60 * 60_000 - w.clock.now);
+  assert.equal(w.adapters.launches.length, 3, "an hour after the first start");
+});
+
+// Fails if a launch is sent with no adapter online, or the wait counts as a failure (backoff).
+test("no adapter online: nothing sent, reported; once it is online, a first start, not a restart", (t) => {
+  const w = world(t, ONE);
+  w.adapters.up.clear();
+  const l = w.launcher();
+  w.clock.advance(10 * 60_000);
+  assert.equal(w.adapters.launches.length, 0);
+  assert.deepEqual(l.reason("default", "dev"), { code: "no_adapter", kind: "claude-code" });
+  w.adapters.up.add("claude-code");
+  l.poke();
+  assert.equal(w.adapters.launches.length, 1);
+  assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
+});
+
+// Fails if a failed resume is tried again, or a failure is not a failure (credential, backoff,
+// run log).
+test("a resume that fails: the next launch starts afresh; failures count towards the backoff", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(BACKOFF.initialMs);
+  const resume = w.adapters.last();
+  assert.equal(resume.resume, "s-1");
+  l.failed({ launch: resume.launch, reason: "no such session" });
+  assert.deepEqual(w.credentials.failures, [[resume.launch, "failed"]]);
+  assert.equal(w.adapters.launches.length, 2, "backoff after the failure");
+  afterBackoff(w, l);
+  const fresh = w.adapters.last();
+  assert.equal(fresh.resume, null);
+  assert.match(fresh.start.env["BATOLIN_CREDENTIAL"] ?? "", /^bt1\./);
+  assert.deepEqual(
+    w
+      .events()
+      .filter((e) => e.type === "failed")
+      .map((e) => e.reason),
+    ["launch failed: no such session"],
+  );
+});
+
+// Fails if a launch with no result never times out, or the timeout does not fail it through
+// the credentials (orphaning it, B4b) and the backoff.
+test("a launch with no result times out after launch_timeout_seconds", (t) => {
+  const w = world(t, { ...ONE, launcher: { launch_timeout_seconds: 30 } });
+  const l = w.launcher();
+  const first = w.adapters.last();
+  w.clock.advance(29_999);
+  assert.deepEqual(w.credentials.failures, []);
+  w.clock.advance(1);
+  assert.deepEqual(w.credentials.failures, [[first.launch, "timeout"]]);
+  assert.equal(l.reason("default", "dev")?.code, "backoff");
+  // A late started for that launch is still bound while it is the latest (B4b).
+  assert.deepEqual(startLast(w, l), { instance: "1.1" });
+  w.clock.advance(BACKOFF.maxMs);
+  assert.equal(w.adapters.launches.length, 1, "it runs now: no second launch");
+});
+
+// Fails if a late started for a launch that is no longer the seat's latest is accepted.
+test("a late started for an earlier launch is refused once a newer launch was sent", (t) => {
+  const w = world(t, { ...ONE, launcher: { launch_timeout_seconds: 5 } });
+  const l = w.launcher();
+  const first = w.adapters.last();
+  w.clock.advance(5_000 + BACKOFF.initialMs);
+  assert.equal(w.adapters.launches.length, 2);
+  assert.throws(
+    () => l.started({ launch: first.launch, host: "claude-code", session_id: "late", pid: 1 }),
+    /not the latest/,
+  );
+});
+
+// Fails if the adapter leaving does not fail its pending launches.
+test("the adapter goes away: its launches with no result fail", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const first = w.adapters.last();
+  w.adapters.up.clear();
+  l.adapterGone("claude-code");
+  assert.deepEqual(w.credentials.failures, [[first.launch, "adapter_gone"]]);
+  assert.match(w.events().at(-1)?.reason ?? "", /adapter went away/);
+});
+
+// Fails if a seat removed from the configuration is stopped in the middle of a turn, not
+// stopped once idle, or its stop is taken for an abnormal exit.
+test("a seat removed from the configuration is stopped once idle, and that exit is normal", (t) => {
+  const w = world(t, ONE);
+  let idle = false;
+  const l = w.launcher({ idle: { isIdle: () => idle } });
+  startLast(w, l);
+  writeConfig(w.dir, { version: 1, seats: [] });
+  l.poke();
+  assert.deepEqual(w.adapters.stops, []);
+  assert.equal(l.reason("default", "dev")?.code, "stop_when_idle");
+  idle = true;
+  l.poke();
+  l.poke();
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance: "1.1" }], "once");
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  assert.deepEqual(w.store.launcher.seat("default", "dev").lastExit, {
+    at: w.clock.now,
+    abnormal: false,
+  });
+  assert.match(w.events().at(-1)?.reason ?? "", /stopped by batolin/);
+});
+
+// Fails if an instance batolin did not start is stopped or replaced, or an exit report for it
+// is taken as one of ours.
+test("an instance batolin did not start is never stopped or replaced", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher({
+    idle: { isIdle: () => true },
+    claimed: { current: () => "1.9" },
+  });
+  assert.equal(w.adapters.launches.length, 0, "the seat has an instance");
+  writeConfig(w.dir, { version: 1, seats: [] });
+  l.poke();
+  assert.deepEqual(w.adapters.stops, []);
+  l.exited({ line: "default", seat: "dev", instance: "1.9" });
+  assert.deepEqual(w.events(), []);
+});
+
+// Fails if the launcher starts anything while the configuration or a line's rules have no
+// valid version.
+test("nothing starts while config.json or the line's rules have no valid version", (t) => {
+  const broken = world(t, '{"version": 1, "seats": [}');
+  broken.launcher();
+  broken.clock.advance(5 * 60_000);
+  assert.equal(broken.adapters.launches.length, 0);
+
+  const w = world(t, ONE);
+  writeFileSync(join(w.dir, "rules", "default.json"), '{"version": 1, "nope": 1}', { mode: 0o600 });
+  const l = w.launcher();
+  assert.equal(w.adapters.launches.length, 0);
+  assert.equal(l.reason("default", "dev")?.code, "rules_invalid");
+});
+
+// Fails if seat stop does not stop the instance and hold further starts, or seat start counts
+// as a restart.
+test("seat stop pauses and stops; seat start starts it again, not as a restart", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.pauseSeat("default", "dev");
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance: "1.1" }]);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  w.clock.advance(30 * 60_000);
+  assert.equal(w.adapters.launches.length, 1);
+  assert.equal(l.reason("default", "dev")?.code, "paused");
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, 2, "at once, no backoff");
+  assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
+});
+
+// Fails if a launch an earlier local process left without a result stays pending (blocking the
+// seat forever) instead of counting as a failure.
+test("a launch left pending by an earlier local process is a failure at startup", (t) => {
+  const w = world(t, ONE);
+  const first = w.launcher();
+  const pending = w.adapters.last();
+  first.stop();
+  w.launcher();
+  assert.deepEqual(w.credentials.failures, [[pending.launch, "adapter_gone"]]);
+  assert.equal(w.store.launcher.launch(pending.launch)?.result, "adapter_gone");
+  assert.equal(w.adapters.launches.length, 1, "in backoff after the failure");
+});
+
+// Fails if an on_message seat starts without a wakeable message.
+test("an on_message seat starts only when a message can wake it", (t) => {
+  const w = world(t, { version: 1, seats: [seat("dev", { run: "on_message" })] });
+  let wake = false;
+  const l = w.launcher({ wake: { canWake: () => wake } });
+  assert.equal(w.adapters.launches.length, 0);
+  assert.equal(l.reason("default", "dev")?.code, "waiting_for_message");
+  wake = true;
+  l.poke();
+  assert.equal(w.adapters.launches.length, 1);
+});
+
+// Fails if seat clear keeps the restarts that failed the seat: one more crash would fail it again
+// at once instead of backing off.
+test("seat clear inside the window: the next crash backs off instead of failing again", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  crashLoop(w, l, 6);
+  assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
+  l.clearSeat("default", "dev");
+  const r = startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: r.instance });
+  assert.equal(w.store.launcher.seat("default", "dev").failed, null);
+  assert.deepEqual(l.reason("default", "dev"), {
+    code: "backoff",
+    until: w.clock.now + BACKOFF.initialMs,
+    restarts: 0,
+  });
+});
+
+// Fails if a changed start that never comes up is launched again and again as "the first start
+// after start changed": no backoff, never failed (review of !29, finding 1).
+test("a changed start that keeps failing backs off and fails like any other", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  writeConfig(w.dir, {
+    version: 1,
+    seats: [seat("dev", { start: { argv: ["broken"], cwd: "/srv/app" } })],
+  });
+  afterBackoff(w, l);
+  for (let i = 0; i < 10 && w.store.launcher.seat("default", "dev").failed === null; i++) {
+    const ev = w.adapters.last();
+    assert.equal(ev.start.argv[0], "broken");
+    l.failed({ launch: ev.launch, reason: "cannot start" });
+    if (l.reason("default", "dev")?.code === "backoff") afterBackoff(w, l);
+  }
+  assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
+  // The first launch after the change was not a restart; the five after it were.
+  assert.equal(w.adapters.launches.length, 1 + 1 + 5);
+});
+
+// Fails if seat stop while the launch is out leaves the instance running once it starts
+// (finding 2).
+test("seat stop while the launch is out: the instance is stopped once it starts", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  l.pauseSeat("default", "dev");
+  assert.deepEqual(w.adapters.stops, []);
+  startLast(w, l);
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance: "1.1" }]);
+});
+
+// Fails if a stop is pushed to an offline adapter (and so lost), or a recorded stop is never
+// pushed again: after the adapter comes back, or after the local process restarts (finding 3).
+test("a stop is pushed while the adapter is online, and again after a restart of either", (t) => {
+  const w = world(t, ONE);
+  const first = w.launcher();
+  startLast(w, first);
+  w.adapters.up.clear();
+  first.pauseSeat("default", "dev");
+  assert.deepEqual(w.adapters.stops, [], "no adapter online");
+  w.adapters.up.add("claude-code");
+  first.poke();
+  first.poke();
+  assert.equal(w.adapters.stops.length, 1, "pushed once the adapter is back, once");
+  first.adapterGone("claude-code");
+  first.poke();
+  assert.equal(w.adapters.stops.length, 2, "the adapter came back: pushed again");
+  first.stop();
+  w.launcher(); // the local process restarted with the stop recorded and the instance running
+  assert.equal(w.adapters.stops.length, 3);
+  const exit = w.launcher();
+  exit.exited({ line: "default", seat: "dev", instance: "1.1" });
+  assert.deepEqual(w.store.launcher.seat("default", "dev").lastExit, {
+    at: w.clock.now,
+    abnormal: false,
+  });
+});
+
+// Fails if degraded is written again while the limit still holds, just because a plan had no
+// seat waiting on it (finding 4).
+test("degraded is written once while the instance limit holds, through backoffs and swaps", (t) => {
+  const w = world(t, { version: 1, seats: [seat("a"), seat("b")], launcher: { max_instances: 1 } });
+  const l = w.launcher();
+  let r = startLast(w, l, "s-0");
+  for (let i = 1; i <= 5; i++) {
+    const crashed = w.adapters.last().seat;
+    const sent = w.adapters.launches.length;
+    l.exited({ line: "default", seat: crashed, instance: r.instance });
+    // The other seat takes the slot at once; the one that crashed backs off, then waits for it.
+    assert.equal(w.adapters.launches.length, sent + 1);
+    assert.notEqual(w.adapters.last().seat, crashed);
+    r = startLast(w, l, `s-${i}`);
+    w.clock.advance(BACKOFF.maxMs);
+    assert.equal(l.reason("default", crashed)?.code, "limit_instances");
+  }
+  assert.equal(w.events().filter((e) => e.type === "degraded").length, 1);
+});
+
+// Fails if stop() leaves a launch timer that fails the launch later.
+test("stop() clears the launch timers", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  l.stop();
+  w.clock.advance(5 * 60_000);
+  assert.deepEqual(w.credentials.failures, []);
+});
+
+// Fails if a failed report for a launch that already started is acted on.
+test("a failed report for a launch that already started is ignored", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.failed({ launch: w.adapters.last().launch, reason: "late" });
+  assert.deepEqual(w.credentials.failures, []);
+  assert.equal(w.store.launcher.seat("default", "dev").lastExit, null);
+  assert.equal(w.events().filter((e) => e.type === "failed").length, 0);
+});
+
+// Fails if a launch cut short by the adapter going away marks its resume as failed: the session
+// is resumed again, not replaced by a fresh start.
+test("a resume cut short by the adapter going away is tried again", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  afterBackoff(w, l);
+  assert.equal(w.adapters.last().resume, "s-1");
+  l.adapterGone("claude-code");
+  afterBackoff(w, l);
+  assert.equal(w.adapters.last().resume, "s-1");
+});
+
+// Fails if a stop recorded but never pushed (the adapter was offline) is not pushed after a
+// restart of the local process, when nothing else would push it: the seat was removed from the
+// configuration and its instance is not idle now.
+test("a stop recorded while the adapter was offline is pushed after a restart, idle or not", (t) => {
+  const w = world(t, ONE);
+  const first = w.launcher({ idle: { isIdle: () => true } });
+  startLast(w, first);
+  w.adapters.up.clear();
+  writeConfig(w.dir, { version: 1, seats: [] });
+  first.poke();
+  assert.deepEqual(w.adapters.stops, []);
+  first.stop();
+  w.adapters.up.add("claude-code");
+  w.launcher(); // not idle now: the planner would wait, the recorded stop does not
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance: "1.1" }]);
+});
+
+// Fails if degraded launcher_starts is written again while the hour is still full, just because
+// a plan had no seat waiting on it.
+test("degraded launcher_starts is written once while the hour stays full", (t) => {
+  const w = world(t, { version: 1, seats: [seat("a")], launcher: { starts_per_hour: 1 } });
+  const l = w.launcher();
+  const r = startLast(w, l);
+  l.exited({ line: "default", seat: "a", instance: r.instance });
+  afterBackoff(w, l, "a");
+  assert.equal(l.reason("default", "a")?.code, "limit_starts_per_hour");
+  l.pauseSeat("default", "a"); // nothing waits on the limit now
+  l.resumeSeat("default", "a");
+  assert.equal(l.reason("default", "a")?.code, "limit_starts_per_hour");
+  assert.equal(w.events().filter((e) => e.type === "degraded").length, 1);
+});
+
+// Fails if the driver does not work with the identities' real launch credentials (B4b, !26):
+// the credential put in the environment must verify for the seat, started must bind the
+// instance to the session, a resume must carry no credential, and a superseded launch must not
+// start.
+test("with the real launch credentials of the identities", (t) => {
+  const w = world(t, { ...ONE, launcher: { launch_timeout_seconds: 5 } });
+  const ids = w.store.identities;
+  const l = w.launcher({ credentials: ids });
+  const fresh = w.adapters.last();
+  const credential = fresh.start.env["BATOLIN_CREDENTIAL"] ?? "";
+  assert.deepEqual(
+    { ...ids.verifyCredential(credential), id: undefined },
+    { id: undefined, kind: "seat", line: "default", name: "dev" },
+  );
+  const { instance } = startLast(w, l, "s-1");
+  const bound = ids.seat("default", "dev");
+  assert.equal(bound?.registeredBy, "declared");
+  assert.equal(bound?.instance?.sessionId, "s-1");
+  assert.equal(`1.${bound?.instance?.seq}`, instance);
+
+  l.exited({ line: "default", seat: "dev", instance });
+  afterBackoff(w, l);
+  const resume = w.adapters.last();
+  assert.equal(resume.resume, "s-1");
+  assert.equal(resume.start.env["BATOLIN_CREDENTIAL"], undefined);
+  assert.ok(ids.verifyCredential(credential), "the session keeps its credential");
+
+  // The resume never answers; the next launch supersedes it, and its late started is refused.
+  w.clock.advance(5_000);
+  afterBackoff(w, l);
+  assert.notEqual(w.adapters.last().launch, resume.launch);
+  assert.equal(w.adapters.last().resume, null, "the resume that timed out is not tried again");
+  assert.throws(() =>
+    l.started({ launch: resume.launch, host: "claude-code", session_id: "s-1", pid: 1 }),
+  );
+});
+
+// Fails if the local process does not run the launcher over its own files and store, or the
+// launcher launches anything with no adapter online (until B6), or stopping the local process
+// leaves the launcher running over a closed store.
+test("the local process runs the launcher: with no adapter online, declared seats wait", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeConfig(sb.home, ONE);
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const noAdapter = { code: "no_adapter", kind: "claude-code" };
+  assert.deepEqual(local.launcher?.reason("default", "dev"), noAdapter);
+  assert.deepEqual(local.store?.launcher.active(), []);
+  assert.equal(local.store?.identities.seat("default", "dev"), null, "no launch credential issued");
+  // A new config.json is planned as soon as anything reads it, not at the next recheck.
+  writeConfig(sb.home, { version: 1, seats: [seat("dev"), seat("ops")] });
+  local.rules?.view("default");
+  assert.deepEqual(local.launcher?.reason("default", "ops"), noAdapter);
+  local.stop();
+  local.launcher?.poke(); // after stop: does nothing, and does not touch the closed store
+});
+
+// Fails if the local process's launcher does not take its launch credentials from the store's
+// identities (B4b), or its BATOLIN_SOCKET from the data directory: visible once an adapter is
+// online (B6), so checked here with one.
+test("the local process's launcher issues credentials from the store's identities", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeConfig(sb.home, ONE);
+  const adapters = new FakeAdapters();
+  const local = inProcessWithStore(t, sb, (store) =>
+    localParts(sb.paths, store, () => {}, adapters),
+  );
+  await local.start(identity(sb.home));
+  const env = adapters.last().start.env;
+  assert.equal(env["BATOLIN_SOCKET"], sb.paths.socket);
+  assert.equal(
+    local.store?.identities.verifyCredential(env["BATOLIN_CREDENTIAL"] ?? "")?.name,
+    "dev",
+  );
+});

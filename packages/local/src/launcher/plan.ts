@@ -46,6 +46,8 @@ export function startFingerprint(kind: string, start: StartLike): string {
 export interface SeatSpec {
   line: string;
   name: string;
+  /** The host (4.15 `kind`): a launch needs an adapter of this kind online (4.14). */
+  kind: string;
   run: Run;
   restart: Restart;
   /** startFingerprint of its start; null when run is manual and no start is written. */
@@ -78,6 +80,12 @@ export interface Current {
 export interface History {
   /** The last session batolin launched for this seat, and the start it was launched with. */
   lastSession: { session_id: string; start: string } | null;
+  /**
+   * The start fingerprint of the last launch sent for this seat, whether or not it started.
+   * "The first start after start changed" is judged against it, so the exception applies once:
+   * a changed start that never comes up is restarted under backoff like any other.
+   */
+  lastLaunchStart: string | null;
   /** A resume of this session failed: the next launch starts afresh (4.8). */
   resumeFailed: string | null;
   /** The last exit of our instance not followed by a launch yet. */
@@ -91,6 +99,7 @@ export interface History {
 
 export const EMPTY_HISTORY: History = {
   lastSession: null,
+  lastLaunchStart: null,
   resumeFailed: null,
   lastExit: null,
   restarts: [],
@@ -137,6 +146,11 @@ export interface PlanInput {
   rulesInvalid: (line: string) => boolean;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
+  /**
+   * Whether an adapter of this host kind is online (4.14): without one no launch is sent, the
+   * seat stays stopped with the reason, and it does not count towards its backoff.
+   */
+  hostReady: (kind: string) => boolean;
 }
 
 // ---- outputs ----
@@ -150,6 +164,8 @@ export type Reason =
   | { code: "backoff"; until: number; restarts: number }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
+  /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
+  | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: number }
   /** Q1: its declared start changed; it takes effect at the next start. */
@@ -231,8 +247,8 @@ function wanted(seat: SeatInput): { want: boolean; restart: boolean; waiting?: R
   const exit = seat.history.lastExit;
   const abnormal = exit?.abnormal === true;
   // Whether starting again now is a restart (see RESTART_AFTER_NORMAL_EXIT_COUNTS).
-  const startChanged =
-    seat.history.lastSession !== null && seat.history.lastSession.start !== spec.start;
+  const lastStart = seat.history.lastLaunchStart ?? seat.history.lastSession?.start ?? null;
+  const startChanged = lastStart !== null && lastStart !== spec.start;
   const restart = exit !== null && !startChanged && (abnormal || RESTART_AFTER_NORMAL_EXIT_COUNTS);
   if (spec.run === "manual") return { want: false, restart: false };
   if (spec.run === "on_message") {
@@ -283,6 +299,18 @@ export function plan(input: PlanInput): Plan {
       } else if (cur.phase === "running") {
         report(seat, { code: "stop_when_idle" });
       }
+      continue;
+    }
+    // Paused by `batolin seat stop`: our instance is stopped, including one whose launch was
+    // still out when the seat was paused (4.8).
+    if (seat.control.paused && cur.ours && cur.phase === "running") {
+      actions.push({
+        kind: "stop",
+        line: seat.line,
+        seat: seat.name,
+        instance: cur.instance,
+        reason: { code: "paused" },
+      });
       continue;
     }
     // Run became manual: it runs on, and is not started again once it ends (Q2).
@@ -363,6 +391,10 @@ export function plan(input: PlanInput): Plan {
         seat: seat.name,
         reason: { code: "requires_missing", path: missing },
       });
+      continue;
+    }
+    if (!input.hostReady(seat.spec.kind)) {
+      report(seat, { code: "no_adapter", kind: seat.spec.kind });
       continue;
     }
     candidates.push({ seat, restart: w.restart });

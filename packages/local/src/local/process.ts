@@ -9,6 +9,7 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
@@ -40,6 +41,8 @@ export class LocalProcess {
   readonly callers: Callers;
   /** The rules (B3b); null for in-process test instances that do not load them. */
   readonly rules: RulesStore | null;
+  /** The launcher; null for in-process test instances that do not run one. */
+  readonly launcher: Launcher | null;
 
   /**
    * `extra` replaces the policy, host sessions or process snapshots, and adds request and
@@ -55,6 +58,7 @@ export class LocalProcess {
     this.log = log;
     this.store = store;
     this.rules = extra.rules ?? null;
+    this.launcher = extra.launcher ?? null;
     let net: Connections | null = null;
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -110,9 +114,11 @@ export class LocalProcess {
       throw err;
     }
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    this.launcher?.start();
   }
 
   stop(): void {
+    this.launcher?.stop();
     this.net.close();
     this.store?.close();
     tryUnlink(SOCKET_NAME); // relative: the directory this process bound in
@@ -139,6 +145,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
+  /** The launcher (4.8): started with the local process, stopped before the store closes. */
+  launcher: Launcher;
 }
 
 /**
@@ -169,9 +177,12 @@ export function openFileStores(
   store: Store,
   log: (line: string) => void,
   now: () => Date = () => new Date(),
+  changed: () => void = () => {},
 ): { config: ConfigStore; rules: RulesStore } {
-  const onState = (e: FilesEvent) =>
+  const onState = (e: FilesEvent) => {
     store.appendEvent({ ts: now().toISOString(), type: "files", ...e });
+    changed();
+  };
   const adoption = adoptionFile(home);
   const config = new ConfigStore({ home, adoption, now, log, onState });
   const rules = new RulesStore({
@@ -201,6 +212,48 @@ export function fileParts(stores: {
       (config.view().config?.launcher.launch_timeout_seconds ??
         CONFIG_DEFAULTS.launcher.launch_timeout_seconds) * 1000,
   };
+}
+
+/**
+ * The launcher of the local process (4.8), over the file stores and the store: launch
+ * credentials from the identities (B4b), the run log, and the adapters' side, which until B6
+ * has no adapter online (declared seats are reported with no_adapter).
+ */
+export function openLauncher(
+  paths: Paths,
+  store: Store,
+  stores: { config: ConfigStore; rules: RulesStore },
+  log: (line: string) => void,
+  adapters: AdapterPort = NO_ADAPTERS,
+): Launcher {
+  return new Launcher({
+    config: stores.config,
+    rules: stores.rules,
+    records: store.launcher,
+    credentials: store.identities,
+    adapters,
+    record: (event) => store.appendEvent(event),
+    socket: paths.socket,
+    env: process.env,
+    log,
+  });
+}
+
+/**
+ * What the local process is built from over its data directory: the file stores, what the
+ * callers take from them, and the launcher, which plans again whenever config.json or a rules
+ * file changes its adoption state (4.8).
+ */
+export function localParts(
+  paths: Paths,
+  store: Store,
+  log: (line: string) => void,
+  adapters: AdapterPort = NO_ADAPTERS,
+): Pick<Registry, "rules" | "policy" | "configInvalid" | "launchTimeoutMs" | "launcher"> {
+  let launcher: Launcher | null = null;
+  const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
+  launcher = openLauncher(paths, store, stores, log, adapters);
+  return { ...fileParts(stores), launcher };
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {
@@ -257,8 +310,12 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  const stores = openFileStores(paths.home, store, (line) => log.write(line));
-  const local = new LocalProcess(paths, log, fileParts(stores), store);
+  const local = new LocalProcess(
+    paths,
+    log,
+    localParts(paths, store, (l) => log.write(l)),
+    store,
+  );
   try {
     await local.start(checked);
   } catch (err) {

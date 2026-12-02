@@ -1,0 +1,718 @@
+// The launcher's driver (specification 4.8, 4.14): feeds the planner from the local
+// configuration, the rules, the store and the adapters, carries its actions out through the
+// adapter interface, and records what happens to every launch. The adapter side of the
+// interface (B6) and the identities' launch credentials (B4b) are injected.
+//
+// Planning runs when the launcher starts, on a timer (launcher.recheck_seconds, and sooner when
+// a backoff or a limit ends), when an adapter reports a result, and on poke() (a change of the
+// local configuration or the rules, an adapter coming online, a wakeable message). It is never
+// re-entered: a trigger while planning plans once more afterwards.
+
+import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
+import type { RunEvent } from "../local/store/store.ts";
+import type { Config, DeclaredSeat } from "../protocol/config.ts";
+import { instanceEnv } from "../protocol/config.ts";
+import {
+  type Action,
+  type Current,
+  HOUR_MS,
+  plan,
+  type Reason,
+  type SeatInput,
+  type SeatSpec,
+  startFingerprint,
+} from "./plan.ts";
+
+// ---- the adapter interface (B6 implements it) ----
+
+/** 4.14's `launch` event, without the stream: `start.env` is assembled (4.11). */
+export interface LaunchEvent {
+  launch: string;
+  line: string;
+  seat: string;
+  start: {
+    argv: string[];
+    cwd: string;
+    permission_mode: string | null;
+    prompt: string | null;
+    env: Record<string, string>;
+  };
+  /** The session to resume, or null for a fresh start. */
+  resume: string | null;
+}
+
+/** An instance to stop; B6 adds session_id, pid and host_env (4.14 `stop`). */
+export interface InstanceRef {
+  line: string;
+  seat: string;
+  instance: string;
+}
+
+/** What the local process asks of the adapters (B6). */
+export interface AdapterPort {
+  /** Whether an adapter of this host kind is online (B4's adapter slots). */
+  online(kind: string): boolean;
+  /** Pushes a `launch` event to the adapter of this kind. */
+  launch(kind: string, event: LaunchEvent): void;
+  /** Pushes a `stop` event to the adapter of this kind. */
+  stop(kind: string, ref: InstanceRef): void;
+}
+
+/**
+ * No adapter online for any host (until B6 provides the adapters' side): declared seats are
+ * reported with no_adapter, and nothing is launched or stopped.
+ */
+export const NO_ADAPTERS: AdapterPort = {
+  online: () => false,
+  launch: (kind) => {
+    throw new Error(`no ${kind} adapter online`);
+  },
+  stop: () => {},
+};
+
+/** 4.14 `adapter.started`, with the host kind of the adapter that reported it. */
+export interface StartedReport {
+  launch: string;
+  host: string;
+  session_id: string;
+  pid: number;
+  /** The host process's start time from the process table, when known. */
+  start?: string | null;
+  capabilities?: { push: string[]; take: string[]; confirms: boolean };
+}
+
+/** What the adapters report back (B6 calls these on the launcher). */
+export interface AdapterListener {
+  /** 4.14 `adapter.started`. Throws when the launch cannot be bound (B4b refuses it). */
+  started(report: StartedReport): { instance: string };
+  /** 4.14 `adapter.failed`. */
+  failed(report: { launch: string; reason: string }): void;
+  /** 4.14 `adapter.exited`. */
+  exited(report: InstanceRef): void;
+  /** The adapter of this kind went away: its launches with no result have failed. */
+  adapterGone(kind: string): void;
+}
+
+/** The identities' launch credentials (B4b, store.identities), with the semantics !26 settled. */
+export interface LaunchCredentials {
+  /**
+   * A fresh start returns a new credential (the seat's earlier ones are revoked); a resume
+   * returns none, the session keeps the one bound to it, and throws unless the session is the
+   * seat's current one.
+   */
+  issueLaunchCredential(
+    line: string,
+    seat: string,
+    resume: { sessionId: string } | null,
+  ): { credential: string | null; launch: string };
+  /**
+   * Creates the instance and binds the credential. Idempotent for a launch already started.
+   * Throws when the launch failed, its credential was revoked, or it is not the seat's latest
+   * launch; a launch that timed out or lost its adapter can still start while it is the latest.
+   */
+  bindStarted(
+    launch: string,
+    started: {
+      host: string;
+      sessionId: string;
+      pid: number;
+      start?: string | null;
+      capabilities?: { push: string[]; take: string[]; confirms: boolean };
+    },
+  ): { instance: string };
+  /**
+   * `failed` revokes a fresh start's credential; `timeout` and `adapter_gone` leave the launch
+   * orphaned (an adapter claiming the instance later binds it, B6). A failed resume leaves the
+   * session's previous started launch, and its credential, in effect.
+   */
+  failLaunch(launch: string, reason: "failed" | "timeout" | "adapter_gone"): void;
+}
+
+/** Whether a seat's synthesized state is idle (4.7; B6). Default: never, so nothing is stopped. */
+export interface IdleSource {
+  isIdle(line: string, seat: string): boolean;
+}
+
+/** Whether an on_message seat has a pending message that can wake it (4.8; the delivery layer). */
+export interface WakeSource {
+  canWake(line: string, seat: string): boolean;
+}
+
+/** 4.10: every launch counts against the seat's usage. */
+export interface Usage {
+  chargeStart(line: string, seat: string): void;
+}
+
+/** An instance on a declared seat that batolin did not start (a claimed session; B6). */
+export interface ClaimedInstances {
+  current(line: string, seat: string): string | null;
+}
+
+export interface Timers {
+  set(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const NODE_TIMERS: Timers = {
+  set: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    t.unref();
+    return t;
+  },
+  clear: (h) => clearTimeout(h as NodeJS.Timeout),
+};
+
+export interface LauncherOptions {
+  /** The local configuration (ConfigStore). */
+  config: { view(): { config: Config | null }; configInvalid(): boolean };
+  /** The rules (RulesStore): a line's rules with no valid version start none of its seats. */
+  rules: { view(line: string): { rules: unknown } };
+  records: LauncherRecords;
+  credentials: LaunchCredentials;
+  adapters: AdapterPort;
+  /** Writes a run log event (store.appendEvent). */
+  record: (event: RunEvent) => void;
+  /** The local protocol's socket, for the instances' BATOLIN_SOCKET. */
+  socket: string;
+  /** The local process's environment, for the base variables and env_pass (4.11). */
+  env?: Readonly<Record<string, string | undefined>>;
+  idle?: IdleSource;
+  wake?: WakeSource;
+  usage?: Usage;
+  claimed?: ClaimedInstances;
+  exists?: (path: string) => boolean;
+  now?: () => number;
+  random?: () => number;
+  timers?: Timers;
+  log?: (line: string) => void;
+}
+
+const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
+
+/** A reason in words, for the run log's `reason` (free text on these events, 4.14). */
+export function describeReason(r: Reason): string {
+  switch (r.code) {
+    case "too_many_restarts":
+      return `restarted ${r.restarts} times within ${r.window_ms / 60_000} minutes`;
+    case "requires_missing":
+      return `required path missing: ${r.path}`;
+    case "no_adapter":
+      return `no ${r.kind} adapter online`;
+    default:
+      return r.code;
+  }
+}
+
+export class Launcher implements AdapterListener {
+  private readonly o: Required<
+    Pick<LauncherOptions, "env" | "idle" | "wake" | "usage" | "claimed" | "exists" | "now">
+  > &
+    LauncherOptions;
+  private readonly timers: Timers;
+  private readonly random: () => number;
+  private readonly log: (line: string) => void;
+  /** The current report for each seat (M3's state object reads it). */
+  private readonly reports = new Map<string, Reason>();
+  /**
+   * The stops this process has pushed, by launch handle, with the host kind. A stop recorded but
+   * not pushed (the adapter was offline, or an earlier local process went down first) is pushed
+   * at the next plan with the adapter online.
+   */
+  private readonly sentStops = new Map<string, string>();
+  /** Launch timers by launch handle. */
+  private readonly launchTimers = new Map<string, unknown>();
+  /** Which of the two shared limits held the last plan back (degraded is written on a change). */
+  private limitsHit = { instances: false, starts: false };
+  private timer: unknown = null;
+  private planning = false;
+  private again = false;
+  private stopped = true;
+  private lastPrune = Number.NEGATIVE_INFINITY;
+
+  constructor(options: LauncherOptions) {
+    this.o = {
+      env: process.env,
+      idle: { isIdle: () => false },
+      wake: { canWake: () => false },
+      usage: { chargeStart: () => {} },
+      claimed: { current: () => null },
+      exists: () => true,
+      now: Date.now,
+      ...options,
+    };
+    this.timers = options.timers ?? NODE_TIMERS;
+    this.random = options.random ?? Math.random;
+    this.log = options.log ?? (() => {});
+  }
+
+  /**
+   * Starts planning. Launches an earlier local process left without a result are failures: no
+   * adapter will report them to this one (an adapter that claims the instance later binds the
+   * orphaned launch, B6).
+   */
+  start(): void {
+    this.stopped = false;
+    const now = this.o.now();
+    for (const l of this.o.records.active()) {
+      if (l.result === "pending") {
+        this.settleFailure(
+          l,
+          "adapter_gone",
+          now,
+          "the local process restarted before the launch started",
+        );
+      }
+    }
+    this.poke();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer !== null) this.timers.clear(this.timer);
+    this.timer = null;
+    for (const t of this.launchTimers.values()) this.timers.clear(t);
+    this.launchTimers.clear();
+  }
+
+  /** Plans now (or right after the plan in progress). */
+  poke(): void {
+    if (this.stopped) return;
+    if (this.planning) {
+      this.again = true;
+      return;
+    }
+    this.planning = true;
+    try {
+      do {
+        this.again = false;
+        this.planOnce();
+      } while (this.again && !this.stopped);
+    } finally {
+      this.planning = false;
+    }
+  }
+
+  /** The seat's current report (why it is not running, or not as declared), if any. */
+  reason(line: string, seat: string): Reason | null {
+    return this.reports.get(seatKey(line, seat)) ?? null;
+  }
+
+  // ---- seat controls (the seat.stop / seat.start / seat.clear requests are M3) ----
+
+  /** `batolin seat stop`: stops our instance and pauses automatic starts (4.8). */
+  pauseSeat(line: string, seat: string): void {
+    // The planner stops our instance of a paused seat, also one whose launch is still out.
+    this.o.records.updateSeat(line, seat, { paused: true });
+    this.poke();
+  }
+
+  /** `batolin seat start`: resumes automatic starts; a start a person asked for is not a restart. */
+  resumeSeat(line: string, seat: string): void {
+    this.o.records.updateSeat(line, seat, { paused: false, lastExit: null });
+    this.poke();
+  }
+
+  /**
+   * `batolin seat clear`: clears failed, and the restarts that led to it. The start that follows
+   * is one a person asked for, so not a restart either.
+   */
+  clearSeat(line: string, seat: string): void {
+    this.o.records.updateSeat(line, seat, { failed: null, failedAt: null, lastExit: null });
+    this.o.records.clearRestarts(line, seat);
+    this.poke();
+  }
+
+  // ---- what the adapters report ----
+
+  started(report: StartedReport): { instance: string } {
+    const l = this.o.records.launch(report.launch);
+    if (l === null) throw new Error(`unknown launch ${report.launch}`);
+    if (l.result === "started" && l.instance !== null) return { instance: l.instance };
+    // B4b decides whether the launch can still start (a late report after a timeout can, unless
+    // a newer launch was issued); its refusal reaches the adapter.
+    const bound = this.o.credentials.bindStarted(report.launch, {
+      host: report.host,
+      sessionId: report.session_id,
+      pid: report.pid,
+      ...(report.start !== undefined ? { start: report.start } : {}),
+      ...(report.capabilities !== undefined ? { capabilities: report.capabilities } : {}),
+    });
+    const now = this.o.now();
+    this.clearLaunchTimer(l.launch);
+    this.o.records.settle(l.launch, "started", now, {
+      instance: bound.instance,
+      sessionId: report.session_id,
+    });
+    this.o.records.updateSeat(l.line, l.seat, {
+      lastSession: { session_id: report.session_id, start: l.start },
+      resumeFailed: null,
+      lastExit: null,
+    });
+    this.o.record({
+      ts: new Date(now).toISOString(),
+      type: "started",
+      line: l.line,
+      seat: l.seat,
+      reason:
+        l.mode === "resume" ? `instance ${bound.instance} resumed` : `instance ${bound.instance}`,
+    });
+    this.poke();
+    return bound;
+  }
+
+  failed(report: { launch: string; reason: string }): void {
+    const l = this.o.records.launch(report.launch);
+    if (l === null || l.result !== "pending") return;
+    this.settleFailure(l, "failed", this.o.now(), `launch failed: ${report.reason}`);
+    this.poke();
+  }
+
+  exited(report: InstanceRef): void {
+    const l = this.o.records.running(report.line, report.seat, report.instance);
+    // Not an instance of ours, or already exited. An exit reported before the instance's started
+    // (a race in the adapter) finds no running launch either; B6 corrects it from the host's
+    // full session list, where the instance is missing.
+    if (l === null) return;
+    const now = this.o.now();
+    this.o.records.markExited(l.launch, now);
+    this.sentStops.delete(l.launch);
+    // Gone without the launcher stopping it: abnormal (4.8), even if a person stopped it with
+    // the host's own command.
+    const abnormal = !l.stoppedByUs;
+    this.o.records.updateSeat(l.line, l.seat, { lastExit: { at: now, abnormal } });
+    this.o.record({
+      ts: new Date(now).toISOString(),
+      type: "exited",
+      line: l.line,
+      seat: l.seat,
+      reason: abnormal
+        ? `instance ${report.instance} exited without batolin stopping it`
+        : `instance ${report.instance} stopped by batolin`,
+    });
+    this.poke();
+  }
+
+  adapterGone(kind: string): void {
+    const now = this.o.now();
+    for (const l of this.o.records.active()) {
+      if (l.kind === kind && l.result === "pending") {
+        this.settleFailure(
+          l,
+          "adapter_gone",
+          now,
+          "the adapter went away before the launch started",
+        );
+      }
+    }
+    // Stops it was sent may be lost with it: pushed again once an adapter of the kind is back.
+    for (const [launch, k] of this.sentStops) if (k === kind) this.sentStops.delete(launch);
+    this.poke();
+  }
+
+  // ---- planning ----
+
+  private planOnce(): void {
+    const now = this.o.now();
+    if (now - this.lastPrune >= HOUR_MS / 6) {
+      this.o.records.prune(now);
+      this.lastPrune = now;
+    }
+    const config = this.o.config.view().config;
+    // No valid version of the local configuration: nothing is declared, so nothing is started,
+    // and the instances on record are left alone (they are still claimed, 4.15).
+    if (config === null) {
+      this.reports.clear();
+      this.schedule(now, null, CONFIG_RECHECK_MS);
+      return;
+    }
+    const declared = new Map<string, DeclaredSeat>();
+    for (const s of config.seats) declared.set(seatKey(s.line, s.name), s);
+    const active = new Map<string, LaunchRow>();
+    for (const l of this.o.records.active()) {
+      active.set(seatKey(l.line, l.seat), l);
+      if (l.stoppedByUs && l.result === "started") this.requestStop(l);
+    }
+    const keys = new Set([...declared.keys(), ...active.keys()]);
+
+    const seats: SeatInput[] = [];
+    for (const key of keys) {
+      const d = declared.get(key) ?? null;
+      const l = active.get(key) ?? null;
+      const line = d?.line ?? (l as LaunchRow).line;
+      const name = d?.name ?? (l as LaunchRow).seat;
+      const rec = this.o.records.seat(line, name);
+      seats.push({
+        line,
+        name,
+        spec: d === null ? null : specOf(d),
+        control: { paused: rec.paused, failed: rec.failed },
+        current: this.currentOf(line, name, l),
+        history: {
+          lastSession: rec.lastSession,
+          lastLaunchStart: rec.lastLaunchStart,
+          resumeFailed: rec.resumeFailed,
+          lastExit: rec.lastExit,
+          restarts: this.o.records.restarts(line, name, now),
+        },
+        wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
+      });
+    }
+
+    const p = plan({
+      now,
+      random: this.random,
+      seats,
+      starts: this.o.records.startsSince(now),
+      limits: config.launcher,
+      configInvalid: this.o.config.configInvalid(),
+      rulesInvalid: (line) => this.o.rules.view(line).rules === null,
+      exists: this.o.exists,
+      hostReady: (kind) => this.o.adapters.online(kind),
+    });
+
+    this.reports.clear();
+    const hit = { instances: false, starts: false };
+    for (const a of p.actions) {
+      if (a.kind === "report") {
+        this.reports.set(seatKey(a.line, a.seat), a.reason);
+        if (a.reason.code === "limit_instances") hit.instances = true;
+        if (a.reason.code === "limit_starts_per_hour") hit.starts = true;
+      }
+    }
+    for (const a of p.actions) this.carryOut(a, declared, active, now);
+    const instances =
+      this.o.records.active().length +
+      seats.filter((s) => s.current !== null && !s.current.ours).length;
+    this.recordLimits(now, hit, {
+      instances: instances < config.launcher.max_instances,
+      starts: this.o.records.startsSince(now).length < config.launcher.starts_per_hour,
+    });
+    this.schedule(now, p.next_at, config.launcher.recheck_seconds * 1000);
+  }
+
+  private currentOf(line: string, seat: string, l: LaunchRow | null): Current | null {
+    if (l !== null) {
+      return {
+        instance: l.instance ?? "",
+        ours: true,
+        phase: l.result === "pending" ? "starting" : "running",
+        start: l.start,
+        idle: l.result === "started" && this.o.idle.isIdle(line, seat),
+      };
+    }
+    const other = this.o.claimed.current(line, seat);
+    if (other === null) return null;
+    return {
+      instance: other,
+      ours: false,
+      phase: "running",
+      start: null,
+      idle: this.o.idle.isIdle(line, seat),
+    };
+  }
+
+  /**
+   * degraded (no line, 4.14) when a shared limit starts holding launches back. Written once per
+   * episode: the limit counts as holding until it has room again, not merely until a plan has no
+   * seat waiting on it (a seat in backoff, say).
+   */
+  private recordLimits(
+    now: number,
+    hit: { instances: boolean; starts: boolean },
+    room: { instances: boolean; starts: boolean },
+  ): void {
+    const ts = new Date(now).toISOString();
+    if (hit.instances && !this.limitsHit.instances) {
+      this.o.record({ ts, type: "degraded", reason: "launcher_instances" });
+    }
+    if (hit.starts && !this.limitsHit.starts) {
+      this.o.record({ ts, type: "degraded", reason: "launcher_starts" });
+    }
+    this.limitsHit = {
+      instances: hit.instances || (this.limitsHit.instances && !room.instances),
+      starts: hit.starts || (this.limitsHit.starts && !room.starts),
+    };
+  }
+
+  private carryOut(
+    a: Action,
+    declared: Map<string, DeclaredSeat>,
+    active: Map<string, LaunchRow>,
+    now: number,
+  ): void {
+    const key = seatKey(a.line, a.seat);
+    switch (a.kind) {
+      case "report":
+        return;
+      case "mark_failed":
+        this.o.records.updateSeat(a.line, a.seat, { failed: a.reason, failedAt: now });
+        this.o.record({
+          ts: new Date(now).toISOString(),
+          type: "failed",
+          line: a.line,
+          seat: a.seat,
+          reason: describeReason(a.reason),
+        });
+        return;
+      case "stop": {
+        const l = active.get(key);
+        if (l !== undefined) this.requestStop(l);
+        return;
+      }
+      case "launch": {
+        const d = declared.get(key);
+        if (d === undefined || d.start === null) return;
+        this.launch(d, a, now);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Records that batolin stops the instance (its exit is then not abnormal), and pushes the stop
+   * once per process while an adapter of its kind is online; planOnce pushes it again after a
+   * restart of the local process or of the adapter.
+   */
+  private requestStop(l: LaunchRow): void {
+    if (l.instance === null) return;
+    if (!l.stoppedByUs) this.o.records.markStopping(l.launch);
+    if (this.sentStops.has(l.launch) || !this.o.adapters.online(l.kind)) return;
+    this.sentStops.set(l.launch, l.kind);
+    this.o.adapters.stop(l.kind, { line: l.line, seat: l.seat, instance: l.instance });
+  }
+
+  private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
+    const start = d.start as NonNullable<DeclaredSeat["start"]>;
+    const fingerprint = startFingerprint(d.kind, start);
+    const resume = a.mode.kind === "resume" ? a.mode.session_id : null;
+    let issued: { credential: string | null; launch: string };
+    try {
+      issued = this.o.credentials.issueLaunchCredential(
+        d.line,
+        d.name,
+        resume === null ? null : { sessionId: resume },
+      );
+    } catch (error) {
+      // The session cannot be resumed (it is no longer the seat's current one): start afresh
+      // at the next plan.
+      this.log(`launcher: ${d.line}/${d.name}: ${(error as Error).message}`);
+      if (resume === null) return;
+      this.o.records.updateSeat(d.line, d.name, { resumeFailed: resume });
+      this.again = true;
+      return;
+    }
+    const env = instanceEnv(start, this.o.env, {
+      line: d.line,
+      seat: d.name,
+      socket: this.o.socket,
+      credential: issued.credential ?? "",
+    });
+    // A resume runs with the environment of the session's first launch (4.11): the credential
+    // bound to that session stays, and none is passed.
+    if (issued.credential === null) delete env["BATOLIN_CREDENTIAL"];
+    this.o.records.addLaunch({
+      launch: issued.launch,
+      line: d.line,
+      seat: d.name,
+      kind: d.kind,
+      mode: resume === null ? "fresh" : "resume",
+      resumeSession: resume,
+      start: fingerprint,
+      requested: now,
+    });
+    if (a.restart) this.o.records.addRestart(d.line, d.name, now);
+    // The start of the last launch sent, started or not: the exception for the first start after
+    // start changed applies once (plan.ts, History.lastLaunchStart).
+    this.o.records.updateSeat(d.line, d.name, { lastExit: null, lastLaunchStart: fingerprint });
+    this.o.usage.chargeStart(d.line, d.name);
+    const timeoutMs = (this.o.config.view().config?.launcher.launch_timeout_seconds ?? 60) * 1000;
+    this.launchTimers.set(
+      issued.launch,
+      this.timers.set(() => this.timedOut(issued.launch), timeoutMs),
+    );
+    this.o.adapters.launch(d.kind, {
+      launch: issued.launch,
+      line: d.line,
+      seat: d.name,
+      start: {
+        argv: [...start.argv],
+        cwd: start.cwd,
+        permission_mode: start.permission_mode,
+        prompt: start.prompt,
+        env,
+      },
+      resume,
+    });
+  }
+
+  private timedOut(launch: string): void {
+    this.launchTimers.delete(launch);
+    const l = this.o.records.launch(launch);
+    if (l === null || l.result !== "pending") return;
+    this.settleFailure(l, "timeout", this.o.now(), "launch timed out");
+    this.poke();
+  }
+
+  /**
+   * A launch did not start: every failure counts towards the backoff (4.14), and a resume that
+   * failed is not tried again (the next launch starts afresh, 4.8).
+   */
+  private settleFailure(
+    l: LaunchRow,
+    result: "failed" | "timeout" | "adapter_gone",
+    now: number,
+    why: string,
+  ): void {
+    this.clearLaunchTimer(l.launch);
+    this.o.credentials.failLaunch(l.launch, result);
+    this.o.records.settle(l.launch, result, now);
+    // A resume the adapter refused or that never answered is not tried again; one cut short by
+    // the adapter or the local process going away may be.
+    const resumeFailed = l.resumeSession !== null && result !== "adapter_gone";
+    this.o.records.updateSeat(l.line, l.seat, {
+      lastExit: { at: now, abnormal: true },
+      ...(resumeFailed ? { resumeFailed: l.resumeSession } : {}),
+    });
+    this.o.record({
+      ts: new Date(now).toISOString(),
+      type: "failed",
+      line: l.line,
+      seat: l.seat,
+      reason: why,
+    });
+  }
+
+  private clearLaunchTimer(launch: string): void {
+    const t = this.launchTimers.get(launch);
+    if (t !== undefined) this.timers.clear(t);
+    this.launchTimers.delete(launch);
+  }
+
+  private schedule(now: number, nextAt: number | null, recheckMs: number): void {
+    if (this.stopped) return;
+    if (this.timer !== null) this.timers.clear(this.timer);
+    const at = nextAt === null ? now + recheckMs : Math.min(nextAt, now + recheckMs);
+    this.timer = this.timers.set(
+      () => {
+        this.timer = null;
+        this.poke();
+      },
+      Math.max(0, at - now),
+    );
+  }
+}
+
+/** How often to look again while the local configuration has no valid version. */
+const CONFIG_RECHECK_MS = 60_000;
+
+function specOf(d: DeclaredSeat): SeatSpec {
+  return {
+    line: d.line,
+    name: d.name,
+    kind: d.kind,
+    run: d.run,
+    restart: d.restart,
+    start: d.start === null ? null : startFingerprint(d.kind, d.start),
+    requires: d.start?.requires ?? [],
+  };
+}

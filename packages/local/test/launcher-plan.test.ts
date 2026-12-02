@@ -23,6 +23,7 @@ function spec(over: Partial<SeatSpec> = {}): SeatSpec {
   return {
     line: "default",
     name: "dev",
+    kind: "claude-code",
     run: "always",
     restart: "transient",
     start: START,
@@ -61,6 +62,7 @@ function run(seats: SeatInput[], over: Partial<PlanInput> = {}) {
     configInvalid: false,
     rulesInvalid: () => false,
     exists: () => true,
+    hostReady: () => true,
     ...over,
   });
 }
@@ -512,5 +514,86 @@ test("an on_message seat started by a message after a normal exit is not a resta
   assert.equal(
     only([seat({ spec: onMessage, wake: true, history: crashing })])?.kind,
     "mark_failed",
+  );
+});
+
+// Fails if a seat whose host has no adapter online is launched, spends a start, counts towards
+// its backoff, or is not reported (4.14: the seat stays stopped with the reason).
+test("no adapter online for the host: no launch, reported, no start spent, no backoff", () => {
+  const offline = (kind: string) => kind !== "claude-code";
+  const p = run([seat()], { hostReady: offline });
+  assert.deepEqual(p.actions, [
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "no_adapter", kind: "claude-code" },
+    },
+  ]);
+  assert.equal(p.next_at, null, "the adapter coming online triggers the next plan");
+  // A seat of another host still starts, and is not limited by the one that could not.
+  const other = seat({ spec: spec({ name: "ops", kind: "dsh" }), name: "ops" });
+  const both = run([seat(), other], {
+    hostReady: offline,
+    limits: { max_instances: 1, starts_per_hour: 1 },
+  });
+  assert.deepEqual(
+    both.actions.map((a) => [a.kind, a.seat]),
+    [
+      ["report", "dev"],
+      ["launch", "ops"],
+    ],
+  );
+});
+
+// Fails if every launch of a changed start that never comes up counts as "the first start after
+// start changed": it would be launched again and again with no backoff, and never fail.
+test("the first start after start changed is not a restart only once, even if it never started", () => {
+  const changed = spec({ start: "start-v2" });
+  // The first launch with the new start: the last one sent used the old start.
+  const first = history({
+    lastSession: { session_id: "s-1", start: START },
+    lastLaunchStart: START,
+    lastExit: { at: T - 10, abnormal: true },
+  });
+  assert.deepEqual(
+    only([seat({ spec: changed, history: first })]),
+    launch({ kind: "fresh" }, false),
+  );
+  // It failed: the last launch sent used the new start, though no session started with it.
+  const failed = history({
+    lastSession: { session_id: "s-1", start: START },
+    lastLaunchStart: "start-v2",
+    lastExit: { at: T - 10, abnormal: true },
+  });
+  assert.equal(
+    (only([seat({ spec: changed, history: failed })]) as { reason: { code: string } }).reason.code,
+    "backoff",
+  );
+  const failing = history({
+    lastSession: { session_id: "s-1", start: START },
+    lastLaunchStart: "start-v2",
+    lastExit: { at: T - 60_000, abnormal: true },
+    restarts: [1, 2, 3, 4, 5].map((i) => T - i * 60_000),
+  });
+  assert.equal(only([seat({ spec: changed, history: failing })])?.kind, "mark_failed");
+});
+
+// Fails if a paused seat keeps our instance running (one whose launch was out when the seat was
+// paused), or a paused seat's instance that batolin did not start is stopped.
+test("a paused seat: our running instance is stopped; one we did not start is not", () => {
+  const paused = { paused: true, failed: null };
+  assert.deepEqual(only([seat({ control: paused, current: running({ idle: false }) })]), {
+    kind: "stop",
+    line: "default",
+    seat: "dev",
+    instance: "1.1",
+    reason: { code: "paused" },
+  });
+  assert.equal(only([seat({ control: paused, current: running({ ours: false }) })]), undefined);
+  assert.equal(
+    only([seat({ control: paused, current: running({ phase: "starting" }) })]),
+    undefined,
+    "stopped once it has started",
   );
 });
