@@ -22,6 +22,7 @@ import {
   type SeatSpec,
   startFingerprint,
 } from "./plan.ts";
+import { type LauncherView, launcherView } from "./view.ts";
 
 // ---- the adapter interface (B6 implements it) ----
 
@@ -295,6 +296,14 @@ export class Launcher implements AdapterListener {
   /** The seat's current report (why it is not running, or not as declared), if any. */
   reason(line: string, seat: string): Reason | null {
     return this.reports.get(seatKey(line, seat)) ?? null;
+  }
+  /**
+   * The state object's `launcher` for the seat (4.14): the reason it was marked failed while it
+   * is failed (persisted), else its current report.
+   */
+  view(line: string, seat: string): LauncherView | null {
+    const failed = this.o.records.seat(line, seat).failed;
+    return launcherView(failed ?? this.reason(line, seat));
   }
 
   // ---- seat controls (the seat.stop / seat.start / seat.clear requests are M3) ----

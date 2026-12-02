@@ -1,0 +1,44 @@
+// `batolin seat start <seat>`, `seat stop <seat>`, `seat clear <seat>` (4.8, 4.13; 4.14
+// seat.start, seat.stop, seat.clear): an operator starts, stops or clears a declared seat. Who
+// may is the local process's to decide.
+
+import { type Command, EXIT, UsageError } from "../command.ts";
+
+function control(
+  name: "start" | "stop" | "clear",
+  summary: string,
+  done: (seat: string) => string,
+): Command {
+  return {
+    name: `seat ${name}`,
+    summary,
+    usage: `batolin seat ${name} <seat> [--line <line>]`,
+    async run(ctx, { positionals }) {
+      if (positionals.length !== 1) throw new UsageError("give one seat");
+      const seat = positionals[0] as string;
+      const client = await ctx.connect();
+      const r = await client.request(`seat.${name}`, { seat }, { signal: ctx.signal });
+      ctx.emit(r, () => done(seat));
+      return EXIT.ok;
+    },
+  };
+}
+
+export const seatStart = control(
+  "start",
+  "resume a declared seat's automatic starts (it starts now if it should run)",
+  (seat) => `resumed automatic starts of ${seat}; it starts now if it should run`,
+);
+
+export const seatStop = control(
+  "stop",
+  "stop a declared seat's instance batolin started, and pause its automatic starts",
+  (seat) =>
+    `stopped ${seat}: an instance batolin started is stopped, and automatic starts are paused until batolin seat start`,
+);
+
+export const seatClear = control(
+  "clear",
+  "clear a declared seat's failed state and restart history, so the launcher tries again",
+  (seat) => `cleared ${seat}: failed and its restart history; the launcher tries again`,
+);

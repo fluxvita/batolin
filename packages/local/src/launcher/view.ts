@@ -1,0 +1,57 @@
+// The launcher's account of a seat in the state object (specification 4.14 "状态对象",
+// `launcher`): why it is not running, why it failed, or why it is held back. The planner's Reason
+// in the wire form: times as RFC 3339 strings, durations in milliseconds.
+
+import type { Reason } from "./plan.ts";
+
+export type LauncherView =
+  | { code: "backoff"; until: string; restarts: number }
+  | { code: "too_many_restarts"; restarts: number; window_ms: number }
+  | { code: "requires_missing"; path: string }
+  | { code: "no_adapter"; kind: string }
+  | { code: "limit_instances"; max: number }
+  | { code: "limit_starts_per_hour"; max: number; next_at: string }
+  | {
+      code:
+        | "config_invalid"
+        | "rules_invalid"
+        | "paused"
+        | "waiting_for_message"
+        | "start_changed"
+        | "not_declared"
+        | "stop_when_idle"
+        | "not_ours";
+    };
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+/** The state object's `launcher` for a reason; null when there is none. */
+export function launcherView(reason: Reason | null): LauncherView | null {
+  if (reason === null) return null;
+  switch (reason.code) {
+    case "backoff":
+      return { code: "backoff", until: iso(reason.until), restarts: reason.restarts };
+    case "limit_starts_per_hour":
+      return { code: "limit_starts_per_hour", max: reason.max, next_at: iso(reason.next_at) };
+    case "too_many_restarts":
+    case "requires_missing":
+    case "no_adapter":
+    case "limit_instances":
+      return { ...reason };
+    default:
+      return { code: reason.code };
+  }
+}
+
+/**
+ * The fields a `$sys.seat` notice may carry (4.6, 4.14): the code and its numbers, times and host
+ * kind, never `path` (free text from the local configuration).
+ */
+export function launcherNoticeFields(
+  view: LauncherView | null,
+): Record<string, string | number> | null {
+  if (view === null) return null;
+  const out: Record<string, string | number> = {};
+  for (const [k, v] of Object.entries(view)) if (k !== "path") out[k] = v as string | number;
+  return out;
+}

@@ -1,0 +1,86 @@
+// seat.start, seat.stop and seat.clear (specification 4.8, 4.13, 4.14): a person starts, stops
+// (and pauses) or clears a declared seat the launcher manages.
+//
+// Who may (4.13 "调用者是会话时收紧", a guardrail): operators. A seat only by 4.9's admin rights,
+// over the declared seats listed for it by exact name and the seats it spawned; v1 has no admin
+// rights (NamePolicy.hasAdmin is always false), so every seat is refused. Otherwise a well-meaning
+// session could clear `failed` in a loop and defeat the restart breaker. Unclaimed sessions,
+// sources and adapters are refused.
+
+import type { Launcher } from "../launcher/driver.ts";
+import { ProtocolError } from "../protocol/errors.ts";
+import { isName } from "../protocol/names.ts";
+import type { Caller } from "../protocol/wire.ts";
+import type { ConfigStore } from "./config-store.ts";
+import type { RequestContext, RequestHandler } from "./connections.ts";
+import type { NamePolicy } from "./policy.ts";
+import type { Identities } from "./store/identities.ts";
+import type { LauncherRecords } from "./store/launcher.ts";
+
+export interface SeatControlOptions {
+  /** Null for in-process test instances that run no launcher. */
+  launcher: Launcher | null;
+  config: ConfigStore | null;
+  records: LauncherRecords | null;
+  identities: Identities | null;
+  policy: NamePolicy;
+}
+
+/**
+ * Whether a seat may control `target` by 4.9's admin rights. v1: never. When 4.9 lands, a seat
+ * passes only with admin rights (policy.hasAdmin) and only for the declared seats the rules list
+ * for it by exact name, or seats it spawned; hasAdmin alone must not be enough.
+ */
+function adminMay(caller: Caller & { kind: "seat" }, _target: string, policy: NamePolicy): boolean {
+  void policy.hasAdmin(caller.line, caller.name);
+  return false;
+}
+
+export function seatControlHandlers(o: SeatControlOptions): [string, RequestHandler][] {
+  const handle =
+    (op: "seat.start" | "seat.stop" | "seat.clear") =>
+    ({ caller, request }: RequestContext) => {
+      const seat = request.frame["seat"];
+      if (!isName(seat)) {
+        throw new ProtocolError(
+          "bad_request",
+          "seat must be a name: [a-z0-9_-]+, at most 64 bytes",
+        );
+      }
+      const allowed =
+        caller.kind === "operator" || (caller.kind === "seat" && adminMay(caller, seat, o.policy));
+      if (!allowed) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${op} is for operators (and, by 4.9, seats with admin rights, which this version has not)`,
+        );
+      }
+      const launcher = o.launcher;
+      if (launcher === null) throw new ProtocolError("internal", "no launcher running");
+      const line = caller.line;
+      const declared = o.config
+        ?.view()
+        .config?.seats.some((s) => s.line === line && s.name === seat);
+      // A seat removed from the configuration whose instance batolin started still runs: it can
+      // be stopped (and is anyway, once idle).
+      const ours = o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
+      if (declared !== true && !(op === "seat.stop" && ours)) {
+        if (o.identities?.seat(line, seat) == null && !ours) {
+          throw new ProtocolError("not_found", `no seat ${seat} on line ${line}`);
+        }
+        throw new ProtocolError(
+          "not_allowed",
+          `${seat} is not declared in config.json: the launcher does not start or stop it`,
+        );
+      }
+      if (op === "seat.start") launcher.resumeSeat(line, seat);
+      else if (op === "seat.stop") launcher.pauseSeat(line, seat);
+      else launcher.clearSeat(line, seat);
+      return {};
+    };
+  return [
+    ["seat.start", handle("seat.start")],
+    ["seat.stop", handle("seat.stop")],
+    ["seat.clear", handle("seat.clear")],
+  ];
+}

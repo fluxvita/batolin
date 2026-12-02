@@ -793,3 +793,29 @@ test("the local process's launcher issues credentials from the store's identitie
     "dev",
   );
 });
+
+// Fails if seat stop stops an instance batolin did not start (a claimed one, 4.8).
+test("seat stop does not stop a claimed instance", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher({ claimed: { current: () => "1.9" }, idle: { isIdle: () => true } });
+  l.pauseSeat("default", "dev");
+  assert.deepEqual(w.adapters.stops, []);
+  assert.equal(w.store.launcher.seat("default", "dev").paused, true);
+});
+
+// Fails if the state object's launcher shows the current report instead of the failure while
+// the seat is failed, or is not in the wire form.
+test("view: the failure while failed, else the current report, in the wire form", (t) => {
+  const w = world(t, ONE);
+  w.adapters.up.clear();
+  const l = w.launcher();
+  assert.deepEqual(l.view("default", "dev"), { code: "no_adapter", kind: "claude-code" });
+  w.store.launcher.updateSeat("default", "dev", {
+    failed: { code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
+  });
+  assert.deepEqual(l.view("default", "dev"), {
+    code: "too_many_restarts",
+    restarts: 5,
+    window_ms: BACKOFF.windowMs,
+  });
+});

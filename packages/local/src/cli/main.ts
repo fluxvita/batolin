@@ -26,6 +26,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
 import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
+import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { send } from "./commands/send.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
@@ -45,7 +46,10 @@ export const COMMANDS: readonly Command[] = [
   rulesCheck,
   rulesExplain,
   rulesForget,
+  seatClear,
   seatRegister,
+  seatStart,
+  seatStop,
   send,
   subAdd,
   subLs,

@@ -31,6 +31,7 @@ import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
+import { seatControlHandlers } from "./seat-control.ts";
 import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -132,6 +133,13 @@ export class LocalProcess {
               started_at: this.startedAt ?? new Date().toISOString(),
             }),
             stop: () => void this.shutdown(),
+          }),
+          ...seatControlHandlers({
+            launcher: this.launcher,
+            config: extra.config ?? null,
+            records: store?.launcher ?? null,
+            identities: store?.identities ?? null,
+            policy: extra.policy ?? DEFAULT_POLICY,
           }),
           ...(extra.requests ?? []),
         ]),
