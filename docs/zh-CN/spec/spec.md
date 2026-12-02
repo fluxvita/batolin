@@ -774,7 +774,7 @@ flowchart LR
 | `cap.set` | S | `subject`（可以是 `seat.<自己>`，也可以带通配）；`deliver`，`null` 表示取消 | — | 4.6 |
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
 | `status.get` | S、U、O | 可选 `seat` | 状态对象的数组 | 4.7 |
-| `status.follow` | S、U、O | `seats` | 开流：`state` 事件，带一个状态对象 | 4.7 |
+| `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}` | 4.7 |
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 满足时的状态对象；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed` | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | — | 4.2 |
@@ -798,7 +798,7 @@ flowchart LR
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
 - `msg.publish` 结果里的 `deliveries` 是按接受时的状态估计的，实际用的方式以运行记录为准（见下面「收件的各步」）。被用量上限降级不是错误，`limited_by` 写明是哪一档上限。
 - `cap.set` 设的是 4.6 第 2 项「收件席位对这个主题设的上限」；比这个 `origin` 的默认上限更打扰时，就是第 3 项的明确放宽。`$sys.seat.<席位>` 也用 `sub.add` 订阅，送进会话的是本机进程按固定模板写的 `system` 消息块，正文是一行状态（4.6）；客户端要程序可读的状态，用 `status.follow`。
-- `seat.wait` 带 `after`（一条消息的 `id`）时，按这条消息交出之后的状态历史判断，不只看请求到达之后的；本机进程为最近交出的消息保留这段历史，`after` 太旧时回 `not_found`。条件是：这条消息交出之后，先出现过一轮的开始（判据见下面「收件的各步」的「结束」），之后的状态才拿来和 `until` 比较。这样「派一条、然后等它做完」不会因为消息还没进入会话、或者还在上一轮后面排着，就提前返回。这条消息按 4.6 第 1–3 项定下的方式是 `hold` 时回 `not_allowed`，因为它不会被交出。
+- `seat.wait` 带 `after`（一条消息的 `id`）时，按这条消息交出之后的状态历史判断，不只看请求到达之后的；本机进程为每个席位保留最近交出的消息之后的状态历史，最多 64 次状态变化、1 小时（初值，不由本机配置改）；`after` 超出这段历史时回 `not_found`。条件是：这条消息交出之后，先出现过一轮的开始（判据见下面「收件的各步」的「结束」），之后的状态才拿来和 `until` 比较。这样「派一条、然后等它做完」不会因为消息还没进入会话、或者还在上一轮后面排着，就提前返回。这条消息按 4.6 第 1–3 项定下的方式是 `hold` 时回 `not_allowed`，因为它不会被交出。
 - `seat.register`：受 4.2「哪些名字会话拿不到」的限制。由 U 调用时，新席位的实例就是这个宿主会话：本机进程从 `adapter.sessions` 找到它的会话 ID，在那种宿主的适配器的流上推一个 `assigned` 事件（`{line, seat, instance, session_id, pid, host_env}`），之后由它负责，能力取它的 `default_capabilities`。人用环境变量 `BATOLIN_SEAT` 声明席位（4.2）的会话，由 hook 在会话开始时这样登记。宿主不列出这个会话、这种宿主没有适配器在线，或者由 O 调用时，是没有宿主会话的席位（4.2）；O 登记之后，这条连接的调用方不变。没有宿主会话的席位，有至少一条用它的凭据认定的连接、或者有一个等待中的 `inbox.take` 时算有活着的实例（U 登记的另见下面），否则状态为 `stopped`；不带 `capabilities` 时默认 `{"push":[],"take":["now","turn","passive"],"confirms":false}`：消息留着等它取。
 - **换凭据与再登记**：
   - 操作者对一个不是事先声明的席位 `seat.register`，席位现在没有活着的实例，或者活着的实例没有宿主会话（凭据认定的 harness、操作者登记的、会话登记而宿主不列出的）：发新凭据，旧凭据立即吊销，之后它是操作者登记的、没有宿主会话的席位，不再记任何宿主会话。用旧凭据认定的连接收到 `caller_changed` 并断开，之后用旧凭据的 `hello` 回 `bad_credential`。这是这类席位在凭据丢了或泄露时的换法；有活着的实例也照样执行，否则持有泄露凭据的一方只要挂着连接就能挡住轮换。活着的实例是宿主会话（由适配器负责的）时回 `taken`，要换给别的会话用 `seat rebind`。
