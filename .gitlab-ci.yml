@@ -2,7 +2,8 @@
 # match what authors run locally (docs/zh-CN/process/decisions/0002-implementation-baseline.md).
 #
 #   typecheck, lint:  on the oldest supported Node line (24)
-#   test:             on Node 24 and Node 26
+#   test:             on Node 24 and Node 26, as the image's unprivileged `node` user: root skips
+#                     permission checks, so the permission tests refuse to run as root
 #
 # Runs on merge requests and on main; a newer push to the same merge request cancels the older
 # pipeline. pnpm is installed at the version pinned in package.json (packageManager), since Node 25
@@ -41,4 +42,7 @@ test:
   parallel:
     matrix:
       - NODE: ["24", "26"]
-  script: pnpm test
+  script:
+    - chown -R node:node "$CI_PROJECT_DIR"
+    - runuser -u node -- id
+    - runuser -u node -- pnpm test

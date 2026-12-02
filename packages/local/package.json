@@ -11,6 +11,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p . --noEmit",
-    "test": "node --test --test-concurrency=4 --test-timeout=30000 'test/**/*.test.ts'"
+    "test": "node --test --test-concurrency=4 --test-timeout=30000 --test-force-exit 'test/**/*.test.ts'",
+    "bench": "node scripts/cold-start.ts"
   }
 }
