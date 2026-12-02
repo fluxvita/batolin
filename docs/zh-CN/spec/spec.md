@@ -776,7 +776,7 @@ flowchart LR
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 满足时的状态对象；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed` | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | — | 4.2 |
-| `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是 `queued`、`handed` 或 `failed` | 4.13 |
+| `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，宿主给得出确认、还在等确认）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。给不出确认的宿主上，交出去而没有标为未确认的消息已经结束，不列出 | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件，带一个运行记录事件 | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
