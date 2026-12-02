@@ -510,7 +510,7 @@ stateDiagram-v2
 - 本机进程可能是被某个会话里的命令拉起的，它的环境带着那个会话的痕迹。所以：
   - 拉起本机进程时，清掉只属于那个会话的环境变量：宿主给每个会话设的标记、会话 ID、进程号、收件 socket 的地址和令牌、任务目录与笔记目录、入口与可执行文件路径、这个会话的设置等。清单由适配器在 `hello` 里声明（4.14 的 `session_only_env`），Claude Code 的依据见实测记录 §8.1、§10.1。用户自己设的同前缀变量不清，所以按清单清，不按前缀清。带着另一个会话的子进程标记启动的交互式会话不进宿主的会话列表，也不写记录，适配器会看不见它（实测记录 §9.5）。
   - batolin 启动的实例**不继承本机进程的环境**，只拿到三样：一组固定的基础变量（`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`LC_*`、`TERM`、`TMPDIR`，取自本机进程）；接入约定的变量（本节下文）；本机配置里这个席位的 `start.env` 写明的变量，以及 `start.env_pass` 列出名字、从本机进程的环境里取值的变量。选账号、选配置目录的变量，代理与证书（`HTTPS_PROXY`、`NO_PROXY`、`NODE_EXTRA_CA_CERTS` 一类），接入方式（`ANTHROPIC_*`、云厂商的凭据），`SSH_AUTH_SOCK`，图形会话的变量，要用都得写进这两项之一，否则实例的账号和网络取决于偶然拉起本机进程的那个会话，或者干脆没有。`env_pass` 的值取决于本机进程的环境，要固定下来就把本机进程交给系统的服务管理，在那里给它固定的环境。密钥用 `env_pass`，不要明文写进本机配置。
-  - 适配器替某个席位执行宿主的命令（列会话、停止、续接）时，带上这个实例的账号环境（4.14 的 `host_env`：batolin 启动的实例取自它的 `start`，认领的会话取自它是在哪个环境下列出来的）；本机进程自己用的账号由本机配置给默认值。宿主的会话列表按配置目录分开时，适配器对用到的每个配置目录各列一次；人打开的、用了别的配置目录的会话，batolin 看不见，`batolin doctor` 提示这一点。
+  - 适配器替某个席位执行宿主的命令（列会话、停止、续接）时，带上这个实例的账号环境（4.14 的 `host_env`：batolin 启动的实例取自它的 `start`，认领的会话取自它是在哪个环境下列出来的）；本机进程自己用的账号由本机配置给默认值。宿主的会话列表按配置目录分开时，适配器对用到的每个配置目录各列一次；人打开的、用了别的配置目录的会话，batolin 看不见；batolin 也无从知道用户还有哪些别的配置目录，所以 `batolin doctor` 只列出它扫描的是哪几个环境，并提示这之外的会话看不见。
   - 续接（4.8）时宿主沿用第一次启动时保存的环境（实测记录 §8.4），改不了；要换环境只能按 `start` 重新开始。
 - hook 认定自己属于哪个实例，用宿主交给 hook 的会话 ID（实测记录 §8.2），不靠进程关系；会话 ID 同样是调用方提供的，是护栏。
 - batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook。
@@ -791,7 +791,7 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities` | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at}` | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `stream.close` | 任何 | `stream` | — | |
 
