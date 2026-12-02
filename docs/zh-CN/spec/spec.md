@@ -815,7 +815,7 @@ flowchart LR
 
 **能力**
 
-`capabilities` 是 `{"push":[…],"take":[…],"confirms":<布尔>}`：经适配器推送能做到的送达方式、经 `inbox.take` 取能做到的送达方式、给不给得出「已进入会话」的确认。Claude Code 的典型值是 `{"push":["now","turn"],"take":["passive"],"confirms":false}`：`now`、`turn` 由适配器写收件 socket，`passive` 由 hook 在一轮开始时取（4.11）。两条路共用这个席位的同一个队列，一条消息只交出一次。能力会在运行中变（4.11：宿主版本不在实测表里、认定处于跳过确认的模式、hook 没装），本机进程按最新的值降级（4.6 第 4 项）。两组分别归属、各自整份更新：`push` 只采信适配器报的，`take` 只采信用 `inbox.take` 取的一方（hook 或 harness）报的。
+`capabilities` 是 `{"push":[…],"take":[…],"confirms":<布尔>}`：经适配器推送能做到的送达方式、经 `inbox.take` 取能做到的送达方式、给不给得出「已进入会话」的确认。`push`、`take` 的元素只能是 `now`、`turn`、`passive`，不能有重复；写了 `hold` 或别的值回 `bad_request`。`hold` 的消息不会被交出（4.6），它不是哪条路「能做到」的方式：两条都做不到时，本机进程自己按 4.6 第 4 项落到 `hold`。Claude Code 的典型值是 `{"push":["now","turn"],"take":["passive"],"confirms":false}`：`now`、`turn` 由适配器写收件 socket，`passive` 由 hook 在一轮开始时取（4.11）。两条路共用这个席位的同一个队列，一条消息只交出一次。能力会在运行中变（4.11：宿主版本不在实测表里、认定处于跳过确认的模式、hook 没装），本机进程按最新的值降级（4.6 第 4 项）。两组分别归属、各自整份更新：`push` 只采信适配器报的，`take` 只采信用 `inbox.take` 取的一方（hook 或 harness）报的。
 
 `take` 能力会失效，免得取的一方不在了（例如人把 hook 卸掉）消息还按 `passive` 排着、等一个不会来的 `inbox.take`：
 
