@@ -274,3 +274,106 @@ export function maySubscribe(actor: Actor, pattern: string): Verdict {
   }
   return allowed;
 }
+
+// ---- containment and intersection of patterns (4.15, "订阅的判断") ----
+/**
+ * Whether pattern `outer` contains pattern `inner`: every subject `inner` can match, `outer`
+ * matches too. Segment by segment (4.15): `outer`'s `>` contains one or more remaining segments of
+ * `inner` (its `>` included); `outer`'s `*` contains one literal segment or `*`; a literal contains
+ * only the same literal; `inner`'s `>` is contained only by `>`. A `$` segment of `inner` is
+ * contained only by the same literal (wildcards never match `$`). False if either is invalid.
+ */
+export function contains(outer: string, inner: string): boolean {
+  const a = parsePattern(outer);
+  const s = parsePattern(inner);
+  if (!a.ok || !s.ok) return false;
+  const A = a.value;
+  const S = s.value;
+  for (let i = 0; i < A.length; i++) {
+    const p = A[i] as string;
+    const q = S[i];
+    if (q === undefined) return false;
+    if (p === ">") return S.slice(i).every((x) => !x.startsWith("$"));
+    if (q === ">") return false;
+    if (p === "*") {
+      if (q.startsWith("$")) return false;
+      continue;
+    }
+    if (p !== q) return false;
+  }
+  return A.length === S.length;
+}
+
+/**
+ * Whether some subject (a valid one, of the four forms of 4.3) matches both patterns. False if
+ * either is invalid.
+ */
+export function intersects(left: string, right: string): boolean {
+  const p = parsePattern(left);
+  const q = parsePattern(right);
+  if (!p.ok || !q.ok) return false;
+  const merged = merge(p.value, q.value);
+  if (merged === null) return false;
+  for (const candidate of instances(merged)) {
+    if (isSubject(candidate) && matches(left, candidate) && matches(right, candidate)) return true;
+  }
+  return false;
+}
+
+/**
+ * The segments both patterns require, or null if they conflict. A literal wins over a wildcard;
+ * where one pattern has `>`, the other's remaining segments are kept (at least one); `>` with `>`
+ * stays `>`.
+ */
+function merge(a: string[], b: string[]): string[] | null {
+  const out: string[] = [];
+  for (let i = 0; ; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined && y === undefined) return out;
+    if (x === ">" && y === ">") return [...out, ">"];
+    if (x === ">") return y === undefined ? null : [...out, ...b.slice(i)];
+    if (y === ">") return x === undefined ? null : [...out, ...a.slice(i)];
+    if (x === undefined || y === undefined) return null;
+    if (x === "*") out.push(y);
+    else if (y === "*" || x === y) out.push(x);
+    else return null;
+  }
+}
+
+/**
+ * A few concrete subjects that cover every way `segments` can match a valid subject: wildcards in
+ * the first two positions take the literals that decide the form (seat, t, notice), other
+ * wildcards a plain name, and a trailing `>` one to three plain segments.
+ */
+function instances(segments: string[]): string[] {
+  const choices = segments.map((s, i) => {
+    if (s === "*" || s === ">") {
+      if (i === 0) return ["seat", "t"];
+      if (i === 1) return ["seat", "notice", "x"];
+      return ["x"];
+    }
+    return [s];
+  });
+  const tail = segments.at(-1) === ">";
+  const base = tail ? choices.slice(0, -1) : choices;
+  const tailChoices = tail ? (choices.at(-1) as string[]) : [];
+  const out: string[] = [];
+  const walk = (i: number, acc: string[]): void => {
+    if (i === base.length) {
+      if (!tail) {
+        out.push(acc.join("."));
+        return;
+      }
+      for (const first of tailChoices) {
+        for (let extra = 0; extra < 3; extra++) {
+          out.push([...acc, first, ...Array.from({ length: extra }, () => "x")].join("."));
+        }
+      }
+      return;
+    }
+    for (const c of base[i] as string[]) walk(i + 1, [...acc, c]);
+  };
+  walk(0, []);
+  return out;
+}

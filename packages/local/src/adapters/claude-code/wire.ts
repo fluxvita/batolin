@@ -5,21 +5,9 @@
 // process starts its built-in adapters (4.14), and the hook runs in every session on every turn
 // (hook/run.ts).
 
-import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
 import { Client, RequestError as ClientRequestError } from "../../client.ts";
-import { openOwnFile, readOwnFile, UnsafeFileError } from "../../files.ts";
+import { readOwnFile, replaceOwnFile, sweepReplaceTemps, UnsafeFileError } from "../../files.ts";
 import { checkHome } from "../../home.ts";
 import type { Exchange, Reply } from "./hook/run.ts";
 import {
@@ -150,43 +138,6 @@ export function clientExchange(endpoint: Endpoint = {}): Exchange {
   };
 }
 
-/** The name of a temporary file settingsWriter makes for `target` (a file name). */
-function tempName(target: string): string {
-  return `.${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-}
-
-/** Matches temporary files settingsWriter makes for `target`. */
-function isTempName(target: string, name: string): boolean {
-  const prefix = `.${target}.`;
-  if (!name.startsWith(prefix) || !name.endsWith(".tmp")) return false;
-  return /^\d+\.[0-9a-f]{12}$/.test(name.slice(prefix.length, -".tmp".length));
-}
-
-/** Writes `data` into a new file of our own (O_EXCL, no link followed) and flushes it to disk. */
-function writeNewOwnFile(path: string, data: string): void {
-  const fd = openOwnFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
-  try {
-    writeSync(fd, data);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/** Flushes a directory's entries (the rename) to disk, where the platform allows it. */
-function syncDirectory(path: string): void {
-  try {
-    const fd = openSync(path, constants.O_RDONLY);
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Not supported for directories here; the rename itself is still atomic.
-  }
-}
-
 /**
  * Writes the hook settings file into the data directory `home` (already prepared by the local
  * process). The directory is checked first (4.2). An existing file with the same content is left
@@ -213,25 +164,7 @@ export function settingsWriter(home: string): WriteSettings {
       if (!(error instanceof UnsafeFileError)) throw error;
     }
     if (existing === content) return;
-    const tmp = join(checked.path, tempName(basename(path)));
-    try {
-      writeNewOwnFile(tmp, content);
-      if (readOwnFile(tmp) !== content) {
-        throw new UnsafeFileError(`${tmp} does not hold what was written`);
-      }
-      renameSync(tmp, path);
-    } catch (error) {
-      try {
-        unlinkSync(tmp);
-      } catch {
-        // Not there.
-      }
-      throw error;
-    }
-    syncDirectory(checked.path);
-    if (readOwnFile(path) !== content) {
-      throw new UnsafeFileError(`${path} does not hold the settings after the rename`);
-    }
+    replaceOwnFile(checked.path, basename(path), content);
   };
 }
 
@@ -241,21 +174,5 @@ export function settingsWriter(home: string): WriteSettings {
  * regular files owned by this user. Returns how many were removed.
  */
 export function sweepSettingsTemps(home: string, target: string): number {
-  const checked = checkHome(home);
-  const name = basename(target);
-  const euid = process.geteuid?.() ?? -1;
-  let removed = 0;
-  for (const entry of readdirSync(checked.path)) {
-    if (!isTempName(name, entry)) continue;
-    const path = join(checked.path, entry);
-    try {
-      const st = lstatSync(path);
-      if (!st.isFile() || st.uid !== euid) continue;
-      unlinkSync(path);
-      removed++;
-    } catch {
-      // Gone meanwhile.
-    }
-  }
-  return removed;
+  return sweepReplaceTemps(checkHome(home).path, basename(target));
 }

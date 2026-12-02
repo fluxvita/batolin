@@ -1,12 +1,18 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   openSync,
+  readdirSync,
   readFileSync,
+  renameSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
+import { join } from "node:path";
 import { UnsafeHomeError } from "./home.ts";
 
 // Opening files inside the data directory (specification 4.2): never through a symbolic link,
@@ -133,4 +139,115 @@ export function checkOwnSocket(path: string, euid: number = process.geteuid?.() 
     throw new UnsafeFileError(`${path} has ${st.nlink} hard links; refusing to connect`);
   }
   return true;
+}
+
+/**
+ * Checks a directory inside the data directory before files in it are opened: not a symbolic
+ * link, a directory, owned by `euid`, not writable by group or other. The data directory's own
+ * check (4.2) covers the path down to it; this covers the one level below. Returns false if there
+ * is nothing at `path`; throws UnsafeFileError otherwise.
+ */
+export function checkOwnDir(path: string, euid: number = process.geteuid?.() ?? -1): boolean {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+  if (st.isSymbolicLink()) throw new UnsafeFileError(`${path} is a symbolic link, not a directory`);
+  if (!st.isDirectory()) throw new UnsafeFileError(`${path} is not a directory`);
+  if (st.uid !== euid)
+    throw new UnsafeFileError(`${path} is owned by uid ${st.uid}, not by uid ${euid}`);
+  if ((st.mode & 0o022) !== 0) {
+    throw new UnsafeFileError(
+      `${path} is writable by group or other (mode ${(st.mode & 0o777).toString(8)})`,
+    );
+  }
+  return true;
+}
+
+/** The name of a temporary file replaceOwnFile makes for `name`. */
+function tempName(name: string): string {
+  return `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+}
+
+/** Whether `entry` is a temporary file replaceOwnFile makes for `name`. */
+export function isReplaceTemp(name: string, entry: string): boolean {
+  const prefix = `.${name}.`;
+  if (!entry.startsWith(prefix) || !entry.endsWith(".tmp")) return false;
+  return /^\d+\.[0-9a-f]{12}$/.test(entry.slice(prefix.length, -".tmp".length));
+}
+
+/** Flushes a directory's entries to disk, where the platform allows it. */
+function syncDirectory(path: string): void {
+  try {
+    const fd = openSync(path, O_RDONLY);
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Not supported for directories here; a rename is still atomic.
+  }
+}
+
+/**
+ * Replaces `dir/name` with `data` atomically. `dir` must already be checked by the caller. The
+ * data goes into a new file of our own (O_EXCL, no link followed), is flushed to disk, read back
+ * through the open checks and renamed over the target, so the target is never seen half-written.
+ * Whatever was at the target (a link, a second hard link, a FIFO) is replaced: rename replaces
+ * the directory entry and never writes through it. The result is read back once more. Throws
+ * UnsafeFileError if anything does not hold.
+ */
+export function replaceOwnFile(dir: string, name: string, data: string): void {
+  const tmp = join(dir, tempName(name));
+  const target = join(dir, name);
+  try {
+    const fd = openOwnFile(tmp, O_WRONLY | O_CREAT | O_EXCL);
+    try {
+      writeSync(fd, data);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (readOwnFile(tmp) !== data)
+      throw new UnsafeFileError(`${tmp} does not hold what was written`);
+    renameSync(tmp, target);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // Not there.
+    }
+    throw err;
+  }
+  syncDirectory(dir);
+  if (readOwnFile(target) !== data) {
+    throw new UnsafeFileError(`${target} does not hold what was written after the rename`);
+  }
+}
+
+/**
+ * Removes temporary files replaceOwnFile left for `name` in `dir` when it was interrupted: only
+ * names it makes, only regular files owned by this user. `dir` must already be checked. Returns
+ * how many were removed.
+ */
+export function sweepReplaceTemps(dir: string, name: string): number {
+  const euid = process.geteuid?.() ?? -1;
+  let removed = 0;
+  for (const entry of readdirSync(dir)) {
+    if (!isReplaceTemp(name, entry)) continue;
+    const path = join(dir, entry);
+    try {
+      const st = lstatSync(path);
+      if (!st.isFile() || st.uid !== euid) continue;
+      unlinkSync(path);
+      removed++;
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return removed;
 }
