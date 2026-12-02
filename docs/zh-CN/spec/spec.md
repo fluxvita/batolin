@@ -766,7 +766,7 @@ flowchart LR
 | `msg.publish` | S、R | `subject`（不能以 `$sys.` 开头）；`body`；可选 `deliver`、`reply_to`、`refs`；R 另有 `dedup_key`（必填）、`author` | `id`（被去重吞掉时是原来那条的）；`duplicate`；`deliveries`：`[{seat, mode, limited_by}]` | 4.6 |
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
-| `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], next}` | 4.6 |
+| `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
 | `inbox.ack` | S、A | `ids`；`stage`：`confirmed` 或 `failed`；`failed` 时带 `reason` | — | 4.6 |
 | `sub.add` | S | `subject`；可选 `fallback` | `{seat, subject, fallback, static}` | 4.4 |
 | `sub.remove` | S | `subject` | — | 4.4 |
@@ -858,7 +858,7 @@ flowchart LR
 - 取这条路做不到在一轮中间插入，`now` 的消息在这条路上按 `turn` 送。
 - `at: idle`：harness 空闲时取来开新的一轮。只在有可以唤醒的消息时返回，带上它们和该随下一轮带上的 `passive` 消息；按 4.10 计一次唤醒。没有时最多等 `wait_ms` 再返回空。
 
-返回的是若干批（`external` 不和别的来源类别同批，4.6），总量不超过 `max_bytes`，还有剩的用 `next` 表示。`hold` 的消息不会出现在 `deliver` 和 `inbox.take` 里，只能用 `queue.list` 和 `msg.get` 看到。
+返回的是若干批（`external` 不和别的来源类别同批，4.6；一批只用一种送达方式，和推送的路一样），总量不超过 `max_bytes`。`more` 是布尔值，表示还有没取的：取走的已经交出，再调一次就是下一批，所以这里没有游标，不用 `msg.recent`、`log.query` 那种 `next`。`hold` 的消息不会出现在 `deliver` 和 `inbox.take` 里，只能用 `queue.list` 和 `msg.get` 看到。
 
 **错误码**
 
