@@ -35,6 +35,10 @@ Read the specification sections relevant to the task before implementing. Check 
 - **Guardrail or boundary.** The specification marks every limit as one or the other (section 8). Keep doing so; never describe a guardrail as a security boundary.
 - **Never commit** secrets, internal addresses, or unrelated personal information. Examples and test data are fictional. The repository will be published with its full history.
 
+## Checks
+
+Run `pnpm check` (typecheck, lint, tests) before pushing; the merge request pipeline runs the same scripts. Layout and tools: `docs/zh-CN/process/decisions/0002-implementation-baseline.md`.
+
 ## Commits
 
 - Conventional Commits, scoped by area: `feat(local): …`, `fix(cli): …`, `docs(spec): …`.

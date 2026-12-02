@@ -4,3 +4,4 @@ dist/
 *.tsbuildinfo
 coverage/
 .worktrees/
+.pnpm-store/

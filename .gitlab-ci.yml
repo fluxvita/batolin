@@ -1,0 +1,44 @@
+# CI calls the scripts in package.json only, so the checks stay the same on another CI platform and
+# match what authors run locally (docs/zh-CN/process/decisions/0002-implementation-baseline.md).
+#
+#   typecheck, lint:  on the oldest supported Node line (24)
+#   test:             on Node 24 and Node 26
+#
+# Runs on merge requests and on main; a newer push to the same merge request cancels the older
+# pipeline. pnpm is installed at the version pinned in package.json (packageManager), since Node 25
+# and later no longer ship corepack.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      auto_cancel:
+        on_new_commit: interruptible
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+variables:
+  NODE: "24"
+
+default:
+  image: node:$NODE
+  interruptible: true
+  cache:
+    key:
+      files: [pnpm-lock.yaml]
+    paths: [.pnpm-store]
+  before_script:
+    - npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+    - pnpm config set store-dir .pnpm-store
+    - pnpm install --frozen-lockfile
+
+typecheck:
+  script: pnpm typecheck
+
+lint:
+  script: pnpm lint
+
+test:
+  parallel:
+    matrix:
+      - NODE: ["24", "26"]
+  script: pnpm test

@@ -19,6 +19,17 @@ batolin is in its design stage: the repository holds a draft specification and n
 - **Research ownership.** Technical research and probe records belong in `docs/zh-CN/research/`. Competitor analysis, market and product snapshots, product positioning, pricing and commercial strategy do not belong in this repository.
 - **Never commit** secrets, internal addresses, or personal information unrelated to the project. Examples and test data are fictional.
 
+## Development
+
+Requires Node.js 24 or later and pnpm (the version is pinned in `package.json`).
+
+```sh
+pnpm install
+pnpm check      # typecheck, lint, tests; the same checks the merge request pipeline runs
+```
+
+The choice of language, layout and tools is recorded in [`docs/zh-CN/process/decisions/0002-implementation-baseline.md`](docs/zh-CN/process/decisions/0002-implementation-baseline.md).
+
 ## Where to talk
 
 - Bugs, tasks and research: issues.
