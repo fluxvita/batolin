@@ -1,0 +1,407 @@
+// The launcher's planner (specification 4.8): from what should run, what runs, and what has
+// happened, the actions to take now. Pure: the clock and the random source are passed in, and
+// nothing is read or written. The driver (step 2, M2) feeds it and carries the actions out
+// through the adapter interface.
+//
+// The choices design settled for the launcher (!23) are each in one place, marked "Qn".
+
+// ---- inputs ----
+
+export type Run = "always" | "on_message" | "manual";
+export type Restart = "permanent" | "transient" | "temporary";
+
+/** A declared seat's start, as far as the planner needs it (protocol/config.ts `Start`). */
+export interface StartLike {
+  argv: readonly string[];
+  cwd: string;
+  permission_mode: string | null;
+  prompt: string | null;
+  env: Readonly<Record<string, string>>;
+  env_pass: readonly string[];
+  requires: readonly string[];
+}
+
+/**
+ * The fingerprint of a declared seat's start: whether the start "changed since the last launch"
+ * (4.8). Q5: the host kind and the declared fields, env_pass by name; the values env_pass takes
+ * from the local process are not part of it (they follow the local process's environment).
+ */
+export function startFingerprint(kind: string, start: StartLike): string {
+  const env = Object.keys(start.env)
+    .sort()
+    .map((k) => [k, start.env[k]]);
+  return JSON.stringify([
+    kind,
+    start.argv,
+    start.cwd,
+    start.permission_mode,
+    start.prompt,
+    env,
+    [...start.env_pass].sort(),
+    [...start.requires],
+  ]);
+}
+
+/** A declared seat (local configuration, 4.15), reduced to what the planner uses. */
+export interface SeatSpec {
+  line: string;
+  name: string;
+  run: Run;
+  restart: Restart;
+  /** startFingerprint of its start; null when run is manual and no start is written. */
+  start: string | null;
+  requires: readonly string[];
+}
+
+/** The seat's persisted control state. */
+export interface SeatControl {
+  /** `batolin seat stop` paused automatic starts until `batolin seat start` (4.8). */
+  paused: boolean;
+  /** Set by mark_failed; cleared by `batolin seat clear`. */
+  failed: Reason | null;
+}
+
+/** The seat's current instance, if any. */
+export interface Current {
+  instance: string;
+  /** Started by batolin and on record (4.8): only these are stopped or replaced. */
+  ours: boolean;
+  /** "starting": a launch is out and has no result yet. */
+  phase: "starting" | "running";
+  /** The start fingerprint it was launched with (ours only). */
+  start: string | null;
+  /** Its synthesized state is idle (4.7): not in the middle of a turn. */
+  idle: boolean;
+}
+
+/** What has happened to the seat's instances, as the driver records it. */
+export interface History {
+  /** The last session batolin launched for this seat, and the start it was launched with. */
+  lastSession: { session_id: string; start: string } | null;
+  /** A resume of this session failed: the next launch starts afresh (4.8). */
+  resumeFailed: string | null;
+  /** The last exit of our instance not followed by a launch yet. */
+  lastExit: { at: number; abnormal: boolean } | null;
+  /**
+   * When each restart (a launch after an abnormal exit) happened. Q4: persisted by the driver,
+   * like failed, so a local process that keeps crashing cannot reset the window.
+   */
+  restarts: readonly number[];
+}
+
+export const EMPTY_HISTORY: History = {
+  lastSession: null,
+  resumeFailed: null,
+  lastExit: null,
+  restarts: [],
+};
+
+export interface SeatInput {
+  line: string;
+  name: string;
+  /** Null: no longer declared (or never was), but an instance of ours may still run. */
+  spec: SeatSpec | null;
+  control: SeatControl;
+  current: Current | null;
+  history: History;
+  /** on_message: a pending message that can wake it (4.8: by 4.6 items 1–3 and 5). */
+  wake: boolean;
+}
+
+export interface Limits {
+  max_instances: number;
+  starts_per_hour: number;
+}
+
+/** The launcher's fixed values (4.8). */
+export const BACKOFF = {
+  initialMs: 1_000,
+  maxMs: 5 * 60_000,
+  windowMs: 10 * 60_000,
+  maxRestarts: 5,
+} as const;
+
+export const HOUR_MS = 60 * 60_000;
+
+export interface PlanInput {
+  now: number;
+  /** In [0, 1): only orders seats that compete for too few slots, so none is starved. */
+  random: () => number;
+  seats: readonly SeatInput[];
+  /** When each launch (fresh or resume, any seat) happened. */
+  starts: readonly number[];
+  limits: Limits;
+  /** The local configuration has no valid version: the launcher starts nothing (4.15). */
+  configInvalid: boolean;
+  /** The line's rules have no valid version: the launcher starts none of its seats (4.15). */
+  rulesInvalid: (line: string) => boolean;
+  /** Whether a path in `start.requires` exists (4.8). */
+  exists: (path: string) => boolean;
+}
+
+// ---- outputs ----
+
+/** Why something was not done, or a seat failed, in a fixed format (state objects, run log). */
+export type Reason =
+  | { code: "config_invalid" }
+  | { code: "rules_invalid" }
+  | { code: "paused" }
+  | { code: "waiting_for_message" }
+  | { code: "backoff"; until: number; restarts: number }
+  | { code: "too_many_restarts"; restarts: number; window_ms: number }
+  | { code: "requires_missing"; path: string }
+  | { code: "limit_instances"; max: number }
+  | { code: "limit_starts_per_hour"; max: number; next_at: number }
+  /** Q1: its declared start changed; it takes effect at the next start. */
+  | { code: "start_changed" }
+  /** Q2: no longer declared; stopped once idle. */
+  | { code: "not_declared" }
+  /** Q2: no longer declared, waiting for it to be idle before stopping it. */
+  | { code: "stop_when_idle" }
+  /** No longer declared, but not started by batolin: never stopped (4.8). */
+  | { code: "not_ours" };
+
+export type LaunchMode =
+  /** Resume the session: the adapter passes only the fixed startup prompt (4.8). */
+  | { kind: "resume"; session_id: string }
+  /** Start afresh from the declared start. */
+  | { kind: "fresh" };
+
+export type Action =
+  | { kind: "launch"; line: string; seat: string; mode: LaunchMode; restart: boolean }
+  | { kind: "stop"; line: string; seat: string; instance: string; reason: Reason }
+  | { kind: "mark_failed"; line: string; seat: string; reason: Reason }
+  | { kind: "report"; line: string; seat: string; reason: Reason };
+
+export interface Plan {
+  actions: Action[];
+  /** When to plan again at the latest (a backoff or a limit ends); null if nothing waits. */
+  next_at: number | null;
+}
+
+// ---- the choices design settled (!23) ----
+
+/**
+ * Q1: our instance runs while its declared start changed: it takes effect at the next start
+ * (a fresh start after a failed resume counts too); reported meanwhile.
+ */
+export const ON_START_CHANGED: "report" | "replace" = "report";
+
+/**
+ * Q2: our instance of a seat no longer declared is stopped the next time it is idle, never in
+ * the middle of a turn. One whose run became manual is not stopped: it runs on, and is not
+ * started again once it ends.
+ */
+export const STOP_UNDECLARED_WHEN_IDLE = true;
+
+/**
+ * Q3: an on_message seat is started by a wakeable message, restart temporary included:
+ * temporary only means no immediate restart after an exit.
+ */
+export const WAKE_STARTS_TEMPORARY = true;
+
+/**
+ * Starting an instance again after it exited counts as a restart, under backoff and the window
+ * limit, whether the exit was normal or abnormal: otherwise a seat that exits normally right
+ * after every start would be started again with no gap, until it spent the shared starts an hour
+ * of every seat (design, !23). Not a restart: the first start, the first start after the
+ * declared start changed (the last session was launched with another start), a start a person
+ * asked for with `batolin seat start` (the driver clears `lastExit` then), and the exception below.
+ */
+export const RESTART_AFTER_NORMAL_EXIT_COUNTS = true;
+
+/**
+ * The exception (!23): an on_message seat started by a message after its previous instance
+ * exited normally is not a restart. That is how on_message works, and those starts are already
+ * capped by the wake limit of 4.10 (spent, it drops to passive, which starts nothing). After an
+ * abnormal exit it is a restart.
+ */
+export const ON_MESSAGE_WAKE_AFTER_NORMAL_EXIT_IS_RESTART = false;
+
+// ---- the plan ----
+
+/** The restarts inside the window, oldest first. */
+function recentRestarts(history: History, now: number): number[] {
+  return history.restarts.filter((t) => now - t < BACKOFF.windowMs).sort((a, b) => a - b);
+}
+
+/** Whether a seat with no instance should have one now, and whether it would be a restart. */
+function wanted(seat: SeatInput): { want: boolean; restart: boolean; waiting?: Reason } {
+  const spec = seat.spec as SeatSpec;
+  const exit = seat.history.lastExit;
+  const abnormal = exit?.abnormal === true;
+  // Whether starting again now is a restart (see RESTART_AFTER_NORMAL_EXIT_COUNTS).
+  const startChanged =
+    seat.history.lastSession !== null && seat.history.lastSession.start !== spec.start;
+  const restart = exit !== null && !startChanged && (abnormal || RESTART_AFTER_NORMAL_EXIT_COUNTS);
+  if (spec.run === "manual") return { want: false, restart: false };
+  if (spec.run === "on_message") {
+    // It waits for a message, after an exit as well (4.8).
+    if (!seat.wake)
+      return { want: false, restart: false, waiting: { code: "waiting_for_message" } };
+    if (exit !== null && spec.restart === "temporary" && !WAKE_STARTS_TEMPORARY)
+      return { want: false, restart: false };
+    return {
+      want: true,
+      restart: restart && (abnormal || ON_MESSAGE_WAKE_AFTER_NORMAL_EXIT_IS_RESTART),
+    };
+  }
+  // always
+  if (exit === null) return { want: true, restart: false };
+  if (spec.restart === "temporary") return { want: false, restart: false };
+  if (spec.restart === "transient" && !abnormal) return { want: false, restart: false };
+  return { want: true, restart };
+}
+
+export function plan(input: PlanInput): Plan {
+  const { now } = input;
+  const actions: Action[] = [];
+  let nextAt: number | null = null;
+  const later = (t: number) => {
+    nextAt = nextAt === null ? t : Math.min(nextAt, t);
+  };
+  const report = (seat: SeatInput, reason: Reason) =>
+    actions.push({ kind: "report", line: seat.line, seat: seat.name, reason });
+
+  let active = input.seats.filter((s) => s.current !== null).length;
+  const starts = input.starts.filter((t) => now - t < HOUR_MS).sort((a, b) => a - b);
+
+  // Seats with an instance: only ours are ever stopped.
+  for (const seat of input.seats) {
+    const cur = seat.current;
+    if (cur === null) continue;
+    if (seat.spec === null) {
+      if (!cur.ours) report(seat, { code: "not_ours" });
+      else if (cur.phase === "running" && (cur.idle || !STOP_UNDECLARED_WHEN_IDLE)) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "not_declared" },
+        });
+      } else if (cur.phase === "running") {
+        report(seat, { code: "stop_when_idle" });
+      }
+      continue;
+    }
+    // Run became manual: it runs on, and is not started again once it ends (Q2).
+    if (seat.spec.run === "manual") continue;
+    if (
+      cur.ours &&
+      cur.phase === "running" &&
+      cur.start !== null &&
+      seat.spec !== null &&
+      cur.start !== seat.spec.start
+    ) {
+      if (ON_START_CHANGED === "replace") {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "start_changed" },
+        });
+      } else {
+        report(seat, { code: "start_changed" });
+      }
+    }
+  }
+
+  // Seats without an instance that should have one, after the checks that do not involve the
+  // shared limits.
+  const candidates: { seat: SeatInput; restart: boolean }[] = [];
+  for (const seat of input.seats) {
+    if (seat.current !== null || seat.spec === null) continue;
+    if (seat.control.failed !== null) continue;
+    const w = wanted(seat);
+    if (!w.want) {
+      if (w.waiting) report(seat, w.waiting);
+      continue;
+    }
+    if (input.configInvalid) {
+      report(seat, { code: "config_invalid" });
+      continue;
+    }
+    if (input.rulesInvalid(seat.line)) {
+      report(seat, { code: "rules_invalid" });
+      continue;
+    }
+    if (seat.control.paused) {
+      report(seat, { code: "paused" });
+      continue;
+    }
+    if (w.restart) {
+      const recent = recentRestarts(seat.history, now);
+      if (recent.length >= BACKOFF.maxRestarts) {
+        actions.push({
+          kind: "mark_failed",
+          line: seat.line,
+          seat: seat.name,
+          reason: {
+            code: "too_many_restarts",
+            restarts: recent.length,
+            window_ms: BACKOFF.windowMs,
+          },
+        });
+        continue;
+      }
+      // 1 s, doubling with every restart inside the window, at most 5 min, from the exit.
+      const delay = Math.min(BACKOFF.initialMs * 2 ** recent.length, BACKOFF.maxMs);
+      const until = (seat.history.lastExit?.at ?? now) + delay;
+      if (now < until) {
+        report(seat, { code: "backoff", until, restarts: recent.length });
+        later(until);
+        continue;
+      }
+    }
+    const missing = (seat.spec.requires ?? []).find((p) => !input.exists(p));
+    if (missing !== undefined) {
+      actions.push({
+        kind: "mark_failed",
+        line: seat.line,
+        seat: seat.name,
+        reason: { code: "requires_missing", path: missing },
+      });
+      continue;
+    }
+    candidates.push({ seat, restart: w.restart });
+  }
+
+  // The shared limits (4.8): not counted against any seat's backoff. When there are fewer slots
+  // than candidates, the order is random so no seat is starved by its name.
+  const order = candidates
+    .map((c) => ({ c, k: input.random() }))
+    .sort((a, b) => a.k - b.k)
+    .map((x) => x.c);
+  for (const { seat, restart } of order) {
+    if (active >= input.limits.max_instances) {
+      report(seat, { code: "limit_instances", max: input.limits.max_instances });
+      continue;
+    }
+    if (starts.length >= input.limits.starts_per_hour) {
+      const oldest = starts[starts.length - input.limits.starts_per_hour] ?? now;
+      const nextAtLimit = oldest + HOUR_MS;
+      report(seat, {
+        code: "limit_starts_per_hour",
+        max: input.limits.starts_per_hour,
+        next_at: nextAtLimit,
+      });
+      later(nextAtLimit);
+      continue;
+    }
+    const spec = seat.spec as SeatSpec;
+    const last = seat.history.lastSession;
+    // Resume when there is a session and the start did not change since; afresh otherwise, or
+    // when resuming it failed (4.8). A resume counts as a start too.
+    const mode: LaunchMode =
+      last !== null && last.start === spec.start && seat.history.resumeFailed !== last.session_id
+        ? { kind: "resume", session_id: last.session_id }
+        : { kind: "fresh" };
+    actions.push({ kind: "launch", line: seat.line, seat: seat.name, mode, restart });
+    active++;
+    starts.push(now);
+  }
+
+  return { actions, next_at: nextAt };
+}

@@ -1,0 +1,516 @@
+// The launcher's planner (specification 4.8, with design's decisions in !23), rule by rule.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  type Action,
+  BACKOFF,
+  type Current,
+  EMPTY_HISTORY,
+  type History,
+  HOUR_MS,
+  type PlanInput,
+  plan,
+  type SeatInput,
+  type SeatSpec,
+  startFingerprint,
+} from "../src/launcher/plan.ts";
+
+const T = 1_800_000_000_000; // a fixed "now"
+const START = "start-v1";
+
+function spec(over: Partial<SeatSpec> = {}): SeatSpec {
+  return {
+    line: "default",
+    name: "dev",
+    run: "always",
+    restart: "transient",
+    start: START,
+    requires: [],
+    ...over,
+  };
+}
+
+function seat(over: Partial<SeatInput> & { spec?: SeatSpec | null } = {}): SeatInput {
+  const s = over.spec === undefined ? spec() : over.spec;
+  return {
+    line: s?.line ?? "default",
+    name: s?.name ?? "dev",
+    control: { paused: false, failed: null },
+    current: null,
+    history: EMPTY_HISTORY,
+    wake: false,
+    ...over,
+    spec: s,
+  };
+}
+
+function running(over: Partial<Current> = {}): Current {
+  return { instance: "1.1", ours: true, phase: "running", start: START, idle: true, ...over };
+}
+
+const history = (over: Partial<History>): History => ({ ...EMPTY_HISTORY, ...over });
+
+function run(seats: SeatInput[], over: Partial<PlanInput> = {}) {
+  return plan({
+    now: T,
+    random: () => 0.5,
+    seats,
+    starts: [],
+    limits: { max_instances: 8, starts_per_hour: 30 },
+    configInvalid: false,
+    rulesInvalid: () => false,
+    exists: () => true,
+    ...over,
+  });
+}
+
+/** The only action of a plan, for one seat. */
+function only(seats: SeatInput[], over: Partial<PlanInput> = {}): Action | undefined {
+  const p = run(seats, over);
+  assert.ok(p.actions.length <= 1, JSON.stringify(p.actions));
+  return p.actions[0];
+}
+
+const launch = (
+  mode: Action & { kind: "launch" } extends { mode: infer M } ? M : never = { kind: "fresh" },
+  restart = false,
+) => ({
+  kind: "launch",
+  line: "default",
+  seat: "dev",
+  mode,
+  restart,
+});
+
+// ---- run ----
+
+test("run always: no instance and never started → launched afresh", () => {
+  assert.deepEqual(only([seat()]), launch());
+});
+
+test("run always: an instance running or starting → nothing", () => {
+  assert.equal(only([seat({ current: running() })]), undefined);
+  assert.equal(only([seat({ current: running({ phase: "starting" }) })]), undefined);
+});
+
+test("run manual: never started, and an instance of ours is not stopped (Q2)", () => {
+  assert.equal(only([seat({ spec: spec({ run: "manual", start: null }) })]), undefined);
+  assert.equal(only([seat({ spec: spec({ run: "manual" }), current: running() })]), undefined);
+  // It ended: not started again.
+  assert.equal(
+    only([
+      seat({
+        spec: spec({ run: "manual" }),
+        history: history({ lastExit: { at: T - 1, abnormal: true } }),
+      }),
+    ]),
+    undefined,
+  );
+});
+
+test("run on_message: waits for a wakeable message, also after an exit", () => {
+  const s = spec({ run: "on_message" });
+  assert.deepEqual(only([seat({ spec: s })]), {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "waiting_for_message" },
+  });
+  assert.deepEqual(only([seat({ spec: s, wake: true })]), launch());
+  const crashed = history({ lastExit: { at: T - 60_000, abnormal: true } });
+  assert.equal(
+    only([seat({ spec: s, history: crashed })])?.kind,
+    "report",
+    "no immediate restart after an abnormal exit",
+  );
+  assert.deepEqual(
+    only([seat({ spec: s, history: crashed, wake: true })]),
+    launch({ kind: "fresh" }, true),
+    "a wake after a crash is a restart, under backoff",
+  );
+  // Q3: temporary does not stop a wakeable message from starting it.
+  const temp = spec({ run: "on_message", restart: "temporary" });
+  assert.deepEqual(
+    only([
+      seat({
+        spec: temp,
+        wake: true,
+        history: history({ lastExit: { at: T - 60_000, abnormal: false } }),
+      }),
+    ]),
+    launch(),
+  );
+});
+
+// ---- restart ----
+
+test("restart after an exit, run always: permanent, transient, temporary × normal, abnormal", () => {
+  const exit = (abnormal: boolean) => history({ lastExit: { at: T - 60_000, abnormal } });
+  const cases: [SeatSpec["restart"], boolean, Action | undefined][] = [
+    ["permanent", false, launch({ kind: "fresh" }, true) as Action],
+    ["permanent", true, launch({ kind: "fresh" }, true) as Action],
+    ["transient", false, undefined],
+    ["transient", true, launch({ kind: "fresh" }, true) as Action],
+    ["temporary", false, undefined],
+    ["temporary", true, undefined],
+  ];
+  for (const [restart, abnormal, expected] of cases) {
+    assert.deepEqual(
+      only([seat({ spec: spec({ restart }), history: exit(abnormal) })]),
+      expected,
+      `${restart} ${abnormal}`,
+    );
+  }
+});
+
+test("backoff: 1 s, doubling per restart in the window, from the exit; next_at says when", () => {
+  const exitAt = T - 500;
+  const p = run([seat({ history: history({ lastExit: { at: exitAt, abnormal: true } }) })]);
+  assert.deepEqual(p.actions, [
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "backoff", until: exitAt + 1_000, restarts: 0 },
+    },
+  ]);
+  assert.equal(p.next_at, exitAt + 1_000);
+  assert.deepEqual(
+    only([seat({ history: history({ lastExit: { at: T - 1_000, abnormal: true } }) })]),
+    launch({ kind: "fresh" }, true),
+  );
+  // Two restarts in the window: 4 s.
+  const two = history({
+    lastExit: { at: T - 3_000, abnormal: true },
+    restarts: [T - 60_000, T - 30_000],
+  });
+  assert.deepEqual(only([seat({ history: two })]), {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "backoff", until: T + 1_000, restarts: 2 },
+  });
+  // Restarts older than the window do not count.
+  const old = history({
+    lastExit: { at: T - 1_000, abnormal: true },
+    restarts: [T - BACKOFF.windowMs - 1, T - BACKOFF.windowMs - 2],
+  });
+  assert.deepEqual(only([seat({ history: old })]), launch({ kind: "fresh" }, true));
+  assert.equal(BACKOFF.maxMs, 5 * 60_000);
+});
+
+test("more than 5 restarts in 10 minutes: failed", () => {
+  const five = history({
+    lastExit: { at: T - 60_000, abnormal: true },
+    restarts: [1, 2, 3, 4, 5].map((i) => T - i * 60_000),
+  });
+  assert.deepEqual(only([seat({ history: five })]), {
+    kind: "mark_failed",
+    line: "default",
+    seat: "dev",
+    reason: { code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
+  });
+  const fourInWindow = history({
+    lastExit: { at: T - 60_000, abnormal: true },
+    restarts: [T - 11 * 60_000, ...[1, 2, 3, 4].map((i) => T - i * 60_000)],
+  });
+  assert.equal(only([seat({ history: fourInWindow })])?.kind, "launch");
+});
+
+// ---- the seat's control, the files ----
+
+test("failed stays failed; paused is reported; invalid configuration or rules start nothing", () => {
+  assert.equal(
+    only([seat({ control: { paused: false, failed: { code: "requires_missing", path: "/x" } } })]),
+    undefined,
+  );
+  assert.deepEqual(
+    only([seat({ control: { paused: true, failed: null } })])?.kind === "report" &&
+      only([seat({ control: { paused: true, failed: null } })]),
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "paused" },
+    },
+  );
+  assert.deepEqual((only([seat()], { configInvalid: true }) as { reason: unknown }).reason, {
+    code: "config_invalid",
+  });
+  const ops = seat({ spec: spec({ line: "ops" }) });
+  const p = run([seat(), ops], { rulesInvalid: (l) => l === "ops" });
+  assert.deepEqual(
+    p.actions.map((a) => [a.kind, a.line]),
+    [
+      ["report", "ops"],
+      ["launch", "default"],
+    ],
+  );
+});
+
+test("requires: a missing path fails the seat and says which", () => {
+  const s = spec({ requires: ["/srv/app/.git", "/srv/app/missing"] });
+  assert.deepEqual(only([seat({ spec: s })], { exists: (p) => p !== "/srv/app/missing" }), {
+    kind: "mark_failed",
+    line: "default",
+    seat: "dev",
+    reason: { code: "requires_missing", path: "/srv/app/missing" },
+  });
+  assert.equal(only([seat({ spec: s })])?.kind, "launch");
+});
+
+// ---- the shared limits ----
+
+test("max_instances: no start while that many run; reported, not counted in backoff", () => {
+  const others = Array.from({ length: 8 }, (_, i) =>
+    seat({ spec: spec({ name: `s${i}` }), current: running({ instance: `1.${i}` }) }),
+  );
+  const p = run([
+    ...others,
+    seat({ history: history({ lastExit: { at: T - 60_000, abnormal: true } }) }),
+  ]);
+  assert.deepEqual(p.actions, [
+    { kind: "report", line: "default", seat: "dev", reason: { code: "limit_instances", max: 8 } },
+  ]);
+});
+
+test("starts_per_hour: counted over the last hour, resumes included; next_at when one ages out", () => {
+  const starts = Array.from({ length: 30 }, (_, i) => T - HOUR_MS + 1_000 + i);
+  const p = run([seat()], { starts });
+  assert.deepEqual(p.actions, [
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "limit_starts_per_hour", max: 30, next_at: (starts[0] as number) + HOUR_MS },
+    },
+  ]);
+  assert.equal(p.next_at, (starts[0] as number) + HOUR_MS);
+  assert.equal(
+    only([seat()], { starts: starts.map((t) => t - 2_000) })?.kind,
+    "launch",
+    "an hour old: no longer counted",
+  );
+});
+
+test("the limits hold across one plan, and the random order decides who gets the slot", () => {
+  const a = seat({ spec: spec({ name: "a" }) });
+  const b = seat({ spec: spec({ name: "b" }) });
+  const limits = { max_instances: 1, starts_per_hour: 30 };
+  const draws = (xs: number[]) => {
+    let i = 0;
+    return () => xs[i++] ?? 0;
+  };
+  const first = run([a, b], { limits, random: draws([0.1, 0.9]) });
+  assert.deepEqual(
+    first.actions.map((x) => [x.kind, x.seat]),
+    [
+      ["launch", "a"],
+      ["report", "b"],
+    ],
+  );
+  const second = run([a, b], { limits, random: draws([0.9, 0.1]) });
+  assert.deepEqual(
+    second.actions.map((x) => [x.kind, x.seat]),
+    [
+      ["launch", "b"],
+      ["report", "a"],
+    ],
+  );
+  const hourly = run([a, b], { limits: { max_instances: 8, starts_per_hour: 1 } });
+  assert.deepEqual(hourly.actions.map((x) => x.kind).sort(), ["launch", "report"]);
+});
+
+// ---- resume ----
+
+test("resume the last session when the start is unchanged; afresh if it changed or the resume failed", () => {
+  const last = { session_id: "37e39487-0594-427d-901d-fde89620dd6d", start: START };
+  const exit = { at: T - 60_000, abnormal: false };
+  const permanent = spec({ restart: "permanent" });
+  assert.deepEqual(
+    only([seat({ spec: permanent, history: history({ lastSession: last, lastExit: exit }) })]),
+    launch({ kind: "resume", session_id: last.session_id }, true),
+  );
+  assert.deepEqual(
+    only([
+      seat({
+        spec: spec({ restart: "permanent", start: "start-v2" }),
+        history: history({ lastSession: last, lastExit: exit }),
+      }),
+    ]),
+    launch(),
+  );
+  assert.deepEqual(
+    only([
+      seat({
+        spec: permanent,
+        history: history({ lastSession: last, lastExit: exit, resumeFailed: last.session_id }),
+      }),
+    ]),
+    launch({ kind: "fresh" }, true),
+  );
+  // A resume after an abnormal exit is a restart.
+  assert.deepEqual(
+    only([
+      seat({
+        history: history({ lastSession: last, lastExit: { at: T - 60_000, abnormal: true } }),
+      }),
+    ]),
+    launch({ kind: "resume", session_id: last.session_id }, true),
+  );
+});
+
+// ---- running instances ----
+
+test("start changed while ours runs: reported, takes effect at the next start (Q1); not for others", () => {
+  assert.deepEqual(only([seat({ spec: spec({ start: "start-v2" }), current: running() })]), {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "start_changed" },
+  });
+  assert.equal(
+    only([
+      seat({ spec: spec({ start: "start-v2" }), current: running({ ours: false, start: null }) }),
+    ]),
+    undefined,
+  );
+});
+
+test("no longer declared: ours is stopped once idle (Q2); someone else's never", () => {
+  assert.deepEqual(only([seat({ spec: null, current: running() })]), {
+    kind: "stop",
+    line: "default",
+    seat: "dev",
+    instance: "1.1",
+    reason: { code: "not_declared" },
+  });
+  assert.deepEqual(
+    (only([seat({ spec: null, current: running({ idle: false }) })]) as { reason: unknown }).reason,
+    { code: "stop_when_idle" },
+  );
+  assert.equal(only([seat({ spec: null, current: running({ phase: "starting" }) })]), undefined);
+  assert.deepEqual(
+    (only([seat({ spec: null, current: running({ ours: false }) })]) as { reason: unknown }).reason,
+    { code: "not_ours" },
+  );
+});
+
+test("nothing waits: next_at is null; several waits: the earliest", () => {
+  assert.equal(run([seat({ current: running() })]).next_at, null);
+  const a = seat({
+    spec: spec({ name: "a" }),
+    history: history({ lastExit: { at: T - 100, abnormal: true } }),
+  });
+  const b = seat({
+    spec: spec({ name: "b" }),
+    history: history({ lastExit: { at: T - 900, abnormal: true } }),
+  });
+  assert.equal(run([a, b]).next_at, T - 900 + 1_000);
+});
+
+// ---- the fingerprint ----
+
+test("the start fingerprint: kind and the declared fields; env and env_pass in any order", () => {
+  const base = {
+    argv: ["claude"],
+    cwd: "/srv",
+    permission_mode: "auto",
+    prompt: "p",
+    env: { A: "1", B: "2" },
+    env_pass: ["X", "Y"],
+    requires: [],
+  };
+  const fp = startFingerprint("claude-code", base);
+  assert.equal(
+    startFingerprint("claude-code", { ...base, env: { B: "2", A: "1" }, env_pass: ["Y", "X"] }),
+    fp,
+  );
+  assert.notEqual(startFingerprint("dsh", base), fp, "the kind is part of it (Q5)");
+  for (const change of [
+    { argv: ["claude", "-v"] },
+    { cwd: "/srv2" },
+    { permission_mode: null },
+    { prompt: "q" },
+    { env: { A: "1" } },
+    { env_pass: ["X"] },
+    { requires: ["/x"] },
+  ]) {
+    assert.notEqual(
+      startFingerprint("claude-code", { ...base, ...change }),
+      fp,
+      JSON.stringify(change),
+    );
+  }
+});
+
+test("starting again after a normal exit is a restart too: a seat that keeps exiting normally ends up failed", () => {
+  const permanent = spec({ restart: "permanent" });
+  // Just after a normal exit: backoff, not an immediate start.
+  const fresh = history({ lastExit: { at: T - 200, abnormal: false } });
+  assert.deepEqual(
+    (only([seat({ spec: permanent, history: fresh })]) as { reason: unknown }).reason,
+    {
+      code: "backoff",
+      until: T - 200 + 1_000,
+      restarts: 0,
+    },
+  );
+  // Five restarts in the window, all after normal exits: failed.
+  const looping = history({
+    lastExit: { at: T - 60_000, abnormal: false },
+    restarts: [1, 2, 3, 4, 5].map((i) => T - i * 60_000),
+  });
+  assert.deepEqual(only([seat({ spec: permanent, history: looping })]), {
+    kind: "mark_failed",
+    line: "default",
+    seat: "dev",
+    reason: { code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
+  });
+});
+
+test("not a restart: the first start, and a start after the declared start changed", () => {
+  assert.deepEqual(only([seat({ spec: spec({ restart: "permanent" }) })]), launch());
+  const last = { session_id: "s-1", start: "start-v1" };
+  const changed = history({
+    lastSession: last,
+    lastExit: { at: T - 200, abnormal: true },
+    restarts: [T - 60_000],
+  });
+  // Within what would be the backoff, and with a crash: still started at once, afresh.
+  assert.deepEqual(
+    only([seat({ spec: spec({ start: "start-v2" }), history: changed })]),
+    launch({ kind: "fresh" }, false),
+  );
+});
+
+test("an on_message seat started by a message after a normal exit is not a restart: it never fails for exiting normally", () => {
+  const onMessage = spec({ run: "on_message", restart: "permanent" });
+  const many = history({
+    lastExit: { at: T - 200, abnormal: false },
+    restarts: [1, 2, 3, 4, 5, 6].map((i) => T - i * 60_000),
+  });
+  assert.deepEqual(
+    only([seat({ spec: onMessage, wake: true, history: many })]),
+    launch({ kind: "fresh" }, false),
+  );
+  // After an abnormal exit it is a restart, under backoff and the window limit.
+  const crashed = history({ lastExit: { at: T - 200, abnormal: true } });
+  assert.equal(
+    (
+      only([seat({ spec: onMessage, wake: true, history: crashed })]) as {
+        reason: { code: string };
+      }
+    ).reason.code,
+    "backoff",
+  );
+  const crashing = history({
+    lastExit: { at: T - 60_000, abnormal: true },
+    restarts: [1, 2, 3, 4, 5].map((i) => T - i * 60_000),
+  });
+  assert.equal(
+    only([seat({ spec: onMessage, wake: true, history: crashing })])?.kind,
+    "mark_failed",
+  );
+});
