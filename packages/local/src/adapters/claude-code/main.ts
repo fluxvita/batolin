@@ -16,11 +16,12 @@ import { hookSettingsPath } from "./launch.ts";
 import { connectAdapter, settingsWriter, sweepSettingsTemps } from "./wire.ts";
 
 /**
- * The hook command's executable until the CLI exists (step 2): node with the hook entry point
- * next to this file, by absolute path (hook/command.ts).
+ * The batolin CLI as the hook settings run it: node with the CLI entry point of this same
+ * installation, by absolute path, so a session's PATH cannot redirect the hook to another
+ * program (hook/command.ts adds `hook claude-code`).
  */
-export const HOOK_MAIN = fileURLToPath(
-  new URL(`./hook-main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+export const CLI_MAIN = fileURLToPath(
+  new URL(`../../cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
 );
 
 process.stderr.on("error", () => {});
@@ -53,7 +54,7 @@ const adapter = new ClaudeCodeAdapter({
   host: execHost(),
   writeSettings: settingsWriter(home),
   home,
-  batolinArgv: [process.execPath, HOOK_MAIN],
+  batolinArgv: [process.execPath, CLI_MAIN],
   env,
   version: VERSION,
   pid: process.pid,

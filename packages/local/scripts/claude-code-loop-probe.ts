@@ -67,12 +67,9 @@ const adapter = new ClaudeCodeAdapter({
     writeFileSync(path, content, { mode: 0o600 });
   },
   home,
-  // The real hook entry point. The session's environment has no BATOLIN_HOME, so the hook looks
-  // for the default data directory; it must neither create it nor affect the session.
-  batolinArgv: [
-    process.execPath,
-    new URL("../src/adapters/claude-code/hook-main.ts", import.meta.url).pathname,
-  ],
+  // The real hook, through the CLI. The session's environment has no BATOLIN_HOME, so the hook
+  // looks for the default data directory; it must neither create it nor affect the session.
+  batolinArgv: [process.execPath, new URL("../src/cli/main.ts", import.meta.url).pathname],
   env: base,
   version: "0.0.0",
   pid: process.pid,

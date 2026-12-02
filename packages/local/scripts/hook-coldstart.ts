@@ -1,45 +1,52 @@
-// Measures the hook's cold start per UserPromptSubmit, wall clock from spawn to exit, in the cases
-// that matter for a session with the hook installed but no seat:
+// Measures the hook's cold start per UserPromptSubmit, wall clock from spawn to exit, as the hook
+// settings run it (`node <cli> hook claude-code UserPromptSubmit`), with the real protocol client:
 //   - no local process (the socket does not exist; the hook does not start one),
-//   - a local process that identifies the caller as an unclaimed session (`not_allowed`),
-// plus a claimed seat whose take returns one batch, and bare `node` as the floor.
-// Uses the stand-ins (hook-entry.ts, hook-standin.ts); by hand only.
+//   - a real local process that identifies the caller as an unclaimed session,
+//   - a seat batolin started, nothing queued (the common turn),
+// plus bare `node` as the floor. By hand only:
 //
-//   node packages/local/scripts/hook-coldstart.ts [runs]
+//   node packages/local/scripts/hook-coldstart.ts [runs] [entry]
+//
+// `entry` defaults to the CLI (src/cli/main.ts); any script that takes `hook claude-code <Event>`
+// can be compared.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { startFakeLocal } from "./hook-standin.ts";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { runLocalProcess } from "../src/local/process.ts";
 
 const runs = Number(process.argv[2] ?? "30");
-const entry = new URL("./hook-entry.ts", import.meta.url).pathname;
+const entry = process.argv[3] ?? new URL("../src/cli/main.ts", import.meta.url).pathname;
+const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 const input = JSON.stringify({
-  session_id: "37e39487-0594-427d-901d-fde89620dd6d",
-  permission_mode: "auto",
+  session_id: SESSION,
+  permission_mode: "default",
   hook_event_name: "UserPromptSubmit",
   prompt: "hello",
 });
+const args = [entry, "hook", "claude-code", "UserPromptSubmit"];
 
-function once(args: string[], env: Record<string, string>): Promise<{ ms: number; out: string }> {
+function once(argv: string[], env: Record<string, string>): Promise<{ ms: number; out: string }> {
   return new Promise((resolve, reject) => {
     const t0 = performance.now();
-    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, argv, { env, stdio: ["pipe", "pipe", "inherit"] });
     let out = "";
     child.stdout.on("data", (c) => {
       out += String(c);
     });
     child.on("error", reject);
-    child.on("exit", () => resolve({ ms: performance.now() - t0, out }));
+    child.on("exit", (code) => {
+      if (code !== 0) reject(new Error(`exit ${code}`));
+      else resolve({ ms: performance.now() - t0, out });
+    });
     child.stdin.end(input);
   });
 }
 
-async function measure(name: string, args: string[], env: Record<string, string>) {
+async function measure(name: string, argv: string[], env: Record<string, string>) {
   const times: number[] = [];
   let out = "";
   for (let i = 0; i < runs; i++) {
-    const r = await once(args, env);
+    const r = await once(argv, env);
     times.push(r.ms);
     out = r.out;
   }
@@ -51,39 +58,30 @@ async function measure(name: string, args: string[], env: Record<string, string>
   );
 }
 
-const dir = mkdtempSync("/tmp/bth-");
-const base = { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "" };
-const session = { ...base, CLAUDE_CODE_SESSION_ID: "37e39487-0594-427d-901d-fde89620dd6d" };
+// A short path: a socket path has a length limit.
+const home = realpathSync(mkdtempSync("/tmp/bth-"));
+chmodSync(home, 0o700);
+const base = { PATH: process.env["PATH"] ?? "", HOME: home, BATOLIN_HOME: home };
+const session = { ...base, CLAUDE_CODE_SESSION_ID: SESSION };
 try {
-  console.log(`node ${process.version}, ${runs} runs each`);
+  console.log(`node ${process.version}, ${runs} runs each, entry ${entry}`);
   await measure("node -e '' (floor)", ["-e", ""], base);
-  await measure("no local process", [entry, "hook", "claude-code", "UserPromptSubmit"], {
-    ...session,
-    BATOLIN_SOCKET: join(dir, "absent.sock"),
-  });
-  const unclaimed = await startFakeLocal(join(dir, "u.sock"), { caller: "unclaimed" });
-  await measure("unclaimed (not_allowed)", [entry, "hook", "claude-code", "UserPromptSubmit"], {
-    ...session,
-    BATOLIN_SOCKET: join(dir, "u.sock"),
-  });
-  await unclaimed.close();
-  const batch = {
-    ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
-    mode: "passive",
-    text: "batolin: 1 message for seat dev on line default\n\nx\n",
-  };
-  const seat = await startFakeLocal(join(dir, "s.sock"), {
-    caller: "seat",
-    takes: Array.from({ length: runs }, () => [batch]),
-  });
-  await measure("seat, one batch taken", [entry, "hook", "claude-code", "UserPromptSubmit"], {
-    ...base,
-    BATOLIN: "1",
-    BATOLIN_CREDENTIAL: "probe",
-    CLAUDE_CODE_SESSION_ID: "37e39487-0594-427d-901d-fde89620dd6d",
-    BATOLIN_SOCKET: join(dir, "s.sock"),
-  });
-  await seat.close();
+  await measure("no local process", args, session);
+  const local = await runLocalProcess(home);
+  if (local === null || local.store === null) throw new Error("no local process");
+  try {
+    await measure("unclaimed session", args, session);
+    const ids = local.store.identities;
+    const { credential, launch } = ids.issueLaunchCredential("default", "dev", null);
+    ids.bindStarted(launch, { host: "claude-code", sessionId: SESSION, pid: process.pid });
+    await measure("seat, nothing queued", args, {
+      ...session,
+      BATOLIN: "1",
+      BATOLIN_CREDENTIAL: credential ?? "",
+    });
+  } finally {
+    local.stop();
+  }
 } finally {
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 }

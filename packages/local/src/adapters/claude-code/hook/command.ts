@@ -1,8 +1,8 @@
 // The command the hook settings run (launch.ts hookSettings appends the event name).
 //
-// Proposed: `batolin hook claude-code <Event>`, a subcommand of the CLI (step 2). The CLI is the
-// one program a session already has, and the hook starts in the same cold-start budget as any CLI
-// call. The executable is not looked up on the session's PATH: the local process writes the
+// `batolin hook claude-code <Event>`, a subcommand of the CLI (src/cli/commands/hook.ts). The CLI
+// is the one program a session already has, and the hook starts in the same cold-start budget as
+// any CLI call (scripts/hook-coldstart.ts measures it). The executable is not looked up on the session's PATH: the local process writes the
 // settings with the absolute argv it runs as itself (for example `[process.execPath, <cli.js>]`),
 // so a session's PATH cannot redirect the hook to another program.
 

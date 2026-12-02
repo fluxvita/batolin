@@ -18,6 +18,7 @@ import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { capSet } from "./commands/cap.ts";
 import { doctor } from "./commands/doctor.ts";
+import { hookClaudeCode } from "./commands/hook.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -33,6 +34,7 @@ import { subAdd, subLs, subRm } from "./commands/sub.ts";
 export const COMMANDS: readonly Command[] = [
   capSet,
   doctor,
+  hookClaudeCode,
   localStatus,
   localStop,
   log,
@@ -163,6 +165,9 @@ export async function main(
     }
     return (await command.run(ctx, args)) ?? EXIT.ok;
   } catch (e) {
+    // A quiet command (the hook) ends silently with exit 0, even on a command line it does not
+    // understand.
+    if (command.quiet === true) return EXIT.ok;
     return report(e, command, globals.json, io);
   } finally {
     for (const c of clients) c.close();

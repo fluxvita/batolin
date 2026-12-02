@@ -36,6 +36,11 @@ export interface Command {
    * global flags (`--json`, `--line`, `--help`) are taken out before and cannot be reused.
    */
   options?: ParseArgsOptionsConfig;
+  /**
+   * Never fails: a command line it does not understand, and any error, end silently with exit 0
+   * (the hook, which must never affect the session it runs in, 4.11).
+   */
+  quiet?: boolean;
   /** Runs the command; resolves with the exit code (undefined is 0). Throw UsageError for exit 2. */
   run(
     ctx: CommandContext,

@@ -42,7 +42,8 @@ import { identity, inProcess, removeTree, Sandbox, until } from "./helpers.ts";
 
 const SRC = fileURLToPath(new URL("../src/adapters/claude-code/", import.meta.url));
 const ADAPTER_MAIN = join(SRC, "main.ts");
-const HOOK_MAIN = join(SRC, "hook-main.ts");
+/** The hook as the settings run it: the CLI with `hook claude-code <Event>` (run() adds those). */
+const HOOK_MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 
 const hello = (): AdapterHello => ({
@@ -491,6 +492,34 @@ test("the hook's entry point is silent and exits 0, with or without a local proc
   const empty = await run(HOOK_MAIN, env, "").done;
   assert.equal(empty.code, 0);
   assert.equal(empty.stdout, "");
+});
+
+// Fails if the CLI's own handling of a command line it does not understand (exit 2 and a usage
+// line for other commands) reaches the hook: the hook must stay silent with exit 0.
+test("the hook command is silent with exit 0 whatever its command line", async (t) => {
+  const sb = new Sandbox(t);
+  const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
+  const input = JSON.stringify({ session_id: SESSION, prompt: "hi" });
+  for (const argv of [
+    ["hook", "claude-code"],
+    ["hook", "claude-code", "UserPromptSubmit", "--bogus"],
+    ["hook", "claude-code", "NoSuchEvent", "extra"],
+  ]) {
+    const child = spawn(process.execPath, [HOOK_MAIN, ...argv], {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => {
+      out += String(d);
+    });
+    child.stderr.on("data", (d) => {
+      out += String(d);
+    });
+    child.stdin.end(input);
+    const code = await new Promise<number | null>((r) => child.on("exit", r));
+    assert.deepEqual({ code, out }, { code: 0, out: "" }, argv.join(" "));
+  }
 });
 
 test("the hook's entry point prints the taken batches as context", async (t) => {
