@@ -601,8 +601,13 @@ flowchart LR
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
+| 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
+| 停止本机进程（例如升级之后） | `batolin local stop` |
 
 表里只列「看和管」。发消息、发布、等待、订阅、从模板生成和回收这些命令在各自的小节里（4.4、4.6、4.7、4.9）。
+
+- **本机进程的启停**：没有单独的启动命令，任何客户端连不上时会拉起它（4.14）。`batolin local stop` 只有操作者能用：本机进程回完正在处理的请求，给所有流发 `end`（`reason` 为 `shutdown`），把存储写好再退出。batolin 启动的实例不随之停止，它们是宿主的会话，手上的活不该因为换本机进程而中断；本机进程下次启动后按记录重新认领（4.14 的「启动」）。停下之后，下一个连进来的客户端又会拉起它，所以这是「重启一次」的办法，不是关掉 batolin。
+- **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样。
 
 - 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释。
 - **调用者是会话时收紧**（护栏）。本机进程认得出调用来自哪个会话（4.2）。这时：
@@ -754,7 +759,7 @@ flowchart LR
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是 `queued`、`handed` 或 `failed` | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件，带一个运行记录事件 | 4.12 |
-| `rules.check` | S、U、O | — | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
+| `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | `[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
@@ -764,6 +769,8 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities` | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at}` | 4.13 |
+| `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `stream.close` | 任何 | `stream` | — | |
 
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
