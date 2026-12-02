@@ -1,0 +1,49 @@
+// What the Claude Code adapter declares in `hello` (specification 4.14, "版本与握手").
+
+import type { AdapterDeclaration } from "./types.ts";
+import { capabilitiesFor } from "./version.ts";
+
+export const HOST = "claude-code";
+
+/**
+ * How a Claude Code session process is recognized when the host does not list it (specification
+ * 4.2, auxiliary recognition). Session processes run `claude`; a background session is a
+ * `claude bg-spare --bg-spare` process prepared by the host's resident daemon, which itself runs
+ * as `claude daemon run …` and `claude bg-pty-host …` (research/claude-code-probes §8.1). Those two
+ * resident processes are excluded.
+ */
+export const HOST_PROCESS = {
+  exe: ["claude"],
+  exclude_args: ["daemon run", "bg-pty-host"],
+} as const;
+
+/**
+ * The environment variable that marks a Claude Code session to commands run inside it, for
+ * `session_hint` (research/claude-code-probes §8.1, §10.1). The host sets it in interactive and
+ * background sessions alike, and for a copy started by resuming with options it holds the copy's
+ * new id (§8.4).
+ */
+export const SESSION_ENV = ["CLAUDE_CODE_SESSION_ID"] as const;
+
+/**
+ * The opening tags Claude Code wraps text in before the model sees it. `<cross-session-message`
+ * carries a reply address that the session answers with the host's own tool, around the local
+ * process (research/claude-code-probes §10.5); `<system-reminder` is the frame the host puts
+ * around its own text, and around a message delivered mid-turn (§4). Listed so the local process
+ * breaks them in every body (specification 4.6); the breaking is done there, not here.
+ */
+export const HOST_TAGS = ["<cross-session-message", "<system-reminder"] as const;
+
+/** The `adapter` field of `hello` for this host version. */
+export function declaration(
+  version: string | null,
+  extraLaterVersions: readonly string[] = [],
+): AdapterDeclaration {
+  return {
+    host: HOST,
+    host_process: { exe: [...HOST_PROCESS.exe], exclude_args: [...HOST_PROCESS.exclude_args] },
+    session_env: [...SESSION_ENV],
+    default_capabilities: capabilitiesFor(version, extraLaterVersions),
+    host_tags: [...HOST_TAGS],
+  };
+}

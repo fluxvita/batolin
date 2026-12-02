@@ -1,0 +1,598 @@
+// Unit tests for the host-facing modules of the Claude Code adapter. The host samples follow the
+// probe record (docs/zh-CN/research/claude-code-probes.md); ids and paths are fictional.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { join } from "node:path";
+import { test } from "node:test";
+import { declaration } from "../src/adapters/claude-code/declaration.ts";
+import { parseSeatName, reconcile } from "../src/adapters/claude-code/discover.ts";
+import {
+  checkSocket,
+  encodeInboxLine,
+  inboxSocketPath,
+  writeInbox,
+} from "../src/adapters/claude-code/inbox.ts";
+import {
+  buildLaunchCommand,
+  findByShortId,
+  findStarted,
+  hookSettings,
+  hookSettingsPath,
+  parseBackgroundOutput,
+  planStop,
+  resumeOutcome,
+  shellQuote,
+  stillRunning,
+} from "../src/adapters/claude-code/launch.ts";
+import { parseSessionList, toAdapterSessions } from "../src/adapters/claude-code/sessions.ts";
+import type { InstanceRef, LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import {
+  capabilitiesFor,
+  parseHostVersion,
+  supportsTurn,
+} from "../src/adapters/claude-code/version.ts";
+
+// `claude agents --json` (§5a, §8.3, §9.2): an interactive session, a background session working,
+// one waiting for approval, and an unnamed interactive session.
+const SESSION_LIST = JSON.stringify([
+  {
+    pid: 20249,
+    cwd: "/home/alice/project",
+    kind: "interactive",
+    name: "default:orch",
+    sessionId: "8d1f0c2a-6b1e-4f6a-9c3d-2a7e5b9f0d11",
+    startedAt: 1796180000000,
+    status: "busy",
+  },
+  {
+    pid: 88327,
+    cwd: "/home/alice/project",
+    kind: "background",
+    name: "default:dev",
+    sessionId: "37e39487-0594-427d-901d-fde89620dd6d",
+    startedAt: 1796180100000,
+    status: "busy",
+    id: "37e39487",
+    state: "working",
+  },
+  {
+    pid: 14572,
+    cwd: "/home/alice/project",
+    kind: "interactive",
+    name: "review",
+    sessionId: "c0ffee00-1111-4222-8333-944455556666",
+    startedAt: 1796180200000,
+    status: "waiting",
+    waitingFor: "permission prompt",
+  },
+  {
+    pid: 30001,
+    cwd: "/home/alice/other",
+    kind: "interactive",
+    sessionId: "a1b2c3d4-0000-4000-8000-000000000001",
+    startedAt: 1796180300000,
+    status: "idle",
+  },
+]);
+
+test("parseHostVersion reads `claude --version`", () => {
+  assert.equal(parseHostVersion("2.1.330 (Claude Code)\n"), "2.1.330");
+  assert.equal(parseHostVersion("Claude Code"), null);
+});
+
+test("turn is offered only on probed versions (4.11)", () => {
+  assert.equal(supportsTurn("2.1.330"), true);
+  assert.equal(supportsTurn("2.1.326"), false);
+  assert.equal(supportsTurn("2.1.331"), false);
+  assert.equal(supportsTurn(null), false);
+  assert.equal(supportsTurn("2.1.331", ["2.1.331"]), true);
+  assert.deepEqual(capabilitiesFor("2.1.330"), {
+    push: ["now", "turn"],
+    take: ["passive"],
+    confirms: false,
+  });
+  assert.deepEqual(capabilitiesFor("9.9.9").push, ["now"]);
+});
+
+test("the hello declaration", () => {
+  assert.deepEqual(declaration("2.1.330"), {
+    host: "claude-code",
+    host_process: { exe: ["claude"], exclude_args: ["daemon run", "bg-pty-host"] },
+    session_env: ["CLAUDE_CODE_SESSION_ID"],
+    default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+    host_tags: ["<cross-session-message", "<system-reminder"],
+  });
+  // Each tag is an opening: it starts with "<", has a name and no closing ">".
+  for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
+  // A fresh copy each time, so a caller cannot change the declared list.
+  const first = declaration(null);
+  first.host_tags.push("<x");
+  assert.equal(declaration(null).host_tags.length, 2);
+  assert.deepEqual(declaration(null).default_capabilities.push, ["now"]);
+});
+
+test("parseSessionList and adapter.sessions carry the host's raw values", () => {
+  const sessions = parseSessionList(SESSION_LIST);
+  assert.equal(sessions.length, 4);
+  assert.deepEqual(toAdapterSessions(sessions), [
+    {
+      session_id: "8d1f0c2a-6b1e-4f6a-9c3d-2a7e5b9f0d11",
+      pid: 20249,
+      name: "default:orch",
+      status: "busy",
+      state: null,
+    },
+    {
+      session_id: "37e39487-0594-427d-901d-fde89620dd6d",
+      pid: 88327,
+      name: "default:dev",
+      status: "busy",
+      state: "working",
+    },
+    {
+      session_id: "c0ffee00-1111-4222-8333-944455556666",
+      pid: 14572,
+      name: "review",
+      status: "waiting",
+      state: null,
+    },
+    {
+      session_id: "a1b2c3d4-0000-4000-8000-000000000001",
+      pid: 30001,
+      name: null,
+      status: "idle",
+      state: null,
+    },
+  ]);
+  assert.equal(sessions[1]?.shortId, "37e39487");
+  assert.equal(sessions[0]?.shortId, null);
+});
+
+test("parseSessionList skips unaddressable entries and rejects a non-array", () => {
+  const list = JSON.stringify([
+    { pid: 1, status: "idle" },
+    { sessionId: "x", pid: "2" },
+    { sessionId: "y", pid: 0 },
+    null,
+    { sessionId: "z", pid: 3, status: 7 },
+  ]);
+  assert.deepEqual(
+    parseSessionList(list).map((s) => [s.sessionId, s.status]),
+    [["z", null]],
+  );
+  assert.throws(() => parseSessionList("{}"), /not a JSON array/);
+  assert.throws(() => parseSessionList("not json"));
+});
+
+test("encodeInboxLine: now has no priority, turn has later, no sender address", () => {
+  const now = encodeInboxLine("now", "hello\nworld", true);
+  assert.ok(now.ok);
+  assert.ok(now.line.endsWith("\n"));
+  assert.equal(now.line.indexOf("\n"), now.line.length - 1);
+  assert.deepEqual(JSON.parse(now.line), {
+    type: "user",
+    message: { role: "user", content: "hello\nworld" },
+  });
+
+  const turn = encodeInboxLine("turn", "t", true);
+  assert.ok(turn.ok);
+  assert.deepEqual(JSON.parse(turn.line), {
+    type: "user",
+    message: { role: "user", content: "t" },
+    priority: "later",
+  });
+  for (const line of [now.line, turn.line]) {
+    assert.equal("from" in JSON.parse(line), false);
+    assert.equal(line.includes("cross-session-message"), false);
+  }
+});
+
+test("encodeInboxLine refuses turn on unprobed versions and the modes a socket cannot do", () => {
+  const turn = encodeInboxLine("turn", "t", false);
+  assert.equal(turn.ok, false);
+  assert.equal(!turn.ok && turn.reason, "turn_unsupported");
+  for (const mode of ["passive", "hold"] as const) {
+    const r = encodeInboxLine(mode, "t", true);
+    assert.equal(!r.ok && r.reason, "mode_not_pushable");
+  }
+});
+
+function sandbox(): { dir: string; done: () => void } {
+  // Short path: a unix socket path is limited to about 104 bytes on macOS.
+  const base = mkdtempSync("/tmp/bta-");
+  const dir = join(base, "s");
+  mkdirSync(dir, { mode: 0o700 });
+  return { dir, done: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+/** Leaves a socket file with no listener: a child listens on it and is killed with SIGKILL. */
+function staleSocket(path: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${JSON.stringify(path)}, () => process.stdout.write("r"))`,
+    ]);
+    child.on("error", reject);
+    child.stdout.once("data", () => {
+      child.on("exit", () => resolve());
+      child.kill("SIGKILL");
+    });
+  });
+}
+
+function listen(path: string): Promise<{ server: Server; received: Promise<string> }> {
+  return new Promise((resolve) => {
+    let deliver: (s: string) => void = () => {};
+    const received = new Promise<string>((r) => {
+      deliver = r;
+    });
+    const server = createServer((conn) => {
+      let data = "";
+      conn.on("data", (chunk) => {
+        data += chunk.toString("utf8");
+      });
+      conn.on("end", () => deliver(data));
+    });
+    server.listen(path, () => resolve({ server, received }));
+  });
+}
+
+test("writeInbox writes exactly one line and reports success", async () => {
+  const { dir, done } = sandbox();
+  try {
+    const { server, received } = await listen(inboxSocketPath(4242, dir));
+    const result = await writeInbox({
+      pid: 4242,
+      mode: "turn",
+      text: "batch",
+      turnSupported: true,
+      socketDir: dir,
+    });
+    assert.deepEqual(result, { status: "written" });
+    const line = await received;
+    assert.deepEqual(JSON.parse(line), {
+      type: "user",
+      message: { role: "user", content: "batch" },
+      priority: "later",
+    });
+    server.close();
+  } finally {
+    done();
+  }
+});
+
+test("writeInbox reports definite failures", async () => {
+  const { dir, done } = sandbox();
+  try {
+    const missing = await writeInbox({
+      pid: 1,
+      mode: "now",
+      text: "x",
+      turnSupported: true,
+      socketDir: dir,
+    });
+    assert.deepEqual(missing, {
+      status: "failed",
+      reason: "no_socket",
+      detail: (missing as { detail: string }).detail,
+    });
+
+    const unprobed = await writeInbox({
+      pid: 1,
+      mode: "turn",
+      text: "x",
+      turnSupported: false,
+      socketDir: dir,
+    });
+    assert.deepEqual(unprobed, {
+      status: "failed",
+      reason: "turn_unsupported",
+      detail: (unprobed as { detail: string }).detail,
+    });
+
+    // A socket file nobody listens on: what a killed session leaves behind (§8.3).
+    const stale = inboxSocketPath(5151, dir);
+    await staleSocket(stale);
+    const refused = await writeInbox({
+      pid: 5151,
+      mode: "now",
+      text: "x",
+      turnSupported: true,
+      socketDir: dir,
+    });
+    assert.deepEqual(refused, {
+      status: "failed",
+      reason: "refused",
+      detail: (refused as { detail: string }).detail,
+    });
+  } finally {
+    done();
+  }
+});
+
+test("writeInbox reports uncertain, not failed, once writing has started", async () => {
+  const { dir, done } = sandbox();
+  try {
+    // The host reads part of the line and closes the connection: the bytes may have reached it.
+    const path = inboxSocketPath(6161, dir);
+    const server = createServer((conn) => {
+      conn.once("data", () => conn.destroy());
+    });
+    await new Promise<void>((r) => server.listen(path, () => r()));
+    const result = await writeInbox({
+      pid: 6161,
+      mode: "now",
+      text: "x".repeat(8 * 1024 * 1024),
+      turnSupported: true,
+      socketDir: dir,
+    });
+    server.close();
+    assert.equal(result.status, "uncertain");
+  } finally {
+    done();
+  }
+});
+
+test("checkSocket returns a failure, not an exception, when the directory is missing", () => {
+  const r = checkSocket("/nonexistent-batolin/1.sock", "/nonexistent-batolin", 0);
+  assert.equal(r?.reason, "no_socket");
+});
+
+test("checkSocket refuses another owner and a directory others can enter", async () => {
+  const { dir, done } = sandbox();
+  try {
+    const uid = process.getuid?.() ?? 0;
+    const { server } = await listen(inboxSocketPath(7, dir));
+    assert.equal(checkSocket(inboxSocketPath(7, dir), dir, uid), null);
+    const other = checkSocket(inboxSocketPath(7, dir), dir, uid + 1);
+    assert.equal(other?.reason, "socket_untrusted");
+    server.close();
+
+    const open = join(dir, "..", "open");
+    mkdirSync(open, { mode: 0o755 });
+    const { server: s2 } = await listen(inboxSocketPath(8, open));
+    const r = checkSocket(inboxSocketPath(8, open), open, uid);
+    assert.equal(r?.reason, "socket_untrusted");
+    s2.close();
+  } finally {
+    done();
+  }
+});
+
+const LAUNCH: LaunchEvent = {
+  launch: "L1",
+  line: "default",
+  seat: "dev",
+  start: {
+    argv: ["claude", "--model", "haiku"],
+    cwd: "/home/alice/project",
+    permission_mode: "auto",
+    prompt: "You are the dev seat.",
+    env: { HOME: "/home/alice", PATH: "/usr/bin", BATOLIN: "1", BATOLIN_CREDENTIAL: "cred-1" },
+  },
+  resume: null,
+};
+
+test("buildLaunchCommand: first start", () => {
+  const cmd = buildLaunchCommand(LAUNCH, "/home/alice/.batolin/adapters/claude-code/settings.json");
+  assert.deepEqual(cmd, {
+    exe: "claude",
+    args: [
+      "--model",
+      "haiku",
+      "--bg",
+      "--name",
+      "default:dev",
+      "--settings",
+      "/home/alice/.batolin/adapters/claude-code/settings.json",
+      "--permission-mode",
+      "auto",
+      "--",
+      "You are the dev seat.",
+    ],
+    cwd: "/home/alice/project",
+    env: LAUNCH.start.env,
+  });
+  // env is used as given: nothing of this process's environment is merged in.
+  assert.equal(Object.keys(cmd.env).length, 4);
+  assert.notEqual(cmd.env, LAUNCH.start.env);
+});
+
+test("buildLaunchCommand: no permission mode, no prompt, a prompt that looks like an option", () => {
+  const plain = buildLaunchCommand(
+    { ...LAUNCH, start: { ...LAUNCH.start, argv: ["claude"], permission_mode: null, prompt: "" } },
+    "/s.json",
+  );
+  assert.deepEqual(plain.args, ["--bg", "--name", "default:dev", "--settings", "/s.json"]);
+  const dashed = buildLaunchCommand(
+    { ...LAUNCH, start: { ...LAUNCH.start, prompt: "--help" } },
+    "/s.json",
+  );
+  assert.deepEqual(dashed.args.slice(-2), ["--", "--help"]);
+  assert.throws(() =>
+    buildLaunchCommand({ ...LAUNCH, start: { ...LAUNCH.start, argv: [] } }, "/s.json"),
+  );
+});
+
+test("buildLaunchCommand: resume passes no option but --bg (§8.4)", () => {
+  const cmd = buildLaunchCommand(
+    { ...LAUNCH, resume: "37e39487-0594-427d-901d-fde89620dd6d" },
+    "/s.json",
+  );
+  assert.deepEqual(cmd.args, [
+    "--bg",
+    "--resume",
+    "37e39487-0594-427d-901d-fde89620dd6d",
+    "--",
+    "You are the dev seat.",
+  ]);
+  assert.equal(cmd.exe, "claude");
+  assert.deepEqual(cmd.env, LAUNCH.start.env);
+});
+
+const TWIN_ID = {
+  pid: 9,
+  kind: "background",
+  sessionId: "37e39487-ffff-4fff-8fff-ffffffffffff",
+  id: "37e39487",
+  status: "idle",
+};
+
+function withExtra(...extra: unknown[]) {
+  return parseSessionList(JSON.stringify([...(JSON.parse(SESSION_LIST) as unknown[]), ...extra]));
+}
+
+test("planStop takes the short id from the list and refuses anything ambiguous", () => {
+  const sessions = parseSessionList(SESSION_LIST);
+  const dev = { session_id: "37e39487-0594-427d-901d-fde89620dd6d", pid: 88327 };
+  const plan = planStop(sessions, dev, "claude", { HOME: "/h" }, "/");
+  assert.ok(plan.ok);
+  assert.deepEqual(plan.command.args, ["stop", "37e39487"]);
+  assert.deepEqual(plan.command.env, { HOME: "/h" });
+
+  // Not in the list, or the session runs again under another pid: that run already exited.
+  const gone = planStop(sessions, { session_id: "gone", pid: 1 }, "claude", {}, "/");
+  assert.equal(!gone.ok && gone.reason, "exited");
+  const rerun = planStop(sessions, { ...dev, pid: 1 }, "claude", {}, "/");
+  assert.equal(!rerun.ok && rerun.reason, "exited");
+
+  // The host cannot stop an interactive session.
+  const orch = { session_id: "8d1f0c2a-6b1e-4f6a-9c3d-2a7e5b9f0d11", pid: 20249 };
+  const inter = planStop(sessions, orch, "claude", {}, "/");
+  assert.equal(!inter.ok && inter.reason, "not_background");
+
+  // Another session with the same short id, the same session-id prefix, or the short id in its
+  // name: refuse rather than risk stopping it.
+  for (const twin of [
+    TWIN_ID,
+    {
+      pid: 9,
+      kind: "interactive",
+      sessionId: "37e39487-eeee-4eee-8eee-eeeeeeeeeeee",
+      status: "idle",
+    },
+    { pid: 9, kind: "interactive", name: "notes-37e39487", sessionId: "dddd", status: "idle" },
+  ]) {
+    const r = planStop(withExtra(twin), dev, "claude", {}, "/");
+    assert.equal(!r.ok && r.reason, "ambiguous", JSON.stringify(twin));
+  }
+});
+
+test("parseBackgroundOutput and findStarted (§5a)", () => {
+  const out =
+    "backgrounded · 37e39487 · default:dev\n  claude agents             list sessions\n" +
+    "  claude stop 37e39487      stop this session\nStarting background service…\n";
+  assert.equal(parseBackgroundOutput(out), "37e39487");
+  assert.equal(parseBackgroundOutput("Workspace not trusted."), null);
+  const sessions = parseSessionList(SESSION_LIST);
+  assert.deepEqual(findStarted(sessions, "37e39487"), {
+    session_id: "37e39487-0594-427d-901d-fde89620dd6d",
+    pid: 88327,
+  });
+  // An interactive session with a matching prefix is not something batolin started.
+  assert.equal(findStarted(sessions, "8d1f0c2a"), null);
+});
+
+test("findByShortId requires exactly one session", () => {
+  const sessions = parseSessionList(SESSION_LIST);
+  assert.equal(findByShortId(sessions, "37e39487").found, true);
+  assert.deepEqual(findByShortId(sessions, "5b0d77aa"), { found: false, reason: "not_listed" });
+  const twin = withExtra(TWIN_ID);
+  assert.deepEqual(findByShortId(twin, "37e39487"), { found: false, reason: "ambiguous" });
+  assert.equal(findStarted(twin, "37e39487"), null);
+});
+
+test("resumeOutcome tells a continued session from a copy, using the list", () => {
+  const id = "37e39487-0594-427d-901d-fde89620dd6d";
+  const sessions = parseSessionList(SESSION_LIST);
+  assert.equal(resumeOutcome(sessions, id, "37e39487"), "same");
+  assert.equal(resumeOutcome(sessions, id, "5b0d77aa"), "not_listed");
+  assert.equal(resumeOutcome(sessions, id, null), "unknown");
+  assert.equal(resumeOutcome(withExtra(TWIN_ID), id, "37e39487"), "ambiguous");
+  const copy = {
+    pid: 9,
+    kind: "background",
+    sessionId: "5b0d77aa-0000-4000-8000-000000000000",
+    id: "5b0d77aa",
+  };
+  assert.equal(resumeOutcome(withExtra(copy), id, "5b0d77aa"), "copy");
+  assert.equal(stillRunning(sessions, id), true);
+  assert.equal(stillRunning(sessions, "gone"), false);
+});
+
+test("hookSettings and its path", () => {
+  assert.equal(
+    hookSettingsPath("/home/alice/.batolin"),
+    "/home/alice/.batolin/adapters/claude-code/settings.json",
+  );
+  const settings = JSON.parse(hookSettings(["/opt/batolin bin/batolin", "hook", "claude-code"]));
+  assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "UserPromptSubmit", "Stop"]);
+  assert.deepEqual(settings.hooks.Stop, [
+    {
+      hooks: [
+        {
+          type: "command",
+          command: "'/opt/batolin bin/batolin' hook claude-code Stop",
+          timeout: 10,
+        },
+      ],
+    },
+  ]);
+  assert.throws(() => hookSettings([]));
+  assert.equal(shellQuote("it's"), `'it'\\''s'`);
+  assert.equal(shellQuote("/usr/bin/batolin"), "/usr/bin/batolin");
+});
+
+test("parseSeatName recognizes only <line>:<seat>", () => {
+  assert.deepEqual(parseSeatName("default:dev"), { line: "default", seat: "dev" });
+  assert.deepEqual(parseSeatName("ops_2:build-bot"), { line: "ops_2", seat: "build-bot" });
+  for (const name of [
+    null,
+    "dev",
+    "develop-adapter",
+    ":dev",
+    "default:",
+    "a:b:c",
+    "Default:dev",
+    "default:dev seat",
+    "default:dév",
+    `default:${"x".repeat(65)}`,
+  ]) {
+    assert.equal(parseSeatName(name), null, String(name));
+  }
+  assert.deepEqual(parseSeatName(`default:${"x".repeat(64)}`)?.seat.length, 64);
+});
+
+test("reconcile: alive, exited and claim candidates", () => {
+  const sessions = parseSessionList(SESSION_LIST);
+  const dev: InstanceRef = {
+    line: "default",
+    seat: "dev",
+    instance: "1.3",
+    session_id: "37e39487-0594-427d-901d-fde89620dd6d",
+    pid: 88327,
+  };
+  const old: InstanceRef = { ...dev, instance: "1.2", pid: 80000 };
+  const gone: InstanceRef = { ...dev, seat: "qa", instance: "1.1", session_id: "gone", pid: 1 };
+  const r = reconcile([dev, gone], sessions);
+  assert.deepEqual(r.alive, [dev]);
+  assert.deepEqual(r.exited, [gone]);
+  // default:orch is unowned and follows the convention; "review" and the unnamed one do not.
+  assert.deepEqual(r.candidates, [
+    {
+      line: "default",
+      seat: "orch",
+      session_id: "8d1f0c2a-6b1e-4f6a-9c3d-2a7e5b9f0d11",
+      pid: 20249,
+    },
+  ]);
+  // The same session under a new pid (resumed): the old instance exited, the run is a candidate.
+  const r2 = reconcile([old], sessions);
+  assert.deepEqual(r2.exited, [old]);
+  assert.ok(r2.candidates.some((c) => c.pid === 88327 && c.seat === "dev"));
+  // Nothing owned yet (the adapter restarted): every conventional name is a candidate.
+  assert.equal(reconcile([], sessions).candidates.length, 2);
+});
