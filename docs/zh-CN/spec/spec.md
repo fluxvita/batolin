@@ -474,6 +474,7 @@ stateDiagram-v2
 - 上限写在规则里，人可以改。用完时上报，运行视图里看得到。
 - 席位自己发布的消息不投给自己。
 - **未送达队列的分摊**：一条消息要进某个席位的队列时，队列的条数或字节数已经到了上限，或者这个发送方（席位或来源）在这个队列里已经占了上限的一半，就回 `queue_full`，不挤掉已经在队列里的消息。所以一个发送方最多占一半，先灌满的发送方挡不住别人。本机进程自己的 `system` 通知不受这条限制，也不占份额。
+- **发到 Thread 时有几个收件席位**：其中某个席位的队列满了（或者这个发送方在其中占满了一半），只是这个席位收不到；发布照常接受，`msg.publish` 结果的 `deliveries` 里这个席位写 `mode: null` 和对应的 `limited_by`，并写一条 `limited` 运行记录。一个满了的队列不挡别的订阅者。只有全部收件席位都满时，整条回 `queue_full`；没有任何订阅者时照常接受。发给 `seat.<席位>`（只有一个收件方）时，满了就回 `queue_full`。
 
 为什么没有「转手计数」（消息在 Agent 之间转了几手）：它要靠认出「人的输入」来归零，而第一批要支持的 Claude Code 分不清一轮是人提交的还是被唤醒的；它按席位计，换个名字就绕过去了；外部系统绕一圈会让它丢失。按时间回补的用量上限不需要认人，在所有宿主上行为相同。循环不会被它终止，但花费有界，并且在运行视图里很显眼。
 
@@ -728,7 +729,7 @@ flowchart LR
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。
-- `usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`。
+- `usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`；以及只出现在 `limited_by` 里的 `sender_queue_messages`、`sender_queue_bytes`（这个发送方在收件队列里已经占了一半，4.10）。
 - `launcher` 是启动器对这个席位为什么没在跑、为什么 `failed`、为什么暂时不起的说明（4.8、4.14 的「启动」要求「写明原因」的地方），没有时为 `null`。形状是 `{"code": …, …参数}`，`code` 取下表之一；收到不认识的 `code` 按 `unknown` 处理。时间是 RFC 3339 字符串，时长是毫秒。
 
 | `code` | 什么时候 | 参数 |
