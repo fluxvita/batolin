@@ -1,0 +1,1133 @@
+// The adapter's main loop, driven by an in-memory stand-in of the local process (FakeLink) and a
+// fake host (FakeHost) that plays `claude agents --json`, `claude --bg` and `claude stop`, with a
+// session list per configuration directory. No real Claude Code runs here.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type AdapterOptions, ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
+import { Limiter } from "../src/adapters/claude-code/host.ts";
+import type { InboxResult, WriteInboxOptions } from "../src/adapters/claude-code/inbox.ts";
+import type { HostCommand } from "../src/adapters/claude-code/launch.ts";
+import {
+  type AdapterEvent,
+  type AdapterHello,
+  type AdapterLink,
+  type Host,
+  RequestError,
+} from "../src/adapters/claude-code/link.ts";
+import type { HostSession } from "../src/adapters/claude-code/sessions.ts";
+import type { InstanceRef, LaunchEvent } from "../src/adapters/claude-code/types.ts";
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+async function until(pred: () => boolean, ms = 1000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error("timed out");
+    await sleep(1);
+  }
+}
+
+type Responder = (params: Record<string, unknown>) => unknown;
+
+class FakeLink implements AdapterLink {
+  readonly requests: { op: string; params: Record<string, unknown> }[] = [];
+  readonly responders = new Map<string, Responder>();
+  attachError: Error | null = null;
+  closeCount = 0;
+  private handler: ((e: AdapterEvent) => Promise<void>) | null = null;
+  private resolveClosed: () => void = () => {};
+  readonly closed = new Promise<void>((r) => {
+    this.resolveClosed = r;
+  });
+  private resolveAttached: () => void = () => {};
+  readonly attached = new Promise<void>((r) => {
+    this.resolveAttached = r;
+  });
+  async request(op: string, params: Record<string, unknown>): Promise<unknown> {
+    this.requests.push({ op, params });
+    const responder = this.responders.get(op);
+    return responder ? responder(params) : null;
+  }
+  async attach(onEvent: (e: AdapterEvent) => Promise<void>): Promise<void> {
+    if (this.attachError) throw this.attachError;
+    this.handler = onEvent;
+    this.resolveAttached();
+  }
+  emit(event: AdapterEvent): Promise<void> {
+    if (!this.handler) throw new Error("not attached");
+    return this.handler(event);
+  }
+  close(): void {
+    this.closeCount++;
+    this.resolveClosed();
+  }
+  ops(op?: string) {
+    return this.requests.filter((r) => op === undefined || r.op === op);
+  }
+}
+
+const S1 = "37e39487-0594-427d-901d-fde89620dd6d";
+const S2 = "5b0d77aa-1111-4222-8333-944455556666";
+const WORK = "/home/alice/.claude-work";
+
+function bg(
+  sessionId: string,
+  pid: number,
+  name: string,
+  status = "idle",
+  state = "done",
+): HostSession {
+  return {
+    sessionId,
+    pid,
+    kind: "background",
+    name,
+    status,
+    state,
+    shortId: sessionId.slice(0, 8),
+  };
+}
+
+const dirOf = (env: Record<string, string>) => env["CLAUDE_CONFIG_DIR"] ?? "";
+
+class FakeHost implements Host {
+  /** Session lists by configuration directory ("" is the default). */
+  readonly dirs = new Map<string, HostSession[]>([["", []]]);
+  readonly commands: HostCommand[] = [];
+  readonly listEnvs: Record<string, string>[] = [];
+  readonly writes: WriteInboxOptions[] = [];
+  /** Directories whose list fails. */
+  readonly failing = new Set<string>();
+  runError: Error | null = null;
+  runDelayMs = 0;
+  /** What `claude --bg` adds to the list; null prints no id. Appears after `appearAfter` lists. */
+  nextStart: HostSession | null = null;
+  appearAfter = 0;
+  inbox: (o: WriteInboxOptions) => Promise<InboxResult> = async () => ({ status: "written" });
+  private pending: { session: HostSession; dir: string; lists: number } | null = null;
+
+  get sessions(): HostSession[] {
+    return this.dirs.get("") ?? [];
+  }
+  set sessions(list: HostSession[]) {
+    this.dirs.set("", list);
+  }
+
+  async run(command: HostCommand): Promise<string> {
+    this.commands.push(command);
+    if (this.runDelayMs) await sleep(this.runDelayMs);
+    if (this.runError) throw this.runError;
+    if (command.args[0] === "stop") {
+      for (const [d, list] of this.dirs) {
+        this.dirs.set(
+          d,
+          list.filter((s) => s.shortId !== command.args[1]),
+        );
+      }
+      return `stopped ${command.args[1]}`;
+    }
+    if (command.args.includes("--bg")) {
+      const s = this.nextStart;
+      if (!s) return "Starting background service…\n";
+      this.pending = { session: s, dir: dirOf(command.env), lists: this.appearAfter };
+      return `backgrounded · ${s.shortId} · ${s.name}\n`;
+    }
+    return "";
+  }
+  async list(env: Record<string, string>): Promise<HostSession[]> {
+    this.listEnvs.push(env);
+    const dir = dirOf(env);
+    if (this.failing.has(dir)) throw new Error(`list failed for '${dir}'`);
+    if (this.pending && this.pending.dir === dir) {
+      if (this.pending.lists <= 0) {
+        const p = this.pending;
+        this.dirs.set(dir, [
+          ...(this.dirs.get(dir) ?? []).filter((s) => s.sessionId !== p.session.sessionId),
+          p.session,
+        ]);
+        this.pending = null;
+      } else this.pending.lists--;
+    }
+    return (this.dirs.get(dir) ?? []).map((s) => ({ ...s }));
+  }
+  async version(): Promise<string | null> {
+    return "2.1.330";
+  }
+  writeInbox(options: WriteInboxOptions): Promise<InboxResult> {
+    this.writes.push(options);
+    return this.inbox(options);
+  }
+}
+
+interface Rig {
+  adapter: ClaudeCodeAdapter;
+  host: FakeHost;
+  link: FakeLink;
+  links: FakeLink[];
+  hellos: AdapterHello[];
+  settings: [string, string][];
+  logs: string[];
+  done: () => Promise<void>;
+}
+
+const BASE_ENV = { HOME: "/home/alice", PATH: "/usr/bin" };
+
+function options(over: Partial<AdapterOptions>, host: Host): AdapterOptions {
+  return {
+    connect: async () => new FakeLink(),
+    host,
+    writeSettings: async () => {},
+    home: "/home/alice/.batolin",
+    batolinArgv: ["/usr/bin/node", "/opt/batolin/cli.js"],
+    env: BASE_ENV,
+    version: "0.0.0",
+    pid: 999,
+    scanIntervalMs: 1_000_000,
+    launchBudgetMs: 200,
+    pollIntervalMs: 5,
+    backoffMinMs: 5,
+    backoffMaxMs: 20,
+    // Unreferenced, so a timer the adapter failed to clear fails a test instead of keeping the
+    // test process alive.
+    timers: {
+      setInterval: (fn, ms) => setInterval(fn, ms).unref(),
+      clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+    },
+    ...over,
+  };
+}
+
+async function rig(over: Partial<AdapterOptions> = {}, host = new FakeHost()): Promise<Rig> {
+  const links: FakeLink[] = [];
+  const hellos: AdapterHello[] = [];
+  const settings: [string, string][] = [];
+  const logs: string[] = [];
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        connect: async (hello) => {
+          hellos.push(hello);
+          const link = new FakeLink();
+          links.push(link);
+          return link;
+        },
+        writeSettings: async (path, content) => {
+          settings.push([path, content]);
+        },
+        log: (line) => logs.push(line),
+        ...over,
+      },
+      host,
+    ),
+  );
+  const running = adapter.run();
+  await until(() => links.length > 0);
+  const link = links[0];
+  assert.ok(link);
+  await link.attached;
+  await adapter.scanOnce();
+  return {
+    adapter,
+    host,
+    link,
+    links,
+    hellos,
+    settings,
+    logs,
+    done: async () => {
+      adapter.stop();
+      await running;
+    },
+  };
+}
+
+const DEV: InstanceRef = {
+  line: "default",
+  seat: "dev",
+  instance: "1.1",
+  session_id: S1,
+  pid: 88327,
+  host_env: {},
+};
+const plain = (r: InstanceRef) => ({
+  line: r.line,
+  seat: r.seat,
+  instance: r.instance,
+  session_id: r.session_id,
+  pid: r.pid,
+});
+
+const LAUNCH: LaunchEvent = {
+  launch: "L1",
+  line: "default",
+  seat: "dev",
+  start: {
+    argv: ["claude", "--model", "haiku"],
+    cwd: "/home/alice/project",
+    permission_mode: "auto",
+    prompt: "You are the dev seat.",
+    env: {
+      HOME: "/home/alice",
+      PATH: "/usr/bin",
+      CLAUDE_CONFIG_DIR: WORK,
+      BATOLIN_CREDENTIAL: "c",
+    },
+  },
+  resume: null,
+};
+
+// ---- 1. lifecycle ----
+
+test("hello carries the declaration (with account_env) and no credential", async () => {
+  const r = await rig();
+  try {
+    const h = r.hellos[0];
+    assert.equal(h?.client.kind, "adapter");
+    assert.equal(h?.pid, 999);
+    assert.equal(h?.adapter.host, "claude-code");
+    assert.deepEqual(h?.adapter.account_env, ["CLAUDE_CONFIG_DIR"]);
+    assert.deepEqual(h?.adapter.default_capabilities.push, ["now", "turn"]);
+    assert.equal("credential" in (h ?? {}), false);
+  } finally {
+    await r.done();
+  }
+});
+
+test("reconnects after the connection closes, and after a failed connect", async () => {
+  let attempts = 0;
+  const links: FakeLink[] = [];
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        connect: async () => {
+          attempts++;
+          if (attempts === 2) throw new Error("ENOENT: no local process");
+          const l = new FakeLink();
+          links.push(l);
+          return l;
+        },
+      },
+      new FakeHost(),
+    ),
+  );
+  const running = adapter.run();
+  await until(() => links.length === 1);
+  links[0]?.close(); // disconnect → attempt 2 fails → attempt 3 succeeds
+  await until(() => links.length === 2);
+  assert.equal(attempts, 3);
+  adapter.stop();
+  await running;
+});
+
+test("reconnect attempts back off, doubling up to the maximum", async () => {
+  const times: number[] = [];
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        backoffMinMs: 20,
+        backoffMaxMs: 80,
+        connect: async () => {
+          times.push(Date.now());
+          // Yield to the timers, so that a loop without backoff fails this test instead of
+          // starving the event loop.
+          await sleep(0);
+          throw new Error("refused");
+        },
+      },
+      new FakeHost(),
+    ),
+  );
+  const running = adapter.run();
+  try {
+    await until(() => times.length >= 5, 2000);
+  } finally {
+    adapter.stop();
+    await running;
+  }
+  const gaps = times.slice(1).map((t, i) => t - (times[i] ?? t));
+  // 20, 40, 80, 80 (timers may fire a little late, never early)
+  assert.ok((gaps[0] ?? 0) >= 18, `gaps ${gaps}`);
+  assert.ok((gaps[1] ?? 0) >= 38, `gaps ${gaps}`);
+  assert.ok((gaps[2] ?? 0) >= 78, `gaps ${gaps}`);
+  assert.ok((gaps[3] ?? 0) < 200, `capped: gaps ${gaps}`);
+});
+
+test("an end event closes the link and the adapter reconnects", async () => {
+  const r = await rig();
+  try {
+    await r.link.emit({ event: "end", reason: "local process stopping" });
+    assert.ok(r.link.closeCount > 0);
+    await until(() => r.links.length === 2);
+  } finally {
+    await r.done();
+  }
+});
+
+test("stop() during connect returns, and the late link is closed", async () => {
+  let release: (l: FakeLink) => void = () => {};
+  const late = new FakeLink();
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        connect: () =>
+          new Promise<AdapterLink>((r) => {
+            release = r;
+          }),
+      },
+      new FakeHost(),
+    ),
+  );
+  const running = adapter.run();
+  await sleep(10);
+  adapter.stop();
+  release(late);
+  await running;
+  assert.ok(late.closeCount > 0);
+});
+
+test("stop() cuts the backoff wait short", async () => {
+  let attempts = 0;
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        backoffMinMs: 60_000,
+        backoffMaxMs: 60_000,
+        connect: async () => {
+          attempts++;
+          await sleep(0);
+          throw new Error("refused");
+        },
+      },
+      new FakeHost(),
+    ),
+  );
+  const running = adapter.run();
+  await until(() => attempts === 1);
+  const t0 = Date.now();
+  adapter.stop();
+  await running;
+  assert.ok(Date.now() - t0 < 1000);
+});
+
+test("a failed attach closes the link before reconnecting", async () => {
+  const links: FakeLink[] = [];
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        connect: async () => {
+          const l = new FakeLink();
+          if (links.length === 0) l.attachError = new RequestError("taken");
+          links.push(l);
+          return l;
+        },
+      },
+      new FakeHost(),
+    ),
+  );
+  const running = adapter.run();
+  await until(() => links.length === 2);
+  assert.ok((links[0]?.closeCount ?? 0) > 0);
+  adapter.stop();
+  await running;
+});
+
+test("no scanning while disconnected, and the scan timer stops with the link", async () => {
+  const host = new FakeHost();
+  let connects = 0;
+  const links: FakeLink[] = [];
+  const active = new Set<unknown>();
+  const adapter = new ClaudeCodeAdapter(
+    options(
+      {
+        scanIntervalMs: 5,
+        timers: {
+          setInterval: (fn, ms) => {
+            const h = setInterval(fn, ms).unref();
+            active.add(h);
+            return h;
+          },
+          clearInterval: (h) => {
+            active.delete(h);
+            clearInterval(h as ReturnType<typeof setInterval>);
+          },
+        },
+        connect: async () => {
+          connects++;
+          if (connects > 1) return new Promise<AdapterLink>(() => {}); // never connects again
+          const l = new FakeLink();
+          links.push(l);
+          return l;
+        },
+      },
+      host,
+    ),
+  );
+  const running = adapter.run();
+  try {
+    await until(() => host.listEnvs.length >= 3);
+    links[0]?.close();
+    await until(() => connects === 2);
+    await sleep(10);
+    assert.equal(active.size, 0, "the scan timer is cleared when the link closes");
+    const n = host.listEnvs.length;
+    await sleep(40);
+    assert.equal(host.listEnvs.length, n, "no list after the link closed");
+    await adapter.scanOnce();
+    assert.equal(host.listEnvs.length, n, "scanOnce does nothing while disconnected");
+  } finally {
+    adapter.stop();
+    await running;
+    for (const h of active) clearInterval(h as ReturnType<typeof setInterval>);
+  }
+});
+
+// ---- 2. scanning ----
+
+test("a scan reports the full list with host_env, claims with host_env, retries taken", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev"), bg(S2, 70000, "notes")];
+  let taken = true;
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.claim", () => {
+      if (taken) throw new RequestError("taken");
+      return { instance: "1.4" };
+    });
+    await r.adapter.scanOnce();
+    const sessions = r.link.ops("adapter.sessions").at(-1)?.params["sessions"] as
+      | { session_id: string; host_env: unknown }[]
+      | undefined;
+    assert.equal(sessions?.length, 2);
+    assert.deepEqual(sessions?.[0]?.host_env, {});
+    assert.deepEqual(r.link.ops("adapter.claim").at(-1)?.params, {
+      line: "default",
+      seat: "dev",
+      session_id: S1,
+      pid: 88327,
+      host_env: {},
+      capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+    });
+    assert.equal(r.adapter.instances().length, 0);
+    taken = false;
+    await r.adapter.scanOnce();
+    assert.deepEqual(r.adapter.instances(), [
+      { line: "default", seat: "dev", session_id: S1, pid: 88327, instance: "1.4" },
+    ]);
+    const before = r.link.ops("adapter.claim").length;
+    await r.adapter.scanOnce();
+    assert.equal(
+      r.link.ops("adapter.claim").length,
+      before,
+      "an owned session is not claimed again",
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+test("the scan set lists under each environment and reports where each session was", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  host.dirs.set(WORK, [bg(S2, 70000, "default:qa")]);
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "scan", scan: [{}, { CLAUDE_CONFIG_DIR: WORK }] });
+    host.listEnvs.length = 0;
+    await r.adapter.scanOnce();
+    assert.deepEqual(host.listEnvs.map(dirOf).sort(), ["", WORK]);
+    const sessions = r.link.ops("adapter.sessions").at(-1)?.params["sessions"] as {
+      session_id: string;
+      host_env: Record<string, string>;
+    }[];
+    assert.deepEqual(
+      sessions.map((s) => [s.session_id, s.host_env]),
+      [
+        [S1, {}],
+        [S2, { CLAUDE_CONFIG_DIR: WORK }],
+      ],
+    );
+    // The listing keeps the adapter's own variables and replaces the account ones.
+    assert.equal(host.listEnvs.find((e) => dirOf(e) === WORK)?.["HOME"], "/home/alice");
+    const claimQa = r.link.ops("adapter.claim").find((c) => c.params["seat"] === "qa");
+    assert.deepEqual(claimQa?.params["host_env"], { CLAUDE_CONFIG_DIR: WORK });
+  } finally {
+    await r.done();
+  }
+});
+
+test("status: on change, in full after fullReportMs, and again after a reconnect", async () => {
+  let now = 1_000_000;
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev", "busy", "working")];
+  const r = await rig({ now: () => now, fullReportMs: 30_000 }, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.adapter.scanOnce();
+    const reports = () => r.link.ops("seat.report");
+    assert.deepEqual(reports().at(-1)?.params, {
+      line: "default",
+      seat: "dev",
+      instance: "1.1",
+      seq: 1_000_000,
+      observed: { host_status: "busy", host_state: "working" },
+    });
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports().length, 1, "unchanged: not sent again");
+    host.sessions = [bg(S1, 88327, "default:dev", "idle", "done")];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports().length, 2);
+    now += 30_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports().length, 3, "full report after fullReportMs");
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    now += 1;
+    await r.adapter.scanOnce();
+    assert.equal(reports().length, 4);
+  } finally {
+    await r.done();
+  }
+});
+
+test("an instance gone from a listed environment is reported exited", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    host.sessions = [];
+    await r.adapter.scanOnce();
+    assert.deepEqual(r.link.ops("adapter.exited").at(-1)?.params, {
+      line: "default",
+      seat: "dev",
+      instance: "1.1",
+    });
+    assert.deepEqual(r.adapter.instances(), []);
+  } finally {
+    await r.done();
+  }
+});
+
+test("an instance taken on while the list was read is not judged by that list", async () => {
+  const host = new FakeHost();
+  const r = await rig({}, host);
+  try {
+    // The list (empty) is read first; during adapter.sessions an `assigned` arrives.
+    r.link.responders.set("adapter.sessions", async () => {
+      await r.link.emit({ event: "assigned", ...DEV });
+      return null;
+    });
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 0);
+    assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
+    // The next scan, with the session listed, sees it alive.
+    r.link.responders.delete("adapter.sessions");
+    host.sessions = [bg(S1, 88327, "default:dev")];
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("an instance whose environment is unknown is not reported exited until it is learned", async () => {
+  const host = new FakeHost();
+  const r = await rig({}, host);
+  try {
+    // From a local process without host_env.
+    await r.link.emit({ event: "instances", instances: [plain(DEV)] });
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 0);
+    assert.ok(r.logs.some((l) => l.includes("account environment is unknown")));
+    // Seen in the default list: the environment is learned; gone later: exited.
+    host.sessions = [bg(S1, 88327, "default:dev")];
+    await r.adapter.scanOnce();
+    host.sessions = [];
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("an instance whose environment could not be listed is not reported exited", async () => {
+  const host = new FakeHost();
+  host.failing.add(WORK);
+  const r = await rig({}, host);
+  try {
+    const work = { ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } };
+    await r.link.emit({
+      event: "instances",
+      instances: [work],
+      scan: [{}, { CLAUDE_CONFIG_DIR: WORK }],
+    });
+    const sessionsBefore = r.link.ops("adapter.sessions").length;
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 0);
+    assert.ok(r.logs.some((l) => l.includes("was not listed")));
+    // The default list still worked, so the scan went on.
+    assert.equal(r.link.ops("adapter.sessions").length, sessionsBefore + 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a scan whose every list fails reports nothing", async () => {
+  const host = new FakeHost();
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    const before = r.link.requests.length;
+    host.failing.add("");
+    await r.adapter.scanOnce();
+    assert.equal(r.link.requests.length, before);
+    assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
+  } finally {
+    await r.done();
+  }
+});
+
+test("one failed request does not end the scan", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S2, 70000, "default:qa")];
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    r.link.responders.set("adapter.sessions", () => {
+      throw new Error("write EPIPE");
+    });
+    r.link.responders.set("adapter.exited", () => {
+      throw new Error("write EPIPE");
+    });
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 1);
+    assert.ok(r.link.ops("adapter.claim").some((c) => c.params["seat"] === "qa"));
+  } finally {
+    await r.done();
+  }
+});
+
+test("a claim answered after a launch took the session on does not replace it", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  host.nextStart = bg(S1, 88327, "default:dev");
+  const r = await rig({ launchBudgetMs: 500 }, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    r.link.responders.set("adapter.claim", async () => {
+      await r.link.emit({ event: "launch", ...LAUNCH, start: { ...LAUNCH.start, env: BASE_ENV } });
+      return { instance: "1.9" };
+    });
+    await r.adapter.scanOnce();
+    assert.deepEqual(
+      r.adapter.instances().map((i) => i.instance),
+      ["1.1"],
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+test("assigned adds an instance", async () => {
+  const r = await rig();
+  try {
+    await r.link.emit({ event: "assigned", ...DEV });
+    assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
+  } finally {
+    await r.done();
+  }
+});
+
+// ---- 3. deliver ----
+
+const deliver = (over: Record<string, unknown> = {}): AdapterEvent =>
+  ({
+    event: "deliver",
+    ...DEV,
+    mode: "now",
+    ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+    text: "batolin: 1 message for seat dev on line default\n",
+    ...over,
+  }) as AdapterEvent;
+
+test("deliver: written needs nothing more; the probed version allows turn", async () => {
+  const r = await rig();
+  try {
+    await r.link.emit(deliver({ mode: "turn" }));
+    assert.deepEqual(r.host.writes.at(-1), {
+      pid: 88327,
+      mode: "turn",
+      text: "batolin: 1 message for seat dev on line default\n",
+      turnSupported: true,
+    });
+    assert.equal(r.link.ops("inbox.ack").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("deliver: failed is acked failed with the reason; uncertain is not acked", async () => {
+  const r = await rig();
+  try {
+    r.host.inbox = async () => ({ status: "failed", reason: "no_socket", detail: "gone" });
+    await r.link.emit(deliver());
+    assert.deepEqual(r.link.ops("inbox.ack").at(-1)?.params, {
+      ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+      stage: "failed",
+      reason: "no_socket",
+    });
+    r.host.inbox = async () => ({ status: "uncertain", reason: "io_error", detail: "EPIPE" });
+    await r.link.emit(deliver());
+    assert.equal(r.link.ops("inbox.ack").length, 1);
+    assert.ok(r.logs.some((l) => l.includes("uncertain")));
+  } finally {
+    await r.done();
+  }
+});
+
+test("deliver: batches to one instance never overlap; other instances are not held up", async () => {
+  const r = await rig();
+  try {
+    const log: string[] = [];
+    r.host.inbox = async (o) => {
+      log.push(`start ${o.pid} ${o.text}`);
+      await sleep(o.text === "a" ? 30 : 1);
+      log.push(`end ${o.pid} ${o.text}`);
+      return { status: "written" };
+    };
+    const a = r.link.emit(deliver({ text: "a" }));
+    const b = r.link.emit(deliver({ text: "b" }));
+    const c = r.link.emit(deliver({ text: "c", instance: "1.2", pid: 5 }));
+    await Promise.all([a, b, c]);
+    assert.ok(log.indexOf("end 88327 a") < log.indexOf("start 88327 b"));
+    assert.ok(log.indexOf("end 5 c") < log.indexOf("end 88327 a"));
+  } finally {
+    await r.done();
+  }
+});
+
+test("deliver: a write that throws does not block the next batch, and is not acked", async () => {
+  const r = await rig();
+  try {
+    let first = true;
+    r.host.inbox = async () => {
+      if (first) {
+        first = false;
+        throw new Error("unexpected");
+      }
+      return { status: "written" };
+    };
+    await r.link.emit(deliver({ text: "a" }));
+    await r.link.emit(deliver({ text: "b" }));
+    assert.deepEqual(
+      r.host.writes.map((w) => w.text),
+      ["a", "b"],
+    );
+    assert.equal(r.link.ops("inbox.ack").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("deliver: a pid the latest list gives to another session is not written to", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S2, 88327, "notes")]; // pid 88327 now belongs to another session
+  const r = await rig({}, host);
+  try {
+    await r.link.emit(deliver());
+    assert.equal(host.writes.length, 0);
+    assert.equal(r.link.ops("inbox.ack").at(-1)?.params["reason"], "pid_mismatch");
+    host.sessions = [bg(S1, 90000, "default:dev")]; // the session runs under another pid
+    await r.adapter.scanOnce();
+    await r.link.emit(deliver());
+    assert.equal(host.writes.length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+// ---- 4. launch ----
+
+test("launch: first start writes the settings, runs the command, reports started", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 88327, "default:dev");
+  host.appearAfter = 2;
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/adapters/claude-code/settings.json");
+    assert.ok(
+      r.settings[0]?.[1].includes(
+        "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
+      ),
+    );
+    const bgCmd = host.commands.find((c) => c.args.includes("--bg"));
+    assert.deepEqual(bgCmd?.env, LAUNCH.start.env);
+    assert.equal(bgCmd?.cwd, "/home/alice/project");
+    assert.deepEqual(r.link.ops("adapter.started").at(-1)?.params, {
+      launch: "L1",
+      session_id: S1,
+      pid: 88327,
+      capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+    });
+    assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch: the started session is found by its short id, not by its name", async () => {
+  const host = new FakeHost();
+  // A session a person opened under the same name is already there.
+  host.dirs.set(WORK, [bg(S2, 70000, "default:dev")]);
+  host.nextStart = bg(S1, 88327, "default:dev");
+  host.appearAfter = 2;
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    assert.equal(r.link.ops("adapter.started").at(-1)?.params["session_id"], S1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch: a scan meanwhile does not claim the session being launched", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 88327, "default:dev");
+  const r = await rig({}, host);
+  try {
+    let releaseStarted: () => void = () => {};
+    r.link.responders.set(
+      "adapter.started",
+      () =>
+        new Promise((res) => {
+          releaseStarted = () => res({ instance: "1.1" });
+        }),
+    );
+    host.sessions = [bg(S1, 88327, "default:dev")];
+    const launching = r.link.emit({ event: "launch", ...LAUNCH });
+    await until(() => r.link.ops("adapter.started").length > 0);
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.claim").length, 0);
+    releaseStarted();
+    await launching;
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch failures are reported as adapter.failed", async () => {
+  const cases: [string, (h: FakeHost) => void, Partial<AdapterOptions>][] = [
+    [
+      "command fails",
+      (h) => {
+        h.runError = new Error("Workspace not trusted.");
+      },
+      {},
+    ],
+    [
+      "no short id",
+      (h) => {
+        h.nextStart = null;
+      },
+      {},
+    ],
+    [
+      "never appears",
+      (h) => {
+        h.nextStart = bg(S1, 1, "default:dev");
+        h.appearAfter = 1_000;
+      },
+      {},
+    ],
+    [
+      "settings cannot be written",
+      (h) => {
+        h.nextStart = bg(S1, 1, "default:dev");
+      },
+      {
+        writeSettings: async () => {
+          throw new Error("EACCES");
+        },
+      },
+    ],
+  ];
+  for (const [name, arrange, over] of cases) {
+    const host = new FakeHost();
+    arrange(host);
+    const r = await rig(over, host);
+    try {
+      await r.link.emit({ event: "launch", ...LAUNCH });
+      const failed = r.link.ops("adapter.failed").at(-1);
+      assert.equal(failed?.params["launch"], "L1", name);
+      assert.equal(typeof failed?.params["reason"], "string", name);
+      assert.equal(r.link.ops("adapter.started").length, 0, name);
+    } finally {
+      await r.done();
+    }
+  }
+});
+
+test("launch: the budget covers the command and the polling together", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 1, "default:dev");
+  host.appearAfter = 1_000_000;
+  host.runDelayMs = 60;
+  const r = await rig({ launchBudgetMs: 100 }, host);
+  try {
+    const t0 = Date.now();
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    const took = Date.now() - t0;
+    assert.ok(took < 400, `took ${took} ms`);
+    assert.equal(r.link.ops("adapter.failed").length, 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch: resume continues the same session under a new pid", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 90001, "default:dev");
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.2" }));
+    await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
+    const cmd = host.commands.find((c) => c.args.includes("--resume"));
+    assert.deepEqual(cmd?.args, ["--bg", "--resume", S1, "--", "You are the dev seat."]);
+    assert.deepEqual(r.link.ops("adapter.started").at(-1)?.params["pid"], 90001);
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch: a resume that started a copy fails and the copy is stopped", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S2, 90002, "default:dev");
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
+    assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /copy/);
+    const stop = host.commands.find((c) => c.args[0] === "stop");
+    assert.deepEqual(stop?.args, ["stop", S2.slice(0, 8)]);
+    assert.deepEqual(stop?.env, LAUNCH.start.env);
+  } finally {
+    await r.done();
+  }
+});
+
+test("launch: resuming a session that is still running is refused without running anything", async () => {
+  const host = new FakeHost();
+  host.dirs.set(WORK, [bg(S1, 88327, "default:dev")]);
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
+    assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /still running/);
+    assert.equal(host.commands.length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+// ---- 5. stop ----
+
+test("stop: runs claude stop with the listed short id under the instance's host_env", async () => {
+  const host = new FakeHost();
+  host.dirs.set(WORK, [bg(S1, 88327, "default:dev")]);
+  const r = await rig({}, host);
+  try {
+    const work = { ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } };
+    await r.link.emit({
+      event: "instances",
+      instances: [work],
+      scan: [{}, { CLAUDE_CONFIG_DIR: WORK }],
+    });
+    await r.link.emit({ event: "stop", ...work });
+    const stop = host.commands.find((c) => c.args[0] === "stop");
+    assert.deepEqual(stop?.args, ["stop", "37e39487"]);
+    assert.deepEqual(stop?.env, { ...BASE_ENV, CLAUDE_CONFIG_DIR: WORK });
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 1, "the next scan reports it exited");
+  } finally {
+    await r.done();
+  }
+});
+
+test("stop: an instance already gone is reported exited once, even if a scan also sees it", async () => {
+  const host = new FakeHost();
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await Promise.all([r.link.emit({ event: "stop", ...DEV }), r.adapter.scanOnce()]);
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.exited").length, 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("stop: ambiguous stops nothing; a failed list stops nothing", async () => {
+  const host = new FakeHost();
+  host.sessions = [
+    bg(S1, 88327, "default:dev"),
+    { ...bg("37e39487-ffff-4fff-8fff-ffffffffffff", 5, "x"), shortId: "37e39487" },
+  ];
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({ event: "stop", ...DEV });
+    assert.equal(host.commands.filter((c) => c.args[0] === "stop").length, 0);
+    assert.ok(r.logs.some((l) => l.includes("ambiguous")));
+    host.failing.add("");
+    await r.link.emit({ event: "stop", ...DEV });
+    assert.equal(host.commands.filter((c) => c.args[0] === "stop").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("stop: unknown environment and not found: neither stopped nor reported", async () => {
+  const host = new FakeHost();
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [plain(DEV)] });
+    await r.link.emit({ event: "stop", ...plain(DEV) });
+    assert.equal(host.commands.length, 0);
+    assert.equal(r.link.ops("adapter.exited").length, 0);
+    assert.ok(r.logs.some((l) => l.includes("nothing stopped")));
+    // The stop event's own host_env is enough.
+    host.dirs.set(WORK, [bg(S1, 88327, "default:dev")]);
+    await r.link.emit({ event: "stop", ...plain(DEV), host_env: { CLAUDE_CONFIG_DIR: WORK } });
+    assert.deepEqual(host.commands.at(-1)?.args, ["stop", "37e39487"]);
+  } finally {
+    await r.done();
+  }
+});
+
+// ---- 6. host commands ----
+
+test("Limiter runs at most N at once and hands slots over in order", async () => {
+  const limiter = new Limiter(2);
+  let running = 0;
+  let peak = 0;
+  const task = (i: number) => async () => {
+    running++;
+    peak = Math.max(peak, running);
+    await sleep(5);
+    running--;
+    return i;
+  };
+  const results = await Promise.all([1, 2, 3, 4, 5].map((i) => limiter.run(task(i))));
+  assert.deepEqual(results, [1, 2, 3, 4, 5]);
+  assert.equal(peak, 2);
+  assert.equal(limiter.running, 0);
+  await assert.rejects(
+    limiter.run(async () => {
+      throw new Error("x");
+    }),
+  );
+  assert.equal(limiter.running, 0, "a failing task frees its slot");
+});

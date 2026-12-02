@@ -12,13 +12,23 @@ export interface Capabilities {
   confirms: boolean;
 }
 
-/** One entry of `adapter.sessions`: `status` and `state` are the host's raw values. */
+/**
+ * An instance's account environment (4.14 "账号环境"): only the variables the adapter declares in
+ * `account_env`; an empty value means the default.
+ */
+export type HostEnv = Record<string, string>;
+
+/**
+ * One entry of `adapter.sessions`: `status` and `state` are the host's raw values, `host_env` the
+ * environment the session was listed under.
+ */
 export interface AdapterSession {
   session_id: string;
   pid: number;
   name: string | null;
   status: string | null;
   state: string | null;
+  host_env?: HostEnv;
 }
 
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
@@ -27,6 +37,8 @@ export interface AdapterDeclaration {
   host_process: { exe: string[]; exclude_args: string[] };
   session_env: string[];
   default_capabilities: Capabilities;
+  /** The variables that select the host's account and configuration directory (4.14). */
+  account_env: string[];
   /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
@@ -41,6 +53,8 @@ export interface InstanceRef {
   instance: string;
   session_id: string;
   pid: number;
+  /** Absent from a local process that predates `host_env`. */
+  host_env?: HostEnv;
 }
 
 /** The `start` object of a `launch` event. `env` is complete and used as given. */

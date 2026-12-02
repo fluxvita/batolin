@@ -34,6 +34,13 @@ export const SESSION_ENV = ["CLAUDE_CODE_SESSION_ID"] as const;
  */
 export const HOST_TAGS = ["<cross-session-message", "<system-reminder"] as const;
 
+/**
+ * The variables that select Claude Code's account and configuration directory: the host keeps a
+ * session list per configuration directory (4.11). The local process builds each instance's
+ * `host_env` from these (4.14).
+ */
+export const ACCOUNT_ENV = ["CLAUDE_CONFIG_DIR"] as const;
+
 /** The `adapter` field of `hello` for this host version. */
 export function declaration(
   version: string | null,
@@ -45,5 +52,6 @@ export function declaration(
     session_env: [...SESSION_ENV],
     default_capabilities: capabilitiesFor(version, extraLaterVersions),
     host_tags: [...HOST_TAGS],
+    account_env: [...ACCOUNT_ENV],
   };
 }

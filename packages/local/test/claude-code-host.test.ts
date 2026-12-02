@@ -104,6 +104,7 @@ test("the hello declaration", () => {
     session_env: ["CLAUDE_CODE_SESSION_ID"],
     default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
     host_tags: ["<cross-session-message", "<system-reminder"],
+    account_env: ["CLAUDE_CONFIG_DIR"],
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);

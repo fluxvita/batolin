@@ -1,0 +1,795 @@
+// The Claude Code adapter's main loop (specification 4.8, 4.11, 4.14 "适配器").
+//
+// Lifecycle: connect with hello (the declaration) → adapter.attach → handle the stream's events;
+// when the connection goes, reconnect with backoff. The adapter never starts the local process; the
+// local process starts it (4.14).
+//
+// While attached, it scans the host's session list periodically: reports the full list
+// (adapter.sessions), reports instances that are gone (adapter.exited), claims sessions named
+// `<line>:<seat>` (adapter.claim, retried on every scan while answered `taken`), and reports each
+// instance's raw host status (seat.report observed) when it changes, plus a periodic full report.
+//
+// Events: `instances` replaces the set of instances the adapter is responsible for, `assigned`
+// adds one, `deliver` writes a batch to the instance's inbox socket (one at a time per instance),
+// `launch` starts or resumes a session, `stop` stops one.
+//
+// Account environments (4.14 "账号环境", following the specification at design/host-env, !11).
+// The host keeps a session list per configuration directory (4.11). The local process passes each
+// instance's `host_env` (the `account_env` variables) in `instances`, `assigned`, `deliver` and
+// `stop`, and the set of environments to scan in `instances` and `scan`. The adapter lists once
+// under each, reports where each session was listed, and runs an instance's host commands with its
+// `host_env` on top of the adapter's own environment. Safety net, for a local process that sends
+// no `host_env`: an instance is concluded exited, or stopped, only when its environment is known
+// and was listed successfully; until it is known (it is learned once the session shows up in a
+// list) the instance is neither reported exited nor stopped, and a log line says so.
+
+import { ACCOUNT_ENV, declaration } from "./declaration.ts";
+import { reconcile } from "./discover.ts";
+import { hookCommand } from "./hook/command.ts";
+import {
+  buildLaunchCommand,
+  findStarted,
+  hookSettings,
+  hookSettingsPath,
+  parseBackgroundOutput,
+  planStop,
+  resumeOutcome,
+  sessionName,
+  stillRunning,
+} from "./launch.ts";
+import type {
+  AdapterEvent,
+  AdapterHello,
+  AdapterLink,
+  Connect,
+  Host,
+  WriteSettings,
+} from "./link.ts";
+import type { HostSession } from "./sessions.ts";
+import { toAdapterSessions } from "./sessions.ts";
+import type { Capabilities, DeliverEvent, HostEnv, InstanceRef, LaunchEvent } from "./types.ts";
+import { capabilitiesFor, supportsTurn } from "./version.ts";
+
+export interface AdapterOptions {
+  connect: Connect;
+  host: Host;
+  writeSettings: WriteSettings;
+  /** The data directory; the hook settings file goes in it (4.2). */
+  home: string;
+  /** The absolute argv of the batolin CLI, for the hook command (hook/command.ts). */
+  batolinArgv: string[];
+  /**
+   * The adapter's own environment for host commands that belong to no seat (listing, the
+   * version): the base variables and the local configuration's default account (4.11).
+   */
+  env: Record<string, string>;
+  version: string;
+  pid: number;
+  /** Versions added to the `later` table by `batolin doctor --probe`. */
+  extraLaterVersions?: string[];
+  scanIntervalMs?: number;
+  /** A full status report for every instance at least this often, changed or not. */
+  fullReportMs?: number;
+  /**
+   * The whole budget of one launch, from the event to the result: the command (bounded by the
+   * host's own timeout) and polling the list. Under the local process's 60 s launch limit (4.14).
+   */
+  launchBudgetMs?: number;
+  pollIntervalMs?: number;
+  backoffMinMs?: number;
+  backoffMaxMs?: number;
+  now?: () => number;
+  log?: (line: string) => void;
+  /** The scan timer's functions (tests count them). */
+  timers?: {
+    setInterval: (fn: () => void, ms: number) => unknown;
+    clearInterval: (handle: unknown) => void;
+  };
+}
+
+interface Owned {
+  ref: InstanceRef;
+  /** The executable for this instance's host commands (stop). */
+  exe: string;
+  /** The instance's account environment; null while it is unknown. */
+  hostEnv: HostEnv | null;
+  cwd: string;
+  lastStatus?: string;
+  lastReportAt?: number;
+}
+
+/** One read of the session lists, across account environments. */
+interface Read {
+  sessions: HostSession[];
+  /** The account environment each session was listed under. */
+  source: Map<string, HostEnv>;
+  /** The environments (envKey) whose list was read successfully. */
+  listed: Set<string>;
+}
+
+const key = (r: { line: string; seat: string; instance: string }) =>
+  `${r.line}\u0000${r.seat}\u0000${r.instance}`;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export class ClaudeCodeAdapter {
+  private readonly o: Required<
+    Omit<AdapterOptions, "extraLaterVersions" | "now" | "log" | "timers">
+  > & {
+    extraLaterVersions: string[];
+    now: () => number;
+    log: (line: string) => void;
+    timers: NonNullable<AdapterOptions["timers"]>;
+  };
+  private link: AdapterLink | null = null;
+  private hostVersion: string | null = null;
+  private readonly owned = new Map<string, Owned>();
+  /** Session names of launches in flight: not claimed by a scan meanwhile. */
+  private readonly launching = new Set<string>();
+  /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
+  private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
+  private readonly deliveries = new Map<string, Promise<void>>();
+  private lastSessions: HostSession[] = [];
+  private stopped = false;
+  /** Settles when stop() is called: a connect still pending is abandoned. */
+  private readonly stopSignal: Promise<null>;
+  private signalStop: () => void = () => {};
+  private wake: (() => void) | null = null;
+  private scanTimer: unknown = null;
+  private scanning: Promise<void> | null = null;
+
+  constructor(options: AdapterOptions) {
+    this.o = {
+      extraLaterVersions: [],
+      scanIntervalMs: 2_000,
+      fullReportMs: 30_000,
+      launchBudgetMs: 50_000,
+      pollIntervalMs: 300,
+      backoffMinMs: 1_000,
+      backoffMaxMs: 30_000,
+      now: Date.now,
+      log: () => {},
+      timers: {
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+      },
+      ...options,
+    };
+    this.stopSignal = new Promise<null>((resolve) => {
+      this.signalStop = () => resolve(null);
+    });
+  }
+
+  /**
+   * The environment of a host command for an account environment: the adapter's own, with the
+   * account variables replaced by the instance's (an empty value means the default).
+   */
+  private envFor(hostEnv: HostEnv): Record<string, string> {
+    const env = { ...this.o.env };
+    for (const name of ACCOUNT_ENV) {
+      delete env[name];
+      const value = hostEnv[name];
+      if (value) env[name] = value;
+    }
+    return env;
+  }
+
+  private get turn(): boolean {
+    return supportsTurn(this.hostVersion, this.o.extraLaterVersions);
+  }
+
+  private get capabilities(): Capabilities {
+    return capabilitiesFor(this.hostVersion, this.o.extraLaterVersions);
+  }
+
+  /** The hello this adapter sends. */
+  hello(): AdapterHello {
+    return {
+      op: "hello",
+      v: 1,
+      client: { kind: "adapter", version: this.o.version },
+      pid: this.o.pid,
+      adapter: declaration(this.hostVersion, this.o.extraLaterVersions),
+    };
+  }
+
+  /** The instances the adapter is responsible for right now. */
+  instances(): InstanceRef[] {
+    return [...this.owned.values()].map((o) => o.ref);
+  }
+
+  /** Runs until stop(): connects, attaches, and reconnects with backoff. */
+  async run(): Promise<void> {
+    try {
+      this.hostVersion = await this.o.host.version(this.o.env);
+    } catch (error) {
+      this.o.log(`cannot read the host version, turn is not offered: ${(error as Error).message}`);
+    }
+    let backoff = this.o.backoffMinMs;
+    while (!this.stopped) {
+      const startedAt = this.o.now();
+      try {
+        await this.session();
+      } catch (error) {
+        this.o.log(`connection: ${(error as Error).message}`);
+      }
+      if (this.stopped) break;
+      // A connection that stayed up for a while resets the backoff.
+      if (this.o.now() - startedAt > this.o.backoffMaxMs) backoff = this.o.backoffMinMs;
+      await this.pause(backoff);
+      backoff = Math.min(backoff * 2, this.o.backoffMaxMs);
+    }
+  }
+
+  /** A backoff wait that stop() cuts short. */
+  private pause(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        resolve();
+      }
+      this.wake = done;
+    }).finally(() => {
+      this.wake = null;
+    }) as Promise<void>;
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.signalStop();
+    this.link?.close();
+    this.wake?.();
+  }
+
+  /** One connection: hello, attach, scan until it closes. The link is closed on the way out. */
+  private async session(): Promise<void> {
+    const connecting = this.o.connect(this.hello());
+    const link = await Promise.race([connecting, this.stopSignal]);
+    if (link === null || this.stopped) {
+      // Stopped while connecting: close the link if it ever arrives.
+      link?.close();
+      connecting.then(
+        (late) => late.close(),
+        () => {},
+      );
+      return;
+    }
+    this.link = link;
+    try {
+      await link.attach((event) => this.onEvent(event));
+      if (this.stopped) return;
+      this.scanTimer = this.o.timers.setInterval(() => void this.scanOnce(), this.o.scanIntervalMs);
+      void this.scanOnce();
+      await link.closed;
+    } finally {
+      if (this.scanTimer !== null) this.o.timers.clearInterval(this.scanTimer);
+      this.scanTimer = null;
+      this.link = null;
+      // Also when attach failed: a half-open link would keep holding the adapter's slot, and
+      // every reconnect would be answered `taken`.
+      link.close();
+    }
+  }
+
+  private async request(op: string, params: Record<string, unknown>): Promise<unknown> {
+    const link = this.link;
+    if (!link) throw new Error("not connected");
+    return link.request(op, params);
+  }
+
+  /** A request whose failure is logged and does not stop what the caller is doing. */
+  private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
+    try {
+      return await this.request(op, params);
+    } catch (error) {
+      this.o.log(`${op}: ${(error as Error).message}`);
+      return undefined;
+    }
+  }
+
+  /** Handles one stream event. Returns when the work it started is done (tests await it). */
+  onEvent(event: AdapterEvent): Promise<void> {
+    switch (event.event) {
+      case "instances":
+        this.replaceInstances(event.instances);
+        if (event.scan) this.setScan(event.scan);
+        return Promise.resolve();
+      case "scan":
+        this.setScan(event.scan);
+        return Promise.resolve();
+      case "assigned":
+        this.adoptUnlessOwned(refOf(event), "claude", event.host_env ?? null, "/");
+        return Promise.resolve();
+      case "deliver":
+        return this.deliver(event);
+      case "launch":
+        return this.launch(event).catch((e) => this.o.log(`launch: ${(e as Error).message}`));
+      case "stop":
+        // The event itself, so its host_env reaches stopInstance.
+        return this.stopInstance(event).catch((e) => this.o.log(`stop: ${(e as Error).message}`));
+      case "end":
+        this.link?.close();
+        return Promise.resolve();
+      default:
+        return Promise.resolve();
+    }
+  }
+
+  /**
+   * The full list on (re)attach. What was reported before is void after a disconnect (4.14), so
+   * every instance gets a fresh status report on the next scan; what a launch or a scan learned
+   * (executable, environment, directory) is kept.
+   */
+  private replaceInstances(list: InstanceRef[]): void {
+    const previous = new Map(this.owned);
+    this.owned.clear();
+    for (const ref of list) {
+      const known = previous.get(key(ref));
+      this.owned.set(key(ref), {
+        ref: refOf(ref),
+        exe: known?.exe ?? "claude",
+        hostEnv: ref.host_env ? accountOnly(ref.host_env) : (known?.hostEnv ?? null),
+        cwd: known?.cwd ?? "/",
+      });
+    }
+  }
+
+  /** The full set of environments to scan (4.14 `scan`). */
+  private setScan(list: HostEnv[]): void {
+    const next = new Map<string, HostEnv>();
+    for (const h of list) next.set(envKey(h), accountOnly(h));
+    if (next.size === 0) next.set(envKey({}), {});
+    this.scanEnvs = next;
+  }
+
+  private ownerOf(sessionId: string, pid: number): Owned | undefined {
+    for (const o of this.owned.values()) {
+      if (o.ref.session_id === sessionId && o.ref.pid === pid) return o;
+    }
+    return undefined;
+  }
+
+  /** Takes on an instance, unless the same session run is already owned: never downgrade. */
+  private adoptUnlessOwned(
+    ref: InstanceRef,
+    exe: string,
+    hostEnv: HostEnv | null,
+    cwd: string,
+  ): void {
+    const existing = this.ownerOf(ref.session_id, ref.pid);
+    if (existing && key(existing.ref) !== key(ref)) return;
+    if (existing && existing.hostEnv !== null && hostEnv === null) return;
+    this.owned.set(key(ref), {
+      ref: refOf(ref),
+      exe,
+      hostEnv: hostEnv ? accountOnly(hostEnv) : null,
+      cwd,
+    });
+  }
+
+  // ---- scanning ----
+
+  /** One scan. Concurrent calls share the scan in progress. */
+  scanOnce(): Promise<void> {
+    if (!this.scanning) {
+      this.scanning = this.scan().finally(() => {
+        this.scanning = null;
+      });
+    }
+    return this.scanning;
+  }
+
+  /** Reads the list under each environment; throws only when none could be read. */
+  private async readSessions(envs: Iterable<HostEnv>): Promise<Read> {
+    const sessions = new Map<string, HostSession>();
+    const source = new Map<string, HostEnv>();
+    const listed = new Set<string>();
+    let lastError: Error | null = null;
+    for (const hostEnv of envs) {
+      try {
+        for (const s of await this.o.host.list(this.envFor(hostEnv))) {
+          if (sessions.has(s.sessionId)) continue;
+          sessions.set(s.sessionId, s);
+          source.set(s.sessionId, hostEnv);
+        }
+        listed.add(envKey(hostEnv));
+      } catch (error) {
+        lastError = error as Error;
+        this.o.log(`session list (${envKey(hostEnv)}): ${lastError.message}`);
+      }
+    }
+    if (listed.size === 0) throw lastError ?? new Error("no session list");
+    return { sessions: [...sessions.values()], source, listed };
+  }
+
+  /** Records the environment of instances whose session showed up in a list. */
+  private learnEnvironments(read: Read): void {
+    for (const o of this.owned.values()) {
+      if (o.hostEnv !== null) continue;
+      const hostEnv = read.source.get(o.ref.session_id);
+      if (hostEnv) o.hostEnv = hostEnv;
+    }
+  }
+
+  private async scan(): Promise<void> {
+    if (!this.link) return;
+    // The instances owned before the list is read. One adopted while the list is read or
+    // reported (a launch finishing, an `assigned`) is not in this list and must not be judged
+    // exited by it.
+    const before = new Map(this.owned);
+    let read: Read;
+    try {
+      read = await this.readSessions(this.scanEnvs.values());
+    } catch (error) {
+      // Without a list nothing can be concluded: no exits, no claims. Try again next scan.
+      this.o.log(`scan skipped: ${(error as Error).message}`);
+      return;
+    }
+    const seq = this.o.now();
+    this.lastSessions = read.sessions;
+    const sessions = toAdapterSessions(read.sessions).map((entry) => ({
+      ...entry,
+      host_env: read.source.get(entry.session_id) ?? {},
+    }));
+    await this.tryRequest("adapter.sessions", { sessions });
+    this.learnEnvironments(read);
+
+    const current = [...before.values()].filter((o) => this.owned.get(key(o.ref)) === o);
+    const { exited, alive, candidates } = reconcile(
+      current.map((o) => o.ref),
+      read.sessions,
+    );
+    for (const ref of exited) {
+      const o = this.owned.get(key(ref));
+      if (!o) continue;
+      if (o.hostEnv === null) {
+        this.o.log(
+          `${ref.seat} ${ref.instance}: not listed and its account environment is unknown; not reported exited`,
+        );
+        continue;
+      }
+      if (!read.listed.has(envKey(o.hostEnv))) {
+        this.o.log(
+          `${ref.seat} ${ref.instance}: its account environment was not listed; not reported exited`,
+        );
+        continue;
+      }
+      await this.reportExited(o);
+    }
+    for (const ref of alive) {
+      try {
+        await this.reportStatus(ref, read.sessions, seq);
+      } catch (error) {
+        this.o.log(`seat.report ${ref.seat}: ${(error as Error).message}`);
+      }
+    }
+    for (const c of candidates) {
+      if (this.launching.has(sessionName(c.line, c.seat))) continue;
+      await this.claim(c, read.source.get(c.session_id) ?? {});
+    }
+  }
+
+  /** Reports an exit once: only while this Owned is still the one held for its instance. */
+  private async reportExited(o: Owned): Promise<void> {
+    if (this.owned.get(key(o.ref)) !== o) return;
+    this.owned.delete(key(o.ref));
+    await this.tryRequest("adapter.exited", {
+      line: o.ref.line,
+      seat: o.ref.seat,
+      instance: o.ref.instance,
+    });
+  }
+
+  private async reportStatus(
+    ref: InstanceRef,
+    sessions: HostSession[],
+    seq: number,
+  ): Promise<void> {
+    const owned = this.owned.get(key(ref));
+    const s = sessions.find((x) => x.sessionId === ref.session_id && x.pid === ref.pid);
+    if (!owned || !s) return;
+    const status = `${s.status}\u0000${s.state}`;
+    const due =
+      owned.lastStatus !== status ||
+      owned.lastReportAt === undefined ||
+      seq - owned.lastReportAt >= this.o.fullReportMs;
+    if (!due) return;
+    const observed: Record<string, string> = {};
+    if (s.status !== null) observed["host_status"] = s.status;
+    if (s.state !== null) observed["host_state"] = s.state;
+    await this.request("seat.report", {
+      line: ref.line,
+      seat: ref.seat,
+      instance: ref.instance,
+      seq,
+      observed,
+    });
+    owned.lastStatus = status;
+    owned.lastReportAt = seq;
+  }
+
+  private async claim(
+    c: { line: string; seat: string; session_id: string; pid: number },
+    hostEnv: HostEnv,
+  ): Promise<void> {
+    if (this.ownerOf(c.session_id, c.pid)) return;
+    try {
+      const result = (await this.request("adapter.claim", {
+        ...c,
+        host_env: hostEnv,
+        capabilities: this.capabilities,
+      })) as { instance?: unknown } | null;
+      if (typeof result?.instance !== "string") return;
+      // A launch may have taken this session on while the claim was in flight.
+      if (this.ownerOf(c.session_id, c.pid)) return;
+      this.adoptUnlessOwned({ ...c, instance: result.instance }, "claude", hostEnv, "/");
+    } catch (error) {
+      // `taken` (the seat has a live instance) and refusals are retried on the next scan.
+      this.o.log(`claim ${c.line}:${c.seat}: ${(error as Error).message}`);
+    }
+  }
+
+  // ---- deliver ----
+
+  /** Writes one batch; batches for the same instance go one after another. */
+  private deliver(event: DeliverEvent): Promise<void> {
+    const k = key(event);
+    const previous = this.deliveries.get(k) ?? Promise.resolve();
+    const run = () => this.deliverOne(event);
+    const next = previous.then(run, run);
+    this.deliveries.set(k, next);
+    next.then(
+      () => this.forget(k, next),
+      () => this.forget(k, next),
+    );
+    return next;
+  }
+
+  private forget(k: string, p: Promise<void>): void {
+    if (this.deliveries.get(k) === p) this.deliveries.delete(k);
+  }
+
+  private async deliverOne(event: DeliverEvent): Promise<void> {
+    try {
+      // The pid comes from the event; if the latest list shows it belongs to another session
+      // now (pid reuse), or the session runs under another pid, nothing is written.
+      const reused = this.lastSessions.find(
+        (s) =>
+          (s.pid === event.pid && s.sessionId !== event.session_id) ||
+          (s.sessionId === event.session_id && s.pid !== event.pid),
+      );
+      if (reused) {
+        await this.tryRequest("inbox.ack", {
+          ids: event.ids,
+          stage: "failed",
+          reason: "pid_mismatch",
+        });
+        return;
+      }
+      const result = await this.o.host.writeInbox({
+        pid: event.pid,
+        mode: event.mode,
+        text: event.text,
+        turnSupported: this.turn,
+      });
+      if (result.status === "written") return; // handed over at the socket (4.14)
+      if (result.status === "uncertain") {
+        // Some bytes may have reached the host: not a definite failure, so no ack.
+        this.o.log(`deliver ${event.seat}: uncertain (${result.reason}: ${result.detail})`);
+        return;
+      }
+      await this.tryRequest("inbox.ack", {
+        ids: event.ids,
+        stage: "failed",
+        reason: result.reason,
+      });
+    } catch (error) {
+      // writeInbox never rejects; anything else is unexpected. Without knowing whether bytes
+      // went out, do not ack.
+      this.o.log(`deliver ${event.seat}: ${(error as Error).message}`);
+    }
+  }
+
+  // ---- launch ----
+
+  private async launch(event: LaunchEvent): Promise<void> {
+    const name = sessionName(event.line, event.seat);
+    this.launching.add(name);
+    try {
+      const outcome = await this.startSession(event);
+      if (!outcome.ok) {
+        await this.tryRequest("adapter.failed", { launch: event.launch, reason: outcome.reason });
+        return;
+      }
+      const result = (await this.request("adapter.started", {
+        launch: event.launch,
+        session_id: outcome.session.sessionId,
+        pid: outcome.session.pid,
+        capabilities: this.capabilities,
+      })) as { instance?: unknown } | null;
+      if (typeof result?.instance === "string") {
+        this.owned.set(key({ line: event.line, seat: event.seat, instance: result.instance }), {
+          ref: {
+            line: event.line,
+            seat: event.seat,
+            instance: result.instance,
+            session_id: outcome.session.sessionId,
+            pid: outcome.session.pid,
+          },
+          exe: event.start.argv[0] ?? "claude",
+          hostEnv: accountOnly(event.start.env),
+          cwd: event.start.cwd,
+        });
+      }
+    } finally {
+      this.launching.delete(name);
+    }
+  }
+
+  private async startSession(
+    event: LaunchEvent,
+  ): Promise<{ ok: true; session: HostSession } | { ok: false; reason: string }> {
+    const deadline = this.o.now() + this.o.launchBudgetMs;
+    const exe = event.start.argv[0];
+    if (!exe) return { ok: false, reason: "start.argv is empty" };
+    const path = hookSettingsPath(this.o.home);
+    try {
+      await this.o.writeSettings(path, hookSettings(hookCommand(this.o.batolinArgv)));
+    } catch (error) {
+      return { ok: false, reason: `cannot write the hook settings: ${(error as Error).message}` };
+    }
+
+    if (event.resume !== null) {
+      // Resuming a session that is still running starts a copy (§8.4); refuse instead.
+      let current: HostSession[];
+      try {
+        current = await this.o.host.list(event.start.env);
+      } catch (error) {
+        return { ok: false, reason: `session list: ${(error as Error).message}` };
+      }
+      if (stillRunning(current, event.resume)) {
+        return { ok: false, reason: "the session to resume is still running" };
+      }
+    }
+
+    let output: string;
+    try {
+      output = await this.o.host.run(buildLaunchCommand(event, path));
+    } catch (error) {
+      return { ok: false, reason: (error as Error).message };
+    }
+    const short = parseBackgroundOutput(output);
+    if (short === null) return { ok: false, reason: `no session id in the host's output` };
+
+    for (;;) {
+      let sessions: HostSession[] = [];
+      try {
+        sessions = await this.o.host.list(event.start.env);
+      } catch (error) {
+        this.o.log(`launch ${event.seat}: session list: ${(error as Error).message}`);
+      }
+      if (event.resume === null) {
+        // By the short id the command printed, never by the name: a person may have opened a
+        // session with the same `<line>:<seat>` name.
+        const found = findStarted(sessions, short);
+        const s = found && sessions.find((x) => x.sessionId === found.session_id);
+        if (s) return { ok: true, session: s };
+      } else {
+        const outcome = resumeOutcome(sessions, event.resume, short);
+        if (outcome === "same") {
+          const s = sessions.find((x) => x.sessionId === event.resume);
+          if (s) return { ok: true, session: s };
+        } else if (outcome === "copy") {
+          await this.stopCopy(sessions, short, event);
+          return { ok: false, reason: "resuming started a copy under a new session id" };
+        } else if (outcome !== "not_listed") {
+          return { ok: false, reason: `resume outcome: ${outcome}` };
+        }
+      }
+      if (this.o.now() >= deadline) {
+        return { ok: false, reason: "the started session did not appear in the session list" };
+      }
+      await sleep(this.o.pollIntervalMs);
+    }
+  }
+
+  /** Stops a copy a resume started: it carries the old session's environment and credential. */
+  private async stopCopy(sessions: HostSession[], short: string, event: LaunchEvent) {
+    const copy = sessions.find((s) => s.shortId === short);
+    if (!copy) return;
+    const exe = event.start.argv[0] ?? "claude";
+    const plan = planStop(
+      sessions,
+      { session_id: copy.sessionId, pid: copy.pid },
+      exe,
+      event.start.env,
+      event.start.cwd,
+    );
+    if (!plan.ok) {
+      this.o.log(`cannot stop the copy ${copy.sessionId}: ${plan.reason}`);
+      return;
+    }
+    await this.o.host
+      .run(plan.command)
+      .catch((e) => this.o.log(`stop copy: ${(e as Error).message}`));
+  }
+
+  // ---- stop ----
+
+  private async stopInstance(ref: InstanceRef): Promise<void> {
+    const owned = this.owned.get(key(ref));
+    if (owned && ref.host_env && owned.hostEnv === null) owned.hostEnv = accountOnly(ref.host_env);
+    // The event's host_env first. An instance the adapter does not hold, from a local process
+    // without host_env, is taken to use the default.
+    const known: HostEnv | null = ref.host_env
+      ? accountOnly(ref.host_env)
+      : owned
+        ? owned.hostEnv
+        : {};
+    let read: Read;
+    try {
+      read = await this.readSessions(known ? [known] : this.scanEnvs.values());
+    } catch (error) {
+      this.o.log(`stop ${ref.seat}: ${(error as Error).message}`);
+      return;
+    }
+    if (owned) this.learnEnvironments(read);
+    const hostEnv = known ?? owned?.hostEnv ?? null;
+    if (hostEnv === null) {
+      this.o.log(
+        `stop ${ref.seat} ${ref.instance}: not listed and its account environment is unknown; nothing stopped`,
+      );
+      return;
+    }
+    const plan = planStop(
+      read.sessions,
+      ref,
+      owned?.exe ?? "claude",
+      this.envFor(hostEnv),
+      owned?.cwd ?? "/",
+    );
+    if (!plan.ok) {
+      if (plan.reason === "exited") {
+        if (owned) await this.reportExited(owned);
+        else
+          await this.tryRequest("adapter.exited", {
+            line: ref.line,
+            seat: ref.seat,
+            instance: ref.instance,
+          });
+      } else this.o.log(`stop ${ref.seat}: ${plan.reason}: ${plan.detail}`);
+      return;
+    }
+    try {
+      await this.o.host.run(plan.command);
+    } catch (error) {
+      this.o.log(`stop ${ref.seat}: ${(error as Error).message}`);
+    }
+    // The next scan sees the instance gone and reports adapter.exited.
+  }
+
+  /** The session list of the last scan (for tests). */
+  get sessions(): HostSession[] {
+    return this.lastSessions;
+  }
+}
+
+function refOf(e: InstanceRef): InstanceRef {
+  return { line: e.line, seat: e.seat, instance: e.instance, session_id: e.session_id, pid: e.pid };
+}
+
+/** The account variables of an environment, empty values dropped (they mean the default). */
+function accountOnly(env: Record<string, string>): HostEnv {
+  const out: HostEnv = {};
+  for (const name of ACCOUNT_ENV) {
+    const value = env[name];
+    if (value) out[name] = value;
+  }
+  return out;
+}
+
+/** A stable key for an account environment. */
+function envKey(hostEnv: HostEnv): string {
+  return JSON.stringify(Object.entries(accountOnly(hostEnv)).sort());
+}
