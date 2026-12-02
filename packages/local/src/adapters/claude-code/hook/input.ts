@@ -1,0 +1,107 @@
+// Reading what Claude Code hands a hook on standard input (research/claude-code-probes §8.2,
+// §9.1, §10.2). The input is one JSON object; the fields used here are `session_id`,
+// `permission_mode` (on UserPromptSubmit, PostToolUse and Stop, not on SessionStart), `source` (on
+// SessionStart) and `background_tasks` (on Stop: the shell tasks and subagents still running when
+// the turn ended, each with `type` and `status`).
+
+/** The hook events the adapter installs (launch.ts HOOK_EVENTS). */
+export type HookEvent = "SessionStart" | "UserPromptSubmit" | "Stop";
+
+export function isHookEvent(value: string): value is HookEvent {
+  return value === "SessionStart" || value === "UserPromptSubmit" || value === "Stop";
+}
+
+export interface HookInput {
+  sessionId: string | null;
+  permissionMode: string | null;
+  /** Stop only: how many background tasks are still running; null when the host gave no list. */
+  backgroundTasks: number | null;
+  /** SessionStart only: `startup`, `resume`, `clear`, `compact`. */
+  source: string | null;
+}
+
+/** The largest input read; anything longer is treated as unreadable. */
+export const MAX_INPUT_BYTES = 4 * 1024 * 1024;
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** Statuses that mean a task is over. */
+const FINISHED = new Set(["completed", "failed", "killed", "stopped", "cancelled"]);
+
+/**
+ * Counts the background tasks not known to be over. The host lists running tasks with
+ * `status: running` (§8.2, §9.1, §10.2); any other or unreadable status that is not plainly
+ * finished counts as running too: when unsure, do not report idle (specification 4.7).
+ */
+function runningTasks(value: unknown): number | null {
+  if (!Array.isArray(value)) return null;
+  let running = 0;
+  for (const task of value) {
+    const status =
+      typeof task === "object" && task !== null
+        ? (task as Record<string, unknown>)["status"]
+        : null;
+    if (typeof status !== "string" || !FINISHED.has(status)) running++;
+  }
+  return running;
+}
+
+/** The fields the adapter uses, or null when the input is not a JSON object. */
+export function parseHookInput(raw: unknown): HookInput | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    sessionId: stringOrNull(r["session_id"]),
+    permissionMode: stringOrNull(r["permission_mode"]),
+    backgroundTasks: runningTasks(r["background_tasks"]),
+    source: stringOrNull(r["source"]),
+  };
+}
+
+/** What readHookInput needs from standard input. */
+export interface InputStream {
+  isTTY?: boolean;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  on(event: "end" | "close", listener: () => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  destroy(): unknown;
+}
+
+/**
+ * Reads the hook input to its end and parses it. The pipe may still be empty when the hook starts,
+ * so this waits for the end of input, but never longer than `limitMs`. Resolves null (never
+ * rejects) when the input does not arrive in time, is too large, or is not JSON: callers then do
+ * nothing.
+ */
+export function readHookInput(stream: InputStream, limitMs: number): Promise<unknown | null> {
+  if (stream.isTTY) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const done = (value: unknown | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), Math.max(0, limitMs));
+    stream.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_INPUT_BYTES) done(null);
+      else chunks.push(chunk);
+    });
+    stream.on("error", () => done(null));
+    stream.on("end", () => {
+      try {
+        const text = Buffer.concat(chunks).toString("utf8");
+        done(text.trim() === "" ? null : (JSON.parse(text) as unknown));
+      } catch {
+        done(null);
+      }
+    });
+  });
+}

@@ -1,0 +1,376 @@
+// Unit tests for the pure modules of the Claude Code hook. The input samples follow the probe record
+// (§8.2, §9.1, §10.2) and the hooks reference; ids and paths are fictional.
+
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
+import { parseHookInput, readHookInput } from "../src/adapters/claude-code/hook/input.ts";
+import {
+  batchesOf,
+  joinBatches,
+  renderPromptContext,
+  TAKE_MAX_BYTES,
+} from "../src/adapters/claude-code/hook/output.ts";
+import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
+import { type HookDeps, type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
+import { hookSettings } from "../src/adapters/claude-code/launch.ts";
+import { VERSION } from "../src/version.ts";
+
+const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
+
+const USER_PROMPT_SUBMIT = {
+  session_id: SESSION,
+  transcript_path: `/home/alice/.claude/projects/p/${SESSION}.jsonl`,
+  cwd: "/home/alice/project",
+  permission_mode: "auto",
+  hook_event_name: "UserPromptSubmit",
+  prompt: "Reply with the single word READY.",
+};
+
+const STOP = {
+  session_id: SESSION,
+  transcript_path: `/home/alice/.claude/projects/p/${SESSION}.jsonl`,
+  cwd: "/home/alice/project",
+  permission_mode: "auto",
+  hook_event_name: "Stop",
+  stop_hook_active: false,
+  last_assistant_message: "Started the task in the background.",
+  background_tasks: [
+    { id: "b1", type: "shell", status: "running", command: "sleep 40" },
+    { id: "a1", type: "subagent", status: "running", agent_type: "general-purpose" },
+    { id: "b0", type: "shell", status: "completed", command: "true" },
+  ],
+};
+
+const SESSION_START = {
+  session_id: SESSION,
+  transcript_path: `/home/alice/.claude/projects/p/${SESSION}.jsonl`,
+  cwd: "/home/alice/project",
+  hook_event_name: "SessionStart",
+  source: "startup",
+};
+
+test("parseHookInput: UserPromptSubmit, Stop, SessionStart", () => {
+  assert.deepEqual(parseHookInput(USER_PROMPT_SUBMIT), {
+    sessionId: SESSION,
+    permissionMode: "auto",
+    backgroundTasks: null,
+    source: null,
+  });
+  assert.deepEqual(parseHookInput(STOP), {
+    sessionId: SESSION,
+    permissionMode: "auto",
+    backgroundTasks: 2,
+    source: null,
+  });
+  assert.deepEqual(parseHookInput(SESSION_START), {
+    sessionId: SESSION,
+    permissionMode: null,
+    backgroundTasks: null,
+    source: "startup",
+  });
+});
+
+test("parseHookInput: an empty task list is zero, an unreadable status counts as running", () => {
+  assert.equal(parseHookInput({ ...STOP, background_tasks: [] })?.backgroundTasks, 0);
+  assert.equal(parseHookInput({ ...STOP, background_tasks: [{ id: "x" }, 7] })?.backgroundTasks, 2);
+  const mixed = [
+    { status: "pending" },
+    { status: "killed" },
+    { status: "failed" },
+    { status: "running" },
+  ];
+  assert.equal(parseHookInput({ ...STOP, background_tasks: mixed })?.backgroundTasks, 2);
+  assert.equal(parseHookInput({ ...STOP, background_tasks: "?" })?.backgroundTasks, null);
+  for (const raw of [null, "text", [1], 3]) assert.equal(parseHookInput(raw), null);
+});
+
+test("readHookInput waits for the end of input, and gives up on time, size or bad JSON", async () => {
+  const late = new PassThrough();
+  const reading = readHookInput(late, 1000);
+  setTimeout(() => late.end(JSON.stringify(STOP)), 20);
+  assert.deepEqual(await reading, STOP);
+
+  const never = new PassThrough();
+  const t0 = Date.now();
+  assert.equal(await readHookInput(never, 50), null);
+  assert.ok(Date.now() - t0 < 500);
+
+  const bad = new PassThrough();
+  const r = readHookInput(bad, 1000);
+  bad.end("{not json");
+  assert.equal(await r, null);
+
+  const empty = new PassThrough();
+  const e = readHookInput(empty, 1000);
+  empty.end("  \n");
+  assert.equal(await e, null);
+
+  const huge = new PassThrough();
+  const h = readHookInput(huge, 1000);
+  huge.write(Buffer.alloc(4 * 1024 * 1024 + 1, 0x20));
+  assert.equal(await h, null);
+
+  assert.equal(await readHookInput(Object.assign(new PassThrough(), { isTTY: true }), 1000), null);
+});
+
+test("hookIdentity", () => {
+  assert.deepEqual(hookIdentity({ BATOLIN: "1", BATOLIN_CREDENTIAL: "c1", BATOLIN_SEAT: "dev" }), {
+    kind: "instance",
+    credential: "c1",
+  });
+  assert.deepEqual(hookIdentity({ BATOLIN_SEAT: "dev" }), {
+    kind: "declared",
+    line: null,
+    seat: "dev",
+  });
+  assert.deepEqual(hookIdentity({ BATOLIN_SEAT: "dev", BATOLIN_LINE: "ops" }), {
+    kind: "declared",
+    line: "ops",
+    seat: "dev",
+  });
+  // A malformed declaration falls back to the session marker, or nothing.
+  assert.deepEqual(hookIdentity({ BATOLIN_SEAT: "Dev Seat", CLAUDE_CODE_SESSION_ID: SESSION }), {
+    kind: "session",
+  });
+  assert.deepEqual(hookIdentity({ CLAUDE_CODE_SESSION_ID: SESSION }), { kind: "session" });
+  assert.deepEqual(hookIdentity({ BATOLIN: "0" }), { kind: "none" });
+  assert.deepEqual(hookIdentity({}), { kind: "none" });
+});
+
+function plan(
+  event: "SessionStart" | "UserPromptSubmit" | "Stop",
+  raw: unknown,
+  env: Record<string, string>,
+) {
+  const input = parseHookInput(raw);
+  assert.ok(input);
+  return planHook({
+    event,
+    input,
+    identity: hookIdentity(env),
+    env,
+    pid: 4242,
+    observedAt: 1796186303123.6,
+    maxTakeBytes: TAKE_MAX_BYTES,
+    version: "0.0.0",
+  });
+}
+
+test("UserPromptSubmit: report the turn start, take at turn start", () => {
+  const p = plan("UserPromptSubmit", USER_PROMPT_SUBMIT, {
+    BATOLIN: "1",
+    BATOLIN_CREDENTIAL: "c1",
+  });
+  assert.deepEqual(p, {
+    hello: {
+      op: "hello",
+      v: 1,
+      client: { kind: "hook", version: "0.0.0" },
+      pid: 4242,
+      session_hint: { host: "claude-code", session_id: SESSION },
+      credential: "c1",
+    },
+    requests: [
+      {
+        op: "seat.report",
+        seq: 1796186303123,
+        observed: { turn: "start", permission_mode: "auto" },
+        capabilities: { take: ["passive"] },
+      },
+      { op: "inbox.take", at: "turn_start", max_bytes: TAKE_MAX_BYTES },
+    ],
+  });
+});
+
+test("Stop: report the turn end with the background tasks still running", () => {
+  const p = plan("Stop", STOP, { CLAUDE_CODE_SESSION_ID: SESSION });
+  assert.deepEqual(p?.requests, [
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { turn: "end", background_tasks: 2, permission_mode: "auto" },
+    },
+  ]);
+  // No BATOLIN_*: no credential, no line; the local process identifies the caller by pid and hint.
+  assert.equal(p?.hello.credential, undefined);
+  assert.equal(p?.hello.line, undefined);
+  const noList = plan("Stop", { session_id: SESSION }, { CLAUDE_CODE_SESSION_ID: SESSION });
+  assert.deepEqual(noList?.requests[0], {
+    op: "seat.report",
+    seq: 1796186303123,
+    observed: { turn: "end" },
+  });
+});
+
+test("only the turn-start report carries capabilities, and only take", () => {
+  for (const env of [
+    { BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" },
+    { CLAUDE_CODE_SESSION_ID: SESSION },
+  ]) {
+    const start = plan("UserPromptSubmit", USER_PROMPT_SUBMIT, env)?.requests[0];
+    assert.deepEqual(start && "capabilities" in start ? start.capabilities : null, {
+      take: ["passive"],
+    });
+    const end = plan("Stop", STOP, env)?.requests[0];
+    assert.equal(end !== undefined && "capabilities" in end, false);
+  }
+});
+
+test("SessionStart registers only a seat declared through environment variables", () => {
+  assert.deepEqual(
+    plan("SessionStart", SESSION_START, { BATOLIN_SEAT: "dev", BATOLIN_LINE: "ops" }),
+    {
+      hello: {
+        op: "hello",
+        v: 1,
+        client: { kind: "hook", version: "0.0.0" },
+        pid: 4242,
+        session_hint: { host: "claude-code", session_id: SESSION },
+        line: "ops",
+      },
+      requests: [{ op: "seat.register", name: "dev" }],
+    },
+  );
+  // No BATOLIN_LINE: the default line, so no `line` in hello.
+  assert.equal(plan("SessionStart", SESSION_START, { BATOLIN_SEAT: "dev" })?.hello.line, undefined);
+  // An instance batolin started, or a session without a declaration: nothing.
+  assert.equal(plan("SessionStart", SESSION_START, { BATOLIN: "1", BATOLIN_SEAT: "dev" }), null);
+  assert.equal(plan("SessionStart", SESSION_START, { CLAUDE_CODE_SESSION_ID: SESSION }), null);
+});
+
+test("outside a Claude Code session, with no BATOLIN_*, the hook plans nothing", () => {
+  assert.equal(plan("UserPromptSubmit", USER_PROMPT_SUBMIT, {}), null);
+});
+
+test("the session hint falls back to the environment", () => {
+  const p = plan("Stop", { background_tasks: [] }, { CLAUDE_CODE_SESSION_ID: SESSION });
+  assert.deepEqual(p?.hello.session_hint, { host: "claude-code", session_id: SESSION });
+});
+
+const BATCH_A = {
+  ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
+  mode: "passive",
+  text: "batolin: 1 message for seat dev on line default\n\nA\n",
+};
+const BATCH_B = {
+  ids: ["01JDZ3M1Q2V7W5M9T4N6B1C0XB"],
+  mode: "passive",
+  text: "batolin: 1 message for seat dev on line default\n\nB\n",
+};
+
+test("batches are joined with one empty line and nothing else", () => {
+  assert.equal(joinBatches([BATCH_A, BATCH_B]), `${BATCH_A.text}\n${BATCH_B.text}`);
+  assert.equal(joinBatches([BATCH_A]), BATCH_A.text);
+  const out = JSON.parse(renderPromptContext([BATCH_A, BATCH_B]));
+  assert.deepEqual(out, {
+    hookSpecificOutput: {
+      hookEventName: "UserPromptSubmit",
+      additionalContext: `${BATCH_A.text}\n${BATCH_B.text}`,
+    },
+  });
+  assert.equal(renderPromptContext([]), "");
+});
+
+test("batchesOf drops malformed batches", () => {
+  assert.deepEqual(batchesOf({ batches: [BATCH_A, { text: 1 }, null], next: null }), [BATCH_A]);
+  assert.deepEqual(batchesOf(null), []);
+  assert.deepEqual(batchesOf({ batches: "x" }), []);
+});
+
+test("a full take fits in the host's context cap", () => {
+  // TAKE_MAX_BYTES of batches plus one separator per batch stays under 10,000 characters even if
+  // every byte were one character and each batch were as small as a header.
+  const header = BATCH_A.text.length;
+  assert.ok(TAKE_MAX_BYTES + Math.ceil(TAKE_MAX_BYTES / header) <= 10_000);
+});
+
+function deps(over: Partial<HookDeps> & { input?: unknown }): HookDeps {
+  const stdin = new PassThrough();
+  stdin.end(JSON.stringify(over.input ?? USER_PROMPT_SUBMIT));
+  return {
+    event: "UserPromptSubmit",
+    stdin,
+    env: { BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" },
+    pid: 4242,
+    startedAt: 1796186303000,
+    elapsedMs: () => 10,
+    exchange: async () => [
+      { ok: true, result: null },
+      { ok: true, result: { batches: [BATCH_A], next: null } },
+    ],
+    ...over,
+  };
+}
+
+test("runHook prints the taken batches", async () => {
+  let sent: unknown;
+  const out = await runHook(
+    deps({
+      exchange: async (p) => {
+        sent = p;
+        return [
+          { ok: true, result: null },
+          { ok: true, result: { batches: [BATCH_A], next: null } },
+        ];
+      },
+    }),
+  );
+  assert.equal(JSON.parse(out).hookSpecificOutput.additionalContext, BATCH_A.text);
+  assert.equal((sent as { hello: { client: { version: string } } }).hello.client.version, VERSION);
+});
+
+test("runHook is silent on every failure", async () => {
+  const cases: Partial<HookDeps>[] = [
+    { exchange: async () => Promise.reject(new Error("ENOENT: no local process")) },
+    {
+      exchange: async (): Promise<Reply[]> => [
+        { ok: true, result: null },
+        { ok: false, code: "not_allowed" },
+      ],
+    },
+    { exchange: async () => [] },
+    {
+      exchange: () => {
+        throw new Error("sync");
+      },
+    },
+    { elapsedMs: () => 5000 },
+    { event: "PreToolUse" },
+    { env: {} },
+  ];
+  for (const c of cases) assert.equal(await runHook(deps(c)), "", JSON.stringify(Object.keys(c)));
+  assert.equal(await runHook(deps({ input: "not an object" })), "");
+});
+
+test("Stop and SessionStart print nothing", async () => {
+  assert.equal(
+    await runHook(
+      deps({ event: "Stop", input: STOP, exchange: async () => [{ ok: true, result: null }] }),
+    ),
+    "",
+  );
+  assert.equal(
+    await runHook(
+      deps({
+        event: "SessionStart",
+        input: SESSION_START,
+        env: { BATOLIN_SEAT: "dev" },
+        exchange: async () => [{ ok: true, result: {} }],
+      }),
+    ),
+    "",
+  );
+});
+
+test("hookCommand plugs into hookSettings", () => {
+  const settings = JSON.parse(
+    hookSettings(hookCommand(["/usr/local/bin/node", "/opt/batolin/cli.js"])),
+  );
+  assert.equal(
+    settings.hooks.UserPromptSubmit[0].hooks[0].command,
+    "/usr/local/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
+  );
+  assert.throws(() => hookCommand([]));
+});
