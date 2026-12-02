@@ -499,7 +499,7 @@ stateDiagram-v2
 - 本机进程可能是被某个会话里的命令拉起的，它的环境带着那个会话的痕迹。所以：
   - 拉起本机进程时，清掉只属于那个会话的环境变量：宿主给每个会话设的标记、会话 ID、进程号、收件 socket 的地址和令牌、任务目录与笔记目录、入口与可执行文件路径、这个会话的设置等。Claude Code 的清单由适配器维护，依据见实测记录 §8.1、§10.1。用户自己设的同前缀变量不清，所以按清单清，不按前缀清。带着另一个会话的子进程标记启动的交互式会话不进宿主的会话列表，也不写记录，适配器会看不见它（实测记录 §9.5）。
   - batolin 启动的实例**不继承本机进程的环境**，只拿到三样：一组固定的基础变量（`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`LC_*`、`TERM`、`TMPDIR`，取自本机进程）；接入约定的变量（本节下文）；本机配置里这个席位的 `start.env` 写明的变量，以及 `start.env_pass` 列出名字、从本机进程的环境里取值的变量。选账号、选配置目录的变量，代理与证书（`HTTPS_PROXY`、`NO_PROXY`、`NODE_EXTRA_CA_CERTS` 一类），接入方式（`ANTHROPIC_*`、云厂商的凭据），`SSH_AUTH_SOCK`，图形会话的变量，要用都得写进这两项之一，否则实例的账号和网络取决于偶然拉起本机进程的那个会话，或者干脆没有。`env_pass` 的值取决于本机进程的环境，要固定下来就把本机进程交给系统的服务管理，在那里给它固定的环境。密钥用 `env_pass`，不要明文写进本机配置。
-  - 适配器替某个席位执行宿主的命令（列会话、停止、续接）时，带上这个席位 `start` 里选账号、选配置目录的变量；本机进程自己用的账号由本机配置给默认值。宿主的会话列表按配置目录分开时，适配器对用到的每个配置目录各列一次；人打开的、用了别的配置目录的会话，batolin 看不见，`batolin doctor` 提示这一点。
+  - 适配器替某个席位执行宿主的命令（列会话、停止、续接）时，带上这个实例的账号环境（4.14 的 `host_env`：batolin 启动的实例取自它的 `start`，认领的会话取自它是在哪个环境下列出来的）；本机进程自己用的账号由本机配置给默认值。宿主的会话列表按配置目录分开时，适配器对用到的每个配置目录各列一次；人打开的、用了别的配置目录的会话，batolin 看不见，`batolin doctor` 提示这一点。
   - 续接（4.8）时宿主沿用第一次启动时保存的环境（实测记录 §8.4），改不了；要换环境只能按 `start` 重新开始。
 - hook 认定自己属于哪个实例，用宿主交给 hook 的会话 ID（实测记录 §8.2），不靠进程关系；会话 ID 同样是调用方提供的，是护栏。
 - batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook。
@@ -638,7 +638,7 @@ flowchart LR
 | `session_hint` | 可选。调用方环境里的宿主会话标记（4.2）：`host` 和 `session_id`。哪几个环境变量算标记由适配器声明。只是提示。 |
 | `credential` | 可选。实例或来源的凭据（4.2）。命令行在环境里有 `BATOLIN_CREDENTIAL` 时自动带上。 |
 | `line` | 可选。操作者和未认领的会话用它选 line，不写时用这台设备的默认 line。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
-| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）。 |
+| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）。 |
 
 成功时的回复：
 
@@ -746,9 +746,9 @@ flowchart LR
 | `rules.check` | S、U、O | — | `{ok, problems: [{file, line, message}]}` | 4.13 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | `[{line, seats, sources, messages_hour, limited_hour, blocked, failed}]` | 4.13 |
-| `adapter.attach` | A | — | 开流：先是一个 `instances` 事件，列出它现在负责的全部实例 `[{line, seat, instance, session_id, pid}]`；之后是 `assigned`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
-| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state}]`，宿主会话列表的全量，`status`、`state` 是宿主给的原值 | — | 4.2 |
-| `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`capabilities` | `instance` | 4.2 |
+| `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
+| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env}]`，`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
+| `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities` | `instance` | 4.2 |
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities` | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
@@ -758,7 +758,7 @@ flowchart LR
 - `msg.publish` 结果里的 `deliveries` 是按接受时的状态估计的，实际用的方式以运行记录为准（见下面「收件的各步」）。被用量上限降级不是错误，`limited_by` 写明是哪一档上限。
 - `cap.set` 设的是 4.6 第 2 项「收件席位对这个主题设的上限」；比这个 `origin` 的默认上限更打扰时，就是第 3 项的明确放宽。`$sys.seat.<席位>` 也用 `sub.add` 订阅，送进会话的是本机进程按固定模板写的 `system` 消息块，正文是一行状态（4.6）；客户端要程序可读的状态，用 `status.follow`。
 - `seat.wait` 带 `after`（一条消息的 `id`）时，按这条消息交出之后的状态历史判断，不只看请求到达之后的；本机进程为最近交出的消息保留这段历史，`after` 太旧时回 `not_found`。条件是：这条消息交出之后，先出现过一轮的开始（hook 报的 `turn: start`，或者交出后先是 `idle`、再变成不是 `idle` 的状态），之后的状态才拿来和 `until` 比较。这样「派一条、然后等它做完」不会因为消息还没进入会话、或者还在上一轮后面排着，就提前返回。这条消息按 4.6 第 1–3 项定下的方式是 `hold` 时回 `not_allowed`，因为它不会被交出。
-- `seat.register`：受 4.2「哪些名字会话拿不到」的限制。由 U 调用时，新席位的实例就是这个宿主会话：本机进程从 `adapter.sessions` 找到它的会话 ID，在那种宿主的适配器的流上推一个 `assigned` 事件（`{line, seat, instance, session_id, pid}`），之后由它负责，能力取它的 `default_capabilities`。人用环境变量 `BATOLIN_SEAT` 声明席位（4.2）的会话，由 hook 在会话开始时这样登记。宿主不列出这个会话、这种宿主没有适配器在线，或者由 O 调用时，是没有宿主会话的席位（4.2）；O 登记之后，这条连接的调用方不变。没有宿主会话的席位，有至少一条用它的凭据认定的连接、或者有一个等待中的 `inbox.take` 时算有活着的实例，否则状态为 `stopped`；不带 `capabilities` 时默认 `{"push":[],"take":["now","turn","passive"],"confirms":false}`：消息留着等它取。
+- `seat.register`：受 4.2「哪些名字会话拿不到」的限制。由 U 调用时，新席位的实例就是这个宿主会话：本机进程从 `adapter.sessions` 找到它的会话 ID，在那种宿主的适配器的流上推一个 `assigned` 事件（`{line, seat, instance, session_id, pid, host_env}`），之后由它负责，能力取它的 `default_capabilities`。人用环境变量 `BATOLIN_SEAT` 声明席位（4.2）的会话，由 hook 在会话开始时这样登记。宿主不列出这个会话、这种宿主没有适配器在线，或者由 O 调用时，是没有宿主会话的席位（4.2）；O 登记之后，这条连接的调用方不变。没有宿主会话的席位，有至少一条用它的凭据认定的连接、或者有一个等待中的 `inbox.take` 时算有活着的实例，否则状态为 `stopped`；不带 `capabilities` 时默认 `{"push":[],"take":["now","turn","passive"],"confirms":false}`：消息留着等它取。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?}`，`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 之一。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
@@ -785,11 +785,12 @@ flowchart LR
 **适配器**
 
 - 适配器连接后用 `adapter.attach` 开流，定时用 `adapter.sessions` 报宿主会话列表的全量。本机进程用这份列表认定调用方（4.2）、发现异常退出（4.8）。
+- **账号环境**：`host_env` 是一个实例执行宿主命令时要用的环境变量，只含适配器在 `account_env` 里声明的那几个，值为空表示用默认。batolin 启动的实例，由本机进程从它按 4.11 拼好的环境里取出；认领到的会话，由适配器在 `adapter.claim` 里报回它是在哪个环境下列出来的。本机进程把它记在实例上，在 `instances`、`assigned`、`deliver`、`stop` 里都带上，适配器原样使用，重启之后也不必自己记。`scan` 是要扫描的环境的集合：默认环境、这种宿主所有事先声明的席位的 `host_env`、现有实例的 `host_env`，去重；集合变了（声明改了、有了新实例）时推一个 `scan` 事件给出新的全集。适配器在每个环境下各列一次会话，合在一起报。
 - 认领：适配器按 4.2 的约定发现会话，用 `adapter.claim` 认领。可以认领到事先声明的席位上（人打开的会话，被认领后 batolin 不停它，4.8）；正在启动中（发出了 `launch` 还没有结果）的席位算有活着的实例。名字从没登记过时按 4.1 临时登记，受规则和 4.2「哪些名字会话拿不到」的限制。同一个 `session_id` 再认领一次返回原来的实例。席位已经有活着的实例时回 `taken`，本机进程把这个会话记为同名会话；适配器每次扫描都对符合约定、还没认领的会话重试，原来的实例退出后就能认领上。
 - 启动：本机进程推 `launch` 事件：`{"event":"launch","stream":…,"launch":"<编号>","line":"default","seat":"dev","start":{…},"resume":"<会话 ID>"|null}`。`start` 是 `{argv, cwd, permission_mode, prompt, env}`：`argv` 是声明里的命令和参数，`prompt` 是固定的启动文案，`env` 已经由本机进程按 4.11 拼好（`env_pass` 已经取了值，含实例凭据），适配器原样使用，不并入自己的环境。宿主专有的选项由适配器按宿主加：后台运行、带 hook 的设置（文件放在数据目录里，4.2）、权限模式与启动文案在这种宿主上的写法、续接、会话名。batolin 启动的实例，会话名一律是 `<line>:<席位>`，适配器重启之后能按约定重新认领它们。
 - 适配器用宿主自带的机制启动或续接，成功后回 `adapter.started`，本机进程把凭据绑到回报的会话 ID 上（4.2）；失败回 `adapter.failed`。超过启动的时限（初值 60 秒）没有结果，或者适配器在这之前断开，都按失败算，计入退避；实例其实起来了的，适配器重连后按约定认领它，本机进程把这次启动的凭据绑上去。这种宿主没有适配器在线时不发 `launch`，席位保持 `stopped` 并写明原因（只写事实，不建议会话去起适配器），不计入退避。
-- 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了。是不是异常退出由本机进程按 4.8 判断。
-- 送入：本机进程推 `deliver` 事件：`{"event":"deliver","stream":…,"line":"default","seat":"dev","instance":"1.7","session_id":"…","pid":51234,"mode":"now","ids":[…],"text":"…"}`。`text` 已经由 4.6 的函数包装好、成好批，适配器原样送入，不再加工。一批只用一种推送方式，`now` 和 `turn` 不同批；只有合成的状态是 `idle` 时一批才带上 `passive` 消息，其余状态（包括 `running`、`unknown`、`blocked`）都按在一轮中处理。实例合成的状态第一次不是 `starting` 之前，本机进程不推 `deliver`，消息留在队列里。
+- 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid, host_env}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了。是不是异常退出由本机进程按 4.8 判断。
+- 送入：本机进程推 `deliver` 事件：`{"event":"deliver","stream":…,"line":"default","seat":"dev","instance":"1.7","session_id":"…","pid":51234,"host_env":{},"mode":"now","ids":[…],"text":"…"}`。`text` 已经由 4.6 的函数包装好、成好批，适配器原样送入，不再加工。一批只用一种推送方式，`now` 和 `turn` 不同批；只有合成的状态是 `idle` 时一批才带上 `passive` 消息，其余状态（包括 `running`、`unknown`、`blocked`）都按在一轮中处理。实例合成的状态第一次不是 `starting` 之前，本机进程不推 `deliver`，消息留在队列里。
 - 适配器断开：它负责的席位的能力降到不经它也能做到的（`take` 里的方式），状态变为 `unknown`。
 
 **收件的各步**
