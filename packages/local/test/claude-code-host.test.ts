@@ -122,7 +122,7 @@ test("the hello declaration", () => {
     ],
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
-    open_command: null,
+    open_command: ["claude", "attach", "{host_id}"],
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
@@ -135,22 +135,25 @@ test("the hello declaration", () => {
 
 /**
  * What is wrong with an open_command template by 4.14's rules, or null: null itself, or a
- * non-empty array of strings whose first is not empty, with `{session_id}` exactly once in all of
- * them together (it may sit inside an element).
+ * non-empty array of strings whose first is not empty, with one placeholder (`{session_id}` or
+ * `{host_id}`) exactly once in all of them together (it may sit inside an element).
  */
 function openCommandProblem(template: unknown): string | null {
   if (template === null) return null;
   if (!Array.isArray(template) || template.length === 0) return "not a non-empty array";
   if (!template.every((a) => typeof a === "string")) return "not all strings";
   if (template[0] === "") return "the first element is empty";
-  const count = template.join("\u0000").split("{session_id}").length - 1;
-  return count === 1 ? null : `{session_id} appears ${count} times`;
+  const joined = template.join("\u0000");
+  const count = ["{session_id}", "{host_id}"].reduce((n, p) => n + joined.split(p).length - 1, 0);
+  return count === 1 ? null : `the placeholders appear ${count} times`;
 }
 
 // Fails if the template check itself accepts a template 4.14 rules out.
 test("the open_command check rejects what 4.14 rules out", () => {
   assert.equal(openCommandProblem(["claude", "attach", "{session_id}"]), null);
   assert.equal(openCommandProblem(["tool", "--id={session_id}"]), null, "inside an element");
+  assert.equal(openCommandProblem(["claude", "attach", "{host_id}"]), null, "host_id");
+  assert.notEqual(openCommandProblem(["a", "{session_id}", "{host_id}"]), null, "both");
   assert.notEqual(openCommandProblem([]), null);
   assert.notEqual(openCommandProblem(["", "{session_id}"]), null);
   assert.notEqual(openCommandProblem(["claude"]), null, "no {session_id}");
@@ -196,6 +199,8 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
       name: "default:dev",
       status: "busy",
       state: "working",
+      // A background session: the short id the host lists for it (4.14 `host_id`).
+      host_id: "37e39487",
     },
     {
       session_id: "c0ffee00-1111-4222-8333-944455556666",
@@ -214,6 +219,8 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
   ]);
   assert.equal(sessions[1]?.shortId, "37e39487");
   assert.equal(sessions[0]?.shortId, null);
+  // No short id (an interactive session): no host_id field at all, not one set to null.
+  assert.equal(Object.hasOwn(toAdapterSessions(sessions)[0] ?? {}, "host_id"), false);
 });
 
 test("parseSessionList skips unaddressable entries and rejects a non-array", () => {

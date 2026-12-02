@@ -192,8 +192,23 @@ describe("an adapter's open_command (4.14)", () => {
 
   // Fails if a template without {session_id}, or with it twice, is accepted.
   it("{session_id} zero times or twice is refused", () => {
-    refused(withOpen(["host-cli"]), /exactly once, not 0 times/);
-    refused(withOpen(["host-cli", "{session_id}", "{session_id}"]), /exactly once, not 2 times/);
-    refused(withOpen(["host-cli", "{session_id}{session_id}"]), /exactly once, not 2 times/);
+    refused(withOpen(["host-cli"]), /exactly once, not 0:/);
+    refused(withOpen(["host-cli", "{session_id}", "{session_id}"]), /exactly once, not 2:/);
+    refused(withOpen(["host-cli", "{session_id}{session_id}"]), /exactly once, not 2:/);
+  });
+
+  // Fails if {host_id} alone (in an element or inside one) is refused, or a template holding
+  // both placeholders, or neither, is accepted: one of the two, exactly once in all.
+  it("{host_id} alone is accepted; both placeholders, or neither, are refused", () => {
+    const attach = ["host-cli", "attach", "{host_id}"];
+    assert.deepEqual(hello(withOpen(attach)).adapter?.open_command, attach);
+    const inside = ["host-cli", "--id={host_id}"];
+    assert.deepEqual(hello(withOpen(inside)).adapter?.open_command, inside);
+    refused(withOpen(["host-cli", "{session_id}", "{host_id}"]), /exactly once, not 2:/);
+    refused(withOpen(["host-cli", "{session_id}-{host_id}"]), /exactly once, not 2:/);
+    refused(
+      withOpen(["host-cli", "--id"]),
+      /must hold one of \{session_id\}, \{host_id\} exactly once/,
+    );
   });
 });

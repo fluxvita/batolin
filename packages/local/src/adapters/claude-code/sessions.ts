@@ -51,7 +51,10 @@ export function parseSessionList(output: string): HostSession[] {
   return sessions;
 }
 
-/** The `sessions` parameter of `adapter.sessions`: the full list, raw status and state. */
+/**
+ * The `sessions` parameter of `adapter.sessions`: the full list, raw status and state, and the
+ * short id as `host_id` where the host lists one (background sessions, 4.14).
+ */
 export function toAdapterSessions(sessions: readonly HostSession[]): AdapterSession[] {
   return sessions.map((s) => ({
     session_id: s.sessionId,
@@ -59,6 +62,7 @@ export function toAdapterSessions(sessions: readonly HostSession[]): AdapterSess
     name: s.name,
     status: s.status,
     state: s.state,
+    ...(s.shortId === null ? {} : { host_id: s.shortId }),
   }));
 }
 

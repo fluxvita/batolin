@@ -612,6 +612,9 @@ export class ClaudeCodeAdapter {
         session_id: outcome.session.sessionId,
         pid: outcome.session.pid,
         capabilities: this.pushCapabilities,
+        // The host's own id for it, which open_command uses (4.14): the short id the host printed,
+        // by which the session was just found in its list.
+        host_id: outcome.hostId,
       })) as { instance?: unknown } | null;
       if (typeof result?.instance === "string") {
         this.owned.set(key({ line: event.line, seat: event.seat, instance: result.instance }), {
@@ -634,7 +637,7 @@ export class ClaudeCodeAdapter {
 
   private async startSession(
     event: LaunchEvent,
-  ): Promise<{ ok: true; session: HostSession } | { ok: false; reason: string }> {
+  ): Promise<{ ok: true; session: HostSession; hostId: string } | { ok: false; reason: string }> {
     const deadline = this.o.now() + this.o.launchBudgetMs;
     const exe = event.start.argv[0];
     if (!exe) return { ok: false, reason: "start.argv is empty" };
@@ -679,12 +682,12 @@ export class ClaudeCodeAdapter {
         // session with the same `<line>:<seat>` name.
         const found = findStarted(sessions, short);
         const s = found && sessions.find((x) => x.sessionId === found.session_id);
-        if (s) return { ok: true, session: s };
+        if (s) return { ok: true, session: s, hostId: short };
       } else {
         const outcome = resumeOutcome(sessions, event.resume, short);
         if (outcome === "same") {
           const s = sessions.find((x) => x.sessionId === event.resume);
-          if (s) return { ok: true, session: s };
+          if (s) return { ok: true, session: s, hostId: short };
         } else if (outcome === "copy") {
           await this.stopCopy(sessions, short, event);
           return { ok: false, reason: "resuming started a copy under a new session id" };

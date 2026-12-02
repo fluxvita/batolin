@@ -29,6 +29,8 @@ export interface AdapterSession {
   status: string | null;
   state: string | null;
   host_env?: HostEnv;
+  /** The host's own id for the session (the short id `claude agents` lists), when it has one. */
+  host_id?: string;
 }
 
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
@@ -46,9 +48,9 @@ export interface AdapterDeclaration {
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
   /**
-   * How to open a session the host's own way (4.14 `open_command`): an argv template with
-   * `{session_id}` exactly once, filled in literally by the local process, never through a shell;
-   * null when the host has no such way.
+   * How to open a session the host's own way (4.14 `open_command`): an argv template with one
+   * placeholder, `{session_id}` or `{host_id}`, exactly once, filled in literally by the local
+   * process, never through a shell; null when the host has no such way.
    */
   open_command: string[] | null;
   /**

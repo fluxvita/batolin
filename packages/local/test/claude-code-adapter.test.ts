@@ -874,6 +874,8 @@ test("launch: first start writes the settings, runs the command, reports started
       pid: 88327,
       // Its own group only (4.14 "能力"): take is the hook's to report.
       capabilities: { push: ["now", "turn"], confirms: false },
+      // The short id the host lists for the new background session (4.14 `host_id`).
+      host_id: "37e39487",
     });
     assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
   } finally {
