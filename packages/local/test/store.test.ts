@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   linkSync,
   mkdtempSync,
   readdirSync,
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { MIGRATIONS } from "../src/local/store/schema.ts";
+import { EVENTS_FILE_AND_OPTIONAL_LINE_INDEX, MIGRATIONS } from "../src/local/store/schema.ts";
 import {
   DEDUP_RETENTION_MS,
   EVENT_RETENTION_MS,
@@ -98,6 +99,38 @@ describe("store: opening", () => {
     raw.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`);
     raw.close();
     refused(() => Store.open(path), /schema version \d+, newer than this batolin knows/);
+  });
+
+  // Fails if the migration that adds `file` and makes `line` optional on run log events loses
+  // the events already recorded, or still requires a line (4.14).
+  it("migrates the run log: old events kept, file added, line optional", (t) => {
+    const path = join(scratch(t), "local.db");
+    const raw = new DatabaseSync(path);
+    for (const m of MIGRATIONS.slice(0, EVENTS_FILE_AND_OPTIONAL_LINE_INDEX)) raw.exec(m);
+    raw.exec(`PRAGMA user_version = ${EVENTS_FILE_AND_OPTIONAL_LINE_INDEX}`);
+    raw
+      .prepare("INSERT INTO events (ts, type, line, seat, reason) VALUES (?, ?, ?, ?, ?)")
+      .run("2026-12-01T00:00:00.000Z", "state", "default", "dev", "idle");
+    raw.close();
+    chmodSync(path, 0o600);
+    const store = Store.open(path);
+    t.after(() => store.close());
+    store.appendEvent({
+      ts: "2026-12-02T00:00:00.000Z",
+      type: "files",
+      reason: "adopted",
+      file: "config.json",
+    });
+    assert.deepEqual(store.events(), [
+      {
+        ts: "2026-12-01T00:00:00.000Z",
+        type: "state",
+        line: "default",
+        seat: "dev",
+        reason: "idle",
+      },
+      { ts: "2026-12-02T00:00:00.000Z", type: "files", reason: "adopted", file: "config.json" },
+    ]);
   });
 
   // Fails if a symbolic link, FIFO, hard link or someone else's file at the store's paths is

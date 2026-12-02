@@ -44,7 +44,8 @@ export interface StoredMessage {
 export interface RunEvent {
   ts: string;
   type: string;
-  line: string;
+  /** Absent on device-wide events (4.14): the local configuration's `files`, the launcher limits. */
+  line?: string;
   seat?: string;
   subject?: string;
   message_id?: string;
@@ -52,6 +53,8 @@ export interface RunEvent {
   mode?: string;
   limited_by?: string;
   reason?: string;
+  /** `files` events: the file, relative to the data directory (4.14). */
+  file?: string;
 }
 
 export interface StoreOptions {
@@ -151,8 +154,8 @@ export class Store {
          ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
       ),
       insertEvent: db.prepare(
-        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       history: db.prepare(
         `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
@@ -364,9 +367,17 @@ export class Store {
       const e: RunEvent = {
         ts: r["ts"] as string,
         type: r["type"] as string,
-        line: r["line"] as string,
       };
-      for (const k of ["seat", "subject", "message_id", "mode", "limited_by", "reason"] as const) {
+      for (const k of [
+        "line",
+        "seat",
+        "subject",
+        "message_id",
+        "mode",
+        "limited_by",
+        "reason",
+        "file",
+      ] as const) {
         if (r[k] !== null) e[k] = r[k] as string;
       }
       if (r["from_json"] !== null) {
@@ -385,7 +396,7 @@ export class Store {
     this.stmt["insertEvent"]?.run(
       e.ts,
       e.type,
-      e.line,
+      e.line ?? null,
       e.seat ?? null,
       e.subject ?? null,
       e.message_id ?? null,
@@ -393,6 +404,7 @@ export class Store {
       e.mode ?? null,
       e.limited_by ?? null,
       e.reason ?? null,
+      e.file ?? null,
     );
   }
 }

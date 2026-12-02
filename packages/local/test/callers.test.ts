@@ -7,7 +7,7 @@ import { RequestError } from "../src/client.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import type { HostSession, HostSessions } from "../src/local/host-sessions.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
-import type { Registry } from "../src/local/process.ts";
+import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
 import {
   ancestors,
   ProcessSnapshots,
@@ -61,6 +61,30 @@ function policy(over: Partial<NamePolicy>): NamePolicy {
 async function serve(t: TestContext, extra: Partial<Registry> = {}) {
   const sb = new Sandbox(t);
   const local = inProcessWithStore(t, sb, extra);
+  await local.start(identity(sb.home));
+  return { sb, local };
+}
+
+/**
+ * A local process wired to the data directory's files as runLocalProcess wires it (the local
+ * configuration and the rules), with `files` written into the data directory first.
+ */
+async function serveWithFiles(
+  t: TestContext,
+  files: Record<string, unknown>,
+  extra: Partial<Registry> = {},
+) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  for (const [path, doc] of Object.entries(files)) {
+    writeFileSync(join(sb.home, path), typeof doc === "string" ? doc : JSON.stringify(doc), {
+      mode: 0o600,
+    });
+  }
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...fileParts(openFileStores(sb.home, store, () => {})),
+    ...extra,
+  }));
   await local.start(identity(sb.home));
   return { sb, local };
 }
@@ -774,6 +798,47 @@ describe("wiring with the rules and the local configuration", () => {
     const { sb } = await serve(t, { configInvalid: () => true });
     const sess = await hello(sb, { session_hint: { host: "claude-code", session_id: "c" } });
     t.after(() => sess.conn.close());
+    const r = await call(sess.conn, "seat.register", { name: "s" });
+    assert.equal(errorCode(r), "not_allowed");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /config\.json/);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    assert.equal((await call(op.conn, "seat.register", { name: "o" }))["ok"], true);
+  });
+
+  // Fails if the seats declared in config.json do not reach the seat directory the callers
+  // consult: a declared seat is the launcher's, so nobody registers it (4.2, 4.15).
+  it("a seat declared in config.json cannot be registered, by the operator either", async (t) => {
+    const declared = {
+      line: "default",
+      name: "dev",
+      kind: "claude-code",
+      run: "always",
+      start: { argv: ["claude"], cwd: "/srv" },
+    };
+    const { sb } = await serveWithFiles(t, { "config.json": { version: 1, seats: [declared] } });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const r = await call(op.conn, "seat.register", { name: "dev" });
+    assert.equal(errorCode(r), "not_allowed");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /declared/);
+    assert.equal((await call(op.conn, "seat.register", { name: "other" }))["ok"], true);
+  });
+
+  // Fails if an invalid config.json at startup is not what decides configInvalid in the wired
+  // process, or if it blocks the operator too (4.15).
+  it("config.json invalid at startup: a session's registration is refused, the operator's is not", async (t) => {
+    const { sb } = await serveWithFiles(
+      t,
+      { "config.json": '{"version": 1, "seats": [}' },
+      { snapshots: table({ 400: [1, "x", EUID + 1] }) },
+    );
+    const sess = await hello(sb, {
+      pid: 400,
+      session_hint: { host: "claude-code", session_id: "c" },
+    });
+    t.after(() => sess.conn.close());
+    assert.equal((sess.reply["caller"] as Record<string, unknown>)["kind"], "unclaimed");
     const r = await call(sess.conn, "seat.register", { name: "s" });
     assert.equal(errorCode(r), "not_allowed");
     assert.match(String((r["error"] as Record<string, unknown>)["message"]), /config\.json/);

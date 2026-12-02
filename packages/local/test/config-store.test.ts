@@ -19,7 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { ConfigStore } from "../src/local/config-store.ts";
-import { adoptionFile, RulesStore } from "../src/local/rules-store.ts";
+import { openFileStores } from "../src/local/process.ts";
+import { adoptionFile, type FilesEvent, RulesStore } from "../src/local/rules-store.ts";
+import { Store } from "../src/local/store/store.ts";
 import { EMPTY_DIRECTORY } from "../src/protocol/rules.ts";
 import { removeTree } from "./helpers.ts";
 
@@ -63,18 +65,20 @@ const seat = (name: string, line = "default") => ({
 });
 
 /** Both stores wired as the local process will: config first, one adopted record. */
-function wire(dir: string) {
+function wire(dir: string, events: FilesEvent[] = []) {
   const adoption = adoptionFile(dir);
-  const config = new ConfigStore({ home: dir, adoption, now });
+  const onState = (e: FilesEvent) => events.push(e);
+  const config = new ConfigStore({ home: dir, adoption, now, onState });
   const rules = new RulesStore({
     home: dir,
     adoption,
     now,
     config,
+    onState,
     directory: () => ({ ...EMPTY_DIRECTORY, ...config.declared() }),
   });
   config.connectRules(rules);
-  return { config, rules };
+  return { config, rules, events };
 }
 
 test("no file, never adopted: no declared seats, the defaults", (t) => {
@@ -265,4 +269,118 @@ test("cross-file while running: a conflict on another line does not count", (t) 
   writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev"), seat("gh", "ops")] }, 5_000);
   assert.equal(config.view().state, "ok");
   assert.equal(rules.state("default").state, "ok");
+});
+
+// The run log's `files` events (4.14, 4.15): one per change of adoption state, the local
+// configuration's without a line.
+
+const CONFIG = "config.json";
+const RULES = "rules/default.json";
+const byFile = (events: FilesEvent[]) => [...events].sort((x, y) => x.file.localeCompare(y.file));
+
+// Fails if startup adoption is not reported, a line is put on config.json's events, or an
+// unchanged state is reported again.
+test("files: adopted at startup, stale when broken, adopted again when fixed; nothing twice", (t) => {
+  const dir = home(t);
+  writeConfig(dir, { version: 1, seats: [seat("dev")] });
+  writeRules(dir, "default", { version: 1 });
+  const { config, rules, events } = wire(dir);
+  rules.view("default");
+  assert.deepEqual(events, [
+    { file: CONFIG, reason: "adopted" },
+    { file: RULES, line: "default", reason: "adopted" },
+  ]);
+  events.length = 0;
+  tick();
+  writeConfig(dir, '{"version": 1, "seats": [}');
+  config.view();
+  tick();
+  writeConfig(dir, '{"version": 1, "seats": [[}');
+  config.view();
+  assert.deepEqual(events, [{ file: CONFIG, reason: "stale" }], "the second break is no change");
+  events.length = 0;
+  tick();
+  writeConfig(dir, { version: 1, seats: [seat("qa")] });
+  config.view();
+  config.view();
+  assert.deepEqual(events, [{ file: CONFIG, reason: "adopted" }]);
+});
+
+// Fails if a file that never had a valid version is reported as stale, or the defaults (no
+// file, never adopted) as adopted.
+test("files: invalid at startup is invalid; no file at all reports nothing", (t) => {
+  const dir = home(t);
+  writeRules(dir, "default", { version: 1, extra: 1 });
+  const { rules, events } = wire(dir);
+  rules.view("default");
+  assert.deepEqual(events, [{ file: RULES, line: "default", reason: "invalid" }]);
+});
+
+// Fails if a version set aside over a cross-file conflict is reported as merely stale.
+test("files: a version set aside over a cross-file conflict is a conflict", (t) => {
+  const dir = home(t);
+  writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev")] }, 1_000);
+  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 1_000);
+  const events: FilesEvent[] = [];
+  const { config, rules } = wire(dir, events);
+  rules.view("default");
+  events.length = 0;
+  writeAt(join(dir, "config.json"), DECLARES_GH, 3_000);
+  writeAt(join(dir, "rules", "default.json"), SOURCE, 2_000);
+  rules.view("default");
+  config.view();
+  // In either order: judging one file consults the other.
+  assert.deepEqual(byFile(events), [
+    { file: CONFIG, reason: "conflict" },
+    { file: RULES, line: "default", reason: "adopted" },
+  ]);
+  events.length = 0;
+  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 4_000);
+  config.view();
+  rules.view("default");
+  assert.deepEqual(byFile(events), [
+    { file: CONFIG, reason: "adopted" },
+    { file: RULES, line: "default", reason: "adopted" },
+  ]);
+});
+
+// Fails if retiring a line (deleting its rules file, no seats) or rules.forget is not
+// reported, or forgetting a line that was never adopted is.
+test("files: a line retired by deleting its rules file, and rules.forget, are forgotten", (t) => {
+  const dir = home(t);
+  writeRules(dir, "ops", { version: 1 });
+  writeRules(dir, "qa", { version: 1, extra: 1 });
+  const { rules, events } = wire(dir);
+  rules.view("ops");
+  rules.view("qa");
+  events.length = 0;
+  unlinkSync(join(dir, "rules", "ops.json"));
+  rules.view("ops");
+  rules.view("ops");
+  assert.deepEqual(events, [{ file: "rules/ops.json", line: "ops", reason: "forgotten" }]);
+  events.length = 0;
+  rules.forget("qa");
+  assert.deepEqual(events, [], "qa was never adopted");
+  writeRules(dir, "qa", { version: 1 });
+  rules.view("qa");
+  events.length = 0;
+  rules.forget("qa");
+  assert.deepEqual(events, [{ file: "rules/qa.json", line: "qa", reason: "forgotten" }]);
+});
+
+// Fails if the local process's wiring does not write these events into the run log, or writes
+// a line on config.json's.
+test("files: the local process writes them to the run log", (t) => {
+  const dir = home(t);
+  writeConfig(dir, { version: 1, seats: [seat("dev")] });
+  writeRules(dir, "default", { version: 1 });
+  const store = Store.open(join(dir, "local.db"));
+  t.after(() => store.close());
+  const { rules } = openFileStores(dir, store, () => {}, now);
+  rules.view("default");
+  const ts = now().toISOString();
+  assert.deepEqual(store.events(), [
+    { ts, type: "files", file: CONFIG, reason: "adopted" },
+    { ts, type: "files", line: "default", file: RULES, reason: "adopted" },
+  ]);
 });

@@ -212,11 +212,12 @@ export function inProcess(
 export function inProcessWithStore(
   t: TestContext,
   sb: Sandbox,
-  extra: Partial<Registry> = {},
+  extra: Partial<Registry> | ((store: Store) => Partial<Registry>) = {},
 ): LocalProcess {
   const cwd = ORIGINAL_CWD;
   const store = Store.open(sb.paths.store);
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra, store);
+  const parts = typeof extra === "function" ? extra(store) : extra;
+  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), parts, store);
   t.after(() => {
     local.stop();
     process.chdir(cwd);

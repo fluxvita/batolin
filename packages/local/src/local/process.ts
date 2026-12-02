@@ -10,9 +10,10 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { LocalLog } from "../log.ts";
-import { EMPTY_DIRECTORY, type SeatDirectory } from "../protocol/rules.ts";
+import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
 import { Callers } from "./callers.ts";
+import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
   Connections,
@@ -23,7 +24,7 @@ import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
-import { adoptionFile, RulesStore } from "./rules-store.ts";
+import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -130,7 +131,7 @@ export interface Registry {
   hostSessions: HostSessions;
   /** The process table (tests can fix it). */
   snapshots: ProcessSnapshots;
-  /** Whether the local configuration is invalid (B3b's RulesStore.configInvalid; default no). */
+  /** Whether the local configuration is invalid (ConfigStore.configInvalid; default no). */
   configInvalid: () => boolean;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
@@ -138,11 +139,11 @@ export interface Registry {
 
 /**
  * The seats the rules need to know about (B3b's SeatDirectory): the seats declared in the local
- * configuration (the launcher, step 2: none yet) and the seats registered in the store. Its
- * revision is the sum of the two parts' revisions.
+ * configuration and the seats registered in the store. Its revision is the sum of the two parts'
+ * revisions.
  */
-function seatDirectory(store: Store): SeatDirectory {
-  const declared = EMPTY_DIRECTORY; // step 2: the launcher's view of config.json
+export function seatDirectory(store: Store, config: { declared(): DeclaredPart }): SeatDirectory {
+  const declared = config.declared();
   const registered = store.identities;
   return {
     state: declared.state,
@@ -151,6 +152,44 @@ function seatDirectory(store: Store): SeatDirectory {
     isRegistered: (line, name) => registered.isRegistered(line, name),
     lineHasSeats: (line) => declared.lineHasSeats(line) || registered.lineHasSeats(line),
   };
+}
+
+/**
+ * The local configuration and the rules of the data directory, wired together: one record of
+ * adopted files, the configuration judged first (4.15), each store consulting the other for
+ * cross-file conflicts, and their changes of adoption state written to the run log (`files`;
+ * the local configuration's without a line, 4.14).
+ */
+export function openFileStores(
+  home: string,
+  store: Store,
+  log: (line: string) => void,
+  now: () => Date = () => new Date(),
+): { config: ConfigStore; rules: RulesStore } {
+  const onState = (e: FilesEvent) =>
+    store.appendEvent({ ts: now().toISOString(), type: "files", ...e });
+  const adoption = adoptionFile(home);
+  const config = new ConfigStore({ home, adoption, now, log, onState });
+  const rules = new RulesStore({
+    home,
+    adoption,
+    config,
+    directory: () => seatDirectory(store, config),
+    now,
+    log,
+    onState,
+  });
+  config.connectRules(rules);
+  return { config, rules };
+}
+
+/** What the callers take from the file stores: the rules' names, the configuration's validity. */
+export function fileParts(stores: {
+  config: ConfigStore;
+  rules: RulesStore;
+}): Pick<Registry, "rules" | "policy" | "configInvalid"> {
+  const { config, rules } = stores;
+  return { rules, policy: rules.policy, configInvalid: () => config.configInvalid() };
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {
@@ -207,21 +246,8 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  // One record of adopted files for the data directory, shared by the rules store and (with
-  // !20) the local configuration store.
-  const adoption = adoptionFile(paths.home);
-  const rules = new RulesStore({
-    home: paths.home,
-    directory: () => seatDirectory(store),
-    adoption,
-    log: (line) => log.write(line),
-  });
-  const local = new LocalProcess(
-    paths,
-    log,
-    { rules, policy: rules.policy, configInvalid: () => rules.configInvalid() },
-    store,
-  );
+  const stores = openFileStores(paths.home, store, (line) => log.write(line));
+  const local = new LocalProcess(paths, log, fileParts(stores), store);
   try {
     await local.start(checked);
   } catch (err) {

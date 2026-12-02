@@ -157,6 +157,14 @@ class Checker {
     return this.problems.some((p) => p.severity === "error");
   }
 
+  /** Errors that are cross-file conflicts (4.15), counted apart for the `files` run log reason. */
+  conflicts = 0;
+
+  conflict(path: Path, message: string): void {
+    this.conflicts++;
+    this.error(path, message);
+  }
+
   /**
    * The object's members, minus `$comment…` keys (strings, ignored). Unknown keys, a non-string
    * comment and missing required keys are errors. Returns null if `value` is not an object.
@@ -307,6 +315,8 @@ function sourcePatternOk(pattern: string): boolean {
 export interface Validated {
   rules: Rules | null;
   problems: Problem[];
+  /** Not adopted only because of cross-file conflicts (4.15): every error is one. */
+  conflictOnly: boolean;
 }
 
 /**
@@ -327,11 +337,11 @@ export function validateRules(
       e.kind === "syntax"
         ? { file, severity: "error", path: "", line: e.line, column: e.column, message: e.message }
         : { file, severity: "error", path: e.pointer, message: e.message };
-    return { rules: null, problems: [problem] };
+    return { rules: null, problems: [problem], conflictOnly: false };
   }
   const c = new Checker(file);
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
-  if (top === null) return { rules: null, problems: c.problems };
+  if (top === null) return { rules: null, problems: c.problems, conflictOnly: false };
   if (top["version"] !== undefined && top["version"] !== 1) {
     c.error(["version"], "must be 1 (the only version this implementation reads)");
   }
@@ -380,13 +390,13 @@ export function validateRules(
         );
       }
       if (directory.state === "ok" && directory.isDeclared(line, name)) {
-        c.error(
+        c.conflict(
           path,
           "a source name must not be the name of a seat declared in the local configuration",
         );
       }
       if (directory.isRegistered(line, name)) {
-        c.error(path, "a source name must not be the name of a seat that has registered");
+        c.conflict(path, "a source name must not be the name of a seat that has registered");
       }
       rules.sources.set(name, list ?? []);
     }
@@ -518,7 +528,12 @@ export function validateRules(
   }
 
   if (!c.failed) warnings(c, rules, line, directory);
-  return { rules: c.failed ? null : rules, problems: c.problems };
+  const errors = c.problems.filter((p) => p.severity === "error").length;
+  return {
+    rules: c.failed ? null : rules,
+    problems: c.problems,
+    conflictOnly: errors > 0 && errors === c.conflicts,
+  };
 }
 
 /** The "提示" of 4.15: reported, never a reason to reject. */

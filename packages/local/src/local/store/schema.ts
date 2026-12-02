@@ -2,6 +2,36 @@
 // ones applied). Each later step adds its tables by appending a migration; existing ones are
 // never edited once released.
 
+/**
+ * The run log's `file` field, and `line` made optional (4.14, !25): `files` events name the
+ * rules file or the local configuration whose adoption state changed, and device-wide events
+ * (the local configuration's `files`, the launcher limits' `degraded`) carry no line. SQLite
+ * cannot drop NOT NULL in place, so the table is rebuilt, its rows and indexes kept.
+ */
+const EVENTS_FILE_AND_OPTIONAL_LINE = `
+  CREATE TABLE events_new (
+    seq        INTEGER PRIMARY KEY,
+    ts         TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    line       TEXT,
+    seat       TEXT,
+    subject    TEXT,
+    message_id TEXT,
+    from_json  TEXT,
+    mode       TEXT,
+    limited_by TEXT,
+    reason     TEXT,
+    file       TEXT
+  ) STRICT;
+  INSERT INTO events_new (seq, ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason)
+    SELECT seq, ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason FROM events;
+  DROP TABLE events;
+  ALTER TABLE events_new RENAME TO events;
+  CREATE INDEX events_by_ts ON events (ts);
+  CREATE INDEX events_by_seat ON events (seat, ts);
+  CREATE INDEX events_by_subject ON events (subject, ts);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -112,4 +142,10 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX credentials_by_holder ON credentials (kind, line, name);
   `,
+  EVENTS_FILE_AND_OPTIONAL_LINE,
 ];
+
+/** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
+export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
+  EVENTS_FILE_AND_OPTIONAL_LINE,
+);

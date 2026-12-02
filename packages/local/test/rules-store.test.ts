@@ -20,7 +20,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { adoptionFile, memoryAdoption, RulesStore } from "../src/local/rules-store.ts";
+import {
+  adoptionFile,
+  type FilesEvent,
+  memoryAdoption,
+  RulesStore,
+} from "../src/local/rules-store.ts";
 import { EMPTY_DIRECTORY, type SeatDirectory } from "../src/protocol/rules.ts";
 import { removeTree } from "./helpers.ts";
 
@@ -313,4 +318,34 @@ test("a line name that is not a name is refused without reading or recording any
   }
   s.forget("../other");
   assert.throws(() => readFileSync(join(dir, "adopted.json")), /ENOENT/, "nothing recorded");
+});
+
+// Fails if a new source named like a registered seat (a conflict, 4.15) is reported to the run
+// log as plain stale, or a broken file as a conflict.
+test("files: a source named like a registered seat is a conflict; a broken file is stale", (t) => {
+  const dir = home(t);
+  write(dir, "default", { version: 1 });
+  const events: FilesEvent[] = [];
+  const registered: SeatDirectory = {
+    ...EMPTY_DIRECTORY,
+    isRegistered: (_line, name) => name === "gh",
+  };
+  const s = new RulesStore({
+    home: dir,
+    adoption: memoryAdoption(),
+    now,
+    directory: () => registered,
+    onState: (e) => events.push(e),
+  });
+  s.view("default");
+  tick();
+  write(dir, "default", VALID);
+  assert.equal(s.view("default").state, "stale");
+  tick();
+  write(dir, "default", BROKEN);
+  s.view("default");
+  assert.deepEqual(
+    events.map((e) => e.reason),
+    ["adopted", "conflict", "stale"],
+  );
 });

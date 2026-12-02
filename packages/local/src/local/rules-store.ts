@@ -111,6 +111,16 @@ export interface RulesView extends RulesState {
   problems: Problem[];
 }
 
+/**
+ * A change of a file's adoption state, for the run log's `files` events (4.14, 4.15). `line` is
+ * absent for the local configuration, a device-wide file.
+ */
+export interface FilesEvent {
+  file: string;
+  line?: string;
+  reason: "adopted" | "stale" | "invalid" | "conflict" | "forgotten";
+}
+
 /** B4's interface (src/local/policy.ts there): names sessions may take, sources listed. */
 export interface NamePolicy {
   nameAllowed(line: string, name: string): boolean;
@@ -139,6 +149,10 @@ export interface RulesPeek {
 }
 
 interface Entry extends RulesView {
+  /** Not adopted only because of cross-file conflicts. */
+  conflict: boolean;
+  /** The line was retired by deleting its rules file (4.15). */
+  retired: boolean;
   /** The file's identity when this was computed. */
   key: string;
   /** Its modification time then. */
@@ -158,6 +172,8 @@ export interface RulesStoreOptions {
   adoption: AdoptionRecord;
   /** The local configuration, for cross-file conflicts (ConfigStore; also via connectConfig). */
   config?: ConfigPeer;
+  /** Called when a rules file's adoption state changes (the run log's `files`). */
+  onState?: (event: FilesEvent) => void;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -169,6 +185,7 @@ export class RulesStore {
   private readonly directory: () => SeatDirectory;
   private readonly adoption: AdoptionRecord;
   private config: ConfigPeer | null;
+  private readonly onState: (event: FilesEvent) => void;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private readonly cache = new Map<string, Entry>();
@@ -181,6 +198,7 @@ export class RulesStore {
     this.directory = options.directory ?? (() => EMPTY_DIRECTORY);
     this.adoption = options.adoption;
     this.config = options.config ?? null;
+    this.onState = options.onState ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
     // At startup every rules file present is judged, and adopted if valid.
@@ -297,6 +315,8 @@ export class RulesStore {
     if (cached && cached.state !== entry.state) {
       this.log(`rules ${file}: ${cached.state} → ${entry.state}`);
     }
+    const reason = filesReason(cached, entry);
+    if (reason !== null) this.onState({ file, line, reason });
     this.cache.set(line, entry);
     return entry;
   }
@@ -312,7 +332,15 @@ export class RulesStore {
     lastGood: Entry["lastGood"],
   ): Entry {
     const now = this.now().toISOString();
-    const base = { file, key: fp.key, mtime: fp.mtime, revision, configKey };
+    const base = {
+      file,
+      key: fp.key,
+      mtime: fp.mtime,
+      revision,
+      configKey,
+      conflict: false,
+      retired: false,
+    };
     const adopted = (rules: Rules, problems: Problem[]): Entry => {
       // The same version judged again keeps the time it was adopted.
       const since = lastGood !== null && lastGood.key === fp.key ? lastGood.since : now;
@@ -330,17 +358,26 @@ export class RulesStore {
         lastGood: { rules, since, key: fp.key, mtime: fp.mtime },
       };
     };
-    const broken = (problems: Problem[]): Entry =>
+    const broken = (problems: Problem[], conflict = false): Entry =>
       lastGood !== null
         ? {
             ...base,
+            conflict,
             state: "stale",
             since: lastGood.since,
             rules: lastGood.rules,
             problems,
             lastGood,
           }
-        : { ...base, state: "invalid", since: now, rules: null, problems, lastGood: null };
+        : {
+            ...base,
+            conflict,
+            state: "invalid",
+            since: now,
+            rules: null,
+            problems,
+            lastGood: null,
+          };
     const problem = (message: string, path = ""): Problem[] => [
       { file, severity: "error", path, message },
     ];
@@ -363,7 +400,7 @@ export class RulesStore {
         } catch (error) {
           this.log(`cannot record that ${file} was retired: ${(error as Error).message}`);
         }
-        if (!this.adoption.wasAdopted(file)) return defaults();
+        if (!this.adoption.wasAdopted(file)) return { ...defaults(), retired: true };
       }
       return broken(
         problem(
@@ -398,7 +435,7 @@ export class RulesStore {
       file,
       peer === null ? directory : { ...directory, isDeclared: () => false },
     );
-    if (v.rules === null) return broken(v.problems);
+    if (v.rules === null) return broken(v.problems, v.conflictOnly);
     if (peer !== null) {
       // The rules file is not adopted when it changed later than the configuration, on a tie,
       // or at startup (4.15).
@@ -406,18 +443,21 @@ export class RulesStore {
         !this.started || peer.mtime === null || fp.mtime === null || fp.mtime >= peer.mtime;
       const conflicts = [...v.rules.sources.keys()].filter((s) => peer.isDeclared(line, s));
       if (rulesLater && conflicts.length > 0) {
-        return broken([
-          ...v.problems,
-          ...conflicts.map(
-            (s): Problem => ({
-              file,
-              severity: "error",
-              path: `/sources/${s}`,
-              message:
-                "a source name must not be the name of a seat declared in the local configuration",
-            }),
-          ),
-        ]);
+        return broken(
+          [
+            ...v.problems,
+            ...conflicts.map(
+              (s): Problem => ({
+                file,
+                severity: "error",
+                path: `/sources/${s}`,
+                message:
+                  "a source name must not be the name of a seat declared in the local configuration",
+              }),
+            ),
+          ],
+          true,
+        );
       }
     }
     return adopted(v.rules, v.problems);
@@ -470,9 +510,12 @@ export class RulesStore {
   /** `rules.forget`: forget that the line's rules file was ever adopted (4.15). */
   forget(line: string): void {
     if (!isName(line)) return;
-    this.adoption.forget(this.fileOf(line));
+    const file = this.fileOf(line);
+    const wasAdopted = this.adoption.wasAdopted(file);
+    this.adoption.forget(file);
     this.cache.delete(line);
     this.peeks.delete(line);
+    if (wasAdopted) this.onState({ file, line, reason: "forgotten" });
   }
 
   /** The lines that have a rules file, or had an adopted one, or were asked about. */
@@ -591,4 +634,31 @@ export class RulesStore {
       return v.rules?.sources.has(name) ?? false;
     },
   };
+}
+
+/**
+ * The `files` reason for a change from `before` to `after`, or null when nothing changed that
+ * the run log reports: a version adopted (a new one), a line retired, a state or its cause.
+ */
+export function filesReason(
+  before:
+    | { state: string; conflict: boolean; key?: string; lastGood: { key: string } | null }
+    | undefined
+    | null,
+  after: {
+    state: string;
+    conflict: boolean;
+    retired?: boolean;
+    key: string;
+    lastGood: { key: string } | null;
+  },
+): FilesEvent["reason"] | null {
+  if (after.state === "ok") {
+    if (after.retired) return "forgotten";
+    const adoptedNow = after.lastGood !== null && after.lastGood.key === after.key;
+    if (adoptedNow && before?.lastGood?.key !== after.key) return "adopted";
+    return null;
+  }
+  if (before && before.state === after.state && before.conflict === after.conflict) return null;
+  return after.conflict ? "conflict" : (after.state as "stale" | "invalid");
 }

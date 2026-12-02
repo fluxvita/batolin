@@ -15,7 +15,13 @@ import { join } from "node:path";
 import { readOwnFile } from "../files.ts";
 import { type Config, defaultConfig, validateConfig } from "../protocol/config.ts";
 import type { Problem } from "../protocol/rules.ts";
-import type { AdoptionRecord, ConfigPeer, RulesPeek } from "./rules-store.ts";
+import {
+  type AdoptionRecord,
+  type ConfigPeer,
+  type FilesEvent,
+  filesReason,
+  type RulesPeek,
+} from "./rules-store.ts";
 
 const FILE = "config.json";
 
@@ -49,11 +55,15 @@ export interface ConfigStoreOptions {
   adoption: AdoptionRecord;
   /** The rules (RulesStore), for cross-file conflicts; also via connectRules. */
   rules?: RulesPeer;
+  /** Called when the file's adoption state changes (the run log's `files`, without a line). */
+  onState?: (event: FilesEvent) => void;
   now?: () => Date;
   log?: (line: string) => void;
 }
 
 interface Entry extends ConfigView {
+  /** Not adopted only because of cross-file conflicts. */
+  conflict: boolean;
   key: string;
   mtime: bigint | null;
   /** The identities of the rules files of the declared lines when this was computed. */
@@ -74,6 +84,7 @@ export class ConfigStore implements ConfigPeer {
   private readonly home: string;
   private readonly adoption: AdoptionRecord;
   private rules: RulesPeer | null;
+  private readonly onState: (event: FilesEvent) => void;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private entry: Entry | null = null;
@@ -87,6 +98,7 @@ export class ConfigStore implements ConfigPeer {
     this.home = options.home;
     this.adoption = options.adoption;
     this.rules = options.rules ?? null;
+    this.onState = options.onState ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
     // At startup the configuration is judged first, without the cross-file check: when both
@@ -181,6 +193,8 @@ export class ConfigStore implements ConfigPeer {
     const entry = this.compute(fp, stamp, cached?.lastGood ?? null);
     if (cached && cached.state !== entry.state)
       this.log(`${FILE}: ${cached.state} → ${entry.state}`);
+    const reason = filesReason(cached, entry);
+    if (reason !== null) this.onState({ file: FILE, reason });
     this.entry = entry;
     this.updateDeclared(entry);
     return entry;
@@ -192,18 +206,27 @@ export class ConfigStore implements ConfigPeer {
     lastGood: Entry["lastGood"],
   ): Entry {
     const now = this.now().toISOString();
-    const base = { key: fp.key, mtime: fp.mtime, rulesStamp };
-    const broken = (problems: Problem[]): Entry =>
+    const base = { key: fp.key, mtime: fp.mtime, rulesStamp, conflict: false };
+    const broken = (problems: Problem[], conflict = false): Entry =>
       lastGood !== null
         ? {
             ...base,
+            conflict,
             state: "stale",
             since: lastGood.since,
             config: lastGood.config,
             problems,
             lastGood,
           }
-        : { ...base, state: "invalid", since: now, config: null, problems, lastGood: null };
+        : {
+            ...base,
+            conflict,
+            state: "invalid",
+            since: now,
+            config: null,
+            problems,
+            lastGood: null,
+          };
     const problem = (message: string): Problem[] => [
       { file: FILE, severity: "error", path: "", message },
     ];
@@ -249,7 +272,7 @@ export class ConfigStore implements ConfigPeer {
           message: `${seat.name} is a source in the rules of line ${seat.line}; a seat cannot share its name`,
         });
       }
-      if (conflicts.length > 0) return broken([...v.problems, ...conflicts]);
+      if (conflicts.length > 0) return broken([...v.problems, ...conflicts], true);
     }
     try {
       this.adoption.markAdopted(FILE);
