@@ -22,20 +22,29 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
+import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
   private readonly net: Connections;
+  /** The local store; null for in-process test instances that do not open one. */
+  readonly store: Store | null;
 
   /**
    * `extra` adds request and stream handlers; only tests pass it, to exercise the protocol
    * framework before the specified requests exist.
    */
-  constructor(paths: Paths, log: LocalLog, extra: Partial<Registry> = {}) {
+  constructor(
+    paths: Paths,
+    log: LocalLog,
+    extra: Partial<Registry> = {},
+    store: Store | null = null,
+  ) {
     this.paths = paths;
     this.log = log;
+    this.store = store;
     this.net = new Connections(
       log,
       {
@@ -82,6 +91,7 @@ export class LocalProcess {
 
   stop(): void {
     this.net.close();
+    this.store?.close();
     tryUnlink(SOCKET_NAME); // relative: the directory this process bound in
     releaseLock(this.paths);
     this.log.write("local process stopped");
@@ -156,10 +166,19 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     log.write("another local process is already listening; exiting");
     return null;
   }
-  const local = new LocalProcess(paths, log);
+  let store: Store;
+  try {
+    store = Store.open(paths.store);
+  } catch (err) {
+    releaseLock(paths);
+    if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
+    throw err;
+  }
+  const local = new LocalProcess(paths, log, {}, store);
   try {
     await local.start(checked);
   } catch (err) {
+    store.close();
     releaseLock(paths);
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;

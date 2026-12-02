@@ -1,0 +1,458 @@
+import { type BigIntStats, lstatSync } from "node:fs";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { createOwnFile } from "../../files.ts";
+import { UnsafeHomeError } from "../../home.ts";
+import { MIGRATIONS } from "./schema.ts";
+
+// The local store (decision 0002, "local storage"): SQLite through node:sqlite, in WAL mode
+// with synchronous=FULL, plus fullfsync on macOS (fsync there does not flush the drive's
+// cache). "Persisted on accept" (4.6): accept() returns only after its transaction committed.
+
+/** Dedup records are kept this long (4.6: 14 days, initial value, a local setting). */
+export const DEDUP_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+/**
+ * The run log is kept this long. The specification does not say yet (4.12); 14 days, like
+ * dedup, until it does. Kept in this one constant.
+ */
+export const EVENT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** The store cannot be used: a refusal to start, with the reason. */
+export class StoreError extends UnsafeHomeError {}
+
+/** A message as stored: the 4.14 message object. */
+export interface StoredMessage {
+  id: string;
+  line: string;
+  ts: string;
+  subject: string;
+  from:
+    | { kind: "seat"; name: string; instance: string }
+    | { kind: "source"; name: string }
+    | { kind: "system" };
+  origin: string;
+  deliver: string;
+  reply_to: string | null;
+  refs: string[];
+  author?: string;
+  dedup_key?: string;
+  body: string;
+  redelivered?: boolean;
+}
+
+/** A run log event (4.14). */
+export interface RunEvent {
+  ts: string;
+  type: string;
+  line: string;
+  seat?: string;
+  subject?: string;
+  message_id?: string;
+  from?: StoredMessage["from"];
+  mode?: string;
+  limited_by?: string;
+  reason?: string;
+}
+
+export interface StoreOptions {
+  /** The clock (tests). */
+  now?: () => number;
+  /** macOS fullfsync (default on); off only to measure what it costs. */
+  fullfsync?: boolean;
+}
+
+/**
+ * Test-only fault injection: `midAccept` runs inside accept's transaction after the writes,
+ * before COMMIT; `afterCommit` after COMMIT, before accept returns. A test kills the process
+ * there to check that a message is either entirely there or not at all.
+ */
+export const storeFaults: {
+  midAccept: (() => void) | null;
+  afterCommit: (() => void) | null;
+  /** Runs between checking the files and opening them (to swap the file in a test). */
+  afterCheck: (() => void) | null;
+} = { midAccept: null, afterCommit: null, afterCheck: null };
+
+const SIDE_FILES = ["", "-wal", "-shm"] as const;
+
+/**
+ * Checks the store's files before SQLite opens them. node:sqlite opens by path and takes no
+ * descriptor, so the open itself cannot use O_NOFOLLOW: instead each file that exists must be
+ * a regular file owned by the effective user with one link (no symbolic link, FIFO or hard
+ * link left there), and a missing database is created first with createOwnFile. Between this
+ * check and the open only the same user can change the files (the directory passed its 4.2
+ * check): a guardrail, not a boundary. Returns the database file's identity.
+ */
+function checkFiles(path: string): { dev: bigint; ino: bigint } {
+  checkExisting(path, SIDE_FILES);
+  try {
+    createOwnFile(path, ""); // an empty file is an empty SQLite database
+  } catch (err) {
+    throw new StoreError(`cannot create ${path}: ${(err as Error).message}`);
+  }
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return { dev: st.dev, ino: st.ino };
+  } catch (err) {
+    throw new StoreError(`cannot inspect ${path}: ${(err as NodeJS.ErrnoException).code ?? err}`);
+  }
+}
+
+/**
+ * Each of `path` + suffix that exists must be a regular file (not a symbolic link, FIFO, …)
+ * owned by the effective user, with one link.
+ */
+function checkExisting(path: string, suffixes: readonly string[]): void {
+  const euid = process.geteuid?.() ?? -1;
+  for (const suffix of suffixes) {
+    const file = `${path}${suffix}`;
+    let st: BigIntStats;
+    try {
+      st = lstatSync(file, { bigint: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new StoreError(`cannot inspect ${file}: ${(err as NodeJS.ErrnoException).code ?? err}`);
+    }
+    if (!st.isFile()) throw new StoreError(`${file} is not a regular file`);
+    if (st.uid !== BigInt(euid))
+      throw new StoreError(`${file} is owned by uid ${st.uid}, not by uid ${euid}`);
+    if (st.nlink !== 1n) throw new StoreError(`${file} has ${st.nlink} hard links; expected 1`);
+  }
+}
+
+export class Store {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+  private readonly stmt: Record<string, StatementSync>;
+
+  private constructor(db: DatabaseSync, now: () => number) {
+    this.db = db;
+    this.now = now;
+    this.stmt = {
+      messageById: db.prepare("SELECT * FROM messages WHERE id = ?"),
+      seenId: db.prepare("SELECT ts FROM seen_ids WHERE id = ?"),
+      insertSeen: db.prepare(
+        "INSERT INTO seen_ids (id, ts) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET ts = excluded.ts",
+      ),
+      pruneSeen: db.prepare("DELETE FROM seen_ids WHERE ts < ?"),
+      dedupGet: db.prepare(
+        "SELECT message_id, ts FROM dedup WHERE line = ? AND source = ? AND subject = ? AND dedup_key = ?",
+      ),
+      insertMessage: db.prepare(
+        `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ),
+      upsertDedup: db.prepare(
+        `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
+      ),
+      insertEvent: db.prepare(
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ),
+      history: db.prepare(
+        `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
+         ORDER BY ts DESC, id DESC LIMIT ?`,
+      ),
+      pruneDedup: db.prepare("DELETE FROM dedup WHERE ts < ?"),
+      pruneEvents: db.prepare("DELETE FROM events WHERE ts < ?"),
+    };
+  }
+
+  /**
+   * Opens (creating if needed) the store at `path`, checks its files, sets and reads back its
+   * pragmas, confirms the file opened is the one checked, and migrates it. Throws StoreError
+   * with the reason; the local process then refuses to start.
+   */
+  static open(path: string, options: StoreOptions = {}): Store {
+    const checked = checkFiles(path);
+    storeFaults.afterCheck?.();
+    let db: DatabaseSync;
+    try {
+      db = new DatabaseSync(path);
+    } catch (err) {
+      throw new StoreError(`cannot open ${path}: ${(err as Error).message}`);
+    }
+    try {
+      const file = (
+        db.prepare("PRAGMA database_list").all() as { name: string; file: string }[]
+      ).find((d) => d.name === "main")?.file;
+      const opened = file === undefined || file === "" ? null : lstatSync(file, { bigint: true });
+      if (opened === null || opened.dev !== checked.dev || opened.ino !== checked.ino) {
+        throw new StoreError(`the store opened is not ${path} as checked (${file ?? "no file"})`);
+      }
+      const macos = process.platform === "darwin";
+      const fullfsync = macos && options.fullfsync !== false;
+      setPragma(db, "journal_mode", "WAL", "wal");
+      setPragma(db, "synchronous", "FULL", 2);
+      setPragma(db, "foreign_keys", "ON", 1);
+      if (macos) {
+        setPragma(db, "fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
+        setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
+      }
+      migrate(db, path);
+      // SQLite opened (or created) -wal and -shm itself, after the check: check them again
+      // under the same rules, so one planted in between is not kept in use.
+      checkExisting(path, ["-wal", "-shm"]);
+    } catch (err) {
+      db.close();
+      throw err instanceof StoreError
+        ? err
+        : new StoreError(`cannot set up ${path}: ${(err as Error).message}`);
+    }
+    return new Store(db, options.now ?? Date.now);
+  }
+
+  close(): void {
+    if (this.db.isOpen) this.db.close();
+  }
+
+  /**
+   * Accepts a message: persisted, with its `accepted` run log event, in one transaction that
+   * has committed when this returns (4.6: acknowledge only after). A message whose id arrived
+   * within DEDUP_RETENTION_MS, or a source's message whose (line, source, subject, dedup_key)
+   * arrived within it, is a duplicate: nothing is written and the original id returned. Both
+   * windows count from arrival, and dedup by id does not depend on the message being stored.
+   */
+  accept(message: StoredMessage): { id: string; duplicate: boolean } {
+    // `message.ts` is stored as given. On the local path (msg.publish) the local process fills
+    // it with now() and never takes one from the client, so a local message is never too old;
+    // the age check of 4.6 applies to messages that arrive with their own timestamp (relay and
+    // ingress, step 3). The dedup windows below count from arrival, by this clock.
+    const db = this.db;
+    const now = this.now();
+    const arrived = new Date(now).toISOString();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const seen = this.stmt["seenId"]?.get(message.id) as { ts: string } | undefined;
+      // Within the window, or still stored (a message is never stored twice).
+      const stored = this.stmt["messageById"]?.get(message.id) !== undefined;
+      if (stored || (seen !== undefined && Date.parse(seen.ts) >= now - DEDUP_RETENTION_MS)) {
+        db.exec("ROLLBACK");
+        return { id: message.id, duplicate: true };
+      }
+      const dedup = this.dedupScope(message);
+      if (dedup !== null) {
+        const row = this.stmt["dedupGet"]?.get(...dedup) as
+          | { message_id: string; ts: string }
+          | undefined;
+        if (row !== undefined && Date.parse(row.ts) >= now - DEDUP_RETENTION_MS) {
+          db.exec("ROLLBACK");
+          return { id: row.message_id, duplicate: true };
+        }
+      }
+      const from = message.from;
+      this.stmt["insertMessage"]?.run(
+        message.id,
+        message.line,
+        message.ts,
+        message.subject,
+        from.kind,
+        from.kind === "system" ? null : from.name,
+        from.kind === "seat" ? from.instance : null,
+        message.origin,
+        message.deliver,
+        message.reply_to,
+        JSON.stringify(message.refs),
+        message.author ?? null,
+        message.dedup_key ?? null,
+        message.body,
+        message.redelivered === true ? 1 : 0,
+      );
+      // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
+      if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
+      this.stmt["insertSeen"]?.run(message.id, arrived);
+      this.insertEvent({
+        ts: message.ts,
+        type: "accepted",
+        line: message.line,
+        subject: message.subject,
+        message_id: message.id,
+        from: message.from,
+      });
+      storeFaults.midAccept?.();
+      db.exec("COMMIT");
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
+    storeFaults.afterCommit?.();
+    return { id: message.id, duplicate: false };
+  }
+
+  /** Appends a run log event (committed when this returns). */
+  appendEvent(event: RunEvent): void {
+    this.insertEvent(event);
+  }
+
+  getMessage(id: string): StoredMessage | null {
+    const row = this.stmt["messageById"]?.get(id) as Row | undefined;
+    return row === undefined ? null : toMessage(row);
+  }
+
+  /**
+   * Messages of a subject, newest first: at most `limit`, older than `before` (a message id)
+   * when given.
+   */
+  history(line: string, subject: string, limit: number, before?: string): StoredMessage[] {
+    let ts = "9999-12-31T23:59:59.999Z";
+    let id = "~"; // after every ULID character
+    if (before !== undefined) {
+      const ref = this.getMessage(before);
+      // `before` must be a message of this line and subject; any other gives no page.
+      if (ref === null || ref.line !== line || ref.subject !== subject) return [];
+      ts = ref.ts;
+      id = ref.id;
+    }
+    const rows = this.stmt["history"]?.all(line, subject, ts, id, limit) as Row[];
+    return rows.map(toMessage);
+  }
+
+  /**
+   * Removes dedup records and run log events past their retention. Messages are removed with
+   * their delivery stages (a later step), never while still undelivered.
+   */
+  prune(): { dedup: number; ids: number; events: number } {
+    const now = this.now();
+    const dedupBefore = new Date(now - DEDUP_RETENTION_MS).toISOString();
+    const eventsBefore = new Date(now - EVENT_RETENTION_MS).toISOString();
+    const dedup = Number(this.stmt["pruneDedup"]?.run(dedupBefore).changes ?? 0);
+    const ids = Number(this.stmt["pruneSeen"]?.run(dedupBefore).changes ?? 0);
+    const events = Number(this.stmt["pruneEvents"]?.run(eventsBefore).changes ?? 0);
+    return { dedup, ids, events };
+  }
+
+  /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */
+  settings(): Record<string, unknown> {
+    const get = (name: string) =>
+      Object.values((this.db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown>) ?? {})[0];
+    return Object.fromEntries(
+      [
+        "journal_mode",
+        "synchronous",
+        "foreign_keys",
+        "fullfsync",
+        "checkpoint_fullfsync",
+        "user_version",
+      ].map((n) => [n, get(n)]),
+    );
+  }
+
+  /** Counts, for tests and diagnostics. */
+  counts(): { messages: number; dedup: number; ids: number; events: number } {
+    const count = (table: string) =>
+      Number((this.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
+    return {
+      messages: count("messages"),
+      dedup: count("dedup"),
+      ids: count("seen_ids"),
+      events: count("events"),
+    };
+  }
+
+  /** Run log events, oldest first (tests; log.query comes later). */
+  events(): RunEvent[] {
+    const rows = this.db.prepare("SELECT * FROM events ORDER BY seq").all() as Record<
+      string,
+      unknown
+    >[];
+    return rows.map((r) => {
+      const e: RunEvent = {
+        ts: r["ts"] as string,
+        type: r["type"] as string,
+        line: r["line"] as string,
+      };
+      for (const k of ["seat", "subject", "message_id", "mode", "limited_by", "reason"] as const) {
+        if (r[k] !== null) e[k] = r[k] as string;
+      }
+      if (r["from_json"] !== null) {
+        e.from = JSON.parse(r["from_json"] as string) as StoredMessage["from"];
+      }
+      return e;
+    });
+  }
+
+  private dedupScope(m: StoredMessage): [string, string, string, string] | null {
+    if (m.from.kind !== "source" || m.dedup_key === undefined) return null;
+    return [m.line, m.from.name, m.subject, m.dedup_key];
+  }
+
+  private insertEvent(e: RunEvent): void {
+    this.stmt["insertEvent"]?.run(
+      e.ts,
+      e.type,
+      e.line,
+      e.seat ?? null,
+      e.subject ?? null,
+      e.message_id ?? null,
+      e.from === undefined ? null : JSON.stringify(e.from),
+      e.mode ?? null,
+      e.limited_by ?? null,
+      e.reason ?? null,
+    );
+  }
+}
+
+type Row = Record<string, string | number | null>;
+
+function toMessage(r: Row): StoredMessage {
+  const kind = r["from_kind"] as string;
+  const from: StoredMessage["from"] =
+    kind === "seat"
+      ? { kind, name: r["from_name"] as string, instance: r["from_instance"] as string }
+      : kind === "source"
+        ? { kind, name: r["from_name"] as string }
+        : { kind: "system" };
+  const m: StoredMessage = {
+    id: r["id"] as string,
+    line: r["line"] as string,
+    ts: r["ts"] as string,
+    subject: r["subject"] as string,
+    from,
+    origin: r["origin"] as string,
+    deliver: r["deliver"] as string,
+    reply_to: (r["reply_to"] as string | null) ?? null,
+    refs: JSON.parse(r["refs"] as string) as string[],
+    body: r["body"] as string,
+  };
+  if (r["author"] !== null) m.author = r["author"] as string;
+  if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;
+  if (r["redelivered"] === 1) m.redelivered = true;
+  return m;
+}
+
+/** Sets a pragma and reads it back; throws StoreError if the value did not take. */
+function setPragma(db: DatabaseSync, name: string, value: string, expect: string | number): void {
+  db.exec(`PRAGMA ${name} = ${value}`);
+  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+  const got = row === undefined ? undefined : Object.values(row)[0];
+  if (got !== expect) {
+    throw new StoreError(`PRAGMA ${name} is ${JSON.stringify(got)} after setting it to ${value}`);
+  }
+}
+
+/** Applies the migrations not yet applied; refuses a store newer than this code. */
+function migrate(db: DatabaseSync, path: string): void {
+  const version = Number(
+    (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+  );
+  if (version > MIGRATIONS.length) {
+    throw new StoreError(
+      `${path} has schema version ${version}, newer than this batolin knows (${MIGRATIONS.length}); ` +
+        "it was written by a newer version",
+    );
+  }
+  for (let v = version; v < MIGRATIONS.length; v++) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(MIGRATIONS[v] as string);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw new StoreError(
+        `migrating ${path} to version ${v + 1} failed: ${(err as Error).message}`,
+      );
+    }
+  }
+}

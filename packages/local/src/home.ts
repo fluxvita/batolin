@@ -34,6 +34,8 @@ export interface Paths {
   /** Held by a client while it starts the local process. */
   spawnLock: string;
   log: string;
+  /** The local store (SQLite). */
+  store: string;
 }
 
 export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -86,6 +88,7 @@ export function pathsFor(home: string): Paths {
     pid: join(home, "local.pid"),
     spawnLock: join(home, "local.spawn.lock"),
     log: join(home, "local.log"),
+    store: join(home, "local.db"),
   };
 }
 
