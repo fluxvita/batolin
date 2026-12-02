@@ -71,6 +71,15 @@ export const PERMISSION_MODES = [
  */
 export const SKIP_PERMISSION_MODES = ["bypassPermissions"] as const;
 
+/**
+ * How to open a session the host's own way, from its session id (4.14 `open_command`): none that
+ * works, so null. `claude --resume <session id>` starts a copy when the session is running (as an
+ * instance batolin started is), and `claude attach` opens a running background session but takes
+ * the short id `claude agents` lists, not the session id: `claude attach <session id>` answers
+ * "No session matching" (Claude Code 2.1.330, probed).
+ */
+export const OPEN_COMMAND: readonly string[] | null = null;
+
 /** The `adapter` field of `hello` for this host version. */
 export function declaration(
   version: string | null,
@@ -86,5 +95,6 @@ export function declaration(
     session_only_env: [...SESSION_ONLY_ENV],
     permission_modes: [...PERMISSION_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],
   };
 }

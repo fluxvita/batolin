@@ -178,8 +178,13 @@ export class ClaudeCodeAdapter {
     return supportsTurn(this.hostVersion, this.o.extraLaterVersions);
   }
 
-  private get capabilities(): Capabilities {
-    return capabilitiesFor(this.hostVersion, this.o.extraLaterVersions);
+  /**
+   * The capabilities this adapter reports for an instance it claims or started: its own group,
+   * `push` and `confirms` (4.14 "能力": `take` is reported by the side that takes, the hook).
+   */
+  private get pushCapabilities(): Pick<Capabilities, "push" | "confirms"> {
+    const { push, confirms } = capabilitiesFor(this.hostVersion, this.o.extraLaterVersions);
+    return { push, confirms };
   }
 
   /** The hello this adapter sends. */
@@ -518,7 +523,7 @@ export class ClaudeCodeAdapter {
       const result = (await this.request("adapter.claim", {
         ...c,
         host_env: hostEnv,
-        capabilities: this.capabilities,
+        capabilities: this.pushCapabilities,
       })) as { instance?: unknown } | null;
       if (typeof result?.instance !== "string") return;
       // A launch may have taken this session on while the claim was in flight.
@@ -606,7 +611,7 @@ export class ClaudeCodeAdapter {
         launch: event.launch,
         session_id: outcome.session.sessionId,
         pid: outcome.session.pid,
-        capabilities: this.capabilities,
+        capabilities: this.pushCapabilities,
       })) as { instance?: unknown } | null;
       if (typeof result?.instance === "string") {
         this.owned.set(key({ line: event.line, seat: event.seat, instance: result.instance }), {

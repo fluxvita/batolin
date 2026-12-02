@@ -46,6 +46,12 @@ export interface AdapterDeclaration {
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
   /**
+   * How to open a session the host's own way (4.14 `open_command`): an argv template with
+   * `{session_id}` exactly once, filled in literally by the local process, never through a shell;
+   * null when the host has no such way.
+   */
+  open_command: string[] | null;
+  /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */

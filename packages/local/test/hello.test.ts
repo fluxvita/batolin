@@ -29,6 +29,7 @@ const FULL = testDeclaration("claude-code", {
   skip_permission_modes: ["bypassPermissions"],
   host_tags: ["<tag"],
   account_env: ["CONFIG_DIR"],
+  open_command: ["host-cli", "open", "{session_id}"],
 });
 
 const without = (field: string) => {
@@ -53,7 +54,7 @@ describe("an adapter's declaration (4.14)", () => {
     }
   });
 
-  // Fails if any of the nine fields may be left out.
+  // Fails if any of the ten fields may be left out.
   it("every field is required", () => {
     for (const field of [
       "host",
@@ -65,6 +66,7 @@ describe("an adapter's declaration (4.14)", () => {
       "skip_permission_modes",
       "host_tags",
       "account_env",
+      "open_command",
     ]) {
       refused(without(field), new RegExp(`adapter\\.${field}`));
     }
@@ -150,5 +152,48 @@ describe("an adapter's declaration (4.14)", () => {
         assert.match(message, /"x\\n\\n.*…/);
       }
     }
+  });
+});
+
+describe("an adapter's open_command (4.14)", () => {
+  const withOpen = (open_command: unknown) => ({ ...FULL, open_command });
+
+  // Fails if a declaration leaving it out is not told that it is required (null is the way to
+  // say a host has none).
+  it("leaving it out is refused as required", () => {
+    refused(
+      without("open_command"),
+      /adapter\.open_command is required: an argv template, or null/,
+    );
+  });
+
+  // Fails if null (a host with no way to open a session) is refused or changed.
+  it("null is accepted", () => {
+    assert.equal(hello(withOpen(null)).adapter?.open_command, null);
+  });
+
+  // Fails if {session_id} inside an element (not a whole element) is refused or changed.
+  it("{session_id} inside an element is accepted as it is", () => {
+    const template = ["host-cli", "--session={session_id}"];
+    assert.deepEqual(hello(withOpen(template)).adapter?.open_command, template);
+  });
+
+  // Fails if an empty array, or something that is not an array of strings, is accepted.
+  it("an empty array, a string or a non-string element is refused", () => {
+    refused(withOpen([]), /adapter\.open_command must be null or a non-empty array of strings/);
+    refused(withOpen("host-cli {session_id}"), /adapter\.open_command must be null/);
+    refused(withOpen(["host-cli", 7]), /adapter\.open_command must be null/);
+  });
+
+  // Fails if the first element (the program) may be empty.
+  it("an empty first element is refused", () => {
+    refused(withOpen(["", "{session_id}"]), /adapter\.open_command must not start with an empty/);
+  });
+
+  // Fails if a template without {session_id}, or with it twice, is accepted.
+  it("{session_id} zero times or twice is refused", () => {
+    refused(withOpen(["host-cli"]), /exactly once, not 0 times/);
+    refused(withOpen(["host-cli", "{session_id}", "{session_id}"]), /exactly once, not 2 times/);
+    refused(withOpen(["host-cli", "{session_id}{session_id}"]), /exactly once, not 2 times/);
   });
 });

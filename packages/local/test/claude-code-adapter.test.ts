@@ -506,7 +506,8 @@ test("a scan reports the full list with host_env, claims with host_env, retries 
       session_id: S1,
       pid: 88327,
       host_env: {},
-      capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+      // Its own group only (4.14 "能力"): take is the hook's to report.
+      capabilities: { push: ["now", "turn"], confirms: false },
     });
     assert.equal(r.adapter.instances().length, 0);
     taken = false;
@@ -871,7 +872,8 @@ test("launch: first start writes the settings, runs the command, reports started
       launch: "L1",
       session_id: S1,
       pid: 88327,
-      capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+      // Its own group only (4.14 "能力"): take is the hook's to report.
+      capabilities: { push: ["now", "turn"], confirms: false },
     });
     assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
   } finally {

@@ -122,6 +122,7 @@ test("the hello declaration", () => {
     ],
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
+    open_command: null,
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
@@ -132,15 +133,41 @@ test("the hello declaration", () => {
   assert.deepEqual(declaration(null).default_capabilities.push, ["now"]);
 });
 
+/**
+ * What is wrong with an open_command template by 4.14's rules, or null: null itself, or a
+ * non-empty array of strings whose first is not empty, with `{session_id}` exactly once in all of
+ * them together (it may sit inside an element).
+ */
+function openCommandProblem(template: unknown): string | null {
+  if (template === null) return null;
+  if (!Array.isArray(template) || template.length === 0) return "not a non-empty array";
+  if (!template.every((a) => typeof a === "string")) return "not all strings";
+  if (template[0] === "") return "the first element is empty";
+  const count = template.join("\u0000").split("{session_id}").length - 1;
+  return count === 1 ? null : `{session_id} appears ${count} times`;
+}
+
+// Fails if the template check itself accepts a template 4.14 rules out.
+test("the open_command check rejects what 4.14 rules out", () => {
+  assert.equal(openCommandProblem(["claude", "attach", "{session_id}"]), null);
+  assert.equal(openCommandProblem(["tool", "--id={session_id}"]), null, "inside an element");
+  assert.notEqual(openCommandProblem([]), null);
+  assert.notEqual(openCommandProblem(["", "{session_id}"]), null);
+  assert.notEqual(openCommandProblem(["claude"]), null, "no {session_id}");
+  assert.notEqual(openCommandProblem(["a", "{session_id}", "{session_id}"]), null, "twice");
+  assert.notEqual(openCommandProblem("claude attach {session_id}"), null, "not an array");
+});
+
 // Fails if the declaration leaves out a field 4.14 lists for hello.adapter (all are required:
 // the local process refuses a hello missing one), or carries one it does not list.
-test("the hello declaration has exactly the nine fields 4.14 lists", () => {
+test("the hello declaration has exactly the ten fields 4.14 lists", () => {
   assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
     "account_env",
     "default_capabilities",
     "host",
     "host_process",
     "host_tags",
+    "open_command",
     "permission_modes",
     "session_env",
     "session_only_env",
@@ -149,6 +176,7 @@ test("the hello declaration has exactly the nine fields 4.14 lists", () => {
   // Every mode that skips confirmation is one of the modes the host knows.
   const d = declaration(null);
   for (const m of d.skip_permission_modes) assert.ok(d.permission_modes.includes(m), m);
+  assert.equal(openCommandProblem(d.open_command), null);
 });
 
 test("parseSessionList and adapter.sessions carry the host's raw values", () => {

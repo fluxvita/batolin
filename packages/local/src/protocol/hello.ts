@@ -40,6 +40,12 @@ export interface AdapterDeclaration {
   skip_permission_modes: string[];
   host_tags: string[];
   account_env: string[];
+  /**
+   * How to open a session the host's own way: an argv template with `{session_id}` exactly once
+   * (it may sit inside an element), filled in literally, never through a shell; null when the
+   * host has no such way (4.14).
+   */
+  open_command: string[] | null;
 }
 
 export interface Hello {
@@ -117,12 +123,30 @@ const DECLARATION_LISTS = [
   "account_env",
 ] as const;
 
+const SESSION_ID = "{session_id}";
+
+/** adapter.open_command (4.14): required; null, or an argv template with {session_id} once. */
+function openCommand(value: unknown, present: boolean): string[] | null {
+  const field = "adapter.open_command";
+  if (!present) throw bad(`${field} is required: an argv template, or null`);
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length === 0 || !value.every((a) => typeof a === "string")) {
+    throw bad(`${field} must be null or a non-empty array of strings, not ${echo(value)}`);
+  }
+  if (value[0] === "") throw bad(`${field} must not start with an empty string: ${echo(value)}`);
+  const count = value.reduce((n: number, a: string) => n + a.split(SESSION_ID).length - 1, 0);
+  if (count !== 1) {
+    throw bad(`${field} must hold ${SESSION_ID} exactly once, not ${count} times: ${echo(value)}`);
+  }
+  return [...value];
+}
+
 /**
  * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
  * names the first one missing or malformed); `host` non-empty; `host_process` with `exe` and
  * `exclude_args`; `default_capabilities` with `push`, `take` and `confirms`; the lists may be
  * empty; `skip_permission_modes` within `permission_modes` and `session_env` within
- * `session_only_env`.
+ * `session_only_env`; `open_command` null or a template with `{session_id}` exactly once.
  */
 function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");
@@ -156,6 +180,7 @@ function parseAdapter(value: unknown): AdapterDeclaration {
       "adapter.default_capabilities",
     ),
     ...lists,
+    open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
   };
 }
 

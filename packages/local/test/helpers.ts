@@ -466,6 +466,7 @@ export function testDeclaration(
     skip_permission_modes: [],
     host_tags: [],
     account_env: [],
+    open_command: null,
     ...over,
   };
 }
