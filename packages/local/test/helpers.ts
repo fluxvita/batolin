@@ -447,3 +447,25 @@ function environmentOrNull(pid: number): string[] | null {
     .split(" ")
     .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(e));
 }
+
+/**
+ * A complete adapter declaration for tests (4.14: every field is required): empty lists, take
+ * capabilities only, with `over` replacing any field.
+ */
+export function testDeclaration(
+  host: string,
+  over: Partial<import("../src/protocol/hello.ts").AdapterDeclaration> = {},
+): import("../src/protocol/hello.ts").AdapterDeclaration {
+  return {
+    host,
+    host_process: { exe: [], exclude_args: [] },
+    session_env: [],
+    session_only_env: [],
+    default_capabilities: { push: [], take: ["now", "turn", "passive"], confirms: false },
+    permission_modes: [],
+    skip_permission_modes: [],
+    host_tags: [],
+    account_env: [],
+    ...over,
+  };
+}

@@ -21,10 +21,10 @@ export interface StoredSubscription {
 export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed";
 
 /**
- * The stages that count towards a seat's queue limit (4.10 as of !41): only messages that will
+ * The stages that count towards a seat's queue limit (4.10): only messages that will
  * still be sent. That is `queued`, which includes what is held now (hold is derived, not
  * stored) and what failed and went back to the queue to be retried. Unconfirmed messages and
- * messages stopped at `failed` do not count; the age-based cleanup removes them (B5c).
+ * messages stopped at `failed` do not count; the age-based cleanup removes them (cleanup.ts).
  */
 export const COUNTED: readonly Stage[] = ["queued"];
 
@@ -312,7 +312,7 @@ export class Messaging {
 
   /**
    * Marks unconfirmed (4.14): deliveries handed to a host that cannot confirm, with no turn
-   * seen after them; only pushed ones can be (B6). `only` limits it to those deliveries (the
+   * seen after them; only pushed ones can be. `only` limits it to those deliveries (the
    * instance or the adapter went away); without it, all of them (the local process
    * restarted). Returns those marked.
    */
@@ -379,7 +379,7 @@ export class Messaging {
     const ids = (
       this.db
         .prepare(
-          // Ranked among the finished messages only (4.12 as of !57): unfinished ones neither
+          // Ranked among the finished messages only (4.12): unfinished ones neither
           // count towards the subject's number nor are removed.
           `SELECT id FROM (
              SELECT id, ts, ROW_NUMBER() OVER (PARTITION BY line, subject ORDER BY ts DESC, id DESC) AS rn

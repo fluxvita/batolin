@@ -9,7 +9,7 @@ import { NO_USAGE_LIMITS, wakeSource } from "../src/local/delivery.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
-import { assertNotRoot, until } from "./helpers.ts";
+import { assertNotRoot, testDeclaration, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -194,7 +194,7 @@ describe("history (4.12)", () => {
   });
 });
 
-describe("what counts as finished (4.14 as of !57)", () => {
+describe("what counts as finished (4.14)", () => {
   // Fails if a delivery stopped at failed counts as finished: it must stay out of the history
   // count and never be removed by it.
   it("stopped at failed is not finished", async (t) => {
@@ -360,12 +360,13 @@ describe("WakeSource (4.8 on_message)", () => {
       parts.launcher as unknown as { o: { wake: { canWake(l: string, s: string): boolean } } }
     ).o.wake;
     assert.equal(wake.canWake("default", "ondemand"), false, "no adapter has said hello yet");
-    parts.declarations.record({ host: "claude-code", default_capabilities: ALL });
+    parts.declarations.record(testDeclaration("claude-code", { default_capabilities: ALL }));
     assert.equal(wake.canWake("default", "ondemand"), true);
-    parts.declarations.record({
-      host: "claude-code",
-      default_capabilities: { push: [], take: ["passive"], confirms: false },
-    });
+    parts.declarations.record(
+      testDeclaration("claude-code", {
+        default_capabilities: { push: [], take: ["passive"], confirms: false },
+      }),
+    );
     assert.equal(wake.canWake("default", "ondemand"), false);
     assert.equal(parts.usage, NO_USAGE_LIMITS, "the one usage source the parts hand out");
   });
@@ -375,7 +376,7 @@ describe("WakeSource (4.8 on_message)", () => {
     const w = await world(t);
     await w.open({
       client: { kind: "adapter" },
-      adapter: { host: "h", default_capabilities: ALL },
+      adapter: testDeclaration("h", { default_capabilities: ALL }),
     });
     assert.deepEqual(w.local.declarations.defaultCapabilities("h"), ALL);
   });

@@ -538,7 +538,7 @@ describe("origins, refs and the full host-tag rules (4.6)", () => {
     );
   });
 
-  // Fails if an unclaimed session's retrieval points at a section it does not get (4.6, !35).
+  // Fails if an unclaimed session's retrieval points at a section it does not get (4.6).
   it("an unclaimed caller's author line says it is not available", () => {
     const text =
       formatRetrieved(msg({ ...ext, author: "a b" }), { ...opts(), envelopeOnly: true }) ?? "";
@@ -619,7 +619,7 @@ describe("origins, refs and the full host-tag rules (4.6)", () => {
     );
   });
 
-  // Fails if any of !35's equivalents or skippable classes is missed: the small and
+  // Fails if any of the equivalents or skippable classes is missed: the small and
   // full-width <, the full-width /, Default_Ignorable characters and Mn marks, skipped after
   // the <, around the / and between the name's characters.
   it("the equivalents of < and /, and skipping inside the name", () => {

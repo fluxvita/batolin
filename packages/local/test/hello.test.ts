@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { declaration } from "../src/adapters/claude-code/declaration.ts";
+import { ProtocolError } from "../src/protocol/errors.ts";
+import { parseHello } from "../src/protocol/hello.ts";
+import { testDeclaration } from "./helpers.ts";
+
+// An adapter's declaration in hello (4.14 `adapter`): every field required, lists possibly
+// empty, two subset rules. Parsed directly; the end-to-end refusal (bad_request, then the
+// connection closed) is in protocol.test.ts.
+
+const hello = (adapter: unknown) =>
+  parseHello({ op: "hello", v: 1, client: { kind: "adapter" }, adapter });
+
+function refused(adapter: unknown, message: RegExp): void {
+  assert.throws(
+    () => hello(adapter),
+    (err: unknown) =>
+      err instanceof ProtocolError && err.code === "bad_request" && message.test(err.message),
+    JSON.stringify(adapter),
+  );
+}
+
+const FULL = testDeclaration("claude-code", {
+  host_process: { exe: ["claude"], exclude_args: ["--daemon"] },
+  session_env: ["S"],
+  session_only_env: ["S", "T"],
+  permission_modes: ["auto", "bypassPermissions"],
+  skip_permission_modes: ["bypassPermissions"],
+  host_tags: ["<tag"],
+  account_env: ["CONFIG_DIR"],
+});
+
+const without = (field: string) => {
+  const copy: Record<string, unknown> = { ...FULL };
+  delete copy[field];
+  return copy;
+};
+
+describe("an adapter's declaration (4.14)", () => {
+  // Fails if a complete declaration, or one with every list empty, is refused, or a field is
+  // lost on the way.
+  it("a complete declaration is accepted as it is; lists may be empty", () => {
+    assert.deepEqual(hello(FULL).adapter, FULL);
+    assert.deepEqual(hello(testDeclaration("x")).adapter, testDeclaration("x"));
+  });
+
+  // Fails if the declaration of the adapter batolin ships does not pass.
+  it("the built-in Claude Code adapter's declaration passes", () => {
+    for (const version of [null, "2.1.330"]) {
+      const d = declaration(version);
+      assert.deepEqual(hello(d).adapter, d);
+    }
+  });
+
+  // Fails if any of the nine fields may be left out.
+  it("every field is required", () => {
+    for (const field of [
+      "host",
+      "host_process",
+      "session_env",
+      "session_only_env",
+      "default_capabilities",
+      "permission_modes",
+      "skip_permission_modes",
+      "host_tags",
+      "account_env",
+    ]) {
+      refused(without(field), new RegExp(`adapter\\.${field}`));
+    }
+  });
+
+  // Fails if host may be empty, or the parts of host_process or default_capabilities may be
+  // left out.
+  it("host non-empty; host_process and default_capabilities whole", () => {
+    refused({ ...FULL, host: "" }, /adapter\.host/);
+    refused({ ...FULL, host_process: { exe: [] } }, /adapter\.host_process\.exclude_args/);
+    refused({ ...FULL, host_process: { exclude_args: [] } }, /adapter\.host_process\.exe/);
+    refused({ ...FULL, host_process: [] }, /adapter\.host_process/);
+    for (const part of ["push", "take", "confirms"]) {
+      const caps: Record<string, unknown> = { ...FULL.default_capabilities };
+      delete caps[part];
+      refused(
+        { ...FULL, default_capabilities: caps },
+        new RegExp(`default_capabilities\\.${part}`),
+      );
+    }
+  });
+
+  // Fails if a list may hold something other than non-empty strings.
+  it("lists hold non-empty strings", () => {
+    refused({ ...FULL, host_tags: "<tag" }, /adapter\.host_tags/);
+    refused({ ...FULL, account_env: [""] }, /adapter\.account_env/);
+    refused({ ...FULL, permission_modes: [1] }, /adapter\.permission_modes/);
+  });
+
+  // Fails if either subset rule is not enforced.
+  it("skip_permission_modes within permission_modes; session_env within session_only_env", () => {
+    refused({ ...FULL, skip_permission_modes: ["yolo"] }, /skip_permission_modes has "yolo"/);
+    refused({ ...FULL, session_env: ["U"] }, /session_env has "U"/);
+  });
+
+  // Fails if a capability list may hold hold (never handed over), an unknown value, or the same
+  // mode twice.
+  it("capability lists: now, turn and passive, each once", () => {
+    for (const list of ["push", "take"] as const) {
+      const caps = (value: unknown[]) => ({
+        ...FULL,
+        default_capabilities: { push: [], take: [], confirms: false, [list]: value },
+      });
+      refused(caps(["hold"]), new RegExp(`${list} has "hold"`));
+      refused(caps(["now", "later"]), new RegExp(`${list} has "later"`));
+      refused(caps(["turn", "turn"]), new RegExp(`${list} lists "turn" twice`));
+      assert.deepEqual(
+        hello(caps(["now", "turn", "passive"])).adapter?.default_capabilities[list],
+        ["now", "turn", "passive"],
+      );
+    }
+  });
+
+  // Fails if confirms may be something other than a boolean.
+  it("confirms is a boolean", () => {
+    refused(
+      { ...FULL, default_capabilities: { push: [], take: [], confirms: "yes" } },
+      /default_capabilities\.confirms/,
+    );
+  });
+
+  // Fails if a field this version does not know is refused instead of ignored (one protocol
+  // version only adds optional fields; a receiver ignores those it does not know).
+  it("unknown fields are accepted and ignored", () => {
+    assert.deepEqual(hello({ ...FULL, later_field: [1, 2] }).adapter, FULL);
+  });
+
+  // Fails if a client's value reaches an error message raw (newlines, control characters) or
+  // at any length.
+  it("values in error messages are quoted and cut short", () => {
+    const long = `x${"\n".repeat(10)}${"y".repeat(10_000)}`;
+    for (const adapter of [
+      { ...FULL, skip_permission_modes: [long] },
+      { ...FULL, default_capabilities: { push: [long], take: [], confirms: false } },
+    ]) {
+      try {
+        hello(adapter);
+        assert.fail("refused");
+      } catch (err) {
+        const message = (err as Error).message;
+        assert.ok(!message.includes("\n"), message);
+        assert.ok(message.length < 200, String(message.length));
+        assert.match(message, /"x\\n\\n.*…/);
+      }
+    }
+  });
+});

@@ -1,7 +1,7 @@
 // Publishing and subscribing (4.4, 4.6, 4.10, 4.14, 4.15): msg.publish, sub.add, sub.remove,
 // sub.list, sub.exists and cap.set, the static subscriptions kept in step with the rules file,
 // and what happens when the rules tighten. Delivery (batches, inbox.take, the push path) is
-// B5c's; queries and the run log (msg.get, msg.recent, log.*, queue.list) are B5b-2's.
+// delivery.ts's; queries and the run log (msg.get, msg.recent, log.*, queue.list) are queries.ts's.
 //
 // Everything here is synchronous between reading the state and writing it (node:sqlite is
 // synchronous and nothing awaits), so two publishes cannot both pass the same queue check.

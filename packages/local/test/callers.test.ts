@@ -14,7 +14,15 @@ import {
   parseProcessTable,
   sameStart,
 } from "../src/local/proctree.ts";
-import { connect, identity, inProcessWithStore, type RawConn, Sandbox, until } from "./helpers.ts";
+import {
+  connect,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
 
 // Caller identification (4.2, 4.14 "callers") and registration (4.14 seat.register,
 // source.register), against a local process run in-process with its store open, over the
@@ -258,7 +266,7 @@ describe("identifying callers (4.2, 4.14)", () => {
 });
 
 describe("adapters (4.14)", () => {
-  const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" } };
+  const adapter = { client: { kind: "adapter" }, adapter: testDeclaration("claude-code") };
 
   // Fails if two adapters of one host are connected at once, or the slot is not freed.
   it("one adapter per host; the next is taken until it leaves", async (t) => {
@@ -384,7 +392,7 @@ describe("registering seats (4.14 seat.register)", () => {
     assert.match(String((r["error"] as Record<string, unknown>)["message"]), /session_hint/);
   });
 
-  // Fails if the registered part of the seat directory (B3b's SeatDirectory) misses a seat or
+  // Fails if the registered part of the seat directory (the rules' SeatDirectory) misses a seat or
   // does not move its revision on registrations and credential changes.
   it("reports registered seats and a revision for the rules", async (t) => {
     const { sb, local } = await serve(t);
@@ -642,7 +650,7 @@ describe("identification edge cases", () => {
       errorCode((await hello(sb, { credential: cred, ...elsewhere })).reply),
       "bad_credential",
     );
-    const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" } };
+    const adapter = { client: { kind: "adapter" }, adapter: testDeclaration("claude-code") };
     assert.equal(errorCode((await hello(sb, { ...adapter, ...elsewhere })).reply), "not_allowed");
   });
 
@@ -654,7 +662,11 @@ describe("identification edge cases", () => {
         new Promise((r) => setTimeout(() => r(`1 0 ${EUID} init\n50 1 ${EUID} a\n`), 100)),
     });
     const { sb } = await serve(t, { snapshots: slow });
-    const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" }, pid: 50 };
+    const adapter = {
+      client: { kind: "adapter" },
+      adapter: testDeclaration("claude-code"),
+      pid: 50,
+    };
     const [a, b] = await Promise.all([hello(sb, adapter), hello(sb, adapter)]);
     t.after(() => {
       a.conn.close();
@@ -680,9 +692,8 @@ describe("identification edge cases", () => {
       "the credential still identifies",
     );
     assert.equal(
-      (await hello(sb, { pid: 7, client: { kind: "adapter" }, adapter: { host: "x" } })).reply[
-        "ok"
-      ],
+      (await hello(sb, { pid: 7, client: { kind: "adapter" }, adapter: testDeclaration("x") }))
+        .reply["ok"],
       true,
       "the adapter still gets in",
     );

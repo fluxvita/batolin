@@ -47,15 +47,15 @@ export class LocalProcess {
 
   /** Who is calling, and registration (4.2, 4.14). */
   readonly callers: Callers;
-  /** The rules (B3b); null for in-process test instances that do not load them. */
+  /** The rules; null for in-process test instances that do not load them. */
   readonly rules: RulesStore | null;
-  /** Publishing and subscribing (B5); null without a store. */
+  /** Publishing and subscribing; null without a store. */
   readonly messages: Messages | null;
-  /** msg.get, msg.recent, queue.list, log.* (B5); null without a store. */
+  /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
-  /** Batches, inbox.take and inbox.ack (B5); null without a store. */
+  /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
-  /** Expiry and history cleanup (B5); null without a store. */
+  /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
@@ -312,9 +312,9 @@ export interface Registry {
   requests: Iterable<[string, RequestHandler]>;
   streams: Iterable<[string, StreamHandler]>;
   helloTimeoutMs: number;
-  /** The rules and local configuration on names (B3b; default DEFAULT_POLICY). */
+  /** The rules and local configuration on names (default DEFAULT_POLICY). */
   policy: NamePolicy;
-  /** Host sessions the adapters report (B6; default none). */
+  /** Host sessions the adapters report (default none). */
   hostSessions: HostSessions;
   /** The process table (tests can fix it). */
   snapshots: ProcessSnapshots;
@@ -330,7 +330,7 @@ export interface Registry {
   declarations: AdapterDeclarations;
   /** config.json's retention (4.15). */
   retention: () => Retention;
-  /** The rules (B3b), for the requests that consult them. */
+  /** The rules, for the requests that consult them. */
   rules: RulesStore;
   /** The local configuration, for rules.check (4.14). */
   config: ConfigStore;

@@ -57,7 +57,7 @@ describe("msg.get (4.14, 4.15)", () => {
     assert.equal(code(hidden), "not_found");
     assert.equal(message(hidden), `no message ${secret["id"]}`);
     assert.equal(message(absent), `no message ${missing}`, "the same shape as a missing id");
-    // Another seat's inbox: not_allowed (4.15, !45).
+    // Another seat's inbox: not_allowed (4.15).
     assert.equal(code(await get(nosy, toDev["id"])), "not_allowed");
     assert.equal(code(await get(nosy, "not-an-id")), "not_found");
     const op = await w.open();
@@ -342,8 +342,8 @@ describe("queue.list (4.13, 4.14)", () => {
       [ids["unconfirmed"], "unconfirmed", "now"],
       [ids["failed"], "failed", "now"],
     ]);
-    // A host that cannot confirm: handed and waiting for a turn start is listed (pushed, B6);
-    // once a turn has started after it, it is finished and not listed (4.14 as of !57).
+    // A host that cannot confirm: handed and waiting for a turn start is listed (pushed);
+    // once a turn has started after it, it is finished and not listed (4.14).
     raw(w.store)
       .prepare("UPDATE deliveries SET stage = 'handed', turn_seen = 0 WHERE message_id = ?")
       .run(held);
@@ -425,7 +425,7 @@ describe("probing, line scope, read receipts and paging", () => {
 
   // Fails if msg.recent lets a message's sender or recipient past the deny filter (4.15 gives
   // that only to msg.get).
-  it("a recipient sees its messages in msg.recent past a later deny (4.15 as of !45)", async (t) => {
+  it("a recipient sees its messages in msg.recent past a later deny (4.15)", async (t) => {
     const w = await world(t, { version: 1, sources: GH });
     const dev = await w.seat("dev");
     const gh = await w.source("gh");
@@ -495,7 +495,7 @@ describe("probing, line scope, read receipts and paging", () => {
       store.acceptInTransaction(
         msg("t.want.a", "2026-12-01T00:00:00.000Z", "01J0000000000000000000000Z"),
       );
-      for (let k = 0; k < 600; k++) {
+      for (let k = 0; k < 1000; k++) {
         const id = `01J1${String(k).padStart(22, "0")}`;
         store.acceptInTransaction(
           msg("t.noise.a", `2026-12-01T00:00:${String(10 + (k % 40)).padStart(2, "0")}.000Z`, id),
@@ -586,18 +586,23 @@ describe("probing, line scope, read receipts and paging", () => {
       unknown
     >;
     assert.equal(first["subject"], "t.want.a");
-    // A slow reader: events are dropped and reported with lost.
+    // A slow reader: events are dropped and reported with lost. One transaction, so the
+    // listener hears all of them (about 4 MiB) at once on commit, four times the lossy
+    // stream's 1 MiB even after the kernel's socket buffer takes its share; one commit also
+    // keeps this quick on a busy machine (each event alone would be a sync).
     conn.socket.pause();
     const reason = "r".repeat(4096);
-    for (let k = 0; k < 4000; k++) {
-      w.store.appendEvent({
-        ts: new Date().toISOString(),
-        type: "state",
-        line: "default",
-        subject: "t.want.a",
-        reason,
-      });
-    }
+    w.store.transaction(() => {
+      for (let k = 0; k < 1000; k++) {
+        w.store.appendEvent({
+          ts: new Date().toISOString(),
+          type: "state",
+          line: "default",
+          subject: "t.want.a",
+          reason,
+        });
+      }
+    });
     conn.socket.resume();
     const lost = await conn.next((f) => f["event"] === "lost", 15000);
     assert.ok((lost["count"] as number) > 0);
@@ -608,7 +613,7 @@ describe("probing, line scope, read receipts and paging", () => {
   });
 });
 
-describe("one rule for what a session sees (4.15 as of !45)", () => {
+describe("one rule for what a session sees (4.15)", () => {
   // Fails if queue.list or log.* shows a Thread the caller's rules hide (not even its subject or
   // id), or hides another seat's inbox, which they show as an envelope.
   it("queue.list and log.* hide what the rules hide, and show other inboxes", async (t) => {
@@ -657,7 +662,7 @@ describe("one rule for what a session sees (4.15 as of !45)", () => {
   });
 });
 
-describe("envelopes (4.14 as of !44)", () => {
+describe("envelopes (4.14)", () => {
   // Fails if an envelope-only view at any call site carries a field outside the allowlist
   // (body, refs, author, dedup_key can each carry outside content).
   it("every envelope-only call site keeps the allowed fields only", async (t) => {
@@ -699,7 +704,7 @@ describe("envelopes (4.14 as of !44)", () => {
         }[]
       )[0]?.message;
     check("queue.list by U", await viaQueue(u));
-    // Another seat's inbox: an envelope in queue.list (4.15 as of !45).
+    // Another seat's inbox: an envelope in queue.list (4.15).
     const inbox = ok(
       await orch.request("msg.publish", { subject: "seat.dev", body: "inside", refs: ["r"] }),
     );

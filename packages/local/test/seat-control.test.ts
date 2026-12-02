@@ -14,7 +14,7 @@ import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driv
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, type RawConn, Sandbox, testDeclaration } from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const OPS = ["seat.start", "seat.stop", "seat.clear"] as const;
@@ -107,7 +107,10 @@ describe("who may (4.13)", () => {
         "source",
         await w.conn({ credential: seat.issueCredential("source", "default", "gh").credential }),
       ],
-      ["adapter", await w.conn({ client: { kind: "adapter" }, adapter: { host: "claude-code" } })],
+      [
+        "adapter",
+        await w.conn({ client: { kind: "adapter" }, adapter: testDeclaration("claude-code") }),
+      ],
     ];
     for (const [who, c] of callers) {
       for (const op of OPS) {

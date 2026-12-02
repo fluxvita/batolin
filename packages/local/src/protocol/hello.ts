@@ -9,20 +9,37 @@ import { isName } from "./names.ts";
 export const DELIVERY_MODES = ["now", "turn", "passive", "hold"] as const;
 export type DeliveryMode = (typeof DELIVERY_MODES)[number];
 
+/**
+ * The modes a capability may list (4.14 `capabilities`): `hold` is not one, since it is never
+ * handed over.
+ */
+export const CAPABILITY_MODES = ["now", "turn", "passive"] as const;
+export type CapabilityMode = (typeof CAPABILITY_MODES)[number];
+
+/**
+ * What an instance can do (4.14). Parsing admits only CAPABILITY_MODES in `push` and `take`; the
+ * lists are typed as delivery modes until the adapter's own declaration type is narrowed too.
+ */
 export interface Capabilities {
   push: DeliveryMode[];
   take: DeliveryMode[];
   confirms: boolean;
 }
 
+/**
+ * An adapter's declaration in hello (4.14 `adapter`): every field is required, and a list may be
+ * empty (this host really has none of that kind).
+ */
 export interface AdapterDeclaration {
   host: string;
-  host_process?: { exe: string[]; exclude_args: string[] };
-  session_env?: string[];
-  default_capabilities?: Capabilities;
-  host_tags?: string[];
-  account_env?: string[];
-  session_only_env?: string[];
+  host_process: { exe: string[]; exclude_args: string[] };
+  session_env: string[];
+  session_only_env: string[];
+  default_capabilities: Capabilities;
+  permission_modes: string[];
+  skip_permission_modes: string[];
+  host_tags: string[];
+  account_env: string[];
 }
 
 export interface Hello {
@@ -54,14 +71,30 @@ function stringArray(value: unknown, field: string): string[] {
   return value;
 }
 
-function modes(value: unknown, field: string): DeliveryMode[] {
+/** At most this many characters of a client's value are echoed in an error message. */
+const ECHO_MAX = 64;
+
+/**
+ * A value the client sent, for an error message: as JSON (no raw newlines or control
+ * characters), and cut to ECHO_MAX characters with an ellipsis.
+ */
+function echo(value: unknown): string {
+  const text = JSON.stringify(value) ?? String(value);
+  return text.length > ECHO_MAX ? `${text.slice(0, ECHO_MAX)}…` : text;
+}
+
+/** A capability list: now, turn and passive only, each at most once (4.14). */
+function modes(value: unknown, field: string): CapabilityMode[] {
   if (!Array.isArray(value)) throw bad(`${field} must be an array of delivery modes`);
+  const seen = new Set<unknown>();
   for (const m of value) {
-    if (!(DELIVERY_MODES as readonly unknown[]).includes(m)) {
-      throw bad(`${field} has ${JSON.stringify(m)}, not one of ${DELIVERY_MODES.join(", ")}`);
+    if (!(CAPABILITY_MODES as readonly unknown[]).includes(m)) {
+      throw bad(`${field} has ${echo(m)}, not one of ${CAPABILITY_MODES.join(", ")}`);
     }
+    if (seen.has(m)) throw bad(`${field} lists ${echo(m)} twice`);
+    seen.add(m);
   }
-  return value as DeliveryMode[];
+  return value as CapabilityMode[];
 }
 
 export function parseCapabilities(value: unknown, field: string): Capabilities {
@@ -74,37 +107,56 @@ export function parseCapabilities(value: unknown, field: string): Capabilities {
   };
 }
 
+/** The lists of an adapter's declaration (4.14): required, possibly empty. */
+const DECLARATION_LISTS = [
+  "session_env",
+  "session_only_env",
+  "permission_modes",
+  "skip_permission_modes",
+  "host_tags",
+  "account_env",
+] as const;
+
+/**
+ * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
+ * names the first one missing or malformed); `host` non-empty; `host_process` with `exe` and
+ * `exclude_args`; `default_capabilities` with `push`, `take` and `confirms`; the lists may be
+ * empty; `skip_permission_modes` within `permission_modes` and `session_env` within
+ * `session_only_env`.
+ */
 function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");
   const host = value["host"];
   if (!nonEmptyString(host)) throw bad("adapter.host must be a non-empty string");
-  const out: AdapterDeclaration = { host };
   const hp = value["host_process"];
-  if (hp !== undefined) {
-    if (!isObject(hp)) throw bad("adapter.host_process must be an object");
-    out.host_process = {
-      exe: stringArray(hp["exe"], "adapter.host_process.exe"),
-      exclude_args: stringArray(hp["exclude_args"] ?? [], "adapter.host_process.exclude_args"),
-    };
-  }
-  for (const field of ["session_env", "host_tags", "account_env", "session_only_env"] as const) {
-    if (value[field] !== undefined) out[field] = stringArray(value[field], `adapter.${field}`);
-  }
-  if (out.session_env !== undefined && out.session_only_env !== undefined) {
-    const all = new Set(out.session_only_env);
-    const missing = out.session_env.find((name) => !all.has(name));
-    if (missing !== undefined) {
-      throw bad(`adapter.session_env has ${missing}, which adapter.session_only_env does not list`);
-    }
-  }
-
-  if (value["default_capabilities"] !== undefined) {
-    out.default_capabilities = parseCapabilities(
+  if (!isObject(hp)) throw bad("adapter.host_process must be an object with exe and exclude_args");
+  const hostProcess = {
+    exe: stringArray(hp["exe"], "adapter.host_process.exe"),
+    exclude_args: stringArray(hp["exclude_args"], "adapter.host_process.exclude_args"),
+  };
+  const lists = {} as Record<(typeof DECLARATION_LISTS)[number], string[]>;
+  for (const field of DECLARATION_LISTS)
+    lists[field] = stringArray(value[field], `adapter.${field}`);
+  const within = (
+    part: "session_env" | "skip_permission_modes",
+    whole: "session_only_env" | "permission_modes",
+  ) => {
+    const all = new Set(lists[whole]);
+    const missing = lists[part].find((name) => !all.has(name));
+    if (missing !== undefined)
+      throw bad(`adapter.${part} has ${echo(missing)}, which adapter.${whole} does not list`);
+  };
+  within("session_env", "session_only_env");
+  within("skip_permission_modes", "permission_modes");
+  return {
+    host,
+    host_process: hostProcess,
+    default_capabilities: parseCapabilities(
       value["default_capabilities"],
       "adapter.default_capabilities",
-    );
-  }
-  return out;
+    ),
+    ...lists,
+  };
 }
 
 /**

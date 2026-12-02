@@ -20,7 +20,7 @@ import type { Store } from "./store/store.ts";
 /** One day in milliseconds (retention settings are in days). */
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /**
- * The run log entry for an expired delivery (4.14 as of !55): type `expired`, which is not a
+ * The run log entry for an expired delivery (4.14): type `expired`, which is not a
  * delivery failure, with the stage it was in as `reason`.
  */
 export const EXPIRED_TYPE = "expired";

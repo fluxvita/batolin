@@ -95,7 +95,7 @@ export class Identities {
 
   /**
    * Increases whenever registered seats change: a registration (a new instance), a credential
-   * issued or revoked. The rules (B3b, SeatDirectory.revision) judge shelved rules again on a
+   * issued or revoked. The rules (SeatDirectory.revision) judge shelved rules again on a
    * change. Kept in memory: it only has to differ from the last value seen in this process.
    */
   get revision(): number {
@@ -567,7 +567,7 @@ export class Identities {
   }
 
   /**
-   * The orphaned launch an adapter claiming the seat binds (B6): only the seat's latest launch,
+   * The orphaned launch an adapter claiming the seat binds: only the seat's latest launch,
    * when it is orphaned and its credential still valid. An older one never displaces what
    * started after it.
    */

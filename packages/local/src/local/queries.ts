@@ -23,7 +23,7 @@ import { currentMode, type RulesSource } from "./messages.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
-/** queue.list's stage values (4.14 as of !40). `hold` is derived, never stored. */
+/** queue.list's stage values (4.14). `hold` is derived, never stored. */
 export const QUEUE_STAGES = ["queued", "hold", "handed", "unconfirmed", "failed"] as const;
 export type QueueStage = (typeof QUEUE_STAGES)[number];
 
@@ -213,7 +213,7 @@ export class Queries {
     return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
-      // Finished ones are not listed (4.14 as of !57): handed to a host that cannot confirm
+      // Finished ones are not listed (4.14): handed to a host that cannot confirm
       // with a turn seen after it (a take's are at once). A handed one still waiting for its
       // turn, or for an ack, is.
       if (d.stage === "handed" && !d.awaitsAck && d.turnSeen) return [];
@@ -378,7 +378,7 @@ export class Queries {
 }
 
 /**
- * The fields an envelope-only view keeps (4.14 as of !44). A list of what is kept, not of what
+ * The fields an envelope-only view keeps (4.14). A list of what is kept, not of what
  * is dropped, so a field added later stays out until it is listed here. body, refs, author and
  * dedup_key are left out: each can carry outside content.
  */

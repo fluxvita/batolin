@@ -1,6 +1,6 @@
 // Host sessions as the adapters report them (4.14 adapter.sessions, adapter.claim). Caller
 // identification (4.2) asks through this interface which processes are host session processes
-// and which of those are claimed. The adapter interface (B6) implements it; until then no host
+// and which of those are claimed. The adapter interface implements it; until then no host
 // session is known (NO_HOST_SESSIONS), and sessions are recognised only by their session_hint.
 
 /** A host session process, as an adapter listed it. */

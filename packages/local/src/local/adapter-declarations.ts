@@ -1,7 +1,7 @@
 // What the adapters have declared in their hello (4.14 `adapter`), by host kind, kept for the
 // life of the local process: the declaration of the last adapter of each kind that connected.
 // The launcher's WakeSource reads `default_capabilities` from it for a seat with no instance
-// (4.8: 4.6 item 4 then goes by the host's defaults); B6 reads the rest.
+// (4.8: 4.6 item 4 then goes by the host's defaults); the adapter interface reads the rest.
 
 import type { AdapterDeclaration, Capabilities } from "../protocol/hello.ts";
 

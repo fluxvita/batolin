@@ -156,7 +156,7 @@ describe("dispatch and usage (4.13)", () => {
     assert.equal(r.stdout, "héllo\n");
   });
 
-  // The shipped list starts empty; commands add themselves (B5c, step 2).
+  // The shipped list starts empty; commands add themselves.
   it("the shipped commands have unique names", () => {
     const names = COMMANDS.map((c) => c.name);
     assert.equal(new Set(names).size, names.length);

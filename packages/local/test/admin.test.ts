@@ -21,7 +21,15 @@ import { acquireLock } from "../src/local/lock.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { VERSION } from "../src/version.ts";
-import { alive, identity, inProcessWithStore, type RawConn, Sandbox, until } from "./helpers.ts";
+import {
+  alive,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 
@@ -344,7 +352,7 @@ describe('adapters (4.14 "谁能用")', () => {
     const { sb } = await serve(t);
     const conn = await sb.raw();
     t.after(() => conn.close());
-    await conn.hello({ client: { kind: "adapter" }, adapter: { host: "claude-code" } });
+    await conn.hello({ client: { kind: "adapter" }, adapter: testDeclaration("claude-code") });
     for (const [op, params] of [
       ["local.status", {}],
       ["local.stop", {}],

@@ -4,7 +4,7 @@ import { QUEUE_LIMITED_BY } from "../src/local/messages.ts";
 import { storeFaults } from "../src/local/store/store.ts";
 import { isCanonicalUlid } from "../src/protocol/names.ts";
 import { DEFAULT_RULES } from "../src/protocol/rules.ts";
-import { assertNotRoot, type RawConn } from "./helpers.ts";
+import { assertNotRoot, type RawConn, testDeclaration } from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -379,7 +379,7 @@ describe("the queue limit, half per sender (4.10)", () => {
     // The notice took no place in the queue: another sender still fits.
     const b = await w.seat("b");
     ok(await b.request("msg.publish", { subject: "seat.dev", body: "x" }));
-    // Only what will still be sent counts (4.10 as of !41): confirmed, handed, unconfirmed and
+    // Only what will still be sent counts (4.10): confirmed, handed, unconfirmed and
     // stopped-failed deliveries leave the count; each one frees a's half again.
     const db = (w.store as unknown as { db: import("node:sqlite").DatabaseSync }).db;
     const mark = (stage: string) =>
@@ -764,7 +764,7 @@ describe("host tags (4.6, 4.14)", () => {
     const w = await world(t);
     await w.open({
       client: { kind: "adapter" },
-      adapter: { host: "a", host_tags: ["<x-tag", "<y"] },
+      adapter: testDeclaration("a", { host_tags: ["<x-tag", "<y"] }),
     });
     assert.deepEqual(w.store.messaging.hostTags(), ["<x-tag", "<y"]);
     w.store.messaging.addHostTags(["<y", "<z", ""]);

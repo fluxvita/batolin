@@ -317,7 +317,7 @@ describe("hand-over semantics (4.6, 4.14)", () => {
     assert.equal(w.store.messaging.delivery(taken["id"] as string, "dev")?.turnSeen, true);
     const listed = ok(await dev.request("queue.list", { seat: "dev" })) as unknown as unknown[];
     assert.deepEqual(listed, [], "handed on a host that cannot confirm: not listed");
-    // A pushed delivery (B6) with no turn seen yet: the next turn start finishes it.
+    // A pushed delivery with no turn seen yet: the next turn start finishes it.
     const pushed = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "2" }));
     raw(w.store)
       .prepare("UPDATE deliveries SET stage = 'handed', turn_seen = 0 WHERE message_id = ?")
@@ -348,13 +348,13 @@ describe("hand-over semantics (4.6, 4.14)", () => {
   });
 
   // Fails if a turn start after a delivery was marked unconfirmed finishes it: unconfirmed is
-  // sticky; only the recipient reading it ends it (4.14 as of !57).
+  // sticky; only the recipient reading it ends it (4.14).
   it("unconfirmed stays unconfirmed through later turns; a read ends it", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev", TAKE_ALL);
     const orch = await w.seat("orch");
     const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
-    // Pushed (B6) while idle, then the adapter went away: unconfirmed.
+    // Pushed while idle, then the adapter went away: unconfirmed.
     raw(w.store)
       .prepare("UPDATE deliveries SET stage = 'unconfirmed', turn_seen = 0 WHERE message_id = ?")
       .run(m["id"] as string);
@@ -445,7 +445,7 @@ describe("inbox.ack (4.14)", () => {
 
   // Fails if an ack naming something not handed to this seat applies any part of it, or bad
   // parameters are accepted.
-  it("unknown ids are skipped and listed; the rest go through (4.14 as of !57)", async (t) => {
+  it("unknown ids are skipped and listed; the rest go through (4.14)", async (t) => {
     const { w, dev, orch, id } = await handed(t);
     const queued = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "queued" }));
     const other = ok(
@@ -469,7 +469,7 @@ describe("inbox.ack (4.14)", () => {
       w.store.events().filter((e) => e.type === "confirmed" && e.message_id === id).length,
       1,
     );
-    // Confirmed is final: a failed after it counts nothing and sends nothing back (!57).
+    // Confirmed is final: a failed after it counts nothing and sends nothing back.
     ok(await dev.request("inbox.ack", { ids: [id], stage: "failed", reason: "late" }));
     assert.equal(stageOf(w.store, id, "dev"), "confirmed");
     assert.equal(w.store.messaging.delivery(id, "dev")?.attempts, 0);
@@ -608,8 +608,8 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
     assert.equal(stageOf(w.store, m["id"], "dev"), "handed");
   });
 
-  // Fails if forming batches grows faster than the queue (once quadratic).
-  it("batching is linear in the queue", async (t) => {
+  // Fails if forming batches formats a message more than once per pass (once quadratic).
+  it("batching formats each queued message once per pass", async (t) => {
     const w = await world(t);
     await w.seat("dev", TAKE_ALL);
     const d = w.local.delivery as Delivery;
@@ -634,20 +634,19 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
           );
         }
       });
-    const time = () => {
-      const started = performance.now();
+    // Counted, not timed (timing is noisy on shared runners): a pass formats each queued
+    // message at most once, so the work grows with the queue, not with its square.
+    const formattedBy = () => {
+      const before = d.formatted;
       d.takeBatches("default", "dev", "turn_start", 1024 * 1024);
-      return performance.now() - started;
+      return d.formatted - before;
     };
     fill(400, 0);
-    time(); // warm up
-    const small = Math.max(time(), 1);
+    const small = formattedBy();
+    assert.ok(small > 0 && small <= 400, `400 queued: ${small} formatted`);
     fill(1200, 400);
-    const large = time();
-    assert.ok(
-      large / small < 10,
-      `400 → 1600 messages: ${small.toFixed(1)} ms → ${large.toFixed(1)} ms`,
-    );
+    const large = formattedBy();
+    assert.ok(large > 0 && large <= 1600, `1600 queued: ${large} formatted`);
   });
 });
 

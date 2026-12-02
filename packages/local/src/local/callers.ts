@@ -68,7 +68,7 @@ export interface CallersOptions {
   policy: NamePolicy;
   /**
    * Whether the local configuration (config.json) is invalid (4.15): a session's registration
-   * (and an adapter's claim, B6) is then refused; the operator's is not.
+   * (and an adapter's claim) is then refused; the operator's is not.
    */
   configInvalid?: () => boolean;
   /** Writes a run log event (rejected credentials). */
@@ -542,7 +542,7 @@ export class Callers {
     }
   }
 
-  /** A seat whose current instance an adapter claimed (B6 fills HostSessions). */
+  /** A seat whose current instance an adapter claimed (the adapter interface fills HostSessions). */
   private adapterManaged(seat: SeatRecord): boolean {
     const i = seat.instance;
     if (i === null || i.ended !== null || i.hostPid === null) return false;

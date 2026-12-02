@@ -1,6 +1,6 @@
 // What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say
 // about names. Callers and registration (4.1, 4.2) ask through this interface; the rules
-// (B3b) and the launcher (step 2) implement it. Until then DEFAULT_POLICY applies: what 4.5
+// and the local configuration implement it. Until then DEFAULT_POLICY applies: what 4.5
 // says holds when nothing is written.
 
 /** What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say about names. */

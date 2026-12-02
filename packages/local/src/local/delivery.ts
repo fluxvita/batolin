@@ -1,6 +1,6 @@
 // Delivery (4.6 "成批", "投递语义"; 4.14 "收件的各步", "取"): forming batches from a seat's
 // queue, inbox.take (the take path) and inbox.ack, the start of a turn, and what becomes
-// unconfirmed. The push path (adapters, `deliver` events) is B6's, through DeliveryPort.
+// unconfirmed. The push path (adapters, `deliver` events) goes through DeliveryPort, which the adapter interface implements.
 //
 // A delivery is handed over when the reply carrying it has been completely written; until then
 // it is reserved in memory, so it cannot be taken twice, and it goes back to the queue if the
@@ -39,7 +39,7 @@ export const NO_USAGE_LIMITS: UsageLimits = {
 };
 
 /**
- * The push path (4.14 `deliver` events), implemented by B6's adapter interface: hands a batch
+ * The push path (4.14 `deliver` events), implemented by the adapter interface: hands a batch
  * to the adapter serving the seat's instance; resolves with whether every byte was accepted by
  * the socket (then the batch is handed over; otherwise it goes back to the queue).
  */
@@ -108,6 +108,8 @@ export class Delivery {
   private readonly waiting = new Map<string, Set<() => void>>();
   /** After stop(): the store is closing; late callbacks (closed connections) do nothing. */
   private stopped = false;
+  /** Blocks formatted so far (diagnostics, tests: each queued message at most once per pass). */
+  formatted = 0;
   /** Shutting down: takes no longer wait. */
   private ending = false;
 
@@ -162,7 +164,7 @@ export class Delivery {
   }
 
   /**
-   * A turn started for the seat (4.14): an at: turn_start take, and from B6 the hook's or the
+   * A turn started for the seat (4.14): an at: turn_start take, and the hook's or the
    * adapter's report. What was handed before it to a host that cannot confirm (on the push
    * path; a take's are finished at once) is finished.
    */
@@ -241,6 +243,7 @@ export class Delivery {
         let stopped = false;
         for (const c of group) {
           const block = formatBlock({ message: c.message, mode }, options);
+          this.formatted++;
           if (block === null) continue; // an id that is not a ULID cannot be stored
           const size = Buffer.byteLength(JSON.stringify(block)) - 2;
           // max_bytes is at most the batch limit (checked), so this bounds the batch too.
@@ -387,10 +390,10 @@ export class Delivery {
   }
 
   /**
-   * inbox.ack (4.14 as of !57): `ids` of messages handed to this seat; `confirmed` (it entered
+   * inbox.ack (4.14): `ids` of messages handed to this seat; `confirmed` (it entered
    * the session) or `failed` (it certainly did not; `reason` goes to the run log only, never into
    * a notice). A failed one goes back to the queue; MAX_ATTEMPTS in a row stop it at `failed`,
-   * and the seat gets a notice. Only a handed delivery changes (4.14 as of !57): one in any
+   * and the seat gets a notice. Only a handed delivery changes (4.14): one in any
    * other stage (confirmed, which is final; queued or held; stopped at failed; unconfirmed) is
    * left as it is, with no error and no attempt counted. An id that is no delivery of this seat
    * on this line (expired and removed, never existed, someone else's) is skipped and listed in
@@ -401,7 +404,7 @@ export class Delivery {
     if (caller.kind !== "seat") {
       throw new ProtocolError(
         "not_allowed",
-        "only a seat acknowledges its deliveries (an adapter's comes with B6)",
+        "only a seat acknowledges its deliveries (an adapter's comes with the adapter interface)",
       );
     }
     const p = ctx.request.frame;

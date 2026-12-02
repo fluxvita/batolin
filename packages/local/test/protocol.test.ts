@@ -22,6 +22,7 @@ import {
   removeTree,
   Sandbox,
   sleep,
+  testDeclaration,
   until,
 } from "./helpers.ts";
 
@@ -117,7 +118,7 @@ describe("hello (4.14, version and handshake)", () => {
     ["an unknown credential", { credential: "c" }, "bad_credential", /credential is not valid/],
     [
       "an adapter with a credential",
-      { client: { kind: "adapter" }, adapter: { host: "claude-code" }, credential: "c" },
+      { client: { kind: "adapter" }, adapter: testDeclaration("claude-code"), credential: "c" },
       "bad_request",
       /cannot carry a credential/,
     ],
@@ -131,14 +132,20 @@ describe("hello (4.14, version and handshake)", () => {
       "an adapter whose session_env is not within session_only_env",
       {
         client: { kind: "adapter" },
-        adapter: { host: "claude-code", session_env: ["A", "B"], session_only_env: ["A"] },
+        adapter: testDeclaration("claude-code", {
+          session_env: ["A", "B"],
+          session_only_env: ["A"],
+        }),
       },
       "bad_request",
-      /session_env has B/,
+      /session_env has "B"/,
     ],
     [
       "an adapter with a malformed session_only_env",
-      { client: { kind: "adapter" }, adapter: { host: "claude-code", session_only_env: [1] } },
+      {
+        client: { kind: "adapter" },
+        adapter: { ...testDeclaration("claude-code"), session_only_env: [1] },
+      },
       "bad_request",
       /session_only_env/,
     ],
@@ -147,7 +154,7 @@ describe("hello (4.14, version and handshake)", () => {
       {
         client: { kind: "adapter" },
         adapter: {
-          host: "claude-code",
+          ...testDeclaration("claude-code"),
           default_capabilities: { push: ["now", "later"], take: [], confirms: false },
         },
       },
