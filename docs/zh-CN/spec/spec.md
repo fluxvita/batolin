@@ -755,7 +755,7 @@ flowchart LR
 
 **请求**
 
-「谁能用」一列：席位（S）、来源（R）、未认领的会话（U）、操作者（O）、适配器（A）。管理席位的额外范围见 4.9、4.13。会话调用时的收紧（4.13）由本机进程执行：S 调用 `queue.list`、`log.*` 时别的席位的消息只给信封、自己席位的给正文；U 调用这两个和 `msg.get`、`msg.recent` 时一律只给信封。
+「谁能用」一列：席位（S）、来源（R）、未认领的会话（U）、操作者（O）、适配器（A）。管理席位的额外范围见 4.9、4.13。会话调用时的收紧（4.13）由本机进程执行：S 调用 `queue.list`、`log.*` 时别的席位的消息只给信封、自己席位的给正文；U 调用这两个和 `msg.get`、`msg.recent` 时一律只给信封。「只给信封」的消息对象只有这些字段：`id`、`line`、`ts`、`subject`、`from`、`origin`、`deliver`、`reply_to`、`redelivered`；去掉 `body`，以及同样可能带着外部内容的 `refs`、`author`、`dedup_key`，和文本形式（4.6 的取回）一致。
 
 | 请求 | 谁能用 | 参数 | 结果 | 见 |
 |---|---|---|---|---|
@@ -780,7 +780,7 @@ flowchart LR
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | — | 4.2 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，宿主给得出确认、还在等确认）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。给不出确认的宿主上，交出去而没有标为未确认的消息已经结束，不列出 | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
-| `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件，带一个运行记录事件 | 4.12 |
+| `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
