@@ -1,4 +1,4 @@
-// Entry point of the Claude Code adapter. The local process starts it (broker B6); until then it
+// Entry point of the Claude Code adapter. The local process is to start it (4.14); until then it
 // is run directly:
 //
 //   node packages/local/src/adapters/claude-code/main.ts

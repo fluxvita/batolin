@@ -58,7 +58,7 @@ function idle(t: TestContext): NodeJS.ProcessEnv & { socket: string } {
 }
 
 describe("batolin help", () => {
-  // Fails if a C1 command is missing from the list.
+  // Fails if one of these commands is missing from the list.
   it("lists the commands", async () => {
     const r = await run(["help"], {});
     for (const name of [

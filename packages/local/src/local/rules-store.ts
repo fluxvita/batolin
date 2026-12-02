@@ -3,7 +3,7 @@
 // at once, the three file states, the record of which files were ever adopted, and the last
 // valid version kept in memory when a file breaks while running. On top of the pure rules
 // (protocol/rules.ts) it answers the questions the rest of the local process asks, including
-// the NamePolicy that B4 leaves for it.
+// the NamePolicy the callers ask (policy.ts).
 
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -127,7 +127,7 @@ export interface FilesEvent {
   reason: "adopted" | "stale" | "invalid" | "conflict" | "forgotten";
 }
 
-/** B4's interface (src/local/policy.ts there): names sessions may take, sources listed. */
+/** The callers' interface (src/local/policy.ts): names sessions may take, sources listed. */
 export interface NamePolicy {
   nameAllowed(line: string, name: string): boolean;
   isDeclared(line: string, name: string): boolean;
@@ -630,7 +630,7 @@ export class RulesStore {
     return this.directory().state === "invalid";
   }
 
-  /** The NamePolicy B4 asks (4.1, 4.2, 4.15). */
+  /** The NamePolicy the callers ask (4.1, 4.2, 4.15). */
   readonly policy: NamePolicy = {
     // The rules file only. An invalid local configuration is for the caller to act on through
     // configInvalid(): sessions and adapters are refused then, the operator is not (4.15).

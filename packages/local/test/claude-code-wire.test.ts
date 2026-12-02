@@ -1,7 +1,6 @@
-// The adapter and the hook on top of the protocol client, against a real local process (B1).
-// The B1 local process identifies every connection as an operator and refuses an adapter hello
-// with `not_allowed`; it has no adapter.attach. What can be tested now is tested here; the attach
-// tests wait for B6 and are skipped below, saying so.
+// The adapter and the hook on top of the protocol client, against a real local process. The
+// local process does not serve adapter.attach and the adapter's requests yet: what can be tested
+// now is tested here, and the rest is skipped below, saying so.
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -88,7 +87,7 @@ after(() => removeTree(NODE_ONLY_PATH));
 test("the adapter connects without autospawning and is identified as the adapter", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello(); // starts a local process
-  // Since B4 the local process identifies adapter connections (4.14); adapter.attach comes in B6.
+  // The local process identifies adapter connections (4.14); adapter.attach is not served yet.
   const link = await connectAdapter(hello(), { home: sb.home });
   t.after(() => link.close());
   await assert.rejects(
@@ -112,8 +111,8 @@ test("the adapter never starts the local process", async (t) => {
   assert.throws(() => statSync(missing));
 });
 
-test.skip("adapter.attach: events reach the loop, and the stream ending closes the link (waits for B6: the B1 local process refuses an adapter hello and has no adapter.attach)", () => {});
-test.skip("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ack) over a real connection (waits for B6, as above)", () => {});
+test.skip("adapter.attach: events reach the loop, and the stream ending closes the link (waits for the local process to serve adapter.attach)", () => {});
+test.skip("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ack) over a real connection (waits for the local process to serve them)", () => {});
 
 // ---- the hook's exchange ----
 
@@ -140,7 +139,7 @@ test("the hook's exchange sends hello and the requests in order over one connect
   const env = { CLAUDE_CODE_SESSION_ID: SESSION };
   const replies = await clientExchange({ home: sb.home })(plan(env), 2000);
   assert.deepEqual(replies, [
-    { ok: true, result: {} }, // B1 replies {} for a handler that returns null
+    { ok: true, result: {} }, // the local process replies {} for a handler that returns null
     { ok: true, result: { batches: [batch], next: null } },
   ]);
   assert.deepEqual(
@@ -153,7 +152,7 @@ test("the hook's exchange sends hello and the requests in order over one connect
 test("the hook's exchange: an error reply is a reply; a refused hello rejects", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello();
-  // seat.report is not served yet (unknown_op); inbox.take is (B5), and refuses a caller
+  // seat.report is not served yet (unknown_op); inbox.take is, and refuses a caller
   // that is not a seat: both come back as replies.
   const replies = await clientExchange({ home: sb.home })(
     plan({ CLAUDE_CODE_SESSION_ID: SESSION }),
@@ -163,7 +162,8 @@ test("the hook's exchange: an error reply is a reply; a refused hello rejects", 
     replies.map((r) => (r.ok ? "ok" : r.code)),
     ["unknown_op", "not_allowed"],
   );
-  // A credential is refused by B1: the exchange rejects (runHook stays silent).
+  // A credential the local process does not know is refused: the exchange rejects (runHook stays
+  // silent).
   await assert.rejects(
     clientExchange({ home: sb.home })(plan({ BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" }), 2000),
   );
@@ -367,7 +367,7 @@ test("the settings file is refused outside the data directory, and in an unsafe 
   assert.deepEqual(readdirSync(open), []);
 });
 
-test("a FIFO at the settings path neither blocks the event loop nor survives the write (needs O_NONBLOCK in openOwnFile, !12)", async (t) => {
+test("a FIFO at the settings path neither blocks the event loop nor survives the write (needs O_NONBLOCK in openOwnFile)", async (t) => {
   const home = tempHome(t);
   const path = hookSettingsPath(home);
   execFileSync("mkfifo", [path]);
@@ -454,7 +454,7 @@ test("the adapter's entry point starts, keeps retrying while attach is not imple
   await sb.hello();
   const p = run(ADAPTER_MAIN, { [HOME_ENV]: sb.home, HOME: sb.home, PATH: NODE_ONLY_PATH });
   t.after(() => p.kill());
-  // It connects, adapter.attach is not there yet (B6), and it backs off; no local process is
+  // It connects, adapter.attach is not served yet, and it backs off; no local process is
   // started anew. Wait for that log line rather than a fixed time: SIGTERM before the entry
   // point installed its handler would kill it outright (as on a loaded CI runner).
   await until(() => /unknown request "adapter\.attach"/.test(p.stderr()), 15000);

@@ -1,7 +1,7 @@
 // The launcher's driver (specification 4.8, 4.14): feeds the planner from the local
 // configuration, the rules, the store and the adapters, carries its actions out through the
 // adapter interface, and records what happens to every launch. The adapter side of the
-// interface (B6) and the identities' launch credentials (B4b) are injected.
+// interface and the identities' launch credentials are injected.
 //
 // Planning runs when the launcher starts, on a timer (launcher.recheck_seconds, and sooner when
 // a backoff or a limit ends), when an adapter reports a result, and on poke() (a change of the
@@ -24,7 +24,7 @@ import {
 } from "./plan.ts";
 import { type LauncherView, launcherView } from "./view.ts";
 
-// ---- the adapter interface (B6 implements it) ----
+// ---- the adapter interface (the local process's side of the adapters implements it) ----
 
 /** 4.14's `launch` event, without the stream: `start.env` is assembled (4.11). */
 export interface LaunchEvent {
@@ -42,16 +42,16 @@ export interface LaunchEvent {
   resume: string | null;
 }
 
-/** An instance to stop; B6 adds session_id, pid and host_env (4.14 `stop`). */
+/** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
 export interface InstanceRef {
   line: string;
   seat: string;
   instance: string;
 }
 
-/** What the local process asks of the adapters (B6). */
+/** What the local process asks of the adapters. */
 export interface AdapterPort {
-  /** Whether an adapter of this host kind is online (B4's adapter slots). */
+  /** Whether an adapter of this host kind is online (the callers' adapter slots). */
   online(kind: string): boolean;
   /** Pushes a `launch` event to the adapter of this kind. */
   launch(kind: string, event: LaunchEvent): void;
@@ -60,7 +60,7 @@ export interface AdapterPort {
 }
 
 /**
- * No adapter online for any host (until B6 provides the adapters' side): declared seats are
+ * No adapter online for any host (until the adapters' side is wired in): declared seats are
  * reported with no_adapter, and nothing is launched or stopped.
  */
 export const NO_ADAPTERS: AdapterPort = {
@@ -82,9 +82,9 @@ export interface StartedReport {
   capabilities?: { push: string[]; take: string[]; confirms: boolean };
 }
 
-/** What the adapters report back (B6 calls these on the launcher). */
+/** What the adapters report back (the adapters' side calls these on the launcher). */
 export interface AdapterListener {
-  /** 4.14 `adapter.started`. Throws when the launch cannot be bound (B4b refuses it). */
+  /** 4.14 `adapter.started`. Throws when the launch cannot be bound (the identities refuse it). */
   started(report: StartedReport): { instance: string };
   /** 4.14 `adapter.failed`. */
   failed(report: { launch: string; reason: string }): void;
@@ -94,7 +94,7 @@ export interface AdapterListener {
   adapterGone(kind: string): void;
 }
 
-/** The identities' launch credentials (B4b, store.identities), with the semantics !26 settled. */
+/** The identities' launch credentials (store.identities). */
 export interface LaunchCredentials {
   /**
    * A fresh start returns a new credential (the seat's earlier ones are revoked); a resume
@@ -123,13 +123,13 @@ export interface LaunchCredentials {
   ): { instance: string };
   /**
    * `failed` revokes a fresh start's credential; `timeout` and `adapter_gone` leave the launch
-   * orphaned (an adapter claiming the instance later binds it, B6). A failed resume leaves the
+   * orphaned (an adapter claiming the instance later binds it). A failed resume leaves the
    * session's previous started launch, and its credential, in effect.
    */
   failLaunch(launch: string, reason: "failed" | "timeout" | "adapter_gone"): void;
 }
 
-/** Whether a seat's synthesized state is idle (4.7; B6). Default: never, so nothing is stopped. */
+/** Whether a seat's synthesized state is idle (4.7). Default: never, so nothing is stopped. */
 export interface IdleSource {
   isIdle(line: string, seat: string): boolean;
 }
@@ -144,7 +144,7 @@ export interface Usage {
   chargeStart(line: string, seat: string): void;
 }
 
-/** An instance on a declared seat that batolin did not start (a claimed session; B6). */
+/** An instance on a declared seat that batolin did not start (a claimed session). */
 export interface ClaimedInstances {
   current(line: string, seat: string): string | null;
 }
@@ -212,7 +212,7 @@ export class Launcher implements AdapterListener {
   private readonly timers: Timers;
   private readonly random: () => number;
   private readonly log: (line: string) => void;
-  /** The current report for each seat (M3's state object reads it). */
+  /** The current report for each seat (the state object's `launcher`, through view()). */
   private readonly reports = new Map<string, Reason>();
   /**
    * The stops this process has pushed, by launch handle, with the host kind. A stop recorded but
@@ -249,7 +249,7 @@ export class Launcher implements AdapterListener {
   /**
    * Starts planning. Launches an earlier local process left without a result are failures: no
    * adapter will report them to this one (an adapter that claims the instance later binds the
-   * orphaned launch, B6).
+   * orphaned launch).
    */
   start(): void {
     this.stopped = false;
@@ -306,7 +306,7 @@ export class Launcher implements AdapterListener {
     return launcherView(failed ?? this.reason(line, seat));
   }
 
-  // ---- seat controls (the seat.stop / seat.start / seat.clear requests are M3) ----
+  // ---- seat controls (the seat.start / seat.stop / seat.clear requests, seat-control.ts) ----
 
   /** `batolin seat stop`: stops our instance and pauses automatic starts (4.8). */
   pauseSeat(line: string, seat: string): void {
@@ -337,8 +337,8 @@ export class Launcher implements AdapterListener {
     const l = this.o.records.launch(report.launch);
     if (l === null) throw new Error(`unknown launch ${report.launch}`);
     if (l.result === "started" && l.instance !== null) return { instance: l.instance };
-    // B4b decides whether the launch can still start (a late report after a timeout can, unless
-    // a newer launch was issued); its refusal reaches the adapter.
+    // The identities decide whether the launch can still start (a late report after a timeout
+    // can, unless a newer launch was issued); their refusal reaches the adapter.
     const bound = this.o.credentials.bindStarted(report.launch, {
       host: report.host,
       sessionId: report.session_id,
@@ -379,8 +379,8 @@ export class Launcher implements AdapterListener {
   exited(report: InstanceRef): void {
     const l = this.o.records.running(report.line, report.seat, report.instance);
     // Not an instance of ours, or already exited. An exit reported before the instance's started
-    // (a race in the adapter) finds no running launch either; B6 corrects it from the host's
-    // full session list, where the instance is missing.
+    // (a race in the adapter) finds no running launch either; the adapters' side corrects it from
+    // the host's full session list, where the instance is missing.
     if (l === null) return;
     const now = this.o.now();
     this.o.records.markExited(l.launch, now);

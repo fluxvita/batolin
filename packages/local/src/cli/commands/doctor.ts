@@ -1,6 +1,7 @@
 // `batolin doctor`, the local part (4.13): the data directory and endpoint pass the checks of
 // 4.2 (connecting does them), the local process answers, and the rules files and config.json.
-// The adapters' part comes with them (B6); `doctor --probe` is not here.
+// The adapters' part comes once the local process lists its adapters (local.status); `doctor
+// --probe` is not here.
 
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, UsageError } from "../command.ts";

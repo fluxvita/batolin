@@ -1,4 +1,4 @@
-// The launcher's account of a seat in the state object (4.14 "状态对象", `launcher`, !33):
+// The launcher's account of a seat in the state object (4.14 "状态对象", `launcher`):
 // every code, times as RFC 3339, durations in ms; a $sys.seat notice never carries `path`.
 
 import assert from "node:assert/strict";

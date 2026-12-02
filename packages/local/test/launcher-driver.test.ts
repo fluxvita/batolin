@@ -1,6 +1,6 @@
 // The launcher's driver (specification 4.8, 4.14): against the real local store, the real
 // configuration and rules stores over real files, a fake adapter port, fake launch credentials
-// that follow B4b's agreed semantics, and a manual clock.
+// that follow the identities' semantics, and a manual clock.
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -74,7 +74,7 @@ class FakeAdapters implements AdapterPort {
 }
 
 /**
- * Launch credentials with the semantics !26 settled, in memory: bindStarted refuses a failed
+ * Launch credentials with the identities' semantics, in memory: bindStarted refuses a failed
  * launch (its credential revoked) and one that is not the seat's latest; a timed-out or orphaned
  * launch still binds while it is the latest.
  */
@@ -295,7 +295,7 @@ function crashLoop(w: World, l: Launcher, n: number): void {
   }
 }
 
-// Fails if a restarted local process forgets the restarts in the window (Q4) or the failed
+// Fails if a restarted local process forgets the restarts in the window or the failed
 // state, or seat clear leaves the history that would fail it again at once.
 test("the window limit survives a restart of the local process; failed persists; clear resets it", (t) => {
   const w = world(t, ONE);
@@ -415,7 +415,7 @@ test("a resume that fails: the next launch starts afresh; failures count towards
 });
 
 // Fails if a launch with no result never times out, or the timeout does not fail it through
-// the credentials (orphaning it, B4b) and the backoff.
+// the credentials (orphaning it) and the backoff.
 test("a launch with no result times out after launch_timeout_seconds", (t) => {
   const w = world(t, { ...ONE, launcher: { launch_timeout_seconds: 30 } });
   const l = w.launcher();
@@ -425,7 +425,7 @@ test("a launch with no result times out after launch_timeout_seconds", (t) => {
   w.clock.advance(1);
   assert.deepEqual(w.credentials.failures, [[first.launch, "timeout"]]);
   assert.equal(l.reason("default", "dev")?.code, "backoff");
-  // A late started for that launch is still bound while it is the latest (B4b).
+  // A late started for that launch is still bound while it is the latest.
   assert.deepEqual(startLast(w, l), { instance: "1.1" });
   w.clock.advance(BACKOFF.maxMs);
   assert.equal(w.adapters.launches.length, 1, "it runs now: no second launch");
@@ -570,7 +570,7 @@ test("seat clear inside the window: the next crash backs off instead of failing 
 });
 
 // Fails if a changed start that never comes up is launched again and again as "the first start
-// after start changed": no backoff, never failed (review of !29, finding 1).
+// after start changed": no backoff, never failed.
 test("a changed start that keeps failing backs off and fails like any other", (t) => {
   const w = world(t, ONE);
   const l = w.launcher();
@@ -592,8 +592,7 @@ test("a changed start that keeps failing backs off and fails like any other", (t
   assert.equal(w.adapters.launches.length, 1 + 1 + 5);
 });
 
-// Fails if seat stop while the launch is out leaves the instance running once it starts
-// (finding 2).
+// Fails if seat stop while the launch is out leaves the instance running once it starts.
 test("seat stop while the launch is out: the instance is stopped once it starts", (t) => {
   const w = world(t, ONE);
   const l = w.launcher();
@@ -604,7 +603,7 @@ test("seat stop while the launch is out: the instance is stopped once it starts"
 });
 
 // Fails if a stop is pushed to an offline adapter (and so lost), or a recorded stop is never
-// pushed again: after the adapter comes back, or after the local process restarts (finding 3).
+// pushed again: after the adapter comes back, or after the local process restarts.
 test("a stop is pushed while the adapter is online, and again after a restart of either", (t) => {
   const w = world(t, ONE);
   const first = w.launcher();
@@ -631,7 +630,7 @@ test("a stop is pushed while the adapter is online, and again after a restart of
 });
 
 // Fails if degraded is written again while the limit still holds, just because a plan had no
-// seat waiting on it (finding 4).
+// seat waiting on it.
 test("degraded is written once while the instance limit holds, through backoffs and swaps", (t) => {
   const w = world(t, { version: 1, seats: [seat("a"), seat("b")], launcher: { max_instances: 1 } });
   const l = w.launcher();
@@ -716,7 +715,7 @@ test("degraded launcher_starts is written once while the hour stays full", (t) =
   assert.equal(w.events().filter((e) => e.type === "degraded").length, 1);
 });
 
-// Fails if the driver does not work with the identities' real launch credentials (B4b, !26):
+// Fails if the driver does not work with the identities' real launch credentials:
 // the credential put in the environment must verify for the seat, started must bind the
 // instance to the session, a resume must carry no credential, and a superseded launch must not
 // start.
@@ -754,8 +753,8 @@ test("with the real launch credentials of the identities", (t) => {
 });
 
 // Fails if the local process does not run the launcher over its own files and store, or the
-// launcher launches anything with no adapter online (until B6), or stopping the local process
-// leaves the launcher running over a closed store.
+// launcher launches anything with no adapter online (until the adapters' side is wired in), or
+// stopping the local process leaves the launcher running over a closed store.
 test("the local process runs the launcher: with no adapter online, declared seats wait", async (t) => {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
@@ -775,8 +774,8 @@ test("the local process runs the launcher: with no adapter online, declared seat
 });
 
 // Fails if the local process's launcher does not take its launch credentials from the store's
-// identities (B4b), or its BATOLIN_SOCKET from the data directory: visible once an adapter is
-// online (B6), so checked here with one.
+// identities, or its BATOLIN_SOCKET from the data directory: visible once an adapter is
+// online, so checked here with one.
 test("the local process's launcher issues credentials from the store's identities", async (t) => {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });

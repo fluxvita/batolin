@@ -1,5 +1,5 @@
 // What the adapter's main loop needs from the outside, as interfaces: the connection to the local
-// process (wired to the protocol client after broker B1 and B6) and the host (real: host.ts).
+// process (real: the protocol client, wire.ts) and the host (real: host.ts).
 // Tests drive the loop with in-memory stand-ins of both.
 
 import type { InboxResult, WriteInboxOptions } from "./inbox.ts";
@@ -75,8 +75,7 @@ export interface Host {
 }
 
 /**
- * Writes the hook settings file into the data directory.
- * TODO: back it with the data-directory file helpers (files.ts, broker !3) once they are merged:
- * written atomically, in the checked directory, refusing links (specification 4.2).
+ * Writes the hook settings file into the data directory: atomically, in the checked directory,
+ * refusing links (specification 4.2; real: wire.ts settingsWriter).
  */
 export type WriteSettings = (path: string, content: string) => Promise<void>;

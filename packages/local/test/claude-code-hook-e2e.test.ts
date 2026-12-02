@@ -49,7 +49,7 @@ function hook(
 }
 
 /**
- * A seat batolin started, as the launcher and the adapter leave it (B4b): a launch credential
+ * A seat batolin started, as the launcher and the adapter leave it: a launch credential
  * issued, then bound to the session the adapter reported. The hook runs with the environment
  * batolin gave that instance (4.14): the flag and the credential.
  */
@@ -127,10 +127,10 @@ describe("the hook against a real local process", () => {
   });
 
   // seat.report (the hook's `observed`: turn start and end, permission mode, background tasks,
-  // and the `take` capability) is B6's. Until then the local process answers unknown_op, which
+  // and the `take` capability) is not served yet: the local process answers unknown_op, which
   // the hook ignores; once it is served, this checks the report reached the seat's state.
   it("seat.report: the turn start and end reach the seat's state", {
-    todo: "B6 serves seat.report and status.get",
+    todo: "the local process serves seat.report and status.get",
   }, async (t) => {
     const { w, env } = await instance(t);
     await hook("UserPromptSubmit", env, w.sb.home);

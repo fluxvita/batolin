@@ -1,4 +1,4 @@
-// The launcher's planner (specification 4.8, with design's decisions in !23), rule by rule.
+// The launcher's planner (specification 4.8), rule by rule.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -96,7 +96,7 @@ test("run always: an instance running or starting → nothing", () => {
   assert.equal(only([seat({ current: running({ phase: "starting" }) })]), undefined);
 });
 
-test("run manual: never started, and an instance of ours is not stopped (Q2)", () => {
+test("run manual: never started, and an instance of ours is not stopped", () => {
   assert.equal(only([seat({ spec: spec({ run: "manual", start: null }) })]), undefined);
   assert.equal(only([seat({ spec: spec({ run: "manual" }), current: running() })]), undefined);
   // It ended: not started again.
@@ -131,7 +131,7 @@ test("run on_message: waits for a wakeable message, also after an exit", () => {
     launch({ kind: "fresh" }, true),
     "a wake after a crash is a restart, under backoff",
   );
-  // Q3: temporary does not stop a wakeable message from starting it.
+  // temporary does not stop a wakeable message from starting it.
   const temp = spec({ run: "on_message", restart: "temporary" });
   assert.deepEqual(
     only([
@@ -365,7 +365,7 @@ test("resume the last session when the start is unchanged; afresh if it changed 
 
 // ---- running instances ----
 
-test("start changed while ours runs: reported, takes effect at the next start (Q1); not for others", () => {
+test("start changed while ours runs: reported, takes effect at the next start; not for others", () => {
   assert.deepEqual(only([seat({ spec: spec({ start: "start-v2" }), current: running() })]), {
     kind: "report",
     line: "default",
@@ -380,7 +380,7 @@ test("start changed while ours runs: reported, takes effect at the next start (Q
   );
 });
 
-test("no longer declared: ours is stopped once idle (Q2); someone else's never", () => {
+test("no longer declared: ours is stopped once idle; someone else's never", () => {
   assert.deepEqual(only([seat({ spec: null, current: running() })]), {
     kind: "stop",
     line: "default",
@@ -429,7 +429,7 @@ test("the start fingerprint: kind and the declared fields; env and env_pass in a
     startFingerprint("claude-code", { ...base, env: { B: "2", A: "1" }, env_pass: ["Y", "X"] }),
     fp,
   );
-  assert.notEqual(startFingerprint("dsh", base), fp, "the kind is part of it (Q5)");
+  assert.notEqual(startFingerprint("dsh", base), fp, "the kind is part of it");
   for (const change of [
     { argv: ["claude", "-v"] },
     { cwd: "/srv2" },

@@ -139,7 +139,7 @@ describe("what each does", () => {
   });
 
   // Fails if seat.clear leaves failed or the restart history (one more crash would fail the seat
-  // again at once), or the start after it counts as a restart (!30).
+  // again at once), or the start after it counts as a restart (4.8).
   it("seat.clear clears failed and the restart history; the next start is no restart", async (t) => {
     const w = await serve(t);
     const r = started(w);

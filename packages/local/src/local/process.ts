@@ -339,9 +339,9 @@ export interface Registry {
 }
 
 /**
- * The seats the rules need to know about (B3b's SeatDirectory): the seats declared in the local
- * configuration and the seats registered in the store. Its revision is the sum of the two parts'
- * revisions.
+ * The seats the rules need to know about (the rules store's SeatDirectory): the seats declared in
+ * the local configuration and the seats registered in the store. Its revision is the sum of the two
+ * parts' revisions.
  */
 export function seatDirectory(store: Store, config: { declared(): DeclaredPart }): SeatDirectory {
   const declared = config.declared();
@@ -418,7 +418,7 @@ export function fileParts(stores: {
 
 /**
  * The launcher of the local process (4.8), over the file stores and the store: launch
- * credentials from the identities (B4b), the run log, and the adapters' side, which until B6
+ * credentials from the identities, the run log, and the adapters' side, which until it is wired in
  * has no adapter online (declared seats are reported with no_adapter).
  */
 export function openLauncher(

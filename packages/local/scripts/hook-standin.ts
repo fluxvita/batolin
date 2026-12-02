@@ -1,5 +1,5 @@
-// Stand-ins for the hook probes, until the protocol client (broker B1) and the local process's
-// request handling exist. Not used by batolin itself.
+// Stand-ins for the hook probes, made before the protocol client and the local process's request
+// handling existed; the probes still use them. Not used by batolin itself.
 //
 // - standinExchange: connects to BATOLIN_SOCKET, sends hello and the requests as line-delimited
 //   JSON (4.14), collects the replies. It never starts a local process. It skips the data-directory

@@ -1,9 +1,9 @@
 // The launcher's planner (specification 4.8): from what should run, what runs, and what has
 // happened, the actions to take now. Pure: the clock and the random source are passed in, and
-// nothing is read or written. The driver (step 2, M2) feeds it and carries the actions out
+// nothing is read or written. The driver (driver.ts) feeds it and carries the actions out
 // through the adapter interface.
 //
-// The choices design settled for the launcher (!23) are each in one place, marked "Qn".
+// The choices settled for the launcher are each in one place below, under "the choices settled".
 
 // ---- inputs ----
 
@@ -23,7 +23,7 @@ export interface StartLike {
 
 /**
  * The fingerprint of a declared seat's start: whether the start "changed since the last launch"
- * (4.8). Q5: the host kind and the declared fields, env_pass by name; the values env_pass takes
+ * (4.8): the host kind and the declared fields, env_pass by name; the values env_pass takes
  * from the local process are not part of it (they follow the local process's environment).
  */
 export function startFingerprint(kind: string, start: StartLike): string {
@@ -91,7 +91,7 @@ export interface History {
   /** The last exit of our instance not followed by a launch yet. */
   lastExit: { at: number; abnormal: boolean } | null;
   /**
-   * When each restart (a launch after an abnormal exit) happened. Q4: persisted by the driver,
+   * When each restart (a launch after an abnormal exit) happened. Persisted by the driver,
    * like failed, so a local process that keeps crashing cannot reset the window.
    */
   restarts: readonly number[];
@@ -168,11 +168,11 @@ export type Reason =
   | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: number }
-  /** Q1: its declared start changed; it takes effect at the next start. */
+  /** Its declared start changed; it takes effect at the next start. */
   | { code: "start_changed" }
-  /** Q2: no longer declared; stopped once idle. */
+  /** No longer declared; stopped once idle. */
   | { code: "not_declared" }
-  /** Q2: no longer declared, waiting for it to be idle before stopping it. */
+  /** No longer declared, waiting for it to be idle before stopping it. */
   | { code: "stop_when_idle" }
   /** No longer declared, but not started by batolin: never stopped (4.8). */
   | { code: "not_ours" };
@@ -195,24 +195,25 @@ export interface Plan {
   next_at: number | null;
 }
 
-// ---- the choices design settled (!23) ----
+// ---- the choices settled (4.8) ----
 
 /**
- * Q1: our instance runs while its declared start changed: it takes effect at the next start
- * (a fresh start after a failed resume counts too); reported meanwhile.
+ * A changed start takes effect at the next start: our instance keeps running while its declared
+ * start changed (a fresh start after a failed resume counts as the next start too); reported
+ * meanwhile.
  */
 export const ON_START_CHANGED: "report" | "replace" = "report";
 
 /**
- * Q2: our instance of a seat no longer declared is stopped the next time it is idle, never in
- * the middle of a turn. One whose run became manual is not stopped: it runs on, and is not
- * started again once it ends.
+ * A seat no longer declared is stopped once idle: our instance of it is stopped the next time it
+ * is idle, never in the middle of a turn. One whose run became manual is not stopped: it runs on,
+ * and is not started again once it ends.
  */
 export const STOP_UNDECLARED_WHEN_IDLE = true;
 
 /**
- * Q3: an on_message seat is started by a wakeable message, restart temporary included:
- * temporary only means no immediate restart after an exit.
+ * `restart: temporary` does not stop a wake: an on_message seat is started by a wakeable message
+ * whatever its restart; temporary only means no immediate restart after an exit.
  */
 export const WAKE_STARTS_TEMPORARY = true;
 
@@ -220,14 +221,14 @@ export const WAKE_STARTS_TEMPORARY = true;
  * Starting an instance again after it exited counts as a restart, under backoff and the window
  * limit, whether the exit was normal or abnormal: otherwise a seat that exits normally right
  * after every start would be started again with no gap, until it spent the shared starts an hour
- * of every seat (design, !23). Not a restart: the first start, the first start after the
+ * of every seat (4.8). Not a restart: the first start, the first start after the
  * declared start changed (the last session was launched with another start), a start a person
  * asked for with `batolin seat start` (the driver clears `lastExit` then), and the exception below.
  */
 export const RESTART_AFTER_NORMAL_EXIT_COUNTS = true;
 
 /**
- * The exception (!23): an on_message seat started by a message after its previous instance
+ * The exception (4.8): an on_message seat started by a message after its previous instance
  * exited normally is not a restart. That is how on_message works, and those starts are already
  * capped by the wake limit of 4.10 (spent, it drops to passive, which starts nothing). After an
  * abnormal exit it is a restart.
@@ -313,7 +314,7 @@ export function plan(input: PlanInput): Plan {
       });
       continue;
     }
-    // Run became manual: it runs on, and is not started again once it ends (Q2).
+    // Run became manual: it runs on, and is not started again once it ends (4.8).
     if (seat.spec.run === "manual") continue;
     if (
       cur.ours &&

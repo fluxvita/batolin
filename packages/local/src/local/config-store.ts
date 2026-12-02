@@ -2,7 +2,7 @@
 // through the data-directory checks (4.2), cached by file identity, the three file states, the
 // record of adopted files (shared with the rules store), the last valid version kept in memory
 // when the file breaks while running, and the cross-file conflict with the rules. It provides
-// the declared-seat part of the SeatDirectory the rules store and B4 use.
+// the declared-seat part of the SeatDirectory the rules store and the callers use.
 //
 // Cross-file conflicts (a seat named like a source in the rules of its line) are settled by
 // which file was modified later; on a tie, and at startup, the rules file is the one not adopted

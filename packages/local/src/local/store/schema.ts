@@ -3,7 +3,7 @@
 // never edited once released.
 
 /**
- * The run log's `file` field, and `line` made optional (4.14, !25): `files` events name the
+ * The run log's `file` field, and `line` made optional (4.14): `files` events name the
  * rules file or the local configuration whose adoption state changed, and device-wide events
  * (the local configuration's `files`, the launcher limits' `degraded`) carry no line. SQLite
  * cannot drop NOT NULL in place, so the table is rebuilt, its rows and indexes kept.
@@ -72,7 +72,7 @@ const LAUNCHES = `
  * The launcher's records (4.8): each seat's control state and the single values of its history,
  * the restarts inside the backoff window (persisted so a local process that keeps crashing
  * cannot reset the window), and every launch, keyed by the launch handle the identities issue
- * (B4b). Times are Unix milliseconds.
+ * (the identities). Times are Unix milliseconds.
  */
 const LAUNCHER = `
   CREATE TABLE launcher_seats (

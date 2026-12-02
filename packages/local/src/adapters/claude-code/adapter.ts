@@ -13,7 +13,7 @@
 // adds one, `deliver` writes a batch to the instance's inbox socket (one at a time per instance),
 // `launch` starts or resumes a session, `stop` stops one.
 //
-// Account environments (4.14 "账号环境", following the specification at design/host-env, !11).
+// Account environments (4.11, 4.14 "账号环境").
 // The host keeps a session list per configuration directory (4.11). The local process passes each
 // instance's `host_env` (the `account_env` variables) in `instances`, `assigned`, `deliver` and
 // `stop`, and the set of environments to scan in `instances` and `scan`. The adapter lists once
