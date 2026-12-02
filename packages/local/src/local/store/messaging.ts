@@ -45,6 +45,19 @@ export interface Delivery extends NewDelivery {
   line: string;
   stage: Stage;
   attempts: number;
+  /** The mode it was handed over with; null until handed. */
+  modeUsed: DeliveryMode | null;
+  /** Handed to a host that confirms: an inbox.ack decides it. */
+  awaitsAck: boolean;
+  /** A turn started after it was handed (a host that cannot confirm: finished). */
+  turnSeen: boolean;
+}
+
+/** One delivery handed over: which, and with what mode. */
+export interface Handed {
+  messageId: string;
+  seat: string;
+  mode: DeliveryMode;
 }
 
 /** A seat's queue as the share rule sees it (4.10): all of it, and the part one sender holds. */
@@ -255,6 +268,85 @@ export class Messaging {
     return rows.map(toDelivery);
   }
 
+  /**
+   * Hands deliveries over (4.14 "交出"): stage handed, with the mode used, the time, whether
+   * the host can confirm, and whether a turn is already seen (a take's are). Only deliveries
+   * still queued change; returns those that did.
+   */
+  markHanded(handed: readonly Handed[], awaitsAck: boolean, turnSeen = false): Handed[] {
+    const ts = this.ts();
+    const put = this.db.prepare(
+      `UPDATE deliveries SET stage = 'handed', mode_used = ?, handed_at = ?, awaits_ack = ?,
+         turn_seen = ?, updated = ? WHERE message_id = ? AND seat = ? AND stage = 'queued'`,
+    );
+    return handed.filter(
+      (h) =>
+        Number(
+          put.run(h.mode, ts, awaitsAck ? 1 : 0, turnSeen ? 1 : 0, ts, h.messageId, h.seat).changes,
+        ) > 0,
+    );
+  }
+
+  /**
+   * A turn started for the seat (4.14): its deliveries handed before now to a host that cannot
+   * confirm are finished. Returns how many.
+   */
+  markTurnSeen(line: string, seat: string): number {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE line = ? AND seat = ?
+             AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0`,
+        )
+        .run(this.ts(), line, seat).changes,
+    );
+  }
+
+  /**
+   * Marks unconfirmed (4.14): deliveries handed to a host that cannot confirm, with no turn
+   * seen after them; only pushed ones can be (B6). `only` limits it to those deliveries (the
+   * instance or the adapter went away); without it, all of them (the local process
+   * restarted). Returns those marked.
+   */
+  markUnconfirmed(only?: readonly { messageId: string; seat: string }[]): Delivery[] {
+    const where = "stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0";
+    const rows =
+      only === undefined
+        ? (this.db.prepare(`SELECT * FROM deliveries WHERE ${where}`).all() as Record<
+            string,
+            string | number
+          >[])
+        : only.flatMap(
+            (k) =>
+              this.db
+                .prepare(`SELECT * FROM deliveries WHERE message_id = ? AND seat = ? AND ${where}`)
+                .all(k.messageId, k.seat) as Record<string, string | number>[],
+          );
+    const put = this.db.prepare(
+      "UPDATE deliveries SET stage = 'unconfirmed', updated = ? WHERE message_id = ? AND seat = ?",
+    );
+    const ts = this.ts();
+    for (const r of rows) put.run(ts, r["message_id"] as string, r["seat"] as string);
+    return rows.map(toDelivery);
+  }
+
+  /**
+   * An inbox.ack of `failed` (4.14): back to the queue with one more attempt, or stopped at
+   * `failed` once `limit` attempts in a row have failed. Returns the new stage.
+   */
+  failAttempt(messageId: string, seat: string, limit: number): "queued" | "failed" {
+    const d = this.delivery(messageId, seat);
+    const attempts = (d?.attempts ?? 0) + 1;
+    const stage = attempts >= limit ? "failed" : "queued";
+    this.db
+      .prepare(
+        `UPDATE deliveries SET stage = ?, attempts = ?, mode_used = NULL, handed_at = NULL,
+           awaits_ack = 0, updated = ? WHERE message_id = ? AND seat = ?`,
+      )
+      .run(stage, attempts, this.ts(), messageId, seat);
+    return stage;
+  }
+
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----
 
   /** The union of every host tag an adapter has declared, kept across restarts. */
@@ -270,8 +362,11 @@ export class Messaging {
   }
 }
 
-function toDelivery(r: Record<string, string | number>): Delivery {
+function toDelivery(r: Record<string, string | number | null>): Delivery {
   return {
+    modeUsed: (r["mode_used"] as DeliveryMode | null) ?? null,
+    awaitsAck: r["awaits_ack"] === 1,
+    turnSeen: r["turn_seen"] === 1,
     messageId: r["message_id"] as string,
     line: r["line"] as string,
     seat: r["seat"] as string,

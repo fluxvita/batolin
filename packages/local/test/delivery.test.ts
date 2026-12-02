@@ -1,0 +1,651 @@
+import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import { Written } from "../src/local/connections.ts";
+import { Delivery, MAX_ATTEMPTS, type UsageLimits } from "../src/local/delivery.ts";
+import { LocalProcess } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { LocalLog } from "../src/log.ts";
+import type { Capabilities } from "../src/protocol/hello.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  sleep,
+  until,
+} from "./helpers.ts";
+import { code, GH, ok, world } from "./world.ts";
+
+assertNotRoot();
+
+// Delivery (4.6 "成批", "投递语义"; 4.14 "收件的各步", "取"): batches on the take path,
+// inbox.take handing over when its reply is written, inbox.ack, the start of a turn, and what
+// becomes unconfirmed.
+
+const raw = (store: Store) => (store as unknown as { db: DatabaseSync }).db;
+const TAKE_ALL: Capabilities = { push: [], take: ["now", "turn", "passive"], confirms: false };
+
+interface TakeResult {
+  batches: { ids: string[]; mode: string; text: string }[];
+  more: boolean;
+}
+
+const take = async (conn: RawConn, params: Record<string, unknown>) =>
+  ok(await conn.request("inbox.take", params)) as unknown as TakeResult;
+
+const stageOf = (store: Store, id: unknown, seat: string) =>
+  store.messaging.delivery(id as string, seat)?.stage;
+
+describe("the reply-written callback (connections)", () => {
+  // Fails if a Written result does not report true once its reply is written, or does not
+  // report false when the connection goes before the reply could be written.
+  it("written(true) once sent; written(false) when the connection goes first", async (t) => {
+    const sb = new Sandbox(t);
+    const outcomes: boolean[] = [];
+    const big = "x".repeat(8 * 1024 * 1024);
+    const local = inProcessWithStore(t, sb, {
+      requests: [
+        ["test.small", () => new Written({ n: 1 }, (ok) => outcomes.push(ok))],
+        ["test.big", () => new Written({ big }, (ok) => outcomes.push(ok))],
+        [
+          "test.late",
+          async () => {
+            await sleep(300);
+            return new Written({ late: true }, (ok) => outcomes.push(ok));
+          },
+        ],
+      ],
+    });
+    await local.start(identity(sb.home));
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.helloReply();
+    assert.deepEqual((await conn.request("test.small"))["result"], { n: 1 });
+    await until(() => outcomes.length === 1, 3000);
+    assert.deepEqual(outcomes, [true]);
+    // A reader that stops reading and goes away: the reply never makes it out.
+    const slow = await sb.raw();
+    await slow.helloReply();
+    slow.socket.pause();
+    slow.write(`${JSON.stringify({ id: "b", op: "test.big" })}\n`);
+    await sleep(200);
+    slow.close();
+    await until(() => outcomes.length === 2, 5000);
+    assert.deepEqual(outcomes, [true, false]);
+    // The connection gone before the handler even returned.
+    const gone = await sb.raw();
+    await gone.helloReply();
+    gone.write(`${JSON.stringify({ id: "l", op: "test.late" })}\n`);
+    await sleep(50);
+    gone.close();
+    await until(() => outcomes.length === 3, 5000);
+    assert.deepEqual(outcomes, [true, false, false]);
+  });
+});
+
+describe("inbox.take (4.14)", () => {
+  // Fails if a take at turn_start does not return what can go now as 4.6 batches, hand it over
+  // (stage, mode used, a run log entry) only once written, or hands anything over twice.
+  it("turn_start: the batches, handed over once", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const a = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "one" }));
+    const b = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "two", deliver: "passive" }),
+    );
+    const r = await take(dev, { at: "turn_start" });
+    assert.equal(r.more, false);
+    assert.deepEqual(
+      r.batches.map((x) => [x.mode, x.ids]),
+      [
+        ["turn", [a["id"]]],
+        ["passive", [b["id"]]],
+      ],
+      "now goes as turn on the take path; one mode per batch",
+    );
+    assert.match(r.batches[0]?.text ?? "", /^batolin: 1 message for seat dev on line default\n\n/);
+    assert.match(r.batches[0]?.text ?? "", /^deliver: turn$/m);
+    await until(() => stageOf(w.store, a["id"], "dev") === "handed", 3000);
+    const row = w.store.messaging.delivery(a["id"] as string, "dev");
+    assert.equal(row?.modeUsed, "turn");
+    assert.equal(row?.awaitsAck, false);
+    assert.ok(
+      w.store
+        .events()
+        .some((e) => e.type === "handed" && e.message_id === a["id"] && e.mode === "turn"),
+    );
+    assert.deepEqual((await take(dev, { at: "turn_start" })).batches, [], "never twice");
+    // Two takes in a row, the second before the first's reply is written: no overlap.
+    for (let n = 0; n < 5; n++)
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body: `${n}` }));
+    dev.write(
+      `${JSON.stringify({ id: "x1", op: "inbox.take", at: "turn_start" })}\n${JSON.stringify({ id: "x2", op: "inbox.take", at: "turn_start" })}\n`,
+    );
+    const ids = async (id: string) =>
+      ((await dev.next((f) => f["id"] === id))["result"] as TakeResult).batches.flatMap(
+        (x) => x.ids,
+      );
+    const one = await ids("x1");
+    const two = await ids("x2");
+    assert.equal(one.length + two.length, 5);
+    assert.deepEqual(
+      one.filter((i) => two.includes(i)),
+      [],
+    );
+  });
+
+  // Fails if the mode ignores the taker's capabilities or the ceiling, or hold goes out.
+  it("the mode: the take capabilities under the ceiling; hold stays", async (t) => {
+    const w = await world(t);
+    const passive = await w.seat("passive", { push: [], take: ["passive"], confirms: false });
+    const none = await w.seat("none", { push: [], take: [], confirms: false });
+    const orch = await w.seat("orch");
+    ok(await orch.request("msg.publish", { subject: "seat.passive", body: "x" }));
+    ok(await orch.request("msg.publish", { subject: "seat.none", body: "x" }));
+    assert.deepEqual(
+      (await take(passive, { at: "turn_start" })).batches.map((b) => b.mode),
+      ["passive"],
+    );
+    const nothing = await take(none, { at: "turn_start" });
+    assert.deepEqual(nothing, { batches: [], more: false }, "hold never goes out");
+    ok(await passive.request("cap.set", { subject: "seat.passive", deliver: "hold" }));
+    ok(await orch.request("msg.publish", { subject: "seat.passive", body: "y" }));
+    assert.deepEqual((await take(passive, { at: "turn_start" })).batches, []);
+  });
+
+  // Fails if external messages share a batch with others, a batch passes the batch limit, the
+  // total passes max_bytes, or `more` does not say what is left.
+  it("batches: external apart, the batch limit, max_bytes and more", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const gh = await w.source("gh");
+    ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+    ok(await dev.request("cap.set", { subject: "t.gh.>", deliver: "turn" }));
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "from orch" }));
+    ok(
+      await gh.request("msg.publish", {
+        subject: "t.gh.a.b",
+        body: "from gh",
+        dedup_key: "1",
+        deliver: "turn",
+      }),
+    );
+    const r = await take(dev, { at: "turn_start" });
+    assert.equal(r.batches.length, 2);
+    for (const b of r.batches) {
+      const origins = new Set([...b.text.matchAll(/^origin: (\w+)$/gm)].map((m) => m[1]));
+      assert.equal(origins.size, 1, b.text);
+    }
+    // Many messages: each batch within 1 MiB, the whole reply within max_bytes.
+    const body = "y".repeat(5000);
+    for (let n = 0; n < 250; n++)
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body }));
+    const big = await take(dev, { at: "turn_start" });
+    assert.equal(big.more, true);
+    let total = 0;
+    for (const b of big.batches) {
+      const size = Buffer.byteLength(JSON.stringify(b));
+      assert.ok(size <= 1024 * 1024, String(size));
+      total += size;
+    }
+    assert.ok(total <= 1024 * 1024);
+    const small = await take(dev, { at: "turn_start", max_bytes: 20000 });
+    assert.ok(small.batches.flatMap((b) => b.ids).length >= 1);
+    assert.equal(small.more, true);
+    let left = true;
+    let rounds = 0;
+    while (left && rounds++ < 10) left = (await take(dev, { at: "turn_start" })).more;
+    assert.equal(left, false, "more turns false once everything went");
+  });
+
+  // Fails if idle returns without a wakeable message, does not bring the passive ones along,
+  // or does not wake up when one arrives within wait_ms.
+  it("idle: only when something can wake the session; waits for it", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const p = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "p", deliver: "passive" }),
+    );
+    assert.deepEqual(await take(dev, { at: "idle" }), { batches: [], more: false });
+    assert.equal(stageOf(w.store, p["id"], "dev"), "queued");
+    const waiting = take(dev, { at: "idle", wait_ms: 5000 });
+    await sleep(100);
+    const wake = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "w" }));
+    const r = await waiting;
+    assert.deepEqual(
+      r.batches.map((b) => [b.mode, b.ids]),
+      [
+        ["turn", [wake["id"]]],
+        ["passive", [p["id"]]],
+      ],
+    );
+    const started = Date.now();
+    assert.deepEqual(await take(dev, { at: "idle", wait_ms: 200 }), { batches: [], more: false });
+    assert.ok(Date.now() - started >= 150);
+  });
+
+  // Fails if a take waiting at idle holds up local.stop instead of answering empty at once.
+  it("a waiting take ends when the local process is asked to stop", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const op = await w.open();
+    const started = Date.now();
+    const waiting = take(dev, { at: "idle", wait_ms: 60_000 });
+    await sleep(100);
+    ok(await op.request("local.stop"));
+    assert.deepEqual(await waiting, { batches: [], more: false });
+    assert.ok(Date.now() - started < 10_000, "not held for wait_ms");
+  });
+
+  // Fails if bad parameters are accepted, or a caller that is not a seat may take.
+  it("parameters and callers", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev");
+    for (const params of [
+      { at: "soon" },
+      { at: "idle", max_bytes: 0 },
+      { at: "idle", max_bytes: 1024 * 1024 + 1 },
+      { at: "idle", wait_ms: -1 },
+      { at: "turn_start", wait_ms: 10 },
+    ]) {
+      assert.equal(
+        code(await dev.request("inbox.take", params)),
+        "bad_request",
+        JSON.stringify(params),
+      );
+    }
+    const op = await w.open();
+    assert.equal(code(await op.request("inbox.take", { at: "idle" })), "not_allowed");
+  });
+
+  // Fails if the queue is read before the line is brought in step with changed rules.
+  it("syncs with the rules first", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const dev = await w.seat("dev", TAKE_ALL);
+    const gh = await w.source("gh");
+    ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+    ok(await gh.request("msg.publish", { subject: "t.gh.a.b", body: "x", dedup_key: "1" }));
+    w.writeRules({
+      version: 1,
+      sources: GH,
+      seats: [{ match: ["dev"], subscribe: { deny: ["t.gh.>"] } }],
+    });
+    const r = await take(dev, { at: "turn_start" });
+    assert.ok(!r.batches.some((b) => b.text.includes("subject: t.gh.a.b")));
+  });
+});
+
+describe("hand-over semantics (4.6, 4.14)", () => {
+  // Fails if a reply that is never written still hands its messages over.
+  it("a reply not written leaves everything queued", async (t) => {
+    const w = await world(t);
+    const slow = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const body = "z".repeat(5000);
+    const ids: string[] = [];
+    for (let n = 0; n < 200; n++) {
+      ids.push(
+        ok(await orch.request("msg.publish", { subject: "seat.dev", body }))["id"] as string,
+      );
+    }
+    slow.socket.pause();
+    slow.write(`${JSON.stringify({ id: "t", op: "inbox.take", at: "turn_start" })}\n`);
+    await sleep(300);
+    slow.close();
+    await sleep(300);
+    const stages = new Set(ids.map((id) => stageOf(w.store, id, "dev")));
+    // Whatever the kernel buffered may have gone out; what did not stays queued, and nothing
+    // was marked handed without its bytes being taken by the socket.
+    assert.ok(stages.has("queued"), [...stages].join(","));
+  });
+
+  // Fails if what a take hands over is not in a turn at once (4.14 as of the take ruling), a
+  // turn start does not finish an earlier pushed delivery, the taking side going away marks
+  // anything, or a confirming host's deliveries are touched.
+  it("a take's messages are in a turn at once; nothing becomes unconfirmed (4.14)", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const taken = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "1" }));
+    await take(dev, { at: "turn_start" });
+    await until(() => stageOf(w.store, taken["id"], "dev") === "handed", 3000);
+    assert.equal(w.store.messaging.delivery(taken["id"] as string, "dev")?.turnSeen, true);
+    const listed = ok(await dev.request("queue.list", { seat: "dev" })) as unknown as unknown[];
+    assert.deepEqual(listed, [], "handed on a host that cannot confirm: not listed");
+    // A pushed delivery (B6) with no turn seen yet: the next turn start finishes it.
+    const pushed = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "2" }));
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'handed', turn_seen = 0 WHERE message_id = ?")
+      .run(pushed["id"] as string);
+    await take(dev, { at: "turn_start" });
+    assert.equal(w.store.messaging.delivery(pushed["id"] as string, "dev")?.turnSeen, true);
+    // The taking side going away marks nothing (a hook connects for one take and leaves).
+    dev.close();
+    await sleep(200);
+    assert.equal(stageOf(w.store, taken["id"], "dev"), "handed");
+    // A host that confirms: handed stays handed, awaiting its ack, whatever happens.
+    const conf = await w.seat("conf", { push: [], take: ["turn", "passive"], confirms: true });
+    const c = ok(await orch.request("msg.publish", { subject: "seat.conf", body: "c" }));
+    await take(conf, { at: "turn_start" });
+    await until(() => stageOf(w.store, c["id"], "conf") === "handed", 3000);
+    const row = w.store.messaging.delivery(c["id"] as string, "conf");
+    assert.equal(row?.awaitsAck, true);
+    assert.equal(row?.turnSeen, false);
+    await take(conf, { at: "turn_start" });
+    assert.equal(
+      w.store.messaging.delivery(c["id"] as string, "conf")?.turnSeen,
+      false,
+      "a turn start does not finish what awaits an ack",
+    );
+    conf.close();
+    await sleep(200);
+    assert.equal(stageOf(w.store, c["id"], "conf"), "handed");
+  });
+
+  // Fails if a restart does not mark unconfirmed what was handed to a host that cannot confirm
+  // with no turn seen after it.
+  it("a restart marks the unseen handed deliveries unconfirmed", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const seen = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "1" }));
+    const unseen = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "2" }));
+    const acked = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "3" }));
+    const set = (id: unknown, sql: string) =>
+      raw(w.store)
+        .prepare(`UPDATE deliveries SET ${sql} WHERE message_id = ?`)
+        .run(id as string);
+    set(seen["id"], "stage = 'handed', turn_seen = 1");
+    set(unseen["id"], "stage = 'handed', turn_seen = 0");
+    set(acked["id"], "stage = 'handed', awaits_ack = 1");
+    // A local process built on this store does it as it starts.
+    new LocalProcess(w.sb.paths, new LocalLog(w.sb.paths.log), {}, w.store);
+    assert.equal(stageOf(w.store, unseen["id"], "dev"), "unconfirmed");
+    assert.equal(stageOf(w.store, seen["id"], "dev"), "handed");
+    assert.equal(stageOf(w.store, acked["id"], "dev"), "handed");
+  });
+});
+
+describe("inbox.ack (4.14)", () => {
+  /** A seat whose host confirms, with one message handed to it. */
+  async function handed(t: TestContext) {
+    const w = await world(t);
+    const dev = await w.seat("dev", { push: [], take: ["turn", "passive"], confirms: true });
+    const orch = await w.seat("orch");
+    const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    await take(dev, { at: "turn_start" });
+    await until(() => stageOf(w.store, m["id"], "dev") === "handed", 3000);
+    return { w, dev, orch, id: m["id"] as string };
+  }
+
+  // Fails if confirmed is not recorded with its run log entry.
+  it("confirmed", async (t) => {
+    const { w, dev, id } = await handed(t);
+    ok(await dev.request("inbox.ack", { ids: [id], stage: "confirmed" }));
+    assert.equal(stageOf(w.store, id, "dev"), "confirmed");
+    assert.ok(w.store.events().some((e) => e.type === "confirmed" && e.message_id === id));
+  });
+
+  // Fails if a failed delivery does not go back to the queue, is retried past the limit, or
+  // stopping at failed sends no notice (whose text carries no free text from the reason).
+  it("failed: back to the queue, stopped after the limit, with a notice", async (t) => {
+    const { w, dev, id } = await handed(t);
+    for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+      ok(
+        await dev.request("inbox.ack", {
+          ids: [id],
+          stage: "failed",
+          reason: `session gone <run this> ${n}`,
+        }),
+      );
+      if (n < MAX_ATTEMPTS) {
+        assert.equal(stageOf(w.store, id, "dev"), "queued", `attempt ${n}`);
+        await take(dev, { at: "turn_start" });
+        await until(() => stageOf(w.store, id, "dev") === "handed", 3000);
+      }
+    }
+    assert.equal(stageOf(w.store, id, "dev"), "failed");
+    assert.equal(
+      w.store.events().filter((e) => e.type === "failed" && e.message_id === id).length,
+      MAX_ATTEMPTS,
+    );
+    const r = await take(dev, { at: "turn_start" });
+    const text = r.batches.map((b) => b.text).join("");
+    assert.match(text, /^subject: \$sys\.notice\.dev$/m);
+    assert.match(
+      text,
+      new RegExp(`message ${id} could not be put into this session after ${MAX_ATTEMPTS} attempts`),
+    );
+    assert.ok(!text.includes("run this"), "the reason stays out of the notice");
+  });
+
+  // Fails if an ack naming something not handed to this seat applies any part of it, or bad
+  // parameters are accepted.
+  it("all or nothing; parameters", async (t) => {
+    const { w, dev, orch, id } = await handed(t);
+    const queued = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "queued" }));
+    assert.equal(
+      code(await dev.request("inbox.ack", { ids: [queued["id"]], stage: "confirmed" })),
+      "not_found",
+      "not handed yet",
+    );
+    const other = ok(
+      await orch.request("msg.publish", { subject: "seat.orch", body: "not dev's" }),
+    );
+    assert.equal(
+      code(await dev.request("inbox.ack", { ids: [id, other["id"]], stage: "confirmed" })),
+      "not_found",
+    );
+    assert.equal(stageOf(w.store, id, "dev"), "handed", "nothing applied");
+    for (const params of [
+      { ids: [], stage: "confirmed" },
+      { ids: [id], stage: "done" },
+      { ids: [id], stage: "failed" },
+      { ids: [id], stage: "failed", reason: "r".repeat(1025) },
+      { ids: "x", stage: "confirmed" },
+    ]) {
+      assert.equal(
+        code(await dev.request("inbox.ack", params)),
+        "bad_request",
+        JSON.stringify(params),
+      );
+    }
+    const op = await w.open();
+    assert.equal(
+      code(await op.request("inbox.ack", { ids: [id], stage: "confirmed" })),
+      "not_allowed",
+    );
+  });
+});
+
+describe("review of !48", () => {
+  const waitingSize = (w: Awaited<ReturnType<typeof world>>) =>
+    (w.local.delivery as unknown as { waiting: Map<string, Set<unknown>> }).waiting.size;
+
+  // Fails if a wait that ended leaves anything behind: a close listener on its connection
+  // (item 2), or, when that connection closes later, the removal of another wait's set
+  // (item 1: the other take would never be woken).
+  it("a finished wait leaves no listener and cannot drop another's", async (t) => {
+    const w = await world(t);
+    const a = await w.seat("dev", TAKE_ALL);
+    const b = await w.open({
+      credential: w.store.identities.issueCredential("seat", "default", "dev").credential,
+    });
+    const orch = await w.seat("orch");
+    for (let n = 0; n < 15; n++) await take(a, { at: "idle", wait_ms: 1 });
+    const conns = (
+      w.local as unknown as { net: { conns: Set<{ socket: import("node:net").Socket }> } }
+    ).net.conns;
+    const listeners = () => Math.max(...[...conns].map((c) => c.socket.listenerCount("close")));
+    assert.ok(listeners() <= 2, `close listeners: ${listeners()}`);
+    const waitingB = take(b, { at: "idle", wait_ms: 5000 });
+    await sleep(100);
+    a.close();
+    await sleep(100);
+    const started = Date.now();
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "wake" }));
+    const r = await waitingB;
+    assert.equal(r.batches.length, 1);
+    assert.ok(Date.now() - started < 1000, "woken, not timed out");
+  });
+
+  // Fails if a take whose connection closes while it waits keeps its waiter.
+  it("a connection closing while it waits removes the wait", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    dev.write(`${JSON.stringify({ id: "w", op: "inbox.take", at: "idle", wait_ms: 60_000 })}\n`);
+    await until(() => waitingSize(w) === 1, 3000);
+    dev.close();
+    await until(() => waitingSize(w) === 0, 3000);
+  });
+
+  // Fails if idle answers without a wakeable message because the wakeable one did not fit in
+  // max_bytes (item 3).
+  it("idle: a wakeable message that does not fit means nothing goes", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "w".repeat(3000) }));
+    const p = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "p", deliver: "passive" }),
+    );
+    assert.deepEqual(await take(dev, { at: "idle", max_bytes: 2500 }), {
+      batches: [],
+      more: false,
+    });
+    assert.equal(stageOf(w.store, p["id"], "dev"), "queued");
+  });
+
+  // Fails if the same id named twice counts as two failed attempts (item 6).
+  it("ack: repeated ids are one acknowledgement", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", { push: [], take: ["turn"], confirms: true });
+    const orch = await w.seat("orch");
+    const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    await take(dev, { at: "turn_start" });
+    await until(() => stageOf(w.store, m["id"], "dev") === "handed", 3000);
+    const id = m["id"] as string;
+    ok(await dev.request("inbox.ack", { ids: [id, id, id], stage: "failed", reason: "gone" }));
+    assert.equal(stageOf(w.store, id, "dev"), "queued");
+    assert.equal(w.store.messaging.delivery(id, "dev")?.attempts, 1);
+  });
+
+  // Fails if a seat of another line can acknowledge a delivery of this line's seat with the
+  // same name.
+  it("ack: a delivery of another line is not found", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", { push: [], take: ["turn"], confirms: true });
+    const orch = await w.seat("orch");
+    const m = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    await take(dev, { at: "turn_start" });
+    await until(() => stageOf(w.store, m["id"], "dev") === "handed", 3000);
+    w.store.identities.newInstance("other", "dev", "operator", TAKE_ALL, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    const elsewhere = await w.open({
+      credential: w.store.identities.issueCredential("seat", "other", "dev").credential,
+    });
+    assert.equal(
+      code(await elsewhere.request("inbox.ack", { ids: [m["id"]], stage: "confirmed" })),
+      "not_found",
+    );
+    assert.equal(stageOf(w.store, m["id"], "dev"), "handed");
+  });
+
+  // Fails if forming batches grows faster than the queue (item 7: once quadratic).
+  it("batching is linear in the queue", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", TAKE_ALL);
+    const d = w.local.delivery as Delivery;
+    const fill = (n: number, from: number) =>
+      w.store.transaction(() => {
+        for (let k = 0; k < n; k++) {
+          const id = `01K${String(from + k).padStart(23, "0")}`;
+          w.store.acceptInTransaction(
+            {
+              id,
+              line: "default",
+              ts: "2026-12-01T00:00:00.000Z",
+              subject: "seat.dev",
+              from: { kind: "system" },
+              origin: "system",
+              deliver: "now",
+              reply_to: null,
+              refs: [],
+              body: "b".repeat(300),
+            },
+            [{ seat: "dev", sender: "system", bytes: 300, ceiling: "now" }],
+          );
+        }
+      });
+    const time = () => {
+      const started = performance.now();
+      d.takeBatches("default", "dev", "turn_start", 1024 * 1024);
+      return performance.now() - started;
+    };
+    fill(400, 0);
+    time(); // warm up
+    const small = Math.max(time(), 1);
+    fill(1200, 400);
+    const large = time();
+    assert.ok(
+      large / small < 10,
+      `400 → 1600 messages: ${small.toFixed(1)} ms → ${large.toFixed(1)} ms`,
+    );
+  });
+});
+
+describe("usage limits (4.6 item 5, 4.10)", () => {
+  // Fails if the batching ignores UsageLimits.limit, or an idle take that wakes the session
+  // does not count a wake with its senders.
+  it("limit lowers the mode; an idle wake is counted", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const wakes: string[][] = [];
+    const usage: UsageLimits = {
+      limit: (_l, _s, sender, mode) => (sender === "seat:limited" ? "passive" : mode),
+      wake: (_l, _s, senders) => wakes.push([...senders]),
+    };
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({ store: w.store, messages, usage });
+    const limited = await w.seat("limited");
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "a" }));
+    ok(await limited.request("msg.publish", { subject: "seat.dev", body: "b" }));
+    const r = d.takeBatches("default", "dev", "idle", 1024 * 1024);
+    assert.deepEqual(
+      r.batches.map((b) => b.mode),
+      ["turn", "passive"],
+    );
+    assert.deepEqual(r.wakes, ["seat:orch"]);
+    void wakes;
+  });
+
+  // Fails if inbox.take at idle does not count the wake with its senders once handed over.
+  it("an idle take counts a wake", async (t) => {
+    const wakes: string[][] = [];
+    const usage: UsageLimits = {
+      limit: (_l, _s, _sender, mode) => mode,
+      wake: (_l, _s, senders) => wakes.push([...senders]),
+    };
+    const w = await world(t, { version: 1 }, { usage });
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "a" }));
+    await take(dev, { at: "idle" });
+    await until(() => wakes.length === 1, 3000);
+    assert.deepEqual(wakes, [["seat:orch"]]);
+    await take(dev, { at: "turn_start" });
+    await sleep(100);
+    assert.equal(wakes.length, 1, "turn_start is not a wake");
+  });
+});

@@ -79,22 +79,37 @@ export function formatBatch(
   items: readonly BatchItem[],
   options: FormatOptions,
 ): Batch {
-  if (!isName(seat) || !isName(line)) throw new Error(`not a seat and line: ${seat}, ${line}`);
   const blocks: string[] = [];
   const ids: string[] = [];
   const invalid: unknown[] = [];
   for (const item of items) {
-    if (!isCanonicalUlid(item.message.id)) {
+    const b = formatBlock(item, options);
+    if (b === null) {
       invalid.push(item.message.id);
       continue;
     }
-    blocks.push(block(item.message, MODES.has(item.mode) ? item.mode : null, options, false));
-    ids.push(item.message.id);
+    blocks.push(b);
+    ids.push(item.message.id as string);
   }
-  if (blocks.length === 0) return { text: null, ids, invalid };
+  return { text: joinBlocks(seat, line, blocks), ids, invalid };
+}
+
+/**
+ * One message block of a batch, with its own fresh marker (4.6); null when its id is not a
+ * canonical ULID. Batches are assembled from these with joinBlocks, so each block is
+ * formatted once however a batch grows.
+ */
+export function formatBlock(item: BatchItem, options: FormatOptions): string | null {
+  if (!isCanonicalUlid(item.message.id)) return null;
+  return block(item.message, MODES.has(item.mode) ? item.mode : null, options, false);
+}
+
+/** A batch's text from its blocks: the header, a blank line, blocks a blank line apart. */
+export function joinBlocks(seat: string, line: string, blocks: readonly string[]): string | null {
+  if (!isName(seat) || !isName(line)) throw new Error(`not a seat and line: ${seat}, ${line}`);
+  if (blocks.length === 0) return null;
   const count = blocks.length === 1 ? "1 message" : `${blocks.length} messages`;
-  const text = `batolin: ${count} for seat ${seat} on line ${line}\n\n${blocks.join("\n")}`;
-  return { text, ids, invalid };
+  return `batolin: ${count} for seat ${seat} on line ${line}\n\n${blocks.join("\n")}`;
 }
 
 /**

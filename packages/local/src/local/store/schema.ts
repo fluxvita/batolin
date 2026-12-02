@@ -171,6 +171,20 @@ const MESSAGES_BY_TIME = `
   CREATE INDEX messages_by_time ON messages (line, ts, id);
 `;
 
+/**
+ * Delivery (4.6, 4.14 "收件的各步"): per delivery, the mode actually used when it was handed
+ * over, when, whether the host could confirm then (awaits_ack: an inbox.ack decides it), and
+ * whether the start of a turn was seen after it (turn_seen: on a host that cannot confirm, a
+ * handed delivery is finished once a turn started after it; until then a restart or the
+ * taking side going away marks it unconfirmed).
+ */
+const DELIVERY = `
+  ALTER TABLE deliveries ADD COLUMN mode_used TEXT;
+  ALTER TABLE deliveries ADD COLUMN handed_at TEXT;
+  ALTER TABLE deliveries ADD COLUMN awaits_ack INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN turn_seen INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -286,6 +300,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCHER,
   MESSAGING,
   MESSAGES_BY_TIME,
+  DELIVERY,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
@@ -307,3 +322,6 @@ export const MESSAGING_INDEX = MIGRATIONS.indexOf(MESSAGING);
 
 /** The index of MESSAGES_BY_TIME in MIGRATIONS (tests build the store before it). */
 export const MESSAGES_BY_TIME_INDEX = MIGRATIONS.indexOf(MESSAGES_BY_TIME);
+
+/** The index of DELIVERY in MIGRATIONS (tests build the store before it). */
+export const DELIVERY_INDEX = MIGRATIONS.indexOf(DELIVERY);

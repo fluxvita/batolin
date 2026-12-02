@@ -209,14 +209,15 @@ export class Queries {
     const record = store.identities.seat(line, seat);
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
-    const stages: Stage[] = ["queued", "unconfirmed", "failed"];
-    if (caps?.confirms === true) stages.push("handed");
+    const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
     return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
+      // Handed to a host that cannot confirm: handing over was the last step (4.14).
+      if (d.stage === "handed" && !d.awaitsAck) return [];
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
-      const mode = currentMode(caps, d.ceiling);
+      const mode = d.modeUsed ?? currentMode(caps, d.ceiling);
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
       return [{ message: seen === "full" ? message : envelope(message), stage, mode }];

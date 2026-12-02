@@ -66,8 +66,26 @@ export interface RequestContext {
   request: Request;
 }
 
-/** Handles one request; returns its result (sent as `result`), or throws ProtocolError. */
+/**
+ * Handles one request; returns its result (sent as `result`), or throws ProtocolError. A
+ * handler that must know whether its reply reached the client returns a `Written`.
+ */
 export type RequestHandler = (ctx: RequestContext) => unknown;
+
+/**
+ * A result whose handler hears whether its reply was written out: `written(true)` once every
+ * byte of the reply frame has been accepted by the operating system's socket, `written(false)`
+ * if the connection is gone before that (or the reply could not be sent). Called exactly once.
+ * inbox.take hands messages over at that moment (4.14 "收件的各步").
+ */
+export class Written {
+  readonly result: unknown;
+  readonly written: (ok: boolean) => void;
+  constructor(result: unknown, written: (ok: boolean) => void) {
+    this.result = result;
+    this.written = written;
+  }
+}
 
 export interface StreamHandler {
   /**
@@ -295,10 +313,15 @@ export class Connections {
    * Writes a frame, applying backpressure: past READ_PAUSE_BYTES queued the connection's
    * requests stop being read until its replies drain; past WRITE_HARD_CAP_BYTES it is dropped.
    */
-  send(conn: Conn, frame: Record<string, unknown>): void {
+  send(conn: Conn, frame: Record<string, unknown>, written?: (ok: boolean) => void): void {
     const socket = conn.socket;
-    if (conn.closed || socket.destroyed || socket.writableEnded) return;
-    socket.write(encodeFrame(frame));
+    if (conn.closed || socket.destroyed || socket.writableEnded) {
+      written?.(false);
+      return;
+    }
+    // The callback runs once the operating system has taken the bytes, or with an error if the
+    // socket is destroyed first.
+    socket.write(encodeFrame(frame), written === undefined ? undefined : (err) => written(!err));
     if (socket.writableLength > WRITE_HARD_CAP_BYTES) {
       socket.destroy();
     } else if (socket.writableLength > READ_PAUSE_BYTES && conn.reading) {
@@ -520,7 +543,11 @@ export class Connections {
       } else {
         throw new ProtocolError("unknown_op", `unknown request ${JSON.stringify(op)}`);
       }
-      this.send(conn, okReply(id, result ?? {}));
+      if (result instanceof Written) {
+        this.send(conn, okReply(id, result.result ?? {}), once(result.written));
+      } else {
+        this.send(conn, okReply(id, result ?? {}));
+      }
       // Flushes events emitted while opening (an `end` included, if it ended at once).
       stream?.opened();
       if (stream === null || stream.closed) conn.pending.delete(id);
@@ -548,4 +575,14 @@ export class Connections {
     this.log.write(`internal error on ${op}: ${(err as Error).stack ?? err}`);
     return new ProtocolError("internal", "internal error");
   }
+}
+
+/** `fn`, but only its first call counts. */
+function once(fn: (ok: boolean) => void): (ok: boolean) => void {
+  let done = false;
+  return (ok) => {
+    if (done) return;
+    done = true;
+    fn(ok);
+  };
 }

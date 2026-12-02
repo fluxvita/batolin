@@ -6,14 +6,18 @@ import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
-import { fileParts, openFileStores } from "../src/local/process.ts";
+import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
 
 const RULES = "rules/default.json";
 
 /** A local process wired to its rules file, with seats and sources to connect as. */
-export async function world(t: TestContext, rules: Record<string, unknown> = { version: 1 }) {
+export async function world(
+  t: TestContext,
+  rules: Record<string, unknown> = { version: 1 },
+  extra: Partial<Registry> = {},
+) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
   let generation = 0;
@@ -27,6 +31,7 @@ export async function world(t: TestContext, rules: Record<string, unknown> = { v
   writeRules(rules);
   const local = inProcessWithStore(t, sb, (store) => ({
     ...fileParts(openFileStores(sb.home, store, () => {})),
+    ...extra,
   }));
   await local.start(identity(sb.home));
   const store = local.store;

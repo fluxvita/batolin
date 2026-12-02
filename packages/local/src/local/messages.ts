@@ -82,6 +82,8 @@ export interface DeliveryReport {
 export class Messages {
   private readonly o: MessagesOptions;
   private readonly now: () => number;
+  /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
+  onQueued: (line: string, seats: readonly string[]) => void = () => {};
   /** The rules object each line was last brought in step with (static subscriptions, tightening). */
   private readonly synced = new Map<string, Rules>();
 
@@ -239,6 +241,12 @@ export class Messages {
       throw new ProtocolError("queue_full", `every recipient's queue is full: ${why}`);
     }
     const accepted = store.accept(message, deliveries, limited);
+    if (!accepted.duplicate && deliveries.length > 0) {
+      this.onQueued(
+        line,
+        deliveries.map((d) => d.seat),
+      );
+    }
     return {
       id: accepted.id,
       duplicate: accepted.duplicate,
@@ -405,6 +413,7 @@ export class Messages {
     if (rules === null || this.synced.get(line) === rules) return;
     const store = this.o.store;
     const messaging = store.messaging;
+    const noticed: string[] = [];
     // All of it or none: the static subscriptions, the deletions, the drops, their run log
     // entries and the notices commit together, and the line counts as synced only after.
     store.transaction(() => {
@@ -440,9 +449,11 @@ export class Messages {
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
         store.acceptInTransaction(message, [delivery]);
+        noticed.push(n.seat);
       }
     });
     this.synced.set(line, rules);
+    if (noticed.length > 0) this.onQueued(line, noticed);
   }
 
   /**
@@ -452,6 +463,17 @@ export class Messages {
   sendNotice(line: string, rules: Rules, n: Notice): void {
     const { message, delivery } = this.noticeMessage(line, rules, n);
     this.o.store.accept(message, [delivery]);
+    this.onQueued(line, [n.seat]);
+  }
+
+  /**
+   * A system notice accepted inside the caller's open transaction (e.g. inbox.ack stopping a
+   * delivery at `failed`); the caller tells onQueued after its commit.
+   */
+  noticeInTransaction(line: string, n: Notice): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    const { message, delivery } = this.noticeMessage(line, rules, n);
+    this.o.store.acceptInTransaction(message, [delivery]);
   }
 
   private noticeMessage(

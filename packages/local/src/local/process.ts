@@ -24,6 +24,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
+import { Delivery, type UsageLimits } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
@@ -50,6 +51,8 @@ export class LocalProcess {
   readonly messages: Messages | null;
   /** msg.get, msg.recent, queue.list, log.* (B5); null without a store. */
   readonly queries: Queries | null;
+  /** Batches, inbox.take and inbox.ack (B5); null without a store. */
+  readonly delivery: Delivery | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -107,6 +110,21 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
           });
+    this.delivery =
+      store === null || messages === null
+        ? null
+        : new Delivery({
+            store,
+            messages,
+            ...(extra.truncateBytes === undefined ? {} : { truncateBytes: extra.truncateBytes }),
+            ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+          });
+    const delivery = this.delivery;
+    if (messages !== null && delivery !== null) {
+      messages.onQueued = (line, seats) => delivery.queued(line, seats);
+      // Handed by an earlier local process, no turn seen since: unconfirmed (4.14).
+      delivery.restarted();
+    }
     net = new Connections(
       log,
       {
@@ -141,6 +159,7 @@ export class LocalProcess {
             identities: store?.identities ?? null,
             policy: extra.policy ?? DEFAULT_POLICY,
           }),
+          ...(this.delivery?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([...(this.queries?.streams() ?? []), ...(extra.streams ?? [])]),
@@ -223,6 +242,9 @@ export class LocalProcess {
       this.stopping = (async () => {
         this.log.write("stopping on request");
         this.launcher?.stop();
+        // Takes waiting at idle answer now (empty), so they do not hold the shutdown up; what
+        // is written meanwhile is still handed over.
+        this.delivery?.endWaits();
         await this.net.shutdown();
         this.stop();
         this.resolveStopped();
@@ -235,6 +257,8 @@ export class LocalProcess {
     if (this.isStopped) return;
     this.isStopped = true;
     this.launcher?.stop();
+    // Late connection-close callbacks must not write once the store is closed.
+    this.delivery?.stop();
     // The store closes first: a client finding no socket starts another local process, which
     // must not open the store while this one has it open. The socket is removed while this
     // process still listens on it, so until then it answers and no other process can take the
@@ -264,6 +288,10 @@ export interface Registry {
   configInvalid: () => boolean;
   /** config.json's launch_timeout_seconds, in ms: how long a hello is held at most (4.14). */
   launchTimeoutMs: () => number;
+  /** config.json's delivery.truncate_bytes (4.6). */
+  truncateBytes: () => number;
+  /** The usage limits (4.10, step 2; default none). */
+  usage: UsageLimits;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
   /** The local configuration, for rules.check (4.14). */
@@ -325,7 +353,10 @@ export function openFileStores(
 export function fileParts(stores: {
   config: ConfigStore;
   rules: RulesStore;
-}): Pick<Registry, "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs"> {
+}): Pick<
+  Registry,
+  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "truncateBytes"
+> {
   const { config, rules } = stores;
   return {
     rules,
@@ -335,6 +366,8 @@ export function fileParts(stores: {
     launchTimeoutMs: () =>
       (config.view().config?.launcher.launch_timeout_seconds ??
         CONFIG_DEFAULTS.launcher.launch_timeout_seconds) * 1000,
+    truncateBytes: () =>
+      config.view().config?.delivery.truncate_bytes ?? CONFIG_DEFAULTS.delivery.truncate_bytes,
   };
 }
 
@@ -375,7 +408,7 @@ export function localParts(
   adapters: AdapterPort = NO_ADAPTERS,
 ): Pick<
   Registry,
-  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "launcher"
+  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "truncateBytes" | "launcher"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());

@@ -153,14 +153,15 @@ test("the hook's exchange sends hello and the requests in order over one connect
 test("the hook's exchange: an error reply is a reply; a refused hello rejects", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello();
-  // B1 knows neither request: unknown_op, as replies.
+  // seat.report is not served yet (unknown_op); inbox.take is (B5), and refuses a caller
+  // that is not a seat: both come back as replies.
   const replies = await clientExchange({ home: sb.home })(
     plan({ CLAUDE_CODE_SESSION_ID: SESSION }),
     2000,
   );
   assert.deepEqual(
     replies.map((r) => (r.ok ? "ok" : r.code)),
-    ["unknown_op", "unknown_op"],
+    ["unknown_op", "not_allowed"],
   );
   // A credential is refused by B1: the exchange rejects (runHook stays silent).
   await assert.rejects(

@@ -323,7 +323,8 @@ describe("queue.list (4.13, 4.14)", () => {
     for (const s of ["queued", ...stages]) ids[s] = await pub("conf");
     for (const s of stages)
       raw(w.store)
-        .prepare("UPDATE deliveries SET stage = ? WHERE message_id = ?")
+        // Handed to this host, which confirms: awaiting its ack.
+        .prepare("UPDATE deliveries SET stage = ?, awaits_ack = 1 WHERE message_id = ?")
         .run(s, ids[s] as string);
     const op = await w.open();
     const list = async (seat: string) =>
