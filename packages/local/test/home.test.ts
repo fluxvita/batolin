@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { readAcls } from "../src/acl.ts";
-import { Client, LocalUnavailable } from "../src/client.ts";
+import { LocalUnavailable } from "../src/client.ts";
 import {
   checkAncestorEntry,
   checkHome,
@@ -32,7 +32,15 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../src/home.ts";
-import { assertNotRoot, identity, inProcess, LOCAL_MAIN, removeTree, Sandbox } from "./helpers.ts";
+import {
+  assertNotRoot,
+  connect,
+  identity,
+  inProcess,
+  LOCAL_MAIN,
+  removeTree,
+  Sandbox,
+} from "./helpers.ts";
 
 assertNotRoot();
 
@@ -325,7 +333,7 @@ describe("the local process refuses an unsafe data directory", () => {
       r.stderr,
       /^batolin: refusing to start: the socket path .* over this platform's limit/,
     );
-    await assert.rejects(Client.connect(home), /over this platform's limit/);
+    await assert.rejects(connect(home), /over this platform's limit/);
     assert.equal(existsSync(home), false);
   });
 
@@ -335,7 +343,7 @@ describe("the local process refuses an unsafe data directory", () => {
     const sb = new Sandbox(t);
     chmodSync(sb.home, 0o770);
     const started = Date.now();
-    await assert.rejects(Client.connect(sb.home), (err: unknown) => {
+    await assert.rejects(connect(sb.home), (err: unknown) => {
       return err instanceof UnsafeHomeError && /has mode 0770/.test(err.message);
     });
     assert.ok(Date.now() - started < 1000, "fails fast, without waiting for a spawn");
@@ -357,7 +365,7 @@ describe("the local process refuses an unsafe data directory", () => {
     chmodSync(sb.home, 0o777);
     for (const autospawn of [true, false]) {
       await assert.rejects(
-        Client.connect(sb.home, { autospawn }),
+        connect(sb.home, { autospawn }),
         (err: unknown) => err instanceof UnsafeHomeError && /has mode 0777/.test(err.message),
       );
     }
@@ -368,7 +376,7 @@ describe("the local process refuses an unsafe data directory", () => {
   // Fails if a client without autospawn reports a missing data directory as unsafe, or creates it.
   it("a client without autospawn finds nothing running in a missing directory", async (t) => {
     const home = join(scratch(t), "missing");
-    await assert.rejects(Client.connect(home, { autospawn: false }), LocalUnavailable);
+    await assert.rejects(connect(home, { autospawn: false }), LocalUnavailable);
     assert.equal(existsSync(home), false);
   });
 

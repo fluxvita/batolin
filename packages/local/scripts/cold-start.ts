@@ -9,7 +9,7 @@ import { HOME_ENV } from "../src/home.ts";
 import { stopLocalProcess } from "../src/local/stop.ts";
 
 const RUNS = 20;
-const ping = fileURLToPath(new URL("./ping.ts", import.meta.url));
+const hello = fileURLToPath(new URL("./hello.ts", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "bl-bench-"));
 const env = { ...process.env, [HOME_ENV]: home };
 
@@ -30,13 +30,13 @@ function report(label: string, samples: number[]): void {
 }
 
 try {
-  time([ping]); // starts the local process
+  time([hello]); // starts the local process
   console.log(
     `node ${process.version}, ${process.platform}/${process.arch}; wall time of spawning a client until exit`,
   );
   report(
-    "ping (connect, hello)",
-    Array.from({ length: RUNS }, () => time([ping])),
+    "hello (connect, hello)",
+    Array.from({ length: RUNS }, () => time([hello])),
   );
   report(
     "node -e '' (baseline)",

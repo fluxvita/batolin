@@ -1,3 +1,18 @@
+// Client of the local protocol (specification 4.14). This is the library every client uses:
+// the CLI, hooks, adapters and harnesses written against it.
+//
+//   const client = await Client.connect({ client: { kind: "cli", version: VERSION } });
+//   client.caller;                       // as identified by hello
+//   const result = await client.request("status.get", { seat: "dev" });
+//   const s = await client.stream("status.follow", { seats: ["dev"] }, (event) => { … });
+//   await s.close();                     // or: await s.ended
+//   client.close();
+//
+// Errors: a request that fails rejects with RequestError (`code`, `message`, `details`); a
+// connection that cannot be made or is lost rejects with LocalUnavailable. A data directory
+// or endpoint that fails the checks of specification 4.2 rejects connect with UnsafeHomeError,
+// before anything connects.
+
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -6,153 +21,458 @@ import { fileURLToPath } from "node:url";
 import { withoutSessionVariables } from "./env.ts";
 import { checkOwnSocket, createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
 import {
-  type CheckedHome,
+  checkEndpoint,
   checkHome,
   HOME_ENV,
   type Paths,
   pathsFor,
   prepareHome,
+  resolveEndpoint,
 } from "./home.ts";
-import { encodeFrame, FrameDecoder } from "./protocol/frame.ts";
-import { type ErrorCode, PROTOCOL_VERSION } from "./protocol/placeholder.ts";
+import type { ErrorBody } from "./protocol/errors.ts";
+import { encodeFrame, FrameDecoder, parseFrame } from "./protocol/frame.ts";
+import type { AdapterDeclaration } from "./protocol/hello.ts";
+import { LIMITS, type Limits, PROTOCOL_VERSION } from "./protocol/limits.ts";
+import type { Caller } from "./protocol/wire.ts";
 
-// Replies can be large, so the client accepts frames far larger than the local process
-// accepts from clients.
-const MAX_INBOUND_FRAME_BYTES = 64 * 1024 * 1024;
 const SPAWN_WAIT_MS = 5000;
 const STALE_SPAWN_LOCK_MS = 10_000;
 
-/** The local process answered a request with an error. */
+/** A request (or hello) failed: the local process replied with an error. */
 export class RequestError extends Error {
-  readonly code: ErrorCode;
-  constructor(code: ErrorCode, message: string) {
-    super(message);
+  /** An error code of 4.14; a newer local process may send codes this client does not know. */
+  readonly code: string;
+  /** The error object's other fields (e.g. `supported` for `unsupported_version`). */
+  readonly details: Record<string, unknown>;
+  constructor(error: ErrorBody | { code: string; message: string; [k: string]: unknown }) {
+    super(error.message);
+    const { code, message: _message, ...details } = error;
     this.code = code;
+    this.details = details;
   }
 }
 
-/** The local process is not reachable (not running, or the connection dropped). */
-export class LocalUnavailable extends Error {}
+/**
+ * The operation was cancelled through its AbortSignal. `name` is `"AbortError"` (as for other
+ * cancelled operations in Node); `cause` is the signal's reason.
+ */
+export class AbortedError extends Error {
+  override readonly name = "AbortError";
+  constructor(what: string, reason: unknown) {
+    super(`${what} was aborted`, { cause: reason });
+  }
+}
 
-export type Push = Record<string, unknown> & { type: string };
-type Response = Record<string, unknown> & { ok: boolean };
+/** Options of a single request or stream. */
+export interface CallOptions {
+  /**
+   * Cancels the call while it waits for its reply. The protocol has no way to cancel one
+   * request, so aborting closes the whole connection: other calls still waiting on it reject
+   * with LocalUnavailable, and the client is unusable afterwards. A stream's signal covers
+   * opening it; once open, use close().
+   */
+  signal?: AbortSignal;
+}
 
-interface Pending {
-  resolve: (r: Response) => void;
-  reject: (e: Error) => void;
+/** The local process is not reachable: not running, or the connection was lost. */
+export class LocalUnavailable extends Error {
+  /** The error frame the local process sent before closing (e.g. `caller_changed`), if any. */
+  readonly error: ErrorBody | null;
+  constructor(message: string, error: ErrorBody | null = null) {
+    super(message);
+    this.error = error;
+  }
+}
+
+/** An event on a stream, as sent: `{event, stream, …fields}`. */
+export type StreamEvent = Record<string, unknown> & { event: string; stream: string };
+
+export interface OpenStream {
+  /** The id of the request that opened the stream. */
+  id: string;
+  /** The result of the reply that opened it. */
+  result: unknown;
+  /** Resolves when the stream ends: `end` from the local process, closed here, or connection lost. */
+  ended: Promise<{ reason: string }>;
+  /** Closes the stream (stream.close); resolves once the local process has confirmed. */
+  close(): Promise<void>;
 }
 
 export interface ConnectOptions {
-  /** Start the local process if nothing answers (default true). */
+  /** Sent as `client` in hello: `kind` (e.g. `cli`, `hook`, `adapter`, `harness`) and version. */
+  client: { kind: string; version?: string };
+  /**
+   * Data directory to use instead of looking up the endpoint. Without it the endpoint is found
+   * from `env` in the order of 4.14: BATOLIN_SOCKET, BATOLIN_HOME, `~/.batolin`.
+   */
+  home?: string;
+  /** Environment for the endpoint lookup (default `process.env`). */
+  env?: NodeJS.ProcessEnv;
+  /**
+   * Start the local process if nothing answers (default true). Only possible when the
+   * endpoint is `batolin.sock` in a data directory; a BATOLIN_SOCKET naming another file is
+   * only connected to.
+   */
   autospawn?: boolean;
+  /** Sent as `pid` (default: this process's pid; `null` to leave it out). */
+  pid?: number | null;
+  /** Sent as `session_hint`. */
+  sessionHint?: { host: string; session_id: string };
+  /**
+   * Sent as `credential`. This library does not read BATOLIN_CREDENTIAL itself: the caller
+   * (e.g. the CLI) decides to pass it.
+   */
+  credential?: string;
+  /** Sent as `line`. */
+  line?: string;
+  /** Sent as `adapter` (with `client.kind: "adapter"`). */
+  adapter?: AdapterDeclaration;
+  /**
+   * Cancels connect, including waiting for a local process to start and for the hello reply:
+   * the socket is destroyed and connect rejects with AbortedError.
+   */
+  signal?: AbortSignal;
 }
 
-/** A connection to the local process: pairs replies with requests by `rid`. */
-export class Client {
-  private readonly socket: Socket;
-  private readonly pending = new Map<number, Pending>();
-  private nextRid = 1;
-  private pushHandler: (push: Push) => void = () => {};
-  private closeHandler: () => void = () => {};
-  private closed = false;
+interface Pending {
+  resolve: (result: unknown) => void;
+  reject: (err: Error) => void;
+}
 
-  private constructor(socket: Socket) {
+interface StreamState {
+  onEvent: (event: StreamEvent) => void;
+  end: (reason: string) => void;
+}
+
+/** A connection to the local process, after hello. */
+export class Client {
+  /** The caller as hello identified it. */
+  readonly caller: Caller;
+  /** The limits the local process announced. */
+  readonly limits: Limits;
+  /** The protocol version in use. */
+  readonly version: number;
+  private readonly conn: Connection;
+
+  private constructor(conn: Connection, caller: Caller, limits: Limits, version: number) {
+    this.conn = conn;
+    this.caller = caller;
+    this.limits = limits;
+    this.version = version;
+  }
+
+  /**
+   * Connects and says hello. Rejects with UnsafeHomeError if the data directory or endpoint
+   * fails its check (nothing is connected or started then), RequestError if hello is refused
+   * (e.g. `unsupported_version`, `not_allowed`), LocalUnavailable if nothing answers.
+   */
+  static async connect(options: ConnectOptions): Promise<Client> {
+    const signal = options.signal;
+    if (signal?.aborted) throw new AbortedError("connect", signal.reason);
+    const socket = await openEndpoint(options, signal);
+    if (signal?.aborted) {
+      socket.destroy();
+      throw new AbortedError("connect", signal.reason);
+    }
+    const conn = new Connection(socket);
+    return conn.withSignal("connect", signal, () => Client.greet(conn, options));
+  }
+
+  private static async greet(conn: Connection, options: ConnectOptions): Promise<Client> {
+    const hello: Record<string, unknown> = {
+      op: "hello",
+      v: PROTOCOL_VERSION,
+      client: options.client,
+    };
+    const pid = options.pid === undefined ? process.pid : options.pid;
+    if (pid !== null) hello["pid"] = pid;
+    if (options.sessionHint !== undefined) hello["session_hint"] = options.sessionHint;
+    if (options.credential !== undefined) hello["credential"] = options.credential;
+    if (options.line !== undefined) hello["line"] = options.line;
+    if (options.adapter !== undefined) hello["adapter"] = options.adapter;
+    const reply = await conn.hello(hello);
+    const limits = readLimits(reply["limits"]);
+    const caller = reply["caller"];
+    if (
+      limits === null ||
+      typeof caller !== "object" ||
+      caller === null ||
+      typeof reply["v"] !== "number"
+    ) {
+      conn.close();
+      throw new LocalUnavailable("the local process sent a malformed hello reply");
+    }
+    conn.frameLimit = limits.frame;
+    return new Client(conn, caller as Caller, limits, reply["v"]);
+  }
+
+  /** Sends a request; resolves with its `result`. */
+  request(
+    op: string,
+    params: Record<string, unknown> = {},
+    options: CallOptions = {},
+  ): Promise<unknown> {
+    return this.conn.withSignal(op, options.signal, () => this.conn.request(op, params, null));
+  }
+
+  /**
+   * Opens a stream. `onEvent` receives every event of the stream, `lost` included, but not
+   * `end` (that resolves `ended`). Events never arrive before this resolves.
+   */
+  async stream(
+    op: string,
+    params: Record<string, unknown>,
+    onEvent: (event: StreamEvent) => void,
+    options: CallOptions = {},
+  ): Promise<OpenStream> {
+    let endStream: (reason: string) => void = () => {};
+    const ended = new Promise<{ reason: string }>((r) => {
+      endStream = (reason) => r({ reason });
+    });
+    // Events (and end) that arrive with the opening reply are held until this resolves, then
+    // delivered in order.
+    let held: (() => void)[] | null = [];
+    const later = (f: () => void) => (held === null ? f() : held.push(f));
+    const { id, result } = await this.conn.withSignal(op, options.signal, () =>
+      this.conn.openStream(op, params, {
+        onEvent: (event) => later(() => onEvent(event)),
+        end: (reason) => later(() => endStream(reason)),
+      }),
+    );
+    // setImmediate, not a microtask: the caller's await resumes first, so it has the handle
+    // before any event.
+    setImmediate(() => {
+      const fs = held ?? [];
+      held = null;
+      for (const f of fs) f();
+    });
+    return {
+      id,
+      result,
+      ended,
+      close: async () => {
+        if (!this.conn.hasStream(id)) return;
+        this.conn.dropStream(id, "closed");
+        await this.conn.request("stream.close", { stream: id }, null);
+      },
+    };
+  }
+
+  /** Runs when the connection closes; `error` is the error frame that preceded it, if any. */
+  onClose(handler: (error: ErrorBody | null) => void): void {
+    this.conn.onClose(handler);
+  }
+
+  close(): void {
+    this.conn.close();
+  }
+}
+
+/** Framing, request ids and reply pairing over one socket. */
+class Connection {
+  /** Largest frame this side may send: what hello announced (4.14's value until then). */
+  frameLimit = LIMITS.frame;
+  private readonly socket: Socket;
+  private readonly pending = new Map<string, Pending>();
+  private readonly streams = new Map<string, StreamState>();
+  private helloWaiter: Pending | null = null;
+  private nextId = 1;
+  private closed = false;
+  private lastError: ErrorBody | null = null;
+  private closeHandlers: ((error: ErrorBody | null) => void)[] = [];
+
+  constructor(socket: Socket) {
     this.socket = socket;
     const decoder = new FrameDecoder(
-      MAX_INBOUND_FRAME_BYTES,
+      LIMITS.frame,
       (frame) => this.onFrame(frame),
       () => socket.destroy(),
     );
     socket.on("data", (data) => decoder.push(data));
     socket.on("error", () => {});
-    socket.on("close", () => {
-      this.closed = true;
-      for (const p of this.pending.values())
-        p.reject(new LocalUnavailable("connection to the local process lost"));
-      this.pending.clear();
-      this.closeHandler();
-    });
+    socket.on("close", () => this.onSocketClose());
   }
 
-  /**
-   * Connects to the local process of `home` and says hello. The data directory is checked
-   * first, as the local process checks it (specification 4.2): a directory that fails is not
-   * connected to, since another user could have prepared it, socket included, to collect what
-   * clients send. Throws UnsafeHomeError then, before connecting or starting anything.
-   */
-  static async connect(home: string, options: ConnectOptions = {}): Promise<Client> {
-    let checked: CheckedHome;
-    if (options.autospawn === false) {
-      if (!existsSync(resolve(home))) {
-        throw new LocalUnavailable(`the local process is not running (no ${resolve(home)})`);
-      }
-      checked = checkHome(home);
-    } else {
-      checked = prepareHome(home);
-    }
-    const paths = pathsFor(checked.path);
-    let socket: Socket;
-    try {
-      socket = await openSocket(paths.socket);
-    } catch (err) {
-      if (err instanceof UnsafeFileError) throw err;
-      if (options.autospawn === false) {
-        throw new LocalUnavailable(
-          `the local process is not running (no answer on ${paths.socket})`,
-        );
-      }
-      socket = await spawnAndConnect(paths);
-    }
-    const client = new Client(socket);
-    // PLACEHOLDER handshake; see protocol/placeholder.ts.
-    await client.request("hello", { v: PROTOCOL_VERSION });
-    return client;
-  }
-
-  onPush(handler: (push: Push) => void): void {
-    this.pushHandler = handler;
-  }
-
-  onClose(handler: () => void): void {
-    this.closeHandler = handler;
-  }
-
-  /** Resolves with the reply, or rejects with RequestError / LocalUnavailable. */
-  request(type: string, payload: Record<string, unknown> = {}): Promise<Response> {
-    if (this.closed) {
-      return Promise.reject(new LocalUnavailable("connection to the local process lost"));
-    }
-    const rid = this.nextRid++;
+  hello(frame: Record<string, unknown>): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
-      this.pending.set(rid, { resolve, reject });
-      this.socket.write(encodeFrame({ ...payload, rid, type }));
+      this.helloWaiter = { resolve: (r) => resolve(r as Record<string, unknown>), reject };
+      this.socket.write(encodeFrame(frame));
     });
+  }
+
+  request(
+    op: string,
+    params: Record<string, unknown>,
+    stream: StreamState | null,
+  ): Promise<unknown> {
+    if (this.closed) return Promise.reject(this.unavailable());
+    const id = String(this.nextId++);
+    const frame = encodeFrame({ ...params, id, op });
+    if (Buffer.byteLength(frame) - 1 > this.frameLimit) {
+      return Promise.reject(
+        new RequestError({
+          code: "frame_too_large",
+          message: `request exceeds ${this.frameLimit} bytes`,
+        }),
+      );
+    }
+    // Registered before sending: events can follow the reply in the same read.
+    if (stream !== null) this.streams.set(id, stream);
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: (result) => resolve(stream === null ? result : { id, result }),
+        reject: (err) => {
+          this.streams.delete(id);
+          reject(err);
+        },
+      });
+      this.socket.write(frame);
+    });
+  }
+
+  openStream(
+    op: string,
+    params: Record<string, unknown>,
+    state: StreamState,
+  ): Promise<{ id: string; result: unknown }> {
+    return this.request(op, params, state) as Promise<{ id: string; result: unknown }>;
+  }
+
+  hasStream(id: string): boolean {
+    return this.streams.has(id);
+  }
+
+  dropStream(id: string, reason: string): void {
+    const s = this.streams.get(id);
+    this.streams.delete(id);
+    s?.end(reason);
+  }
+
+  onClose(handler: (error: ErrorBody | null) => void): void {
+    if (this.closed) handler(this.lastError);
+    else this.closeHandlers.push(handler);
   }
 
   close(): void {
     this.socket.end();
   }
 
-  private onFrame(frame: string): void {
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(frame) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    const rid = msg["rid"];
-    if (typeof rid === "number" && this.pending.has(rid)) {
-      const p = this.pending.get(rid) as Pending;
-      this.pending.delete(rid);
-      if (msg["ok"] === true) p.resolve(msg as Response);
-      else
-        p.reject(
-          new RequestError(msg["code"] as ErrorCode, String(msg["message"] ?? "request failed")),
-        );
-      return;
-    }
-    if (typeof msg["type"] === "string") this.pushHandler(msg as Push);
+  /**
+   * Runs `call`. If `signal` aborts before it settles, `call`'s promise rejects at once with
+   * AbortedError and the connection is destroyed (other waiting calls then reject with
+   * LocalUnavailable).
+   */
+  withSignal<T>(what: string, signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
+    if (signal === undefined) return call();
+    if (signal.aborted) return Promise.reject(new AbortedError(what, signal.reason));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new AbortedError(what, signal.reason));
+        this.socket.destroy();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      call()
+        .then(resolve, reject)
+        .finally(() => signal.removeEventListener("abort", onAbort));
+    });
   }
+
+  private unavailable(): LocalUnavailable {
+    const why = this.lastError !== null ? `: ${this.lastError.code}` : "";
+    return new LocalUnavailable(`connection to the local process lost${why}`, this.lastError);
+  }
+
+  private onFrame(text: string | null): void {
+    const frame = parseFrame(text);
+    if (frame === null) return; // not ours to answer; ignore
+    if (typeof frame["event"] === "string" && typeof frame["stream"] === "string") {
+      const s = this.streams.get(frame["stream"]);
+      if (s === undefined) return;
+      if (frame["event"] === "end") {
+        this.dropStream(frame["stream"], String(frame["reason"] ?? ""));
+      } else {
+        s.onEvent(frame as StreamEvent);
+      }
+      return;
+    }
+    const id = frame["id"];
+    const ok = frame["ok"] === true;
+    const error = (frame["error"] ?? { code: "internal", message: "malformed error" }) as ErrorBody;
+    if (this.helloWaiter !== null && id === null) {
+      const waiter = this.helloWaiter;
+      this.helloWaiter = null;
+      if (ok) waiter.resolve(frame);
+      else waiter.reject(new RequestError(error));
+      return;
+    }
+    if (typeof id === "string" && this.pending.has(id)) {
+      const p = this.pending.get(id) as Pending;
+      this.pending.delete(id);
+      if (ok) p.resolve(frame["result"]);
+      else p.reject(new RequestError(error));
+      return;
+    }
+    if (id === null && !ok) this.lastError = error; // e.g. caller_changed, frame_too_large
+  }
+
+  private onSocketClose(): void {
+    this.closed = true;
+    const err = this.unavailable();
+    this.helloWaiter?.reject(err);
+    this.helloWaiter = null;
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
+    for (const id of [...this.streams.keys()]) this.dropStream(id, "connection lost");
+    for (const h of this.closeHandlers.splice(0)) h(this.lastError);
+  }
+}
+
+/** The `limits` of a hello reply, or null if any of them is not a positive integer. */
+function readLimits(value: unknown): Limits | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0;
+  const { frame, body, batch } = v;
+  return ok(frame) && ok(body) && ok(batch) ? { frame, body, batch } : null;
+}
+
+/**
+ * Finds the endpoint, checks it (specification 4.2) and connects, starting the local process
+ * first if allowed and needed.
+ */
+async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Promise<Socket> {
+  const autospawn = options.autospawn !== false;
+  let home: string | null;
+  let socketPath: string;
+  if (options.home !== undefined) {
+    home = resolve(options.home);
+    socketPath = pathsFor(home).socket;
+  } else {
+    ({ socket: socketPath, home } = resolveEndpoint(options.env ?? process.env));
+  }
+  if (home === null) {
+    // BATOLIN_SOCKET naming another file: check its directory, connect, never spawn.
+    const real = checkEndpoint(socketPath);
+    try {
+      return await openSocket(real);
+    } catch (err) {
+      if (err instanceof UnsafeFileError) throw err;
+      throw new LocalUnavailable(`the local process is not running (no answer on ${real})`);
+    }
+  }
+  if (!autospawn && !existsSync(home)) {
+    throw new LocalUnavailable(`the local process is not running (no ${home})`);
+  }
+  const paths = pathsFor((autospawn ? prepareHome(home) : checkHome(home)).path);
+  try {
+    return await openSocket(paths.socket);
+  } catch (err) {
+    if (err instanceof UnsafeFileError) throw err;
+    if (!autospawn) {
+      throw new LocalUnavailable(`the local process is not running (no answer on ${paths.socket})`);
+    }
+  }
+  return spawnAndConnect(paths, signal);
 }
 
 /**
@@ -181,10 +501,11 @@ function openSocket(path: string): Promise<Socket> {
  * Starts a detached local process unless another client is already doing so, then waits
  * until the socket answers. `local.spawn.lock` makes concurrent callers converge on one spawn.
  */
-async function spawnAndConnect(paths: Paths): Promise<Socket> {
+async function spawnAndConnect(paths: Paths, signal?: AbortSignal): Promise<Socket> {
   const deadline = Date.now() + SPAWN_WAIT_MS;
   let spawned = false;
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     try {
       return await openSocket(paths.socket);
     } catch (err) {
@@ -202,7 +523,7 @@ async function spawnAndConnect(paths: Paths): Promise<Socket> {
         const child = startDetached(paths.home);
         spawned = true;
         try {
-          const socket = await pollSocket(paths.socket, deadline, child);
+          const socket = await pollSocket(paths.socket, deadline, child, signal);
           if (socket !== null) return socket;
         } finally {
           child.release();
@@ -216,8 +537,14 @@ async function spawnAndConnect(paths: Paths): Promise<Socket> {
   throw new LocalUnavailable(`the local process did not come up within ${SPAWN_WAIT_MS} ms`);
 }
 
-async function pollSocket(path: string, deadline: number, child: Spawned): Promise<Socket | null> {
+async function pollSocket(
+  path: string,
+  deadline: number,
+  child: Spawned,
+  signal?: AbortSignal,
+): Promise<Socket | null> {
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new AbortedError("connect", signal.reason);
     const refusal = child.refusal();
     if (refusal !== null) throw new LocalUnavailable(`the local process did not start: ${refusal}`);
     try {

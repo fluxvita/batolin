@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   appendOwnFile,
   createOwnFile,
@@ -23,6 +25,8 @@ import {
 import { assertNotRoot, removeTree } from "./helpers.ts";
 
 assertNotRoot();
+
+const PROBE = fileURLToPath(new URL("./fixtures/open-own-files.ts", import.meta.url));
 
 function scratch(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-f-")));
@@ -82,5 +86,22 @@ describe("files in the data directory", () => {
     const d = join(scratch(t), "d");
     mkdirSync(d);
     unsafe(() => readOwnFile(d), /is not a regular file/);
+  });
+
+  // Fails if a FIFO left in the data directory blocks the open (and the whole event loop)
+  // instead of being refused at once. Each probe runs in a child process with a timeout, so a
+  // blocking open is a killed child, not a hung test run.
+  it("refuses a FIFO without blocking", (t) => {
+    const dir = scratch(t);
+    for (const name of ["local.pid", "local.log", "hook-settings.json"]) {
+      const fifo = join(dir, name);
+      execFileSync("mkfifo", [fifo]);
+      const r = spawnSync(process.execPath, [PROBE, fifo], { encoding: "utf8", timeout: 5000 });
+      assert.equal(r.signal, null, `${name}: the open blocked`);
+      const out = JSON.parse(r.stdout) as Record<string, { ok?: unknown; error?: string }>;
+      assert.match(out["read"]?.error ?? "", /is not a regular file/, `${name}: read`);
+      assert.match(out["append"]?.error ?? "", /is not a regular file/, `${name}: append`);
+      assert.deepEqual(out["create"], { ok: false }, `${name}: create does not open it`);
+    }
   });
 });

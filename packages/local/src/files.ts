@@ -17,13 +17,18 @@ import { UnsafeHomeError } from "./home.ts";
 /** A file in the data directory fails the open check. */
 export class UnsafeFileError extends UnsafeHomeError {}
 
-const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_RDONLY, O_WRONLY } = constants;
+const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
 /**
  * Opens `path` without following a symbolic link and checks what was opened: a regular file
  * owned by `euid`, with one hard link. Returns the descriptor; throws UnsafeFileError (after
  * closing it) otherwise. Errors from open itself (ENOENT, EEXIST, ...) pass through, except a
  * symbolic link, which is reported as UnsafeFileError.
+ *
+ * Opened with O_NONBLOCK: a FIFO left at `path` would otherwise block the open (and with it
+ * the whole event loop) until someone opens its other end. Non-blocking, the open returns at
+ * once (or fails with ENXIO for writing with no reader) and the FIFO is refused as not a
+ * regular file. The flag changes nothing for regular files.
  */
 export function openOwnFile(
   path: string,
@@ -33,11 +38,13 @@ export function openOwnFile(
 ): number {
   let fd: number;
   try {
-    fd = openSync(path, flags | O_NOFOLLOW, mode);
+    fd = openSync(path, flags | O_NOFOLLOW | O_NONBLOCK, mode);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") {
       throw new UnsafeFileError(`${path} is a symbolic link; refusing to open it`);
     }
+    if (code === "ENXIO") throw new UnsafeFileError(`${path} is not a regular file`);
     throw err;
   }
   try {

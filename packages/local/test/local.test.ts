@@ -12,29 +12,27 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { Client, LocalUnavailable, RequestError } from "../src/client.ts";
+import { LocalUnavailable } from "../src/client.ts";
 import { checkOwnSocket, UnsafeFileError } from "../src/files.ts";
 import { stopLocalProcess } from "../src/local/stop.ts";
-import { MAX_FRAME_BYTES } from "../src/protocol/frame.ts";
 import {
   alive,
+  connect,
   environmentOf,
+  HELLO,
   LOCAL_MAIN,
   localPids,
-  PING,
   ps,
   Sandbox,
   sleep,
-  until,
 } from "./helpers.ts";
 
 describe("local process and client", () => {
   // Fails if a client does not start the local process, or the directory / socket are not owner-only.
   it("the first client starts the local process; 0700 directory, 0600 socket", async (t) => {
     const sb = new Sandbox(t);
-    const reply = await sb.ping();
-    assert.equal(reply["ok"], true);
-    assert.equal(reply["pid"], sb.localPid());
+    const reply = await sb.hello();
+    assert.deepEqual(reply["caller"], { kind: "operator", line: "default" });
     assert.ok(alive(sb.localPid()));
     assert.equal(statSync(sb.home).mode & 0o777, 0o700);
     assert.equal(statSync(sb.paths.socket).mode & 0o777, 0o600);
@@ -43,76 +41,31 @@ describe("local process and client", () => {
   // Fails if concurrent clients race into more than one local process, or any client errors.
   it("20 concurrent clients start exactly one local process", async (t) => {
     const sb = new Sandbox(t);
-    const results = await Promise.all(Array.from({ length: 20 }, () => sb.spawn(PING).done));
+    const results = await Promise.all(Array.from({ length: 20 }, () => sb.spawn(HELLO).done));
     for (const r of results) assert.equal(r.code, 0, r.stderr);
     await sleep(200); // let any losing process finish exiting
     assert.deepEqual(localPids(sb.home), [sb.localPid()]);
   });
 
-  // Fails if replies are not paired with their requests, or an error reply resolves.
-  it("pairs replies with requests and rejects error replies", async (t) => {
-    const sb = new Sandbox(t);
-    const client = await Client.connect(sb.home);
-    t.after(() => client.close());
-    const [a, b, c] = await Promise.allSettled([
-      client.request("ping"),
-      client.request("no-such-request"),
-      client.request("ping"),
-    ]);
-    assert.equal(a.status === "fulfilled" && a.value["pid"], sb.localPid());
-    assert.ok(b.status === "rejected" && b.reason instanceof RequestError);
-    assert.equal(b.status === "rejected" && (b.reason as RequestError).code, "bad_request");
-    assert.equal(c.status === "fulfilled" && c.value["ok"], true);
-  });
-
   // Fails if a client told not to start the local process starts one anyway.
   it("does not start the local process when autospawn is off", async (t) => {
     const sb = new Sandbox(t);
-    await assert.rejects(Client.connect(sb.home, { autospawn: false }), LocalUnavailable);
+    await assert.rejects(connect(sb.home, { autospawn: false }), LocalUnavailable);
     assert.equal(sb.localPidOrNull(), null);
   });
 
   // Fails if pending requests hang when the local process goes away.
   it("pending requests fail when the connection drops", async (t) => {
     const sb = new Sandbox(t);
-    const client = await Client.connect(sb.home);
+    const client = await connect(sb.home);
     await sb.killLocal("SIGKILL");
-    await assert.rejects(client.request("ping"), LocalUnavailable);
-  });
-
-  // Fails if any malformed input gets the wrong code, crashes the local process, or disturbs
-  // other connections.
-  it("malformed frames get stable error codes without hurting other connections", async (t) => {
-    const sb = new Sandbox(t);
-    await sb.ping();
-    const bystander = await sb.raw();
-    await bystander.hello();
-
-    const noHello = await sb.raw();
-    assert.equal((await noHello.request("ping"))["code"], "bad_request");
-
-    const badVersion = await sb.raw();
-    assert.equal((await badVersion.request("hello", { v: 99 }))["code"], "unsupported_version");
-    await until(() => badVersion.closed);
-
-    const notJson = await sb.raw();
-    notJson.write("this is not json\n");
-    assert.equal((await notJson.next())["code"], "bad_request");
-
-    const huge = await sb.raw();
-    huge.write(`{"type":"hello","pad":"${"x".repeat(MAX_FRAME_BYTES + 16)}"}\n`);
-    assert.equal((await huge.next())["code"], "frame_too_large");
-    await until(() => huge.closed);
-
-    assert.equal((await bystander.request("ping"))["ok"], true);
-    assert.ok(alive(sb.localPid()));
-    for (const c of [bystander, noHello, notJson]) c.close();
+    await assert.rejects(client.request("status.get"), LocalUnavailable);
   });
 
   // Fails if SIGTERM leaves the socket or the lock behind.
   it("stops cleanly on SIGTERM", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGTERM");
     assert.equal(statSync(sb.paths.socket, { throwIfNoEntry: false }), undefined);
     assert.equal(sb.localPidOrNull(), null);
@@ -145,9 +98,14 @@ describe("local process and client", () => {
       "BATOLIN_CREDENTIAL",
     ];
     assert.equal(cleared.length, 18);
-    const session = Object.fromEntries(cleared.map((name) => [name, "from-session"]));
+    const session: Record<string, string> = Object.fromEntries(
+      cleared.map((name) => [name, "from-session"]),
+    );
+    // The client finds the endpoint through BATOLIN_SOCKET, so give it a real one; the
+    // started process must still not inherit it.
+    session["BATOLIN_SOCKET"] = sb.paths.socket;
     const user = { CLAUDE_CONFIG_DIR: "/cfg", CLAUDE_CODE_USE_BEDROCK: "1" };
-    const r = await sb.spawn(PING, { ...session, ...user }).done;
+    const r = await sb.spawn(HELLO, { ...session, ...user }).done;
     assert.equal(r.code, 0, r.stderr);
     const pid = sb.localPid();
     const env = environmentOf(pid);
@@ -172,7 +130,7 @@ describe("local process and client", () => {
       else process.env["NODE_OPTIONS"] = saved;
     });
     const started = Date.now();
-    await assert.rejects(Client.connect(sb.home), (err: unknown) => {
+    await assert.rejects(connect(sb.home), (err: unknown) => {
       return (
         err instanceof LocalUnavailable &&
         /did not start: .*batolin-test-preload/s.test(err.message)
@@ -197,14 +155,19 @@ describe("local process and client", () => {
     symlinkSync(join(other, "s"), sb.paths.socket);
     for (const autospawn of [true, false]) {
       await assert.rejects(
-        Client.connect(sb.home, { autospawn }),
+        connect(sb.home, { autospawn }),
         (err: unknown) => err instanceof UnsafeFileError && /is a symbolic link/.test(err.message),
       );
     }
     const r = await sb.spawn(LOCAL_MAIN).done;
     assert.equal(r.code, 1, "refuses to start rather than giving way");
     assert.match(r.stderr, /refusing to start: .*batolin\.sock is a symbolic link/);
-    await assert.rejects(stopLocalProcess(sb.home), UnsafeFileError);
+    // stop goes by the lock file only and never connects: nothing to stop here.
+    assert.deepEqual(await stopLocalProcess(sb.home), {
+      stopped: false,
+      pid: null,
+      reason: "not_running",
+    });
     assert.equal(accepted, 0, "nothing connected to the foreign socket");
   });
 
@@ -212,7 +175,7 @@ describe("local process and client", () => {
   // regular file is taken for a socket.
   it("refuses a socket that is not ours", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     const euid = process.geteuid?.() ?? 0;
     assert.equal(checkOwnSocket(sb.paths.socket), true);
     assert.throws(
@@ -223,7 +186,7 @@ describe("local process and client", () => {
     assert.throws(() => checkOwnSocket(sb.paths.log), /is not a socket/);
     linkSync(sb.paths.socket, join(sb.home, "second"));
     assert.throws(() => checkOwnSocket(sb.paths.socket), /has 2 hard links; refusing to connect/);
-    await assert.rejects(Client.connect(sb.home), /has 2 hard links/);
+    await assert.rejects(connect(sb.home), /has 2 hard links/);
   });
 
   // Fails if stop signals the pid reported over a socket in a directory that fails its check.

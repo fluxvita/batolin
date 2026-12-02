@@ -1,7 +1,10 @@
-// Framing of the local protocol: one JSON value per newline-terminated line.
+// Framing of the local protocol (specification 4.14): one JSON object per line, UTF-8,
+// terminated by a newline.
 
-/** Largest frame the local process accepts from a client. */
-export const MAX_FRAME_BYTES = 1024 * 1024;
+import { LIMITS } from "./limits.ts";
+
+/** Largest frame either side accepts (4.14: 4 MiB, initial value). */
+export const MAX_FRAME_BYTES = LIMITS.frame;
 
 /**
  * Splits a byte stream into newline-terminated frames. A frame that grows past
@@ -12,10 +15,14 @@ export class FrameDecoder {
   private size = 0;
   private stopped = false;
   private readonly maxBytes: number;
-  private readonly onFrame: (frame: string) => void;
+  private readonly onFrame: (frame: string | null) => void;
   private readonly onOverflow: () => void;
 
-  constructor(maxBytes: number, onFrame: (frame: string) => void, onOverflow: () => void) {
+  /**
+   * `onFrame` receives each frame's text, or null for a frame that is not valid UTF-8
+   * (never silently repaired).
+   */
+  constructor(maxBytes: number, onFrame: (frame: string | null) => void, onOverflow: () => void) {
     this.maxBytes = maxBytes;
     this.onFrame = onFrame;
     this.onOverflow = onOverflow;
@@ -31,10 +38,7 @@ export class FrameDecoder {
         this.overflow();
         return;
       }
-      const frame =
-        this.size === 0
-          ? piece.toString("utf8")
-          : Buffer.concat([...this.chunks, piece]).toString("utf8");
+      const frame = decodeUtf8(this.size === 0 ? piece : Buffer.concat([...this.chunks, piece]));
       this.chunks = [];
       this.size = 0;
       start = nl + 1;
@@ -61,6 +65,31 @@ export class FrameDecoder {
   }
 }
 
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
+
+/** The text of `bytes`, or null if they are not valid UTF-8. */
+function decodeUtf8(bytes: Uint8Array): string | null {
+  try {
+    return UTF8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 export function encodeFrame(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
+}
+
+/** Parses a frame; null if it is not a JSON object (arrays and other values included). */
+export function parseFrame(frame: string | null): Record<string, unknown> | null {
+  if (frame === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(frame);
+  } catch {
+    return null;
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }

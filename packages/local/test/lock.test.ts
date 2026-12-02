@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   readdirSync,
@@ -63,7 +63,7 @@ describe("one local process per data directory", () => {
   // the lock but is not listening yet.
   it("a process that finds the lock held leaves the directory alone", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     // State of a process that took the lock a moment ago and is still starting up:
     // a live pid in a fresh pid file, no socket answering yet.
@@ -80,7 +80,7 @@ describe("one local process per data directory", () => {
   // lost its pid file) unlinks that process's socket.
   it("a process that gets the lock but finds the socket answering gives way", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     const running = sb.localPid();
     killLater(t, running);
     rmSync(sb.paths.pid);
@@ -88,26 +88,16 @@ describe("one local process per data directory", () => {
     assert.equal(existsSync(sb.paths.pid), false, "the newcomer removes the lock it took");
     const conn = await sb.raw();
     await conn.hello();
-    assert.equal((await conn.request("ping"))["pid"], running, "the old process still serves");
+    assert.ok(alive(running), "the old process still runs");
+    assert.deepEqual(localPids(sb.home), [running], "and is the only one");
     conn.close();
-  });
-
-  // Fails if stopping cannot find a running process whose pid file is gone.
-  it("stop finds a running process that lost its pid file", async (t) => {
-    const sb = new Sandbox(t);
-    await sb.ping();
-    const running = sb.localPid();
-    killLater(t, running);
-    rmSync(sb.paths.pid);
-    assert.deepEqual(await stopLocalProcess(sb.home), { stopped: true, pid: running });
-    assert.deepEqual(localPids(sb.home), []);
   });
 
   // Fails if stopping hangs on a process that accepts connections but never answers: asking
   // it for its pid must time out and fall back to the pid file.
   it("stop does not hang on a stuck process", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     const stuck = sb.localPid();
     process.kill(stuck, "SIGSTOP");
     killLater(t, stuck);
@@ -170,18 +160,39 @@ describe("one local process per data directory", () => {
     assert.equal(existsSync(sb.paths.socket), false, "did not start while the lock is fresh");
     assert.equal(readFileSync(sb.paths.pid, "utf8"), "", "the lock was not touched");
     setAge(sb.paths.pid, 31_000);
-    await sb.ping();
+    await sb.hello();
     assert.deepEqual(localPids(sb.home), [sb.localPid()]);
+  });
+
+  // Fails if a FIFO at local.pid blocks the local process (it would hang in open) instead of
+  // a refusal to start, or a FIFO at local.log keeps it from starting.
+  it("a FIFO at the lock is refused, one at the log is skipped, neither blocks", async (t) => {
+    const sb = new Sandbox(t);
+    execFileSync("mkfifo", [sb.paths.pid]);
+    const run = spawn(process.execPath, [LOCAL_MAIN], {
+      env: sb.env(),
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    run.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString();
+    });
+    assert.equal(await exitOf(run, 5000), 1);
+    assert.match(stderr, /refusing to start: .*local\.pid is not a regular file/);
+    rmSync(sb.paths.pid);
+    execFileSync("mkfifo", [sb.paths.log]);
+    await sb.hello();
+    assert.ok(alive(sb.localPid()), "started; the log is skipped");
   });
 
   // Fails if a pid file left by a process that died blocks the next one.
   it("a stale pid file from a dead process is taken over", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     const dead = await deadPid();
     writeFileSync(sb.paths.pid, `${dead}\n`); // no such process
-    await sb.ping();
+    await sb.hello();
     assert.notEqual(sb.localPid(), dead);
     assert.deepEqual(localPids(sb.home), [sb.localPid()]);
   });
@@ -189,12 +200,12 @@ describe("one local process per data directory", () => {
   // Fails if a reused pid (a live process that is not a local process) blocks it forever.
   it("an old pid file naming a live unrelated process is taken over", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     const other = bystander(t);
     writeFileSync(sb.paths.pid, `${other}\n`);
     setAge(sb.paths.pid, 120_000);
-    await sb.ping();
+    await sb.hello();
     assert.notEqual(sb.localPid(), other);
     assert.ok(statSync(sb.paths.socket).isSocket());
   });
@@ -203,7 +214,7 @@ describe("one local process per data directory", () => {
   // over (holding local.pid.takeover): only the mutex holder may remove the lock.
   it("a takeover in progress elsewhere is not interfered with", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     const stale = `${await deadPid()}\n`;
     writeFileSync(sb.paths.pid, stale);
@@ -218,24 +229,24 @@ describe("one local process per data directory", () => {
   // Fails if a takeover mutex left by a crash blocks every later process.
   it("a takeover mutex left by a crash is cleared", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     writeFileSync(sb.paths.pid, `${await deadPid()}\n`);
     // Its holder is gone: cleared at once.
     writeFileSync(`${sb.paths.pid}.takeover`, `${await deadPid()}\n`);
-    await sb.ping();
+    await sb.hello();
     assert.deepEqual(localPids(sb.home), [sb.localPid()]);
   });
 
   // Fails if a mutex whose holder is alive but stuck (over 60 s) blocks every later process.
   it("a takeover mutex held over 60 s by a live process is cleared", async (t) => {
     const sb = new Sandbox(t);
-    await sb.ping();
+    await sb.hello();
     await sb.killLocal("SIGKILL");
     writeFileSync(sb.paths.pid, `${await deadPid()}\n`);
     writeFileSync(`${sb.paths.pid}.takeover`, `${bystander(t)}\n`);
     setAge(`${sb.paths.pid}.takeover`, 61_000);
-    await sb.ping();
+    await sb.hello();
     assert.deepEqual(localPids(sb.home), [sb.localPid()]);
   });
 
@@ -259,7 +270,7 @@ describe("one local process per data directory", () => {
       );
       const conn = await sb.raw();
       await conn.hello();
-      assert.equal((await conn.request("ping"))["pid"], survivor.pid, `run ${i}: survivor serves`);
+      assert.ok(alive(survivor.pid as number), `run ${i}: survivor serves`);
       conn.close();
     }
   });

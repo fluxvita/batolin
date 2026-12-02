@@ -17,6 +17,8 @@ import { fileSystemProblem } from "./fstype.ts";
 
 /** Environment variable that overrides the data directory. */
 export const HOME_ENV = "BATOLIN_HOME";
+/** Environment variable with the full path of the endpoint (integration convention, 4.14). */
+export const SOCKET_ENV = "BATOLIN_SOCKET";
 /** Default data directory, relative to the user's home directory. */
 export const DEFAULT_HOME_DIR = ".batolin";
 
@@ -39,6 +41,42 @@ export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(
     fromEnv !== undefined && fromEnv !== "" ? fromEnv : join(homedir(), DEFAULT_HOME_DIR),
   );
+}
+
+/**
+ * Where a client finds the endpoint (specification 4.14): `BATOLIN_SOCKET`, else
+ * `batolin.sock` under `BATOLIN_HOME`, else under the default data directory. `home` is the
+ * data directory the endpoint belongs to, or null when BATOLIN_SOCKET names a file other than
+ * `batolin.sock`: there is then no data directory to start a local process in.
+ */
+export function resolveEndpoint(env: NodeJS.ProcessEnv = process.env): {
+  socket: string;
+  home: string | null;
+} {
+  const fromEnv = env[SOCKET_ENV];
+  if (fromEnv !== undefined && fromEnv !== "") {
+    const socket = resolve(fromEnv);
+    return { socket, home: basename(socket) === SOCKET_NAME ? dirname(socket) : null };
+  }
+  const home = resolveHome(env);
+  return { socket: pathsFor(home).socket, home };
+}
+
+/**
+ * Checks the directory holding an endpoint given by its full path, as checkHome checks a data
+ * directory, and returns the endpoint's resolved path. Throws UnsafeHomeError.
+ */
+export function checkEndpoint(socket: string, euid: number = effectiveUid()): string {
+  const checked = checkHome(dirname(resolve(socket)), euid);
+  const real = join(checked.path, basename(socket));
+  const bytes = Buffer.byteLength(real);
+  if (bytes > MAX_SOCKET_PATH_BYTES) {
+    throw new UnsafeHomeError(
+      `the socket path ${real} is ${bytes} bytes, over this platform's limit of ` +
+        `${MAX_SOCKET_PATH_BYTES}`,
+    );
+  }
+  return real;
 }
 
 export function pathsFor(home: string): Paths {

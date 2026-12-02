@@ -1,17 +1,65 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { TestContext } from "node:test";
+import { homedir, tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { LOCAL_MAIN } from "../src/client.ts";
+import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
-import { LocalProcess } from "../src/local/process.ts";
+import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { LocalLog } from "../src/log.ts";
-import { PROTOCOL_VERSION } from "../src/protocol/placeholder.ts";
+import { PROTOCOL_VERSION } from "../src/protocol/limits.ts";
 
 export { LOCAL_MAIN };
+
+// ---- Never the user's real data directory ------------------------------------------------
+//
+// A test that reaches the default location (no BATOLIN_HOME, or code that ignores it) would
+// create the user's real ~/.batolin and start a local process there. So every test file that
+// imports these helpers runs with HOME pointing at a throwaway directory (the default location
+// then lies inside it, for this process and every child it starts), and fails if the real
+// ~/.batolin changed during the run.
+
+const REAL_HOME = homedir();
+const REAL_DATA_DIR = join(REAL_HOME, ".batolin");
+
+function snapshotOf(path: string): string {
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return `${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return "absent";
+  }
+}
+
+const realDataDirBefore = snapshotOf(REAL_DATA_DIR);
+/** HOME for the tests: a throwaway directory, short enough for socket paths. */
+export const TEST_HOME = realpathSync(mkdtempSync(join(tmpdir(), "bl-home-")));
+process.env["HOME"] = TEST_HOME;
+
+after(() => {
+  for (const pid of localPidsWhere((home) => home.startsWith(`${TEST_HOME}${sep}`))) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Gone.
+    }
+  }
+  removeTree(TEST_HOME);
+  if (snapshotOf(REAL_DATA_DIR) !== realDataDirBefore) {
+    throw new Error(
+      `a test changed the real data directory ${REAL_DATA_DIR}; tests must never touch it`,
+    );
+  }
+});
+
+/** Throws if `path` is in the user's real home directory. */
+export function assertNotRealHome(path: string): void {
+  if (path === REAL_HOME || path.startsWith(`${REAL_HOME}${sep}`)) {
+    throw new Error(`a test reached ${path}, inside the real home directory`);
+  }
+}
 /**
  * Throws if the tests run as root. Root bypasses permission checks, so tests of permission
  * semantics would pass (or fail) for the wrong reason; they must fail loudly instead.
@@ -22,7 +70,7 @@ export function assertNotRoot(): void {
   }
 }
 
-export const PING = fileURLToPath(new URL("../scripts/ping.ts", import.meta.url));
+export const HELLO = fileURLToPath(new URL("../scripts/hello.ts", import.meta.url));
 
 export interface Result {
   code: number | null;
@@ -47,6 +95,7 @@ export class Sandbox {
   constructor(t: TestContext) {
     // Keep the path short: unix socket paths are capped at ~104 bytes on macOS.
     this.home = realpathSync(mkdtempSync(join(tmpdir(), "bl-")));
+    assertNotRealHome(this.home);
     this.paths = pathsFor(this.home);
     t.after(() => this.cleanup());
   }
@@ -79,10 +128,13 @@ export class Sandbox {
     return { child, done };
   }
 
-  /** Runs a client that pings the local process, starting it if needed; asserts success. */
-  async ping(): Promise<Record<string, unknown>> {
-    const r = await this.spawn(PING).done;
-    if (r.code !== 0) throw new Error(`ping exited ${r.code}: ${r.stderr}`);
+  /**
+   * Runs a client (scripts/hello.ts) that says hello to the local process, starting it if
+   * needed; asserts success and returns its output ({v, caller, limits}).
+   */
+  async hello(): Promise<Record<string, unknown>> {
+    const r = await this.spawn(HELLO).done;
+    if (r.code !== 0) throw new Error(`hello exited ${r.code}: ${r.stderr}`);
     return JSON.parse(r.stdout) as Record<string, unknown>;
   }
 
@@ -104,8 +156,8 @@ export class Sandbox {
     await until(() => !alive(pid));
   }
 
-  raw(): Promise<RawConn> {
-    return RawConn.open(this.paths.socket);
+  raw(allowHalfOpen = false): Promise<RawConn> {
+    return RawConn.open(this.paths.socket, allowHalfOpen);
   }
 
   cleanup(): void {
@@ -138,9 +190,13 @@ export function removeTree(path: string): void {
  * does, it is stopped and the working directory restored when the test ends, so a failing
  * assertion cannot leave a server open that keeps the test runner from exiting.
  */
-export function inProcess(t: TestContext, sb: Sandbox): LocalProcess {
+export function inProcess(
+  t: TestContext,
+  sb: Sandbox,
+  extra: Partial<Registry> = {},
+): LocalProcess {
   const cwd = process.cwd();
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log));
+  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra);
   t.after(() => {
     local.stop();
     process.chdir(cwd);
@@ -154,13 +210,22 @@ export function identity(path: string): CheckedHome {
   return { path, dev: st.dev, ino: st.ino };
 }
 
+/** Connects a test client to the local process of `home` (see Client.connect). */
+export function connect(
+  home: string,
+  extra: Omit<Partial<ConnectOptions>, "home"> = {},
+): Promise<Client> {
+  assertNotRealHome(home);
+  return Client.connect({ client: { kind: "test" }, ...extra, home });
+}
+
 /** A bare NDJSON connection to the local process, for protocol-level checks. */
 export class RawConn {
   readonly socket: Socket;
   private buffer = "";
   private frames: Record<string, unknown>[] = [];
   private waiting: (() => void) | null = null;
-  private nextRid = 1;
+  private nextId = 1;
   closed = false;
 
   private constructor(socket: Socket) {
@@ -183,12 +248,18 @@ export class RawConn {
     socket.on("error", () => {});
   }
 
-  static open(path: string): Promise<RawConn> {
+  /** `allowHalfOpen` keeps this side open after the local process ends its side. */
+  static open(path: string, allowHalfOpen = false): Promise<RawConn> {
     return new Promise((resolve, reject) => {
-      const s = createConnection(path);
+      const s = createConnection({ path, allowHalfOpen });
       s.once("connect", () => resolve(new RawConn(s)));
       s.once("error", reject);
     });
+  }
+
+  /** Frames received and not yet taken by next(). */
+  pendingFrames(): number {
+    return this.frames.length;
   }
 
   write(data: string): void {
@@ -218,18 +289,29 @@ export class RawConn {
     }
   }
 
+  /** Sends a request with a fresh id and returns its reply. */
   async request(
-    type: string,
-    payload: Record<string, unknown> = {},
+    op: string,
+    params: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
-    const rid = this.nextRid++;
-    this.write(`${JSON.stringify({ ...payload, rid, type })}\n`);
-    return this.next((f) => f["rid"] === rid);
+    const id = `r${this.nextId++}`;
+    this.write(`${JSON.stringify({ ...params, id, op })}\n`);
+    return this.next((f) => f["id"] === id && "ok" in f);
   }
 
-  async hello(): Promise<void> {
-    const r = await this.request("hello", { v: PROTOCOL_VERSION });
+  /** Sends hello (with `fields` added) and returns the reply, whatever it is. */
+  async helloReply(fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    this.write(
+      `${JSON.stringify({ op: "hello", v: PROTOCOL_VERSION, client: { kind: "test" }, ...fields })}\n`,
+    );
+    return this.next((f) => f["id"] === null);
+  }
+
+  /** Sends hello and asserts it succeeds. */
+  async hello(fields: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const r = await this.helloReply(fields);
     if (r["ok"] !== true) throw new Error(`hello failed: ${JSON.stringify(r)}`);
+    return r;
   }
 
   close(): void {
@@ -293,13 +375,22 @@ export function ps(args: string[], maxBuffer = PS_MAX_BUFFER): string {
  * and is not something a test should read.)
  */
 export function localPids(home: string): number[] {
+  return localPidsWhere((h) => h === home);
+}
+
+/** PIDs of local processes whose BATOLIN_HOME satisfies `match`. */
+function localPidsWhere(match: (home: string) => boolean): number[] {
   const candidates = ps(["-A", "-ww", "-o", "pid=,command="])
     .split("\n")
     .filter((l) => l.includes(LOCAL_MAIN))
     .map((l) => Number.parseInt(l.trim(), 10))
     .filter((pid) => Number.isInteger(pid) && pid > 0);
-  const want = `${HOME_ENV}=${home}`;
-  return candidates.filter((pid) => environmentOrNull(pid)?.includes(want) === true);
+  const prefix = `${HOME_ENV}=`;
+  return candidates.filter((pid) =>
+    (environmentOrNull(pid) ?? []).some(
+      (e) => e.startsWith(prefix) && match(e.slice(prefix.length)),
+    ),
+  );
 }
 
 /** The environment a process was started with, as `NAME=value` entries. */

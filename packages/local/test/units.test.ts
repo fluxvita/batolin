@@ -18,7 +18,7 @@ describe("units", () => {
 
   // Fails if frames split across chunks are mangled, or an oversized frame is not cut off.
   it("frame decoder reassembles and enforces the limit", () => {
-    const frames: string[] = [];
+    const frames: (string | null)[] = [];
     let overflowed = false;
     const d = new FrameDecoder(
       10,

@@ -10,14 +10,17 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { LocalLog } from "../log.ts";
-import {
-  PROTOCOL_VERSION,
-  ProtocolError,
-  type Reply,
-  type Request,
-} from "../protocol/placeholder.ts";
+import { ProtocolError } from "../protocol/errors.ts";
+import type { Hello } from "../protocol/hello.ts";
+import { DEFAULT_LINE } from "../protocol/names.ts";
+import type { Caller } from "../protocol/wire.ts";
 import { VERSION } from "../version.ts";
-import { type Conn, Connections } from "./connections.ts";
+import {
+  type ConnectionStats,
+  Connections,
+  type RequestHandler,
+  type StreamHandler,
+} from "./connections.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -26,13 +29,27 @@ export class LocalProcess {
   private readonly log: LocalLog;
   private readonly net: Connections;
 
-  constructor(paths: Paths, log: LocalLog) {
+  /**
+   * `extra` adds request and stream handlers; only tests pass it, to exercise the protocol
+   * framework before the specified requests exist.
+   */
+  constructor(paths: Paths, log: LocalLog, extra: Partial<Registry> = {}) {
     this.paths = paths;
     this.log = log;
-    this.net = new Connections(log, {
-      dispatch: (conn, req) => dispatch(conn, req),
-      closed: () => {},
-    });
+    this.net = new Connections(
+      log,
+      {
+        identify,
+        requests: new Map([...(extra.requests ?? [])]),
+        streams: new Map([...(extra.streams ?? [])]),
+      },
+      extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
+    );
+  }
+
+  /** What each connection holds (diagnostics, tests). */
+  connectionStats(): ConnectionStats[] {
+    return this.net.stats();
   }
 
   /**
@@ -71,21 +88,26 @@ export class LocalProcess {
   }
 }
 
-// PLACEHOLDER: `hello` and `ping` only, until the specification defines the local protocol.
-function dispatch(conn: Conn, req: Request): Reply {
-  if (req.type === "hello") {
-    if (req["v"] !== PROTOCOL_VERSION) {
-      throw new ProtocolError(
-        "unsupported_version",
-        `protocol version ${JSON.stringify(req["v"])} is not supported (this process speaks ${PROTOCOL_VERSION})`,
-      );
-    }
-    conn.greeted = true;
-    return { version: VERSION, protocol: PROTOCOL_VERSION };
+/** Request and stream handlers by `op`, and connection options (tests only). */
+export interface Registry {
+  requests: Iterable<[string, RequestHandler]>;
+  streams: Iterable<[string, StreamHandler]>;
+  helloTimeoutMs: number;
+}
+
+/**
+ * PLACEHOLDER (removed in B4, when callers are identified as specification 4.2 and 4.14
+ * describe): every connection is an operator. A hello that carries a credential, or comes
+ * from an adapter, is refused rather than silently treated as an operator.
+ */
+function identify(hello: Hello): Caller {
+  if (hello.credential !== undefined) {
+    throw new ProtocolError("not_allowed", "credentials are not implemented yet");
   }
-  if (!conn.greeted) throw new ProtocolError("bad_request", "send hello first");
-  if (req.type === "ping") return { pid: process.pid };
-  throw new ProtocolError("bad_request", `unknown request type ${JSON.stringify(req.type)}`);
+  if (hello.client.kind === "adapter") {
+    throw new ProtocolError("not_allowed", "adapter connections are not implemented yet");
+  }
+  return { kind: "operator", line: hello.line ?? DEFAULT_LINE };
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {

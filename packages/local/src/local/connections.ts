@@ -1,36 +1,224 @@
 import { createServer, type Server, type Socket } from "node:net";
 import type { LocalLog } from "../log.ts";
-import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES } from "../protocol/frame.ts";
-import { ProtocolError, type Reply, type Request } from "../protocol/placeholder.ts";
+import { ProtocolError } from "../protocol/errors.ts";
+import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES, parseFrame } from "../protocol/frame.ts";
+import { type Hello, parseHello } from "../protocol/hello.ts";
+import { LIMITS, PROTOCOL_VERSION } from "../protocol/limits.ts";
+import {
+  type Caller,
+  errorReply,
+  helloReply,
+  okReply,
+  parseRequest,
+  type Request,
+  streamEvent,
+} from "../protocol/wire.ts";
 
-// Socket handling: accepting connections, framing, and turning thrown ProtocolErrors into
-// error frames.
+// Connections of the local protocol (specification 4.14): framing, the hello handshake,
+// dispatching requests by `op`, request ids, and streams. What each request does is up to the
+// handlers registered with it.
+
+/** A lossy stream drops events while this much is queued for its connection. */
+const LOSSY_HIGH_WATER_BYTES = 1024 * 1024;
+/** A lossless stream disconnects its connection past this much queued (4.14: 8 MiB). */
+export const LOSSLESS_LIMIT_BYTES = 8 * 1024 * 1024;
+/**
+ * Backpressure on replies (initial values, not in the specification): stop reading a
+ * connection's requests while more than READ_PAUSE_BYTES is queued for it, resume on drain,
+ * and disconnect it past WRITE_HARD_CAP_BYTES (above the lossless limit, so a lossless stream
+ * is never cut short by this cap).
+ */
+export const READ_PAUSE_BYTES = 1024 * 1024;
+export const WRITE_HARD_CAP_BYTES = 16 * 1024 * 1024;
+/** Requests being handled plus open streams, per connection (initial value). */
+export const MAX_IN_FLIGHT = 256;
+/** A connection that has not said hello by then is closed (initial value). */
+export const HELLO_TIMEOUT_MS = 10_000;
 
 export interface Conn {
   id: number;
   socket: Socket;
-  greeted: boolean;
+  hello: Hello | null;
+  caller: Caller | null;
   closed: boolean;
+  /** Ids of requests still being handled, and of open streams: none may be reused. */
+  pending: Set<string>;
+  streams: Map<string, Stream>;
+  /** False while reading is paused for backpressure. */
+  reading: boolean;
+  /** Run once on the next drain (lossy streams waiting to report `lost`). */
+  drainWaiters: Set<() => void>;
 }
 
-export interface ConnectionHandlers {
-  /** Handles one request; `undefined` means the reply is deferred. */
-  dispatch(conn: Conn, req: Request): Reply;
-  closed(conn: Conn): void;
+export interface RequestContext {
+  conn: Conn;
+  caller: Caller;
+  request: Request;
 }
 
-// TODO: no cap on the number of connections, and writes ignore backpressure (a client that
-// stops reading makes the process buffer without bound). Both need limits before release.
+/** Handles one request; returns its result (sent as `result`), or throws ProtocolError. */
+export type RequestHandler = (ctx: RequestContext) => unknown;
+
+export interface StreamHandler {
+  /**
+   * `lossy` streams (log.follow, status.follow) drop events when the client reads slowly and
+   * then send `lost`; `lossless` ones (adapter.attach) never drop and disconnect the client
+   * when too much is queued.
+   */
+  policy: "lossy" | "lossless";
+  /** Opens the stream; returns the reply's result. Events emitted meanwhile follow the reply. */
+  open(ctx: RequestContext, stream: Stream): unknown;
+}
+
+export interface Handlers {
+  /** Identifies the caller from a valid hello; throws ProtocolError to refuse the connection. */
+  identify(hello: Hello, conn: Conn): Caller;
+  requests: ReadonlyMap<string, RequestHandler>;
+  streams: ReadonlyMap<string, StreamHandler>;
+}
+
+/** One open stream on a connection. */
+export class Stream {
+  readonly id: string;
+  private readonly conn: Conn;
+  private readonly policy: "lossy" | "lossless";
+  private readonly send: (conn: Conn, frame: Record<string, unknown>) => void;
+  private queued: Record<string, unknown>[] | null = [];
+  private dropped = 0;
+  private closedFlag = false;
+  private readonly closeHandlers: (() => void)[] = [];
+  private lostHandler: (() => void) | null = null;
+
+  constructor(
+    id: string,
+    conn: Conn,
+    policy: "lossy" | "lossless",
+    send: (conn: Conn, frame: Record<string, unknown>) => void,
+  ) {
+    this.id = id;
+    this.conn = conn;
+    this.policy = policy;
+    this.send = send;
+  }
+
+  get closed(): boolean {
+    return this.closedFlag;
+  }
+
+  /** Sends an event on this stream (queued until the opening reply has gone out). */
+  emit(event: string, fields: Record<string, unknown> = {}): void {
+    if (this.closedFlag) return;
+    const frame = streamEvent(this.id, event, fields);
+    if (this.queued !== null) {
+      this.queued.push(frame);
+      return;
+    }
+    this.write(frame);
+  }
+
+  /** Ends the stream from the local process's side: sends `end` with `reason`. */
+  end(reason: string): void {
+    if (this.closedFlag) return;
+    this.emitNow(streamEvent(this.id, "end", { reason }));
+    this.close();
+  }
+
+  /** Runs when the stream closes: ended, closed by the client, or its connection gone. */
+  onClose(handler: () => void): void {
+    if (this.closedFlag) handler();
+    else this.closeHandlers.push(handler);
+  }
+
+  /** Lossy streams: runs after a `lost` event (status.follow re-sends its current value). */
+  onLost(handler: () => void): void {
+    this.lostHandler = handler;
+  }
+
+  /** @internal Called once the reply that opened the stream has been written. */
+  opened(): void {
+    const queued = this.queued ?? [];
+    this.queued = null;
+    for (const frame of queued) this.write(frame);
+  }
+
+  /** @internal */
+  close(): void {
+    if (this.closedFlag) return;
+    this.closedFlag = true;
+    this.conn.streams.delete(this.id);
+    this.conn.pending.delete(this.id);
+    for (const handler of this.closeHandlers.splice(0)) handler();
+  }
+
+  private emitNow(frame: Record<string, unknown>): void {
+    if (this.queued !== null) this.queued.push(frame);
+    else this.send(this.conn, frame);
+  }
+
+  private write(frame: Record<string, unknown>): void {
+    const socket = this.conn.socket;
+    if (this.policy === "lossless") {
+      this.send(this.conn, frame);
+      if (socket.writableLength > LOSSLESS_LIMIT_BYTES) {
+        // Never drops: a reader this far behind is disconnected instead (4.14).
+        this.close();
+        socket.destroy();
+      }
+      return;
+    }
+    if (this.dropped > 0 || socket.writableLength > LOSSY_HIGH_WATER_BYTES) {
+      if (this.dropped === 0) this.conn.drainWaiters.add(() => this.reportLost());
+      this.dropped++;
+      return;
+    }
+    this.send(this.conn, frame);
+  }
+
+  private reportLost(): void {
+    if (this.closedFlag) return;
+    const count = this.dropped;
+    this.dropped = 0;
+    this.send(this.conn, streamEvent(this.id, "lost", { count }));
+    this.lostHandler?.();
+  }
+}
+
+export interface ConnectionOptions {
+  /** Default HELLO_TIMEOUT_MS. */
+  helloTimeoutMs?: number;
+}
+
+/** What a connection holds, for diagnostics and tests. */
+export interface ConnectionStats {
+  id: number;
+  inFlight: number;
+  streams: number;
+  queuedBytes: number;
+  reading: boolean;
+}
+
 export class Connections {
   private readonly log: LocalLog;
-  private readonly handlers: ConnectionHandlers;
+  private readonly handlers: Handlers;
+  private readonly helloTimeoutMs: number;
   private readonly conns = new Set<Conn>();
   private server: Server | null = null;
   private nextConnId = 1;
 
-  constructor(log: LocalLog, handlers: ConnectionHandlers) {
+  constructor(log: LocalLog, handlers: Handlers, options: ConnectionOptions = {}) {
     this.log = log;
     this.handlers = handlers;
+    this.helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+  }
+
+  stats(): ConnectionStats[] {
+    return [...this.conns].map((c) => ({
+      id: c.id,
+      inFlight: c.pending.size,
+      streams: c.streams.size,
+      queuedBytes: c.socket.writableLength,
+      reading: c.reading,
+    }));
   }
 
   listen(path: string): Promise<void> {
@@ -50,67 +238,193 @@ export class Connections {
     for (const conn of this.conns) conn.socket.destroy();
   }
 
+  /**
+   * Writes a frame, applying backpressure: past READ_PAUSE_BYTES queued the connection's
+   * requests stop being read until its replies drain; past WRITE_HARD_CAP_BYTES it is dropped.
+   */
   send(conn: Conn, frame: Record<string, unknown>): void {
-    if (conn.closed || conn.socket.destroyed) return;
-    conn.socket.write(encodeFrame(frame));
+    const socket = conn.socket;
+    if (conn.closed || socket.destroyed || socket.writableEnded) return;
+    socket.write(encodeFrame(frame));
+    if (socket.writableLength > WRITE_HARD_CAP_BYTES) {
+      socket.destroy();
+    } else if (socket.writableLength > READ_PAUSE_BYTES && conn.reading) {
+      conn.reading = false;
+      socket.pause();
+    }
   }
 
+  // TODO: no cap on the number of connections yet; needed before release.
   private accept(socket: Socket): void {
-    const conn: Conn = { id: this.nextConnId++, socket, greeted: false, closed: false };
+    const conn: Conn = {
+      id: this.nextConnId++,
+      socket,
+      hello: null,
+      caller: null,
+      closed: false,
+      pending: new Set(),
+      streams: new Map(),
+      reading: true,
+      drainWaiters: new Set(),
+    };
     this.conns.add(conn);
+    const helloTimer = setTimeout(() => {
+      if (conn.caller === null) {
+        this.fail(
+          conn,
+          null,
+          new ProtocolError("bad_request", `no hello within ${this.helloTimeoutMs} ms`),
+        );
+      }
+    }, this.helloTimeoutMs);
+    helloTimer.unref();
+    socket.on("drain", () => {
+      if (!conn.reading && !conn.closed) {
+        conn.reading = true;
+        socket.resume();
+      }
+      const waiters = [...conn.drainWaiters];
+      conn.drainWaiters.clear();
+      for (const w of waiters) w();
+    });
     const decoder = new FrameDecoder(
       MAX_FRAME_BYTES,
       (frame) => this.onFrame(conn, frame),
-      () => {
-        this.send(conn, {
-          rid: null,
-          ok: false,
-          code: "frame_too_large",
-          message: `frame exceeds ${MAX_FRAME_BYTES} bytes`,
-        });
-        socket.end();
-      },
+      () =>
+        this.fail(
+          conn,
+          null,
+          new ProtocolError("frame_too_large", `frame exceeds ${MAX_FRAME_BYTES} bytes`),
+        ),
     );
     socket.on("data", (data) => decoder.push(data));
     socket.on("error", () => {});
     socket.on("close", () => {
+      clearTimeout(helloTimer);
       decoder.stop();
       conn.closed = true;
       this.conns.delete(conn);
-      this.handlers.closed(conn);
+      // Cancels the connection's streams; pending requests' replies are dropped by send().
+      for (const stream of [...conn.streams.values()]) stream.close();
     });
   }
 
-  private onFrame(conn: Conn, frame: string): void {
-    if (conn.closed) return;
-    let req: Request;
-    try {
-      const parsed: unknown = JSON.parse(frame);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw new Error("not an object");
-      }
-      req = parsed as Request;
-    } catch {
-      this.send(conn, {
-        rid: null,
-        ok: false,
-        code: "bad_request",
-        message: "frame is not a JSON object",
-      });
+  /**
+   * Sends an error frame and closes the connection: destroyed once the frame is written, so a
+   * peer keeping its side half-open cannot hold it.
+   */
+  private fail(conn: Conn, id: string | null, err: ProtocolError): void {
+    this.send(conn, errorReply(id, err.body()));
+    conn.socket.destroySoon();
+  }
+
+  private onFrame(conn: Conn, text: string | null): void {
+    if (conn.closed || conn.socket.writableEnded) return;
+    const frame = parseFrame(text);
+    if (conn.caller === null) {
+      this.onHello(conn, frame);
       return;
     }
-    const rid = req.rid ?? null;
-    try {
-      const reply = this.handlers.dispatch(conn, req);
-      if (reply !== undefined) this.send(conn, { rid, ok: true, ...reply });
-    } catch (err) {
-      if (err instanceof ProtocolError) {
-        this.send(conn, { rid, ok: false, code: err.code, message: err.message });
-        if (err.code === "unsupported_version") conn.socket.end();
-      } else {
-        this.log.write(`internal error on ${String(req.type)}: ${(err as Error).stack ?? err}`);
-        this.send(conn, { rid, ok: false, code: "bad_request", message: "internal error" });
-      }
+    if (frame === null) {
+      this.send(
+        conn,
+        errorReply(null, { code: "bad_request", message: "a frame must be a JSON object" }),
+      );
+      return;
     }
+    const id = frame["id"];
+    if (typeof id === "string" && id !== "" && conn.pending.has(id)) {
+      // Replying with this id would be paired with the earlier request still using it.
+      this.send(
+        conn,
+        errorReply(null, {
+          code: "bad_request",
+          message: `request id ${JSON.stringify(id)} is still in use on this connection`,
+        }),
+      );
+      return;
+    }
+    let request: Request;
+    try {
+      request = parseRequest(frame);
+    } catch (err) {
+      // A usable id gets its answer even when the rest of the request is malformed.
+      const replyId = typeof id === "string" && id !== "" ? id : null;
+      this.send(conn, errorReply(replyId, (err as ProtocolError).body()));
+      return;
+    }
+    if (conn.pending.size >= MAX_IN_FLIGHT) {
+      this.send(
+        conn,
+        errorReply(request.id, {
+          code: "bad_request",
+          message: `too many requests and streams in flight on this connection (${MAX_IN_FLIGHT})`,
+        }),
+      );
+      return;
+    }
+    void this.dispatch(conn, request);
+  }
+
+  private onHello(conn: Conn, frame: Record<string, unknown> | null): void {
+    try {
+      if (frame === null) throw new ProtocolError("bad_request", "a frame must be a JSON object");
+      const hello = parseHello(frame);
+      const caller = this.handlers.identify(hello, conn);
+      conn.hello = hello;
+      conn.caller = caller;
+      this.send(conn, helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }));
+    } catch (err) {
+      this.fail(conn, null, this.asProtocolError(err, "hello"));
+    }
+  }
+
+  private async dispatch(conn: Conn, request: Request): Promise<void> {
+    const { id, op } = request;
+    const caller = conn.caller as Caller;
+    const ctx: RequestContext = { conn, caller, request };
+    conn.pending.add(id);
+    let stream: Stream | null = null;
+    try {
+      let result: unknown;
+      if (op === "hello") {
+        throw new ProtocolError("bad_request", "hello is only the first frame");
+      } else if (op === "stream.close") {
+        result = this.closeStream(conn, request);
+      } else if (this.handlers.streams.has(op)) {
+        const handler = this.handlers.streams.get(op) as StreamHandler;
+        stream = new Stream(id, conn, handler.policy, (c, f) => this.send(c, f));
+        conn.streams.set(id, stream);
+        result = await handler.open(ctx, stream);
+      } else if (this.handlers.requests.has(op)) {
+        result = await (this.handlers.requests.get(op) as RequestHandler)(ctx);
+      } else {
+        throw new ProtocolError("unknown_op", `unknown request ${JSON.stringify(op)}`);
+      }
+      this.send(conn, okReply(id, result ?? {}));
+      // Flushes events emitted while opening (an `end` included, if it ended at once).
+      stream?.opened();
+      if (stream === null || stream.closed) conn.pending.delete(id);
+    } catch (err) {
+      stream?.close();
+      conn.pending.delete(id);
+      this.send(conn, errorReply(id, this.asProtocolError(err, op).body()));
+    }
+  }
+
+  private closeStream(conn: Conn, request: Request): Record<string, never> {
+    const target = request.frame["stream"];
+    const stream = typeof target === "string" ? conn.streams.get(target) : undefined;
+    if (stream === undefined) {
+      throw new ProtocolError("bad_request", "stream must name an open stream of this connection");
+    }
+    stream.close();
+    return {};
+  }
+
+  private asProtocolError(err: unknown, op: string): ProtocolError {
+    if (err instanceof ProtocolError) return err;
+    this.log.write(`internal error on ${op}: ${(err as Error).stack ?? err}`);
+    return new ProtocolError("internal", "internal error");
   }
 }
