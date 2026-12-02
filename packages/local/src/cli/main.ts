@@ -16,24 +16,38 @@ import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+import { capSet } from "./commands/cap.ts";
 import { doctor } from "./commands/doctor.ts";
 import { localStatus, localStop } from "./commands/local.ts";
+import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
+import { msgRecent } from "./commands/msg-recent.ts";
+import { publish } from "./commands/publish.ts";
+import { queue } from "./commands/queue.ts";
 import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { send } from "./commands/send.ts";
+import { subAdd, subLs, subRm } from "./commands/sub.ts";
 
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
+  capSet,
   doctor,
   localStatus,
   localStop,
+  log,
   msgGet,
+  msgRecent,
+  publish,
+  queue,
   rulesCheck,
   rulesExplain,
   rulesForget,
   seatRegister,
   send,
+  subAdd,
+  subLs,
+  subRm,
 ];
 
 /**
