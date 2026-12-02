@@ -1,3 +1,4 @@
+import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import { type Capabilities, type Hello, parseCapabilities } from "../protocol/hello.ts";
 import { DEFAULT_LINE, isName } from "../protocol/names.ts";
@@ -6,7 +7,7 @@ import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
 import { ancestors, type ProcessSnapshots, type ProcessTable, sameStart } from "./proctree.ts";
-import type { Identities, RecordedSession, SeatRecord } from "./store/identities.ts";
+import type { Identities, LaunchState, RecordedSession, SeatRecord } from "./store/identities.ts";
 import type { RunEvent } from "./store/store.ts";
 
 // Who is calling (specification 4.2, 4.14 "callers"), and registration of seats and sources
@@ -28,6 +29,16 @@ const BAD_CREDENTIAL = "the credential is not valid for this caller";
  * "沿进程关系查不了时"). 4.14's list of run log types has none for this yet: to be settled.
  */
 export const FALLBACK_EVENT = "degraded";
+
+/**
+ * Hellos held while their instance is being launched (4.14), at most per launch and in all
+ * (initial values, not in the specification): a client reconnecting in a loop cannot pile them
+ * up. Past these, the hello is refused with limit_reached and the connection closed (4.14).
+ */
+export const MAX_HELD_PER_LAUNCH = 4;
+/** config.json's launch_timeout_seconds when nothing else is given (4.15). */
+export const DEFAULT_LAUNCH_TIMEOUT_MS = CONFIG_DEFAULTS.launcher.launch_timeout_seconds * 1000;
+export const MAX_HELD = 64;
 
 /** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
@@ -66,6 +77,12 @@ export interface CallersOptions {
   retire: (conn: Conn) => void;
   now?: () => number;
   euid?: number;
+  /**
+   * How long a hello may be held for a launch that nobody settles (config.json's
+   * launch_timeout_seconds, read each time; default 60 s). Normally the launcher settles the
+   * launch first; this bounds the hold if it never does.
+   */
+  launchTimeoutMs?: () => number;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -92,12 +109,25 @@ export class Callers {
   /** Identifies the caller of a connection from its hello. Throws ProtocolError to refuse. */
   async identify(hello: Hello, conn: Conn): Promise<Caller> {
     const identity = await this.resolve(hello, conn);
+    // Checked again after the last await: a credential revoked while this hello was being
+    // identified (held for a launch, or walking the process table) would otherwise be accepted
+    // after retireCredentials ran, and nothing would ever retire it.
+    if (
+      identity.credentialId !== undefined &&
+      this.o.identities?.credentialValid(identity.credentialId) !== true
+    ) {
+      const line = "line" in identity.caller ? identity.caller.line : DEFAULT_LINE;
+      this.record({ type: "rejected", line, reason: "bad_credential" });
+      throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
+    }
     this.identities.set(conn, identity);
     return identity.caller;
   }
 
   /** Forgets a closed connection. */
   closed(conn: Conn): void {
+    this.onClose.get(conn)?.();
+    this.onClose.delete(conn);
     const identity = this.identities.get(conn);
     this.identities.delete(conn);
     if (identity?.caller.kind === "adapter" && this.adapters.get(identity.caller.host) === conn) {
@@ -124,7 +154,7 @@ export class Callers {
       this.adapters.set(host, conn);
       return { caller: { kind: "adapter", host } };
     }
-    if (hello.credential !== undefined) return this.byCredential(hello, hello.credential);
+    if (hello.credential !== undefined) return this.byCredential(hello, hello.credential, conn);
     const where = await this.locate(hello, line);
     if (!where.verified) {
       // The pid could not be checked: an unclaimed session, never an operator (4.2), whatever
@@ -144,13 +174,29 @@ export class Callers {
     return { caller: { kind: "operator", line } };
   }
 
-  private async byCredential(hello: Hello, credential: string): Promise<Identity> {
-    const holder = this.o.identities?.verifyCredential(credential) ?? null;
+  private async byCredential(hello: Hello, credential: string, conn: Conn): Promise<Identity> {
+    let holder = this.o.identities?.verifyCredential(credential) ?? null;
     const reject = (line: string): never => {
       this.record({ type: "rejected", line, reason: "bad_credential" });
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     };
     if (holder === null) return reject(hello.line ?? DEFAULT_LINE);
+    // A launch's credential: held while the launch is pending (4.14), then valid only if the
+    // launch started (an orphaned launch's credential waits for an adapter's claim). After a
+    // hold everything is read again: the credential may have been revoked meanwhile, or a new
+    // launch issued with it.
+    for (;;) {
+      const launch = this.o.identities?.launchOfCredential(holder.id) ?? null;
+      if (launch === null) break;
+      if (launch.state !== "pending") {
+        if (launch.state !== "started") return reject(holder.line);
+        break;
+      }
+      const state = await this.hold(launch.id, conn);
+      if (state === "expired") return reject(holder.line);
+      holder = this.o.identities?.verifyCredential(credential) ?? null;
+      if (holder === null) return reject(hello.line ?? DEFAULT_LINE);
+    }
     // A valid credential carried into another host session (e.g. a nested session that
     // inherited it) is refused, not downgraded (4.14). The pid or the hint pointing at another
     // session each suffices; when the pid cannot be walked, the hint is still compared.
@@ -179,6 +225,68 @@ export class Callers {
     };
   }
 
+  private held = 0;
+
+  /** How many hellos are held for launches right now (diagnostics, tests). */
+  heldHellos(): number {
+    return this.held;
+  }
+  /** Called when a connection closes: releases a hello held on it. */
+  private readonly onClose = new Map<Conn, () => void>();
+  private readonly heldPerLaunch = new Map<string, number>();
+
+  /**
+   * Waits for a pending launch to settle, within MAX_HELD_PER_LAUNCH and MAX_HELD. The slot is
+   * released as soon as the connection closes, and the wait ends on its own after the launch
+   * time limit ("expired": the hello is refused, the launch left as it is; settling it stays
+   * the launcher's job).
+   */
+  private async hold(launch: string, conn: Conn): Promise<LaunchState | "expired"> {
+    const here = this.heldPerLaunch.get(launch) ?? 0;
+    // 4.14: past either limit, limit_reached (a count limit of the local process, not a rule)
+    // and the connection is closed, as for any refused hello.
+    if (here >= MAX_HELD_PER_LAUNCH) {
+      throw new ProtocolError(
+        "limit_reached",
+        `already ${MAX_HELD_PER_LAUNCH} hellos are waiting for this launch (the limit per launch)`,
+      );
+    }
+    if (this.held >= MAX_HELD) {
+      throw new ProtocolError(
+        "limit_reached",
+        `already ${MAX_HELD} hellos are waiting for launches (the limit for the local process)`,
+      );
+    }
+    this.held++;
+    this.heldPerLaunch.set(launch, here + 1);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const expiry = new Promise<"expired">((resolve) => {
+        timer = setTimeout(() => resolve("expired"), this.launchTimeoutMs());
+      });
+      const closed = new Promise<"closed">((resolve) => {
+        this.onClose.set(conn, () => resolve("closed"));
+      });
+      const outcome = await Promise.race([
+        (this.o.identities as Identities).settled(launch),
+        expiry,
+        closed,
+      ]);
+      if (outcome === "closed") {
+        // Nobody reads the answer; the error only ends the identification.
+        throw new ProtocolError("bad_request", "the connection closed while its hello was held");
+      }
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+      this.onClose.delete(conn);
+      this.held--;
+      const left = (this.heldPerLaunch.get(launch) ?? 1) - 1;
+      if (left === 0) this.heldPerLaunch.delete(launch);
+      else this.heldPerLaunch.set(launch, left);
+    }
+  }
+
   /** 4.14: a seat or source may name only its own line. */
   private checkLine(hello: Hello, line: string): void {
     if (hello.line !== undefined && hello.line !== line) {
@@ -196,6 +304,10 @@ export class Callers {
       : { host: hint.host, sessionId: hint.session_id, hostPid: null, hostStart: null };
   }
 
+  private launchTimeoutMs(): number {
+    return this.o.launchTimeoutMs?.() ?? DEFAULT_LAUNCH_TIMEOUT_MS;
+  }
+
   private record(event: Omit<RunEvent, "ts">): void {
     this.o.record({ ts: new Date(this.now()).toISOString(), ...event });
   }
@@ -211,7 +323,7 @@ export class Callers {
       const walked = await this.walk(hello.pid);
       if (walked === "ps_failed") {
         // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
-        this.record({ type: FALLBACK_EVENT, line, reason: "process walk unavailable (ps failed)" });
+        this.record({ type: FALLBACK_EVENT, line, reason: "process_lookup_failed" });
         verified = false;
       } else if (walked === "unverified") {
         verified = false;

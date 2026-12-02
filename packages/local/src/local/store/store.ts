@@ -74,7 +74,9 @@ export const storeFaults: {
   afterCommit: (() => void) | null;
   /** Runs between checking the files and opening them (to swap the file in a test). */
   afterCheck: (() => void) | null;
-} = { midAccept: null, afterCommit: null, afterCheck: null };
+  /** Runs inside a migration's transaction, after its statements, before COMMIT. */
+  midMigration: ((version: number) => void) | null;
+} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null };
 
 const SIDE_FILES = ["", "-wal", "-shm"] as const;
 
@@ -134,6 +136,8 @@ export class Store {
     this.db = db;
     this.now = now;
     this.identities = new Identities(db, now);
+    // Launches an earlier local process left pending can no longer be reported to this one.
+    this.identities.orphanLeftoverLaunches();
     this.stmt = {
       messageById: db.prepare("SELECT * FROM messages WHERE id = ?"),
       seenId: db.prepare("SELECT ts FROM seen_ids WHERE id = ?"),
@@ -462,6 +466,7 @@ function migrate(db: DatabaseSync, path: string): void {
     db.exec("BEGIN IMMEDIATE");
     try {
       db.exec(MIGRATIONS[v] as string);
+      storeFaults.midMigration?.(v + 1);
       db.exec(`PRAGMA user_version = ${v + 1}`);
       db.exec("COMMIT");
     } catch (err) {

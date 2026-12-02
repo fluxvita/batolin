@@ -34,9 +34,39 @@ export interface InstanceRecord extends RecordedSession {
 export interface SeatRecord {
   line: string;
   name: string;
-  registeredBy: "operator" | "session";
+  registeredBy: "operator" | "session" | "declared";
   /** The current instance, if any. */
   instance: InstanceRecord | null;
+}
+
+/**
+ * Where a launch stands (4.14): settled once started, failed, orphaned, or superseded (a later
+ * launch of the seat was issued, or its credential was revoked, before it started; it can
+ * never start).
+ */
+export type LaunchState = "pending" | "started" | "failed" | "orphaned" | "superseded";
+
+/** Why a launch did not start: the adapter said so, the time ran out, or the adapter left. */
+export type LaunchFailure = "failed" | "timeout" | "adapter_gone";
+
+export interface LaunchRecord {
+  id: string;
+  line: string;
+  seat: string;
+  credentialId: string;
+  resumeSession: string | null;
+  state: LaunchState;
+  instanceSeq: number | null;
+}
+
+/** What adapter.started reports (4.14), plus the host process's start time when known. */
+export interface StartedReport {
+  host: string;
+  sessionId: string;
+  pid: number;
+  /** The process's start time from the process table, recorded against pid reuse. */
+  start?: string | null;
+  capabilities?: Capabilities;
 }
 
 export interface CredentialHolder {
@@ -57,6 +87,11 @@ export class Identities {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private rev = 0;
+  /** Settlement of launches pending in this process: held hellos wait on these. */
+  private readonly waiters = new Map<
+    string,
+    { promise: Promise<LaunchState>; resolve: (s: LaunchState) => void }
+  >();
 
   /**
    * Increases whenever registered seats change: a registration (a new instance), a credential
@@ -93,7 +128,7 @@ export class Identities {
     const row = this.db
       .prepare("SELECT registered_by, instance_seq FROM seats WHERE line = ? AND name = ?")
       .get(line, name) as
-      | { registered_by: "operator" | "session"; instance_seq: number | null }
+      | { registered_by: "operator" | "session" | "declared"; instance_seq: number | null }
       | undefined;
     if (row === undefined) return null;
     return {
@@ -128,7 +163,7 @@ export class Identities {
   newInstance(
     line: string,
     name: string,
-    registeredBy: "operator" | "session",
+    registeredBy: "operator" | "session" | "declared",
     capabilities: Capabilities,
     session: RecordedSession,
   ): InstanceRecord {
@@ -224,42 +259,82 @@ export class Identities {
     line: string,
     name: string,
   ): { credential: string; id: string; revoked: string[] } {
-    const ts = this.ts();
-    const id = randomBytes(9).toString("base64url");
-    const secret = randomBytes(32).toString("base64url");
     this.db.exec("BEGIN IMMEDIATE");
+    let issued: { credential: string; id: string; revoked: string[]; superseded: string[] };
     try {
-      if (kind === "source") {
-        this.db
-          .prepare(
-            "INSERT INTO sources (line, name, created) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-          )
-          .run(line, name, ts);
-      }
-      const revoked = (
-        this.db
-          .prepare(
-            "SELECT id FROM credentials WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
-          )
-          .all(kind, line, name) as { id: string }[]
-      ).map((r) => r.id);
-      this.db
-        .prepare(
-          "UPDATE credentials SET revoked = ? WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
-        )
-        .run(ts, kind, line, name);
-      this.db
-        .prepare(
-          "INSERT INTO credentials (id, hash, kind, line, name, created) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .run(id, sha256(secret), kind, line, name, ts);
+      issued = this.issueCredentialIn(kind, line, name);
       this.db.exec("COMMIT");
-      this.rev++;
-      return { credential: `${CREDENTIAL_PREFIX}.${id}.${secret}`, id, revoked };
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
+    this.afterIssue(issued.superseded);
+    return { credential: issued.credential, id: issued.id, revoked: issued.revoked };
+  }
+
+  /**
+   * issueCredential inside the caller's transaction. Launches still waiting on a revoked
+   * credential (pending or orphaned) are superseded: they can never start, so an adapter's late
+   * started cannot bind them and their held hellos are refused (settled after the commit).
+   */
+  private issueCredentialIn(
+    kind: "seat" | "source",
+    line: string,
+    name: string,
+  ): { credential: string; id: string; revoked: string[]; superseded: string[] } {
+    const ts = this.ts();
+    const id = randomBytes(9).toString("base64url");
+    const secret = randomBytes(32).toString("base64url");
+    if (kind === "source") {
+      this.db
+        .prepare(
+          "INSERT INTO sources (line, name, created) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .run(line, name, ts);
+    }
+    const revoked = (
+      this.db
+        .prepare(
+          "SELECT id FROM credentials WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
+        )
+        .all(kind, line, name) as { id: string }[]
+    ).map((r) => r.id);
+    this.db
+      .prepare(
+        "UPDATE credentials SET revoked = ? WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
+      )
+      .run(ts, kind, line, name);
+    this.db
+      .prepare(
+        "INSERT INTO credentials (id, hash, kind, line, name, created) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, sha256(secret), kind, line, name, ts);
+    const superseded: string[] = [];
+    for (const c of revoked) superseded.push(...this.supersede("credential_id = ?", [c], ts));
+    return { credential: `${CREDENTIAL_PREFIX}.${id}.${secret}`, id, revoked, superseded };
+  }
+
+  /** After a commit that issued or superseded: wakes the held hellos, marks the change. */
+  private afterIssue(superseded: string[]): void {
+    for (const l of superseded) this.settle(l, "superseded");
+    this.rev++;
+  }
+
+  /** Marks the matching launches still pending or orphaned as superseded; returns their ids. */
+  private supersede(where: string, args: string[], ts: string): string[] {
+    const ids = (
+      this.db
+        .prepare(`SELECT id FROM launches WHERE ${where} AND state IN ('pending', 'orphaned')`)
+        .all(...args) as { id: string }[]
+    ).map((r) => r.id);
+    for (const l of ids) {
+      this.db
+        .prepare(
+          "UPDATE launches SET state = 'superseded', reason = 'superseded', settled = ? WHERE id = ?",
+        )
+        .run(ts, l);
+    }
+    return ids;
   }
 
   /**
@@ -299,4 +374,244 @@ export class Identities {
       | undefined;
     return row !== undefined && row.revoked === null;
   }
+
+  // ---- launches (4.8, 4.14): the launcher issues, adapters report, held hellos wait ----
+
+  /**
+   * Prepares a launch of a declared seat and returns its handle. A fresh start (or a restart)
+   * issues a new credential, revoking the seat's earlier ones, to be put in `start.env`. A
+   * resume returns no credential: the host resumes the session with the environment of its
+   * first launch (4.2 item 1), so the credential already bound to that session stays; the
+   * resumed session must be the seat's current one. Until the launch settles, a hello carrying
+   * its credential is held (4.14).
+   */
+  issueLaunchCredential(
+    line: string,
+    seat: string,
+    resume: { sessionId: string } | null,
+  ): { credential: string | null; launch: string; revoked: string[] } {
+    const ts = this.ts();
+    const launch = randomBytes(9).toString("base64url");
+    let credential: string | null = null;
+    let revoked: string[] = [];
+    const superseded: string[] = [];
+    // The seat, the credential (and the revocations) and the launch: all or nothing.
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO seats (line, name, registered_by, created) VALUES (?, ?, 'declared', ?)
+           ON CONFLICT (line, name) DO UPDATE SET registered_by = 'declared'`,
+        )
+        .run(line, seat, ts);
+      let credentialId: string;
+      if (resume === null) {
+        const issued = this.issueCredentialIn("seat", line, seat);
+        credential = issued.credential;
+        credentialId = issued.id;
+        revoked = issued.revoked;
+        superseded.push(...issued.superseded);
+      } else {
+        const current = this.seat(line, seat)?.instance;
+        if (current?.sessionId !== resume.sessionId) {
+          throw new Error(
+            `cannot resume ${resume.sessionId}: it is not the current session of ${seat}`,
+          );
+        }
+        const row = this.db
+          .prepare(
+            `SELECT id FROM credentials WHERE kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL
+             ORDER BY created DESC LIMIT 1`,
+          )
+          .get(line, seat) as { id: string } | undefined;
+        if (row === undefined)
+          throw new Error(`cannot resume ${resume.sessionId}: ${seat} has no credential`);
+        credentialId = row.id;
+      }
+      // Only the latest launch of a seat may start (or be claimed later): earlier ones still
+      // waiting are superseded.
+      superseded.push(...this.supersede("line = ? AND seat = ?", [line, seat], ts));
+      this.db
+        .prepare(
+          `INSERT INTO launches (id, line, seat, credential_id, resume_session, state, created)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+        )
+        .run(launch, line, seat, credentialId, resume?.sessionId ?? null, ts);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+    let resolve: (s: LaunchState) => void = () => {};
+    const promise = new Promise<LaunchState>((r) => {
+      resolve = r;
+    });
+    this.waiters.set(launch, { promise, resolve });
+    this.afterIssue(superseded);
+    return { credential, launch, revoked };
+  }
+
+  launch(id: string): LaunchRecord | null {
+    const r = this.db.prepare("SELECT * FROM launches WHERE id = ?").get(id) as
+      | Record<string, string | number | null>
+      | undefined;
+    return r === undefined ? null : toLaunch(r);
+  }
+
+  /**
+   * The launch that decides this credential, if any: its latest launch, except that a resume
+   * that failed, was orphaned or was superseded does not count. The credential belongs to the
+   * session (4.2), and a resume that did not happen leaves it as the launch before left it.
+   */
+  launchOfCredential(credentialId: string): LaunchRecord | null {
+    const rows = this.db
+      .prepare("SELECT * FROM launches WHERE credential_id = ? ORDER BY created DESC, rowid DESC")
+      .all(credentialId) as Record<string, string | number | null>[];
+    for (const r of rows) {
+      const l = toLaunch(r);
+      if (l.resumeSession !== null && l.state !== "pending" && l.state !== "started") continue;
+      return l;
+    }
+    return null;
+  }
+
+  /** The seat's latest launch, if any. */
+  private latestLaunch(line: string, seat: string): LaunchRecord | null {
+    const r = this.db
+      .prepare(
+        "SELECT * FROM launches WHERE line = ? AND seat = ? ORDER BY created DESC, rowid DESC LIMIT 1",
+      )
+      .get(line, seat) as Record<string, string | number | null> | undefined;
+    return r === undefined ? null : toLaunch(r);
+  }
+
+  /**
+   * adapter.started: the launch's instance runs as this session. Creates the instance (with
+   * the session id, pid and start time) and binds the credential to it; held hellos are then
+   * answered. Reporting the same launch again with the same session returns the same instance;
+   * with another session it is an error. A resume reported with another session id is an error
+   * (the host made a copy, 4.2). Only the seat's latest launch, with its credential still
+   * valid, can start: a late started for a launch that was superseded (a later launch, or the
+   * credential revoked by a registration or a rebind) is an error and creates nothing.
+   */
+  bindStarted(launch: string, started: StartedReport): { instance: string } {
+    const l = this.launch(launch);
+    if (l === null) throw new Error(`no launch ${launch}`);
+    if (l.state === "started") {
+      const bound = this.instance(l.instanceSeq as number);
+      if (bound?.sessionId !== started.sessionId) {
+        throw new Error(
+          `launch ${launch} started as ${bound?.sessionId}, not ${started.sessionId}`,
+        );
+      }
+      return { instance: instanceName(l.instanceSeq as number) };
+    }
+    if (l.state === "failed") throw new Error(`launch ${launch} failed; it cannot start`);
+    if (l.state === "superseded") throw new Error(`launch ${launch} was superseded`);
+    if (!this.credentialValid(l.credentialId)) {
+      throw new Error(`the credential of launch ${launch} was revoked`);
+    }
+    if (this.latestLaunch(l.line, l.seat)?.id !== l.id) {
+      throw new Error(`launch ${launch} is not the latest launch of ${l.seat}`);
+    }
+    if (l.resumeSession !== null && l.resumeSession !== started.sessionId) {
+      throw new Error(`launch ${launch} resumed ${l.resumeSession}, not ${started.sessionId}`);
+    }
+    const instance = this.newInstance(
+      l.line,
+      l.seat,
+      "declared",
+      started.capabilities ?? { push: [], take: [], confirms: false },
+      {
+        host: started.host,
+        sessionId: started.sessionId,
+        hostPid: started.pid,
+        hostStart: started.start ?? null,
+      },
+    );
+    this.db
+      .prepare("UPDATE launches SET state = 'started', instance_seq = ?, settled = ? WHERE id = ?")
+      .run(instance.seq, this.ts(), launch);
+    this.settle(launch, "started");
+    return { instance: instance.instance };
+  }
+
+  /**
+   * The launch did not start. `failed` (the adapter knows it did not) revokes a fresh start's
+   * credential; a resume's credential belongs to the session, not to this launch, and stays.
+   * `timeout` and `adapter_gone` leave the launch orphaned without revoking anything: the
+   * instance may still have come up, and an adapter claiming it later binds this launch
+   * (orphanedLaunch, 4.14). Held hellos are refused. Settling a settled launch does nothing.
+   */
+  failLaunch(launch: string, reason: LaunchFailure): void {
+    const l = this.launch(launch);
+    if (l === null || l.state !== "pending") return;
+    const ts = this.ts();
+    if (reason === "failed") {
+      if (l.resumeSession === null) {
+        this.db
+          .prepare("UPDATE credentials SET revoked = ? WHERE id = ? AND revoked IS NULL")
+          .run(ts, l.credentialId);
+      }
+      this.db
+        .prepare("UPDATE launches SET state = 'failed', reason = ?, settled = ? WHERE id = ?")
+        .run(reason, ts, launch);
+      this.settle(launch, "failed");
+    } else {
+      this.db
+        .prepare("UPDATE launches SET state = 'orphaned', reason = ?, settled = ? WHERE id = ?")
+        .run(reason, ts, launch);
+      this.settle(launch, "orphaned");
+    }
+    this.rev++;
+  }
+
+  /**
+   * The orphaned launch an adapter claiming the seat binds (B6): only the seat's latest launch,
+   * when it is orphaned and its credential still valid. An older one never displaces what
+   * started after it.
+   */
+  orphanedLaunch(line: string, seat: string): string | null {
+    const l = this.latestLaunch(line, seat);
+    if (l === null || l.state !== "orphaned" || !this.credentialValid(l.credentialId)) return null;
+    return l.id;
+  }
+
+  /** Resolves when the launch settles (at once if it already has). */
+  settled(launch: string): Promise<LaunchState> {
+    const w = this.waiters.get(launch);
+    if (w !== undefined) return w.promise;
+    return Promise.resolve(this.launch(launch)?.state ?? "failed");
+  }
+
+  /**
+   * Launches still pending in the store were left by an earlier local process: no adapter
+   * will report them to this one. They become orphaned (an adapter may still claim them).
+   */
+  orphanLeftoverLaunches(): number {
+    return Number(
+      this.db
+        .prepare(
+          "UPDATE launches SET state = 'orphaned', reason = 'restart', settled = ? WHERE state = 'pending'",
+        )
+        .run(this.ts()).changes,
+    );
+  }
+
+  private settle(launch: string, state: LaunchState): void {
+    this.waiters.get(launch)?.resolve(state);
+    this.waiters.delete(launch);
+  }
+}
+
+function toLaunch(r: Record<string, string | number | null>): LaunchRecord {
+  return {
+    id: r["id"] as string,
+    line: r["line"] as string,
+    seat: r["seat"] as string,
+    credentialId: r["credential_id"] as string,
+    resumeSession: r["resume_session"] as string | null,
+    state: r["state"] as LaunchState,
+    instanceSeq: r["instance_seq"] as number | null,
+  };
 }

@@ -10,6 +10,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { LocalLog } from "../log.ts";
+import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
 import { Callers } from "./callers.ts";
@@ -61,6 +62,7 @@ export class LocalProcess {
       snapshots: extra.snapshots ?? new ProcessSnapshots(),
       policy: extra.policy ?? DEFAULT_POLICY,
       configInvalid: extra.configInvalid ?? (() => false),
+      ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
     });
@@ -133,6 +135,8 @@ export interface Registry {
   snapshots: ProcessSnapshots;
   /** Whether the local configuration is invalid (ConfigStore.configInvalid; default no). */
   configInvalid: () => boolean;
+  /** config.json's launch_timeout_seconds, in ms: how long a hello is held at most (4.14). */
+  launchTimeoutMs: () => number;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
 }
@@ -187,9 +191,16 @@ export function openFileStores(
 export function fileParts(stores: {
   config: ConfigStore;
   rules: RulesStore;
-}): Pick<Registry, "rules" | "policy" | "configInvalid"> {
+}): Pick<Registry, "rules" | "policy" | "configInvalid" | "launchTimeoutMs"> {
   const { config, rules } = stores;
-  return { rules, policy: rules.policy, configInvalid: () => config.configInvalid() };
+  return {
+    rules,
+    policy: rules.policy,
+    configInvalid: () => config.configInvalid(),
+    launchTimeoutMs: () =>
+      (config.view().config?.launcher.launch_timeout_seconds ??
+        CONFIG_DEFAULTS.launcher.launch_timeout_seconds) * 1000,
+  };
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {

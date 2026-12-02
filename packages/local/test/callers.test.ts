@@ -691,6 +691,13 @@ describe("review of !18", () => {
       (local.store?.events().filter((e) => e.type === "degraded").length ?? 0) - before,
       3,
     );
+    assert.ok(
+      local.store
+        ?.events()
+        .filter((e) => e.type === "degraded")
+        .every((e) => e.reason === "process_lookup_failed"),
+      "reason process_lookup_failed",
+    );
   });
 
   // A host session the adapter lists (unclaimed) at pid 600; the caller runs below it at 700.

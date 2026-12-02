@@ -143,9 +143,49 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX credentials_by_holder ON credentials (kind, line, name);
   `,
   EVENTS_FILE_AND_OPTIONAL_LINE,
+
+  // 4: launches by the launcher (4.8, 4.14 launch / adapter.started), and seats declared in the
+  // local configuration. SQLite cannot change a CHECK in place, so `seats` is rebuilt (copied,
+  // dropped, renamed) inside this migration's transaction.
+  `
+  CREATE TABLE seats_new (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT NOT NULL CHECK (registered_by IN ('operator', 'session', 'declared')),
+    instance_seq  INTEGER,
+    created       TEXT NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+  INSERT INTO seats_new (line, name, registered_by, instance_seq, created)
+    SELECT line, name, registered_by, instance_seq, created FROM seats;
+  DROP TABLE seats;
+  ALTER TABLE seats_new RENAME TO seats;
+
+  CREATE TABLE launches (
+    id             TEXT PRIMARY KEY,
+    line           TEXT NOT NULL,
+    seat           TEXT NOT NULL,
+    credential_id  TEXT NOT NULL,
+    -- The session resumed, or null for a fresh start.
+    resume_session TEXT,
+    state          TEXT NOT NULL CHECK (state IN ('pending', 'started', 'failed', 'orphaned', 'superseded')),
+    reason         TEXT,
+    instance_seq   INTEGER,
+    created        TEXT NOT NULL,
+    settled        TEXT
+  ) STRICT;
+  CREATE INDEX launches_by_seat ON launches (line, seat, created);
+  CREATE INDEX launches_by_credential ON launches (credential_id, created);
+  `,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
 export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
   EVENTS_FILE_AND_OPTIONAL_LINE,
 );
+
+/**
+ * The index in MIGRATIONS of the launches migration: the schema version before it is this
+ * number. Kept in one place so renumbering (when another migration lands first) is one move.
+ */
+export const LAUNCH_MIGRATION = MIGRATIONS.length - 1;

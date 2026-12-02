@@ -52,6 +52,8 @@ export interface Conn {
   backlog: (string | null)[] | null;
   /** Its caller changed: no new requests; caller_changed once those in flight are answered. */
   retiring: boolean;
+  /** A hello frame arrived (identification may still be under way, e.g. held for a launch). */
+  helloSeen: boolean;
 }
 
 export interface RequestContext {
@@ -274,10 +276,14 @@ export class Connections {
       drainWaiters: new Set(),
       backlog: null,
       retiring: false,
+      helloSeen: false,
     };
     this.conns.add(conn);
+    // Only for a connection that sends nothing: identifying a hello may take longer (a hello
+    // held for its instance's launch waits until the launch settles, at most the launch time
+    // limit, 4.14).
     const helloTimer = setTimeout(() => {
-      if (conn.caller === null) {
+      if (!conn.helloSeen) {
         this.fail(
           conn,
           null,
@@ -389,6 +395,7 @@ export class Connections {
   }
 
   private async onHello(conn: Conn, frame: Record<string, unknown> | null): Promise<void> {
+    conn.helloSeen = true;
     conn.backlog = [];
     try {
       if (frame === null) throw new ProtocolError("bad_request", "a frame must be a JSON object");
