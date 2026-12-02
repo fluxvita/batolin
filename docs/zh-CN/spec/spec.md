@@ -219,7 +219,7 @@ flowchart LR
 |---|---|
 | `seat.<席位>` | 席位的收件主题。只有这个席位自己能订阅，写死，不由规则决定。发给某个席位就是发到这里。只有席位能向它发布。 |
 | `t.<系统>.<对象…>` | Thread，至少三段：单独的 `t.<系统>` 不是合法的主题（订阅写法 `t.<系统>.>` 可以）。`<系统>` 是外部系统的名字，如 `github`、`saveslot`、`timer`。只有来源和席位能向它发布，来源只能发到这里。 |
-| `$sys.seat.<席位>` | 席位的状态（4.7）。任何席位都可以订阅，受规则的订阅列表约束（4.15）。只有本机进程能发布。 |
+| `$sys.seat.<席位>` | 席位的状态（4.7）。任何席位都可以订阅，受规则的订阅列表约束（4.15）。只有本机进程能发布。来源没有这个主题，要看来源的状态用 `status.follow`（4.14）。 |
 | `$sys.notice.<席位>` | 给这个席位的系统通知（4.6）。只有这个席位自己能订阅，写死。只有本机进程能发布。 |
 
 ### 4.4 订阅
@@ -400,12 +400,12 @@ stateDiagram-v2
   failed --> stopped: 人清除
 ```
 
-- 状态：`starting`、`idle`、`working`、`blocked`、`stopped`、`failed`，以及 `unknown`。适配器分不清 `idle`、`working`、`blocked` 时报 `running`。
+- 状态：`starting`、`idle`、`working`、`blocked`、`stopped`、`failed`，以及 `unknown`。适配器分不清 `idle`、`working`、`blocked` 时报 `running`。来源只有 `connected`、`disconnected` 两种状态（4.14）。
 - **拿不准时不报 `idle`。** `idle` 会被当成「可以派活」「上一件事做完了」。宿主的后台任务、子代理还在跑时算 `working`。本机进程重启后，所有席位先是 `unknown`，等适配器重新上报。
 - 只用宿主自己给出的信息：宿主的接口、hook、harness 的自上报。不解析终端画面。
 - 附带：实例标识、最后活跃时间、能做到的送达方式、未送达条数、用量上限的余量、怎么用宿主原生的方式打开。
 - 两种读法：
-  - **等**：`batolin wait <席位> --until idle` 这样的命令阻塞到状态满足为止。会话在自己的一轮里用它等另一个会话做完，不产生唤醒。这是推荐的做法。
+  - **等**：`batolin wait <席位> --until idle` 这样的命令阻塞到状态满足为止。会话在自己的一轮里用它等另一个会话做完，不产生唤醒。这是推荐的做法。协议本身不给等待设上限；命令行的默认见 4.13。
   - **订阅** `$sys.seat.<席位>`：先收到当前值，之后收到每次变化。默认上限是 `passive`。
 
 ### 4.8 启动器
@@ -532,7 +532,7 @@ stateDiagram-v2
 
 **运行记录**
 
-本机进程把每条消息的每一步记成一个事件：谁发的、发到哪个主题、什么时候、走到了哪一步（接受、交给适配器、确认进入会话、送入失败）、最终用的送达方式、是否被规则拒绝或被用量上限降级。席位的状态变化、认领、启动和停止也各是一个事件。
+本机进程把每条消息的每一步记成一个事件：谁发的、发到哪个主题、什么时候、走到了哪一步（接受、交给适配器、确认进入会话、送入失败）、最终用的送达方式、是否被规则拒绝或被用量上限降级。席位的状态变化、来源的连上和断开、认领、启动和停止也各是一个事件。
 
 - 提供一个只读的实时事件流和按时间段的汇总。给人看的运行视图是它的客户端。
 - 运行记录保留 14 天（初值，本机配置 4.15 可以改），和去重记录一致。
@@ -595,7 +595,7 @@ flowchart LR
 | 看有哪些 line，各自的概况 | `batolin line ls` |
 | 看有哪些模板，各自的上限和余量 | `batolin template ls` |
 | 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话 | `batolin status [<line>]` |
-| 看某个席位的细节，以及怎么用宿主原生的方式打开它 | `batolin seat show <席位>` |
+| 看某个席位的细节，以及怎么用宿主原生的方式打开它（状态对象的 `open`，输出怎么排由实现定） | `batolin seat show <席位>` |
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
 | 看订阅表 | `batolin sub ls` |
@@ -611,6 +611,7 @@ flowchart LR
 
 - **本机进程的启停**：没有单独的启动命令，任何客户端连不上时会拉起它（4.14）。`batolin local stop` 只有操作者能用：本机进程回完正在处理的请求，给所有流发 `end`（`reason` 为 `shutdown`），把存储写好再退出。batolin 启动的实例不随之停止，它们是宿主的会话，手上的活不该因为换本机进程而中断；本机进程下次启动后按记录重新认领（4.14 的「启动」）。停下之后，下一个连进来的客户端又会拉起它，所以这是「重启一次」的办法，不是关掉 batolin。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样。
+- **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
 - 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释。
 - **调用者是会话时收紧**（护栏）。本机进程认得出调用来自哪个会话（4.2）。这时：
@@ -656,7 +657,7 @@ flowchart LR
 | `session_hint` | 可选。调用方环境里的宿主会话标记（4.2）：`host` 和 `session_id`。哪几个环境变量算标记由适配器声明。只是提示。 |
 | `credential` | 可选。实例或来源的凭据（4.2）。命令行在环境里有 `BATOLIN_CREDENTIAL` 时自动带上。 |
 | `line` | 可选。操作者和未认领的会话用它选 line，不写时用这台设备的默认 line。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
-| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）。这些字段都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。 |
+| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个会话的命令的模板。这些字段都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。 |
 
 成功时的回复：
 
@@ -725,7 +726,7 @@ flowchart LR
 {"line":"default","seat":"dev","state":"working","since":"…","instance":"1.7","host":"claude-code",
  "session_id":"…","last_active":"…","capabilities":{"push":["now","turn"],"take":["passive"],"confirms":false},
  "undelivered":3,"unconfirmed":0,"usage":[{"limit":"seat_hour","left":21,"resets_at":"…"}],
- "waiting_for":null,"same_name":[],"launcher":null,"open":"claude --resume …"}
+ "waiting_for":null,"same_name":[],"launcher":null,"open":{"argv":["claude","--resume","…"],"env":{}}}
 ```
 
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
@@ -751,7 +752,8 @@ flowchart LR
 | `stop_when_idle` | 席位已从配置里删掉，等它空闲时停（4.8） | — |
 | `not_ours` | 实例是人打开、被认领的，batolin 不停它、不换它（4.8） | — |
 
-- `open` 是用宿主原生的方式打开它的命令。来源只有 `line`、`seat`（来源名）、`state`、`usage`。
+- `open` 是用宿主原生的方式打开它的命令：`{argv, env}`，`argv` 由适配器声明的 `open_command` 填入这个实例的会话 ID，`env` 是实例的 `host_env`（选对账号和配置目录）。没有实例、没有宿主会话、或者宿主没有声明打开方式时为 `null`。它会让同一台设备上能看状态的调用方看到配置目录的路径和恢复命令，同一个操作系统用户之下这是护栏（8.1 前提 1）；`open` 只在本机进程的状态对象里给出，不上报控制面（5.8）。
+- 来源的状态对象只有 `line`、`seat`（来源名）、`state`、`since`、`usage`。来源没有会话，`state` 只取两个值：有一条用它的凭据认定的连接时是 `connected`，否则是 `disconnected`；`since` 是最近一次切换的时刻。本机进程重启后来源都是 `disconnected`，等连接重新认定后变成 `connected`。`status.get`、`status.follow`、`seat.wait` 对来源名照常可用；对来源 `seat.wait` 的 `until` 只能是 `connected`、`disconnected`，带 `after` 回 `bad_request`。
 
 **请求**
 
@@ -775,7 +777,7 @@ flowchart LR
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
 | `status.get` | S、U、O | 可选 `seat` | 状态对象的数组 | 4.7 |
 | `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}` | 4.7 |
-| `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 满足时的状态对象；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed` | 4.7 |
+| `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`。不带 `timeout_ms` 时一直等到满足或连接断开 | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | — | 4.2 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
@@ -791,7 +793,7 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities` | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -1276,7 +1278,7 @@ sequenceDiagram
 - 控制面据此提供整条 line 的运行视图（4.12 的图）和所有 line 的列表。
 - 谁能看：line 的所有者看整条 line；协作者默认只看得到自己的席位和来源；别人的席位，只有所有者放开给他的那些才看得到名字和状态（6.2）。看得到多少取决于是哪个用户，与在哪台设备上看无关。
 - 运行视图是同一个客户端，有两个数据来源：本机的事件流，和控制面。联网的 line 两边都读；连不上云端或关掉了上报时，只显示本机的部分并标明「仅本设备」。
-- **设备令牌读得到的范围**（会话里的调度方也是用它）：整条 line 里本用户的席位和模板的名字、状态、余量；信封只限与本设备的席位和来源相连的那些。所以把一个处理外部内容的席位隔到另一台设备上，它读不到中枢那边不出本机的消息是谁发给谁的，但读得到那边有哪些席位、各是什么状态。
+- **设备令牌读得到的范围**（会话里的调度方也是用它）：整条 line 里本用户的席位和模板的名字、状态、余量；信封只限与本设备的席位和来源相连的那些。所以把一个处理外部内容的席位隔到另一台设备上，它读不到中枢那边不出本机的消息是谁发给谁的，但读得到那边有哪些席位、各是什么状态。状态对象里的 `open`（配置目录的路径和恢复命令）不在其内，它只在本机给出（4.14）。
 - **整条 line 的信封**是「要人在场的读取」：客户端走一次人的登录并验通行密钥，拿到只读的短期令牌，不落盘。令牌有效期间同一台设备上的会话读得到它，这一点挡不住。
 
 ### 5.9 用别的设备上的模板
