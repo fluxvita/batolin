@@ -657,7 +657,7 @@ flowchart LR
 | `session_hint` | 可选。调用方环境里的宿主会话标记（4.2）：`host` 和 `session_id`。哪几个环境变量算标记由适配器声明。只是提示。 |
 | `credential` | 可选。实例或来源的凭据（4.2）。命令行在环境里有 `BATOLIN_CREDENTIAL` 时自动带上。 |
 | `line` | 可选。操作者和未认领的会话用它选 line，不写时用这台设备的默认 line。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
-| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个 batolin 启动的会话的命令的模板。这些字段都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。 |
+| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的常驻进程；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个 batolin 启动的会话的命令的模板。这些字段都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 和 `{host_id}` 两者合起来在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。 |
 
 成功时的回复：
 
@@ -752,7 +752,7 @@ flowchart LR
 | `stop_when_idle` | 席位已从配置里删掉，等它空闲时停（4.8） | — |
 | `not_ours` | 实例是人打开、被认领的，batolin 不停它、不换它（4.8） | — |
 
-- `open` 是用宿主原生的方式打开它的命令：`{argv, env}`，`argv` 由适配器声明的 `open_command` 填入这个实例的会话 ID，`env` 是实例的 `host_env`（选对账号和配置目录）。只给 batolin 启动的实例（4.8）；被认领的、会话自己登记的实例为 `null`。没有实例、没有宿主会话、或者宿主没有声明打开方式时同样为 `null`。它会让同一台设备上能看状态的调用方看到配置目录的路径和恢复命令，同一个操作系统用户之下这是护栏（8.1 前提 1）；`open` 只在本机进程的状态对象里给出，不上报控制面（5.8）。
+- `open` 是用宿主原生的方式打开它的命令：`{argv, env}`，`argv` 由适配器声明的 `open_command` 填入这个实例的会话 ID（`{session_id}`）或宿主自己的标识（`{host_id}`，用 `{host_id}` 而实例没有它时，`open` 为 `null`），`env` 是实例的 `host_env`（选对账号和配置目录）。只给 batolin 启动的实例（4.8）；被认领的、会话自己登记的实例为 `null`。没有实例、没有宿主会话、或者宿主没有声明打开方式时同样为 `null`。它会让同一台设备上能看状态的调用方看到配置目录的路径和恢复命令，同一个操作系统用户之下这是护栏（8.1 前提 1）；`open` 只在本机进程的状态对象里给出，不上报控制面（5.8）。
 - 来源的状态对象只有 `line`、`seat`（来源名）、`state`、`since`、`usage`。来源没有会话，`state` 只取两个值：有一条用它的凭据认定的连接时是 `connected`，否则是 `disconnected`；`since` 是最近一次切换的时刻。本机进程重启后来源都是 `disconnected`，等连接重新认定后变成 `connected`。`status.get`、`status.follow`、`seat.wait` 对来源名照常可用；对来源 `seat.wait` 的 `until` 只能是 `connected`、`disconnected`，带 `after` 回 `bad_request`。
 
 **请求**
@@ -788,9 +788,9 @@ flowchart LR
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | `[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
-| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env}]`，`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
+| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
 | `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
-| `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.8 |
+| `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
 | `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
