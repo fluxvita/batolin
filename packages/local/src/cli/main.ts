@@ -16,9 +16,11 @@ import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+import { msgGet } from "./commands/msg.ts";
+import { send } from "./commands/send.ts";
 
 /** Every command. A new command adds its module here. */
-export const COMMANDS: readonly Command[] = [];
+export const COMMANDS: readonly Command[] = [send, msgGet];
 
 /**
  * The session variables of the adapters batolin ships (4.14 `session_env`), for the session
