@@ -5,6 +5,9 @@
   "description": "The local process, CLI and host adapters of batolin",
   "license": "Apache-2.0",
   "type": "module",
+  "bin": {
+    "batolin": "dist/cli/main.js"
+  },
   "engines": {
     "node": ">=24"
   },

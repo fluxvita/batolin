@@ -1,0 +1,70 @@
+// The interface every `batolin` command implements (4.13). Commands live in src/cli/commands/
+// and are listed in COMMANDS in main.ts; main.ts does the dispatch, the global flags, the
+// connection, the output format and the exit codes, so a command only does its own part.
+
+import type { Readable, Writable } from "node:stream";
+import type { ParseArgsOptionsConfig } from "node:util";
+import type { Client } from "../client.ts";
+
+/** Exit codes (4.13): an outside contract, since sessions branch on them. */
+export const EXIT = {
+  ok: 0,
+  /** The local process replied with an error (a 4.14 code). */
+  error: 1,
+  /** The command line is wrong. */
+  usage: 2,
+  /** A wait timed out (4.14 `timeout`). */
+  timeout: 3,
+  /** The local process cannot be reached nor started, or the 4.2 checks failed. */
+  unreachable: 4,
+} as const;
+
+/** The values parseArgs gives for the command's options. */
+export type OptionValues = Record<string, string | boolean | (string | boolean)[] | undefined>;
+
+export interface Command {
+  /** Words separated by single spaces (`send`, `msg get`); the longest match wins. */
+  name: string;
+  /** One line for `batolin help`. */
+  summary: string;
+  /** The usage line, e.g. `batolin send <seat> [--reply-to <id>] -`. */
+  usage: string;
+  /**
+   * The command's own options, for node:util parseArgs (strict, positionals allowed). The
+   * global flags (`--json`, `--line`, `--help`) are taken out before and cannot be reused.
+   */
+  options?: ParseArgsOptionsConfig;
+  /** Runs the command; resolves with the exit code (undefined is 0). Throw UsageError for exit 2. */
+  run(
+    ctx: CommandContext,
+    args: { values: OptionValues; positionals: string[] },
+  ): Promise<number | undefined>;
+}
+
+export interface CommandContext {
+  env: NodeJS.ProcessEnv;
+  stdin: Readable;
+  stdout: Writable;
+  stderr: Writable;
+  /** Aborted on SIGINT or SIGTERM. */
+  signal: AbortSignal;
+  /** The global `--json`: output the 4.14 results as they are. */
+  json: boolean;
+  /**
+   * Connects as the caller this environment describes: the endpoint from BATOLIN_SOCKET,
+   * BATOLIN_HOME or ~/.batolin (starting the local process if nothing answers, unless
+   * `autospawn: false`), BATOLIN_CREDENTIAL, this process's pid, the session hint from the
+   * built-in adapters' session variables, and `--line`. Closed when the command ends.
+   */
+  connect(options?: { autospawn?: boolean }): Promise<Client>;
+  /**
+   * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
+   * as `text()` (a final LF is added when missing).
+   */
+  emit(result: unknown, text: () => string): void;
+  /** The whole standard input as UTF-8 (for an argument `-`). */
+  readStdin(): Promise<string>;
+}
+
+/** The command line is wrong: exit 2, with the command's usage. */
+export class UsageError extends Error {}

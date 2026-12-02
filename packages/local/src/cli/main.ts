@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+
+// The `batolin` command line (4.13): dispatch to the commands in COMMANDS, the global flags,
+// one way to connect, and the exit codes. `main` runs in-process (tests); run as a program,
+// it takes the process's arguments and streams.
+
+import { realpathSync } from "node:fs";
+import type { Readable, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import {
+  HOST as CLAUDE_CODE,
+  SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
+} from "../adapters/claude-code/declaration.ts";
+import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.ts";
+import { UnsafeHomeError } from "../home.ts";
+import { VERSION } from "../version.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+
+/** Every command. A new command adds its module here. */
+export const COMMANDS: readonly Command[] = [];
+
+/**
+ * The session variables of the adapters batolin ships (4.14 `session_env`), for the session
+ * hint. An external adapter's variables are not known before connecting, so a session of a
+ * host only an external adapter serves is identified by its process tree alone.
+ */
+const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
+  { host: CLAUDE_CODE, env: CLAUDE_CODE_SESSION_ENV },
+];
+
+export interface Io {
+  env: NodeJS.ProcessEnv;
+  stdin: Readable;
+  stdout: Writable;
+  stderr: Writable;
+  signal?: AbortSignal;
+}
+
+interface Globals {
+  json: boolean;
+  help: boolean;
+  line?: string;
+  rest: string[];
+}
+
+/** Runs the command line `argv` (without the program name); resolves with the exit code. */
+export async function main(
+  argv: readonly string[],
+  io: Io,
+  commands: readonly Command[] = COMMANDS,
+): Promise<number> {
+  const out = (text: string) => io.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  const err = (text: string) => io.stderr.write(`${text}\n`);
+  let globals: Globals;
+  try {
+    globals = takeGlobals(argv);
+  } catch (e) {
+    err(`batolin: usage: ${(e as Error).message}`);
+    return EXIT.usage;
+  }
+  const words = globals.rest;
+  if (words.length === 0 || (words[0] === "help" && words.length === 1)) {
+    out(help(commands));
+    return EXIT.ok;
+  }
+  if (words[0] === "help") {
+    const command = find(commands, words.slice(1));
+    if (command === null) {
+      err(`batolin: usage: no command ${words.slice(1).join(" ")}`);
+      return EXIT.usage;
+    }
+    out(commandHelp(command.command));
+    return EXIT.ok;
+  }
+  const found = find(commands, words);
+  if (found === null) {
+    err(`batolin: usage: no command ${words.filter((w) => !w.startsWith("-")).join(" ")}`);
+    err("run `batolin help` for the commands");
+    return EXIT.usage;
+  }
+  const { command, rest } = found;
+  if (globals.help) {
+    out(commandHelp(command));
+    return EXIT.ok;
+  }
+
+  const clients: Client[] = [];
+  const signal = io.signal ?? new AbortController().signal;
+  const ctx: CommandContext = {
+    env: io.env,
+    stdin: io.stdin,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    signal,
+    json: globals.json,
+    async connect(options = {}) {
+      const hint = sessionHint(io.env);
+      const credential = io.env["BATOLIN_CREDENTIAL"];
+      const client = await Client.connect({
+        client: { kind: "cli", version: VERSION },
+        env: io.env,
+        autospawn: options.autospawn ?? true,
+        signal,
+        ...(hint === null ? {} : { sessionHint: hint }),
+        ...(credential === undefined || credential === "" ? {} : { credential }),
+        ...(globals.line === undefined ? {} : { line: globals.line }),
+      });
+      clients.push(client);
+      return client;
+    },
+    emit(result, text) {
+      if (globals.json) io.stdout.write(`${JSON.stringify(result)}\n`);
+      else out(text());
+    },
+    readStdin: () => readAll(io.stdin),
+  };
+
+  try {
+    let args: {
+      values: Record<string, string | boolean | (string | boolean)[] | undefined>;
+      positionals: string[];
+    };
+    try {
+      args = parseArgs({
+        args: rest,
+        options: command.options ?? {},
+        strict: true,
+        allowPositionals: true,
+      });
+    } catch (e) {
+      throw new UsageError((e as Error).message);
+    }
+    return (await command.run(ctx, args)) ?? EXIT.ok;
+  } catch (e) {
+    return report(e, command, globals.json, io);
+  } finally {
+    for (const c of clients) c.close();
+  }
+}
+
+/** Maps an error to its message and exit code (4.13). */
+function report(e: unknown, command: Command, json: boolean, io: Io): number {
+  const err = (text: string) => io.stderr.write(`${text}\n`);
+  const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
+    io.stdout.write(`${JSON.stringify({ error: { code, message, ...details } })}\n`);
+  if (e instanceof UsageError) {
+    err(`batolin: usage: ${e.message}`);
+    err(`usage: ${command.usage}`);
+    return EXIT.usage;
+  }
+  if (e instanceof RequestError) {
+    if (json) asJson(e.code, e.message, e.details);
+    else err(`batolin: ${e.code}: ${e.message}`);
+    return e.code === "timeout" ? EXIT.timeout : EXIT.error;
+  }
+  if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
+    if (json) asJson("unreachable", e.message);
+    else err(`batolin: unreachable: ${e.message}`);
+    return EXIT.unreachable;
+  }
+  if (e instanceof AbortedError) {
+    err("batolin: interrupted");
+    return 130;
+  }
+  err(`batolin: internal: ${e instanceof Error ? e.message : String(e)}`);
+  return EXIT.error;
+}
+
+/**
+ * Takes the global flags out of `argv`, wherever they are before `--`: `--json`, `--help` (or
+ * `-h`), `--line <line>` (or `--line=<line>`). The rest keeps its order.
+ */
+function takeGlobals(argv: readonly string[]): Globals {
+  const g: Globals = { json: false, help: false, rest: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === "--") {
+      g.rest.push(...argv.slice(i));
+      break;
+    }
+    if (a === "--json") g.json = true;
+    else if (a === "--help" || a === "-h") g.help = true;
+    else if (a === "--line") {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("-")) throw new Error("--line needs a line name");
+      g.line = v;
+      i++;
+    } else if (a.startsWith("--line=")) g.line = a.slice("--line=".length);
+    else g.rest.push(a);
+  }
+  return g;
+}
+
+/** The command whose name matches the most leading words of `words`, and the words after it. */
+function find(
+  commands: readonly Command[],
+  words: readonly string[],
+): { command: Command; rest: string[] } | null {
+  let best: { command: Command; rest: string[] } | null = null;
+  let bestLength = 0;
+  for (const command of commands) {
+    const name = command.name.split(" ");
+    if (name.length > words.length || name.length <= bestLength) continue;
+    if (name.every((w, k) => words[k] === w)) {
+      best = { command, rest: words.slice(name.length) };
+      bestLength = name.length;
+    }
+  }
+  return best;
+}
+
+function help(commands: readonly Command[]): string {
+  const width = Math.max(4, ...commands.map((c) => c.name.length));
+  const lines = [
+    "usage: batolin <command> [options]",
+    "",
+    "commands:",
+    ...[...commands]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`),
+    `  ${"help".padEnd(width)}  show the commands, or one command's usage`,
+    "",
+    "global options: --json (output the results as they are), --line <line>, --help",
+    "exit codes: 0 ok, 1 the local process replied with an error, 2 usage,",
+    "            3 timed out, 4 the local process cannot be reached",
+  ];
+  return lines.join("\n");
+}
+
+function commandHelp(command: Command): string {
+  return `usage: ${command.usage}\n\n${command.summary}`;
+}
+
+/** The session hint from the built-in adapters' session variables: the first one set. */
+export function sessionHint(env: NodeJS.ProcessEnv): { host: string; session_id: string } | null {
+  for (const { host, env: names } of BUILT_IN_SESSION_ENV) {
+    for (const name of names) {
+      const value = env[name];
+      if (value !== undefined && value !== "") return { host, session_id: value };
+    }
+  }
+  return null;
+}
+
+function isThisFile(path: string): boolean {
+  try {
+    return realpathSync(path) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+async function readAll(stream: Readable): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// Run as a program.
+// Run as a program (also through a symlink, as a package manager installs `bin`).
+if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
+  const controller = new AbortController();
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => controller.abort(new Error(sig)));
+  }
+  process.exitCode = await main(process.argv.slice(2), {
+    env: process.env,
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    signal: controller.signal,
+  });
+}
