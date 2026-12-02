@@ -10,6 +10,8 @@ process.stderr.on("error", () => {});
 try {
   const local = await runLocalProcess(resolveHome());
   if (local === null) process.exit(0);
+  // local.stop (4.13): the process exits once it has stopped in order.
+  void local.stopped.then(() => process.exit(0));
   const shutdown = () => {
     local.stop();
     process.exit(0);

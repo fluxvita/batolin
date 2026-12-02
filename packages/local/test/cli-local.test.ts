@@ -1,0 +1,269 @@
+// The local process and rules commands (4.13): local status, local stop, rules check / explain
+// / forget, seat register, and doctor's local part. Each runs through main in-process against a
+// local process run in-process with its store and files, over the real socket: text and --json
+// output, and the exit codes of 4.13.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { EXIT } from "../src/cli/command.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import { localParts } from "../src/local/process.ts";
+import { VERSION } from "../src/version.ts";
+import { assertNotRoot, identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
+
+async function run(argv: string[], env: NodeJS.ProcessEnv) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const out: string[] = [];
+  const err: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  await new Promise((r) => setImmediate(r));
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/** A local process over `files`, wired as runLocalProcess wires it; env reaches only it. */
+async function serve(t: TestContext, files: Record<string, unknown> = {}) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  for (const [path, doc] of Object.entries(files)) {
+    writeFileSync(join(sb.home, path), typeof doc === "string" ? doc : JSON.stringify(doc), {
+      mode: 0o600,
+    });
+  }
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  return { sb, local, env: { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv };
+}
+
+/** A data directory with no local process. */
+/** A data directory with no local process, and the path its socket would have. */
+function idle(t: TestContext): NodeJS.ProcessEnv & { socket: string } {
+  const sb = new Sandbox(t);
+  return { BATOLIN_HOME: sb.home, socket: sb.paths.socket };
+}
+
+describe("batolin help", () => {
+  // Fails if a C1 command is missing from the list.
+  it("lists the commands", async () => {
+    const r = await run(["help"], {});
+    for (const name of [
+      "doctor",
+      "local status",
+      "local stop",
+      "rules check",
+      "rules explain",
+      "rules forget",
+      "seat register",
+    ]) {
+      assert.match(r.stdout, new RegExp(`^  ${name} `, "m"), name);
+    }
+  });
+});
+
+describe("batolin local status", () => {
+  // Fails if the text or --json output is wrong, or asking starts a local process.
+  it("shows the local process; with none running it exits 4 and starts none", async (t) => {
+    const { sb, env } = await serve(t);
+    const json = await run(["local", "status", "--json"], env);
+    assert.equal(json.code, EXIT.ok);
+    const s = JSON.parse(json.stdout);
+    assert.deepEqual(
+      { ...s, started_at: undefined },
+      {
+        pid: process.pid,
+        version: VERSION,
+        protocols: [1],
+        data_dir: sb.home,
+        started_at: undefined,
+      },
+    );
+    const text = await run(["local", "status"], env);
+    assert.equal(
+      text.stdout,
+      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${s.started_at}\n`,
+    );
+    const none = idle(t);
+    const r = await run(["local", "status"], none);
+    assert.equal(r.code, EXIT.unreachable);
+    assert.equal(existsSync(none.socket), false, "no local process was started");
+    assert.equal((await run(["local", "status", "extra"], env)).code, EXIT.usage);
+  });
+});
+
+describe("batolin local stop", () => {
+  // Fails if the command returns before the local process has stopped, prints the wrong thing,
+  // or exits other than 0; or, with none running, starts one instead of exiting 4.
+  it("stops the local process and says the instances keep running", async (t) => {
+    const { local, env } = await serve(t);
+    const r = await run(["local", "stop"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, new RegExp(`^stopped the local process \\(pid ${process.pid}\\)\n`));
+    assert.match(r.stdout, /instances batolin started keep running/);
+    assert.equal(r.stderr, "", "the connection closed in time");
+    await local.stopped;
+  });
+
+  // Fails if stopping a local process that is not running fails (a script stopping twice), or
+  // starts one; or if a data directory failing the 4.2 checks is not still exit 4.
+  it("not running: exit 0, says so, starts none; a failing data directory is exit 4", async (t) => {
+    const none = idle(t);
+    const r = await run(["local", "stop"], none);
+    assert.deepEqual([r.code, r.stdout], [EXIT.ok, "the local process is not running\n"]);
+    assert.deepEqual(JSON.parse((await run(["local", "stop", "--json"], none)).stdout), {});
+    assert.equal(existsSync(none.socket), false, "no local process was started");
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bcs-")));
+    t.after(() => removeTree(dir));
+    const open = join(dir, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    assert.equal((await run(["local", "stop"], { BATOLIN_HOME: open })).code, EXIT.unreachable);
+  });
+
+  // Fails if --json does not print local.stop's result as it is.
+  it("--json prints the result as it is", async (t) => {
+    const { env } = await serve(t);
+    const r = await run(["local", "stop", "--json"], env);
+    assert.deepEqual([r.code, JSON.parse(r.stdout)], [EXIT.ok, {}]);
+  });
+
+  // Fails if a seat (a session) can stop the local process through the CLI: exit 1, not_allowed.
+  it("a seat cannot stop it: not_allowed, exit 1", async (t) => {
+    const { env } = await serve(t);
+    const reg = await run(["seat", "register", "dev", "--json"], env);
+    const credential = JSON.parse(reg.stdout).credential as string;
+    const r = await run(["local", "stop"], { ...env, BATOLIN_CREDENTIAL: credential });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /^batolin: not_allowed: /);
+    assert.equal((await run(["local", "status"], env)).code, EXIT.ok, "still running");
+  });
+});
+
+describe("batolin rules check", () => {
+  // Fails if a problem is missing or formatted wrong (file, line and column for a syntax error,
+  // the path otherwise), the count line is wrong, or --json differs from rules.check's result.
+  it("lists each problem of the rules files and config.json", async (t) => {
+    const { env } = await serve(t, {
+      "rules/default.json": { version: 1, nope: 1 },
+      "config.json": '{"version": 1,\n "seats": [}',
+    });
+    const r = await run(["rules", "check"], env);
+    assert.equal(r.code, EXIT.problems, "error-level problems: exit 5");
+    const lines = r.stdout.trimEnd().split("\n");
+    assert.ok(
+      lines.some((l) => /^config\.json:2:\d+: error: /.test(l)),
+      r.stdout,
+    );
+    assert.ok(
+      lines.some((l) => l.startsWith("rules/default.json: error: /nope: ")),
+      r.stdout,
+    );
+    assert.match(lines.at(-1) ?? "", /^\d+ errors?, \d+ warnings?$/);
+    const json = JSON.parse((await run(["rules", "check", "--json"], env)).stdout);
+    assert.equal(json.ok, false);
+    assert.ok(json.problems.some((p: { file: string }) => p.file === "config.json"));
+  });
+
+  // Fails if warnings alone make rules check exit nonzero.
+  it("warnings only: exit 0", async (t) => {
+    const { env } = await serve(t, { "rules/Not A Line.json": { version: 1 } });
+    const r = await run(["rules", "check"], env);
+    assert.equal(r.code, EXIT.ok, r.stdout);
+    assert.match(r.stdout, /: warning: /);
+    assert.match(r.stdout, /0 errors, 1 warning\n$/);
+  });
+
+  it("valid files: ok", async (t) => {
+    const { env } = await serve(t, { "rules/default.json": { version: 1 } });
+    const r = await run(["rules", "check"], env);
+    assert.deepEqual(
+      [r.code, r.stdout],
+      [EXIT.ok, "ok: no problems in the rules files or config.json\n"],
+    );
+  });
+});
+
+describe("batolin rules explain / rules forget", () => {
+  // Fails if the explanation is not printed, the line is not passed, or a missing argument is
+  // not a usage error.
+  it("explain prints the explanation for the seat, on --line", async (t) => {
+    const { env } = await serve(t, { "rules/ops.json": { version: 1, names: ["dev"] } });
+    const r = await run(["rules", "explain", "dev", "--line", "ops"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /^Rules for seat dev on line ops:\n- names: this name is allowed/);
+    assert.equal((await run(["rules", "explain"], env)).code, EXIT.usage);
+    assert.equal((await run(["rules", "explain", "Bad Name"], env)).code, EXIT.error);
+  });
+
+  it("forget says what it forgot", async (t) => {
+    const { env } = await serve(t);
+    const r = await run(["rules", "forget", "ops"], env);
+    assert.deepEqual([r.code, r.stdout], [EXIT.ok, "forgot that rules/ops.json was adopted\n"]);
+  });
+});
+
+describe("batolin seat register", () => {
+  // Fails if the credential is not shown (once, with the reminder on stderr), or --json is not
+  // seat.register's result.
+  it("registers a seat and shows its credential once", async (t) => {
+    const { env } = await serve(t);
+    const r = await run(["seat", "register", "ops"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /^seat: ops\ninstance: 1\.\d+\ncredential: bt1\.\S+\n$/);
+    assert.match(r.stderr, /shown only this once/);
+    const json = JSON.parse((await run(["seat", "register", "qa", "--json"], env)).stdout);
+    assert.deepEqual(Object.keys(json).sort(), ["credential", "instance", "seat"]);
+  });
+});
+
+describe("batolin doctor", () => {
+  // Fails if a part is missing from the report, or --json is not {local, rules}.
+  it("reports the data directory, the local process, and the files", async (t) => {
+    const { sb, env } = await serve(t, { "rules/default.json": { version: 1, nope: 1 } });
+    const r = await run(["doctor"], env);
+    assert.equal(r.code, EXIT.problems, r.stderr);
+    assert.match(r.stdout, new RegExp(`^data directory: ${sb.home} \\(checks passed\\)\n`));
+    assert.match(r.stdout, new RegExp(`\nlocal process: pid ${process.pid}, version `));
+    assert.match(
+      r.stdout,
+      /\nrules and config\.json: problems\n {2}rules\/default\.json: error: \/nope: /,
+    );
+    const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
+    assert.deepEqual(Object.keys(json).sort(), ["local", "rules"]);
+    assert.equal(json.rules.ok, false);
+  });
+
+  // Fails if a data directory that fails the checks of 4.2 is not reported with exit 4.
+  it("a data directory failing the checks of 4.2: exit 4 with the reason", async (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bcd-")));
+    t.after(() => removeTree(dir));
+    const open = join(dir, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const r = await run(["doctor"], { BATOLIN_HOME: open });
+    assert.equal(r.code, EXIT.unreachable);
+    assert.match(r.stderr, /^batolin: unreachable: /);
+  });
+
+  // Fails if doctor exits nonzero with nothing wrong.
+  it("nothing wrong: exit 0", async (t) => {
+    const { env } = await serve(t, { "rules/default.json": { version: 1 } });
+    const r = await run(["doctor"], env);
+    assert.equal(r.code, EXIT.ok, r.stdout);
+    assert.match(r.stdout, /\nrules and config\.json: ok\n/);
+  });
+});

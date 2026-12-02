@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  type Stats,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -116,12 +117,17 @@ export function appendOwnFile(path: string, data: string): void {
  * Checks the socket at `path` before anything connects to it: it must be a socket (not a
  * symbolic link), owned by `euid`, with one link. A directory that passes its check can still
  * hold a socket or link someone else left there while it was looser. Returns false if there is
- * nothing at `path`; throws UnsafeFileError if what is there is not ours.
+ * nothing usable at `path` (nothing, or a socket with no link left); throws UnsafeFileError if
+ * what is there is not ours. `lstat` is replaceable for tests.
  */
-export function checkOwnSocket(path: string, euid: number = process.geteuid?.() ?? -1): boolean {
-  let st: ReturnType<typeof lstatSync>;
+export function checkOwnSocket(
+  path: string,
+  euid: number = process.geteuid?.() ?? -1,
+  lstat: (path: string) => Stats = lstatSync,
+): boolean {
+  let st: Stats;
   try {
-    st = lstatSync(path);
+    st = lstat(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw err;
@@ -135,6 +141,10 @@ export function checkOwnSocket(path: string, euid: number = process.geteuid?.() 
       `${path} is owned by uid ${st.uid}, not by uid ${euid}; refusing to connect`,
     );
   }
+  // No link left: the socket is being removed or renamed into place (a local process starting
+  // or stopping). Nothing can connect to it, so it is "nothing usable here yet", like ENOENT:
+  // the caller retries or reports not running. More than one link is refused as before.
+  if (st.nlink === 0) return false;
   if (st.nlink !== 1) {
     throw new UnsafeFileError(`${path} has ${st.nlink} hard links; refusing to connect`);
   }

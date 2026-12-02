@@ -1,0 +1,485 @@
+// Requests about the local process and its files (specification 4.13, 4.14): local.status,
+// local.stop, rules.check, rules.explain, rules.forget. Against a local process run in-process
+// with its store and files, over the real socket.
+
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { testHooks, UnsafeHomeError } from "../src/home.ts";
+import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
+import { acquireLock } from "../src/local/lock.ts";
+import { localParts, type Registry } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { VERSION } from "../src/version.ts";
+import { alive, identity, inProcessWithStore, type RawConn, Sandbox, until } from "./helpers.ts";
+
+const EUID = process.geteuid?.() ?? 0;
+
+function write(sb: Sandbox, path: string, doc: unknown): void {
+  writeFileSync(join(sb.home, path), typeof doc === "string" ? doc : JSON.stringify(doc), {
+    mode: 0o600,
+  });
+}
+
+/** A local process over `files`, wired as runLocalProcess wires it. */
+async function serve(
+  t: TestContext,
+  files: Record<string, unknown> = {},
+  extra: Partial<Registry> = {},
+  adapters?: AdapterPort,
+) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  for (const [path, doc] of Object.entries(files)) write(sb, path, doc);
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}, adapters),
+    // pid 400 belongs to another user: a hello naming it is an unclaimed session (4.2).
+    snapshots: new ProcessSnapshots({ read: async () => `400 1 ${EUID + 1} x` }),
+    ...extra,
+  }));
+  await local.start(identity(sb.home));
+  return { sb, local };
+}
+
+async function operator(t: TestContext, sb: Sandbox): Promise<RawConn> {
+  const conn = await sb.raw();
+  t.after(() => conn.close());
+  await conn.hello();
+  return conn;
+}
+
+async function unclaimed(t: TestContext, sb: Sandbox): Promise<RawConn> {
+  const conn = await sb.raw();
+  t.after(() => conn.close());
+  const r = await conn.hello({ pid: 400 });
+  assert.equal((r["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+  return conn;
+}
+
+/** A seat registered by the operator, connected with its credential. */
+async function seat(t: TestContext, sb: Sandbox, op: RawConn, name: string): Promise<RawConn> {
+  const reg = await op.request("seat.register", { name });
+  const credential = (reg["result"] as Record<string, string>)["credential"];
+  const conn = await sb.raw();
+  t.after(() => conn.close());
+  await conn.hello({ credential });
+  return conn;
+}
+
+const code = (r: Record<string, unknown>) =>
+  (r["error"] as Record<string, unknown> | undefined)?.["code"];
+const result = (r: Record<string, unknown>) => r["result"] as Record<string, unknown>;
+
+describe("local.status (4.14)", () => {
+  // Fails if a field is missing or wrong, or a caller outside S, U, O gets it.
+  it("reports the pid, version, protocols, data directory and start time", async (t) => {
+    const { sb } = await serve(t, {
+      "rules/default.json": { version: 1, sources: { gh: { publish: ["t.gh.>"] } } },
+    });
+    const op = await operator(t, sb);
+    const r = result(await op.request("local.status"));
+    assert.deepEqual(
+      { ...r, started_at: undefined },
+      {
+        pid: process.pid,
+        version: VERSION,
+        protocols: [1],
+        data_dir: sb.home,
+        started_at: undefined,
+      },
+    );
+    assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));
+    assert.equal((await (await unclaimed(t, sb)).request("local.status"))["ok"], true);
+    const src = await op.request("source.register", { name: "gh" });
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.hello({ credential: result(src)["credential"] });
+    assert.equal(code(await conn.request("local.status")), "not_allowed", "a source");
+  });
+});
+
+/** An adapter port with one online host kind, recording launches and stops. */
+function onlineAdapters() {
+  const launches: LaunchEvent[] = [];
+  const stops: InstanceRef[] = [];
+  const port: AdapterPort = {
+    online: () => true,
+    launch: (_kind, e) => launches.push(e),
+    stop: (_kind, ref) => stops.push(ref),
+  };
+  return { port, launches, stops };
+}
+
+describe("local.stop (4.13, 4.14)", () => {
+  // Fails if a session can stop the local process.
+  it("only an operator may stop it", async (t) => {
+    const { sb, local } = await serve(t);
+    const op = await operator(t, sb);
+    assert.equal(code(await (await unclaimed(t, sb)).request("local.stop")), "not_allowed");
+    assert.equal(code(await (await seat(t, sb, op, "dev")).request("local.stop")), "not_allowed");
+    assert.equal(existsSync(sb.paths.socket), true);
+    assert.equal(local.connectionStats().length, 3);
+  });
+
+  // Fails if a request in flight goes unanswered, a stream ends without reason shutdown (or
+  // not at all), the process does not stop, or an instance batolin started is stopped with it.
+  it("answers the requests in flight, ends the streams with shutdown, keeps instances, stops", async (t) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const adapters = onlineAdapters();
+    const { sb, local } = await serve(
+      t,
+      {
+        "config.json": {
+          version: 1,
+          seats: [
+            {
+              line: "default",
+              name: "dev",
+              kind: "claude-code",
+              run: "always",
+              start: { argv: ["claude"], cwd: "/srv" },
+            },
+          ],
+        },
+      },
+      {
+        requests: [
+          [
+            "test.slow",
+            async () => {
+              await gate;
+              return { done: true };
+            },
+          ],
+        ],
+        streams: [["test.follow", { policy: "lossy", open: () => ({}) }]],
+      },
+      adapters.port,
+    );
+    // The seat's instance is up, started by batolin.
+    const launch = adapters.launches[0];
+    assert.ok(launch);
+    local.launcher?.started({
+      launch: launch.launch,
+      host: "claude-code",
+      session_id: "s-1",
+      pid: 4242,
+    });
+
+    const watcher = await operator(t, sb);
+    const opened = await watcher.request("test.follow");
+    assert.equal(opened["ok"], true);
+    const busy = await operator(t, sb);
+    busy.write(`${JSON.stringify({ id: "slow", op: "test.slow" })}\n`);
+    const op = await operator(t, sb);
+    const stopped = await op.request("local.stop");
+    assert.deepEqual(stopped, { id: stopped["id"], ok: true, result: {} });
+    // Stopping (a new connection is refused): a new request on an open connection gets an
+    // error with its own id, not silence.
+    const probe = await sb.raw();
+    t.after(() => probe.close());
+    await probe.next(() => true);
+    const late = await busy.request("local.status");
+    assert.deepEqual(late, {
+      id: late["id"],
+      ok: false,
+      error: { code: "internal", message: "the local process is stopping" },
+    });
+
+    // Still answering the request in flight; then the stream ends.
+    setTimeout(release, 50);
+    assert.deepEqual(await busy.next((f) => f["id"] === "slow"), {
+      id: "slow",
+      ok: true,
+      result: { done: true },
+    });
+    const end = await watcher.next((f) => f["event"] === "end");
+    assert.equal(end["reason"], "shutdown");
+    assert.equal(end["stream"], opened["id"]);
+    await local.stopped;
+    assert.equal(existsSync(sb.paths.socket), false, "the socket is gone");
+    assert.deepEqual(adapters.stops, [], "batolin's instances keep running");
+  });
+});
+
+describe("local.stop on a real local process", () => {
+  // Fails if the entry point does not exit once the local process has stopped on request.
+  it("the process exits after local.stop", async (t) => {
+    const sb = new Sandbox(t);
+    await sb.hello(); // starts the local process
+    const pid = sb.localPid();
+    const op = await operator(t, sb);
+    assert.equal((await op.request("local.stop"))["ok"], true);
+    await until(() => !alive(pid), 10_000);
+    assert.equal(existsSync(sb.paths.socket), false);
+  });
+});
+
+describe("rules.check (4.14)", () => {
+  // Fails if either file's problems are missing, or ok is true with an error.
+  it("checks every rules file and the local configuration", async (t) => {
+    const { sb } = await serve(t, {
+      "rules/default.json": { version: 1, nope: 1 },
+      "config.json": '{"version": 1, "seats": [}',
+    });
+    const r = result(await (await unclaimed(t, sb)).request("rules.check"));
+    assert.equal(r["ok"], false);
+    const files = new Set((r["problems"] as { file: string }[]).map((p) => p.file));
+    assert.deepEqual([...files].sort(), ["config.json", "rules/default.json"]);
+    assert.ok((r["problems"] as { path: string }[]).some((p) => p.path === "/nope"));
+  });
+
+  // Fails if valid files are reported as problems.
+  it("valid files: ok, no problems", async (t) => {
+    const { sb } = await serve(t, {
+      "rules/default.json": { version: 1 },
+      "config.json": { version: 1 },
+    });
+    assert.deepEqual(result(await (await operator(t, sb)).request("rules.check")), {
+      ok: true,
+      problems: [],
+    });
+  });
+});
+
+describe("rules.explain (4.14)", () => {
+  // Fails if the explanation is not of the caller's line and the named seat, a bad name is
+  // accepted, or rules with no valid version are explained as if they allowed something.
+  it("explains what the rules let a seat do, on the caller's line", async (t) => {
+    const { sb } = await serve(t, {
+      "rules/default.json": {
+        version: 1,
+        names: ["dev"],
+        seats: [{ match: ["dev"], publish: { allow: ["t.a.>"] } }],
+      },
+      "rules/ops.json": { version: 1, nope: 1 },
+    });
+    const op = await operator(t, sb);
+    const text = result(await op.request("rules.explain", { seat: "dev" }))["text"] as string;
+    assert.match(text, /^Rules for seat dev on line default:/);
+    assert.match(text, /may publish to: .*t\.a\.>/);
+    assert.equal(code(await op.request("rules.explain", { seat: "Not A Name" })), "bad_request");
+    const onOps = await sb.raw();
+    t.after(() => onOps.close());
+    await onOps.hello({ line: "ops" });
+    const broken = result(await onOps.request("rules.explain", { seat: "dev" }))["text"] as string;
+    assert.match(broken, /line ops have no valid version/);
+  });
+});
+
+describe("rules.forget (4.14, 4.15)", () => {
+  // Fails if forgetting does not take a line whose adopted file is gone back to the defaults
+  // (checked through what the rules allow, not only through rules.check), a bad line is
+  // accepted, or a seat or a session can forget.
+  it("an operator forgets that a line's rules file was adopted", async (t) => {
+    const { sb } = await serve(t, { "rules/default.json": { version: 1, names: ["only"] } });
+    const op = await operator(t, sb);
+    const keeper = await seat(t, sb, op, "only"); // the line has a seat: no retiring
+    unlinkSync(join(sb.home, "rules", "default.json"));
+    const explainDev = async () =>
+      result(await op.request("rules.explain", { seat: "dev" }))["text"] as string;
+    assert.match(await explainDev(), /this name is not allowed/, "the adopted version still holds");
+    assert.equal(
+      code(await (await unclaimed(t, sb)).request("rules.forget", { line: "default" })),
+      "not_allowed",
+    );
+    assert.equal(
+      code(await keeper.request("rules.forget", { line: "default" })),
+      "not_allowed",
+      "a seat",
+    );
+    assert.equal(code(await op.request("rules.forget", { line: "../x" })), "bad_request");
+    assert.match(await explainDev(), /this name is not allowed/, "nothing forgotten yet");
+    assert.deepEqual(result(await op.request("rules.forget", { line: "default" })), {});
+    assert.match(await explainDev(), /any name may register/, "back to the defaults");
+    assert.deepEqual(result(await op.request("rules.check")), { ok: true, problems: [] });
+  });
+
+  // Fails if forgetting replies as if it worked while the record of adopted files cannot be
+  // read (nothing can be forgotten then), or the error does not name the record.
+  it("the record of adopted files cannot be read: an error naming it", async (t) => {
+    const { sb } = await serve(t, { "adopted.json": "not json" });
+    const op = await operator(t, sb);
+    const r = await op.request("rules.forget", { line: "default" });
+    assert.equal(code(r), "internal");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /adopted\.json/);
+  });
+});
+
+describe("rules.check after a restart (4.15)", () => {
+  // Fails if a line whose adopted rules file is gone is reported ok because this local process
+  // never saw the file (the record of adopted files is not consulted).
+  it("a line whose adopted file is gone is reported, though this process never saw it", async (t) => {
+    // A seat is declared on ops, so deleting its rules file does not retire the line (4.15).
+    const declared = { line: "ops", name: "dev", kind: "claude-code", run: "manual" };
+    const { sb } = await serve(t, {
+      "adopted.json": { version: 1, files: ["config.json", "rules/ops.json"] },
+      "config.json": { version: 1, seats: [declared] },
+    });
+    const r = result(await (await operator(t, sb)).request("rules.check"));
+    assert.equal(r["ok"], false);
+    assert.ok(
+      (r["problems"] as { file: string }[]).some((p) => p.file === "rules/ops.json"),
+      JSON.stringify(r),
+    );
+  });
+});
+
+describe('adapters (4.14 "谁能用")', () => {
+  // Fails if an adapter may use any of these requests: none lists A.
+  it("an adapter may use none of the five requests", async (t) => {
+    const { sb } = await serve(t);
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.hello({ client: { kind: "adapter" }, adapter: { host: "claude-code" } });
+    for (const [op, params] of [
+      ["local.status", {}],
+      ["local.stop", {}],
+      ["rules.check", {}],
+      ["rules.explain", { seat: "dev" }],
+      ["rules.forget", { line: "default" }],
+    ] as const) {
+      assert.equal(code(await conn.request(op, params)), "not_allowed", op);
+    }
+  });
+});
+
+describe("the socket when stopping (4.13)", () => {
+  // Fails if stopping removes a socket that replaced this process's own: another local process
+  // would be left holding the lock with no endpoint.
+  it("a socket that replaced this process's own is left alone", async (t) => {
+    const { sb, local } = await serve(t);
+    unlinkSync(sb.paths.socket);
+    const other = createServer();
+    await new Promise<void>((r) => other.listen(sb.paths.socket, r));
+    t.after(() => other.close());
+    local.stop();
+    assert.equal(existsSync(sb.paths.socket), true);
+  });
+});
+
+describe("refusing while stopping, on a real local process", () => {
+  // Fails if the socket is gone while the local process is still stopping (a client would then
+  // start a second local process on the same store, whose socket the first one later removes),
+  // or if a connection or a request arriving meanwhile is not refused with an error.
+  it("the socket stays bound and refuses until the process has stopped", async (t) => {
+    const sb = new Sandbox(t);
+    await sb.hello();
+    const pid = sb.localPid();
+    // A connection that never closes its side keeps the local process stopping for a while.
+    const halfOpen = createConnection({ path: sb.paths.socket, allowHalfOpen: true });
+    halfOpen.on("error", () => {});
+    t.after(() => halfOpen.destroy());
+    await new Promise<void>((r) => halfOpen.once("connect", () => r()));
+    const busy = await operator(t, sb);
+    const op = await operator(t, sb);
+    assert.equal((await op.request("local.stop"))["ok"], true);
+    // Stopping: the socket is still there, and refuses.
+    await until(() => busy.closed, 5_000);
+    assert.equal(existsSync(sb.paths.socket), true);
+    assert.equal(sb.localPid(), pid, "no other local process took over");
+    const late = await sb.raw();
+    t.after(() => late.close());
+    const refused = await late.next(() => true);
+    assert.deepEqual(refused, {
+      id: null,
+      ok: false,
+      error: { code: "internal", message: "the local process is stopping" },
+    });
+    await until(() => !alive(pid), 15_000);
+    assert.equal(existsSync(sb.paths.socket), false, "removed once stopped");
+  });
+});
+
+describe("leftover bind names (4.2)", () => {
+  // Fails if a socket an earlier local process left under its bind name (a crash between
+  // binding and renaming) is not removed at the next start, or if anything that is not such a
+  // socket (a regular file under that name, another name) is removed.
+  it("the next local process removes the sockets left under bind names, nothing else", async (t) => {
+    const sb = new Sandbox(t);
+    const leftover = join(sb.home, "batolin.sock.99999.bind");
+    // A socket file with nothing listening: bound under another name, renamed, then closed
+    // (closing removes only the name it was bound to).
+    const deadSocket = async (path: string) => {
+      const server = createServer();
+      await new Promise<void>((r) => server.listen(join(sb.home, "x.sock"), r));
+      renameSync(join(sb.home, "x.sock"), path);
+      await new Promise<void>((r) => server.close(() => r()));
+    };
+    await deadSocket(leftover);
+    const otherSocket = join(sb.home, "other.sock");
+    await deadSocket(otherSocket);
+    const regular = join(sb.home, "batolin.sock.88888.bind");
+    writeFileSync(regular, "", { mode: 0o600 });
+    const other = join(sb.home, "batolin.sock.bind");
+    writeFileSync(other, "", { mode: 0o600 });
+    assert.equal(existsSync(leftover), true);
+    const local = inProcessWithStore(t, sb);
+    await local.start(identity(sb.home));
+    assert.equal(existsSync(leftover), false, "the leftover socket is removed");
+    assert.equal(existsSync(regular), true, "not a socket: kept");
+    assert.equal(existsSync(other), true, "another name: kept");
+    assert.equal(existsSync(otherSocket), true, "a socket under another name: kept");
+  });
+});
+
+describe("the order of stopping (4.13)", () => {
+  // Fails if the socket is removed, or the lock released, before the store is closed: another
+  // local process could then start and open the store while this one still has it open.
+  it("the store closes while the socket and the lock are still this process's", async (t) => {
+    const sb = new Sandbox(t);
+    assert.equal(await acquireLock(sb.paths), true);
+    const local = inProcessWithStore(t, sb);
+    await local.start(identity(sb.home));
+    const store = local.store;
+    assert.ok(store);
+    const close = store.close.bind(store);
+    let seen: { socket: boolean; pid: string | null } | null = null;
+    store.close = () => {
+      // Reads nothing that could throw here: a failure inside stop() would leave it half done.
+      const pid = existsSync(sb.paths.pid) ? readFileSync(sb.paths.pid, "utf8").trim() : null;
+      seen = { socket: existsSync(sb.paths.socket), pid };
+      close();
+    };
+    local.stop();
+    assert.deepEqual(seen, { socket: true, pid: String(process.pid) });
+    assert.equal(existsSync(sb.paths.socket), false, "removed afterwards");
+    assert.equal(existsSync(sb.paths.pid), false, "released afterwards");
+  });
+});
+
+describe("a failed check after binding (4.2)", () => {
+  // Fails if a start refused after the socket was renamed into place leaves that socket (or its
+  // bind name) behind.
+  it("leaves neither the socket nor its bind name", async (t) => {
+    const sb = new Sandbox(t);
+    t.after(() => {
+      testHooks.afterBind = null;
+    });
+    testHooks.afterBind = () => {
+      throw new UnsafeHomeError("refused for the test");
+    };
+    await assert.rejects(
+      inProcessWithStore(t, sb).start(identity(sb.home)),
+      /refused for the test/,
+    );
+    assert.equal(existsSync(sb.paths.socket), false);
+    assert.deepEqual(
+      readdirSync(sb.home).filter((n) => n.endsWith(".bind")),
+      [],
+    );
+  });
+});

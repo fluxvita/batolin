@@ -34,6 +34,10 @@ export const WRITE_HARD_CAP_BYTES = 16 * 1024 * 1024;
 export const MAX_IN_FLIGHT = 256;
 /** A connection that has not said hello by then is closed (initial value). */
 export const HELLO_TIMEOUT_MS = 10_000;
+/** The error for what arrives while the local process is stopping. */
+const STOPPING = { code: "internal", message: "the local process is stopping" } as const;
+/** How long local.stop waits for the requests in flight, and then for replies to be written. */
+export const SHUTDOWN_WAIT_MS = 5_000;
 
 export interface Conn {
   id: number;
@@ -206,6 +210,8 @@ export interface ConnectionStats {
 }
 
 export class Connections {
+  /** Stopping in order (shutdown): nothing new is read or accepted. */
+  private closing = false;
   private readonly log: LocalLog;
   private readonly handlers: Handlers;
   private readonly helloTimeoutMs: number;
@@ -247,6 +253,45 @@ export class Connections {
   }
 
   /**
+   * Refuses from now on: a new connection gets an error frame and is closed, and a frame on an
+   * open one gets an error reply. The socket stays bound, so a client does not take the local
+   * process for gone and start another while this one is still stopping (close() unbinds).
+   */
+  refuse(): void {
+    this.closing = true;
+  }
+
+  /**
+   * Stops in order (4.13 `local.stop`): new connections and requests are refused with an error;
+   * the requests
+   * in flight are answered (for at most `timeoutMs`); every stream gets `end` with `reason`
+   * shutdown; then each connection is ended once its replies are written (for at most
+   * `timeoutMs`). The socket stays bound until close().
+   */
+  async shutdown(timeoutMs = SHUTDOWN_WAIT_MS): Promise<void> {
+    // Connections keep being read: each new request gets an error reply with its own id
+    // (onFrame), rather than waiting unanswered until its connection ends.
+    this.refuse();
+    const busy = () =>
+      [...this.conns].some((c) => !c.closed && [...c.pending].some((id) => !c.streams.has(id)));
+    const deadline = Date.now() + timeoutMs;
+    while (busy() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    for (const conn of this.conns) {
+      for (const stream of [...conn.streams.values()]) stream.end("shutdown");
+    }
+    const ended = [...this.conns].map(
+      (conn) =>
+        new Promise<void>((resolve) => {
+          if (conn.socket.destroyed) return resolve();
+          conn.socket.once("close", () => resolve());
+          conn.socket.end();
+        }),
+    );
+    await Promise.race([Promise.all(ended), new Promise((r) => setTimeout(r, timeoutMs).unref())]);
+    for (const conn of this.conns) conn.socket.destroy();
+  }
+
+  /**
    * Writes a frame, applying backpressure: past READ_PAUSE_BYTES queued the connection's
    * requests stop being read until its replies drain; past WRITE_HARD_CAP_BYTES it is dropped.
    */
@@ -264,6 +309,11 @@ export class Connections {
 
   // TODO: no cap on the number of connections yet; needed before release.
   private accept(socket: Socket): void {
+    if (this.closing) {
+      socket.on("error", () => {});
+      socket.end(encodeFrame(errorReply(null, STOPPING)));
+      return;
+    }
     const conn: Conn = {
       id: this.nextConnId++,
       socket,
@@ -293,7 +343,7 @@ export class Connections {
     }, this.helloTimeoutMs);
     helloTimer.unref();
     socket.on("drain", () => {
-      if (!conn.reading && !conn.closed) {
+      if (!conn.reading && !conn.closed && !this.closing) {
         conn.reading = true;
         socket.resume();
       }
@@ -335,6 +385,13 @@ export class Connections {
 
   private onFrame(conn: Conn, text: string | null): void {
     if (conn.closed || conn.socket.writableEnded || conn.retiring) return;
+    if (this.closing) {
+      // Stopping: each frame is refused with an error, not dropped in silence.
+      const id = parseFrame(text)?.["id"];
+      const usable = conn.caller !== null && typeof id === "string" && id !== "";
+      this.send(conn, errorReply(usable ? id : null, STOPPING));
+      return;
+    }
     if (conn.backlog !== null) {
       // Hello is still being identified: keep the frame for afterwards.
       if (conn.backlog.length >= MAX_IN_FLIGHT) {

@@ -1,4 +1,4 @@
-import { type BigIntStats, chmodSync, lstatSync } from "node:fs";
+import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
@@ -12,8 +12,10 @@ import {
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
+import { SUPPORTED_VERSIONS } from "../protocol/limits.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
+import { adminHandlers } from "./admin.ts";
 import { Callers } from "./callers.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -49,6 +51,14 @@ export class LocalProcess {
   readonly queries: Queries | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
+  /** Resolves once the local process has stopped after `local.stop` (4.13). */
+  readonly stopped: Promise<void>;
+  private resolveStopped: () => void = () => {};
+  private stopping: Promise<void> | null = null;
+  private startedAt: string | null = null;
+  private isStopped = false;
+  /** The socket this process bound: only that one is removed when it stops. */
+  private socketIdentity: { dev: bigint; ino: bigint } | null = null;
 
   /**
    * `extra` replaces the policy, host sessions or process snapshots, and adds request and
@@ -65,6 +75,9 @@ export class LocalProcess {
     this.store = store;
     this.rules = extra.rules ?? null;
     this.launcher = extra.launcher ?? null;
+    this.stopped = new Promise((resolve) => {
+      this.resolveStopped = resolve;
+    });
     let net: Connections | null = null;
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -108,6 +121,18 @@ export class LocalProcess {
           ...this.callers.handlers(),
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
+          ...adminHandlers({
+            rules: this.rules,
+            config: extra.config ?? null,
+            status: () => ({
+              pid: process.pid,
+              version: VERSION,
+              protocols: [...SUPPORTED_VERSIONS],
+              data_dir: this.paths.home,
+              started_at: this.startedAt ?? new Date().toISOString(),
+            }),
+            stop: () => void this.shutdown(),
+          }),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([...(this.queries?.streams() ?? []), ...(extra.streams ?? [])]),
@@ -115,6 +140,22 @@ export class LocalProcess {
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );
     this.net = net;
+  }
+
+  /**
+   * Removes the socket only if it is still the one this process bound: one that replaced it
+   * belongs to another local process.
+   */
+  private unlinkOwnSocket(): void {
+    if (this.socketIdentity === null) return;
+    // Relative: the checked directory this process entered, not whatever the path names now.
+    try {
+      const st = lstatSync(SOCKET_NAME, { bigint: true });
+      if (st.dev !== this.socketIdentity.dev || st.ino !== this.socketIdentity.ino) return;
+    } catch {
+      return;
+    }
+    tryUnlink(SOCKET_NAME);
   }
 
   /** What each connection holds (diagnostics, tests). */
@@ -133,8 +174,19 @@ export class LocalProcess {
     process.chdir(this.paths.home);
     sameDirectory(".", checked, "after entering it");
     tryUnlink(SOCKET_NAME); // a leftover socket, removed only inside the checked directory
-    await this.net.listen(SOCKET_NAME);
+    removeLeftoverBindNames();
+    // Bound under a name of this process, then renamed: closing a listener removes the path
+    // it was bound to, whatever is there by then, so binding the final name would let this
+    // process remove another local process's socket. The socket itself is removed only by
+    // unlinkOwnSocket, and only while it is still this one.
+    const bindName = `${SOCKET_NAME}.${process.pid}.bind`;
+    tryUnlink(bindName);
+    await this.net.listen(bindName);
     try {
+      renameSync(bindName, SOCKET_NAME);
+      // Recorded at once, so a failed check below removes the socket (only while it is this one).
+      const st = lstatSync(SOCKET_NAME, { bigint: true });
+      this.socketIdentity = { dev: st.dev, ino: st.ino };
       testHooks.afterBind?.(this.paths.home);
       sameDirectory(".", checked, "after creating the socket");
       sameDirectory(this.paths.home, checked, "after creating the socket");
@@ -144,18 +196,45 @@ export class LocalProcess {
       }
       chmodSync(SOCKET_NAME, 0o600);
     } catch (err) {
+      this.unlinkOwnSocket();
       this.net.close();
       throw err;
     }
+    this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
     this.launcher?.start();
   }
 
+  /**
+   * `local.stop` (4.13): the requests in flight are answered, every stream ends with reason
+   * shutdown, the store is closed, and `stopped` resolves (the entry point exits then). The
+   * instances batolin started keep running: the next local process reclaims them.
+   */
+  shutdown(): Promise<void> {
+    if (this.stopping === null) {
+      this.stopping = (async () => {
+        this.log.write("stopping on request");
+        this.launcher?.stop();
+        await this.net.shutdown();
+        this.stop();
+        this.resolveStopped();
+      })();
+    }
+    return this.stopping;
+  }
+
   stop(): void {
+    if (this.isStopped) return;
+    this.isStopped = true;
     this.launcher?.stop();
-    this.net.close();
+    // The store closes first: a client finding no socket starts another local process, which
+    // must not open the store while this one has it open. The socket is removed while this
+    // process still listens on it, so until then it answers and no other process can take the
+    // lock over and put its own socket there; then the listener closes (removing only the bind
+    // name) and the lock is released.
     this.store?.close();
-    tryUnlink(SOCKET_NAME); // relative: the directory this process bound in
+    this.unlinkOwnSocket();
+    this.net.close();
     releaseLock(this.paths);
     this.log.write("local process stopped");
   }
@@ -179,6 +258,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** The rules (B3b), for the requests that consult them. */
   rules: RulesStore;
+  /** The local configuration, for rules.check (4.14). */
+  config: ConfigStore;
   /** The launcher (4.8): started with the local process, stopped before the store closes. */
   launcher: Launcher;
 }
@@ -236,10 +317,11 @@ export function openFileStores(
 export function fileParts(stores: {
   config: ConfigStore;
   rules: RulesStore;
-}): Pick<Registry, "rules" | "policy" | "configInvalid" | "launchTimeoutMs"> {
+}): Pick<Registry, "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs"> {
   const { config, rules } = stores;
   return {
     rules,
+    config,
     policy: rules.policy,
     configInvalid: () => config.configInvalid(),
     launchTimeoutMs: () =>
@@ -283,11 +365,38 @@ export function localParts(
   store: Store,
   log: (line: string) => void,
   adapters: AdapterPort = NO_ADAPTERS,
-): Pick<Registry, "rules" | "policy" | "configInvalid" | "launchTimeoutMs" | "launcher"> {
+): Pick<
+  Registry,
+  "rules" | "config" | "policy" | "configInvalid" | "launchTimeoutMs" | "launcher"
+> {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
   launcher = openLauncher(paths, store, stores, log, adapters);
   return { ...fileParts(stores), launcher };
+}
+
+/**
+ * Removes the sockets earlier local processes left under their bind names (a crash between
+ * binding and renaming). Called only by the process holding the lock, inside the checked data
+ * directory it has entered: no other local process is binding then. Only names of that form
+ * that are sockets of this user with one link are removed.
+ */
+function removeLeftoverBindNames(): void {
+  const pattern = new RegExp(`^${SOCKET_NAME.replaceAll(".", "\\.")}\\.\\d+\\.bind$`);
+  let names: string[];
+  try {
+    names = readdirSync(".");
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!pattern.test(name)) continue;
+    try {
+      if (checkOwnSocket(name)) tryUnlink(name);
+    } catch {
+      // Not a socket of this user with one link: not a leftover of ours, kept.
+    }
+  }
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {

@@ -17,6 +17,8 @@ export const EXIT = {
   timeout: 3,
   /** The local process cannot be reached nor started, or the 4.2 checks failed. */
   unreachable: 4,
+  /** A check (rules check, doctor) found error-level problems; warnings alone are 0. */
+  problems: 5,
 } as const;
 
 /** The values parseArgs gives for the command's options. */

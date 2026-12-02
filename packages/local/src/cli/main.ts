@@ -16,11 +16,25 @@ import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+import { doctor } from "./commands/doctor.ts";
+import { localStatus, localStop } from "./commands/local.ts";
 import { msgGet } from "./commands/msg.ts";
+import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
+import { seatRegister } from "./commands/seat-register.ts";
 import { send } from "./commands/send.ts";
 
 /** Every command. A new command adds its module here. */
-export const COMMANDS: readonly Command[] = [send, msgGet];
+export const COMMANDS: readonly Command[] = [
+  doctor,
+  localStatus,
+  localStop,
+  msgGet,
+  rulesCheck,
+  rulesExplain,
+  rulesForget,
+  seatRegister,
+  send,
+];
 
 /**
  * The session variables of the adapters batolin ships (4.14 `session_env`), for the session
@@ -225,7 +239,8 @@ function help(commands: readonly Command[]): string {
     "",
     "global options: --json (output the results as they are), --line <line>, --help",
     "exit codes: 0 ok, 1 the local process replied with an error, 2 usage,",
-    "            3 timed out, 4 the local process cannot be reached",
+    "            3 timed out, 4 the local process cannot be reached,",
+    "            5 a check found errors (rules check, doctor)",
   ];
   return lines.join("\n");
 }

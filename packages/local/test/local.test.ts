@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  type Stats,
   statSync,
   symlinkSync,
 } from "node:fs";
@@ -187,6 +188,21 @@ describe("local process and client", () => {
     linkSync(sb.paths.socket, join(sb.home, "second"));
     assert.throws(() => checkOwnSocket(sb.paths.socket), /has 2 hard links; refusing to connect/);
     await assert.rejects(connect(sb.home), /has 2 hard links/);
+  });
+
+  // Fails if a socket with no link left (being removed or renamed into place while a local
+  // process starts or stops) is refused instead of read as "nothing usable here yet": a client
+  // polling for a starting local process would then fail. More links stay refused.
+  it("a socket with no link left is nothing usable yet; two links are still refused", () => {
+    const euid = process.geteuid?.() ?? 0;
+    const socket = (nlink: number) => () =>
+      ({ isSymbolicLink: () => false, isSocket: () => true, uid: euid, nlink }) as unknown as Stats;
+    assert.equal(checkOwnSocket("/x", euid, socket(0)), false);
+    assert.equal(checkOwnSocket("/x", euid, socket(1)), true);
+    assert.throws(
+      () => checkOwnSocket("/x", euid, socket(2)),
+      /has 2 hard links; refusing to connect/,
+    );
   });
 
   // Fails if stop signals the pid reported over a socket in a directory that fails its check.

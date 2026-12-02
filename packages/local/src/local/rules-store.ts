@@ -30,7 +30,10 @@ import type { Actor, Verdict } from "../protocol/subjects.ts";
 export interface AdoptionRecord {
   wasAdopted(file: string): boolean;
   markAdopted(file: string): void;
+  /** Throws when the record cannot be read: nothing can be forgotten then. */
   forget(file: string): void;
+  /** The files on record (none when the record cannot be read: every file counts then). */
+  files(): string[];
   /** A problem reading the record, if any (reported by the rules check). */
   readonly problem: string | null;
 }
@@ -73,9 +76,11 @@ export function adoptionFile(home: string): AdoptionRecord {
       if (problem === null) save();
     },
     forget: (file) => {
+      if (problem !== null) throw new Error(`nothing was forgotten: ${problem}`);
       if (!files.delete(file)) return;
-      if (problem === null) save();
+      save();
     },
+    files: () => (problem === null ? [...files].sort() : []),
     get problem() {
       return problem;
     },
@@ -89,6 +94,7 @@ export function memoryAdoption(initial: Iterable<string> = []): AdoptionRecord {
     wasAdopted: (f) => files.has(f),
     markAdopted: (f) => void files.add(f),
     forget: (f) => void files.delete(f),
+    files: () => [...files].sort(),
     problem: null,
   };
 }
@@ -277,6 +283,13 @@ export class RulesStore {
   private scan(skip?: string): void {
     const lines = new Set<string>(this.cache.keys());
     for (const name of this.rulesFiles().lines) lines.add(name);
+    // Lines whose adopted file is gone are judged too, also after a restart (4.15).
+    const prefix = `${RULES_DIR}/`;
+    for (const file of this.adoption.files()) {
+      if (!file.startsWith(prefix) || !file.endsWith(".json")) continue;
+      const line = file.slice(prefix.length, -".json".length);
+      if (isName(line)) lines.add(line);
+    }
     for (const l of lines) if (l !== skip) this.refresh(l);
   }
 
