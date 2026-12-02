@@ -24,6 +24,7 @@ import {
 } from "./connections.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
+import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
@@ -41,6 +42,8 @@ export class LocalProcess {
   readonly callers: Callers;
   /** The rules (B3b); null for in-process test instances that do not load them. */
   readonly rules: RulesStore | null;
+  /** Publishing and subscribing (B5); null without a store. */
+  readonly messages: Messages | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
 
@@ -70,12 +73,30 @@ export class LocalProcess {
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
     });
+    this.messages =
+      store === null
+        ? null
+        : new Messages({
+            store,
+            rules: extra.rules ?? DEFAULT_RULES_SOURCE,
+            policy: extra.policy ?? DEFAULT_POLICY,
+          });
     net = new Connections(
       log,
       {
-        identify: (hello, conn) => this.callers.identify(hello, conn),
+        identify: async (hello, conn) => {
+          const caller = await this.callers.identify(hello, conn);
+          // 4.6: the union of every adapter's host tags is kept, online or not.
+          if (caller.kind === "adapter")
+            store?.messaging.addHostTags(hello.adapter?.host_tags ?? []);
+          return caller;
+        },
         closed: (conn) => this.callers.closed(conn),
-        requests: new Map([...this.callers.handlers(), ...(extra.requests ?? [])]),
+        requests: new Map([
+          ...this.callers.handlers(),
+          ...(this.messages?.handlers() ?? []),
+          ...(extra.requests ?? []),
+        ]),
         streams: new Map([...(extra.streams ?? [])]),
       },
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },

@@ -1,0 +1,252 @@
+// The store's messaging tables (4.4, 4.6, 4.10, 4.14): subscriptions, the seats' own caps,
+// deliveries (one row per message and recipient seat, with its stage), and the union of the
+// adapters' host tags. The message itself and its dedup records are Store's (store.ts); a
+// message and its deliveries are written in one transaction there.
+
+import type { DatabaseSync } from "node:sqlite";
+import type { DeliveryMode } from "../../protocol/rules.ts";
+
+/** A subscription as stored (4.4): static ones come from the rules file (4.15). */
+export interface StoredSubscription {
+  seat: string;
+  subject: string;
+  fallback: boolean;
+  static: boolean;
+}
+
+/**
+ * Where a delivery stands (4.14 "收件的各步"), as stored. `hold` is not one: it is what the mode
+ * computed now (4.6 items 1–5) gives, so queue.list derives it from a queued delivery each time.
+ */
+export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed";
+
+/**
+ * The stages that count towards a seat's queue limit (4.10 as of !41): only messages that will
+ * still be sent. That is `queued`, which includes what is held now (hold is derived, not
+ * stored) and what failed and went back to the queue to be retried. Unconfirmed messages and
+ * messages stopped at `failed` do not count; the age-based cleanup removes them (B5c).
+ */
+export const COUNTED: readonly Stage[] = ["queued"];
+
+/** Who a delivery counts against in the queue share: a seat, a source, or nobody (system). */
+export type Sender = `seat:${string}` | `source:${string}` | "system";
+
+/** A delivery to write when a message is accepted. */
+export interface NewDelivery {
+  seat: string;
+  sender: Sender;
+  bytes: number;
+  /** 4.6 items 1–3, fixed at accept. */
+  ceiling: DeliveryMode;
+}
+
+export interface Delivery extends NewDelivery {
+  messageId: string;
+  line: string;
+  stage: Stage;
+  attempts: number;
+}
+
+/** A seat's queue as the share rule sees it (4.10): all of it, and the part one sender holds. */
+export interface QueueUsage {
+  messages: number;
+  bytes: number;
+  senderMessages: number;
+  senderBytes: number;
+}
+
+const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
+
+export class Messaging {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+
+  constructor(db: DatabaseSync, now: () => number) {
+    this.db = db;
+    this.now = now;
+  }
+
+  private ts(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  // ---- subscriptions ----
+
+  subscriptions(line: string): StoredSubscription[] {
+    const rows = this.db
+      .prepare(
+        "SELECT seat, pattern, fallback, static FROM subscriptions WHERE line = ? ORDER BY seat, pattern",
+      )
+      .all(line) as { seat: string; pattern: string; fallback: number; static: number }[];
+    return rows.map((r) => ({
+      seat: r.seat,
+      subject: r.pattern,
+      fallback: r.fallback === 1,
+      static: r.static === 1,
+    }));
+  }
+
+  subscription(line: string, seat: string, pattern: string): StoredSubscription | null {
+    const r = this.db
+      .prepare(
+        "SELECT fallback, static FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?",
+      )
+      .get(line, seat, pattern) as { fallback: number; static: number } | undefined;
+    return r === undefined
+      ? null
+      : { seat, subject: pattern, fallback: r.fallback === 1, static: r.static === 1 };
+  }
+
+  /** Adds a subscription, or changes the fallback of an existing one (by seat and pattern). */
+  putSubscription(line: string, seat: string, pattern: string, fallback: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO subscriptions (line, seat, pattern, fallback, static, created) VALUES (?, ?, ?, ?, 0, ?)
+         ON CONFLICT (line, seat, pattern) DO UPDATE SET fallback = excluded.fallback`,
+      )
+      .run(line, seat, pattern, fallback ? 1 : 0, this.ts());
+  }
+
+  /** Removes a subscription; whether there was one. */
+  removeSubscription(line: string, seat: string, pattern: string): boolean {
+    return (
+      Number(
+        this.db
+          .prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?")
+          .run(line, seat, pattern).changes,
+      ) > 0
+    );
+  }
+
+  /**
+   * Makes the line's static subscriptions exactly `statics` (4.15 `subscriptions`): new ones
+   * added (a dynamic one with the same seat and pattern becomes static), changed ones updated,
+   * ones no longer in the file deleted. Inside the caller's transaction (a rules sync).
+   */
+  replaceStatic(
+    line: string,
+    statics: readonly { seat: string; subject: string; fallback: boolean }[],
+  ): void {
+    const ts = this.ts();
+    this.db.prepare("DELETE FROM subscriptions WHERE line = ? AND static = 1").run(line);
+    const put = this.db.prepare(
+      `INSERT INTO subscriptions (line, seat, pattern, fallback, static, created) VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT (line, seat, pattern) DO UPDATE SET fallback = excluded.fallback, static = 1`,
+    );
+    for (const s of statics) put.run(line, s.seat, s.subject, s.fallback ? 1 : 0, ts);
+  }
+
+  // ---- caps (cap.set, 4.6 item 2) ----
+
+  caps(line: string, seat: string): { pattern: string; mode: DeliveryMode }[] {
+    return this.db
+      .prepare("SELECT pattern, mode FROM caps WHERE line = ? AND seat = ? ORDER BY pattern")
+      .all(line, seat)
+      .map((r) => ({ pattern: r["pattern"] as string, mode: r["mode"] as DeliveryMode }));
+  }
+
+  /** Sets the seat's cap for a pattern; null removes it. */
+  setCap(line: string, seat: string, pattern: string, mode: DeliveryMode | null): void {
+    if (mode === null) {
+      this.db
+        .prepare("DELETE FROM caps WHERE line = ? AND seat = ? AND pattern = ?")
+        .run(line, seat, pattern);
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO caps (line, seat, pattern, mode) VALUES (?, ?, ?, ?)
+         ON CONFLICT (line, seat, pattern) DO UPDATE SET mode = excluded.mode`,
+      )
+      .run(line, seat, pattern, mode);
+  }
+
+  // ---- deliveries ----
+
+  /**
+   * The seat's queue as the limit counts it (4.10, COUNTED), and the part `sender` holds. System notices count
+   * towards neither (they are not limited and take no share).
+   */
+  queueUsage(line: string, seat: string, sender: Sender): QueueUsage {
+    const r = this.db
+      .prepare(
+        `SELECT count(*) AS messages, coalesce(sum(bytes), 0) AS bytes,
+                coalesce(sum(sender = ?), 0) AS sender_messages,
+                coalesce(sum(CASE WHEN sender = ? THEN bytes ELSE 0 END), 0) AS sender_bytes
+         FROM deliveries
+         WHERE line = ? AND seat = ? AND sender != 'system' AND stage IN (${COUNTED_SQL})`,
+      )
+      .get(sender, sender, line, seat) as Record<string, number>;
+    return {
+      messages: Number(r["messages"]),
+      bytes: Number(r["bytes"]),
+      senderMessages: Number(r["sender_messages"]),
+      senderBytes: Number(r["sender_bytes"]),
+    };
+  }
+
+  /** Writes deliveries for an accepted message (inside Store.accept's transaction). */
+  insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
+    const ts = this.ts();
+    const put = this.db.prepare(
+      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)`,
+    );
+    for (const d of deliveries) {
+      put.run(messageId, line, d.seat, d.sender, d.bytes, d.ceiling, ts);
+    }
+  }
+
+  /** A message's deliveries. */
+  deliveriesOf(messageId: string): Delivery[] {
+    const rows = this.db
+      .prepare("SELECT * FROM deliveries WHERE message_id = ? ORDER BY seat")
+      .all(messageId) as Record<string, string | number>[];
+    return rows.map(toDelivery);
+  }
+
+  /** The line's deliveries in the given stages, oldest message first (for the rules' re-check). */
+  deliveriesIn(line: string, stages: readonly Stage[]): (Delivery & { subject: string })[] {
+    const list = stages.map((s) => `'${s}'`).join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT d.*, m.subject FROM deliveries d JOIN messages m ON m.id = d.message_id
+         WHERE d.line = ? AND d.stage IN (${list}) ORDER BY d.message_id, d.seat`,
+      )
+      .all(line) as Record<string, string | number>[];
+    return rows.map((r) => ({ ...toDelivery(r), subject: r["subject"] as string }));
+  }
+
+  /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
+  dropDeliveries(rows: readonly { messageId: string; seat: string }[]): void {
+    const del = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND seat = ?");
+    for (const r of rows) del.run(r.messageId, r.seat);
+  }
+
+  // ---- host tags (4.6, 4.14 adapter.host_tags) ----
+
+  /** The union of every host tag an adapter has declared, kept across restarts. */
+  hostTags(): string[] {
+    return (
+      this.db.prepare("SELECT tag FROM host_tags ORDER BY tag").all() as { tag: string }[]
+    ).map((r) => r.tag);
+  }
+
+  addHostTags(tags: readonly string[]): void {
+    const put = this.db.prepare("INSERT INTO host_tags (tag) VALUES (?) ON CONFLICT DO NOTHING");
+    for (const t of tags) if (t !== "") put.run(t);
+  }
+}
+
+function toDelivery(r: Record<string, string | number>): Delivery {
+  return {
+    messageId: r["message_id"] as string,
+    line: r["line"] as string,
+    seat: r["seat"] as string,
+    sender: r["sender"] as Sender,
+    bytes: Number(r["bytes"]),
+    ceiling: r["ceiling"] as DeliveryMode,
+    stage: r["stage"] as Stage,
+    attempts: Number(r["attempts"]),
+  };
+}

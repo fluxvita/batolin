@@ -4,6 +4,7 @@ import { createOwnFile } from "../../files.ts";
 import { UnsafeHomeError } from "../../home.ts";
 import { Identities } from "./identities.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 
 // The local store (decision 0002, "local storage"): SQLite through node:sqlite, in WAL mode
@@ -131,6 +132,8 @@ export class Store {
   readonly identities: Identities;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
+  /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
+  readonly messaging: Messaging;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -140,6 +143,7 @@ export class Store {
     this.now = now;
     this.identities = new Identities(db, now);
     this.launcher = new LauncherRecords(db);
+    this.messaging = new Messaging(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
@@ -228,71 +232,113 @@ export class Store {
    * within DEDUP_RETENTION_MS, or a source's message whose (line, source, subject, dedup_key)
    * arrived within it, is a duplicate: nothing is written and the original id returned. Both
    * windows count from arrival, and dedup by id does not depend on the message being stored.
+   * `deliveries` (one per recipient seat) and `events` (e.g. `limited`) are written in the same
+   * transaction.
    */
-  accept(message: StoredMessage): { id: string; duplicate: boolean } {
+  accept(
+    message: StoredMessage,
+    deliveries: readonly NewDelivery[] = [],
+    events: readonly RunEvent[] = [],
+  ): { id: string; duplicate: boolean } {
+    const result = this.transaction(() => {
+      const r = this.acceptInTransaction(message, deliveries, events);
+      if (!r.duplicate) storeFaults.midAccept?.();
+      return r;
+    });
+    if (!result.duplicate) storeFaults.afterCommit?.();
+    return result;
+  }
+
+  /**
+   * accept's work inside a transaction the caller has open (e.g. a rules sync that drops
+   * deliveries and sends notices all at once): nothing is committed here.
+   */
+  acceptInTransaction(
+    message: StoredMessage,
+    deliveries: readonly NewDelivery[] = [],
+    events: readonly RunEvent[] = [],
+  ): { id: string; duplicate: boolean } {
     // `message.ts` is stored as given. On the local path (msg.publish) the local process fills
     // it with now() and never takes one from the client, so a local message is never too old;
     // the age check of 4.6 applies to messages that arrive with their own timestamp (relay and
-    // ingress, step 3). The dedup windows below count from arrival, by this clock.
-    const db = this.db;
-    const now = this.now();
-    const arrived = new Date(now).toISOString();
-    db.exec("BEGIN IMMEDIATE");
+    // ingress, step 3). The dedup windows count from arrival, by this clock.
+    if (!this.db.isTransaction) throw new Error("acceptInTransaction needs an open transaction");
+    const original = this.duplicateOf(message);
+    if (original !== null) return { id: original, duplicate: true };
+    const arrived = new Date(this.now()).toISOString();
+    const dedup = this.dedupScope(message);
+    const from = message.from;
+    this.stmt["insertMessage"]?.run(
+      message.id,
+      message.line,
+      message.ts,
+      message.subject,
+      from.kind,
+      from.kind === "system" ? null : from.name,
+      from.kind === "seat" ? from.instance : null,
+      message.origin,
+      message.deliver,
+      message.reply_to,
+      JSON.stringify(message.refs),
+      message.author ?? null,
+      message.dedup_key ?? null,
+      message.body,
+      message.redelivered === true ? 1 : 0,
+    );
+    // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
+    if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
+    this.stmt["insertSeen"]?.run(message.id, arrived);
+    this.insertEvent({
+      ts: message.ts,
+      type: "accepted",
+      line: message.line,
+      subject: message.subject,
+      message_id: message.id,
+      from: message.from,
+    });
+    this.messaging.insertDeliveries(message.id, message.line, deliveries);
+    for (const e of events) this.insertEvent(e);
+    return { id: message.id, duplicate: false };
+  }
+
+  /**
+   * Runs `fn` in one BEGIN IMMEDIATE transaction: committed when this returns, rolled back if
+   * it throws. Not nestable.
+   */
+  transaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      const seen = this.stmt["seenId"]?.get(message.id) as { ts: string } | undefined;
-      // Within the window, or still stored (a message is never stored twice).
-      const stored = this.stmt["messageById"]?.get(message.id) !== undefined;
-      if (stored || (seen !== undefined && Date.parse(seen.ts) >= now - DEDUP_RETENTION_MS)) {
-        db.exec("ROLLBACK");
-        return { id: message.id, duplicate: true };
-      }
-      const dedup = this.dedupScope(message);
-      if (dedup !== null) {
-        const row = this.stmt["dedupGet"]?.get(...dedup) as
-          | { message_id: string; ts: string }
-          | undefined;
-        if (row !== undefined && Date.parse(row.ts) >= now - DEDUP_RETENTION_MS) {
-          db.exec("ROLLBACK");
-          return { id: row.message_id, duplicate: true };
-        }
-      }
-      const from = message.from;
-      this.stmt["insertMessage"]?.run(
-        message.id,
-        message.line,
-        message.ts,
-        message.subject,
-        from.kind,
-        from.kind === "system" ? null : from.name,
-        from.kind === "seat" ? from.instance : null,
-        message.origin,
-        message.deliver,
-        message.reply_to,
-        JSON.stringify(message.refs),
-        message.author ?? null,
-        message.dedup_key ?? null,
-        message.body,
-        message.redelivered === true ? 1 : 0,
-      );
-      // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
-      if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
-      this.stmt["insertSeen"]?.run(message.id, arrived);
-      this.insertEvent({
-        ts: message.ts,
-        type: "accepted",
-        line: message.line,
-        subject: message.subject,
-        message_id: message.id,
-        from: message.from,
-      });
-      storeFaults.midAccept?.();
-      db.exec("COMMIT");
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
     } catch (err) {
-      if (db.isTransaction) db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
-    storeFaults.afterCommit?.();
-    return { id: message.id, duplicate: false };
+  }
+
+  /**
+   * The id of the message `message` would duplicate (4.6), or null: its own id seen within
+   * DEDUP_RETENTION_MS (or still stored), or a source's (line, source, subject, dedup_key) seen
+   * within it. msg.publish asks before its queue check (4.15's order); accept asks again.
+   */
+  duplicateOf(message: StoredMessage): string | null {
+    const now = this.now();
+    const seen = this.stmt["seenId"]?.get(message.id) as { ts: string } | undefined;
+    // Within the window, or still stored (a message is never stored twice).
+    const stored = this.stmt["messageById"]?.get(message.id) !== undefined;
+    if (stored || (seen !== undefined && Date.parse(seen.ts) >= now - DEDUP_RETENTION_MS)) {
+      return message.id;
+    }
+    const dedup = this.dedupScope(message);
+    if (dedup !== null) {
+      const row = this.stmt["dedupGet"]?.get(...dedup) as
+        | { message_id: string; ts: string }
+        | undefined;
+      if (row !== undefined && Date.parse(row.ts) >= now - DEDUP_RETENTION_MS)
+        return row.message_id;
+    }
+    return null;
   }
 
   /** Appends a run log event (committed when this returns). */

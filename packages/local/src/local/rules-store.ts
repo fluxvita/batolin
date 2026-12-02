@@ -587,6 +587,12 @@ export class RulesStore {
     return `the rules file ${v.file} is invalid${where}`;
   }
 
+  /** The rules in effect on `line` (null when invalid), with the reason to give when invalid. */
+  rules(line: string): { rules: Rules | null; refusal: string } {
+    const v = this.view(line);
+    return { rules: v.rules, refusal: v.rules === null ? this.refusal(v) : "" };
+  }
+
   /** Whether `actor` may publish to `subject` on `line` (4.15; not_allowed when it may not). */
   publish(line: string, actor: Actor, subject: string): Verdict {
     const v = this.view(line);

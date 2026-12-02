@@ -118,6 +118,52 @@ const LAUNCHER = `
   CREATE INDEX launcher_launches_by_instance ON launcher_launches (instance);
 `;
 
+/**
+ * Messaging (4.4, 4.6, 4.10, 4.14): subscriptions (static ones copied from the rules file),
+ * the seats' own caps (`cap.set`), one delivery row per message and recipient seat with its
+ * stage, and the union of the adapters' declared `host_tags`. A delivery's `sender` is
+ * `seat:<name>`, `source:<name>` or `system` (the queue share counts by it; system notices
+ * count towards nothing); `bytes` is the body's UTF-8 size.
+ */
+const MESSAGING = `
+  CREATE TABLE subscriptions (
+    line     TEXT NOT NULL,
+    seat     TEXT NOT NULL,
+    pattern  TEXT NOT NULL,
+    fallback INTEGER NOT NULL,
+    static   INTEGER NOT NULL,
+    created  TEXT NOT NULL,
+    PRIMARY KEY (line, seat, pattern)
+  ) STRICT;
+
+  CREATE TABLE caps (
+    line    TEXT NOT NULL,
+    seat    TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    mode    TEXT NOT NULL CHECK (mode IN ('now', 'turn', 'passive', 'hold')),
+    PRIMARY KEY (line, seat, pattern)
+  ) STRICT;
+
+  CREATE TABLE deliveries (
+    message_id TEXT NOT NULL,
+    line       TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    sender     TEXT NOT NULL,
+    bytes      INTEGER NOT NULL,
+    ceiling    TEXT NOT NULL CHECK (ceiling IN ('now', 'turn', 'passive', 'hold')),
+    stage      TEXT NOT NULL
+               CHECK (stage IN ('queued', 'handed', 'confirmed', 'failed', 'unconfirmed')),
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    updated    TEXT NOT NULL,
+    PRIMARY KEY (message_id, seat)
+  ) STRICT;
+  CREATE INDEX deliveries_by_seat ON deliveries (line, seat, stage);
+
+  CREATE TABLE host_tags (
+    tag TEXT PRIMARY KEY
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -231,6 +277,7 @@ export const MIGRATIONS: readonly string[] = [
   EVENTS_FILE_AND_OPTIONAL_LINE,
   LAUNCHES,
   LAUNCHER,
+  MESSAGING,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
@@ -246,3 +293,6 @@ export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);
+
+/** The index of MESSAGING in MIGRATIONS (tests build the store before it). */
+export const MESSAGING_INDEX = MIGRATIONS.indexOf(MESSAGING);

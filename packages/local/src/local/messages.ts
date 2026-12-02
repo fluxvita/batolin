@@ -1,0 +1,536 @@
+// Publishing and subscribing (4.4, 4.6, 4.10, 4.14, 4.15): msg.publish, sub.add, sub.remove,
+// sub.list, sub.exists and cap.set, the static subscriptions kept in step with the rules file,
+// and what happens when the rules tighten. Delivery (batches, inbox.take, the push path) is
+// B5c's; queries and the run log (msg.get, msg.recent, log.*, queue.list) are B5b-2's.
+//
+// Everything here is synchronous between reading the state and writing it (node:sqlite is
+// synchronous and nothing awaits), so two publishes cannot both pass the same queue check.
+
+import { ProtocolError } from "../protocol/errors.ts";
+import type { Capabilities } from "../protocol/hello.ts";
+import { LIMITS } from "../protocol/limits.ts";
+import { isCanonicalUlid } from "../protocol/names.ts";
+import {
+  ceiling,
+  DEFAULT_RULES,
+  type DeliveryMode,
+  deliverable,
+  exists,
+  limitsFor,
+  MODES,
+  mayAskExists,
+  mayPublishByRules,
+  maySubscribeByRules,
+  type Rules,
+  route,
+} from "../protocol/rules.ts";
+import { isPattern, isSubject, parseSubject } from "../protocol/subjects.ts";
+import type { Caller } from "../protocol/wire.ts";
+import { ulid } from "../ulid.ts";
+import type { RequestContext } from "./connections.ts";
+import { type Notice, notice } from "./format.ts";
+import type { NamePolicy } from "./policy.ts";
+import type { NewDelivery, Sender } from "./store/messaging.ts";
+import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+
+/**
+ * The `limited_by` values of the queue limit (4.10, 4.14): the queue as a whole is full, or this
+ * sender has used up its half. Kept in one place.
+ */
+export const QUEUE_LIMITED_BY = {
+  messages: "queue_messages",
+  bytes: "queue_bytes",
+  senderMessages: "sender_queue_messages",
+  senderBytes: "sender_queue_bytes",
+} as const;
+export type QueueLimitedBy = (typeof QUEUE_LIMITED_BY)[keyof typeof QUEUE_LIMITED_BY];
+
+/** At most this many refs, each at most this many UTF-8 bytes (4.14). */
+const MAX_REFS = 32;
+const MAX_REF_BYTES = 1024;
+/** `author` and `dedup_key`: at most this many UTF-8 bytes (4.14). */
+const MAX_SHORT_BYTES = 256;
+
+const ENCODER = new TextEncoder();
+const bytes = (text: string) => ENCODER.encode(text).length;
+
+/** The rules of a line: null when the line's rules are invalid (everything is refused, 4.15). */
+export interface RulesSource {
+  rules(line: string): { rules: Rules | null; refusal: string };
+}
+
+/** No rules file loaded (in-process tests): every line has the defaults. */
+export const DEFAULT_RULES_SOURCE: RulesSource = {
+  rules: () => ({ rules: DEFAULT_RULES, refusal: "" }),
+};
+
+export interface MessagesOptions {
+  store: Store;
+  rules: RulesSource;
+  /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
+  policy: Pick<NamePolicy, "isDeclared">;
+  now?: () => number;
+}
+
+/** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
+export interface DeliveryReport {
+  seat: string;
+  mode: DeliveryMode | null;
+  limited_by: QueueLimitedBy | null;
+}
+
+export class Messages {
+  private readonly o: MessagesOptions;
+  private readonly now: () => number;
+  /** The rules object each line was last brought in step with (static subscriptions, tightening). */
+  private readonly synced = new Map<string, Rules>();
+
+  constructor(options: MessagesOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  handlers(): [string, (ctx: RequestContext) => unknown][] {
+    return [
+      ["msg.publish", (ctx) => this.publish(ctx)],
+      ["sub.add", (ctx) => this.subAdd(ctx)],
+      ["sub.remove", (ctx) => this.subRemove(ctx)],
+      ["sub.list", (ctx) => this.subList(ctx)],
+      ["sub.exists", (ctx) => this.subExists(ctx)],
+      ["cap.set", (ctx) => this.capSet(ctx)],
+    ];
+  }
+
+  // ---- msg.publish ----
+
+  /**
+   * msg.publish (4.14), its checks in 4.15's order: the subject's shape (`bad_request`), the
+   * body's size (`body_too_large`), the rules (`not_allowed`), the recipient's name
+   * (`unknown_name`), dedup (the original's id, `duplicate: true`), the recipients' queues
+   * (`queue_full` only when every recipient is full, 4.10).
+   */
+  private publish(ctx: RequestContext): unknown {
+    const caller = ctx.caller;
+    if (caller.kind !== "seat" && caller.kind !== "source") {
+      throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
+    }
+    const p = ctx.request.frame;
+    const subject = p["subject"];
+    if (typeof subject !== "string" || !isSubject(subject)) {
+      throw bad("subject must be a subject of one of the four forms of 4.3");
+    }
+    if (subject.startsWith("$sys.")) throw bad("only the local process publishes to $sys");
+    const body = p["body"];
+    if (typeof body !== "string") throw bad("body must be a string");
+    const deliver = p["deliver"] ?? "now";
+    if (!MODES.includes(deliver as DeliveryMode))
+      throw bad("deliver must be now, turn, passive or hold");
+    const replyTo = p["reply_to"] ?? null;
+    if (replyTo !== null && !isCanonicalUlid(replyTo)) {
+      throw bad("reply_to must be a message id (a ULID in canonical form) or null");
+    }
+    const refs = p["refs"] ?? [];
+    if (
+      !Array.isArray(refs) ||
+      refs.length > MAX_REFS ||
+      !refs.every((r) => typeof r === "string" && bytes(r) <= MAX_REF_BYTES)
+    ) {
+      throw bad(`refs must be at most ${MAX_REFS} strings of at most ${MAX_REF_BYTES} bytes`);
+    }
+    const dedupKey = p["dedup_key"];
+    const author = p["author"];
+    if (caller.kind === "seat") {
+      if (dedupKey !== undefined || author !== undefined) {
+        throw bad("dedup_key and author are for sources");
+      }
+    } else {
+      if (typeof dedupKey !== "string" || dedupKey === "" || bytes(dedupKey) > MAX_SHORT_BYTES) {
+        throw bad(`a source's dedup_key is required: a string of 1 to ${MAX_SHORT_BYTES} bytes`);
+      }
+      if (author !== undefined && (typeof author !== "string" || bytes(author) > MAX_SHORT_BYTES)) {
+        throw bad(`author must be a string of at most ${MAX_SHORT_BYTES} bytes`);
+      }
+    }
+    const size = bytes(body);
+    if (size > LIMITS.body) {
+      throw new ProtocolError(
+        "body_too_large",
+        `the body is ${size} bytes; at most ${LIMITS.body}`,
+      );
+    }
+
+    const line = caller.line;
+    const rules = this.rulesOf(line);
+    const actor = { kind: caller.kind, name: caller.name };
+    const verdict = mayPublishByRules(rules, actor, subject);
+    if (!verdict.ok) {
+      this.record({
+        ts: new Date(this.now()).toISOString(),
+        type: "rejected",
+        line,
+        subject,
+        from: fromOf(caller),
+        reason: verdict.reason,
+      });
+      throw new ProtocolError("not_allowed", verdict.reason);
+    }
+    const parsed = parseSubject(subject);
+    const inbox = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : null;
+    if (inbox !== null && !this.seatExists(line, inbox)) {
+      throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
+    }
+
+    const ts = new Date(this.now()).toISOString();
+    const message: StoredMessage = {
+      id: ulid(this.now()),
+      line,
+      ts,
+      subject,
+      from: fromOf(caller),
+      origin: caller.kind === "seat" ? "session" : "external",
+      deliver: deliver as DeliveryMode,
+      reply_to: replyTo as string | null,
+      refs: refs as string[],
+      body,
+      ...(typeof author === "string" ? { author } : {}),
+      ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
+    };
+    const store = this.o.store;
+    const original = store.duplicateOf(message);
+    if (original !== null) return { id: original, duplicate: true, deliveries: [] };
+
+    this.sync(line);
+    const publisher = caller.kind === "seat" ? caller.name : null;
+    const recipients =
+      inbox !== null
+        ? [inbox]
+        : route(rules, subject, store.messaging.subscriptions(line), publisher);
+    const sender: Sender = `${caller.kind}:${caller.name}`;
+    const deliveries: NewDelivery[] = [];
+    const reports: DeliveryReport[] = [];
+    const limited: RunEvent[] = [];
+    // 4.10: a seat's own messages are not delivered to it.
+    for (const seat of recipients.filter((s) => s !== publisher)) {
+      const full = this.queueFull(line, seat, sender, rules);
+      if (full !== null) {
+        reports.push({ seat, mode: null, limited_by: full });
+        limited.push({
+          ts,
+          type: "limited",
+          line,
+          seat,
+          subject,
+          message_id: message.id,
+          from: message.from,
+          limited_by: full,
+        });
+        continue;
+      }
+      const top = ceiling(rules, seat, subject, {
+        deliver: message.deliver as DeliveryMode,
+        origin: message.origin as "session" | "external",
+        capSet: store.messaging.caps(line, seat),
+      });
+      deliveries.push({ seat, sender, bytes: size, ceiling: top });
+      reports.push({ seat, mode: this.estimate(line, seat, top), limited_by: null });
+    }
+    if (reports.length > 0 && deliveries.length === 0) {
+      const why = reports.map((r) => `${r.seat} (${r.limited_by})`).join(", ");
+      throw new ProtocolError("queue_full", `every recipient's queue is full: ${why}`);
+    }
+    const accepted = store.accept(message, deliveries, limited);
+    return {
+      id: accepted.id,
+      duplicate: accepted.duplicate,
+      deliveries: accepted.duplicate ? [] : reports,
+    };
+  }
+
+  /**
+   * Whether a message from `sender` may not enter `seat`'s queue (4.10): the queue already is
+   * at its count or byte limit, or the sender already holds half of either. Null when it may.
+   */
+  private queueFull(
+    line: string,
+    seat: string,
+    sender: Sender,
+    rules: Rules,
+  ): QueueLimitedBy | null {
+    const limits = limitsFor(rules, seat);
+    const u = this.o.store.messaging.queueUsage(line, seat, sender);
+    // As 4.10 says it: refused once the queue already is at its limit, or the sender already
+    // holds half of it; the message itself may then take either a little past.
+    if (u.messages >= limits.queue_messages) return QUEUE_LIMITED_BY.messages;
+    if (u.bytes >= limits.queue_bytes) return QUEUE_LIMITED_BY.bytes;
+    if (u.senderMessages >= limits.queue_messages / 2) return QUEUE_LIMITED_BY.senderMessages;
+    if (u.senderBytes >= limits.queue_bytes / 2) return QUEUE_LIMITED_BY.senderBytes;
+    return null;
+  }
+
+  /**
+   * The mode msg.publish reports (4.14: estimated from the state at accept): 4.6 item 4 with the
+   * seat's current instance's capabilities, when it has one; the ceiling otherwise.
+   */
+  private estimate(line: string, seat: string, top: DeliveryMode): DeliveryMode {
+    const caps: Capabilities | undefined = this.o.store.identities.seat(line, seat)?.instance
+      ?.capabilities;
+    if (caps === undefined) return top;
+    const can = new Set([...caps.push, ...caps.take]);
+    const from = MODES.indexOf(top);
+    return MODES.slice(from).find((m) => can.has(m)) ?? "hold";
+  }
+
+  private seatExists(line: string, seat: string): boolean {
+    return (
+      this.o.store.identities.seat(line, seat) !== null || this.o.policy.isDeclared(line, seat)
+    );
+  }
+
+  // ---- subscriptions and caps ----
+
+  /** sub.add (4.4, 4.15): a seat subscribes; a static subscription is reported, not duplicated. */
+  private subAdd(ctx: RequestContext): unknown {
+    const seat = this.seatCaller(ctx.caller);
+    const p = ctx.request.frame;
+    const pattern = p["subject"];
+    if (typeof pattern !== "string") throw bad("subject must be a string");
+    const fallback = p["fallback"] ?? false;
+    if (typeof fallback !== "boolean") throw bad("fallback must be a boolean");
+    const line = seat.line;
+    const rules = this.rulesOf(line);
+    const verdict = maySubscribeByRules(rules, seat.name, pattern);
+    if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
+    this.sync(line);
+    const messaging = this.o.store.messaging;
+    const existing = messaging.subscription(line, seat.name, pattern);
+    if (existing?.static === true) {
+      if (existing.fallback !== fallback) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${pattern} is a static subscription of ${seat.name} with fallback ${existing.fallback}; the rules file changes it`,
+        );
+      }
+      return { seat: seat.name, subject: pattern, fallback, static: true };
+    }
+    messaging.putSubscription(line, seat.name, pattern, fallback);
+    return { seat: seat.name, subject: pattern, fallback, static: false };
+  }
+
+  /** sub.remove (4.4): a static subscription is removed only by the rules file. */
+  private subRemove(ctx: RequestContext): unknown {
+    const seat = this.seatCaller(ctx.caller);
+    const pattern = ctx.request.frame["subject"];
+    if (typeof pattern !== "string") throw bad("subject must be a string");
+    this.sync(seat.line);
+    const messaging = this.o.store.messaging;
+    if (messaging.subscription(seat.line, seat.name, pattern)?.static === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${pattern} is a static subscription of ${seat.name}; remove it from the rules file`,
+      );
+    }
+    messaging.removeSubscription(seat.line, seat.name, pattern);
+    return null;
+  }
+
+  /** sub.list (4.14): the line's subscriptions, or one seat's. */
+  private subList(ctx: RequestContext): unknown {
+    const caller = ctx.caller;
+    if (caller.kind !== "seat" && caller.kind !== "unclaimed" && caller.kind !== "operator") {
+      throw new ProtocolError(
+        "not_allowed",
+        `a caller of kind ${caller.kind} cannot list subscriptions`,
+      );
+    }
+    const seat = ctx.request.frame["seat"];
+    if (seat !== undefined && typeof seat !== "string") throw bad("seat must be a string");
+    this.sync(caller.line);
+    return this.o.store.messaging
+      .subscriptions(caller.line)
+      .filter((s) => seat === undefined || s.seat === seat)
+      .map((s) => ({ seat: s.seat, subject: s.subject, fallback: s.fallback, static: s.static }));
+  }
+
+  /** sub.exists (4.5, 4.15): whether a normal subscription exists, for a source. */
+  private subExists(ctx: RequestContext): unknown {
+    const caller = ctx.caller;
+    if (caller.kind !== "source") {
+      throw new ProtocolError("not_allowed", "only sources ask whether a subscription exists");
+    }
+    const pattern = ctx.request.frame["subject"];
+    if (typeof pattern !== "string" || !isPattern(pattern))
+      throw bad("subject must be a subject or a pattern");
+    const rules = this.rulesOf(caller.line);
+    const may = mayAskExists(rules, caller.name, pattern);
+    if (!may.ok) throw new ProtocolError("not_allowed", may.reason);
+    this.sync(caller.line);
+    return { exists: exists(rules, pattern, this.o.store.messaging.subscriptions(caller.line)) };
+  }
+
+  /**
+   * cap.set (4.6 item 2, 4.14): the seat's own cap for a pattern, `null` to remove it. Another
+   * seat's inbox or notices are refused (they are never delivered to this seat).
+   */
+  private capSet(ctx: RequestContext): unknown {
+    const seat = this.seatCaller(ctx.caller);
+    const p = ctx.request.frame;
+    const pattern = p["subject"];
+    if (typeof pattern !== "string" || !isPattern(pattern))
+      throw bad("subject must be a subject or a pattern");
+    const mode = p["deliver"];
+    if (mode !== null && !MODES.includes(mode as DeliveryMode)) {
+      throw bad("deliver must be now, turn, passive, hold or null");
+    }
+    const parsed = parseSubject(pattern);
+    if (parsed.ok) {
+      const v = parsed.value;
+      if ((v.kind === "seat" || v.kind === "sys_notice") && v.seat !== seat.name) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${pattern} is another seat's; it never reaches ${seat.name}`,
+        );
+      }
+    }
+    this.o.store.messaging.setCap(seat.line, seat.name, pattern, mode as DeliveryMode | null);
+    return null;
+  }
+
+  // ---- keeping a line in step with its rules (4.4, 4.15) ----
+
+  /**
+   * Brings the line in step with its rules when they changed since the last time: the static
+   * subscriptions copied from the file; dynamic subscriptions the rules no longer allow deleted;
+   * queued messages a seat may no longer receive dropped; a notice to each seat affected. Runs
+   * before anything reads subscriptions or queues. Invalid rules change nothing (everything on
+   * the line is refused until they are valid again).
+   */
+  sync(line: string): void {
+    const view = this.o.rules.rules(line);
+    const rules = view.rules;
+    if (rules === null || this.synced.get(line) === rules) return;
+    const store = this.o.store;
+    const messaging = store.messaging;
+    // All of it or none: the static subscriptions, the deletions, the drops, their run log
+    // entries and the notices commit together, and the line counts as synced only after.
+    store.transaction(() => {
+      messaging.replaceStatic(line, rules.subscriptions);
+      const notices: Notice[] = [];
+      for (const s of messaging.subscriptions(line)) {
+        if (s.static || maySubscribeByRules(rules, s.seat, s.subject).ok) continue;
+        messaging.removeSubscription(line, s.seat, s.subject);
+        notices.push({ kind: "subscription_removed", seat: s.seat, pattern: s.subject });
+      }
+      const dropped = messaging
+        .deliveriesIn(line, ["queued", "failed"])
+        .filter((d) => !mayReceive(rules, d.seat, d.subject));
+      messaging.dropDeliveries(dropped);
+      const counts = new Map<string, { seat: string; subject: string; count: number }>();
+      const ts = new Date(this.now()).toISOString();
+      for (const d of dropped) {
+        const key = `${d.seat}\u0000${d.subject}`;
+        const c = counts.get(key) ?? { seat: d.seat, subject: d.subject, count: 0 };
+        c.count++;
+        counts.set(key, c);
+        store.appendEvent({
+          ts,
+          type: "rejected",
+          line,
+          seat: d.seat,
+          subject: d.subject,
+          message_id: d.messageId,
+          reason: "the rules no longer allow this seat to receive it",
+        });
+      }
+      for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
+      for (const n of notices) {
+        const { message, delivery } = this.noticeMessage(line, rules, n);
+        store.acceptInTransaction(message, [delivery]);
+      }
+    });
+    this.synced.set(line, rules);
+  }
+
+  /**
+   * Sends a system notice (4.6) to its seat: not limited by the queue and taking no share
+   * (4.10); its ceiling from the seat's caps and the `system` default.
+   */
+  sendNotice(line: string, rules: Rules, n: Notice): void {
+    const { message, delivery } = this.noticeMessage(line, rules, n);
+    this.o.store.accept(message, [delivery]);
+  }
+
+  private noticeMessage(
+    line: string,
+    rules: Rules,
+    n: Notice,
+  ): { message: StoredMessage; delivery: NewDelivery } {
+    const { subject, body } = notice(n);
+    const message: StoredMessage = {
+      id: ulid(this.now()),
+      line,
+      ts: new Date(this.now()).toISOString(),
+      subject,
+      from: { kind: "system" },
+      origin: "system",
+      deliver: "now",
+      reply_to: null,
+      refs: [],
+      body,
+    };
+    const top = ceiling(rules, n.seat, subject, {
+      deliver: "now",
+      origin: "system",
+      capSet: this.o.store.messaging.caps(line, n.seat),
+    });
+    return {
+      message,
+      delivery: { seat: n.seat, sender: "system", bytes: bytes(body), ceiling: top },
+    };
+  }
+
+  // ---- helpers ----
+
+  private rulesOf(line: string): Rules {
+    const view = this.o.rules.rules(line);
+    if (view.rules === null) throw new ProtocolError("not_allowed", view.refusal);
+    return view.rules;
+  }
+
+  private seatCaller(caller: Caller): { line: string; name: string } {
+    if (caller.kind !== "seat") {
+      throw new ProtocolError(
+        "not_allowed",
+        `only seats can use this request, not a ${caller.kind}`,
+      );
+    }
+    return { line: caller.line, name: caller.name };
+  }
+
+  private record(event: RunEvent): void {
+    this.o.store.appendEvent(event);
+  }
+}
+
+/**
+ * Whether `seat` may still receive a message on `subject` (4.4: queued messages the rules no
+ * longer allow are dropped): its subscribe lists still allow the subject and do not deny it.
+ * Its own inbox and notices always pass.
+ */
+function mayReceive(rules: Rules, seat: string, subject: string): boolean {
+  // A seat's own inbox and notices pass both checks (4.3: they bypass the lists).
+  return deliverable(rules, seat, subject) && maySubscribeByRules(rules, seat, subject).ok;
+}
+
+function fromOf(caller: {
+  kind: "seat" | "source";
+  name: string;
+  instance?: string;
+}): StoredMessage["from"] {
+  return caller.kind === "seat"
+    ? { kind: "seat", name: caller.name, instance: caller.instance ?? "" }
+    : { kind: "source", name: caller.name };
+}
+
+function bad(message: string): ProtocolError {
+  return new ProtocolError("bad_request", message);
+}
