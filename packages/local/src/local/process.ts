@@ -35,6 +35,7 @@ import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { States } from "./states.ts";
 import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -59,6 +60,8 @@ export class LocalProcess {
   readonly cleanup: Cleanup | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
+  /** The seats' synthesized states (4.7, 4.11); null without a store. */
+  readonly states: States | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -89,6 +92,9 @@ export class LocalProcess {
       this.resolveStopped = resolve;
     });
     this.declarations = extra.declarations ?? new AdapterDeclarations();
+    this.states =
+      extra.states ??
+      (store === null ? null : new States({ store, declarations: this.declarations }));
     let net: Connections | null = null;
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -166,7 +172,11 @@ export class LocalProcess {
           }
           return caller;
         },
-        closed: (conn) => this.callers.closed(conn),
+        closed: (conn) => {
+          // An adapter going away: its seats' reported states are void (4.14).
+          if (conn.caller?.kind === "adapter") this.states?.adapterGone(conn.caller.host);
+          this.callers.closed(conn);
+        },
         requests: new Map([
           ...this.callers.handlers(),
           ...(this.messages?.handlers() ?? []),
@@ -191,6 +201,7 @@ export class LocalProcess {
             policy: extra.policy ?? DEFAULT_POLICY,
           }),
           ...(this.delivery?.handlers() ?? []),
+          ...(this.states?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([...(this.queries?.streams() ?? []), ...(extra.streams ?? [])]),
@@ -291,6 +302,7 @@ export class LocalProcess {
     this.isStopped = true;
     this.launcher?.stop();
     this.cleanup?.stop();
+    this.states?.stop();
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     // The store closes first: a client finding no socket starts another local process, which
@@ -324,10 +336,15 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
-  /** The usage limits (4.10, step 2; default none), shared with the launcher's WakeSource. */
+  /**
+   * The usage limits (4.10; none until they are counted), shared with the launcher's
+   * WakeSource.
+   */
   usage: UsageLimits;
   /** What adapters declared in their hello (shared with the launcher's WakeSource). */
   declarations: AdapterDeclarations;
+  /** The seats' synthesized states (shared with the launcher's IdleSource). */
+  states: States;
   /** config.json's retention (4.15). */
   retention: () => Retention;
   /** The rules, for the requests that consult them. */
@@ -427,7 +444,7 @@ export function openLauncher(
   stores: { config: ConfigStore; rules: RulesStore },
   log: (line: string) => void,
   adapters: AdapterPort = NO_ADAPTERS,
-  shared: { declarations: AdapterDeclarations; usage: UsageLimits } = {
+  shared: { declarations: AdapterDeclarations; usage: UsageLimits; states?: States } = {
     declarations: new AdapterDeclarations(),
     usage: NO_USAGE_LIMITS,
   },
@@ -439,6 +456,8 @@ export function openLauncher(
     credentials: store.identities,
     adapters,
     record: (event) => store.appendEvent(event),
+    // A seat is idle when its synthesized state is (4.7, 4.11).
+    ...(shared.states === undefined ? {} : { idle: shared.states }),
     // A seat the launcher may start has no instance: its host's declared defaults (4.8).
     wake: wakeSource(store, {
       capabilities: (line, seat) => {
@@ -477,12 +496,21 @@ export function localParts(
   | "launcher"
   | "declarations"
   | "usage"
+  | "states"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
   // One record of adapter declarations and one source of usage limits, for the launcher's
   // WakeSource and for delivery alike.
-  const shared = { declarations: new AdapterDeclarations(), usage: NO_USAGE_LIMITS };
+  const declarations = new AdapterDeclarations();
+  const states = new States({
+    store,
+    declarations,
+    declaredPermissionMode: (line, seat) =>
+      stores.config.view().config?.seats.find((d) => d.line === line && d.name === seat)?.start
+        ?.permission_mode ?? null,
+  });
+  const shared = { declarations, usage: NO_USAGE_LIMITS, states };
   launcher = openLauncher(paths, store, stores, log, adapters, shared);
   return { ...fileParts(stores), launcher, ...shared };
 }

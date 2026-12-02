@@ -399,6 +399,59 @@ export class Messaging {
     return ids.length;
   }
 
+  /**
+   * The seat went from busy to idle (4.14): a delivery pushed while busy in mode now is finished
+   * (the turn it was put into ended); any other pushed while busy is marked as having seen an
+   * idle since. Only handed deliveries not awaiting an ack and not yet finished change.
+   */
+  markIdle(line: string, seat: string): void {
+    const ts = this.ts();
+    const where = `line = ? AND seat = ? AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0
+      AND handed_busy = 1`;
+    this.db
+      .prepare(
+        `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE ${where} AND mode_used = 'now'`,
+      )
+      .run(ts, line, seat);
+    this.db
+      .prepare(`UPDATE deliveries SET idle_after = 1, updated = ? WHERE ${where}`)
+      .run(ts, line, seat);
+  }
+
+  /**
+   * The seat went from idle to busy (4.14: the start of a turn): a delivery pushed while idle,
+   * or pushed while busy and idle since, is finished.
+   */
+  markBusyAfterIdle(line: string, seat: string): void {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE line = ? AND seat = ?
+           AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0
+           AND (handed_busy = 0 OR idle_after = 1)`,
+      )
+      .run(this.ts(), line, seat);
+  }
+
+  /** Records whether the seat was busy when these deliveries were pushed (the push path). */
+  markHandedBusy(rows: readonly { messageId: string; seat: string }[], busy: boolean): void {
+    const put = this.db.prepare(
+      "UPDATE deliveries SET handed_busy = ?, idle_after = 0 WHERE message_id = ? AND seat = ?",
+    );
+    for (const r of rows) put.run(busy ? 1 : 0, r.messageId, r.seat);
+  }
+
+  /** The seat's handed deliveries not finished and not awaiting an ack (pushed; unconfirmed if it goes). */
+  unseenHanded(line: string, seat: string): { messageId: string; seat: string }[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT message_id FROM deliveries WHERE line = ? AND seat = ? AND stage = 'handed'
+             AND awaits_ack = 0 AND turn_seen = 0`,
+        )
+        .all(line, seat) as { message_id: string }[]
+    ).map((r) => ({ messageId: r.message_id, seat }));
+  }
+
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----
 
   /** The union of every host tag an adapter has declared, kept across restarts. */

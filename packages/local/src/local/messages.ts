@@ -529,7 +529,7 @@ export class Messages {
 }
 
 /**
- * The mode a delivery has now (4.6 item 4; item 5, the usage limits, comes with step 2): the
+ * The mode a delivery has now (4.6 item 4; item 5 comes with the usage limits): the
  * most intrusive mode the seat's current capabilities can do that is not more intrusive than
  * the ceiling, or `hold` if none. Without capabilities (no instance yet) it is the ceiling.
  */

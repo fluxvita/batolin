@@ -23,8 +23,8 @@ export const MAX_ATTEMPTS = 3;
 export const MAX_WAIT_MS = 10 * 60 * 1000;
 
 /**
- * 4.6 item 5 and 4.10: the usage limits. Step 2 counts wakes and may lower a mode; until then
- * nothing is limited.
+ * 4.6 item 5 and 4.10: the usage limits. Once wakes are counted they may lower a mode; until
+ * then nothing is limited.
  */
 export interface UsageLimits {
   /** The mode after the usage limits (never more intrusive than `mode`). */

@@ -157,6 +157,50 @@ export class Identities {
   }
 
   /**
+   * Replaces part of an instance's capabilities (4.14: `push` belongs to the adapter, `take` to
+   * the taker, each replaced whole). Returns the new capabilities, or null without the instance.
+   */
+  updateCapabilities(seq: number, part: Partial<Capabilities>): Capabilities | null {
+    const current = this.instance(seq);
+    if (current === null) return null;
+    const next: Capabilities = { ...current.capabilities, ...part };
+    this.db
+      .prepare("UPDATE instances SET capabilities = ? WHERE seq = ?")
+      .run(JSON.stringify(next), seq);
+    return next;
+  }
+
+  /** The instances of `host` that have not ended, with their seats (an adapter going away). */
+  liveInstancesOf(host: string): { line: string; seat: string; instance: InstanceRecord }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT seq, line, seat FROM instances WHERE host = ? AND ended IS NULL ORDER BY seq",
+      )
+      .all(host) as { seq: number; line: string; seat: string }[];
+    return rows.map((r) => ({
+      line: r.line,
+      seat: r.seat,
+      instance: this.instance(r.seq) as InstanceRecord,
+    }));
+  }
+
+  /** Whether the instance was started by the launcher (a launch bound to it, 4.14). */
+  launched(seq: number): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM launches WHERE instance_seq = ? AND state = 'started'")
+        .get(seq) !== undefined
+    );
+  }
+
+  /** Records a session id an instance reports for itself (a harness, for resuming), if it has none. */
+  reportSessionId(seq: number, sessionId: string): void {
+    this.db
+      .prepare("UPDATE instances SET session_id = ? WHERE seq = ? AND session_id IS NULL")
+      .run(sessionId, seq);
+  }
+
+  /**
    * Creates the seat if it does not exist and gives it a new current instance (ending the
    * previous one): with `session` recorded for a seat a session registered.
    */

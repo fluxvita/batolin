@@ -1,0 +1,599 @@
+// The states of seats (4.7) from what is reported (4.14 "状态上报"), synthesized as 4.11 says,
+// and what follows from their changes: the start and end of turns for deliveries (4.14 "收件的
+// 各步"), take capabilities that expire, and seats found running in a mode that skips
+// confirmation. The outputs (status.get, status.follow, seat.wait, $sys.seat notices) read
+// from here through onChange.
+//
+// Reports are kept per instance and per kind of reporter: the adapter (`adapter`) and the seat's
+// own connections (`own`: the hook, a harness, the command line). Each kind keeps only its
+// latest report by seq; the kinds are combined. Nothing here is persisted but capabilities: after
+// a restart every seat is `unknown` until reported again.
+
+import { ProtocolError } from "../protocol/errors.ts";
+import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
+import type { AdapterDeclarations } from "./adapter-declarations.ts";
+import type { RequestContext } from "./connections.ts";
+import type { InstanceRecord } from "./store/identities.ts";
+import type { RunEvent, Store } from "./store/store.ts";
+
+/** The states of 4.7. */
+export type SeatState =
+  | "starting"
+  | "idle"
+  | "working"
+  | "blocked"
+  | "running"
+  | "stopped"
+  | "failed"
+  | "unknown";
+
+/** What a harness with no host session may report as its own state. */
+const HARNESS_STATES = new Set(["starting", "idle", "working", "blocked", "running"]);
+/** Why a seat is judged to skip confirmation (4.14 `degraded` reasons). */
+type SkipReason = "skip_permission_declared" | "skip_permission_hook" | "skip_permission_blocked";
+
+/** The states that mean the seat is in a turn (4.14 "结束"): busy. */
+const BUSY = new Set<SeatState>(["working", "blocked", "running"]);
+
+/**
+ * How long a session with no hook must stay idle as the host reports it before it is taken for
+ * idle (4.11: the host may report idle early).
+ */
+export const IDLE_SETTLE_MS = 5000;
+
+const MAX_TEXT = 256;
+
+interface AdapterReport {
+  seq: number;
+  hostStatus: string;
+  hostState: string | null;
+}
+
+interface OwnReport {
+  seq: number;
+  state: SeatState | null;
+  backgroundTasks: number | null;
+  turn: "start" | "end" | null;
+  permissionMode: string | null;
+}
+
+/** What is known of one instance. */
+interface Tracked {
+  line: string;
+  seat: string;
+  seq: number;
+  instance: string;
+  adapter: AdapterReport | null;
+  own: OwnReport | null;
+  /** A hook reports turns for this instance: it has sent a turn start or end. */
+  hookTurns: boolean;
+  /** Background tasks the hook reported at the end of the last turn (null: in a turn, or none). */
+  tasksAtTurnEnd: number | null;
+  /** When the host started reporting idle without a hook to confirm it. */
+  idleSince: number | null;
+  idleTimer: NodeJS.Timeout | null;
+  state: SeatState;
+  since: number;
+  /** What the seat waits for while blocked, as in the view. */
+  waitingFor: string | null;
+  /** What each kind of reporter last said the seat waits for; combined in the view. */
+  adapterWaitingFor: string | null;
+  ownWaitingFor: string | null;
+  /** take expiry: the adapter's raw cycle so far, and whether the hook said turn:start in it. */
+  cycle: "none" | "idle" | "busy";
+  hookTurnInCycle: boolean;
+  /** Judged to run in a mode that skips confirmation (4.11): push stays off. */
+  skipsConfirmation: boolean;
+}
+
+export interface StateView {
+  line: string;
+  seat: string;
+  instance: string;
+  state: SeatState;
+  since: string;
+  waitingFor: string | null;
+  skipsConfirmation: boolean;
+}
+
+export interface StatesOptions {
+  store: Store;
+  declarations: AdapterDeclarations;
+  /** The permission mode a declared seat is started with (config.json `start.permission_mode`). */
+  declaredPermissionMode?: (line: string, seat: string) => string | null;
+  now?: () => number;
+}
+
+export class States {
+  private readonly o: StatesOptions;
+  private readonly now: () => number;
+  private readonly tracked = new Map<number, Tracked>();
+  /** Set by stop(): a late connection-close callback must not write once the store is closed. */
+  private stopped = false;
+  private readonly listeners = new Set<(view: StateView) => void>();
+
+  constructor(options: StatesOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  handlers(): [string, (ctx: RequestContext) => unknown][] {
+    return [["seat.report", (ctx) => this.report(ctx)]];
+  }
+
+  /** Called with each change of a seat's synthesized state. Returns the function that removes it. */
+  onChange(listener: (view: StateView) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** The synthesized state of a seat's current instance (4.7); null without one. */
+  view(line: string, seat: string): StateView | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return null;
+    const t = this.track(line, seat, instance);
+    return this.toView(t);
+  }
+
+  /** The launcher's IdleSource (4.8): the synthesized state is idle. */
+  isIdle(line: string, seat: string): boolean {
+    return this.view(line, seat)?.state === "idle";
+  }
+
+  /** A launched instance whose adapter has not reported yet: starting (4.7). */
+  starting(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance;
+    if (instance === undefined || instance === null) return;
+    const t = this.track(line, seat, instance);
+    this.set(t, "starting");
+  }
+
+  /**
+   * The adapter of `host` went away (4.14): for every seat it serves (each instance of `host`
+   * not ended, whether reported since this process started or not), what it reported is void,
+   * the seat is `unknown`, push falls to nothing and confirms to false, and what it pushed and
+   * no turn has finished becomes unconfirmed.
+   */
+  adapterGone(host: string): void {
+    if (this.stopped) return;
+    const store = this.o.store;
+    for (const { line, seat, instance } of store.identities.liveInstancesOf(host)) {
+      store.identities.updateCapabilities(instance.seq, { push: [], confirms: false });
+      store.messaging.markUnconfirmed(store.messaging.unseenHanded(line, seat));
+      const t = this.track(line, seat, instance);
+      t.adapter = null;
+      t.adapterWaitingFor = null;
+      this.clearIdleTimer(t);
+      t.cycle = "none";
+      this.set(t, "unknown");
+    }
+  }
+
+  /**
+   * A first push left the seat blocked at once (4.11): it runs in a mode that skips
+   * confirmation. Called by the push path.
+   */
+  blockedAfterFirstPush(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance;
+    if (instance === undefined || instance === null) return;
+    this.skipConfirmation(this.track(line, seat, instance), "skip_permission_blocked");
+  }
+
+  // ---- seat.report ----
+
+  private report(ctx: RequestContext): unknown {
+    const caller = ctx.caller;
+    const p = ctx.request.frame;
+    const seqRaw = p["seq"];
+    if (typeof seqRaw !== "number" || !Number.isInteger(seqRaw) || seqRaw < 0) {
+      throw bad("seq must be a non-negative integer (Unix milliseconds)");
+    }
+    // 4.11: a seq clearly ahead of now is cut to now.
+    const seq = Math.min(seqRaw, this.now());
+    const store = this.o.store;
+    let instance: InstanceRecord;
+    let line: string;
+    let seat: string;
+    let kind: "adapter" | "own";
+    if (caller.kind === "adapter") {
+      for (const f of ["line", "seat", "instance"]) {
+        if (typeof p[f] !== "string") throw bad(`an adapter's report names its ${f}`);
+      }
+      line = p["line"] as string;
+      seat = p["seat"] as string;
+      const current = store.identities.seat(line, seat)?.instance ?? null;
+      if (current === null || current.instance !== p["instance"] || current.ended !== null) {
+        throw new ProtocolError("not_found", `${seat} has no instance ${String(p["instance"])}`);
+      }
+      if (current.host !== caller.host) {
+        throw new ProtocolError(
+          "not_allowed",
+          `instance ${current.instance} is not served by ${caller.host}`,
+        );
+      }
+      instance = current;
+      kind = "adapter";
+    } else if (caller.kind === "seat") {
+      line = caller.line;
+      seat = caller.name;
+      const current = store.identities.seat(line, seat)?.instance ?? null;
+      if (current === null || current.instance !== caller.instance || current.ended !== null) {
+        throw new ProtocolError(
+          "not_found",
+          `${caller.instance} is not ${seat}'s current instance`,
+        );
+      }
+      instance = current;
+      kind = "own";
+    } else {
+      throw new ProtocolError(
+        "not_allowed",
+        `a caller of kind ${caller.kind} cannot report a state`,
+      );
+    }
+    const hasSession = instance.host !== null && instance.sessionId !== null;
+    const state = p["state"];
+    const observed = p["observed"];
+    if ((state === undefined) === (observed === undefined)) {
+      throw bad("a report carries either state or observed");
+    }
+    if (state !== undefined && (kind === "adapter" || hasSession)) {
+      // 4.14: an instance an adapter serves is synthesized; only a harness reports its state.
+      throw new ProtocolError(
+        "not_allowed",
+        "this instance's state is synthesized; report observed instead",
+      );
+    }
+    const waitingFor = optionalText(p["waiting_for"], "waiting_for");
+    const sessionId = optionalText(p["session_id"], "session_id");
+    let caps: Capabilities | null = null;
+    if (p["capabilities"] !== undefined) {
+      caps = parseCapabilities(p["capabilities"], "capabilities");
+      if (kind === "own" && caps.push.length > 0) {
+        // 4.14 (a guardrail): a seat's own connection cannot report push.
+        throw new ProtocolError("not_allowed", "a seat's own connection cannot report push");
+      }
+    }
+    const t = this.track(line, seat, instance);
+    if (kind === "adapter") {
+      const o = observedAdapter(observed);
+      if (t.adapter !== null && seq <= t.adapter.seq) return null; // an older report
+      const before = t.adapter?.hostStatus ?? null;
+      t.adapter = { seq, ...o };
+      t.adapterWaitingFor = waitingFor;
+      if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus);
+    } else {
+      const own = state !== undefined ? ownState(state) : ownObserved(observed);
+      if (t.own !== null && seq <= t.own.seq) return null;
+      t.own = { seq, ...own };
+      t.ownWaitingFor = waitingFor;
+      if (own.turn !== null) t.hookTurns = true;
+      if (own.turn === "start") this.turnStart(t);
+      if (own.turn === "end" && own.backgroundTasks !== null)
+        t.tasksAtTurnEnd = own.backgroundTasks;
+      if (own.turn === "end" && own.backgroundTasks === null) t.tasksAtTurnEnd = null;
+      if (own.permissionMode !== null) this.checkPermissionMode(t, instance, own.permissionMode);
+    }
+    if (sessionId !== null && !hasSession)
+      store.identities.reportSessionId(instance.seq, sessionId);
+    if (caps !== null) this.updateCapabilities(t, instance, kind, caps);
+    this.synthesize(t);
+    return null;
+  }
+
+  /** 4.14: push only from the adapter, take only from the taker, each replaced whole. */
+  private updateCapabilities(
+    t: Tracked,
+    instance: InstanceRecord,
+    kind: "adapter" | "own",
+    caps: Capabilities,
+  ): void {
+    const store = this.o.store;
+    if (kind === "adapter") {
+      store.identities.updateCapabilities(instance.seq, {
+        push: t.skipsConfirmation ? [] : caps.push,
+        confirms: caps.confirms,
+      });
+      return;
+    }
+    const hasSession = instance.host !== null && instance.sessionId !== null;
+    store.identities.updateCapabilities(instance.seq, {
+      take: caps.take,
+      // A harness with no host session decides whether it confirms.
+      ...(hasSession ? {} : { confirms: caps.confirms }),
+    });
+  }
+
+  // ---- synthesis (4.11) ----
+
+  private synthesize(t: Tracked): void {
+    const instance = this.o.store.identities.instance(t.seq);
+    const hasSession = instance !== null && instance.host !== null && instance.sessionId !== null;
+    let next: SeatState;
+    if (!hasSession) {
+      next = t.own?.state ?? t.state;
+    } else if (t.adapter === null) {
+      next = t.state === "starting" ? "starting" : "unknown";
+    } else {
+      next = this.fromHost(t);
+    }
+    this.set(t, next);
+  }
+
+  /** The adapter's raw status to a state (4.11). */
+  private fromHost(t: Tracked): SeatState {
+    const a = t.adapter as AdapterReport;
+    switch (a.hostStatus) {
+      case "busy":
+        this.clearIdleTimer(t);
+        return "working";
+      case "waiting":
+        this.clearIdleTimer(t);
+        return "blocked";
+      case "idle":
+        return this.idleOrRunning(t);
+      default:
+        this.clearIdleTimer(t);
+        return "unknown";
+    }
+  }
+
+  /**
+   * The host says idle; 4.11 does not take it at its word. A background session: its state must
+   * not be working too. With a hook: the last turn end had no background tasks. Without: it has
+   * stayed idle a little while (IDLE_SETTLE_MS). Otherwise running.
+   */
+  private idleOrRunning(t: Tracked): SeatState {
+    const a = t.adapter as AdapterReport;
+    if (a.hostState !== null) {
+      this.clearIdleTimer(t);
+      return a.hostState === "working" ? "running" : "idle";
+    }
+    if (t.hookTurns) {
+      this.clearIdleTimer(t);
+      return t.tasksAtTurnEnd === 0 ? "idle" : "running";
+    }
+    const now = this.now();
+    if (t.idleSince === null) t.idleSince = now;
+    if (now - t.idleSince >= IDLE_SETTLE_MS) return "idle";
+    if (t.idleTimer === null) {
+      t.idleTimer = setTimeout(
+        () => {
+          t.idleTimer = null;
+          this.synthesize(t);
+        },
+        IDLE_SETTLE_MS - (now - t.idleSince),
+      );
+      t.idleTimer.unref();
+    }
+    return "running";
+  }
+
+  private clearIdleTimer(t: Tracked): void {
+    if (t.idleTimer !== null) clearTimeout(t.idleTimer);
+    t.idleTimer = null;
+    t.idleSince = null;
+  }
+
+  /**
+   * Moves to `next`, with what the seat waits for combined from both kinds of reporter (the
+   * seat's own first): turn boundaries and the run log on a change of state, the listeners on a
+   * change of either.
+   */
+  private set(t: Tracked, next: SeatState): void {
+    const prev = t.state;
+    const prevWaitingFor = t.waitingFor;
+    t.waitingFor = next === "blocked" ? (t.ownWaitingFor ?? t.adapterWaitingFor) : null;
+    if (prev === next && prevWaitingFor === t.waitingFor) return;
+    if (prev !== next) {
+      t.state = next;
+      t.since = this.now();
+      const store = this.o.store;
+      // 4.14 "结束": becoming idle (from whatever state), and becoming busy right after idle.
+      // starting, unknown, stopped and failed are neither idle nor busy.
+      if (prev === "idle" && BUSY.has(next)) store.messaging.markBusyAfterIdle(t.line, t.seat);
+      if (next === "idle") store.messaging.markIdle(t.line, t.seat);
+      this.record({ type: "state", line: t.line, seat: t.seat, reason: next });
+    }
+    const view = this.toView(t);
+    for (const l of [...this.listeners]) {
+      try {
+        l(view);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
+
+  /**
+   * The hook said turn:start: a turn started (4.14), and the take cycle saw the hook. What the
+   * last turn end said of background tasks no longer holds: idle waits for this turn's end.
+   */
+  private turnStart(t: Tracked): void {
+    t.tasksAtTurnEnd = null;
+    this.o.store.messaging.markTurnSeen(t.line, t.seat);
+    t.hookTurnInCycle = true;
+  }
+
+  /**
+   * take expiry (4.14 "能力"): a whole idle → busy → idle from the adapter with no turn:start
+   * from the hook in it means the hook is gone: take is cleared, with a run log entry. Called
+   * only when the adapter's raw status changes.
+   */
+  private trackCycle(t: Tracked, status: string): void {
+    const busy = status === "busy" || status === "waiting";
+    if (status === "idle") {
+      if (t.cycle === "busy" && !t.hookTurnInCycle) this.expireTake(t);
+      t.cycle = "idle";
+      t.hookTurnInCycle = false;
+    } else if (busy && t.cycle === "idle") {
+      t.cycle = "busy";
+    }
+  }
+
+  private expireTake(t: Tracked): void {
+    const store = this.o.store;
+    const instance = store.identities.instance(t.seq);
+    if (instance === null || instance.capabilities.take.length === 0) return;
+    store.identities.updateCapabilities(t.seq, { take: [] });
+    this.record({ type: "degraded", line: t.line, seat: t.seat, reason: "take_expired" });
+  }
+
+  // ---- skipping confirmation (4.11) ----
+
+  private checkPermissionMode(t: Tracked, instance: InstanceRecord, mode: string): void {
+    const skip =
+      instance.host === null
+        ? []
+        : (this.o.declarations.get(instance.host)?.skip_permission_modes ?? []);
+    if (skip.includes(mode)) this.skipConfirmation(t, "skip_permission_hook");
+  }
+
+  /**
+   * Once judged to skip confirmation, push is dropped and stays off (4.11, 4.14); the run log
+   * says on what grounds (a `degraded` reason of 4.14).
+   */
+  private skipConfirmation(t: Tracked, reason: SkipReason): void {
+    if (t.skipsConfirmation) return;
+    t.skipsConfirmation = true;
+    this.o.store.identities.updateCapabilities(t.seq, { push: [] });
+    this.record({ type: "degraded", line: t.line, seat: t.seat, reason });
+  }
+
+  // ---- tracking ----
+
+  private track(line: string, seat: string, instance: InstanceRecord): Tracked {
+    let t = this.tracked.get(instance.seq);
+    if (t !== undefined) return t;
+    // A new instance: whatever was tracked for the seat's earlier ones goes.
+    for (const [seq, old] of this.tracked) {
+      if (old.line === line && old.seat === seat) {
+        this.clearIdleTimer(old);
+        this.tracked.delete(seq);
+      }
+    }
+    t = {
+      line,
+      seat,
+      seq: instance.seq,
+      instance: instance.instance,
+      adapter: null,
+      own: null,
+      hookTurns: false,
+      tasksAtTurnEnd: null,
+      idleSince: null,
+      idleTimer: null,
+      state: "unknown",
+      since: this.now(),
+      waitingFor: null,
+      adapterWaitingFor: null,
+      ownWaitingFor: null,
+      cycle: "none",
+      hookTurnInCycle: false,
+      skipsConfirmation: false,
+    };
+    this.tracked.set(instance.seq, t);
+    // 4.11: an instance the launcher started with a mode that skips confirmation (declared in
+    // config.json). A session someone opened and the seat later claimed is not started so.
+    const declared = this.o.declaredPermissionMode?.(line, seat) ?? null;
+    if (
+      declared !== null &&
+      instance.host !== null &&
+      this.o.store.identities.launched(instance.seq)
+    ) {
+      const skip = this.o.declarations.get(instance.host)?.skip_permission_modes ?? [];
+      if (skip.includes(declared)) this.skipConfirmation(t, "skip_permission_declared");
+    }
+    return t;
+  }
+
+  private toView(t: Tracked): StateView {
+    return {
+      line: t.line,
+      seat: t.seat,
+      instance: t.instance,
+      state: t.state,
+      since: new Date(t.since).toISOString(),
+      waitingFor: t.waitingFor,
+      skipsConfirmation: t.skipsConfirmation,
+    };
+  }
+
+  private record(e: Omit<RunEvent, "ts">): void {
+    this.o.store.appendEvent({ ts: new Date(this.now()).toISOString(), ...e });
+  }
+
+  /** Stops the idle timers and ignores late adapter closes (the local process stopping). */
+  stop(): void {
+    this.stopped = true;
+    for (const t of this.tracked.values()) this.clearIdleTimer(t);
+  }
+}
+
+function observedAdapter(value: unknown): { hostStatus: string; hostState: string | null } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw bad("an adapter's observed is {host_status, host_state?}");
+  }
+  const o = value as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== "host_status" && k !== "host_state") {
+      throw new ProtocolError("not_allowed", `an adapter does not report observed.${k}`);
+    }
+  }
+  const hostStatus = requiredText(o["host_status"], "observed.host_status");
+  const hostState = optionalText(o["host_state"], "observed.host_state");
+  return { hostStatus, hostState };
+}
+
+function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw bad("a seat's observed is {background_tasks?, turn?, permission_mode?}");
+  }
+  const o = value as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== "background_tasks" && k !== "turn" && k !== "permission_mode") {
+      // 4.14 (a guardrail): a seat's own connection reports only these.
+      throw new ProtocolError(
+        "not_allowed",
+        `a seat's own connection does not report observed.${k}`,
+      );
+    }
+  }
+  const tasks = o["background_tasks"];
+  if (tasks !== undefined && (typeof tasks !== "number" || !Number.isInteger(tasks) || tasks < 0)) {
+    throw bad("observed.background_tasks must be a non-negative integer");
+  }
+  const turn = o["turn"];
+  if (turn !== undefined && turn !== "start" && turn !== "end") {
+    throw bad("observed.turn must be start or end");
+  }
+  return {
+    state: null,
+    backgroundTasks: (tasks as number | undefined) ?? null,
+    turn: (turn as "start" | "end" | undefined) ?? null,
+    permissionMode: optionalText(o["permission_mode"], "observed.permission_mode"),
+  };
+}
+
+function ownState(value: unknown): Omit<OwnReport, "seq"> {
+  if (typeof value !== "string" || !HARNESS_STATES.has(value)) {
+    throw bad(`state must be one of ${[...HARNESS_STATES].join(", ")}`);
+  }
+  return { state: value as SeatState, backgroundTasks: null, turn: null, permissionMode: null };
+}
+
+function requiredText(value: unknown, field: string): string {
+  if (typeof value !== "string" || value === "" || Buffer.byteLength(value) > MAX_TEXT) {
+    throw bad(`${field} must be a string of 1 to ${MAX_TEXT} bytes`);
+  }
+  return value;
+}
+
+function optionalText(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) return null;
+  return requiredText(value, field);
+}
+
+function bad(message: string): ProtocolError {
+  return new ProtocolError("bad_request", message);
+}

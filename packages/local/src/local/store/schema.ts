@@ -185,6 +185,17 @@ const DELIVERY = `
   ALTER TABLE deliveries ADD COLUMN turn_seen INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * Turn boundaries from the synthesized state (4.14 "收件的各步", the end of a delivery): whether
+ * the seat was busy when a delivery was pushed (handed_busy), and whether it has been idle since
+ * (idle_after). A delivery pushed while idle finishes when the seat next turns busy; one pushed
+ * while busy, once it has been idle and turns busy again (or, for mode now, once it goes idle).
+ */
+const TURN_BOUNDARIES = `
+  ALTER TABLE deliveries ADD COLUMN handed_busy INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deliveries ADD COLUMN idle_after INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -301,6 +312,7 @@ export const MIGRATIONS: readonly string[] = [
   MESSAGING,
   MESSAGES_BY_TIME,
   DELIVERY,
+  TURN_BOUNDARIES,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
@@ -325,3 +337,6 @@ export const MESSAGES_BY_TIME_INDEX = MIGRATIONS.indexOf(MESSAGES_BY_TIME);
 
 /** The index of DELIVERY in MIGRATIONS (tests build the store before it). */
 export const DELIVERY_INDEX = MIGRATIONS.indexOf(DELIVERY);
+
+/** The index of TURN_BOUNDARIES in MIGRATIONS (tests build the store before it). */
+export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);

@@ -272,8 +272,9 @@ export class Store {
   ): { id: string; duplicate: boolean } {
     // `message.ts` is stored as given. On the local path (msg.publish) the local process fills
     // it with now() and never takes one from the client, so a local message is never too old;
-    // the age check of 4.6 applies to messages that arrive with their own timestamp (relay and
-    // ingress, step 3). The dedup windows count from arrival, by this clock.
+    // the age check of 4.6 applies to messages that arrive with their own timestamp (relayed
+    // from another device, or through an ingress). The dedup windows count from arrival, by this
+    // clock.
     if (!this.db.isTransaction) throw new Error("acceptInTransaction needs an open transaction");
     const original = this.duplicateOf(message);
     if (original !== null) return { id: original, duplicate: true };
