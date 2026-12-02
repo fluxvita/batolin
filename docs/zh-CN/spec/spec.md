@@ -789,8 +789,8 @@ flowchart LR
 | `line.list` | S、U、O | — | `[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
 | `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env}]`，`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
-| `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities` | `instance` | 4.2 |
-| `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities` | `instance` | 4.8 |
+| `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
+| `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
 | `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
@@ -801,12 +801,12 @@ flowchart LR
 - `msg.publish` 结果里的 `deliveries` 是按接受时的状态估计的，实际用的方式以运行记录为准（见下面「收件的各步」）。被用量上限降级不是错误，`limited_by` 写明是哪一档上限。
 - `cap.set` 设的是 4.6 第 2 项「收件席位对这个主题设的上限」；比这个 `origin` 的默认上限更打扰时，就是第 3 项的明确放宽。`$sys.seat.<席位>` 也用 `sub.add` 订阅，送进会话的是本机进程按固定模板写的 `system` 消息块，正文是一行状态（4.6）；客户端要程序可读的状态，用 `status.follow`。
 - `seat.wait` 带 `after`（一条消息的 `id`）时，按这条消息交出之后的状态历史判断，不只看请求到达之后的；本机进程为每个席位保留最近交出的消息之后的状态历史，最多 64 次状态变化、1 小时（初值，不由本机配置改）；`after` 超出这段历史时回 `not_found`。条件是：这条消息交出之后，先出现过一轮的开始（判据见下面「收件的各步」的「结束」），之后的状态才拿来和 `until` 比较。这样「派一条、然后等它做完」不会因为消息还没进入会话、或者还在上一轮后面排着，就提前返回。这条消息按 4.6 第 1–3 项定下的方式是 `hold` 时回 `not_allowed`，因为它不会被交出。
-- `seat.register`：受 4.2「哪些名字会话拿不到」的限制。由 U 调用时，新席位的实例就是这个宿主会话：本机进程从 `adapter.sessions` 找到它的会话 ID，在那种宿主的适配器的流上推一个 `assigned` 事件（`{line, seat, instance, session_id, pid, host_env}`），之后由它负责，能力取它的 `default_capabilities`。人用环境变量 `BATOLIN_SEAT` 声明席位（4.2）的会话，由 hook 在会话开始时这样登记。宿主不列出这个会话、这种宿主没有适配器在线，或者由 O 调用时，是没有宿主会话的席位（4.2）；O 登记之后，这条连接的调用方不变。没有宿主会话的席位，有至少一条用它的凭据认定的连接、或者有一个等待中的 `inbox.take` 时算有活着的实例（U 登记的另见下面），否则状态为 `stopped`；不带 `capabilities` 时默认 `{"push":[],"take":["now","turn","passive"],"confirms":false}`：消息留着等它取。
+- `seat.register`：受 4.2「哪些名字会话拿不到」的限制。由 U 调用时，新席位的实例就是这个宿主会话：本机进程从 `adapter.sessions` 找到它的会话 ID，在那种宿主的适配器的流上推一个 `assigned` 事件（`{line, seat, instance, session_id, pid, host_env}`），之后由它负责，`push`、`confirms` 取它的 `default_capabilities`，`take` 等 hook 上报。人用环境变量 `BATOLIN_SEAT` 声明席位（4.2）的会话，由 hook 在会话开始时这样登记。宿主不列出这个会话、这种宿主没有适配器在线，或者由 O 调用时，是没有宿主会话的席位（4.2）；O 登记之后，这条连接的调用方不变。没有宿主会话的席位，有至少一条用它的凭据认定的连接、或者有一个等待中的 `inbox.take` 时算有活着的实例（U 登记的另见下面），否则状态为 `stopped`；不带 `capabilities` 时默认 `{"push":[],"take":["now","turn","passive"],"confirms":false}`：消息留着等它取。
 - **换凭据与再登记**：
   - 操作者对一个不是事先声明的席位 `seat.register`，席位现在没有活着的实例，或者活着的实例没有宿主会话（凭据认定的 harness、操作者登记的、会话登记而宿主不列出的）：发新凭据，旧凭据立即吊销，之后它是操作者登记的、没有宿主会话的席位，不再记任何宿主会话。用旧凭据认定的连接收到 `caller_changed` 并断开，之后用旧凭据的 `hello` 回 `bad_credential`。这是这类席位在凭据丢了或泄露时的换法；有活着的实例也照样执行，否则持有泄露凭据的一方只要挂着连接就能挡住轮换。活着的实例是宿主会话（由适配器负责的）时回 `taken`，要换给别的会话用 `seat rebind`。
   - 未认领的会话对一个已经存在、现在没有活着实例、上一个实例是某个宿主会话（包括 U 登记时记下了宿主会话的那种）的席位 `seat.register`：新实例绑定这个宿主会话，排队的消息归它（4.1「退出后席位保留名字和未送达的消息」），发新凭据、吊销旧的。对操作者登记的、或有活着实例的席位，回 `taken`。
   - 本机配置里事先声明的席位不走登记（回 `not_allowed`），换实例经启动器或 `seat rebind`。
-- U 登记成没有宿主会话的席位时，本机进程记下按 4.2 认定出来的那个宿主会话：沿进程关系找到的宿主进程号连同这个进程的启动时间（进程号被复用时认得出）；进程关系断了时只记 `session_hint` 里的会话 ID。这个会话之后的调用按 4.2 认定为这个席位；记下的进程（进程号和启动时间都对上）还活着，或者有按它认定的连接时，这个席位算有活着的实例。之后这种宿主的适配器在 `adapter.sessions` 里报出这个会话、这个会话又没有绑在别的席位上，本机进程就把这个实例转成由适配器负责：记了进程号的，要进程号和启动时间对上；只记了会话 ID 的，要会话 ID 对上。转换时推 `assigned`，能力换成适配器的 `default_capabilities` 加上已有的 `take`，凭据和队列都不变，写一条运行记录。再登记时清掉旧的记录。这些依据都是调用方提供的，是护栏。
+- U 登记成没有宿主会话的席位时，本机进程记下按 4.2 认定出来的那个宿主会话：沿进程关系找到的宿主进程号连同这个进程的启动时间（进程号被复用时认得出）；进程关系断了时只记 `session_hint` 里的会话 ID。这个会话之后的调用按 4.2 认定为这个席位；记下的进程（进程号和启动时间都对上）还活着，或者有按它认定的连接时，这个席位算有活着的实例。之后这种宿主的适配器在 `adapter.sessions` 里报出这个会话、这个会话又没有绑在别的席位上，本机进程就把这个实例转成由适配器负责：记了进程号的，要进程号和启动时间对上；只记了会话 ID 的，要会话 ID 对上。转换时推 `assigned`，`push`、`confirms` 换成适配器 `default_capabilities` 里的，`take` 保留已有的，凭据和队列都不变，写一条运行记录。再登记时清掉旧的记录。这些依据都是调用方提供的，是护栏。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）之一。
@@ -817,7 +817,16 @@ flowchart LR
 
 **能力**
 
-`capabilities` 是 `{"push":[…],"take":[…],"confirms":<布尔>}`：经适配器推送能做到的送达方式、经 `inbox.take` 取能做到的送达方式、给不给得出「已进入会话」的确认。`push`、`take` 的元素只能是 `now`、`turn`、`passive`，不能有重复；写了 `hold` 或别的值回 `bad_request`。`hold` 的消息不会被交出（4.6），它不是哪条路「能做到」的方式：两条都做不到时，本机进程自己按 4.6 第 4 项落到 `hold`。Claude Code 的典型值是 `{"push":["now","turn"],"take":["passive"],"confirms":false}`：`now`、`turn` 由适配器写收件 socket，`passive` 由 hook 在一轮开始时取（4.11）。两条路共用这个席位的同一个队列，一条消息只交出一次。能力会在运行中变（4.11：宿主版本不在实测表里、认定处于跳过确认的模式、hook 没装），本机进程按最新的值降级（4.6 第 4 项）。两组分别归属、各自整份更新：`push` 只采信适配器报的，`take` 只采信用 `inbox.take` 取的一方（hook 或 harness）报的。
+`capabilities` 是 `{"push":[…],"take":[…],"confirms":<布尔>}`：经适配器推送能做到的送达方式、经 `inbox.take` 取能做到的送达方式、给不给得出「已进入会话」的确认。`push`、`take` 的元素只能是 `now`、`turn`、`passive`，不能有重复；写了 `hold` 或别的值回 `bad_request`。`hold` 的消息不会被交出（4.6），它不是哪条路「能做到」的方式：两条都做不到时，本机进程自己按 4.6 第 4 项落到 `hold`。Claude Code 的典型值是 `{"push":["now","turn"],"take":["passive"],"confirms":false}`：`now`、`turn` 由适配器写收件 socket，`passive` 由 hook 在一轮开始时取（4.11）。两条路共用这个席位的同一个队列，一条消息只交出一次。能力会在运行中变（4.11：宿主版本不在实测表里、认定处于跳过确认的模式、hook 没装），本机进程按最新的值降级（4.6 第 4 项）。各项分别归属、各自整份更新，上报方只带自己那几项：
+
+| 在哪里报 | 带哪几项 |
+|---|---|
+| 适配器的 `hello` 的 `default_capabilities` | `push`、`take`、`confirms` 三项都带（席位还没有实例时用，4.8） |
+| `adapter.claim`、`adapter.started`，适配器的 `seat.report` | `push`、`confirms` |
+| 席位自己的连接的 `seat.report`，由适配器负责的实例（hook） | `take` |
+| 席位自己的连接的 `seat.report`，没有宿主会话的席位（harness） | `take`、`confirms` |
+
+带了的项照样按上面校验；带了不归自己的项回 `not_allowed`（护栏）；一项也没带回 `bad_request`。没报过的项按没有算：新实例的 `take` 等取的一方第一次上报才有（见下面 `take` 的失效）。
 
 `take` 能力会失效，免得取的一方不在了（例如人把 hook 卸掉）消息还按 `passive` 排着、等一个不会来的 `inbox.take`：
 
