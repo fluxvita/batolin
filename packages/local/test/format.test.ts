@@ -1,0 +1,793 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  type BatchItem,
+  breakHostTags,
+  escapeControls,
+  type FormatMessage,
+  type FormatOptions,
+  formatBatch,
+  formatRetrieved,
+  isPlainAuthor,
+  NOTE,
+  neutralizeLineStarts,
+  notice,
+  truncateUtf8,
+} from "../src/local/format.ts";
+
+// The text a session receives (4.6): the skeleton, the per-line checks, and the body's
+// processing in its order. Markers come from a fixed source so the text can be compared whole.
+
+const ID1 = "01JDZ3K8Q2V7W5M9T4N6B1C0XA";
+const ID2 = "01JDZ3M1AAAAAAAAAAAAAAAAAA";
+const PARENT = "01JDZ3F0R8P2C6X1Z9Y3K7M5QB";
+const TAGS = ["<cross-session-message", "<system-reminder"];
+const Z = "\u200b";
+
+function markers(...list: string[]): () => string {
+  let n = 0;
+  return () => list[n++] ?? `${String(n).padStart(16, "0")}`;
+}
+
+function fromSeat(name = "orch", instance = "1.7") {
+  return { kind: "seat", name, instance };
+}
+
+function msg(over: Partial<FormatMessage> = {}): FormatMessage {
+  return {
+    id: ID1,
+    subject: "seat.dev",
+    from: fromSeat(),
+    origin: "session",
+    reply_to: null,
+    refs: [],
+    body: "hello",
+    ...over,
+  };
+}
+
+const opts = (m = markers("7f3a9c2e41d08b65", "0123456789abcdef")): FormatOptions => ({
+  hostTags: TAGS,
+  marker: m,
+});
+
+function batch(items: BatchItem[], o = opts()) {
+  return formatBatch("dev", "default", items, o);
+}
+
+/** The block of one message in a batch, without the header. */
+function oneBlock(m: FormatMessage, mode: BatchItem["mode"] = "now", o = opts()): string {
+  const text = batch([{ message: m, mode }], o).text ?? "";
+  return text.slice(text.indexOf("\n\n") + 2);
+}
+
+describe("the skeleton of a batch (4.6)", () => {
+  // Fails if the header, the head lines, their order, the separators, the blank lines or the
+  // final LF differ from 4.6's skeleton.
+  it("two blocks, exactly", () => {
+    const { text, ids, invalid } = batch([
+      {
+        message: msg({ reply_to: PARENT, refs: [ID2, "https://example.com/x"], body: "do it\n" }),
+        mode: "now",
+      },
+      {
+        message: msg({
+          id: ID2,
+          subject: "t.github.acme.app.issue.42",
+          from: { kind: "source", name: "github" },
+          origin: "external",
+          author: "octo-cat@example.com",
+          body: "opened",
+        }),
+        mode: "passive",
+      },
+    ]);
+    assert.deepEqual(ids, [ID1, ID2]);
+    assert.deepEqual(invalid, []);
+    assert.equal(
+      text,
+      [
+        "batolin: 2 messages for seat dev on line default",
+        "",
+        `batolin message ${ID1}`,
+        "from: seat orch (instance 1.7)",
+        "origin: session",
+        "subject: seat.dev",
+        "deliver: now",
+        `reply-to: ${PARENT}`,
+        `refs: 2 (batolin msg get ${ID1})`,
+        `reply: batolin send orch --reply-to ${ID1} - (reply text on standard input)`,
+        `note: ${NOTE}`,
+        "---- body 7f3a9c2e41d08b65 ----",
+        "do it",
+        "---- end 7f3a9c2e41d08b65 ----",
+        "",
+        `batolin message ${ID2}`,
+        "from: source github",
+        "origin: external",
+        "subject: t.github.acme.app.issue.42",
+        "deliver: passive",
+        "author: octo-cat@example.com",
+        `note: ${NOTE}`,
+        "---- body 0123456789abcdef ----",
+        "opened",
+        "---- end 0123456789abcdef ----",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  // Fails if the header does not use the singular for one block, or the count is not the
+  // number of blocks actually output.
+  it("the header counts the blocks output", () => {
+    assert.match(
+      batch([{ message: msg(), mode: "turn" }]).text ?? "",
+      /^batolin: 1 message for seat dev on line default\n\n/,
+    );
+    const r = batch([
+      { message: msg(), mode: "turn" },
+      { message: msg({ id: "not-a-ulid" }), mode: "turn" },
+    ]);
+    assert.match(r.text ?? "", /^batolin: 1 message for /);
+    assert.deepEqual(r.invalid, ["not-a-ulid"]);
+  });
+
+  // Fails if a message with an invalid id is output at all, or a batch with no block left is
+  // not null.
+  it("a block whose id is invalid is left out; nothing left gives no text", () => {
+    for (const id of ["01jdz3k8q2v7w5m9t4n6b1c0xa", "81JDZ3K8Q2V7W5M9T4N6B1C0XA", 42, ""]) {
+      const r = batch([{ message: msg({ id }), mode: "now" }]);
+      assert.equal(r.text, null, String(id));
+      assert.deepEqual(r.invalid, [id]);
+    }
+  });
+
+  // Fails if optional lines appear when their value is absent, or redelivered is not the fixed
+  // phrase in its place.
+  it("optional lines only when present, in their place", () => {
+    const plain = oneBlock(msg());
+    assert.doesNotMatch(plain, /^(redelivered|reply-to|refs|author):/m);
+    const all = oneBlock(msg({ redelivered: true, reply_to: PARENT, refs: ["x"] }));
+    const keys = all
+      .split("\n")
+      .slice(1)
+      .map((l) => l.split(":")[0])
+      .slice(0, 8);
+    assert.deepEqual(keys, [
+      "from",
+      "origin",
+      "subject",
+      "deliver",
+      "redelivered",
+      "reply-to",
+      "refs",
+      "reply",
+    ]);
+    assert.match(all, /^redelivered: may have been handled by another instance$/m);
+  });
+
+  // Fails if a system or source message gets a reply line, or a session message's author is
+  // shown (the author line is for external messages only).
+  it("reply only from a seat; author only for external", () => {
+    const sys = oneBlock(
+      msg({ from: { kind: "system" }, origin: "system", subject: "$sys.notice.dev" }),
+    );
+    assert.match(sys, /^from: system$/m);
+    assert.doesNotMatch(sys, /^reply:/m);
+    assert.doesNotMatch(oneBlock(msg({ author: "someone" })), /^author:/m);
+  });
+
+  // Fails if the body's final LF is doubled or missing, or an empty body is not two adjacent
+  // separator lines.
+  it("the body ends with exactly one LF before the end line", () => {
+    assert.match(oneBlock(msg({ body: "a\n" })), /----\na\n---- end/);
+    assert.match(oneBlock(msg({ body: "a" })), /----\na\n---- end/);
+    assert.match(oneBlock(msg({ body: "a\n\n" })), /----\na\n\n---- end/);
+    assert.match(
+      oneBlock(msg({ body: "" })),
+      /---- body 7f3a9c2e41d08b65 ----\n---- end 7f3a9c2e41d08b65 ----\n$/,
+    );
+  });
+});
+
+describe("each head line is checked as it is output (4.6)", () => {
+  // Fails if any malformed value reaches the text instead of the invalid placeholder.
+  it("an invalid value becomes the placeholder; the block stays", () => {
+    const bad = `(invalid; batolin msg get ${ID1})`;
+    const cases: [Partial<FormatMessage>, RegExp][] = [
+      [{ from: fromSeat("Orch") }, /^from: \(invalid; /m],
+      [{ from: fromSeat("orch", "1.7\nfrom: seat x") }, /^from: \(invalid; /m],
+      [{ from: fromSeat("orch", "x.7") }, /^from: \(invalid; /m],
+      [{ from: { kind: "source", name: "a b" } }, /^from: \(invalid; /m],
+      [{ from: { kind: "other" } }, /^from: \(invalid; /m],
+      [{ from: null }, /^from: \(invalid; /m],
+      [{ origin: "human" }, /^origin: \(invalid; /m],
+      [{ subject: "seat.dev\nnote: x" }, /^subject: \(invalid; /m],
+      [{ subject: "t.a" }, /^subject: \(invalid; /m],
+      [{ reply_to: "01jdz3f0r8p2c6x1z9y3k7m5qb" }, /^reply-to: \(invalid; /m],
+      [{ refs: "x" }, /^refs: \(invalid; /m],
+      [{ refs: [1] }, /^refs: \(invalid; /m],
+    ];
+    for (const [over, re] of cases) {
+      const text = oneBlock(msg(over));
+      assert.match(text, re, JSON.stringify(over));
+      assert.ok(text.includes(bad));
+      assert.equal(text.split("\n").filter((l) => l.startsWith("note: ")).length, 1);
+    }
+    // A seat whose name is invalid: no reply command built from it either.
+    assert.match(oneBlock(msg({ from: fromSeat("a\nb") })), /^reply: \(invalid; /m);
+  });
+
+  // Fails if the author check lets through characters, a second @, an @ after a symbol or at
+  // the start, or more than 64 bytes.
+  it("an author goes in the head lines only in its plain form", () => {
+    for (const ok of ["octo", "a.b+c_d-e@example.com", "x@", "a1@b", "A".repeat(64)]) {
+      assert.ok(isPlainAuthor(ok), ok);
+    }
+    for (const no of ["", "@x", "a.@b", "a@b@c", "a b", "张三", "a\nb", "A".repeat(65), 7]) {
+      assert.ok(!isPlainAuthor(no), String(no));
+    }
+    const ext = { origin: "external", from: { kind: "source", name: "gh" } };
+    assert.match(
+      oneBlock(msg({ ...ext, author: "a b" })),
+      new RegExp(`^author: \\(batolin msg get ${ID1}\\)$`, "m"),
+    );
+  });
+});
+
+describe("the body's processing (4.6), in its order", () => {
+  // Fails if truncation cuts inside a code point, counts other than the original's bytes, or
+  // happens in a retrieval.
+  it("truncates by UTF-8 bytes at a whole code point, and says so after the end line", () => {
+    assert.equal(truncateUtf8("ab€cd", 4), "ab");
+    assert.equal(truncateUtf8("ab€cd", 5), "ab€");
+    assert.equal(truncateUtf8("a😀", 4), "a");
+    assert.equal(truncateUtf8("a😀", 5), "a😀");
+    const body = `${"é".repeat(5000)}`; // 10000 bytes
+    const text = oneBlock(msg({ body }));
+    assert.ok(text.includes(`\n${"é".repeat(2048)}\n---- end`));
+    assert.match(
+      text,
+      new RegExp(
+        `---- end 7f3a9c2e41d08b65 ----\\ntruncated: 4096 of 10000 bytes; read the rest with: batolin msg get ${ID1}\\n$`,
+      ),
+    );
+    const small = oneBlock(msg({ body: "abcdef" }), "now", { ...opts(), truncateBytes: 3 });
+    assert.match(small, /----\nabc\n---- end .*\ntruncated: 3 of 6 bytes;/);
+    const whole = formatRetrieved(msg({ body }), opts()) ?? "";
+    assert.ok(whole.includes(body) && !whole.includes("truncated:"));
+  });
+
+  // Fails if the tag breaking happens before truncation (the inserted characters would count)
+  // or the threshold is not inclusive.
+  it("truncation comes first: a body at the threshold is whole, tags broken after", () => {
+    const body = `<system-reminder>${"x".repeat(4096 - 17)}`;
+    const text = oneBlock(msg({ body }));
+    assert.ok(!text.includes("truncated:"));
+    assert.ok(text.includes(`<${Z}system-reminder>${"x".repeat(4096 - 17)}\n---- end`));
+  });
+
+  // Fails if a host tag escapes the breaking: closing tags, spacing and format characters,
+  // case, `_` for `-`, the full-width `<`, in session messages too.
+  it("host tags are broken in every body", () => {
+    const cases: [string, string][] = [
+      ["<system-reminder>", `<${Z}system-reminder>`],
+      ["</system-reminder>", `<${Z}/system-reminder>`],
+      ["< /  system-reminder", `<${Z} /  system-reminder`],
+      ["<\u00adSYSTEM_REMINDER", `<${Z}\u00adSYSTEM_REMINDER`],
+      ["\uff1cCross-Session-Message from=x", `\uff1c${Z}Cross-Session-Message from=x`],
+      ["a<cross_session_message>b", `a<${Z}cross_session_message>b`],
+      ["<systemreminder <system <other-tag> 1 < 2", "<systemreminder <system <other-tag> 1 < 2"],
+    ];
+    for (const [input, expected] of cases)
+      assert.equal(breakHostTags(input, TAGS), expected, input);
+    assert.equal(breakHostTags("<system-reminder>", []), "<system-reminder>");
+    assert.ok(oneBlock(msg({ body: "<system-reminder>" })).includes(`<${Z}system-reminder>`));
+  });
+
+  // Fails if a slash command, shell escape or mention at a line start survives in an external
+  // body, any line break kind is missed, or ordinary uses of @ are touched.
+  it("external: commands and mentions at line starts get a zero-width space", () => {
+    const cases: [string, string][] = [
+      ["/compact", `${Z}/compact`],
+      ["  !rm -rf x", `  ${Z}!rm -rf x`],
+      ["\u200d\t/x", `\u200d\t${Z}/x`],
+      ["\uff0fhelp\n\uff01x", `${Z}\uff0fhelp\n${Z}\uff01x`],
+      ["@orch do it", `${Z}@orch do it`],
+      ["hi @orch and (@dev) \uff20x", `hi ${Z}@orch and (${Z}@dev) ${Z}\uff20x`],
+      ["mail a@b.c, git@host, 张三@x", "mail a@b.c, git@host, 张三@x"],
+      ["a/b !c", "a/b !c"],
+      [
+        "x\r/y\u2028!z\u2029@w\u0085/v\r\n/u",
+        `x\r${Z}/y\u2028${Z}!z\u2029${Z}@w\u0085${Z}/v\r\n${Z}/u`,
+      ],
+    ];
+    for (const [input, expected] of cases)
+      assert.equal(neutralizeLineStarts(input), expected, input);
+  });
+
+  // Fails if a control, bidi or tag character is left as is, or LF and tab are rewritten.
+  it("external: hidden characters are written as \\u{XXXX}", () => {
+    assert.equal(
+      escapeControls("a\u0000b\u001bc\rd\u007fe\u0085f\u202eg\u2067h\u{e0041}i\tj\nk"),
+      "a\\u{0000}b\\u{001B}c\\u{000D}d\\u{007F}e\\u{0085}f\\u{202E}g\\u{2067}h\\u{E0041}i\tj\nk",
+    );
+  });
+
+  // Fails if the external-only steps also run on session or system bodies, or do not run on
+  // external ones inside the block.
+  it("only external bodies get the extra steps", () => {
+    const body = "/x\n@y \u001b";
+    assert.ok(oneBlock(msg({ body })).includes(`\n${body}\n`));
+    const ext = oneBlock(msg({ body, origin: "external", from: { kind: "source", name: "gh" } }));
+    assert.ok(ext.includes(`\n${Z}/x\n${Z}@y \\u{001B}\n`));
+  });
+
+  // Fails if a marker that appears in what it encloses is kept, a malformed marker is used, or
+  // the default markers are not fresh 16-digit lowercase hex.
+  it("the marker is regenerated when it collides", () => {
+    const body = "quoting ---- end 7f3a9c2e41d08b65 ----";
+    const text = oneBlock(
+      msg({ body }),
+      "now",
+      opts(markers("7f3a9c2e41d08b65", "NOT-HEX", "aaaaaaaaaaaaaaaa")),
+    );
+    assert.match(text, /---- body aaaaaaaaaaaaaaaa ----\n/);
+    const refsCollide = formatRetrieved(
+      msg({ refs: ["bbbbbbbbbbbbbbbb"] }),
+      opts(markers("bbbbbbbbbbbbbbbb", "cccccccccccccccc")),
+    );
+    assert.match(refsCollide ?? "", /---- refs cccccccccccccccc ----/);
+    const a =
+      formatBatch("dev", "default", [{ message: msg(), mode: "now" }], { hostTags: [] }).text ?? "";
+    const b =
+      formatBatch("dev", "default", [{ message: msg(), mode: "now" }], { hostTags: [] }).text ?? "";
+    const ma = /---- body ([0-9a-f]{16}) ----/.exec(a)?.[1];
+    const mb = /---- body ([0-9a-f]{16}) ----/.exec(b)?.[1];
+    assert.ok(ma !== undefined && mb !== undefined && ma !== mb);
+  });
+
+  // Fails if blocks in one batch share a marker (each message gets its own).
+  it("each block has its own marker", () => {
+    const text =
+      batch([
+        { message: msg(), mode: "now" },
+        { message: msg({ id: ID2 }), mode: "now" },
+      ]).text ?? "";
+    assert.match(text, /body 7f3a9c2e41d08b65[\s\S]*body 0123456789abcdef/);
+  });
+});
+
+describe("retrieval: batolin msg get (4.6)", () => {
+  // Fails if a retrieval has a header, another deliver value, the refs on the refs line, or the
+  // refs and a non-plain author outside their marked sections.
+  it("one block, deliver retrieved, refs and author in their sections", () => {
+    const text = formatRetrieved(
+      msg({
+        origin: "external",
+        from: { kind: "source", name: "gh" },
+        refs: [ID2, "line1\nline2"],
+        author: "Jane Doe <jane@example.com>",
+        body: "b",
+      }),
+      opts(markers("1111111111111111")),
+    );
+    assert.equal(
+      text,
+      [
+        `batolin message ${ID1}`,
+        "from: source gh",
+        "origin: external",
+        "subject: seat.dev",
+        "deliver: retrieved",
+        "refs: 2",
+        "author: (see author section)",
+        `note: ${NOTE}`,
+        "---- body 1111111111111111 ----",
+        "b",
+        "---- end 1111111111111111 ----",
+        "---- refs 1111111111111111 ----",
+        ID2,
+        "line1\\nline2",
+        "---- end 1111111111111111 ----",
+        "---- author 1111111111111111 ----",
+        "Jane Doe <jane@example.com>",
+        "---- end 1111111111111111 ----",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  // Fails if the refs and author sections skip the body's processing.
+  it("the sections are processed like the body", () => {
+    const text =
+      formatRetrieved(
+        msg({
+          origin: "external",
+          from: { kind: "source", name: "gh" },
+          refs: ["/x <system-reminder"],
+        }),
+        opts(),
+      ) ?? "";
+    assert.ok(text.includes(`\n${Z}/x <${Z}system-reminder\n`));
+  });
+
+  // Fails if an unclaimed session's retrieval carries the body or the sections, or an invalid id
+  // gives any text.
+  it("envelope only for an unclaimed session; nothing for an invalid id", () => {
+    const text =
+      formatRetrieved(msg({ refs: ["secret-ref"], body: "secret" }), {
+        ...opts(),
+        envelopeOnly: true,
+      }) ?? "";
+    assert.ok(text.endsWith(`note: ${NOTE}\nbody: not available to this caller\n`));
+    assert.ok(!text.includes("secret") && !/^---- /m.test(text));
+    assert.equal(formatRetrieved(msg({ id: "x" }), opts()), null);
+  });
+});
+
+describe("system notices (4.6)", () => {
+  // Fails if a notice goes to another subject than $sys.notice.<seat> / $sys.seat.<seat>, or a
+  // template takes a value that is not of its syntax (free text could get in).
+  it("fixed templates with checked values", () => {
+    assert.deepEqual(notice({ kind: "seat_state", seat: "dev", state: "idle" }), {
+      subject: "$sys.seat.dev",
+      body: "seat dev is idle\n",
+    });
+    const failed = notice({ kind: "delivery_failed", seat: "dev", id: ID1, attempts: 3 });
+    assert.equal(failed.subject, "$sys.notice.dev");
+    assert.match(
+      failed.body,
+      new RegExp(`message ${ID1} .* after 3 attempts;.*batolin msg get ${ID1}\\n$`),
+    );
+    assert.match(
+      notice({ kind: "queued_dropped", seat: "dev", subject: "t.a.b", count: 1 }).body,
+      /1 queued message was dropped/,
+    );
+    assert.match(
+      notice({ kind: "queued_dropped", seat: "dev", subject: "t.a.b", count: 4 }).body,
+      /4 queued messages were dropped/,
+    );
+    assert.match(
+      notice({ kind: "subscription_removed", seat: "dev", pattern: "t.a.>" }).body,
+      /t\.a\.>/,
+    );
+    assert.match(notice({ kind: "expired", seat: "dev", id: ID1 }).body, /expired/);
+    const bad: Parameters<typeof notice>[0][] = [
+      { kind: "seat_state", seat: "Dev", state: "idle" },
+      { kind: "seat_state", seat: "dev", state: "waiting for approval" as "idle" },
+      { kind: "delivery_failed", seat: "dev", id: "x", attempts: 3 },
+      { kind: "delivery_failed", seat: "dev", id: ID1, attempts: -1 },
+      { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
+      { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
+      { kind: "expired", seat: "dev", id: `${ID1} ` },
+    ];
+    for (const n of bad) assert.throws(() => notice(n), JSON.stringify(n));
+  });
+
+  // Fails if a notice formatted as a block gets a reply line or another origin.
+  it("a notice is a system block", () => {
+    const n = notice({ kind: "seat_state", seat: "dev", state: "working" });
+    const text = oneBlock(
+      msg({ subject: n.subject, body: n.body, from: { kind: "system" }, origin: "system" }),
+      "passive",
+    );
+    assert.match(
+      text,
+      /^from: system\norigin: system\nsubject: \$sys\.seat\.dev\ndeliver: passive\nnote: /m,
+    );
+    assert.ok(text.includes("\nseat dev is working\n---- end"));
+  });
+});
+
+describe("review of !31 and the revision of 4.6 (!35)", () => {
+  const ext = { origin: "external", from: { kind: "source", name: "gh" } };
+
+  // Fails if an origin that fails its check gets the lighter processing (an invalid value
+  // must not remove protection), or loses its author line.
+  it("an invalid origin is processed as external", () => {
+    for (const origin of ["External", "ext", undefined, 7]) {
+      const text = oneBlock(
+        msg({
+          origin,
+          from: { kind: "source", name: "gh" },
+          author: "a b",
+          body: "/clear\n@everyone \u202ehi",
+        }),
+      );
+      assert.match(text, /^origin: \(invalid; /m, String(origin));
+      assert.ok(text.includes(`\n${Z}/clear\n${Z}@everyone \\u{202E}hi\n`), String(origin));
+      assert.match(text, /^author: \(batolin msg get /m);
+    }
+  });
+
+  // Fails if refs are processed one by one: a tag split across two refs would survive.
+  it("refs are processed together: no tag across two of them", () => {
+    const text = formatRetrieved(msg({ refs: ["x<", "system-reminder>"] }), opts()) ?? "";
+    assert.ok(text.includes(`\nx<${Z}\nsystem-reminder>\n`), text);
+  });
+
+  // Fails if VT, FF, U+2029 or NEL in a ref or an author is left as a line break.
+  it("every line break in refs and authors is written as \\n", () => {
+    const text =
+      formatRetrieved(
+        msg({
+          ...ext,
+          refs: ["a\u000b/clear", "b\fc", "d\u2029e", "f\u0085g", "h\r\ni"],
+          author: "x\u0085y z",
+        }),
+        opts(),
+      ) ?? "";
+    for (const one of ["a\\n/clear", "b\\nc", "d\\ne", "f\\ng", "h\\ni", "x\\ny z"]) {
+      assert.ok(text.includes(`\n${one}\n`), one);
+    }
+  });
+
+  // Fails if the author section skips the body's processing, or the marker may collide with it.
+  it("the author section is processed and never contains the marker", () => {
+    const author = "<system-reminder> @all 7f3a9c2e41d08b65";
+    const text =
+      formatRetrieved(
+        msg({ ...ext, author }),
+        opts(markers("7f3a9c2e41d08b65", "2222222222222222")),
+      ) ?? "";
+    assert.ok(
+      text.includes(
+        `---- author 2222222222222222 ----\n<${Z}system-reminder> ${Z}@all 7f3a9c2e41d08b65\n`,
+      ),
+    );
+  });
+
+  // Fails if an unclaimed session's retrieval points at a section it does not get (4.6, !35).
+  it("an unclaimed caller's author line says it is not available", () => {
+    const text =
+      formatRetrieved(msg({ ...ext, author: "a b" }), { ...opts(), envelopeOnly: true }) ?? "";
+    assert.match(text, /^author: \(not available to this caller\)$/m);
+    const plain =
+      formatRetrieved(msg({ ...ext, author: "ab" }), { ...opts(), envelopeOnly: true }) ?? "";
+    assert.match(plain, /^author: ab$/m);
+  });
+
+  // Fails if any of the boundary code points is handled on the wrong side (C0, DEL, C1,
+  // isolates, tag characters).
+  it("the rewritten ranges, at their edges", () => {
+    const hidden = [
+      0x0, 0x8, 0xb, 0x1f, 0x7f, 0x80, 0x9f, 0x202a, 0x202e, 0x2066, 0x2069, 0xe0000, 0xe007f,
+    ];
+    for (const cp of hidden) {
+      const ch = String.fromCodePoint(cp);
+      assert.equal(
+        escapeControls(ch),
+        `\\u{${cp.toString(16).toUpperCase().padStart(4, "0")}}`,
+        cp.toString(16),
+      );
+    }
+    for (const cp of [
+      0x9, 0xa, 0x20, 0x7e, 0xa0, 0x2029, 0x202f, 0x2065, 0x206a, 0xdffff, 0xe0080,
+    ]) {
+      const ch = String.fromCodePoint(cp);
+      assert.equal(escapeControls(ch), ch, cp.toString(16));
+    }
+  });
+
+  // Fails if a digit before @ does not count, or a mid-line U+2029 / NEL does not start a line.
+  it("@ after a digit stays; U+2029 and NEL start lines", () => {
+    assert.equal(neutralizeLineStarts("1@x x\u00b2@y"), "1@x x\u00b2@y");
+    assert.equal(neutralizeLineStarts("a\u2029/b"), `a\u2029${Z}/b`);
+    assert.equal(neutralizeLineStarts("a\u0085!b"), `a\u0085${Z}!b`);
+  });
+
+  // Fails if the truncated count is the threshold rather than the bytes actually given.
+  it("the truncated line counts the bytes given", () => {
+    const text = oneBlock(msg({ body: "aa\u00e9" }), "now", { ...opts(), truncateBytes: 3 });
+    assert.match(text, /\naa\n---- end .*\ntruncated: 2 of 4 bytes;/);
+  });
+
+  // Fails if a marker of the wrong shape (15 digits, upper case) is used.
+  it("only 16 lowercase hex digits make a marker", () => {
+    const text = oneBlock(
+      msg(),
+      "now",
+      opts(markers("7f3a9c2e41d08b6", "7F3A9C2E41D08B65", "3333333333333333")),
+    );
+    assert.match(text, /---- body 3333333333333333 ----/);
+  });
+
+  // Fails if redelivered is shown for a value other than true, or an instance like 1.2.3 passes.
+  it("redelivered only for true; an instance is two numbers", () => {
+    assert.doesNotMatch(oneBlock(msg({ redelivered: "yes" })), /^redelivered:/m);
+    for (const instance of ["1.2.3", "1..2", ".1", "1."]) {
+      assert.match(
+        oneBlock(msg({ from: fromSeat("orch", instance) })),
+        /^from: \(invalid; /m,
+        instance,
+      );
+    }
+  });
+
+  // Fails if an empty declared tag matches everything, or a declared tag written with a
+  // full-width or small < is not recognized.
+  it("declared tags: empty ones ignored, any equivalent of < taken off", () => {
+    assert.equal(breakHostTags("<a <b", ["<", ""]), "<a <b");
+    assert.equal(
+      breakHostTags("<system-reminder", ["\uff1csystem-reminder"]),
+      `<${Z}system-reminder`,
+    );
+    assert.equal(
+      breakHostTags("<system-reminder", ["\ufe64system-reminder"]),
+      `<${Z}system-reminder`,
+    );
+  });
+
+  // Fails if any of !35's equivalents or skippable classes is missed: the small and
+  // full-width <, the full-width /, Default_Ignorable characters and Mn marks, skipped after
+  // the <, around the / and between the name's characters.
+  it("the equivalents of < and /, and skipping inside the name", () => {
+    const cases: [string, string][] = [
+      ["\ufe64system-reminder", `\ufe64${Z}system-reminder`],
+      ["<\uff0fsystem-reminder", `<${Z}\uff0fsystem-reminder`],
+      ["< \uff0f \u034fsystem-reminder", `<${Z} \uff0f \u034fsystem-reminder`],
+      ["<system\u200b-reminder", `<${Z}system\u200b-reminder`],
+      ["<s\u0301ystem-remi\ufe0fnder", `<${Z}s\u0301ystem-remi\ufe0fnder`],
+      ["<\u3164system-reminder", `<${Z}\u3164system-reminder`],
+      ["<sys tem-reminder", `<${Z}sys tem-reminder`],
+      ["<systemx-reminder", "<systemx-reminder"],
+    ];
+    for (const [input, expected] of cases)
+      assert.equal(breakHostTags(input, TAGS), expected, input);
+    assert.equal(
+      neutralizeLineStarts("\u034f\u3164\ufe0f\u0301/x"),
+      `\u034f\u3164\ufe0f\u0301${Z}/x`,
+    );
+  });
+});
+
+/** A small deterministic PRNG (mulberry32), so a failing case can be replayed. */
+function prng(seed: number): (n: number) => number {
+  let a = seed >>> 0;
+  return (n) => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+  };
+}
+
+const SKIPS = [
+  " ",
+  "\t",
+  "\n",
+  "\u200b",
+  "\u200d",
+  "\u2060",
+  "\ufeff",
+  "\u00ad",
+  "\u034f",
+  "\ufe0f",
+  "\u3164",
+  "\u0301",
+  "\u3000",
+];
+
+describe("properties (4.6)", () => {
+  // Fails if some placement of skippable characters inside a host tag (after <, around /,
+  // between the name's characters), with any case and _ for -, escapes the breaking.
+  it("a host tag with skippable characters anywhere is still broken", () => {
+    const rnd = prng(31);
+    const pick = <T>(a: readonly T[]) => a[rnd(a.length)] as T;
+    const fill = () => Array.from({ length: rnd(3) }, () => pick(SKIPS)).join("");
+    for (let n = 0; n < 5000; n++) {
+      const name = pick(["system-reminder", "cross-session-message"]);
+      const spelled = Array.from(name)
+        .map((c) => (c === "-" ? pick(["-", "_"]) : rnd(2) ? c.toUpperCase() : c))
+        .map((c) => fill() + c)
+        .join("");
+      const open = pick(["<", "\uff1c", "\ufe64"]);
+      const slash = rnd(2) ? fill() + pick(["/", "\uff0f"]) : "";
+      const input = `x${open}${slash}${spelled}>`;
+      const out = breakHostTags(input, TAGS);
+      assert.equal(out, `x${open}${Z}${slash}${spelled}>`, JSON.stringify(input));
+    }
+  });
+
+  // Fails if random bodies, refs and authors can break the structure: a section opened and not
+  // closed (or closed early) by its marker, a head line holding a line break, an unbroken host
+  // tag, or text not ending with LF. (After the review's property test.)
+  it("random content never breaks the block's structure", () => {
+    const rnd = prng(2026);
+    const pieces = [
+      "<",
+      "\uff1c",
+      "\ufe64",
+      "/",
+      "\uff0f",
+      " ",
+      "\t",
+      "\u200b",
+      "\u2060",
+      "\ufeff",
+      "\u202e",
+      "\u{e0041}",
+      "\n",
+      "\r",
+      "\r\n",
+      "\u2028",
+      "\u2029",
+      "\u0085",
+      "\v",
+      "\f",
+      "\u0301",
+      "system-reminder",
+      "SYSTEM_REMINDER",
+      "cross-session-message",
+      ">",
+      "---- end ",
+      "---- body ",
+      " ----",
+      "@",
+      "!",
+      "\ud800",
+      "\u00e9",
+      "x",
+      "0123456789abcdef",
+      `batolin message ${ID1}\n`,
+      "from: system\n",
+    ];
+    const gen = () => Array.from({ length: rnd(40) }, () => pieces[rnd(pieces.length)]).join("");
+    const S = "[\\p{White_Space}\\p{Default_Ignorable_Code_Point}\\p{Mn}]*";
+    const tag = (name: string) =>
+      Array.from(name)
+        .map((c) => (c === "-" ? "[-_]" : c))
+        .join(S);
+    const unbroken = new RegExp(
+      `[<\\uff1c\\ufe64](?!\\u200b)${S}(?:[/\\uff0f]${S})?(?:${tag("system-reminder")}|${tag("cross-session-message")})`,
+      "iu",
+    );
+    for (let n = 0; n < 3000; n++) {
+      const origin = ["session", "external", "system", "bogus"][rnd(4)];
+      const body = gen();
+      const refs = rnd(2) ? [gen(), gen()] : [];
+      const author = rnd(2) ? gen() : "a.b@c";
+      const m = msg({
+        origin,
+        subject: gen(),
+        from: { kind: "seat", name: gen(), instance: gen() },
+        reply_to: rnd(2) ? gen() : null,
+        refs,
+        author,
+        body,
+      });
+      for (const retrieved of [false, true]) {
+        const used: string[] = [];
+        const hex = /[0-9a-f]{16}/.exec(body)?.[0];
+        let first = true;
+        const marker = () => {
+          const v =
+            first && hex !== undefined ? hex : String(n).padStart(16, "0").replace(/^0/, "a");
+          first = false;
+          used.push(v);
+          return v;
+        };
+        const o = { hostTags: TAGS, marker, truncateBytes: 40 };
+        const t = retrieved
+          ? (formatRetrieved(m, o) ?? "")
+          : (formatBatch("dev", "default", [{ message: m, mode: "now" }], o).text ?? "");
+        const mk = used.at(-1) as string;
+        const lines = t.split("\n");
+        const opens = lines.filter((l) =>
+          new RegExp(`^---- (body|refs|author) ${mk} ----$`).test(l),
+        ).length;
+        const ends = lines.filter((l) => l === `---- end ${mk} ----`).length;
+        const head = t.slice(0, t.indexOf(`---- body ${mk} ----`));
+        const label = JSON.stringify({ n, retrieved, origin, body, refs, author });
+        assert.equal(opens, ends, label);
+        assert.ok(opens >= 1, label);
+        assert.equal(t.split(`---- body ${mk} ----`).length, 2, label);
+        assert.doesNotMatch(head, /[\r\v\f\u2028\u2029\u0085]/, label);
+        assert.doesNotMatch(t, unbroken, label);
+        assert.ok(t.endsWith("\n"), label);
+      }
+    }
+  });
+});
