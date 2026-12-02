@@ -1,80 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, it, type TestContext } from "node:test";
-import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import { describe, it } from "node:test";
 import { QUEUE_LIMITED_BY } from "../src/local/messages.ts";
-import { fileParts, openFileStores } from "../src/local/process.ts";
 import { storeFaults } from "../src/local/store/store.ts";
-import type { Capabilities } from "../src/protocol/hello.ts";
 import { isCanonicalUlid } from "../src/protocol/names.ts";
 import { DEFAULT_RULES } from "../src/protocol/rules.ts";
-import { assertNotRoot, identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { assertNotRoot, type RawConn } from "./helpers.ts";
+import { code, GH, ok, world } from "./world.ts";
 
 assertNotRoot();
 
 // Publishing and subscribing (4.4, 4.6, 4.10, 4.14, 4.15): msg.publish and its checks in their
 // order, fan-out, the ceiling, the queue limit and its per-sender half, sub.*, cap.set, the
 // static subscriptions and rules that tighten.
-
-const RULES = "rules/default.json";
-
-/** A local process wired to its rules file, with seats and sources to connect as. */
-async function world(t: TestContext, rules: Record<string, unknown> = { version: 1 }) {
-  const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
-  let generation = 0;
-  const writeRules = (doc: Record<string, unknown>) => {
-    const path = join(sb.home, RULES);
-    writeFileSync(path, JSON.stringify(doc), { mode: 0o600 });
-    // A distinct mtime each time, so the change is seen even within one clock tick.
-    const at = new Date(Date.now() + 1000 * ++generation);
-    utimesSync(path, at, at);
-  };
-  writeRules(rules);
-  const local = inProcessWithStore(t, sb, (store) => ({
-    ...fileParts(openFileStores(sb.home, store, () => {})),
-  }));
-  await local.start(identity(sb.home));
-  const store = local.store;
-  assert.ok(store);
-  const conns: RawConn[] = [];
-  t.after(() => {
-    for (const c of conns) c.close();
-  });
-  const open = async (fields: Record<string, unknown> = {}) => {
-    const conn = await sb.raw();
-    conns.push(conn);
-    const reply = await conn.helloReply(fields);
-    assert.equal(reply["ok"], true, JSON.stringify(reply));
-    return conn;
-  };
-  /** Registers a seat (with these capabilities) and connects as it. */
-  const seat = async (name: string, caps: Capabilities = DEFAULT_SEAT_CAPABILITIES) => {
-    store.identities.newInstance("default", name, "operator", caps, {
-      host: null,
-      sessionId: null,
-      hostPid: null,
-      hostStart: null,
-    });
-    const { credential } = store.identities.issueCredential("seat", "default", name);
-    return open({ credential });
-  };
-  const source = async (name: string) => {
-    const { credential } = store.identities.issueCredential("source", "default", name);
-    return open({ credential });
-  };
-  return { sb, local, store, open, seat, source, writeRules };
-}
-
-const ok = (r: Record<string, unknown>, why = "") => {
-  assert.equal(r["ok"], true, `${why} ${JSON.stringify(r)}`);
-  return r["result"] as Record<string, unknown>;
-};
-const code = (r: Record<string, unknown>) =>
-  (r["error"] as Record<string, unknown> | undefined)?.["code"];
-
-const GH = { gh: { publish: ["t.gh.>"] } };
 
 describe("msg.publish to a seat (4.14)", () => {
   // Fails if a seat's message is not accepted with an id, stored with its envelope, queued for

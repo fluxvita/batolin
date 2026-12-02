@@ -164,6 +164,13 @@ const MESSAGING = `
   ) STRICT;
 `;
 
+/**
+ * Queries (4.12, 4.14 msg.recent with a pattern): messages of a line by time, newest first.
+ */
+const MESSAGES_BY_TIME = `
+  CREATE INDEX messages_by_time ON messages (line, ts, id);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -278,6 +285,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCHES,
   LAUNCHER,
   MESSAGING,
+  MESSAGES_BY_TIME,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
@@ -296,3 +304,6 @@ export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);
 
 /** The index of MESSAGING in MIGRATIONS (tests build the store before it). */
 export const MESSAGING_INDEX = MIGRATIONS.indexOf(MESSAGING);
+
+/** The index of MESSAGES_BY_TIME in MIGRATIONS (tests build the store before it). */
+export const MESSAGES_BY_TIME_INDEX = MIGRATIONS.indexOf(MESSAGES_BY_TIME);

@@ -223,6 +223,38 @@ export class Messaging {
     for (const r of rows) del.run(r.messageId, r.seat);
   }
 
+  /** One delivery, or null. */
+  delivery(messageId: string, seat: string): Delivery | null {
+    const r = this.db
+      .prepare("SELECT * FROM deliveries WHERE message_id = ? AND seat = ?")
+      .get(messageId, seat) as Record<string, string | number> | undefined;
+    return r === undefined ? null : toDelivery(r);
+  }
+
+  /** Moves a delivery to `stage`; whether it changed. */
+  setStage(messageId: string, seat: string, stage: Stage): boolean {
+    return (
+      Number(
+        this.db
+          .prepare(
+            "UPDATE deliveries SET stage = ?, updated = ? WHERE message_id = ? AND seat = ? AND stage != ?",
+          )
+          .run(stage, this.ts(), messageId, seat, stage).changes,
+      ) > 0
+    );
+  }
+
+  /** A seat's deliveries in the given stages, oldest message first (queue.list). */
+  queueOf(line: string, seat: string, stages: readonly Stage[]): Delivery[] {
+    const list = stages.map((s) => `'${s}'`).join(", ");
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM deliveries WHERE line = ? AND seat = ? AND stage IN (${list}) ORDER BY message_id`,
+      )
+      .all(line, seat) as Record<string, string | number>[];
+    return rows.map(toDelivery);
+  }
+
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----
 
   /** The union of every host tag an adapter has declared, kept across restarts. */

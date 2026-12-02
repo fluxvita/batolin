@@ -137,6 +137,10 @@ export class Store {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
+  private readonly listeners = new Set<(event: RunEvent) => void>();
+  /** Events inserted in the open transaction(), told to listeners after its commit. */
+  private readonly pendingEvents: RunEvent[] = [];
+  private inTransaction = false;
 
   private constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -307,14 +311,92 @@ export class Store {
    */
   transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
+    this.inTransaction = true;
     try {
       const result = fn();
       this.db.exec("COMMIT");
+      this.inTransaction = false;
+      // Listeners hear of events only once they are committed.
+      const committed = this.pendingEvents.splice(0);
+      for (const e of committed) this.notify(e);
       return result;
     } catch (err) {
+      this.inTransaction = false;
+      this.pendingEvents.length = 0;
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  /**
+   * Calls `listener` with each run log event once it is committed (log.follow). Returns the
+   * function that removes it.
+   */
+  onEvent(listener: (event: RunEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private notify(e: RunEvent): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l(e);
+      } catch {
+        // A listener's failure is its own; the event is stored either way.
+      }
+    }
+  }
+
+  /**
+   * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * sequence number below `before`. Each comes with its sequence number (the page token).
+   */
+  queryEvents(filter: {
+    line: string;
+    from?: string;
+    to?: string;
+    seat?: string;
+    before?: number;
+    limit: number;
+  }): { seq: number; event: RunEvent }[] {
+    const where = ["(line = ? OR line IS NULL)"];
+    const args: (string | number)[] = [filter.line];
+    if (filter.from !== undefined) {
+      where.push("ts >= ?");
+      args.push(filter.from);
+    }
+    if (filter.to !== undefined) {
+      where.push("ts <= ?");
+      args.push(filter.to);
+    }
+    if (filter.seat !== undefined) {
+      where.push("seat = ?");
+      args.push(filter.seat);
+    }
+    if (filter.before !== undefined) {
+      where.push("seq < ?");
+      args.push(filter.before);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`)
+      .all(...args, filter.limit) as Record<string, unknown>[];
+    return rows.map((r) => ({ seq: Number(r["seq"]), event: toEvent(r) }));
+  }
+
+  /**
+   * Messages of a line older than `before` (a message of the line), newest first, at most
+   * `limit` (msg.recent with a pattern scans these pages).
+   */
+  lineHistory(line: string, limit: number, before?: StoredMessage): StoredMessage[] {
+    const ts = before?.ts ?? "9999-12-31T23:59:59.999Z";
+    const id = before?.id ?? "~";
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE line = ? AND (ts, id) < (?, ?) ORDER BY ts DESC, id DESC LIMIT ?`,
+      )
+      .all(line, ts, id, limit) as Row[];
+    return rows.map(toMessage);
   }
 
   /**
@@ -411,34 +493,13 @@ export class Store {
     };
   }
 
-  /** Run log events, oldest first (tests; log.query comes later). */
+  /** Run log events, oldest first (tests). */
   events(): RunEvent[] {
     const rows = this.db.prepare("SELECT * FROM events ORDER BY seq").all() as Record<
       string,
       unknown
     >[];
-    return rows.map((r) => {
-      const e: RunEvent = {
-        ts: r["ts"] as string,
-        type: r["type"] as string,
-      };
-      for (const k of [
-        "line",
-        "seat",
-        "subject",
-        "message_id",
-        "mode",
-        "limited_by",
-        "reason",
-        "file",
-      ] as const) {
-        if (r[k] !== null) e[k] = r[k] as string;
-      }
-      if (r["from_json"] !== null) {
-        e.from = JSON.parse(r["from_json"] as string) as StoredMessage["from"];
-      }
-      return e;
-    });
+    return rows.map(toEvent);
   }
 
   private dedupScope(m: StoredMessage): [string, string, string, string] | null {
@@ -460,7 +521,28 @@ export class Store {
       e.reason ?? null,
       e.file ?? null,
     );
+    if (this.inTransaction) this.pendingEvents.push(e);
+    else this.notify(e);
   }
+}
+
+function toEvent(r: Record<string, unknown>): RunEvent {
+  const e: RunEvent = { ts: r["ts"] as string, type: r["type"] as string };
+  for (const k of [
+    "line",
+    "seat",
+    "subject",
+    "message_id",
+    "mode",
+    "limited_by",
+    "reason",
+    "file",
+  ] as const) {
+    if (r[k] !== null) e[k] = r[k] as string;
+  }
+  if (r["from_json"] !== null)
+    e.from = JSON.parse(r["from_json"] as string) as StoredMessage["from"];
+  return e;
 }
 
 type Row = Record<string, string | number | null>;

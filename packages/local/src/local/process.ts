@@ -27,6 +27,7 @@ import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
+import { Queries } from "./queries.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { Store } from "./store/store.ts";
 
@@ -44,6 +45,8 @@ export class LocalProcess {
   readonly rules: RulesStore | null;
   /** Publishing and subscribing (B5); null without a store. */
   readonly messages: Messages | null;
+  /** msg.get, msg.recent, queue.list, log.* (B5); null without a store. */
+  readonly queries: Queries | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
 
@@ -81,6 +84,15 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             policy: extra.policy ?? DEFAULT_POLICY,
           });
+    const messages = this.messages;
+    this.queries =
+      store === null || messages === null
+        ? null
+        : new Queries({
+            store,
+            rules: extra.rules ?? DEFAULT_RULES_SOURCE,
+            sync: (line) => messages.sync(line),
+          });
     net = new Connections(
       log,
       {
@@ -95,9 +107,10 @@ export class LocalProcess {
         requests: new Map([
           ...this.callers.handlers(),
           ...(this.messages?.handlers() ?? []),
+          ...(this.queries?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
-        streams: new Map([...(extra.streams ?? [])]),
+        streams: new Map([...(this.queries?.streams() ?? []), ...(extra.streams ?? [])]),
       },
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );

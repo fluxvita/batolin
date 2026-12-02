@@ -272,12 +272,7 @@ export class Messages {
    * seat's current instance's capabilities, when it has one; the ceiling otherwise.
    */
   private estimate(line: string, seat: string, top: DeliveryMode): DeliveryMode {
-    const caps: Capabilities | undefined = this.o.store.identities.seat(line, seat)?.instance
-      ?.capabilities;
-    if (caps === undefined) return top;
-    const can = new Set([...caps.push, ...caps.take]);
-    const from = MODES.indexOf(top);
-    return MODES.slice(from).find((m) => can.has(m)) ?? "hold";
+    return currentMode(this.o.store.identities.seat(line, seat)?.instance?.capabilities, top);
   }
 
   private seatExists(line: string, seat: string): boolean {
@@ -509,6 +504,17 @@ export class Messages {
   private record(event: RunEvent): void {
     this.o.store.appendEvent(event);
   }
+}
+
+/**
+ * The mode a delivery has now (4.6 item 4; item 5, the usage limits, comes with step 2): the
+ * most intrusive mode the seat's current capabilities can do that is not more intrusive than
+ * the ceiling, or `hold` if none. Without capabilities (no instance yet) it is the ceiling.
+ */
+export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
+  if (caps === undefined) return top;
+  const can = new Set([...caps.push, ...caps.take]);
+  return MODES.slice(MODES.indexOf(top)).find((m) => can.has(m)) ?? "hold";
 }
 
 /**
