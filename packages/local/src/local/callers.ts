@@ -1,0 +1,496 @@
+import { ProtocolError } from "../protocol/errors.ts";
+import { type Capabilities, type Hello, parseCapabilities } from "../protocol/hello.ts";
+import { DEFAULT_LINE, isName } from "../protocol/names.ts";
+import type { Caller } from "../protocol/wire.ts";
+import type { Conn, RequestContext } from "./connections.ts";
+import type { HostSessions } from "./host-sessions.ts";
+import type { NamePolicy } from "./policy.ts";
+import { ancestors, type ProcessSnapshots, type ProcessTable, sameStart } from "./proctree.ts";
+import type { Identities, RecordedSession, SeatRecord } from "./store/identities.ts";
+import type { RunEvent } from "./store/store.ts";
+
+// Who is calling (specification 4.2, 4.14 "callers"), and registration of seats and sources
+// (4.1, 4.14 seat.register / source.register). Everything here rests on what the caller says
+// about itself (pid, session hint, credential): guardrails (8.1 premise 1), not boundaries.
+
+/** 4.14: a seat registered without capabilities takes what it is sent. */
+export const DEFAULT_SEAT_CAPABILITIES: Capabilities = {
+  push: [],
+  take: ["now", "turn", "passive"],
+  confirms: false,
+};
+
+/** The single message for every credential that is not accepted (never says why). */
+const BAD_CREDENTIAL = "the credential is not valid for this caller";
+
+/**
+ * Run log type for a check that degraded because the process walk was unavailable (4.2,
+ * "沿进程关系查不了时"). 4.14's list of run log types has none for this yet: to be settled.
+ */
+export const FALLBACK_EVENT = "degraded";
+
+/** Where the caller's process sits: in a host session (claimed or not), or in none. */
+interface Location {
+  /** False when the pid could not be checked (gone, not ours, or ps failed). */
+  verified: boolean;
+  /** The session the hint names, if any (compared even when the pid is unverified). */
+  hint: RecordedSession | null;
+  /** The host session found, or null when the caller is in none (an operator). */
+  session: RecordedSession | null;
+  /** The seat that session is (claimed by an adapter, or recorded when a session registered). */
+  seat: { line: string; name: string; instance: string } | null;
+}
+
+/** What identification found for a connection, beyond the Caller sent in the hello reply. */
+interface Identity {
+  caller: Caller;
+  /** The credential the connection was identified by. */
+  credentialId?: string;
+  /** For unclaimed sessions: the session it is (to register it, and to retire it after). */
+  session?: RecordedSession;
+}
+
+export interface CallersOptions {
+  identities: Identities | null;
+  hostSessions: HostSessions;
+  snapshots: ProcessSnapshots;
+  policy: NamePolicy;
+  /**
+   * Whether the local configuration (config.json) is invalid (4.15): a session's registration
+   * (and an adapter's claim, B6) is then refused; the operator's is not.
+   */
+  configInvalid?: () => boolean;
+  /** Writes a run log event (rejected credentials). */
+  record: (event: RunEvent) => void;
+  /** Ends a connection whose caller changed: replies in flight first, then caller_changed. */
+  retire: (conn: Conn) => void;
+  now?: () => number;
+  euid?: number;
+}
+
+const EMPTY_SESSION: RecordedSession = {
+  host: null,
+  sessionId: null,
+  hostPid: null,
+  hostStart: null,
+};
+
+export class Callers {
+  private readonly o: CallersOptions;
+  private readonly identities = new Map<Conn, Identity>();
+  /** host kind → the adapter connection for it (one at a time, 4.14). */
+  private readonly adapters = new Map<string, Conn>();
+  private readonly euid: number;
+  private readonly now: () => number;
+
+  constructor(options: CallersOptions) {
+    this.o = options;
+    this.euid = options.euid ?? process.geteuid?.() ?? -1;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Identifies the caller of a connection from its hello. Throws ProtocolError to refuse. */
+  async identify(hello: Hello, conn: Conn): Promise<Caller> {
+    const identity = await this.resolve(hello, conn);
+    this.identities.set(conn, identity);
+    return identity.caller;
+  }
+
+  /** Forgets a closed connection. */
+  closed(conn: Conn): void {
+    const identity = this.identities.get(conn);
+    this.identities.delete(conn);
+    if (identity?.caller.kind === "adapter" && this.adapters.get(identity.caller.host) === conn) {
+      this.adapters.delete(identity.caller.host);
+    }
+  }
+
+  private async resolve(hello: Hello, conn: Conn): Promise<Identity> {
+    const line = hello.line ?? DEFAULT_LINE;
+    if (hello.client.kind === "adapter") {
+      // parseHello already refused an adapter with a credential (4.14: bad_request).
+      const host = hello.adapter?.host as string;
+      const where = await this.locate(hello, line);
+      if (where.session !== null) {
+        throw new ProtocolError(
+          "not_allowed",
+          "a command inside a host session cannot connect as an adapter",
+        );
+      }
+      // Checked and taken in one step after the last await: two hellos cannot both pass.
+      if (this.adapters.has(host)) {
+        throw new ProtocolError("taken", `an adapter for ${host} is already connected`);
+      }
+      this.adapters.set(host, conn);
+      return { caller: { kind: "adapter", host } };
+    }
+    if (hello.credential !== undefined) return this.byCredential(hello, hello.credential);
+    const where = await this.locate(hello, line);
+    if (!where.verified) {
+      // The pid could not be checked: an unclaimed session, never an operator (4.2), whatever
+      // the hint says (it is recorded as its session).
+      return {
+        caller: { kind: "unclaimed", line },
+        session: where.hint ?? EMPTY_SESSION,
+      };
+    }
+    if (where.seat !== null) {
+      this.checkLine(hello, where.seat.line);
+      return { caller: { kind: "seat", ...where.seat } };
+    }
+    if (where.session !== null) {
+      return { caller: { kind: "unclaimed", line }, session: where.session };
+    }
+    return { caller: { kind: "operator", line } };
+  }
+
+  private async byCredential(hello: Hello, credential: string): Promise<Identity> {
+    const holder = this.o.identities?.verifyCredential(credential) ?? null;
+    const reject = (line: string): never => {
+      this.record({ type: "rejected", line, reason: "bad_credential" });
+      throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
+    };
+    if (holder === null) return reject(hello.line ?? DEFAULT_LINE);
+    // A valid credential carried into another host session (e.g. a nested session that
+    // inherited it) is refused, not downgraded (4.14). The pid or the hint pointing at another
+    // session each suffices; when the pid cannot be walked, the hint is still compared.
+    const where = await this.locate(hello, holder.line);
+    const bound =
+      holder.kind === "seat"
+        ? (this.o.identities?.seat(holder.line, holder.name)?.instance ?? null)
+        : null;
+    if (where.session !== null && !sameSession(where.session, bound)) return reject(holder.line);
+    this.checkLine(hello, holder.line);
+    if (holder.kind === "source") {
+      return {
+        caller: { kind: "source", line: holder.line, name: holder.name },
+        credentialId: holder.id,
+      };
+    }
+    const seat = this.o.identities?.seat(holder.line, holder.name);
+    return {
+      caller: {
+        kind: "seat",
+        line: holder.line,
+        name: holder.name,
+        instance: seat?.instance?.instance ?? "",
+      },
+      credentialId: holder.id,
+    };
+  }
+
+  /** 4.14: a seat or source may name only its own line. */
+  private checkLine(hello: Hello, line: string): void {
+    if (hello.line !== undefined && hello.line !== line) {
+      throw new ProtocolError(
+        "bad_request",
+        `this caller belongs to line ${line}, not ${hello.line}`,
+      );
+    }
+  }
+
+  private hintSession(hello: Hello): RecordedSession | null {
+    const hint = hello.session_hint;
+    return hint === undefined
+      ? null
+      : { host: hint.host, sessionId: hint.session_id, hostPid: null, hostStart: null };
+  }
+
+  private record(event: Omit<RunEvent, "ts">): void {
+    this.o.record({ ts: new Date(this.now()).toISOString(), ...event });
+  }
+
+  /**
+   * 4.2: walk up from the caller's pid; the first host session process decides. Without one,
+   * the session hint decides. When the pid cannot be checked (`verified: false`), the hint is
+   * still resolved, so a credential or an adapter can be compared against it.
+   */
+  private async locate(hello: Hello, line: string): Promise<Location> {
+    let verified = true;
+    if (hello.pid !== undefined) {
+      const walked = await this.walk(hello.pid);
+      if (walked === "ps_failed") {
+        // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
+        this.record({ type: FALLBACK_EVENT, line, reason: "process walk unavailable (ps failed)" });
+        verified = false;
+      } else if (walked === "unverified") {
+        verified = false;
+      } else if (walked !== null) {
+        return { verified, hint: this.hintSession(hello), ...walked };
+      }
+    }
+    const hint = this.hintSession(hello);
+    if (hint !== null) {
+      const listed = this.o.hostSessions.bySessionId(hint.host as string, hint.sessionId as string);
+      if (listed?.claimed) {
+        return { verified, hint, session: hint, seat: claimedRef(listed.claimed) };
+      }
+      const recorded =
+        this.o.identities?.seatByRecordedSession(hint.host as string, hint.sessionId as string) ??
+        null;
+      if (recorded !== null) return { verified, hint, session: hint, seat: seatRef(recorded) };
+      return { verified, hint, session: hint, seat: null };
+    }
+    return { verified, hint: null, session: null, seat: null };
+  }
+
+  /**
+   * Walks up from `pid` in the process table. A pid (or an ancestor) missing from a shared
+   * snapshot may simply be newer than it: the table is read again once before deciding.
+   */
+  private async walk(
+    pid: number,
+  ): Promise<"ps_failed" | "unverified" | null | Omit<Location, "verified" | "hint">> {
+    let table = await this.o.snapshots.current();
+    if (table === null) return "ps_failed";
+    let refreshed = false;
+    const refresh = async (): Promise<boolean> => {
+      if (refreshed) return false;
+      refreshed = true;
+      table = await this.o.snapshots.fresh();
+      return table !== null;
+    };
+    if (!table.has(pid) && !(await refresh())) return "ps_failed";
+    for (;;) {
+      const t = table as ProcessTable;
+      const self = t.get(pid);
+      if (self === undefined || self.uid !== this.euid) return "unverified";
+      const chain = ancestors(t, pid);
+      const top = t.get(chain[chain.length - 1] as number);
+      // The walk stopped at a process whose parent is missing (and not init): newer than the
+      // snapshot. Read once more.
+      if (top !== undefined && top.ppid > 1 && !t.has(top.ppid) && !refreshed) {
+        if (!(await refresh())) return "ps_failed";
+        continue;
+      }
+      for (const p of chain) {
+        const start = t.get(p)?.start ?? "";
+        const listed = this.o.hostSessions.byPid(p);
+        const session: RecordedSession = {
+          host: listed?.host ?? null,
+          sessionId: listed?.sessionId ?? null,
+          hostPid: p,
+          hostStart: start,
+        };
+        if (listed?.claimed) return { session, seat: claimedRef(listed.claimed) };
+        const recorded = this.o.identities?.seatByRecordedPid(p, start) ?? null;
+        if (recorded !== null) {
+          return { session: recorded.instance as RecordedSession, seat: seatRef(recorded) };
+        }
+        if (listed !== null) return { session, seat: null };
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Whether a seat has a live instance: a connection identified as it, its recorded host
+   * process still running (the same process: pid and start time), or an adapter's claim.
+   */
+  private async live(seat: SeatRecord): Promise<boolean> {
+    const instance = seat.instance;
+    if (instance === null || instance.ended !== null) return false;
+    for (const identity of this.identities.values()) {
+      const c = identity.caller;
+      if (c.kind === "seat" && c.line === seat.line && c.name === seat.name) return true;
+    }
+    if (instance.hostPid !== null) {
+      const table = await this.o.snapshots.current();
+      // If the process table cannot be read, assume it lives: refusing is the safer side.
+      if (table === null) return true;
+      const running = table.get(instance.hostPid);
+      if (running !== undefined && sameStart(running.start, instance.hostStart)) return true;
+    }
+    return false;
+  }
+
+  /** Request handlers of registration. */
+  handlers(): [string, (ctx: RequestContext) => unknown][] {
+    return [
+      ["seat.register", (ctx) => this.registerSeat(ctx)],
+      ["source.register", (ctx) => this.registerSource(ctx)],
+    ];
+  }
+
+  private requireIdentities(): Identities {
+    if (this.o.identities === null) throw new ProtocolError("internal", "no store");
+    return this.o.identities;
+  }
+
+  private async registerSeat(ctx: RequestContext): Promise<unknown> {
+    const { caller } = ctx;
+    const frame = ctx.request.frame;
+    if (caller.kind !== "operator" && caller.kind !== "unclaimed") {
+      throw new ProtocolError(
+        "not_allowed",
+        "only an operator or an unclaimed session can register a seat",
+      );
+    }
+    const name = frame["name"];
+    if (!isName(name))
+      throw new ProtocolError("bad_request", "name must be a name: [a-z0-9_-]+, at most 64 bytes");
+    const capabilities =
+      frame["capabilities"] === undefined
+        ? DEFAULT_SEAT_CAPABILITIES
+        : parseCapabilities(frame["capabilities"], "capabilities");
+    const line = caller.line;
+    if (caller.kind === "unclaimed" && this.o.configInvalid?.() === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        "the local configuration (config.json) is invalid: sessions cannot register seats until it is fixed",
+      );
+    }
+    this.checkName(line, name, caller.kind === "unclaimed");
+    const identities = this.requireIdentities();
+    const existing = identities.seat(line, name);
+    let session: RecordedSession = EMPTY_SESSION;
+    if (caller.kind === "operator") {
+      // 4.14: the operator re-registering a seat without a host session replaces its
+      // credential, whether or not it has a live instance.
+      if (existing !== null && this.adapterManaged(existing)) {
+        throw new ProtocolError("taken", `seat ${name} has a host session; use seat rebind`);
+      }
+    } else {
+      // 4.14: an unclaimed session cannot take an operator's seat, or one with a live
+      // instance; it can take over a seat whose previous instance was a host session.
+      if (
+        existing !== null &&
+        (existing.registeredBy === "operator" || (await this.live(existing)))
+      ) {
+        throw new ProtocolError("taken", `seat ${name} is taken`);
+      }
+      session = this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
+      if (session.hostPid === null && session.sessionId === null) {
+        // Nothing would identify this session again, and any other session could take the
+        // seat over: refused.
+        throw new ProtocolError(
+          "bad_request",
+          "this session cannot be recognised later: register from a session that sends its session marker (session_hint)",
+        );
+      }
+    }
+    const instance = identities.newInstance(
+      line,
+      name,
+      caller.kind === "operator" ? "operator" : "session",
+      capabilities,
+      session,
+    );
+    const issued = identities.issueCredential("seat", line, name);
+    this.retireCredentials(issued.revoked);
+    // The instance was replaced: connections identified as the seat's earlier instance (by
+    // credential, pid or hint) get caller_changed (4.14).
+    this.retireSeat(line, name, instance.instance);
+    if (caller.kind === "unclaimed") {
+      // This connection, and any other of the same session, is now that seat (4.14).
+      this.o.retire(ctx.conn);
+      this.retireSession(session);
+    }
+    return { seat: name, instance: instance.instance, credential: issued.credential };
+  }
+
+  private registerSource(ctx: RequestContext): unknown {
+    const { caller } = ctx;
+    if (caller.kind !== "operator")
+      throw new ProtocolError("not_allowed", "only an operator can register a source");
+    const name = ctx.request.frame["name"];
+    if (!isName(name))
+      throw new ProtocolError("bad_request", "name must be a name: [a-z0-9_-]+, at most 64 bytes");
+    if (!this.o.policy.sourceListed(caller.line, name)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `the rules of line ${caller.line} do not list source ${name}`,
+      );
+    }
+    const issued = this.requireIdentities().issueCredential("source", caller.line, name);
+    this.retireCredentials(issued.revoked);
+    return { credential: issued.credential };
+  }
+
+  /** 4.1, 4.2 "names sessions cannot take", 4.14 declared seats and source names. */
+  private checkName(line: string, name: string, bySession: boolean): void {
+    const p = this.o.policy;
+    if (p.isDeclared(line, name)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${name} is declared in the local configuration; it is not registered`,
+      );
+    }
+    if (p.sourceListed(line, name)) {
+      throw new ProtocolError("not_allowed", `${name} is the name of a source on line ${line}`);
+    }
+    if (!p.nameAllowed(line, name)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `the rules of line ${line} do not allow the name ${name}`,
+      );
+    }
+    if (bySession && p.hasAdmin(line, name)) {
+      throw new ProtocolError("not_allowed", `${name} has admin rights; a session cannot take it`);
+    }
+  }
+
+  /** A seat whose current instance an adapter claimed (B6 fills HostSessions). */
+  private adapterManaged(seat: SeatRecord): boolean {
+    const i = seat.instance;
+    if (i === null || i.ended !== null || i.hostPid === null) return false;
+    const listed = this.o.hostSessions.byPid(i.hostPid);
+    return listed?.claimed?.seat === seat.name && listed.claimed.line === seat.line;
+  }
+
+  /** Connections identified by a revoked credential get caller_changed. */
+  private retireCredentials(revoked: string[]): void {
+    if (revoked.length === 0) return;
+    const ids = new Set(revoked);
+    for (const [conn, identity] of this.identities) {
+      if (identity.credentialId !== undefined && ids.has(identity.credentialId))
+        this.o.retire(conn);
+    }
+  }
+
+  /** Connections identified as this seat but not as `current` (its new instance). */
+  private retireSeat(line: string, name: string, current: string): void {
+    for (const [conn, identity] of this.identities) {
+      const c = identity.caller;
+      if (c.kind === "seat" && c.line === line && c.name === name && c.instance !== current) {
+        this.o.retire(conn);
+      }
+    }
+  }
+
+  /** Connections of an unclaimed session that just registered get caller_changed. */
+  private retireSession(session: RecordedSession): void {
+    for (const [conn, identity] of this.identities) {
+      if (
+        identity.caller.kind === "unclaimed" &&
+        identity.session !== undefined &&
+        sameSession(identity.session, session)
+      ) {
+        this.o.retire(conn);
+      }
+    }
+  }
+}
+
+function claimedRef(c: { line: string; seat: string; instance: string }): {
+  line: string;
+  name: string;
+  instance: string;
+} {
+  return { line: c.line, name: c.seat, instance: c.instance };
+}
+
+function seatRef(seat: SeatRecord): { line: string; name: string; instance: string } {
+  return { line: seat.line, name: seat.name, instance: seat.instance?.instance ?? "" };
+}
+
+/** Two records of a host session are the same session: same process (pid and start), or same id. */
+function sameSession(a: RecordedSession, b: RecordedSession | null): boolean {
+  if (b === null) return false;
+  if (a.hostPid !== null && b.hostPid !== null)
+    return a.hostPid === b.hostPid && a.hostStart === b.hostStart;
+  if (a.sessionId !== null && b.sessionId !== null)
+    return a.host === b.host && a.sessionId === b.sessionId;
+  // Nothing known about either: not shown to be the same session.
+  return false;
+}

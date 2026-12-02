@@ -114,14 +114,7 @@ describe("hello (4.14, version and handshake)", () => {
     ["a bad session hint", { session_hint: { host: "x" } }, "bad_request", /session_hint/],
     ["a bad line name", { line: "Ops" }, "bad_request", /line must be a name/],
     ["an empty credential", { credential: "" }, "bad_request", /credential/],
-    // PLACEHOLDER until B4: credentials and adapters are refused, not taken for operators.
-    ["a credential", { credential: "c" }, "not_allowed", /credentials are not implemented yet/],
-    [
-      "an adapter",
-      { client: { kind: "adapter" }, adapter: { host: "claude-code" } },
-      "not_allowed",
-      /adapter connections are not implemented yet/,
-    ],
+    ["an unknown credential", { credential: "c" }, "bad_credential", /credential is not valid/],
     [
       "an adapter with a credential",
       { client: { kind: "adapter" }, adapter: { host: "claude-code" }, credential: "c" },
@@ -133,6 +126,21 @@ describe("hello (4.14, version and handshake)", () => {
       { client: { kind: "adapter" } },
       "bad_request",
       /adapter/,
+    ],
+    [
+      "an adapter whose session_env is not within session_only_env",
+      {
+        client: { kind: "adapter" },
+        adapter: { host: "claude-code", session_env: ["A", "B"], session_only_env: ["A"] },
+      },
+      "bad_request",
+      /session_env has B/,
+    ],
+    [
+      "an adapter with a malformed session_only_env",
+      { client: { kind: "adapter" }, adapter: { host: "claude-code", session_only_env: [1] } },
+      "bad_request",
+      /session_only_env/,
     ],
     [
       "an adapter with an unknown delivery mode",
@@ -519,7 +527,7 @@ describe("client (4.14)", () => {
     const sb = await running(t);
     await assert.rejects(
       connect(sb.home, { credential: "c" }),
-      (err: unknown) => err instanceof RequestError && err.code === "not_allowed",
+      (err: unknown) => err instanceof RequestError && err.code === "bad_credential",
     );
   });
 

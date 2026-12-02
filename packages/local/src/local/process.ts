@@ -10,18 +10,20 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { LocalLog } from "../log.ts";
-import { ProtocolError } from "../protocol/errors.ts";
-import type { Hello } from "../protocol/hello.ts";
-import { DEFAULT_LINE } from "../protocol/names.ts";
-import type { Caller } from "../protocol/wire.ts";
+import { EMPTY_DIRECTORY, type SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
+import { Callers } from "./callers.ts";
 import {
   type ConnectionStats,
   Connections,
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
+import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
+import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import { ProcessSnapshots } from "./proctree.ts";
+import { adoptionFile, RulesStore } from "./rules-store.ts";
 import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -32,9 +34,14 @@ export class LocalProcess {
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
 
+  /** Who is calling, and registration (4.2, 4.14). */
+  readonly callers: Callers;
+  /** The rules (B3b); null for in-process test instances that do not load them. */
+  readonly rules: RulesStore | null;
+
   /**
-   * `extra` adds request and stream handlers; only tests pass it, to exercise the protocol
-   * framework before the specified requests exist.
+   * `extra` replaces the policy, host sessions or process snapshots, and adds request and
+   * stream handlers; tests pass it, and later steps wire their parts in through it.
    */
   constructor(
     paths: Paths,
@@ -45,15 +52,28 @@ export class LocalProcess {
     this.paths = paths;
     this.log = log;
     this.store = store;
-    this.net = new Connections(
+    this.rules = extra.rules ?? null;
+    let net: Connections | null = null;
+    this.callers = new Callers({
+      identities: store?.identities ?? null,
+      hostSessions: extra.hostSessions ?? NO_HOST_SESSIONS,
+      snapshots: extra.snapshots ?? new ProcessSnapshots(),
+      policy: extra.policy ?? DEFAULT_POLICY,
+      configInvalid: extra.configInvalid ?? (() => false),
+      record: (event) => store?.appendEvent(event),
+      retire: (conn) => net?.retire(conn),
+    });
+    net = new Connections(
       log,
       {
-        identify,
-        requests: new Map([...(extra.requests ?? [])]),
+        identify: (hello, conn) => this.callers.identify(hello, conn),
+        closed: (conn) => this.callers.closed(conn),
+        requests: new Map([...this.callers.handlers(), ...(extra.requests ?? [])]),
         streams: new Map([...(extra.streams ?? [])]),
       },
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );
+    this.net = net;
   }
 
   /** What each connection holds (diagnostics, tests). */
@@ -98,26 +118,39 @@ export class LocalProcess {
   }
 }
 
-/** Request and stream handlers by `op`, and connection options (tests only). */
+/** What a local process is built from beyond its data directory (defaults when absent). */
 export interface Registry {
+  /** Extra request and stream handlers (tests). */
   requests: Iterable<[string, RequestHandler]>;
   streams: Iterable<[string, StreamHandler]>;
   helloTimeoutMs: number;
+  /** The rules and local configuration on names (B3b; default DEFAULT_POLICY). */
+  policy: NamePolicy;
+  /** Host sessions the adapters report (B6; default none). */
+  hostSessions: HostSessions;
+  /** The process table (tests can fix it). */
+  snapshots: ProcessSnapshots;
+  /** Whether the local configuration is invalid (B3b's RulesStore.configInvalid; default no). */
+  configInvalid: () => boolean;
+  /** The rules (B3b), for the requests that consult them. */
+  rules: RulesStore;
 }
 
 /**
- * PLACEHOLDER (removed in B4, when callers are identified as specification 4.2 and 4.14
- * describe): every connection is an operator. A hello that carries a credential, or comes
- * from an adapter, is refused rather than silently treated as an operator.
+ * The seats the rules need to know about (B3b's SeatDirectory): the seats declared in the local
+ * configuration (the launcher, step 2: none yet) and the seats registered in the store. Its
+ * revision is the sum of the two parts' revisions.
  */
-function identify(hello: Hello): Caller {
-  if (hello.credential !== undefined) {
-    throw new ProtocolError("not_allowed", "credentials are not implemented yet");
-  }
-  if (hello.client.kind === "adapter") {
-    throw new ProtocolError("not_allowed", "adapter connections are not implemented yet");
-  }
-  return { kind: "operator", line: hello.line ?? DEFAULT_LINE };
+function seatDirectory(store: Store): SeatDirectory {
+  const declared = EMPTY_DIRECTORY; // step 2: the launcher's view of config.json
+  const registered = store.identities;
+  return {
+    state: declared.state,
+    revision: declared.revision + registered.revision,
+    isDeclared: (line, name) => declared.isDeclared(line, name),
+    isRegistered: (line, name) => registered.isRegistered(line, name),
+    lineHasSeats: (line) => declared.lineHasSeats(line) || registered.lineHasSeats(line),
+  };
 }
 
 function sameDirectory(path: string, checked: CheckedHome, when: string): void {
@@ -174,7 +207,21 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  const local = new LocalProcess(paths, log, {}, store);
+  // One record of adopted files for the data directory, shared by the rules store and (with
+  // !20) the local configuration store.
+  const adoption = adoptionFile(paths.home);
+  const rules = new RulesStore({
+    home: paths.home,
+    directory: () => seatDirectory(store),
+    adoption,
+    log: (line) => log.write(line),
+  });
+  const local = new LocalProcess(
+    paths,
+    log,
+    { rules, policy: rules.policy, configInvalid: () => rules.configInvalid() },
+    store,
+  );
   try {
     await local.start(checked);
   } catch (err) {

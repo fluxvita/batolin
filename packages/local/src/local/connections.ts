@@ -48,6 +48,10 @@ export interface Conn {
   reading: boolean;
   /** Run once on the next drain (lossy streams waiting to report `lost`). */
   drainWaiters: Set<() => void>;
+  /** Frames that arrived while hello was being identified, handled in order afterwards. */
+  backlog: (string | null)[] | null;
+  /** Its caller changed: no new requests; caller_changed once those in flight are answered. */
+  retiring: boolean;
 }
 
 export interface RequestContext {
@@ -71,8 +75,10 @@ export interface StreamHandler {
 }
 
 export interface Handlers {
-  /** Identifies the caller from a valid hello; throws ProtocolError to refuse the connection. */
-  identify(hello: Hello, conn: Conn): Caller;
+  /** Identifies the caller from a valid hello; throws (or rejects with) ProtocolError to refuse. */
+  identify(hello: Hello, conn: Conn): Caller | Promise<Caller>;
+  /** Runs when a connection has closed. */
+  closed?(conn: Conn): void;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -266,6 +272,8 @@ export class Connections {
       streams: new Map(),
       reading: true,
       drainWaiters: new Set(),
+      backlog: null,
+      retiring: false,
     };
     this.conns.add(conn);
     const helloTimer = setTimeout(() => {
@@ -306,6 +314,7 @@ export class Connections {
       this.conns.delete(conn);
       // Cancels the connection's streams; pending requests' replies are dropped by send().
       for (const stream of [...conn.streams.values()]) stream.close();
+      this.handlers.closed?.(conn);
     });
   }
 
@@ -319,10 +328,23 @@ export class Connections {
   }
 
   private onFrame(conn: Conn, text: string | null): void {
-    if (conn.closed || conn.socket.writableEnded) return;
+    if (conn.closed || conn.socket.writableEnded || conn.retiring) return;
+    if (conn.backlog !== null) {
+      // Hello is still being identified: keep the frame for afterwards.
+      if (conn.backlog.length >= MAX_IN_FLIGHT) {
+        this.fail(
+          conn,
+          null,
+          new ProtocolError("bad_request", "too many frames before the hello reply"),
+        );
+        return;
+      }
+      conn.backlog.push(text);
+      return;
+    }
     const frame = parseFrame(text);
     if (conn.caller === null) {
-      this.onHello(conn, frame);
+      void this.onHello(conn, frame);
       return;
     }
     if (frame === null) {
@@ -366,17 +388,50 @@ export class Connections {
     void this.dispatch(conn, request);
   }
 
-  private onHello(conn: Conn, frame: Record<string, unknown> | null): void {
+  private async onHello(conn: Conn, frame: Record<string, unknown> | null): Promise<void> {
+    conn.backlog = [];
     try {
       if (frame === null) throw new ProtocolError("bad_request", "a frame must be a JSON object");
       const hello = parseHello(frame);
-      const caller = this.handlers.identify(hello, conn);
+      const caller = await this.handlers.identify(hello, conn);
+      if (conn.closed) {
+        this.handlers.closed?.(conn);
+        return;
+      }
       conn.hello = hello;
       conn.caller = caller;
       this.send(conn, helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }));
     } catch (err) {
+      conn.backlog = null;
       this.fail(conn, null, this.asProtocolError(err, "hello"));
+      return;
     }
+    const backlog = conn.backlog;
+    conn.backlog = null;
+    for (const text of backlog) this.onFrame(conn, text);
+  }
+
+  /**
+   * The connection's caller changed (4.14): it takes no new requests; once those in flight
+   * have been answered it gets `caller_changed` (id null) and is closed. Its streams end.
+   */
+  retire(conn: Conn): void {
+    if (conn.closed || conn.retiring) return;
+    conn.retiring = true;
+    for (const stream of [...conn.streams.values()]) stream.close();
+    this.finishRetiring(conn);
+  }
+
+  private finishRetiring(conn: Conn): void {
+    if (!conn.retiring || conn.pending.size > 0 || conn.closed) return;
+    this.send(
+      conn,
+      errorReply(null, {
+        code: "caller_changed",
+        message: "this connection's caller has changed; reconnect",
+      }),
+    );
+    conn.socket.destroySoon();
   }
 
   private async dispatch(conn: Conn, request: Request): Promise<void> {
@@ -405,10 +460,12 @@ export class Connections {
       // Flushes events emitted while opening (an `end` included, if it ended at once).
       stream?.opened();
       if (stream === null || stream.closed) conn.pending.delete(id);
+      this.finishRetiring(conn);
     } catch (err) {
       stream?.close();
       conn.pending.delete(id);
       this.send(conn, errorReply(id, this.asProtocolError(err, op).body()));
+      this.finishRetiring(conn);
     }
   }
 

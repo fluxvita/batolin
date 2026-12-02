@@ -1,0 +1,27 @@
+// Host sessions as the adapters report them (4.14 adapter.sessions, adapter.claim). Caller
+// identification (4.2) asks through this interface which processes are host session processes
+// and which of those are claimed. The adapter interface (B6) implements it; until then no host
+// session is known (NO_HOST_SESSIONS), and sessions are recognised only by their session_hint.
+
+/** A host session process, as an adapter listed it. */
+export interface HostSession {
+  /** The host kind (4.8 `kind`, e.g. `claude-code`). */
+  host: string;
+  /** The host's session id, if it has one. */
+  sessionId: string | null;
+  pid: number;
+  /** The instance it is claimed as, or null if no seat claimed it. */
+  claimed: { line: string; seat: string; instance: string } | null;
+}
+
+export interface HostSessions {
+  /** The host session whose process has this pid, if an adapter listed one. */
+  byPid(pid: number): HostSession | null;
+  /** The host session with this id, if an adapter listed one. */
+  bySessionId(host: string, sessionId: string): HostSession | null;
+}
+
+export const NO_HOST_SESSIONS: HostSessions = {
+  byPid: () => null,
+  bySessionId: () => null,
+};

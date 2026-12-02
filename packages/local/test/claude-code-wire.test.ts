@@ -38,7 +38,7 @@ import { LocalUnavailable } from "../src/client.ts";
 import { UnsafeFileError } from "../src/files.ts";
 import { HOME_ENV } from "../src/home.ts";
 import type { RequestHandler } from "../src/local/connections.ts";
-import { identity, inProcess, removeTree, Sandbox, sleep, until } from "./helpers.ts";
+import { identity, inProcess, removeTree, Sandbox, until } from "./helpers.ts";
 
 const SRC = fileURLToPath(new URL("../src/adapters/claude-code/", import.meta.url));
 const ADAPTER_MAIN = join(SRC, "main.ts");
@@ -84,14 +84,20 @@ after(() => removeTree(NODE_ONLY_PATH));
 
 // ---- the adapter's link ----
 
-test("the adapter connects without autospawning and is refused by the B1 local process", async (t) => {
+test("the adapter connects without autospawning and is identified as the adapter", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello(); // starts a local process
-  await assert.rejects(connectAdapter(hello(), { home: sb.home }), (e: unknown) => {
-    assert.ok(e instanceof RequestError, String(e));
-    assert.equal(e.code, "not_allowed");
-    return true;
-  });
+  // Since B4 the local process identifies adapter connections (4.14); adapter.attach comes in B6.
+  const link = await connectAdapter(hello(), { home: sb.home });
+  t.after(() => link.close());
+  await assert.rejects(
+    link.attach(async () => {}),
+    (e: unknown) => {
+      assert.ok(e instanceof RequestError, String(e));
+      assert.equal(e.code, "unknown_op");
+      return true;
+    },
+  );
 });
 
 test("the adapter never starts the local process", async (t) => {
@@ -414,7 +420,12 @@ function run(
   script: string,
   env: NodeJS.ProcessEnv,
   input?: string,
-): { done: Promise<{ code: number | null; stdout: string; stderr: string }>; kill: () => void } {
+): {
+  done: Promise<{ code: number | null; stdout: string; stderr: string }>;
+  kill: () => void;
+  /** Stderr so far. */
+  stderr: () => string;
+} {
   const child = spawn(process.execPath, [script, "hook", "claude-code", "UserPromptSubmit"], {
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -432,21 +443,24 @@ function run(
   return {
     done: new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr }))),
     kill: () => child.kill("SIGTERM"),
+    stderr: () => stderr,
   };
 }
 
-test("the adapter's entry point starts, keeps retrying a refusing local process, and stops on SIGTERM", async (t) => {
+test("the adapter's entry point starts, keeps retrying while attach is not implemented, and stops on SIGTERM", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello();
   const p = run(ADAPTER_MAIN, { [HOME_ENV]: sb.home, HOME: sb.home, PATH: NODE_ONLY_PATH });
   t.after(() => p.kill());
-  // It connects and is refused (not_allowed), then backs off; no local process is started anew.
-  await sleep(500);
+  // It connects, adapter.attach is not there yet (B6), and it backs off; no local process is
+  // started anew. Wait for that log line rather than a fixed time: SIGTERM before the entry
+  // point installed its handler would kill it outright (as on a loaded CI runner).
+  await until(() => /unknown request "adapter\.attach"/.test(p.stderr()), 15000);
   const pid = sb.localPid();
   p.kill();
   const r = await p.done;
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stderr, /not_allowed|not implemented/);
+  assert.match(r.stderr, /unknown request "adapter\.attach"/);
   assert.equal(sb.localPid(), pid);
 });
 

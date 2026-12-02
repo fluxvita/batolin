@@ -62,4 +62,54 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX events_by_seat ON events (seat, ts);
   CREATE INDEX events_by_subject ON events (subject, ts);
   `,
+
+  // 2: seats, their instances, sources and credentials (4.1, 4.2, 4.14 seat.register and
+  // source.register). An instance's number is `1.<seq>`: one counter for the whole device
+  // (AUTOINCREMENT never reuses a value). Credentials are stored as the SHA-256 of their secret
+  // only; whoever registered got the credential itself, once.
+  `
+  CREATE TABLE seats (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT NOT NULL CHECK (registered_by IN ('operator', 'session')),
+    instance_seq  INTEGER,
+    created       TEXT NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+
+  CREATE TABLE instances (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    line         TEXT NOT NULL,
+    seat         TEXT NOT NULL,
+    -- The host session recorded when a session registered the seat (4.14): its host pid with
+    -- that process's start time (so a reused pid is not taken for it), and its session id.
+    host         TEXT,
+    session_id   TEXT,
+    host_pid     INTEGER,
+    host_start   TEXT,
+    capabilities TEXT NOT NULL,
+    created      TEXT NOT NULL,
+    ended        TEXT
+  ) STRICT;
+  CREATE INDEX instances_by_session ON instances (host, session_id);
+  CREATE INDEX instances_by_pid ON instances (host_pid);
+
+  CREATE TABLE sources (
+    line    TEXT NOT NULL,
+    name    TEXT NOT NULL,
+    created TEXT NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+
+  CREATE TABLE credentials (
+    id           TEXT PRIMARY KEY,
+    hash         BLOB NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('seat', 'source')),
+    line         TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    created      TEXT NOT NULL,
+    revoked      TEXT
+  ) STRICT;
+  CREATE INDEX credentials_by_holder ON credentials (kind, line, name);
+  `,
 ];

@@ -2,6 +2,7 @@ import { type BigIntStats, lstatSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { createOwnFile } from "../../files.ts";
 import { UnsafeHomeError } from "../../home.ts";
+import { Identities } from "./identities.ts";
 import { MIGRATIONS } from "./schema.ts";
 
 // The local store (decision 0002, "local storage"): SQLite through node:sqlite, in WAL mode
@@ -120,6 +121,8 @@ function checkExisting(path: string, suffixes: readonly string[]): void {
 }
 
 export class Store {
+  /** Seats, instances, sources and credentials. */
+  readonly identities: Identities;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -127,6 +130,7 @@ export class Store {
   private constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+    this.identities = new Identities(db, now);
     this.stmt = {
       messageById: db.prepare("SELECT * FROM messages WHERE id = ?"),
       seenId: db.prepare("SELECT ts FROM seen_ids WHERE id = ?"),

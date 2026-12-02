@@ -1,0 +1,819 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { RequestError } from "../src/client.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import type { HostSession, HostSessions } from "../src/local/host-sessions.ts";
+import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
+import type { Registry } from "../src/local/process.ts";
+import {
+  ancestors,
+  ProcessSnapshots,
+  parseProcessTable,
+  sameStart,
+} from "../src/local/proctree.ts";
+import { connect, identity, inProcessWithStore, type RawConn, Sandbox, until } from "./helpers.ts";
+
+// Caller identification (4.2, 4.14 "callers") and registration (4.14 seat.register,
+// source.register), against a local process run in-process with its store open, over the
+// real socket. Host sessions, the process table and the name policy are fixed per test.
+
+const EUID = process.geteuid?.() ?? 0;
+
+/** A process table: pid → [ppid, start]. All owned by this user unless `uid` is given. */
+function table(rows: Record<number, [number, string, number?]>): ProcessSnapshots {
+  const text = Object.entries(rows)
+    .map(([pid, [ppid, start, uid]]) => `${pid} ${ppid} ${uid ?? EUID} ${start}`)
+    .join("\n");
+  return new ProcessSnapshots({ read: async () => text });
+}
+
+/** A process table that can change between hellos (no caching). */
+function mutableTable(rows: Record<number, [number, string, number?]>) {
+  let current = rows;
+  let clock = 0;
+  const text = () =>
+    Object.entries(current)
+      .map(([pid, [ppid, start, uid]]) => `${pid} ${ppid} ${uid ?? EUID} ${start}`)
+      .join("\n");
+  return {
+    snapshots: new ProcessSnapshots({ now: () => (clock += 5000), read: async () => text() }),
+    set(next: Record<number, [number, string, number?]>) {
+      current = next;
+    },
+  };
+}
+
+/** Host sessions an adapter would have reported. */
+function hosts(list: HostSession[]): HostSessions {
+  return {
+    byPid: (pid) => list.find((h) => h.pid === pid) ?? null,
+    bySessionId: (host, id) => list.find((h) => h.host === host && h.sessionId === id) ?? null,
+  };
+}
+
+function policy(over: Partial<NamePolicy>): NamePolicy {
+  return { ...DEFAULT_POLICY, ...over };
+}
+
+async function serve(t: TestContext, extra: Partial<Registry> = {}) {
+  const sb = new Sandbox(t);
+  const local = inProcessWithStore(t, sb, extra);
+  await local.start(identity(sb.home));
+  return { sb, local };
+}
+
+async function hello(
+  sb: Sandbox,
+  fields: Record<string, unknown> = {},
+): Promise<{ conn: RawConn; reply: Record<string, unknown> }> {
+  const conn = await sb.raw();
+  const reply = await conn.helloReply(fields);
+  return { conn, reply };
+}
+
+async function callerOf(sb: Sandbox, fields: Record<string, unknown> = {}): Promise<unknown> {
+  const { conn, reply } = await hello(sb, fields);
+  conn.close();
+  return reply["ok"] === true ? reply["caller"] : reply["error"];
+}
+
+const errorCode = (r: Record<string, unknown>) =>
+  (r["error"] as Record<string, unknown> | undefined)?.["code"];
+
+describe("process table", () => {
+  // Fails if lstart (several words) is misread, or a malformed line is taken in.
+  it("parses ps output with start times", () => {
+    const t = parseProcessTable(
+      "  1     0     0 Wed 25 Nov 15:46:35 2026\n  263   1   501 Wed  2 Dec 11:03:10 2026\nnot a line\n",
+    );
+    assert.deepEqual(t.get(263), { ppid: 1, uid: 501, start: "Wed 2 Dec 11:03:10 2026" });
+    assert.equal(t.size, 2);
+  });
+
+  // Fails if the walk misses the caller itself, runs past init, or loops forever.
+  it("walks up to init, and stops at a loop", () => {
+    const t = parseProcessTable("10 5 0 a\n5 1 0 b\n1 0 0 c\n20 21 0 d\n21 20 0 e\n");
+    assert.deepEqual(ancestors(t, 10), [10, 5]);
+    assert.deepEqual(ancestors(t, 20), [20, 21]);
+    assert.deepEqual(ancestors(t, 99), []);
+  });
+
+  // Fails if start times are compared as text (Linux can print a second apart for the same
+  // process) or a different process within the second is not told apart from one later.
+  it("compares start times with a one-second tolerance", () => {
+    assert.equal(sameStart("Wed Dec  2 10:00:00 2026", "Wed Dec 2 10:00:01 2026"), true);
+    assert.equal(sameStart("Wed Dec  2 10:00:00 2026", "Wed Dec 2 10:00:02 2026"), false);
+    assert.equal(sameStart("not a time", "not a time"), true);
+    assert.equal(sameStart("x", null), false);
+  });
+
+  // Fails if each hello runs ps again within the shared second, or a failure is not null.
+  it("shares one snapshot per second and reports a failed ps as null", async () => {
+    let reads = 0;
+    let now = 0;
+    const snapshots = new ProcessSnapshots({
+      now: () => now,
+      read: async () => {
+        reads++;
+        return "1 0 0 x\n";
+      },
+    });
+    await Promise.all([snapshots.current(), snapshots.current()]);
+    now = 999;
+    await snapshots.current();
+    assert.equal(reads, 1);
+    now = 1000;
+    await snapshots.current();
+    assert.equal(reads, 2);
+    const failing = new ProcessSnapshots({ read: () => Promise.reject(new Error("x")) });
+    assert.equal(await failing.current(), null);
+  });
+});
+
+describe("identifying callers (4.2, 4.14)", () => {
+  // Fails if a caller with no pid, no hint and no credential is not the operator of its line.
+  it("an operator: nothing points at a host session", async (t) => {
+    const { sb } = await serve(t);
+    assert.deepEqual(await callerOf(sb), { kind: "operator", line: "default" });
+    assert.deepEqual(await callerOf(sb, { line: "ops" }), { kind: "operator", line: "ops" });
+  });
+
+  // Fails if the first host session process up the chain does not decide: claimed → that seat,
+  // not claimed → an unclaimed session (not the operator, not an outer seat).
+  it("walks up from the pid; the first host session process decides", async (t) => {
+    const snapshots = table({ 300: [200, "s300"], 200: [100, "s200"], 100: [1, "s100"] });
+    const { sb } = await serve(t, {
+      snapshots,
+      hostSessions: hosts([
+        { host: "claude-code", sessionId: "inner", pid: 200, claimed: null },
+        {
+          host: "claude-code",
+          sessionId: "outer",
+          pid: 100,
+          claimed: { line: "default", seat: "orch", instance: "1.9" },
+        },
+      ]),
+    });
+    assert.deepEqual(
+      await callerOf(sb, { pid: 300 }),
+      { kind: "unclaimed", line: "default" },
+      "inner unclaimed session wins",
+    );
+    assert.deepEqual(await callerOf(sb, { pid: 100 }), {
+      kind: "seat",
+      line: "default",
+      name: "orch",
+      instance: "1.9",
+    });
+  });
+
+  // Fails if a pid that cannot be checked (gone, another user's, ps failing) makes an operator.
+  it("an unclaimed session when the pid cannot be checked", async (t) => {
+    const { sb } = await serve(t, { snapshots: table({ 400: [1, "x", EUID + 1] }) });
+    assert.deepEqual(
+      await callerOf(sb, { pid: 400 }),
+      { kind: "unclaimed", line: "default" },
+      "another user's process",
+    );
+    assert.deepEqual(
+      await callerOf(sb, { pid: 401 }),
+      { kind: "unclaimed", line: "default" },
+      "no such process",
+    );
+    const failing = await serve(t, {
+      snapshots: new ProcessSnapshots({ read: () => Promise.reject(new Error("ps")) }),
+    });
+    assert.deepEqual(
+      await callerOf(failing.sb, { pid: 400 }),
+      { kind: "unclaimed", line: "default" },
+      "ps failed",
+    );
+  });
+
+  // Fails if a session hint is ignored when the process walk finds no host session.
+  it("falls back to the session hint", async (t) => {
+    const { sb } = await serve(t, {
+      snapshots: table({ 500: [1, "x"] }),
+      hostSessions: hosts([
+        {
+          host: "claude-code",
+          sessionId: "s1",
+          pid: 9999,
+          claimed: { line: "default", seat: "dev", instance: "1.3" },
+        },
+      ]),
+    });
+    const hint = (id: string) => ({
+      pid: 500,
+      session_hint: { host: "claude-code", session_id: id },
+    });
+    assert.deepEqual(await callerOf(sb, hint("s1")), {
+      kind: "seat",
+      line: "default",
+      name: "dev",
+      instance: "1.3",
+    });
+    assert.deepEqual(await callerOf(sb, hint("s2")), { kind: "unclaimed", line: "default" });
+  });
+
+  // Fails if frames sent right behind hello are answered before it, or dropped.
+  it("answers frames sent together with hello after it", async (t) => {
+    const { sb } = await serve(t);
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    conn.write(
+      `${JSON.stringify({ op: "hello", v: 1, client: { kind: "test" } })}\n{"id":"a","op":"nope"}\n`,
+    );
+    const first = await conn.next();
+    assert.equal(first["id"], null, "the hello reply comes first");
+    assert.equal(errorCode(await conn.next()), "unknown_op");
+  });
+});
+
+describe("adapters (4.14)", () => {
+  const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" } };
+
+  // Fails if two adapters of one host are connected at once, or the slot is not freed.
+  it("one adapter per host; the next is taken until it leaves", async (t) => {
+    const { sb } = await serve(t);
+    const first = await hello(sb, adapter);
+    assert.deepEqual(first.reply["caller"], { kind: "adapter", host: "claude-code" });
+    const second = await hello(sb, adapter);
+    assert.equal(errorCode(second.reply), "taken");
+    first.conn.close();
+    await until(
+      async () =>
+        (await callerOf(sb, adapter)) !== undefined &&
+        errorCode((await hello(sb, adapter)).reply) !== "taken",
+      3000,
+    );
+  });
+
+  // Fails if a command inside a host session can connect as an adapter.
+  it("refuses an adapter connection from inside a host session", async (t) => {
+    const { sb } = await serve(t);
+    const { reply } = await hello(sb, {
+      ...adapter,
+      session_hint: { host: "claude-code", session_id: "s" },
+    });
+    assert.equal(errorCode(reply), "not_allowed");
+  });
+});
+
+/** Sends a request on a connection that said hello, returning the reply. */
+async function call(conn: RawConn, op: string, params: Record<string, unknown> = {}) {
+  return conn.request(op, params);
+}
+
+describe("registering seats (4.14 seat.register)", () => {
+  // Fails if the operator gets no credential, or the credential does not identify the seat.
+  it("the operator registers a seat; its credential identifies it", async (t) => {
+    const { sb } = await serve(t);
+    const { conn } = await hello(sb);
+    t.after(() => conn.close());
+    const r = await call(conn, "seat.register", { name: "ops-bot" });
+    const result = r["result"] as Record<string, string>;
+    assert.equal(result["seat"], "ops-bot");
+    assert.match(result["instance"] ?? "", /^1\.\d+$/);
+    assert.match(result["credential"] ?? "", /^bt1\./);
+    assert.deepEqual(await callerOf(sb, { credential: result["credential"] }), {
+      kind: "seat",
+      line: "default",
+      name: "ops-bot",
+      instance: result["instance"],
+    });
+    assert.equal(
+      (await call(conn, "no.such"))["ok"],
+      false,
+      "the operator's own caller did not change",
+    );
+  });
+
+  // Fails if re-registering does not rotate the credential even with a live instance, leaves
+  // connections on the old one, or answers the old one differently from an unknown one.
+  it("the operator re-registering rotates the credential, live instance or not", async (t) => {
+    const { sb, local } = await serve(t);
+    const { conn } = await hello(sb);
+    t.after(() => conn.close());
+    const old = (
+      (await call(conn, "seat.register", { name: "bot" }))["result"] as Record<string, string>
+    )["credential"];
+    const holder = await hello(sb, { credential: old });
+    assert.equal(holder.reply["ok"], true);
+    const fresh = (
+      (await call(conn, "seat.register", { name: "bot" }))["result"] as Record<string, string>
+    )["credential"];
+    assert.notEqual(fresh, old);
+    const changed = await holder.conn.next((f) => f["id"] === null, 3000);
+    assert.equal(errorCode(changed), "caller_changed");
+    await until(() => holder.conn.closed, 3000);
+    const messages = [];
+    // Revoked; an unknown id; a known id with a wrong secret; not a credential at all.
+    const [prefix, id] = (fresh as string).split(".");
+    const wrongSecret = `${prefix}.${id}.${"A".repeat(43)}`;
+    for (const credential of [old, "bt1.unknown.secret", wrongSecret, "nonsense"]) {
+      const { reply } = await hello(sb, { credential });
+      assert.equal(errorCode(reply), "bad_credential");
+      messages.push((reply["error"] as Record<string, unknown>)["message"]);
+    }
+    assert.equal(new Set(messages).size, 1, "one message whatever the reason");
+    assert.equal(
+      local.store?.events().filter((e) => e.type === "rejected").length,
+      4,
+      "each rejection is in the run log",
+    );
+    assert.equal((await hello(sb, { credential: fresh })).reply["ok"], true);
+  });
+
+  // Fails if an unclaimed session's registration does not bind the session, is not followed by
+  // caller_changed after the reply, or later calls of that session are not that seat.
+  it("an unclaimed session registers itself; later calls of the session are the seat", async (t) => {
+    const { sb } = await serve(t, { snapshots: table({ 700: [600, "p700"], 600: [1, "p600"] }) });
+    const session = { pid: 700, session_hint: { host: "claude-code", session_id: "abc" } };
+    const { conn, reply } = await hello(sb, session);
+    t.after(() => conn.close());
+    assert.equal((reply["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+    const r = await call(conn, "seat.register", { name: "helper" });
+    assert.equal(r["ok"], true, "the reply first");
+    assert.equal(errorCode(await conn.next((f) => f["id"] === null, 3000)), "caller_changed");
+    const instance = (r["result"] as Record<string, string>)["instance"];
+    assert.deepEqual(await callerOf(sb, session), {
+      kind: "seat",
+      line: "default",
+      name: "helper",
+      instance,
+    });
+  });
+
+  // Fails if a session that nothing would recognise again (unknown pid, no hint) can register:
+  // any other session could then take the seat over.
+  it("refuses a session that sends no session marker and whose pid is unknown", async (t) => {
+    const { sb } = await serve(t, { snapshots: table({ 900: [1, "x", EUID + 1] }) });
+    const { conn, reply } = await hello(sb, { pid: 900 });
+    t.after(() => conn.close());
+    assert.equal((reply["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+    const r = await call(conn, "seat.register", { name: "lost" });
+    assert.equal(errorCode(r), "bad_request");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /session_hint/);
+  });
+
+  // Fails if the registered part of the seat directory (B3b's SeatDirectory) misses a seat or
+  // does not move its revision on registrations and credential changes.
+  it("reports registered seats and a revision for the rules", async (t) => {
+    const { sb, local } = await serve(t);
+    const ids = local.store?.identities;
+    assert.ok(ids !== undefined);
+    const before = ids.revision;
+    assert.equal(ids.isRegistered("default", "bot"), false);
+    assert.equal(ids.lineHasSeats("default"), false);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    await call(op.conn, "seat.register", { name: "bot" });
+    assert.equal(ids.isRegistered("default", "bot"), true);
+    assert.equal(ids.lineHasSeats("default"), true);
+    assert.equal(ids.lineHasSeats("ops"), false);
+    const afterRegister = ids.revision;
+    assert.ok(afterRegister > before);
+    await call(op.conn, "seat.register", { name: "bot" });
+    assert.ok(ids.revision > afterRegister, "rotation moves it too");
+    const beforeInstance = ids.revision;
+    ids.newInstance("default", "direct", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    assert.ok(ids.revision > beforeInstance, "a new instance alone moves it");
+  });
+
+  // Fails if an unclaimed session can take an operator's seat, or a seat whose instance is
+  // live (here: connected under its credential).
+  it("an unclaimed session cannot take an operator's seat or a live one", async (t) => {
+    const { sb } = await serve(t);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    await call(op.conn, "seat.register", { name: "opseat" });
+    const one = { session_hint: { host: "claude-code", session_id: "one" } };
+    const s1 = await hello(sb, one);
+    t.after(() => s1.conn.close());
+    assert.equal(errorCode(await call(s1.conn, "seat.register", { name: "opseat" })), "taken");
+    const cred = (
+      (await call(s1.conn, "seat.register", { name: "shared" }))["result"] as Record<string, string>
+    )["credential"];
+    const live = await hello(sb, { ...one, credential: cred });
+    t.after(() => live.conn.close());
+    assert.equal(live.reply["ok"], true);
+    const s2 = await hello(sb, { session_hint: { host: "claude-code", session_id: "two" } });
+    t.after(() => s2.conn.close());
+    assert.equal(errorCode(await call(s2.conn, "seat.register", { name: "shared" })), "taken");
+  });
+
+  // Fails if a seat whose previous instance was a session and is gone cannot be taken over by
+  // another session, or the old credential survives the takeover.
+  it("another session takes over a seat whose session instance is gone", async (t) => {
+    const { sb } = await serve(t);
+    const s1 = await hello(sb, { session_hint: { host: "claude-code", session_id: "first" } });
+    const r1 = await call(s1.conn, "seat.register", { name: "worker" });
+    const cred1 = (r1["result"] as Record<string, string>)["credential"];
+    s1.conn.close();
+    await until(() => s1.conn.closed, 3000);
+    const s2 = await hello(sb, { session_hint: { host: "claude-code", session_id: "second" } });
+    t.after(() => s2.conn.close());
+    const r2 = await call(s2.conn, "seat.register", { name: "worker" });
+    assert.equal(r2["ok"], true, JSON.stringify(r2));
+    const second = r2["result"] as Record<string, string>;
+    assert.notEqual(
+      second["instance"],
+      (r1["result"] as Record<string, string>)["instance"],
+      "a new instance",
+    );
+    assert.equal(
+      errorCode((await hello(sb, { credential: cred1 })).reply),
+      "bad_credential",
+      "old credential revoked",
+    );
+    assert.deepEqual(
+      await callerOf(sb, { session_hint: { host: "claude-code", session_id: "second" } }),
+      { kind: "seat", line: "default", name: "worker", instance: second["instance"] },
+    );
+    assert.deepEqual(
+      await callerOf(sb, { session_hint: { host: "claude-code", session_id: "first" } }),
+      { kind: "unclaimed", line: "default" },
+      "the first session is no longer that seat",
+    );
+  });
+
+  // Fails if names that must not be registered get through: declared seats and source names
+  // for everyone, names the rules do not allow, admin names for sessions only.
+  it("refuses names the policy reserves", async (t) => {
+    const { sb } = await serve(t, {
+      policy: policy({
+        isDeclared: (_l, n) => n === "declared",
+        sourceListed: (_l, n) => n === "github",
+        nameAllowed: (_l, n) => n !== "forbidden",
+        hasAdmin: (_l, n) => n === "boss",
+      }),
+    });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const sess = await hello(sb, { session_hint: { host: "claude-code", session_id: "z" } });
+    t.after(() => sess.conn.close());
+    for (const name of ["declared", "github", "forbidden"]) {
+      assert.equal(
+        errorCode(await call(op.conn, "seat.register", { name })),
+        "not_allowed",
+        `operator: ${name}`,
+      );
+      assert.equal(
+        errorCode(await call(sess.conn, "seat.register", { name })),
+        "not_allowed",
+        `session: ${name}`,
+      );
+    }
+    assert.equal(
+      errorCode(await call(sess.conn, "seat.register", { name: "boss" })),
+      "not_allowed",
+    );
+    assert.equal(
+      (await call(op.conn, "seat.register", { name: "boss" }))["ok"],
+      true,
+      "the operator may",
+    );
+    assert.equal(
+      errorCode(await call(op.conn, "seat.register", { name: "Bad Name" })),
+      "bad_request",
+    );
+  });
+
+  // Fails if a seat or a source can register seats.
+  it("only operators and unclaimed sessions register seats", async (t) => {
+    const { sb } = await serve(t);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const cred = (
+      (await call(op.conn, "seat.register", { name: "s" }))["result"] as Record<string, string>
+    )["credential"];
+    const seat = await hello(sb, { credential: cred });
+    t.after(() => seat.conn.close());
+    assert.equal(
+      errorCode(await call(seat.conn, "seat.register", { name: "other" })),
+      "not_allowed",
+    );
+    assert.deepEqual(DEFAULT_SEAT_CAPABILITIES, {
+      push: [],
+      take: ["now", "turn", "passive"],
+      confirms: false,
+    });
+  });
+});
+
+describe("credentials (4.14)", () => {
+  // Fails if a valid credential carried into another host session is accepted, or downgraded
+  // to another caller kind instead of refused.
+  it("refuses a valid credential in another host session", async (t) => {
+    const { sb, local } = await serve(t);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const cred = (
+      (await call(op.conn, "seat.register", { name: "harness" }))["result"] as Record<
+        string,
+        string
+      >
+    )["credential"];
+    const { reply } = await hello(sb, {
+      credential: cred,
+      session_hint: { host: "claude-code", session_id: "nested" },
+    });
+    assert.equal(errorCode(reply), "bad_credential");
+    assert.equal(local.store?.events().at(-1)?.type, "rejected");
+  });
+
+  // Fails if a seat's credential can name another line.
+  it("refuses a credential with another line", async (t) => {
+    const { sb } = await serve(t);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const cred = (
+      (await call(op.conn, "seat.register", { name: "x" }))["result"] as Record<string, string>
+    )["credential"];
+    assert.equal(
+      errorCode((await hello(sb, { credential: cred, line: "ops" })).reply),
+      "bad_request",
+    );
+    assert.equal((await hello(sb, { credential: cred, line: "default" })).reply["ok"], true);
+  });
+});
+
+describe("registering sources (4.14 source.register)", () => {
+  // Fails if a source the rules do not list gets a credential, a non-operator can register
+  // one, or the credential does not identify the source.
+  it("only the operator, only for sources the rules list", async (t) => {
+    const { sb } = await serve(t, { policy: policy({ sourceListed: (_l, n) => n === "github" }) });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    assert.equal(
+      errorCode(await call(op.conn, "source.register", { name: "gitlab" })),
+      "not_allowed",
+    );
+    const r = await call(op.conn, "source.register", { name: "github" });
+    const cred = (r["result"] as Record<string, string>)["credential"];
+    assert.deepEqual(await callerOf(sb, { credential: cred }), {
+      kind: "source",
+      line: "default",
+      name: "github",
+    });
+    const sess = await hello(sb, { session_hint: { host: "claude-code", session_id: "q" } });
+    t.after(() => sess.conn.close());
+    assert.equal(
+      errorCode(await call(sess.conn, "source.register", { name: "github" })),
+      "not_allowed",
+    );
+  });
+
+  // Fails if sources can be registered at all with no rules file (4.1: none are written).
+  it("no rules file: no source can register", async (t) => {
+    const { sb } = await serve(t);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    assert.equal(
+      errorCode(await call(op.conn, "source.register", { name: "github" })),
+      "not_allowed",
+    );
+  });
+});
+
+describe("review of !18", () => {
+  // Fails if a process started after the shared snapshot is taken for one whose pid cannot be
+  // checked (with the real ps): scripts and hooks start fresh processes all the time.
+  it("identifies a process newer than the shared snapshot (real ps)", async (t) => {
+    const { sb } = await serve(t);
+    assert.deepEqual(await callerOf(sb, { pid: process.pid }), {
+      kind: "operator",
+      line: "default",
+    });
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    });
+    t.after(() => child.kill("SIGKILL"));
+    assert.deepEqual(await callerOf(sb, { pid: child.pid as number }), {
+      kind: "operator",
+      line: "default",
+    });
+  });
+
+  // Fails if an unverifiable pid also switches off the hint: a credential (or an adapter)
+  // pointed at another session by the hint alone must still be refused.
+  it("compares the hint even when the pid cannot be checked", async (t) => {
+    const { sb } = await serve(t, { snapshots: table({ 1: [0, "init"] }) });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const cred = (
+      (await call(op.conn, "seat.register", { name: "h" }))["result"] as Record<string, string>
+    )["credential"];
+    const elsewhere = { pid: 424242, session_hint: { host: "claude-code", session_id: "other" } };
+    assert.equal(
+      errorCode((await hello(sb, { credential: cred, ...elsewhere })).reply),
+      "bad_credential",
+    );
+    const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" } };
+    assert.equal(errorCode((await hello(sb, { ...adapter, ...elsewhere })).reply), "not_allowed");
+  });
+
+  // Fails if two adapter hellos arriving together can both get in.
+  it("lets one of two simultaneous adapters in", async (t) => {
+    // A slow ps: both hellos wait on the same snapshot and resume together.
+    const slow = new ProcessSnapshots({
+      read: () =>
+        new Promise((r) => setTimeout(() => r(`1 0 ${EUID} init\n50 1 ${EUID} a\n`), 100)),
+    });
+    const { sb } = await serve(t, { snapshots: slow });
+    const adapter = { client: { kind: "adapter" }, adapter: { host: "claude-code" }, pid: 50 };
+    const [a, b] = await Promise.all([hello(sb, adapter), hello(sb, adapter)]);
+    t.after(() => {
+      a.conn.close();
+      b.conn.close();
+    });
+    assert.deepEqual([a.reply["ok"], b.reply["ok"]].sort(), [false, true]);
+  });
+
+  // Fails if a ps failure degrades silently: each of the three cases must leave a run log entry.
+  it("records each check that degraded because ps failed", async (t) => {
+    const { sb, local } = await serve(t, {
+      snapshots: new ProcessSnapshots({ read: () => Promise.reject(new Error("ps")) }),
+    });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const cred = (
+      (await call(op.conn, "seat.register", { name: "d" }))["result"] as Record<string, string>
+    )["credential"];
+    const before = local.store?.events().filter((e) => e.type === "degraded").length ?? 0;
+    assert.equal(
+      (await hello(sb, { pid: 7, credential: cred })).reply["ok"],
+      true,
+      "the credential still identifies",
+    );
+    assert.equal(
+      (await hello(sb, { pid: 7, client: { kind: "adapter" }, adapter: { host: "x" } })).reply[
+        "ok"
+      ],
+      true,
+      "the adapter still gets in",
+    );
+    assert.deepEqual(await callerOf(sb, { pid: 7 }), { kind: "unclaimed", line: "default" });
+    assert.equal(
+      (local.store?.events().filter((e) => e.type === "degraded").length ?? 0) - before,
+      3,
+    );
+  });
+
+  // A host session the adapter lists (unclaimed) at pid 600; the caller runs below it at 700.
+  const listed = hosts([{ host: "claude-code", sessionId: "sx", pid: 600, claimed: null }]);
+
+  // Fails if a session that registered is not recognised by its recorded host process (pid and
+  // start time) when it calls again without a hint.
+  it("recognises a registered session by its host process, without a hint", async (t) => {
+    const procs = mutableTable({
+      700: [600, "Wed Dec  2 10:00:00 2026"],
+      600: [1, "Wed Dec  2 09:00:00 2026"],
+    });
+    const { sb } = await serve(t, { snapshots: procs.snapshots, hostSessions: listed });
+    const s = await hello(sb, { pid: 700 });
+    t.after(() => s.conn.close());
+    const r = await call(s.conn, "seat.register", { name: "bypid" });
+    const instance = (r["result"] as Record<string, string>)["instance"];
+    assert.deepEqual(await callerOf(sb, { pid: 700 }), {
+      kind: "seat",
+      line: "default",
+      name: "bypid",
+      instance,
+    });
+    // The same pid, started at another time: another process that reused it.
+    procs.set({ 700: [600, "Wed Dec  2 11:00:00 2026"], 600: [1, "Wed Dec  2 10:30:00 2026"] });
+    assert.deepEqual(await callerOf(sb, { pid: 700 }), { kind: "unclaimed", line: "default" });
+  });
+
+  // Fails if a seat whose recorded host process still runs counts as having no live instance.
+  it("keeps a session's seat live while its host process runs", async (t) => {
+    const procs = mutableTable({
+      700: [600, "Wed Dec  2 10:00:00 2026"],
+      600: [1, "Wed Dec  2 09:00:00 2026"],
+    });
+    const { sb } = await serve(t, { snapshots: procs.snapshots, hostSessions: listed });
+    const s = await hello(sb, { pid: 700 });
+    await call(s.conn, "seat.register", { name: "alive" });
+    s.conn.close();
+    await until(() => s.conn.closed, 3000);
+    const other = await hello(sb, { session_hint: { host: "claude-code", session_id: "another" } });
+    t.after(() => other.conn.close());
+    assert.equal(errorCode(await call(other.conn, "seat.register", { name: "alive" })), "taken");
+    procs.set({ 1: [0, "init"] }); // the host process is gone
+    assert.equal((await call(other.conn, "seat.register", { name: "alive" }))["ok"], true);
+  });
+
+  // Fails if only the registering connection of a session is retired, not its other ones.
+  it("retires every connection of the session that registered", async (t) => {
+    const { sb } = await serve(t);
+    const session = { session_hint: { host: "claude-code", session_id: "multi" } };
+    const first = await hello(sb, session);
+    const second = await hello(sb, session);
+    t.after(() => {
+      first.conn.close();
+      second.conn.close();
+    });
+    await call(first.conn, "seat.register", { name: "multi" });
+    assert.equal(
+      errorCode(await second.conn.next((f) => f["id"] === null, 3000)),
+      "caller_changed",
+    );
+  });
+
+  // Fails if the operator replacing a session's seat leaves connections identified by the
+  // session (not by credential) on the old instance.
+  it("retires a session's connections when the operator takes its seat", async (t) => {
+    const { sb } = await serve(t);
+    const session = { session_hint: { host: "claude-code", session_id: "ss" } };
+    const s = await hello(sb, session);
+    await call(s.conn, "seat.register", { name: "swap" });
+    const again = await hello(sb, session);
+    t.after(() => again.conn.close());
+    assert.equal((again.reply["caller"] as Record<string, unknown>)["kind"], "seat");
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    assert.equal((await call(op.conn, "seat.register", { name: "swap" }))["ok"], true);
+    assert.equal(errorCode(await again.conn.next((f) => f["id"] === null, 3000)), "caller_changed");
+  });
+
+  // Fails if a session-registered seat's credential is accepted in another session.
+  it("refuses a session seat's credential in another session", async (t) => {
+    const { sb } = await serve(t);
+    const s = await hello(sb, { session_hint: { host: "claude-code", session_id: "home" } });
+    const cred = (
+      (await call(s.conn, "seat.register", { name: "home" }))["result"] as Record<string, string>
+    )["credential"];
+    const ok = await hello(sb, {
+      credential: cred,
+      session_hint: { host: "claude-code", session_id: "home" },
+    });
+    t.after(() => ok.conn.close());
+    assert.equal(ok.reply["ok"], true, "in its own session");
+    const away = await hello(sb, {
+      credential: cred,
+      session_hint: { host: "claude-code", session_id: "away" },
+    });
+    assert.equal(errorCode(away.reply), "bad_credential");
+  });
+});
+
+describe("wiring with the rules and the local configuration", () => {
+  // Fails if an invalid local configuration lets sessions register, or blocks the operator
+  // (4.15: only sessions' registrations and adapters' claims are refused).
+  it("an invalid config.json refuses sessions' registrations, not the operator's", async (t) => {
+    const { sb } = await serve(t, { configInvalid: () => true });
+    const sess = await hello(sb, { session_hint: { host: "claude-code", session_id: "c" } });
+    t.after(() => sess.conn.close());
+    const r = await call(sess.conn, "seat.register", { name: "s" });
+    assert.equal(errorCode(r), "not_allowed");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /config\.json/);
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    assert.equal((await call(op.conn, "seat.register", { name: "o" }))["ok"], true);
+  });
+
+  // Fails if the local process does not apply the rules file to names and sources (the
+  // NamePolicy of the rules store, wired in runLocalProcess).
+  it("the local process applies the rules file to registration", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    writeFileSync(
+      join(sb.home, "rules", "default.json"),
+      JSON.stringify({
+        version: 1,
+        names: ["allowed"],
+        sources: { github: { publish: ["t.github.acme.>"] } },
+      }),
+      { mode: 0o600 },
+    );
+    await sb.hello();
+    const client = await connect(sb.home, { autospawn: false });
+    t.after(() => client.close());
+    await assert.rejects(client.request("seat.register", { name: "other" }), (e: unknown) => {
+      return e instanceof RequestError && e.code === "not_allowed";
+    });
+    const seat = (await client.request("seat.register", { name: "allowed" })) as Record<
+      string,
+      string
+    >;
+    assert.equal(seat["seat"], "allowed");
+    const source = (await client.request("source.register", { name: "github" })) as Record<
+      string,
+      string
+    >;
+    assert.match(source["credential"] ?? "", /^bt1\./);
+    await assert.rejects(client.request("seat.register", { name: "github" }), (e: unknown) => {
+      return e instanceof RequestError && e.code === "not_allowed";
+    });
+  });
+});

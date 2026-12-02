@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
+import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
 import { PROTOCOL_VERSION } from "../src/protocol/limits.ts";
 
@@ -34,6 +35,9 @@ function snapshotOf(path: string): string {
 }
 
 const realDataDirBefore = snapshotOf(REAL_DATA_DIR);
+/** The working directory before any in-process local process entered its data directory. */
+const ORIGINAL_CWD = process.cwd();
+
 /** HOME for the tests: a throwaway directory, short enough for socket paths. */
 export const TEST_HOME = realpathSync(mkdtempSync(join(tmpdir(), "bl-home-")));
 process.env["HOME"] = TEST_HOME;
@@ -195,8 +199,24 @@ export function inProcess(
   sb: Sandbox,
   extra: Partial<Registry> = {},
 ): LocalProcess {
-  const cwd = process.cwd();
+  const cwd = ORIGINAL_CWD;
   const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra);
+  t.after(() => {
+    local.stop();
+    process.chdir(cwd);
+  });
+  return local;
+}
+
+/** Like inProcess, with the local store open (for what needs it: registration, credentials). */
+export function inProcessWithStore(
+  t: TestContext,
+  sb: Sandbox,
+  extra: Partial<Registry> = {},
+): LocalProcess {
+  const cwd = ORIGINAL_CWD;
+  const store = Store.open(sb.paths.store);
+  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra, store);
   t.after(() => {
     local.stop();
     process.chdir(cwd);

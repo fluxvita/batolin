@@ -90,6 +90,14 @@ function parseAdapter(value: unknown): AdapterDeclaration {
   for (const field of ["session_env", "host_tags", "account_env", "session_only_env"] as const) {
     if (value[field] !== undefined) out[field] = stringArray(value[field], `adapter.${field}`);
   }
+  if (out.session_env !== undefined && out.session_only_env !== undefined) {
+    const all = new Set(out.session_only_env);
+    const missing = out.session_env.find((name) => !all.has(name));
+    if (missing !== undefined) {
+      throw bad(`adapter.session_env has ${missing}, which adapter.session_only_env does not list`);
+    }
+  }
+
   if (value["default_capabilities"] !== undefined) {
     out.default_capabilities = parseCapabilities(
       value["default_capabilities"],
