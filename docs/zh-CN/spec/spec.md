@@ -352,7 +352,7 @@ batolin message 01JDZ3M1…
   3. **检查标记**：要送出的正文、引用、作者里任何一处出现了这个标记，就换一个重新生成。
 - **取回**（`batolin msg get <id>`，即 4.14 的 `msg.get` 加 `as: text`）：输出一个不截断的消息块，不带批头，`deliver: retrieved`。头几行里的 `refs:` 只写条数；`author:` 合法时照常放在头几行，不合法时写 `(see author section)`。引用和不合法的作者放在正文的结束行之后，各用同一个标记包一段：`---- refs <标记> ----` 每行一项（项里的换行写成 `\n`），`---- author <标记> ----` 一行，各以 `---- end <标记> ----` 结束，内容按正文的规则处理。取回是确定的「已读」回执。调用方是未认领的会话时（4.14 只给它信封），不输出正文和这两段，换成一行 `body: not available to this caller`。程序要原文，用 `msg.get` 的对象形式，那里的正文没有任何改动。
 - **文本里出现的两条命令**（`batolin send <席位> --reply-to <id> -`，正文从标准输入读；`batolin msg get <id>`）是会话照着执行的，命令行必须提供这两种写法。4.13 里其余的命令名仍然只是示例。
-- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃）主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行。
+- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃）主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，但不带 `path`（它来自本机配置，是人写的自由文本）。
 
 **送达方式**，从最打扰到最不打扰：
 
@@ -722,13 +722,32 @@ flowchart LR
 {"line":"default","seat":"dev","state":"working","since":"…","instance":"1.7","host":"claude-code",
  "session_id":"…","last_active":"…","capabilities":{"push":["now","turn"],"take":["passive"],"confirms":false},
  "undelivered":3,"unconfirmed":0,"usage":[{"limit":"seat_hour","left":21,"resets_at":"…"}],
- "waiting_for":null,"same_name":[],"open":"claude --resume …"}
+ "waiting_for":null,"same_name":[],"launcher":null,"open":"claude --resume …"}
 ```
 
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。
 - `usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`。
+- `launcher` 是启动器对这个席位为什么没在跑、为什么 `failed`、为什么暂时不起的说明（4.8、4.14 的「启动」要求「写明原因」的地方），没有时为 `null`。形状是 `{"code": …, …参数}`，`code` 取下表之一；收到不认识的 `code` 按 `unknown` 处理。时间是 RFC 3339 字符串，时长是毫秒。
+
+| `code` | 什么时候 | 参数 |
+|---|---|---|
+| `config_invalid` | 本机配置不合格，启动器不启动任何实例（4.15） | — |
+| `rules_invalid` | 这个 line 的规则文件不合格（4.15） | — |
+| `paused` | 人用 `seat stop` 停了它，暂停自动启动（4.8） | — |
+| `waiting_for_message` | `on_message` 的席位还没有可以唤醒它的消息 | — |
+| `backoff` | 在重启退避中（4.8） | `until`、`restarts` |
+| `too_many_restarts` | 窗口内重启太多，标为 `failed`（4.8） | `restarts`、`window_ms` |
+| `requires_missing` | `start.requires` 里的路径不存在，标为 `failed`（4.15） | `path` |
+| `no_adapter` | 这种宿主没有适配器在线（4.14） | `kind` |
+| `limit_instances` | 到了并发实例数上限（4.8） | `max` |
+| `limit_starts_per_hour` | 到了每小时启动次数上限（4.8） | `max`、`next_at` |
+| `start_changed` | `start` 改了，下次启动生效（4.8） | — |
+| `not_declared` | 席位不在本机配置里，启动器不管它 | — |
+| `stop_when_idle` | 席位已从配置里删掉，等它空闲时停（4.8） | — |
+| `not_ours` | 实例是人打开、被认领的，batolin 不停它、不换它（4.8） | — |
+
 - `open` 是用宿主原生的方式打开它的命令。来源只有 `line`、`seat`（来源名）、`state`、`usage`。
 
 **请求**
