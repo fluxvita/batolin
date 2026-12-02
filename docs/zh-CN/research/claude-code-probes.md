@@ -1,6 +1,6 @@
 # Claude Code 实测记录
 
-> 状态：实测记录。§1–§7 做于 2026-11-28，§8、§9 做于 2026-12-01（Claude Code 2.1.326），§10 做于 2026-12-02（2.1.330）；macOS。消息行的格式不在公开文档里，换版本可能变；§8–§10 里的行为大多只测了一次，同样可能随版本变。
+> 状态：实测记录。§1–§7 做于 2026-11-28，§8、§9 做于 2026-12-01（Claude Code 2.1.326），§10 做于 2026-12-02、§11 做于 2026-12-03（2.1.330）；macOS。消息行的格式不在公开文档里，换版本可能变；§8–§10 里的行为大多只测了一次，同样可能随版本变。
 
 ## 结论
 
@@ -426,3 +426,46 @@ Claude Code 2.1.330，macOS。目的是核对第一版范围第 5 节里挡第 1
 - 宿主回复到 socket 之后，接收方怎样回应才不算超时；默认目录之外的回复地址。
 - 9.6 里其余几项：宿主侧的限速与去重、带认证行、`claude -p`；人拒绝批准时排队的消息怎么处理；宿主的消息队列上限。
 - hook 带入的内容里的斜杠命令与 `@` 提及。
+
+## 11. 第五轮实测：从外面打开后台会话（2026-12-03）
+
+Claude Code 2.1.330，macOS。目的是确定 4.14 状态对象的 `open` 对 Claude Code 能写成什么。按实践的做法：只用自己起的测试会话（`claude --bg --model haiku`，名字以 `batolin-probe-` 开头），测完 `stop` 加 `rm`，没有碰别的会话或它们的 socket。
+
+### 结论
+
+| 问题 | 结果 |
+|---|---|
+| `claude attach` 认不认完整的会话 ID | 不认：和一个不存在的 ID 一样，回「No session matching」 |
+| `claude attach` 认不认短 id（`claude agents --json` 的 `id` 字段） | 认 |
+| 短 id 和会话 ID 的关系 | 这一次短 id 正好是会话 ID 的前 8 位十六进制（§8.1 也见过一次），但没有文档说明，只有两个样本 |
+
+### 11.1 过程
+
+```bash
+claude --bg --name batolin-probe-adapter-open --model haiku …
+# 输出：backgrounded · 690ab90c · batolin-probe-adapter-open
+claude agents --json
+# 这一项：{"id": "690ab90c", "sessionId": "690ab90c-a47d-4fce-b88b-8c7590e1f56b", "kind": "background", …}
+```
+
+三条命令都非交互地跑（标准输入接 `/dev/null`，10 秒超时），每条各一次：
+
+| 命令 | 结果 |
+|---|---|
+| `claude attach 00000000-0000-4000-8000-000000000000`（对照，不存在的 ID） | 退出码 `1`，`No session matching '…'. Run 'claude agents' to list running sessions.` |
+| `claude attach <完整的会话 ID>` | 退出码 `1`，和对照相同 |
+| `claude attach 690ab90c`（短 id） | 打印 `Attaching…`；标准输入已经结束，立刻退出，退出码 `0`，没有接管终端 |
+
+- 测之前会话列表里有 5 项（都是别的会话的），`stop` 加 `rm` 之后和测之前完全一样，没有残留进程。
+- 只看了帮助、没有实测的：`claude --resume <会话 ID>` 对正在运行的会话，帮助里说会另开一个副本。
+
+### 11.2 对适配器的含义（判断）
+
+- 打开一个正在运行的后台会话，要用短 id，不能直接用会话 ID。所以 `open_command` 只靠 `{session_id}` 写不出 Claude Code 的打开命令；在规格给出别的办法之前，自带适配器的 `open_command` 是 `null`。
+- 「短 id 是会话 ID 的前 8 位」只有两个样本，又不在文档里，不能当作规律依赖。
+
+### 11.3 没有测的
+
+- 用会话名能不能 `attach`。
+- `--resume` 对正在运行的会话的实际行为。
+- 交互地 `attach`（接管终端之后）的行为。
