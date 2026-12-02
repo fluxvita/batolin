@@ -690,7 +690,7 @@ flowchart LR
 
 **请求、回复与事件**
 
-- 请求：`{"id":"<字符串>","op":"<请求名>", …参数}`。`id` 由客户端选，同一条连接上未完成的请求、还没结束的流之间不能重复，重复的回 `bad_request`。可以连着发多个请求，回复按完成的先后到达。
+- 请求：`{"id":"<字符串>","op":"<请求名>", …参数}`。参数的名字不能是 `id`、`op`，它们是这一帧自己的字段。`id` 由客户端选，同一条连接上未完成的请求、还没结束的流之间不能重复，重复的回 `bad_request`。可以连着发多个请求，回复按完成的先后到达。
 - 回复：`{"id":…,"ok":true,"result":{…}}`，或 `{"id":…,"ok":false,"error":{"code":"…","message":"…"}}`。`message` 给人看，不保证格式。不对应某个请求的错误帧，`id` 为 `null`。
 - 事件：`{"event":"<事件名>","stream":"<开流的请求的 id>", …}`。开流的请求先得到回复，之后才有事件；给状态的流，第一个事件是当前值。
 - 本机进程结束一条流时发 `{"event":"end","stream":…,"reason":"…"}`。客户端用 `stream.close` 关闭。连接断开时，这条连接上的所有流和未完成的请求都取消，已经接受的消息不受影响。
@@ -764,7 +764,7 @@ flowchart LR
 | `seat.report` | S、A | `seq`；`state` 或 `observed`（见下面「状态上报」）；可选 `waiting_for`、`session_id`、`capabilities`；A 另带 `line`、`seat`、`instance` | — | 4.7、4.11 |
 | `seat.leave` | S、A | A 另带 `line`、`seat`、`instance` | — | 4.11 |
 | `msg.publish` | S、R | `subject`（不能以 `$sys.` 开头）；`body`；可选 `deliver`、`reply_to`、`refs`；R 另有 `dedup_key`（必填）、`author` | `id`（被去重吞掉时是原来那条的）；`duplicate`；`deliveries`：`[{seat, mode, limited_by}]` | 4.6 |
-| `msg.get` | S、U、O | `id`；可选 `as`：`object`（默认）或 `text` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」） | 4.6、4.12 |
+| `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], next}` | 4.6 |
 | `inbox.ack` | S、A | `ids`；`stage`：`confirmed` 或 `failed`；`failed` 时带 `reason` | — | 4.6 |
