@@ -120,6 +120,8 @@ test("the hello declaration", () => {
       "CLAUDE_EFFORT",
       "AI_AGENT",
     ],
+    permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
+    skip_permission_modes: ["bypassPermissions"],
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
@@ -128,6 +130,25 @@ test("the hello declaration", () => {
   first.host_tags.push("<x");
   assert.equal(declaration(null).host_tags.length, 2);
   assert.deepEqual(declaration(null).default_capabilities.push, ["now"]);
+});
+
+// Fails if the declaration leaves out a field 4.14 lists for hello.adapter (all are required:
+// the local process refuses a hello missing one), or carries one it does not list.
+test("the hello declaration has exactly the nine fields 4.14 lists", () => {
+  assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
+    "account_env",
+    "default_capabilities",
+    "host",
+    "host_process",
+    "host_tags",
+    "permission_modes",
+    "session_env",
+    "session_only_env",
+    "skip_permission_modes",
+  ]);
+  // Every mode that skips confirmation is one of the modes the host knows.
+  const d = declaration(null);
+  for (const m of d.skip_permission_modes) assert.ok(d.permission_modes.includes(m), m);
 });
 
 test("parseSessionList and adapter.sessions carry the host's raw values", () => {

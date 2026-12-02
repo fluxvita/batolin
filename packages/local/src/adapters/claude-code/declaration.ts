@@ -49,6 +49,28 @@ export const ACCOUNT_ENV = ["CLAUDE_CONFIG_DIR"] as const;
  */
 export const SESSION_ONLY_ENV: readonly string[] = SESSION_VARIABLES;
 
+/**
+ * Every permission mode Claude Code knows (4.14 `permission_modes`): the choices of
+ * `--permission-mode` in `claude --help`, Claude Code 2.1.330. 4.15 checks a seat's declared
+ * `permission_mode` against these.
+ */
+export const PERMISSION_MODES = [
+  "acceptEdits",
+  "auto",
+  "bypassPermissions",
+  "manual",
+  "dontAsk",
+  "plan",
+] as const;
+
+/**
+ * The permission modes that skip confirmation (4.11, 4.14 `skip_permission_modes`). In
+ * `bypassPermissions` the host holds what is written to the session's inbox socket for a person
+ * to approve, so the seat turns blocked (research/claude-code-probes §9.4); in `auto` it does not
+ * (§3, §8).
+ */
+export const SKIP_PERMISSION_MODES = ["bypassPermissions"] as const;
+
 /** The `adapter` field of `hello` for this host version. */
 export function declaration(
   version: string | null,
@@ -62,5 +84,7 @@ export function declaration(
     host_tags: [...HOST_TAGS],
     account_env: [...ACCOUNT_ENV],
     session_only_env: [...SESSION_ONLY_ENV],
+    permission_modes: [...PERMISSION_MODES],
+    skip_permission_modes: [...SKIP_PERMISSION_MODES],
   };
 }

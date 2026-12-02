@@ -41,6 +41,10 @@ export interface AdapterDeclaration {
   account_env: string[];
   /** Every variable that belongs to one session (4.11, 4.14). */
   session_only_env: string[];
+  /** Every permission mode the host knows (4.14); 4.15 checks a seat's permission_mode by it. */
+  permission_modes: string[];
+  /** Those of permission_modes that skip confirmation (4.11). */
+  skip_permission_modes: string[];
   /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
