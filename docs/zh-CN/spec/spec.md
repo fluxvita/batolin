@@ -806,10 +806,11 @@ flowchart LR
   - 本机配置里事先声明的席位不走登记（回 `not_allowed`），换实例经启动器或 `seat rebind`。
 - U 登记成没有宿主会话的席位时，本机进程记下按 4.2 认定出来的那个宿主会话：沿进程关系找到的宿主进程号连同这个进程的启动时间（进程号被复用时认得出）；进程关系断了时只记 `session_hint` 里的会话 ID。这个会话之后的调用按 4.2 认定为这个席位；记下的进程（进程号和启动时间都对上）还活着，或者有按它认定的连接时，这个席位算有活着的实例。之后这种宿主的适配器在 `adapter.sessions` 里报出这个会话、这个会话又没有绑在别的席位上，本机进程就把这个实例转成由适配器负责：记了进程号的，要进程号和启动时间对上；只记了会话 ID 的，要会话 ID 对上。转换时推 `assigned`，能力换成适配器的 `default_capabilities` 加上已有的 `take`，凭据和队列都不变，写一条运行记录。再登记时清掉旧的记录。这些依据都是调用方提供的，是护栏。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
-- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files` 之一。
+- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
-  - `reason` 在其他事件里是给人看的说明；在这两种事件里是上面列举的值，不认识的值按 `unknown` 处理。
+  - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。
+  - `reason` 在其他事件里是给人看的说明；在这三种事件里是上面列举的值，不认识的值按 `unknown` 处理。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
 
 **能力**
