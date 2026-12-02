@@ -39,6 +39,8 @@ export interface AdapterDeclaration {
   default_capabilities: Capabilities;
   /** The variables that select the host's account and configuration directory (4.14). */
   account_env: string[];
+  /** Every variable that belongs to one session (4.11, 4.14). */
+  session_only_env: string[];
   /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).

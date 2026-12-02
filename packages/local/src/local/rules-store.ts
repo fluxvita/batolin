@@ -119,19 +119,45 @@ export interface NamePolicy {
   sourceListed(line: string, name: string): boolean;
 }
 
+/**
+ * What the rules store needs of the local configuration to settle a cross-file conflict (4.15):
+ * its declared seats as the file is on disk now (its valid current version, else the version in
+ * effect) and that version's modification time. It must not ask the rules anything.
+ */
+export interface ConfigPeer {
+  peek(): { isDeclared(line: string, name: string): boolean; mtime: bigint | null; key: string };
+}
+
+/** A rules file as it is on disk now, judged without adopting it (for the configuration's checks). */
+export interface RulesPeek {
+  /** Its sources: the valid current version's, else the version in effect's; null if none. */
+  sources: ReadonlySet<string> | null;
+  /** That version's modification time. */
+  mtime: bigint | null;
+  /** The file's identity, so a change is noticed. */
+  key: string;
+}
+
 interface Entry extends RulesView {
   /** The file's identity when this was computed. */
   key: string;
+  /** Its modification time then. */
+  mtime: bigint | null;
   /** The directory revision when this was computed. */
   revision: number;
-  lastGood: { rules: Rules; since: string } | null;
+  /** The configuration file's identity when this was computed. */
+  configKey: string;
+  lastGood: { rules: Rules; since: string; key: string; mtime: bigint | null } | null;
 }
 
 export interface RulesStoreOptions {
   /** The data directory, already checked (4.2). */
   home: string;
   directory?: () => SeatDirectory;
-  adoption?: AdoptionRecord;
+  /** The record of adopted files, required: the configuration store must share the same one. */
+  adoption: AdoptionRecord;
+  /** The local configuration, for cross-file conflicts (ConfigStore; also via connectConfig). */
+  config?: ConfigPeer;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -142,32 +168,59 @@ export class RulesStore {
   private readonly home: string;
   private readonly directory: () => SeatDirectory;
   private readonly adoption: AdoptionRecord;
+  private config: ConfigPeer | null;
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private readonly cache = new Map<string, Entry>();
+  private readonly peeks = new Map<string, RulesPeek>();
+  /** False while the files present at startup are judged: a conflict then costs the rules file. */
+  private started = false;
 
   constructor(options: RulesStoreOptions) {
     this.home = options.home;
     this.directory = options.directory ?? (() => EMPTY_DIRECTORY);
-    this.adoption = options.adoption ?? adoptionFile(options.home);
+    this.adoption = options.adoption;
+    this.config = options.config ?? null;
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
     // At startup every rules file present is judged, and adopted if valid.
     this.scan();
+    this.started = true;
+  }
+
+  /** Connects the local configuration, if it was not passed at construction. */
+  connectConfig(config: ConfigPeer): void {
+    this.config = config;
   }
 
   private fileOf(line: string): string {
     return `${RULES_DIR}/${line}.json`;
   }
 
-  /** The file's identity: changes with any edit, replacement, permission or link change. */
-  private fingerprint(path: string): string {
+  /** The file's identity (changes with any edit, replacement, permission or link change) and mtime. */
+  private fingerprint(path: string): { key: string; mtime: bigint | null } {
     try {
       const st = lstatSync(path, { bigint: true });
-      return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.mode, st.nlink, st.uid].join(":");
+      return {
+        key: [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.mode, st.nlink, st.uid].join(":"),
+        mtime: st.mtimeNs,
+      };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      return code === "ENOENT" || code === "ENOTDIR" ? "missing" : `error:${code}`;
+      return {
+        key: code === "ENOENT" || code === "ENOTDIR" ? "missing" : `error:${code}`,
+        mtime: null,
+      };
+    }
+  }
+
+  /** The rules directory's problem, if any. */
+  private dirProblem(): string | null {
+    try {
+      checkOwnDir(join(this.home, RULES_DIR));
+      return null;
+    } catch (error) {
+      return (error as Error).message;
     }
   }
 
@@ -209,25 +262,38 @@ export class RulesStore {
     for (const l of lines) if (l !== skip) this.refresh(l);
   }
 
-  /** The rules of `line`, refreshed if its file or the seat directory changed. */
+  /** The rules of `line`, refreshed if its file, the configuration's file or the seats changed. */
   private refresh(line: string): RulesView {
     const file = this.fileOf(line);
-    const dir = join(this.home, RULES_DIR);
-    let dirProblem: string | null = null;
-    try {
-      checkOwnDir(dir);
-    } catch (error) {
-      dirProblem = (error as Error).message;
-    }
-    const key = dirProblem === null ? this.fingerprint(join(this.home, file)) : `dir:${dirProblem}`;
+    const dirProblem = this.dirProblem();
+    const fp =
+      dirProblem === null
+        ? this.fingerprint(join(this.home, file))
+        : { key: `dir:${dirProblem}`, mtime: null };
+    const peer = this.config?.peek() ?? null;
+    const configKey = peer?.key ?? "";
     const revision = this.directory().revision;
     const cached = this.cache.get(line);
-    // An adopted version stays adopted when only the seat directory changed: a conflict then
-    // lies with the file changed later (4.15). Shelved and invalid ones are judged again.
-    if (cached && cached.key === key && (cached.state === "ok" || cached.revision === revision)) {
+    // Judged again when its file or the configuration's file changes. When only the registered
+    // seats change, an adopted version stays adopted; shelved and invalid ones are judged again.
+    if (
+      cached &&
+      cached.key === fp.key &&
+      cached.configKey === configKey &&
+      (cached.state === "ok" || cached.revision === revision)
+    ) {
       return cached;
     }
-    const entry = this.compute(line, file, key, revision, dirProblem, cached?.lastGood ?? null);
+    const entry = this.compute(
+      line,
+      file,
+      fp,
+      revision,
+      configKey,
+      peer,
+      dirProblem,
+      cached?.lastGood ?? null,
+    );
     if (cached && cached.state !== entry.state) {
       this.log(`rules ${file}: ${cached.state} → ${entry.state}`);
     }
@@ -238,21 +304,31 @@ export class RulesStore {
   private compute(
     line: string,
     file: string,
-    key: string,
+    fp: { key: string; mtime: bigint | null },
     revision: number,
+    configKey: string,
+    peer: ReturnType<ConfigPeer["peek"]> | null,
     dirProblem: string | null,
     lastGood: Entry["lastGood"],
   ): Entry {
     const now = this.now().toISOString();
-    const base = { file, key, revision };
+    const base = { file, key: fp.key, mtime: fp.mtime, revision, configKey };
     const adopted = (rules: Rules, problems: Problem[]): Entry => {
-      const since = now;
+      // The same version judged again keeps the time it was adopted.
+      const since = lastGood !== null && lastGood.key === fp.key ? lastGood.since : now;
       try {
         this.adoption.markAdopted(file);
       } catch (error) {
         this.log(`cannot record that ${file} was adopted: ${(error as Error).message}`);
       }
-      return { ...base, state: "ok", since, rules, problems, lastGood: { rules, since } };
+      return {
+        ...base,
+        state: "ok",
+        since,
+        rules,
+        problems,
+        lastGood: { rules, since, key: fp.key, mtime: fp.mtime },
+      };
     };
     const broken = (problems: Problem[]): Entry =>
       lastGood !== null
@@ -268,19 +344,18 @@ export class RulesStore {
     const problem = (message: string, path = ""): Problem[] => [
       { file, severity: "error", path, message },
     ];
+    const defaults = (): Entry => ({
+      ...base,
+      state: "ok",
+      since: null,
+      rules: DEFAULT_RULES,
+      problems: [],
+      lastGood: null,
+    });
 
     if (dirProblem !== null) return broken(problem(`the rules directory: ${dirProblem}`));
-    if (key === "missing") {
-      if (!this.adoption.wasAdopted(file)) {
-        return {
-          ...base,
-          state: "ok",
-          since: null,
-          rules: DEFAULT_RULES,
-          problems: [],
-          lastGood: null,
-        };
-      }
+    if (fp.key === "missing") {
+      if (!this.adoption.wasAdopted(file)) return defaults();
       if (!this.directory().lineHasSeats(line)) {
         // Retiring a line: no seats, so deleting its rules file retires it (4.15).
         try {
@@ -288,16 +363,7 @@ export class RulesStore {
         } catch (error) {
           this.log(`cannot record that ${file} was retired: ${(error as Error).message}`);
         }
-        if (!this.adoption.wasAdopted(file)) {
-          return {
-            ...base,
-            state: "ok",
-            since: null,
-            rules: DEFAULT_RULES,
-            problems: [],
-            lastGood: null,
-          };
-        }
+        if (!this.adoption.wasAdopted(file)) return defaults();
       }
       return broken(
         problem(
@@ -311,9 +377,88 @@ export class RulesStore {
     } catch (error) {
       return broken(problem(`cannot be read: ${(error as Error).message}`));
     }
-    if (text === null) return this.compute(line, file, "missing", revision, null, lastGood);
-    const v = validateRules(text, line, file, this.directory());
-    return v.rules !== null ? adopted(v.rules, v.problems) : broken(v.problems);
+    if (text === null) {
+      return this.compute(
+        line,
+        file,
+        { key: "missing", mtime: null },
+        revision,
+        configKey,
+        peer,
+        null,
+        lastGood,
+      );
+    }
+    const directory = this.directory();
+    // With the configuration connected, conflicts with declared seats are settled here by
+    // which file changed later; otherwise the directory's declared seats count as before.
+    const v = validateRules(
+      text,
+      line,
+      file,
+      peer === null ? directory : { ...directory, isDeclared: () => false },
+    );
+    if (v.rules === null) return broken(v.problems);
+    if (peer !== null) {
+      // The rules file is not adopted when it changed later than the configuration, on a tie,
+      // or at startup (4.15).
+      const rulesLater =
+        !this.started || peer.mtime === null || fp.mtime === null || fp.mtime >= peer.mtime;
+      const conflicts = [...v.rules.sources.keys()].filter((s) => peer.isDeclared(line, s));
+      if (rulesLater && conflicts.length > 0) {
+        return broken([
+          ...v.problems,
+          ...conflicts.map(
+            (s): Problem => ({
+              file,
+              severity: "error",
+              path: `/sources/${s}`,
+              message:
+                "a source name must not be the name of a seat declared in the local configuration",
+            }),
+          ),
+        ]);
+      }
+    }
+    return adopted(v.rules, v.problems);
+  }
+
+  /**
+   * `line`'s rules file as it is on disk now, judged without adopting it: the sources of its
+   * valid current version, else of the version in effect. Asks nothing of the configuration or
+   * the seat directory, so the configuration store can call it while it is being judged.
+   */
+  peekSources(line: string): RulesPeek {
+    if (!isName(line)) return { sources: null, mtime: null, key: "" };
+    const file = this.fileOf(line);
+    const dirProblem = this.dirProblem();
+    const fp =
+      dirProblem === null
+        ? this.fingerprint(join(this.home, file))
+        : { key: `dir:${dirProblem}`, mtime: null };
+    const cached = this.peeks.get(line);
+    if (cached && cached.key === fp.key) return cached;
+    let peek: RulesPeek | null = null;
+    if (dirProblem === null && fp.key !== "missing") {
+      try {
+        const text = readOwnFile(join(this.home, file));
+        const v = text === null ? null : validateRules(text, line, file, EMPTY_DIRECTORY);
+        if (v?.rules)
+          peek = { sources: new Set(v.rules.sources.keys()), mtime: fp.mtime, key: fp.key };
+      } catch {
+        // Unreadable: the version in effect counts.
+      }
+    }
+    if (peek === null) {
+      const good = this.cache.get(line)?.lastGood ?? null;
+      peek = {
+        sources: good ? new Set(good.rules.sources.keys()) : null,
+        mtime: good?.mtime ?? null,
+        key: fp.key,
+      };
+    }
+    this.peeks.set(line, peek);
+    return peek;
   }
 
   /** The state of a line's rules, for `line.list`. */
@@ -327,6 +472,7 @@ export class RulesStore {
     if (!isName(line)) return;
     this.adoption.forget(this.fileOf(line));
     this.cache.delete(line);
+    this.peeks.delete(line);
   }
 
   /** The lines that have a rules file, or had an adopted one, or were asked about. */

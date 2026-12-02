@@ -50,7 +50,7 @@ const VALID = { version: 1, names: ["dev"], sources: { gh: { publish: ["t.gh.>"]
 const BROKEN = '{"version": 1, "nams": []}';
 
 function store(dir: string, over: { directory?: () => SeatDirectory } = {}) {
-  return new RulesStore({ home: dir, now, ...over });
+  return new RulesStore({ home: dir, now, adoption: adoptionFile(dir), ...over });
 }
 
 test("no file, never adopted: the defaults", (t) => {
@@ -233,6 +233,7 @@ test("the adoption record: unreadable means every file counts as adopted (fail c
   assert.ok(s.check().problems.some((p) => p.file === "adopted.json" && p.severity === "error"));
   // A memory record for comparison: never adopted, the defaults.
   const m = new RulesStore({ home: dir, adoption: memoryAdoption() });
+  void m;
   assert.equal(m.state("default").state, "ok");
 });
 

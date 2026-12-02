@@ -25,6 +25,9 @@ const INHERITED_SESSION_VARIABLES = [
   "AI_AGENT",
 ] as const;
 
+/** The variables that belong to one Claude Code session (4.11; `session_only_env`, 4.14). */
+export const SESSION_VARIABLES: readonly string[] = INHERITED_SESSION_VARIABLES;
+
 /**
  * batolin's own integration-convention variables (specification 4.14). A local process
  * started from inside an instance would otherwise carry that instance's seat and credential.

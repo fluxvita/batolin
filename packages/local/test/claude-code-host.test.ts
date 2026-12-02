@@ -105,6 +105,21 @@ test("the hello declaration", () => {
     default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
     host_tags: ["<cross-session-message", "<system-reminder"],
     account_env: ["CLAUDE_CONFIG_DIR"],
+    session_only_env: [
+      "CLAUDECODE",
+      "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_SESSION_ATTENDED",
+      "CLAUDE_CODE_SESSION_ID",
+      "CLAUDE_PID",
+      "CLAUDE_CODE_MESSAGING_SOCKET",
+      "CLAUDE_CODE_MESSAGING_TOKEN",
+      "CLAUDE_JOB_DIR",
+      "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_ENTRYPOINT",
+      "CLAUDE_CODE_EXECPATH",
+      "CLAUDE_EFFORT",
+      "AI_AGENT",
+    ],
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);

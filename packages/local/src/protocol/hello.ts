@@ -22,6 +22,7 @@ export interface AdapterDeclaration {
   default_capabilities?: Capabilities;
   host_tags?: string[];
   account_env?: string[];
+  session_only_env?: string[];
 }
 
 export interface Hello {
@@ -86,7 +87,7 @@ function parseAdapter(value: unknown): AdapterDeclaration {
       exclude_args: stringArray(hp["exclude_args"] ?? [], "adapter.host_process.exclude_args"),
     };
   }
-  for (const field of ["session_env", "host_tags", "account_env"] as const) {
+  for (const field of ["session_env", "host_tags", "account_env", "session_only_env"] as const) {
     if (value[field] !== undefined) out[field] = stringArray(value[field], `adapter.${field}`);
   }
   if (value["default_capabilities"] !== undefined) {

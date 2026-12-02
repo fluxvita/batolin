@@ -1,5 +1,6 @@
 // What the Claude Code adapter declares in `hello` (specification 4.14, "版本与握手").
 
+import { SESSION_VARIABLES } from "../../env.ts";
 import type { AdapterDeclaration } from "./types.ts";
 import { capabilitiesFor } from "./version.ts";
 
@@ -41,6 +42,13 @@ export const HOST_TAGS = ["<cross-session-message", "<system-reminder"] as const
  */
 export const ACCOUNT_ENV = ["CLAUDE_CONFIG_DIR"] as const;
 
+/**
+ * Every variable that belongs to one Claude Code session (4.11, 4.14 `session_only_env`): cleared
+ * when the local process is started, refused in a seat's `env` and `env_pass`, never put into an
+ * instance's environment. `SESSION_ENV` is a subset.
+ */
+export const SESSION_ONLY_ENV: readonly string[] = SESSION_VARIABLES;
+
 /** The `adapter` field of `hello` for this host version. */
 export function declaration(
   version: string | null,
@@ -53,5 +61,6 @@ export function declaration(
     default_capabilities: capabilitiesFor(version, extraLaterVersions),
     host_tags: [...HOST_TAGS],
     account_env: [...ACCOUNT_ENV],
+    session_only_env: [...SESSION_ONLY_ENV],
   };
 }
