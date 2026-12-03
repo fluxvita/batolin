@@ -443,7 +443,7 @@ export interface AdapterFacts {
 }
 
 /**
- * The host-dependent checks of 4.15 for `host`, once its adapter has declared itself (B6):
+ * The host-dependent checks of 4.15 for `host`, once its adapter has declared itself in hello:
  * `adapters.<host>.env` uses only `account_env` variables; each seat's `permission_mode` is one
  * the adapter declares; `env` and `env_pass` do not touch `session_env` (the session hint would be
  * forged). The problems are errors that make this host's declarations and settings not used

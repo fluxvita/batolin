@@ -61,9 +61,10 @@ export interface CommandContext {
    * Connects as the caller this environment describes: the endpoint from BATOLIN_SOCKET,
    * BATOLIN_HOME or ~/.batolin (starting the local process if nothing answers, unless
    * `autospawn: false`), BATOLIN_CREDENTIAL, this process's pid, the session hint from the
-   * built-in adapters' session variables, and `--line`. Closed when the command ends.
+   * built-in adapters' session variables, and the line: `line` if the command gives one (a
+   * command whose argument is a line), else `--line`. Closed when the command ends.
    */
-  connect(options?: { autospawn?: boolean }): Promise<Client>;
+  connect(options?: { autospawn?: boolean; line?: string }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
    * as `text()` (a final LF is added when missing).

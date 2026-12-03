@@ -610,7 +610,7 @@ export class Messages {
  */
 export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
   if (caps === undefined) return top;
-  const can = new Set([...caps.push, ...caps.take]);
+  const can = new Set<DeliveryMode>([...caps.push, ...caps.take]);
   return MODES.slice(MODES.indexOf(top)).find((m) => can.has(m)) ?? "hold";
 }
 

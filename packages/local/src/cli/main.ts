@@ -29,6 +29,7 @@ import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { send } from "./commands/send.ts";
+import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 
 /** Every command. A new command adds its module here. */
@@ -48,12 +49,15 @@ export const COMMANDS: readonly Command[] = [
   rulesForget,
   seatClear,
   seatRegister,
+  seatShow,
   seatStart,
   seatStop,
   send,
+  status,
   subAdd,
   subLs,
   subRm,
+  wait,
 ];
 
 /**
@@ -132,6 +136,7 @@ export async function main(
     json: globals.json,
     async connect(options = {}) {
       const hint = sessionHint(io.env);
+      const line = options.line ?? globals.line;
       const credential = io.env["BATOLIN_CREDENTIAL"];
       const client = await Client.connect({
         client: { kind: "cli", version: VERSION },
@@ -140,7 +145,7 @@ export async function main(
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
         ...(credential === undefined || credential === "" ? {} : { credential }),
-        ...(globals.line === undefined ? {} : { line: globals.line }),
+        ...(line === undefined ? {} : { line }),
       });
       clients.push(client);
       return client;

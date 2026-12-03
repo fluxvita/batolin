@@ -93,8 +93,8 @@ export interface Problem {
 
 /**
  * What the rules need to know about seats outside the rules file (4.15 cross-file checks, names
- * sessions cannot take, retiring a line). The local configuration (step 2) provides the declared
- * seats; the local process the registered ones.
+ * sessions cannot take, retiring a line). The local configuration (config.json) provides the
+ * declared seats; the local process the registered ones.
  */
 export interface SeatDirectory {
   /** "invalid": the local configuration is invalid; nothing it declares can be relied on. */

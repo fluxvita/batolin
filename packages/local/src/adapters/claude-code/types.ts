@@ -2,13 +2,16 @@
 // produces. Only the fields the host-facing modules need are written out here; the full protocol
 // types live with the local process once its request handling exists.
 
-/** A delivery mode (specification 4.6). */
+/** A delivery mode (specification 4.6): a batch's mode may be hold. */
 export type DeliveryMode = "now" | "turn" | "passive" | "hold";
+
+/** A mode a capability can name (4.14 "能力"): hold is not a capability. */
+export type CapabilityMode = Exclude<DeliveryMode, "hold">;
 
 /** What a seat can do, per path (specification 4.14, "能力"). */
 export interface Capabilities {
-  push: DeliveryMode[];
-  take: DeliveryMode[];
+  push: CapabilityMode[];
+  take: CapabilityMode[];
   confirms: boolean;
 }
 

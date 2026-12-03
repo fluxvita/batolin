@@ -17,12 +17,12 @@ export const CAPABILITY_MODES = ["now", "turn", "passive"] as const;
 export type CapabilityMode = (typeof CAPABILITY_MODES)[number];
 
 /**
- * What an instance can do (4.14). Parsing admits only CAPABILITY_MODES in `push` and `take`; the
- * lists are typed as delivery modes until the adapter's own declaration type is narrowed too.
+ * What an instance can do (4.14): `push` and `take` hold only now, turn and passive, each at most
+ * once (hold is not a capability).
  */
 export interface Capabilities {
-  push: DeliveryMode[];
-  take: DeliveryMode[];
+  push: CapabilityMode[];
+  take: CapabilityMode[];
   confirms: boolean;
 }
 

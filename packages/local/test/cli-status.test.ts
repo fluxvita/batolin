@@ -1,0 +1,308 @@
+// `batolin status`, `seat show` and `wait` (4.7, 4.13; 4.14 status.get, status.follow,
+// seat.wait): through main in-process, against a local process run in-process, over the real
+// socket. A seat with no host session reports its own state (seat.report `state`), which drives
+// the changes here; a source is connected while a connection uses its credential.
+
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { EXIT } from "../src/cli/command.ts";
+import { WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
+import { main } from "../src/cli/main.ts";
+import type { RequestContext } from "../src/local/connections.ts";
+import { localParts } from "../src/local/process.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { GH, ok, world } from "./world.ts";
+
+assertNotRoot();
+
+function start(argv: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const out: string[] = [];
+  const err: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = main(argv, {
+    env,
+    stdin: Readable.from([]),
+    stdout,
+    stderr,
+    ...(signal === undefined ? {} : { signal }),
+  });
+  return { code, stdout: () => out.join(""), stderr: () => err.join("") };
+}
+
+async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+  const r = start(argv, env);
+  const code = await r.code;
+  await new Promise((resolve) => setImmediate(resolve));
+  return { code, stdout: r.stdout(), stderr: r.stderr() };
+}
+
+/** Seat bot (connected, reporting its own state) and source gh (connected), as an operator sees them. */
+async function setup(t: TestContext) {
+  const w = await world(t, { version: 1, sources: GH });
+  const bot = await w.seat("bot");
+  await w.source("gh");
+  let seq = 0;
+  const report = async (state: string) =>
+    ok(await bot.request("seat.report", { seq: ++seq, state }));
+  await report("idle");
+  return { w, bot, report, env: { BATOLIN_HOME: w.sb.home } as NodeJS.ProcessEnv };
+}
+
+describe("batolin status", () => {
+  // Fails if a seat or a source is missing from the table, a source shows seat-only columns, the
+  // usage and same-name columns are missing, the default line is not the one shown, or --json
+  // differs from status.get's result.
+  it("lists the default line's seats and sources", async (t) => {
+    const { env } = await setup(t);
+    const all = await cli(["status"], env);
+    assert.equal(all.code, EXIT.ok, all.stderr);
+    assert.match(
+      all.stdout,
+      /^SEAT +KIND +STATE +SINCE +INSTANCE +UNDELIVERED +USAGE +SAME +NOTE\n/,
+    );
+    assert.match(all.stdout, /\nbot +seat +idle +\S+ +1\.\d+ +0 +- +-/);
+    assert.match(all.stdout, /\ngh +source +connected +\S+ +- +- +- +-/);
+    const json = JSON.parse((await cli(["status", "--json"], env)).stdout);
+    assert.deepEqual(json.map((o: { seat: string }) => o.seat).sort(), ["bot", "gh"]);
+    assert.equal((await cli(["status", "a", "b"], env)).code, EXIT.usage);
+  });
+
+  // Fails if the line argument does not choose the line (the connection's, 4.14 hello `line`),
+  // or a seat may look at another line than its own.
+  it("shows the given line; a seat may only show its own", async (t) => {
+    const { env, w } = await setup(t);
+    const same = await cli(["status", "default", "--json"], env);
+    assert.deepEqual(
+      JSON.parse(same.stdout)
+        .map((o: { seat: string }) => o.seat)
+        .sort(),
+      ["bot", "gh"],
+    );
+    const other = await cli(["status", "ops"], env);
+    assert.deepEqual(
+      [other.code, other.stdout],
+      [EXIT.ok, "no seats or sources\n"],
+      "an operator may look",
+    );
+    const credential = w.store.identities.issueCredential("seat", "default", "bot").credential;
+    const asSeat = await cli(["status", "ops"], { ...env, BATOLIN_CREDENTIAL: credential });
+    assert.equal(asSeat.code, EXIT.error);
+    assert.match(asSeat.stderr, /^batolin: bad_request: /);
+    assert.equal(
+      (await cli(["status", "default"], { ...env, BATOLIN_CREDENTIAL: credential })).code,
+      EXIT.ok,
+    );
+  });
+
+  // Fails if --follow does not print the current states and then each change (as NDJSON stream
+  // events with --json), or does not stop on interruption with exit 0.
+  it("--follow prints the current states, then each change", async (t) => {
+    const { w, report, env } = await setup(t);
+    const stop = new AbortController();
+    const text = start(["status", "--follow"], env, stop.signal);
+    const json = start(["status", "--follow", "--json"], env);
+    await until(() => /\bbot {2}idle\b/.test(text.stdout()) && /"state"/.test(json.stdout()));
+    assert.match(text.stdout(), /\bgh {2}connected\b/, "the source too");
+    await report("working");
+    await until(() => /\bbot {2}working\b/.test(text.stdout()) && /"working"/.test(json.stdout()));
+    stop.abort();
+    assert.equal(await text.code, EXIT.ok);
+    const events = json
+      .stdout()
+      .trimEnd()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.ok(events.every((e) => e.event === "state"));
+    assert.deepEqual(
+      events.filter((e) => e.status.seat === "bot").map((e) => e.status.state),
+      ["idle", "working"],
+    );
+    await w.local.shutdown();
+    assert.equal(await json.code, EXIT.ok);
+    assert.match(json.stderr(), /the status stream ended: shutdown/);
+  });
+});
+
+describe("batolin seat show", () => {
+  // Fails if a field of the seat's state object is not shown, or a source shows more than its
+  // line, name, state, since and usage.
+  it("shows a seat in full, and a source by its five fields", async (t) => {
+    const { env } = await setup(t);
+    const seat = await cli(["seat", "show", "bot"], env);
+    assert.equal(seat.code, EXIT.ok, seat.stderr);
+    const lines = seat.stdout.trimEnd().split("\n");
+    assert.deepEqual(
+      lines.map((l) => l.split(":")[0]),
+      [
+        "seat",
+        "line",
+        "state",
+        "instance",
+        "host",
+        "session",
+        "last active",
+        "capabilities",
+        "undelivered",
+        "unconfirmed",
+        "usage",
+        "waiting for",
+        "same-name sessions",
+        "launcher",
+        "open",
+      ],
+    );
+    assert.equal(lines[0], "seat: bot");
+    assert.match(lines[2] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(
+      lines[7] ?? "",
+      /^capabilities: push none; take now, turn, passive; no confirmation$/,
+    );
+    assert.equal(lines.at(-1), "open: -");
+    const source = await cli(["seat", "show", "gh"], env);
+    assert.deepEqual(
+      source.stdout
+        .trimEnd()
+        .split("\n")
+        .map((l) => l.split(":")[0]),
+      ["source", "line", "state", "usage"],
+    );
+    assert.match(
+      source.stdout,
+      /^source: gh\nline: default\nstate: connected \(since \S+\)\nusage: none\n$/,
+    );
+    const json = JSON.parse((await cli(["seat", "show", "gh", "--json"], env)).stdout);
+    assert.deepEqual(Object.keys(json[0]).sort(), ["line", "seat", "since", "state", "usage"]);
+    assert.equal((await cli(["seat", "show"], env)).code, EXIT.usage);
+  });
+});
+
+describe("the launcher's account", () => {
+  // Fails if the state object's launcher account (4.14 `launcher`) is not shown, in status's note
+  // and in seat show, with its parameters.
+  it("is shown with its parameters in status and seat show", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    const seat = {
+      line: "default",
+      name: "dev",
+      kind: "claude-code",
+      run: "always",
+      start: { argv: ["claude"], cwd: "/srv" },
+    };
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [seat] }), {
+      mode: 0o600,
+    });
+    // Wired as runLocalProcess wires it: a launcher with no adapter online.
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const env = { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv;
+    const status = await cli(["status"], env);
+    assert.match(
+      status.stdout,
+      /\ndev +seat +\S+ +\S+ +- +0 +- +- +launcher: no_adapter \(kind claude-code\)\n/,
+    );
+    const show = await cli(["seat", "show", "dev"], env);
+    assert.match(show.stdout, /\nlauncher: no_adapter \(kind claude-code\)\n/);
+  });
+});
+
+describe("batolin wait", () => {
+  // Fails if wait does not return once the seat reaches a state in --until, or a timeout is not
+  // exit 3, or a local process error (an unknown --after) is not exit 1 with its code.
+  it("returns when the state is reached; times out with exit 3; errors are exit 1", async (t) => {
+    const { report, env } = await setup(t);
+    await report("working");
+    const waiting = start(["wait", "bot", "--until", "idle,blocked", "--timeout", "10s"], env);
+    await new Promise((r) => setTimeout(r, 100));
+    await report("idle");
+    assert.equal(await waiting.code, EXIT.ok, waiting.stderr());
+    assert.match(waiting.stdout(), /^bot: idle \(since \S+\)\n$/);
+    const late = await cli(["wait", "bot", "--until", "blocked", "--timeout", "300ms"], env);
+    assert.equal(late.code, EXIT.timeout);
+    assert.match(late.stderr, /^batolin: timeout: /);
+    const after = await cli(
+      [
+        "wait",
+        "bot",
+        "--until",
+        "idle",
+        "--after",
+        "01JDZ3F0R8P2C6X1Z9Y3K7M5QB",
+        "--timeout",
+        "1s",
+      ],
+      env,
+    );
+    assert.equal(after.code, EXIT.error);
+    assert.match(after.stderr, /^batolin: not_found: /);
+  });
+
+  // Fails if a source cannot be waited on for connected, or a seat-only state passes for it.
+  it("a source waits for connected or disconnected only", async (t) => {
+    const { env } = await setup(t);
+    const r = await cli(["wait", "gh", "--until", "connected"], env);
+    assert.deepEqual(
+      [r.code, r.stdout.replace(/since [^)]+/, "since T")],
+      [EXIT.ok, "gh: connected (since T)\n"],
+    );
+    const bad = await cli(["wait", "gh", "--until", "idle", "--timeout", "1s"], env);
+    assert.equal(bad.code, EXIT.error);
+    assert.match(bad.stderr, /^batolin: bad_request: /);
+  });
+
+  // Fails if the default limit (10 minutes), --timeout 0 (no timeout_ms) or a duration is not
+  // turned into seat.wait's timeout_ms as 4.13 says, or --until and --after are not passed.
+  it("turns its options into seat.wait's parameters", async (t) => {
+    const sb = new Sandbox(t);
+    const seen: Record<string, unknown>[] = [];
+    const local = inProcessWithStore(t, sb, {
+      requests: [
+        [
+          "seat.wait",
+          (ctx: RequestContext) => {
+            seen.push(ctx.request.frame);
+            return {
+              line: "default",
+              seat: "bot",
+              state: "idle",
+              since: "2026-12-03T00:00:00.000Z",
+            };
+          },
+        ],
+      ],
+    });
+    await local.start(identity(sb.home));
+    const env = { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv;
+    const params = async (...argv: string[]) => {
+      assert.equal((await cli(["wait", "bot", ...argv], env)).code, EXIT.ok);
+      const { id: _id, op: _op, ...rest } = seen.at(-1) as Record<string, unknown>;
+      return rest;
+    };
+    assert.deepEqual(await params("--until", "idle"), {
+      seat: "bot",
+      until: ["idle"],
+      timeout_ms: WAIT_DEFAULT_MS,
+    });
+    assert.equal(WAIT_DEFAULT_MS, 600_000, "10 minutes (4.13)");
+    assert.deepEqual(await params("--until", "idle,blocked", "--timeout", "0"), {
+      seat: "bot",
+      until: ["idle", "blocked"],
+    });
+    assert.equal((await params("--until", "idle", "--timeout", "30m"))["timeout_ms"], 1_800_000);
+    assert.equal((await params("--until", "idle", "--timeout", "90"))["timeout_ms"], 90_000);
+    assert.equal((await params("--until", "idle", "--timeout", "250ms"))["timeout_ms"], 250);
+    assert.equal(
+      (await params("--until", "idle", "--after", "01JDZ3F0R8P2C6X1Z9Y3K7M5QB"))["after"],
+      "01JDZ3F0R8P2C6X1Z9Y3K7M5QB",
+    );
+    for (const bad of [["--until", "idle", "--timeout", "soon"], ["--until", ""], []]) {
+      assert.equal((await cli(["wait", "bot", ...bad], env)).code, EXIT.usage, bad.join(" "));
+    }
+  });
+});

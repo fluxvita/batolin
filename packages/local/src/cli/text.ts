@@ -56,3 +56,14 @@ export function count(value: unknown, name: string): number | undefined {
 export function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
+
+/**
+ * A duration option in milliseconds: `0`, or a whole number with `ms`, `s`, `m` or `h` (a bare
+ * number is seconds), e.g. `30m`. A usage error otherwise.
+ */
+export function duration(value: unknown, name: string): number {
+  const m = typeof value === "string" ? /^([0-9]+)(ms|s|m|h)?$/.exec(value) : null;
+  if (m === null) throw new UsageError(`${name} must be a duration such as 90s, 30m or 0`);
+  const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }[m[2] ?? "s"] as number;
+  return Number(m[1]) * unit;
+}
