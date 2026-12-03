@@ -779,14 +779,14 @@ flowchart LR
 | `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}` | 4.7 |
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开 | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
-| `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | — | 4.2 |
+| `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | —，见下面「改绑」 | 4.2 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
-| `line.list` | S、U、O | — | `[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
+| `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
 | `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
 | `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
@@ -807,6 +807,11 @@ flowchart LR
   - 未认领的会话对一个已经存在、现在没有活着实例、上一个实例是某个宿主会话（包括 U 登记时记下了宿主会话的那种）的席位 `seat.register`：新实例绑定这个宿主会话，排队的消息归它（4.1「退出后席位保留名字和未送达的消息」），发新凭据、吊销旧的。对操作者登记的、或有活着实例的席位，回 `taken`。
   - 本机配置里事先声明的席位不走登记（回 `not_allowed`），换实例经启动器或 `seat rebind`。
 - U 登记成没有宿主会话的席位时，本机进程记下按 4.2 认定出来的那个宿主会话：沿进程关系找到的宿主进程号连同这个进程的启动时间（进程号被复用时认得出）；进程关系断了时只记 `session_hint` 里的会话 ID。这个会话之后的调用按 4.2 认定为这个席位；记下的进程（进程号和启动时间都对上）还活着，或者有按它认定的连接时，这个席位算有活着的实例。之后这种宿主的适配器在 `adapter.sessions` 里报出这个会话、这个会话又没有绑在别的席位上，本机进程就把这个实例转成由适配器负责：记了进程号的，要进程号和启动时间对上；只记了会话 ID 的，要会话 ID 对上。转换时推 `assigned`，`push`、`confirms` 换成适配器 `default_capabilities` 里的，`take` 保留已有的，凭据和队列都不变，写一条运行记录。再登记时清掉旧的记录。这些依据都是调用方提供的，是护栏。
+- **改绑**（`seat.rebind`）：
+  - 带 `session_id` 的，必须是适配器在 `adapter.sessions` 里列出过的会话，否则回 `not_found`；改绑后由那种宿主的适配器负责，推 `assigned`。带 `pid` 的，这个进程必须是宿主会话进程（按 4.2 沿进程关系认得出，或符合适配器声明的 `host_process`），否则回 `bad_request`；本机进程记下进程号和启动时间，和未认领的会话登记时一样（见上面 `seat.register`）。
+  - 席位现在有活着的实例时照样换掉。旧凭据吊销，用它认定的连接收到 `caller_changed`。旧实例是 batolin 启动的，和从配置里删掉的席位一样，等它下一次空闲时停掉（4.8），不留下不归任何席位的实例；旧实例是人打开、被认领的，不去停它，它成为未认领的会话。
+  - 改绑后不发新凭据，新实例按进程关系或会话 ID 认定（4.2）。写一条 `claimed` 运行记录，`reason` 为 `rebind`。
+  - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）之一。
@@ -933,7 +938,7 @@ flowchart LR
   - 本机进程启动时不合格（重启之后没有上一次合格的版本可用）：
     - 规则文件：这个 line 拒绝一切发布、订阅、临时登记、认领和来源取凭据（回 `not_allowed`，说明是哪个文件哪一处）；启动器不启动这个 line 的席位。batolin 自己启动过、记录在案的实例照样认领，免得启动器以为它们缺了而再起一份。
     - 本机配置：启动器不启动任何实例；会话的一切临时登记（包括再登记）和适配器按命名约定的认领一律拒绝（batolin 自己启动过、记录在案的实例照样认领），因为这时不知道哪些名字是事先声明的，4.2「哪些名字会话拿不到」无法判断。操作者照常可以看、可以查、可以登记。
-  - 都写运行记录。`doctor` 另外指出两种可能写错名字的情形：文件名对不上任何 line 的规则文件，以及有席位却没有规则文件的 line。一个 line 存在，是指它有声明的席位或登记过的席位（规则文件本身不算）。
+  - 都写运行记录。`doctor` 另外指出两种可能写错名字的情形：文件名对不上任何 line 的规则文件，以及有席位却没有规则文件的 line。一个 line 存在，是指它有声明的席位、登记过的席位，或登记过的来源（规则文件本身不算）。
 - **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的规则文件就是撤掉，不按「采用过又消失」处理。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理。
 - **跨文件的冲突**：规则文件和本机配置互相牵涉的校验（来源名与声明的席位同名），运行中哪一份后改就那一份不采用（按文件的修改时间比，相同时规则文件不采用）；启动时两份都在且冲突，规则文件不采用。任一份变化时两份都重新判断，消掉了冲突，被搁置的那份就重新采用。规则里新写的来源和已经登记的席位同名，也是冲突。
 - **名字的写法**：凡是列名字的地方，元素是确切的名字（字符串），或 `{"prefix": "<前缀>"}`，前缀非空。前缀只用这种对象写法，不用 `*`。一个名字「被某项匹配」，指等于确切的名字，或以前缀开头。
