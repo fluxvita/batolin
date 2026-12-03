@@ -15,7 +15,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { EVENTS_FILE_AND_OPTIONAL_LINE_INDEX, MIGRATIONS } from "../src/local/store/schema.ts";
+import {
+  EVENTS_FILE_AND_OPTIONAL_LINE_INDEX,
+  MIGRATIONS,
+  TURN_STARTED_BACKFILL_INDEX,
+} from "../src/local/store/schema.ts";
 import {
   DEDUP_RETENTION_MS,
   EVENT_RETENTION_MS,
@@ -131,6 +135,34 @@ describe("store: opening", () => {
       },
       { ts: "2026-12-02T00:00:00.000Z", type: "files", reason: "adopted", file: "config.json" },
     ]);
+  });
+
+  // Fails if a delivery finished before the turn start was recorded is left without one (its
+  // first turn start after the upgrade would then be taken for its own, or a read one waited
+  // for forever), or one not finished gets one.
+  it("migrates the turn starts: finished deliveries from their hand-over or read", (t) => {
+    const path = join(scratch(t), "local.db");
+    const raw = new DatabaseSync(path);
+    for (const m of MIGRATIONS.slice(0, TURN_STARTED_BACKFILL_INDEX)) raw.exec(m);
+    raw.exec(`PRAGMA user_version = ${TURN_STARTED_BACKFILL_INDEX}`);
+    const put = raw.prepare(
+      `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated,
+         handed_at, turn_seen) VALUES (?, 'default', 'dev', 'seat:orch', 1, 'turn', ?, ?, ?, ?)`,
+    );
+    const at = "2026-12-01T00:00:00.000Z";
+    put.run("confirmed", "confirmed", at, at, 0);
+    put.run("seen", "handed", at, at, 1);
+    put.run("waiting", "handed", at, at, 0);
+    put.run("read", "confirmed", "2026-12-01T00:00:05.000Z", null, 0);
+    raw.close();
+    chmodSync(path, 0o600);
+    const store = Store.open(path);
+    t.after(() => store.close());
+    const turnStart = (id: string) => store.messaging.delivery(id, "dev")?.turnStartedAt;
+    assert.equal(turnStart("confirmed"), at);
+    assert.equal(turnStart("seen"), at);
+    assert.equal(turnStart("waiting"), null, "not finished: its turn start is still to come");
+    assert.equal(turnStart("read"), "2026-12-01T00:00:05.000Z", "read without a hand-over");
   });
 
   // Fails if a symbolic link, FIFO, hard link or someone else's file at the store's paths is

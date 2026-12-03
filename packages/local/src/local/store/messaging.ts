@@ -300,11 +300,16 @@ export class Messaging {
 
   /**
    * Hands deliveries over (4.14 "交出"): stage handed, with the mode used, the time and whether
-   * the host can confirm. `atTurnStart` (a take's: taken as a turn starts, or to start one): the
-   * turn has started for them at once, and on a host that cannot confirm they are finished. Only
-   * deliveries still queued change; returns those that did.
+   * the host can confirm. `atTurnStart` (a take's: taken as a turn starts, or to start one,
+   * given as the time of that turn start): the turn has started for them then, and on a host
+   * that cannot confirm they are finished. Only deliveries still queued change; returns those
+   * that did.
    */
-  markHanded(handed: readonly Handed[], awaitsAck: boolean, atTurnStart = false): Handed[] {
+  markHanded(
+    handed: readonly Handed[],
+    awaitsAck: boolean,
+    atTurnStart: string | null = null,
+  ): Handed[] {
     const ts = this.ts();
     const put = this.db.prepare(
       `UPDATE deliveries SET stage = 'handed', mode_used = ?, handed_at = ?, awaits_ack = ?,
@@ -318,8 +323,8 @@ export class Messaging {
             h.mode,
             ts,
             awaitsAck ? 1 : 0,
-            atTurnStart && !awaitsAck ? 1 : 0,
-            atTurnStart ? ts : null,
+            atTurnStart !== null && !awaitsAck ? 1 : 0,
+            atTurnStart,
             ts,
             h.messageId,
             h.seat,
@@ -478,6 +483,19 @@ export class Messaging {
            AND (handed_busy = 0 OR idle_after = 1)`,
       )
       .run(at, line, seat);
+  }
+
+  /**
+   * The recipient read the message (msg.get, 4.14): for seat.wait's `after` that counts as a
+   * turn start, at `at`, whether or not it was handed over; an earlier turn start stays.
+   */
+  markRead(messageId: string, seat: string, at: string): void {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET turn_started_at = ? WHERE message_id = ? AND seat = ?
+           AND turn_started_at IS NULL`,
+      )
+      .run(at, messageId, seat);
   }
 
   /** Records whether the seat was busy when these deliveries were pushed (the push path). */

@@ -188,7 +188,7 @@ export class Status {
     k.chain = k.chain.then(() => this.recompute(k, stateChanged)).catch(() => {});
   }
 
-  /** Followers and waiters hear about `k` again (a delivery's stage changed). */
+  /** Waiters check `k` again (a delivery's stage or turn start may have changed). */
   private poke(k: Known): void {
     for (const w of [...k.waiters]) w();
   }

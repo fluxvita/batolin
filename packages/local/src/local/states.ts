@@ -545,6 +545,11 @@ export class States {
     this.o.store.appendEvent({ ts: new Date(this.now()).toISOString(), ...e });
   }
 
+  /** Now, on the clock states are recorded by (turn starts elsewhere are recorded by it too). */
+  clock(): number {
+    return this.now();
+  }
+
   /** Stops the idle timers and ignores late adapter closes (the local process stopping). */
   stop(): void {
     this.stopped = true;

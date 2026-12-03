@@ -3,8 +3,11 @@ import { EventEmitter } from "node:events";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { LauncherView } from "../src/launcher/view.ts";
-import type { Conn, RequestContext, Stream } from "../src/local/connections.ts";
+import type { Conn, RequestContext, Stream, Written } from "../src/local/connections.ts";
+import { Delivery } from "../src/local/delivery.ts";
 import { notice } from "../src/local/format.ts";
+import { DEFAULT_RULES_SOURCE } from "../src/local/messages.ts";
+import { Queries } from "../src/local/queries.ts";
 import type { States } from "../src/local/states.ts";
 import {
   type SeatNotice,
@@ -427,6 +430,39 @@ describe("seat.wait (4.14)", () => {
     assert.equal(met["state"], "idle");
   });
 
+  // Fails if a message its recipient read (msg.get) is not taken for a turn start from that
+  // moment, whether it was never handed over or handed over and read before its turn started.
+  it("after: a read counts from the read", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    ok(await report(bot, "idle"));
+    const never = await send();
+    const w1 = waiting(op, { until: ["idle"], after: never });
+    await settle();
+    assert.equal(w1.done(), false, "neither handed nor read: the idle before does not count");
+    ok(await bot.request("msg.get", { message_id: never }));
+    ok(await report(bot, "working"));
+    ok(await report(bot, "idle"));
+    const met = ok(await w1.reply);
+    assert.equal(met["state"], "idle");
+    assert.ok(
+      String(met["since"]) >= (w.store.messaging.delivery(never, "bot")?.turnStartedAt ?? ""),
+    );
+
+    ok(await report(bot, "working"));
+    const handed = await send();
+    pushed(w, handed, "turn", true);
+    const w2 = waiting(op, { until: ["idle"], after: handed });
+    ok(await bot.request("msg.get", { message_id: handed }));
+    // Handed while busy, mode turn: without the read it would need idle and busy again.
+    ok(await report(bot, "idle"));
+    assert.equal(ok(await w2.reply)["state"], "idle");
+  });
+
   // Fails if a message marked unconfirmed, before the wait or while it waits, does not end it
   // with delivery_unconfirmed.
   it("after: unconfirmed ends the wait", async (t) => {
@@ -614,37 +650,63 @@ describe("the launcher's account (4.8, 4.14)", () => {
 
 describe("turn_started_at (4.14 结束)", () => {
   // Fails if a delivery's turn start is not set by the first turn start after it was handed
-  // over, is moved by a later one, or is set by a read (msg.get) that is no turn start.
-  it("set once, by the first turn start", async (t) => {
+  // over (or by its recipient reading it), or is moved by a later one.
+  it("set once, by the first turn start or a read", async (t) => {
     const w = await world(t);
     const bot = await w.seat("bot");
     const orch = await w.seat("orch");
     const send = async () =>
       ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const turnStart = (id: string) => w.store.messaging.delivery(id, "bot")?.turnStartedAt;
     const taken = await send();
-    assert.equal(w.store.messaging.delivery(taken, "bot")?.turnStartedAt, null);
+    assert.equal(turnStart(taken), null);
     ok(await bot.request("inbox.take", { at: "turn_start" }));
-    const at = w.store.messaging.delivery(taken, "bot")?.turnStartedAt;
+    const at = turnStart(taken);
     assert.ok(at !== null && at !== undefined, "a take's turn starts as it is taken");
     const read = await send();
     pushed(w, read, "turn", false);
     ok(await bot.request("msg.get", { message_id: read }));
-    assert.equal(w.store.messaging.delivery(read, "bot")?.stage, "confirmed");
-    assert.equal(w.store.messaging.delivery(read, "bot")?.turnStartedAt, null, "a read");
+    const readAt = turnStart(read);
+    assert.ok(readAt !== null && readAt !== undefined, "a read");
     await new Promise((r) => setTimeout(r, 5));
     ok(await report(bot, "idle"));
     ok(await report(bot, "working"));
-    const first = w.store.messaging.delivery(read, "bot")?.turnStartedAt;
-    assert.ok(first !== null && first !== undefined, "the turn after the read");
-    const readThenHook = await send();
-    pushed(w, readThenHook, "turn", true);
-    ok(await bot.request("msg.get", { message_id: readThenHook }));
+    assert.equal(turnStart(read), readAt, "not moved by the turn after it");
+    assert.equal(turnStart(taken), at, "not moved");
+  });
+
+  // Fails if, on a host that confirms, a delivery confirmed by its ack before any turn started
+  // does not get its turn start from the hook's turn:start, or from a read after the ack.
+  it("confirmed by an ack, then the hook's turn start or a read", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot", { push: [], take: ["now", "turn", "passive"], confirms: true });
+    const orch = await w.seat("orch");
+    const id = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))[
+      "id"
+    ] as string;
+    raw(w.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 1,
+           handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    ok(await bot.request("inbox.ack", { ids: [id], stage: "confirmed" }));
+    assert.equal(w.store.messaging.delivery(id, "bot")?.turnStartedAt, null);
     ok(await bot.request("seat.report", { seq: ++seq, observed: { turn: "start" } }));
-    assert.ok(
-      w.store.messaging.delivery(readThenHook, "bot")?.turnStartedAt,
-      "the hook's turn start after the read",
-    );
-    assert.equal(w.store.messaging.delivery(taken, "bot")?.turnStartedAt, at, "not moved");
+    assert.ok(w.store.messaging.delivery(id, "bot")?.turnStartedAt);
+    // Confirmed by its ack, then read by its recipient: the read counts.
+    const acked = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "y" }))[
+      "id"
+    ] as string;
+    raw(w.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 1,
+           handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), acked);
+    ok(await bot.request("inbox.ack", { ids: [acked], stage: "confirmed" }));
+    ok(await bot.request("msg.get", { message_id: acked }));
+    assert.ok(w.store.messaging.delivery(acked, "bot")?.turnStartedAt, "read after its ack");
   });
 });
 
@@ -756,18 +818,26 @@ describe("seat.wait's history (4.14)", () => {
 });
 
 describe("the order of computations (4.14)", () => {
-  // Fails if a read computed while a change was waiting its turn hides that change from the
-  // followers (they hear of what was last sent to them, not of what was last computed).
-  it("a read does not hide a change from followers", async (t) => {
+  /**
+   * A Status over a world with seat bot (a harness), whose live() can be held: `hold()` makes
+   * the next call wait until `release()`.
+   */
+  async function held(t: TestContext) {
     const w = await world(t);
     const bot = await w.seat("bot");
-    let open: () => void = () => {};
-    let gate: Promise<void> = Promise.resolve();
+    let next: Promise<void> | null = null;
+    let release: () => void = () => {};
+    let entered = false;
     const status = new Status({
       store: w.store,
       states: w.local.states as States,
       live: async () => {
-        await gate;
+        const gate = next;
+        next = null;
+        if (gate !== null) {
+          entered = true;
+          await gate;
+        }
         return true;
       },
       connected: () => false,
@@ -775,8 +845,31 @@ describe("the order of computations (4.14)", () => {
       declared: () => [],
     });
     t.after(() => status.stop());
+    const hold = () => {
+      next = new Promise((resolve) => {
+        release = resolve;
+      });
+    };
+    const get = status.handlers().find(([op]) => op === "status.get")?.[1] as (
+      ctx: RequestContext,
+    ) => Promise<unknown>;
+    const read = () =>
+      get({
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "g", op: "status.get", frame: { seat: "bot" } },
+      } as unknown as RequestContext);
+    return { w, bot, status, hold, release: () => release(), read, entered: () => entered };
+  }
+
+  // Fails if a read computed after a change, while the change's own computation waits behind
+  // it, hides the change from the followers (they must hear of what was last sent to them, not
+  // of what was last computed).
+  it("a read does not hide a change from followers", async (t) => {
+    const h = await held(t);
+    ok(await report(h.bot, "idle"));
     const seen: string[] = [];
-    await status.streams()[0]?.[1].open(
+    await h.status.streams()[0]?.[1].open(
       {
         conn: {} as Conn,
         caller: { kind: "operator", line: "default" },
@@ -790,21 +883,36 @@ describe("the order of computations (4.14)", () => {
         onLost: () => {},
       } as unknown as Stream,
     );
-    gate = new Promise((resolve) => {
-      open = resolve;
+    await until(() => seen.length === 1);
+    // Read A waits in live(); read B queues behind it; then the change queues behind B.
+    h.hold();
+    const a = h.read();
+    const b = h.read();
+    ok(await report(h.bot, "working"));
+    h.release();
+    await Promise.all([a, b]);
+    await until(() => seen.length === 2, 2000);
+    assert.deepEqual(seen, ["idle", "working"]);
+  });
+
+  // Fails if Status.notice() (the current value for a new $sys.seat subscriber) computes beside
+  // the queue rather than in it.
+  it("notice() waits its turn in the queue", async (t) => {
+    const h = await held(t);
+    ok(await report(h.bot, "working"));
+    h.hold();
+    const a = h.read();
+    await until(() => h.entered());
+    let done = false;
+    const n = h.status.notice("default", "bot").then((v) => {
+      done = true;
+      return v;
     });
-    const get = status.handlers().find(([op]) => op === "status.get")?.[1] as (
-      ctx: RequestContext,
-    ) => Promise<unknown>;
-    const read = get({
-      conn: {} as Conn,
-      caller: { kind: "operator", line: "default" },
-      request: { id: "g", op: "status.get", frame: { seat: "bot" } },
-    } as unknown as RequestContext);
-    ok(await report(bot, "working"));
-    open();
-    await read;
-    await until(() => seen.includes("working"));
+    await settle();
+    assert.equal(done, false, "behind the held read");
+    h.release();
+    await a;
+    assert.equal((await n)?.state, "working");
   });
 
   // Fails if a notice that cannot be sent keeps the waiters from hearing of the change.
@@ -857,5 +965,54 @@ describe("the order of computations (4.14)", () => {
     assert.equal(code(await orch.request("sub.add", { subject: "$sys.seat.bot" })), "internal");
     const list = ok(await orch.request("sub.list")) as unknown as { subject: string }[];
     assert.ok(!list.some((s) => s.subject === "$sys.seat.bot"), JSON.stringify(list));
+  });
+});
+
+describe("the clock of turn starts (4.14)", () => {
+  // Fails if a take's hand-over, a turn start Delivery is told of, or a read is recorded by the
+  // store's clock rather than the states' (seat.wait's `after` compares one clock).
+  it("the states' clock, for takes, turn starts and reads", async (t) => {
+    const w = await world(t);
+    await w.seat("bot");
+    const orch = await w.seat("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const fixed = Date.parse("2030-01-01T00:00:00.000Z");
+    const at = new Date(fixed).toISOString();
+    const messages = w.local.messages as NonNullable<typeof w.local.messages>;
+    const delivery = new Delivery({ store: w.store, messages, turnClock: () => fixed });
+    t.after(() => delivery.stop());
+    const taken = await send();
+    const take = delivery.handlers().find(([op]) => op === "inbox.take")?.[1] as (
+      ctx: RequestContext,
+    ) => Promise<Written>;
+    const instance = w.store.identities.seat("default", "bot")?.instance?.instance;
+    const written = await take({
+      conn: { socket: new EventEmitter() } as unknown as Conn,
+      caller: { kind: "seat", line: "default", name: "bot", instance },
+      request: { id: "t", op: "inbox.take", frame: { at: "turn_start" } },
+    } as unknown as RequestContext);
+    written.written(true);
+    assert.equal(w.store.messaging.delivery(taken, "bot")?.turnStartedAt, at, "a take");
+    const pushedOne = await send();
+    pushed(w, pushedOne, "turn", true);
+    delivery.turnStarted("default", "bot");
+    assert.equal(w.store.messaging.delivery(pushedOne, "bot")?.turnStartedAt, at, "turnStarted");
+    const read = await send();
+    const queries = new Queries({
+      store: w.store,
+      rules: DEFAULT_RULES_SOURCE,
+      sync: () => {},
+      turnClock: () => fixed,
+    });
+    const get = queries.handlers().find(([op]) => op === "msg.get")?.[1] as (
+      ctx: RequestContext,
+    ) => unknown;
+    get({
+      conn: {} as Conn,
+      caller: { kind: "seat", line: "default", name: "bot", instance },
+      request: { id: "g", op: "msg.get", frame: { message_id: read } },
+    } as unknown as RequestContext);
+    assert.equal(w.store.messaging.delivery(read, "bot")?.turnStartedAt, at, "a read");
   });
 });

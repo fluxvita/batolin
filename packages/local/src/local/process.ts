@@ -125,6 +125,9 @@ export class LocalProcess {
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
+            ...(this.states === null
+              ? {}
+              : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     this.delivery =
       store === null || messages === null
@@ -134,6 +137,9 @@ export class LocalProcess {
             messages,
             ...(extra.truncateBytes === undefined ? {} : { truncateBytes: extra.truncateBytes }),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(this.states === null
+              ? {}
+              : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     const delivery = this.delivery;
     const states = this.states;

@@ -204,6 +204,17 @@ const TURN_STARTED_AT = `
   ALTER TABLE deliveries ADD COLUMN turn_started_at TEXT;
 `;
 
+/**
+ * Deliveries finished before turn_started_at was recorded: their turn start is taken to be their
+ * hand-over, or for one read without being handed over, its last change (the read). Both are
+ * before this process, so seat.wait's `after` answers not_found for them, rather than counting
+ * from a turn start recorded later or waiting for one that will not come.
+ */
+const TURN_STARTED_BACKFILL = `
+  UPDATE deliveries SET turn_started_at = coalesce(handed_at, updated)
+    WHERE turn_started_at IS NULL AND (stage = 'confirmed' OR turn_seen = 1);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -322,7 +333,11 @@ export const MIGRATIONS: readonly string[] = [
   DELIVERY,
   TURN_BOUNDARIES,
   TURN_STARTED_AT,
+  TURN_STARTED_BACKFILL,
 ];
+
+/** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
+export const TURN_STARTED_BACKFILL_INDEX = MIGRATIONS.indexOf(TURN_STARTED_BACKFILL);
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */
 export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(

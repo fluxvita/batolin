@@ -48,6 +48,11 @@ export interface QueriesOptions {
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
   now?: () => number;
+  /**
+   * The clock a read is recorded by as a turn start (States.clock: seat.wait's `after` compares
+   * one clock). Default `now`.
+   */
+  turnClock?: () => number;
 }
 
 type Sight = "full" | "envelope" | "foreign" | "none";
@@ -114,8 +119,15 @@ export class Queries {
   /** Marks the seat's delivery of `message` confirmed, with its run log entry. */
   private confirm(message: StoredMessage, seat: string): void {
     const d = this.o.store.messaging.delivery(message.id, seat);
-    if (d === null || d.stage === "confirmed") return;
+    if (d === null) return;
     const store = this.o.store;
+    // Read by its recipient: a turn start for seat.wait's `after` (4.14), confirmed or not.
+    store.messaging.markRead(
+      message.id,
+      seat,
+      new Date((this.o.turnClock ?? this.now)()).toISOString(),
+    );
+    if (d.stage === "confirmed") return;
     store.transaction(() => {
       store.messaging.setStage(message.id, seat, "confirmed");
       store.appendEvent({

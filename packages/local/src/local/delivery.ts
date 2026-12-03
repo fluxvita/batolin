@@ -87,6 +87,11 @@ export interface DeliveryOptions {
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes?: () => number;
   now?: () => number;
+  /**
+   * The clock turn starts are recorded by: the seats' states' (States.clock), so seat.wait's
+   * `after` compares one clock. Default `now`.
+   */
+  turnClock?: () => number;
 }
 
 type Key = string;
@@ -172,7 +177,12 @@ export class Delivery {
    * path; a take's are finished at once) is finished.
    */
   turnStarted(line: string, seat: string): void {
-    this.o.store.messaging.markTurnSeen(line, seat);
+    this.o.store.messaging.markTurnSeen(line, seat, this.turnAt());
+  }
+
+  /** Now on the clock turn starts are recorded by. */
+  private turnAt(): string {
+    return new Date((this.o.turnClock ?? this.now)()).toISOString();
   }
 
   // ---- forming batches ----
@@ -352,7 +362,7 @@ export class Delivery {
     const store = this.o.store;
     const ts = new Date(this.now()).toISOString();
     store.transaction(() => {
-      const changed = store.messaging.markHanded(handed, awaitsAck, true);
+      const changed = store.messaging.markHanded(handed, awaitsAck, this.turnAt());
       for (const h of changed) {
         const m = store.getMessage(h.messageId);
         store.appendEvent({
