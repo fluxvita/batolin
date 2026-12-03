@@ -844,7 +844,7 @@ flowchart LR
 
 - 上报方按（实例，种类）区分：适配器是一种，席位自己的连接（hook、harness、命令行）是另一种。序号是上报方观察到的时刻，跨连接也能比较；同一种上报方只采信序号更大的，不同种类的上报合在一起用。
 - 没有宿主会话的席位（自己接入的 harness）报 `state`，即它自己判断的状态。
-- 由适配器负责的实例，状态由本机进程按 4.11 从原始观察合成，不接受 `state`。适配器报 `observed: {host_status, host_state}`（宿主会话列表里的原值，后台会话才有 `host_state`）；席位自己的连接只能报 `observed: {background_tasks, turn, permission_mode}`（还在跑的后台任务数、`start` 或 `end`、hook 收到的权限模式），不能报 `push` 能力。会话自己的命令行也是席位自己的连接，同样受这条限制（护栏）。
+- 由适配器负责的实例，状态由本机进程按 4.11 从原始观察合成，不接受 `state`。适配器报 `observed: {host_status, host_state}`（宿主会话列表里的原值，后台会话才有 `host_state`；宿主没给出状态时两者都可以不带，按没给出状态处理，合成为 `unknown`）；席位自己的连接只能报 `observed: {background_tasks, turn, permission_mode}`（还在跑的后台任务数、`start` 或 `end`、hook 收到的权限模式），不能报 `push` 能力。会话自己的命令行也是席位自己的连接，同样受这条限制（护栏）。
 - 席位是否处于跳过确认的模式（4.11）由本机进程判断：看声明的 `start`、hook 报的 `permission_mode`、第一次推送后是否立刻变成 `blocked`。认定之后由本机进程把 `push` 降掉。
 - 适配器断开时，它报过的宿主状态作废，席位的状态变为 `unknown`，直到适配器重新连上并上报；席位自己报的仍然记下。
 
