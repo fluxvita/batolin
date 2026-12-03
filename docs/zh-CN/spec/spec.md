@@ -769,7 +769,7 @@ flowchart LR
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
-| `inbox.ack` | S、A | `ids`；`stage`：`confirmed` 或 `failed`；`failed` 时带 `reason` | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它所接的实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
+| `inbox.ack` | S、A | `ids`；`stage`：`confirmed` 或 `failed`；`failed` 时带 `reason`；A 另带 `line`、`seat`、`instance`（必填，照抄 `deliver` 事件里的），指明是哪个实例的投递：同一条消息可能同时投给这个适配器负责的几个席位 | `{unknown}`：`ids` 里找不到的（已过期清掉、不存在、不是调用方这个席位收件的投递；适配器调用时，不是它指明的那个实例的投递），其余照常处理；状态怎么转换见「收件的各步」 | 4.6 |
 | `sub.add` | S | `subject`；可选 `fallback` | `{seat, subject, fallback, static}` | 4.4 |
 | `sub.remove` | S | `subject` | — | 4.4 |
 | `sub.list` | S、U、O | 可选 `seat` | `[{seat, subject, fallback, static}]` | 4.4 |
