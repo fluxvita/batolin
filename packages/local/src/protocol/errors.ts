@@ -16,6 +16,7 @@ export const ERROR_CODES = [
   "limit_reached",
   "timeout",
   "delivery_failed",
+  "delivery_unconfirmed",
   "internal",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

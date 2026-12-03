@@ -196,6 +196,14 @@ const TURN_BOUNDARIES = `
   ALTER TABLE deliveries ADD COLUMN idle_after INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * When a turn first started after a delivery was handed over (4.14 "结束"'s rule, also on a host
+ * that can confirm): seat.wait's `after` compares the seat's states from this moment on.
+ */
+const TURN_STARTED_AT = `
+  ALTER TABLE deliveries ADD COLUMN turn_started_at TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -313,6 +321,7 @@ export const MIGRATIONS: readonly string[] = [
   MESSAGES_BY_TIME,
   DELIVERY,
   TURN_BOUNDARIES,
+  TURN_STARTED_AT,
 ];
 
 /** The index of EVENTS_FILE_AND_OPTIONAL_LINE in MIGRATIONS (tests build the store before it). */

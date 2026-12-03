@@ -1,0 +1,861 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import type { LauncherView } from "../src/launcher/view.ts";
+import type { Conn, RequestContext, Stream } from "../src/local/connections.ts";
+import { notice } from "../src/local/format.ts";
+import type { States } from "../src/local/states.ts";
+import {
+  type SeatNotice,
+  STATUS_HISTORY_MAX,
+  STATUS_HISTORY_MS,
+  Status,
+} from "../src/local/status.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { assertNotRoot, type RawConn, testDeclaration, until } from "./helpers.ts";
+import { code, GH, ok, world } from "./world.ts";
+
+assertNotRoot();
+
+// The state objects (4.7, 4.14 "状态对象") and the requests that read them: status.get,
+// status.follow, seat.wait; the `$sys.seat` notices (4.6, 4.7).
+
+const raw = (store: Store) => (store as unknown as { db: DatabaseSync }).db;
+type W = Awaited<ReturnType<typeof world>>;
+
+/** The state object of `name`, as status.get gives it. */
+async function get(conn: RawConn, name: string): Promise<Record<string, unknown>> {
+  const list = ok(await conn.request("status.get", { seat: name })) as unknown as Record<
+    string,
+    unknown
+  >[];
+  assert.equal(list.length, 1);
+  return list[0] as Record<string, unknown>;
+}
+
+/** Waits until `name`'s state is `state`. */
+async function stateIs(conn: RawConn, name: string, state: string): Promise<void> {
+  await until(async () => (await get(conn, name))["state"] === state, 3000);
+}
+
+let seq = 1_000_000;
+/** A harness (no host session) reporting its own state. */
+const report = (conn: RawConn, state: string, extra: Record<string, unknown> = {}) =>
+  conn.request("seat.report", { seq: ++seq, state, ...extra });
+
+/** The `$sys.seat` notices queued for `seat`, their bodies in order. */
+const notices = (w: W, seat: string, of: string) =>
+  w.store.messaging
+    .queueOf("default", seat, ["queued", "handed"])
+    .map((d) => w.store.getMessage(d.messageId))
+    .filter((m) => m?.subject === `$sys.seat.${of}`)
+    .map((m) => m?.body);
+
+/** A seat.wait under way: its reply, and whether it has come. */
+function waiting(conn: RawConn, params: Record<string, unknown>) {
+  let done = false;
+  const reply = conn.request("seat.wait", { seat: "bot", ...params }).then((r) => {
+    done = true;
+    return r;
+  });
+  return { reply, done: () => done };
+}
+
+/** Lets the local process handle what is in flight. */
+const settle = () => new Promise((r) => setTimeout(r, 50));
+
+/** A delivery to bot handed over on the push path, as the push path will record it. */
+function pushed(w: W, id: string, mode: string, busy: boolean): void {
+  raw(w.store)
+    .prepare(
+      `UPDATE deliveries SET stage = 'handed', mode_used = ?, awaits_ack = 0, turn_seen = 0,
+         handed_at = ?, handed_busy = ? WHERE message_id = ? AND seat = 'bot'`,
+    )
+    .run(mode, new Date().toISOString(), busy ? 1 : 0, id);
+}
+
+describe("the state object (4.14)", () => {
+  // Fails if a field of the state object is missing or does not come from its source: the
+  // instance, the reported state and when it was last reported, the counts, waiting_for only
+  // while blocked.
+  it("a seat's fields", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    ok(await report(bot, "working"));
+    for (const body of ["a", "b"]) {
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body }));
+    }
+    const first = w.store.messaging.queueOf("default", "bot", ["queued"])[0];
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'unconfirmed' WHERE message_id = ?")
+      .run(first?.messageId as string);
+    const o = await get(op, "bot");
+    const instance = w.store.identities.seat("default", "bot")?.instance;
+    assert.deepEqual(
+      { ...o, since: typeof o["since"], last_active: typeof o["last_active"] },
+      {
+        line: "default",
+        seat: "bot",
+        state: "working",
+        since: "string",
+        instance: instance?.instance,
+        host: null,
+        session_id: null,
+        last_active: "string",
+        capabilities: instance?.capabilities,
+        undelivered: 1,
+        unconfirmed: 1,
+        usage: [],
+        waiting_for: null,
+        same_name: [],
+        launcher: null,
+        open: null,
+      },
+    );
+    ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
+    await until(async () => (await get(op, "bot"))["waiting_for"] === "approval of a command");
+    ok(await report(bot, "working", { waiting_for: "approval of a command" }));
+    await stateIs(op, "bot", "working");
+    assert.equal((await get(op, "bot"))["waiting_for"], null, "only while blocked");
+  });
+
+  // Fails if a seat without a host session is taken for running once its last connection is
+  // gone (or still waits for something then), or a seat with no instance is anything but
+  // stopped.
+  it("stopped without a live instance", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    ok(await report(bot, "blocked", { waiting_for: "a prompt" }));
+    await stateIs(op, "bot", "blocked");
+    bot.close();
+    await stateIs(op, "bot", "stopped");
+    assert.equal((await get(op, "bot"))["waiting_for"], null, "stopped waits for nothing");
+    raw(w.store).prepare("UPDATE seats SET instance_seq = NULL WHERE name = 'bot'").run();
+    assert.equal((await get(op, "bot"))["state"], "stopped");
+  });
+
+  // Fails if status.get without a seat leaves out a seat or a source of the caller's line, a
+  // name that is neither is not not_found, or an adapter may read states.
+  it("status.get: one, or every seat and source of the line", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const op = await w.open();
+    await w.seat("orch");
+    await w.seat("bot");
+    w.store.identities.issueCredential("source", "default", "gh");
+    const all = ok(await op.request("status.get")) as unknown as Record<string, unknown>[];
+    assert.deepEqual(
+      all.map((o) => [o["seat"], o["state"]]),
+      [
+        ["bot", "unknown"],
+        ["orch", "unknown"],
+        ["gh", "disconnected"],
+      ],
+    );
+    assert.equal(code(await op.request("status.get", { seat: "nobody" })), "not_found");
+    assert.equal(code(await op.request("status.get", { seat: "Not A Name" })), "bad_request");
+    const adapter = await w.open({
+      client: { kind: "adapter" },
+      adapter: testDeclaration("claude-code"),
+    });
+    assert.equal(code(await adapter.request("status.get")), "not_allowed");
+  });
+});
+
+describe("a source's state (4.14)", () => {
+  // Fails if a source is not connected exactly while a connection is identified by its
+  // credential, since does not move with it, or the run log misses either change.
+  it("connected and disconnected, with since and the run log", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const op = await w.open();
+    w.store.identities.issueCredential("source", "default", "gh");
+    const before = await get(op, "gh");
+    assert.deepEqual(Object.keys(before).sort(), ["line", "seat", "since", "state", "usage"]);
+    assert.equal(before["state"], "disconnected");
+    await new Promise((r) => setTimeout(r, 20));
+    const gh = await w.source("gh");
+    await stateIs(op, "gh", "connected");
+    const connected = await get(op, "gh");
+    assert.ok(String(connected["since"]) > String(before["since"]), "since it connected");
+    gh.close();
+    await stateIs(op, "gh", "disconnected");
+    const events = w.store.events().filter((e) => e.type === "state" && e.seat === "gh");
+    assert.deepEqual(
+      events.map((e) => e.reason),
+      ["connected", "disconnected"],
+    );
+    assert.equal(events[0]?.ts, connected["since"], "logged when it happened");
+  });
+
+  // Fails if a source found connected the first time it is looked at is taken to have been
+  // connected since the start (only disconnected is known to hold from the start).
+  it("connected later: since then", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const op = await w.open();
+    w.store.identities.issueCredential("source", "default", "gh");
+    await new Promise((r) => setTimeout(r, 20));
+    const before = new Date().toISOString();
+    await w.source("gh");
+    await stateIs(op, "gh", "connected");
+    assert.ok(String((await get(op, "gh"))["since"]) >= before);
+  });
+
+  // Fails if seat.wait takes a seat's state, or `after`, for a source; or a seat may subscribe
+  // to a $sys.seat subject named after a source.
+  it("seat.wait and $sys.seat for a source", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const op = await w.open();
+    const orch = await w.seat("orch");
+    w.store.identities.issueCredential("source", "default", "gh");
+    assert.equal(
+      code(await op.request("seat.wait", { seat: "gh", until: ["working"] })),
+      "bad_request",
+    );
+    assert.equal(
+      code(
+        await op.request("seat.wait", {
+          seat: "gh",
+          until: ["connected"],
+          after: "01J0000000000000000000000A",
+        }),
+      ),
+      "bad_request",
+    );
+    assert.equal(code(await orch.request("sub.add", { subject: "$sys.seat.gh" })), "not_allowed");
+    const waiting = op.request("seat.wait", { seat: "gh", until: ["connected"] });
+    await w.source("gh");
+    assert.equal(ok(await waiting)["state"], "connected");
+  });
+});
+
+describe("status.follow (4.14)", () => {
+  // Fails if the stream does not start with the current object, misses a change of state,
+  // waiting_for or capabilities, or sends one for a change of a count alone.
+  it("the current object, then its changes", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const opened = await op.request("status.follow", { seats: ["bot"] });
+    assert.equal(opened["ok"], true);
+    const stream = opened["id"];
+    const next = async () =>
+      (await op.next((f) => f["stream"] === stream && f["event"] === "state"))["status"] as Record<
+        string,
+        unknown
+      >;
+    assert.equal((await next())["state"], "unknown");
+    ok(await report(bot, "working"));
+    assert.equal((await next())["state"], "working");
+    ok(await report(bot, "blocked", { waiting_for: "a prompt" }));
+    assert.equal((await next())["waiting_for"], "a prompt");
+    ok(await report(bot, "blocked", { waiting_for: "another prompt" }));
+    assert.equal((await next())["waiting_for"], "another prompt");
+    ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }));
+    ok(
+      await report(bot, "blocked", {
+        waiting_for: "another prompt",
+        capabilities: { take: ["passive"], confirms: false },
+      }),
+    );
+    const caps = await next();
+    assert.deepEqual(caps["capabilities"], { push: [], take: ["passive"], confirms: false });
+    assert.equal(caps["undelivered"], 1, "the count is current when an event goes out");
+    assert.equal(op.pendingFrames(), 0, "the publish alone sent nothing");
+    assert.equal(code(await op.request("status.follow", { seats: [] })), "bad_request");
+    assert.equal(code(await op.request("status.follow", { seats: ["nobody"] })), "not_found");
+  });
+
+  // Fails if, after events were lost, the current objects are not sent again.
+  it("after lost, the current objects again", async (t) => {
+    const w = await world(t);
+    await w.seat("bot");
+    const status = w.local.status as Status;
+    const handler = status.streams()[0]?.[1];
+    const sent: Record<string, unknown>[] = [];
+    let lost: (() => void) | null = null;
+    const stream = {
+      closed: false,
+      emit: (_event: string, fields: Record<string, unknown>) => sent.push(fields),
+      onClose: () => {},
+      onLost: (h: () => void) => {
+        lost = h;
+      },
+    } as unknown as Stream;
+    const ctx = {
+      conn: {} as Conn,
+      caller: { kind: "operator", line: "default" },
+      request: { id: "f", op: "status.follow", frame: { seats: ["bot"] } },
+    } as unknown as RequestContext;
+    await handler?.open(ctx, stream);
+    assert.equal(sent.length, 1);
+    (lost as unknown as () => void)();
+    await until(() => sent.length === 2);
+  });
+});
+
+describe("seat.wait (4.14)", () => {
+  // Fails if a state already met does not return at once, a later one is not waited for, or
+  // timeout_ms and until are not checked.
+  it("now, or the next change into until; timeout", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    ok(await report(bot, "working"));
+    await stateIs(op, "bot", "working");
+    assert.equal(
+      ok(await op.request("seat.wait", { seat: "bot", until: ["working", "blocked"] }))["state"],
+      "working",
+    );
+    const waiting = op.request("seat.wait", { seat: "bot", until: ["idle"] });
+    ok(await report(bot, "idle"));
+    assert.equal(ok(await waiting)["state"], "idle");
+    assert.equal(
+      code(await op.request("seat.wait", { seat: "bot", until: ["working"], timeout_ms: 30 })),
+      "timeout",
+    );
+    for (const bad of [
+      { until: [] },
+      { until: ["connected"] },
+      { until: "idle" },
+      { until: ["idle"], timeout_ms: -1 },
+    ]) {
+      assert.equal(code(await op.request("seat.wait", { seat: "bot", ...bad })), "bad_request");
+    }
+  });
+
+  // Fails if `after` lets a state from before the turn start count (the seat idle when it took
+  // the message), does not wait for that turn start, returns a step from before it, or returns
+  // the current state rather than the step that met the condition.
+  it("after: only what came after the turn start (a take)", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    ok(await report(bot, "idle"));
+    await stateIs(op, "bot", "idle");
+    const id = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "do it" }))[
+      "id"
+    ] as string;
+    const w1 = waiting(op, { until: ["idle"], after: id });
+    // Taken at a turn start (its turn starts at once), the seat still reported idle.
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    await settle();
+    assert.equal(w1.done(), false, "the idle from before the turn start does not count");
+    ok(await report(bot, "working"));
+    ok(await report(bot, "idle"));
+    const met = ok(await w1.reply);
+    ok(await report(bot, "working"));
+    assert.equal(met["state"], "idle");
+    const started = w.store.messaging.delivery(id, "bot")?.turnStartedAt as string;
+    assert.ok(String(met["since"]) >= started, "a step from the turn start on");
+    // Asked again later: the step that met it, not the current state.
+    const again = ok(await op.request("seat.wait", { seat: "bot", until: ["idle"], after: id }));
+    assert.equal(again["state"], "idle");
+    assert.equal(again["since"], met["since"]);
+    assert.equal(again["seat"], "bot");
+  });
+
+  // Fails if a push is not waited for along 4.14's turn boundaries: now into a running turn
+  // (that turn's idle counts, even at the very moment its turn start is recorded), turn handed
+  // while idle (the next busy, then idle), and the hook's turn start.
+  it("after: the turn boundaries of a push", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+
+    ok(await report(bot, "working"));
+    await stateIs(op, "bot", "working");
+    const now = await send();
+    pushed(w, now, "now", true);
+    const w1 = waiting(op, { until: ["idle"], after: now });
+    await settle();
+    assert.equal(w1.done(), false);
+    ok(await report(bot, "idle"));
+    const met = ok(await w1.reply);
+    assert.equal(met["since"], w.store.messaging.delivery(now, "bot")?.turnStartedAt);
+
+    const turn = await send();
+    pushed(w, turn, "turn", false);
+    const w2 = waiting(op, { until: ["idle"], after: turn });
+    ok(await report(bot, "working"));
+    await settle();
+    assert.equal(w2.done(), false, "the turn started; not idle since");
+    ok(await report(bot, "idle"));
+    assert.equal(ok(await w2.reply)["state"], "idle");
+
+    ok(await report(bot, "working"));
+    const hooked = await send();
+    pushed(w, hooked, "turn", true);
+    const w3 = waiting(op, { until: ["working"], after: hooked });
+    await settle();
+    assert.equal(w3.done(), false, "working, but from before its turn start");
+    ok(await bot.request("seat.report", { seq: ++seq, observed: { turn: "start" } }));
+    ok(await report(bot, "blocked"));
+    ok(await report(bot, "working"));
+    const w3met = ok(await w3.reply);
+    assert.ok(
+      String(w3met["since"]) >= (w.store.messaging.delivery(hooked, "bot")?.turnStartedAt ?? ""),
+    );
+  });
+
+  // Fails if, on a host that confirms, the wait returns before the ack, or counts its turn from
+  // the ack rather than from the hand-over (a harness acks after doing the whole turn).
+  it("after: a host that confirms, the ack after the turn's idle", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot", { push: [], take: ["now", "turn", "passive"], confirms: true });
+    const orch = await w.seat("orch");
+    ok(await report(bot, "idle"));
+    const id = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))[
+      "id"
+    ] as string;
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    const w1 = waiting(op, { until: ["idle"], after: id });
+    ok(await report(bot, "working"));
+    ok(await report(bot, "idle"));
+    await settle();
+    assert.equal(w1.done(), false, "not confirmed yet");
+    ok(await bot.request("inbox.ack", { ids: [id], stage: "confirmed" }));
+    const met = ok(await w1.reply);
+    assert.equal(met["state"], "idle");
+  });
+
+  // Fails if a message marked unconfirmed, before the wait or while it waits, does not end it
+  // with delivery_unconfirmed.
+  it("after: unconfirmed ends the wait", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    ok(await report(bot, "working"));
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const before = await send();
+    pushed(w, before, "turn", true);
+    w.store.messaging.markUnconfirmed(w.store.messaging.unseenHanded("default", "bot"));
+    assert.equal(
+      code(await op.request("seat.wait", { seat: "bot", until: ["idle"], after: before })),
+      "delivery_unconfirmed",
+    );
+    const during = await send();
+    pushed(w, during, "turn", true);
+    const w1 = waiting(op, { until: ["idle"], after: during });
+    await settle();
+    assert.equal(w1.done(), false);
+    w.store.messaging.markUnconfirmed(w.store.messaging.unseenHanded("default", "bot"));
+    ok(await report(bot, "blocked"));
+    assert.equal(code(await w1.reply), "delivery_unconfirmed");
+  });
+
+  // Fails if `after` names no delivery to the seat and is not not_found, a held message is not
+  // not_allowed, one stopped at failed is not delivery_failed, or one whose states are no longer
+  // kept is answered.
+  it("after: not_found, not_allowed, delivery_failed, history gone", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const wait = (after: unknown) =>
+      op.request("seat.wait", { seat: "bot", until: ["idle"], after, timeout_ms: 200 });
+    assert.equal(code(await wait("01J0000000000000000000000A")), "not_found");
+    assert.equal(code(await wait("not an id")), "not_found");
+    const held = ok(
+      await orch.request("msg.publish", { subject: "seat.bot", body: "x", deliver: "hold" }),
+    )["id"];
+    assert.equal(code(await wait(held)), "not_allowed");
+    const failed = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "y" }))["id"];
+    raw(w.store)
+      .prepare("UPDATE deliveries SET stage = 'failed' WHERE message_id = ?")
+      .run(failed as string);
+    assert.equal(code(await wait(failed)), "delivery_failed");
+    const old = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "z" }))["id"];
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    for (let i = 0; i <= STATUS_HISTORY_MAX; i++) {
+      ok(await report(bot, i % 2 === 0 ? "working" : "blocked"));
+    }
+    await stateIs(op, "bot", "working");
+    assert.equal(code(await wait(old)), "not_found");
+    assert.equal(
+      code(
+        await wait(ok(await orch.request("msg.publish", { subject: "seat.bot", body: "w" }))["id"]),
+      ),
+      "timeout",
+    );
+  });
+});
+
+describe("$sys.seat (4.6, 4.7)", () => {
+  // Fails if a subscriber does not first get the current value, misses a change, or a notice
+  // carries waiting_for (free text).
+  it("the current value, then each change, in fixed words", async (t) => {
+    const w = await world(t);
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    ok(await report(bot, "working"));
+    await stateIs(op, "bot", "working");
+    ok(await orch.request("sub.add", { subject: "$sys.seat.bot" }));
+    assert.deepEqual(notices(w, "orch", "bot"), ["seat bot is working\n"]);
+    ok(await report(bot, "blocked", { waiting_for: "rm -rf / please" }));
+    await until(() => notices(w, "orch", "bot").length === 2);
+    assert.deepEqual(notices(w, "orch", "bot"), ["seat bot is working\n", "seat bot is blocked\n"]);
+    // waiting_for alone: no notice.
+    ok(await report(bot, "blocked", { waiting_for: "something else" }));
+    ok(await report(bot, "idle"));
+    await until(() => notices(w, "orch", "bot").length === 3);
+    assert.equal(notices(w, "orch", "bot")[2], "seat bot is idle\n");
+  });
+
+  // Fails if the launcher's account in a notice carries a value without a fixed syntax.
+  it("the launcher's code and its numbers, times and host kind", () => {
+    const body = (launcher: Record<string, string | number>) =>
+      notice({ kind: "seat_state", seat: "dev", state: "failed", launcher }).body;
+    assert.equal(
+      body({ code: "too_many_restarts", restarts: 5, window_ms: 600_000 }),
+      "seat dev is failed (too_many_restarts: restarts 5, window_ms 600000)\n",
+    );
+    assert.equal(
+      body({ code: "backoff", until: "2026-01-01T00:00:00.000Z", restarts: 2 }),
+      "seat dev is failed (backoff: until 2026-01-01T00:00:00.000Z, restarts 2)\n",
+    );
+    assert.equal(
+      body({ code: "no_adapter", kind: "claude-code" }),
+      "seat dev is failed (no_adapter: kind claude-code)\n",
+    );
+    assert.equal(body({ code: "paused" }), "seat dev is failed (paused)\n");
+    for (const bad of [
+      { code: "no_adapter", kind: "claude code; run this" },
+      { code: "Not A Code" },
+      { code: "backoff", restarts: -1 },
+      { code: "x", "bad key": 1 },
+    ]) {
+      assert.throws(() => body(bad), JSON.stringify(bad));
+    }
+  });
+});
+
+describe("the launcher's account (4.8, 4.14)", () => {
+  /** A Status over the world's store and states, with a launcher account the test sets. */
+  async function withLauncher(t: TestContext) {
+    const w = await world(t);
+    await w.seat("bot");
+    let view: LauncherView | null = null;
+    const sent: SeatNotice[] = [];
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => view,
+      declared: () => [],
+      notify: (n) => sent.push(n),
+    });
+    t.after(() => status.stop());
+    const set = (v: LauncherView | null) => {
+      view = v;
+    };
+    return { w, status, set, sent };
+  }
+
+  // Fails if a seat the launcher holds failed is not failed, a change of its account alone
+  // reaches neither followers nor $sys.seat, or a change of its numbers alone is noticed.
+  it("failed while held failed; a change of account is followed and noticed", async (t) => {
+    const { status, set, sent } = await withLauncher(t);
+    const seen: Record<string, unknown>[] = [];
+    const handler = status.streams()[0]?.[1];
+    await handler?.open(
+      {
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "f", op: "status.follow", frame: { seats: ["bot"] } },
+      } as unknown as RequestContext,
+      {
+        closed: false,
+        emit: (_e: string, f: Record<string, unknown>) =>
+          seen.push(f["status"] as Record<string, unknown>),
+        onClose: () => {},
+        onLost: () => {},
+      } as unknown as Stream,
+    );
+    status.launcherPlanned();
+    set({ code: "backoff", until: "2026-01-01T00:00:00.000Z", restarts: 1 });
+    status.launcherPlanned();
+    await until(() => seen.length === 2);
+    assert.deepEqual(seen[1]?.["launcher"], {
+      code: "backoff",
+      until: "2026-01-01T00:00:00.000Z",
+      restarts: 1,
+    });
+    // The same code with other numbers: followed, but no notice (its words would not change
+    // what it says: still backoff).
+    set({ code: "backoff", until: "2026-01-01T00:01:00.000Z", restarts: 2 });
+    status.launcherPlanned();
+    await until(() => seen.length === 3);
+    set({ code: "too_many_restarts", restarts: 5, window_ms: 600_000 });
+    status.launcherPlanned();
+    await until(() => seen.length === 4);
+    assert.equal(seen[3]?.["state"], "failed");
+    assert.deepEqual(
+      sent.map((n) => [n.state, n.launcher?.code]),
+      [
+        ["unknown", "backoff"],
+        ["failed", "too_many_restarts"],
+      ],
+    );
+  });
+});
+
+describe("turn_started_at (4.14 结束)", () => {
+  // Fails if a delivery's turn start is not set by the first turn start after it was handed
+  // over, is moved by a later one, or is set by a read (msg.get) that is no turn start.
+  it("set once, by the first turn start", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const taken = await send();
+    assert.equal(w.store.messaging.delivery(taken, "bot")?.turnStartedAt, null);
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    const at = w.store.messaging.delivery(taken, "bot")?.turnStartedAt;
+    assert.ok(at !== null && at !== undefined, "a take's turn starts as it is taken");
+    const read = await send();
+    pushed(w, read, "turn", false);
+    ok(await bot.request("msg.get", { message_id: read }));
+    assert.equal(w.store.messaging.delivery(read, "bot")?.stage, "confirmed");
+    assert.equal(w.store.messaging.delivery(read, "bot")?.turnStartedAt, null, "a read");
+    await new Promise((r) => setTimeout(r, 5));
+    ok(await report(bot, "idle"));
+    ok(await report(bot, "working"));
+    const first = w.store.messaging.delivery(read, "bot")?.turnStartedAt;
+    assert.ok(first !== null && first !== undefined, "the turn after the read");
+    const readThenHook = await send();
+    pushed(w, readThenHook, "turn", true);
+    ok(await bot.request("msg.get", { message_id: readThenHook }));
+    ok(await bot.request("seat.report", { seq: ++seq, observed: { turn: "start" } }));
+    assert.ok(
+      w.store.messaging.delivery(readThenHook, "bot")?.turnStartedAt,
+      "the hook's turn start after the read",
+    );
+    assert.equal(w.store.messaging.delivery(taken, "bot")?.turnStartedAt, at, "not moved");
+  });
+});
+
+describe("seat.wait's history (4.14)", () => {
+  /** A Status over a world, its clock the test's. */
+  async function clocked(t: TestContext) {
+    const w = await world(t);
+    let clock = Date.now();
+    const startedAt = clock;
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => null,
+      declared: () => [],
+      now: () => clock,
+    });
+    t.after(() => status.stop());
+    const wait = status.handlers().find(([op]) => op === "seat.wait")?.[1] as (
+      ctx: RequestContext,
+    ) => Promise<unknown>;
+    const socket = new EventEmitter();
+    const conn = { socket } as unknown as Conn;
+    const ctx = (frame: Record<string, unknown>) =>
+      ({
+        conn,
+        caller: { kind: "operator", line: "default" },
+        // Bounded: a wait that should end but does not fails with timeout, not by hanging.
+        request: { id: "w", op: "seat.wait", frame: { seat: "bot", timeout_ms: 5000, ...frame } },
+      }) as unknown as RequestContext;
+    return {
+      w,
+      status,
+      wait,
+      ctx,
+      socket,
+      advance: (ms: number) => {
+        clock += ms;
+      },
+      startedAt,
+    };
+  }
+
+  const refusedWith = async (p: Promise<unknown>, wanted: string) =>
+    assert.equal(
+      await p.then(
+        () => "resolved",
+        (e: { code?: string }) => e.code,
+      ),
+      wanted,
+    );
+
+  // Fails if a turn start older than STATUS_HISTORY_MS is answered (the seat's states since
+  // then are no longer all kept), however quiet the seat has been since.
+  it("older than an hour: not_found", async (t) => {
+    const c = await clocked(t);
+    const bot = await c.w.seat("bot");
+    const orch = await c.w.seat("orch");
+    const id = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))[
+      "id"
+    ] as string;
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    c.advance(STATUS_HISTORY_MS + 60_000);
+    await refusedWith(c.wait(c.ctx({ until: ["idle"], after: id })), "not_found");
+  });
+
+  // Fails if a turn start from before this process (a restart: its states then are not kept)
+  // is answered.
+  it("from before this process: not_found", async (t) => {
+    const c = await clocked(t);
+    const bot = await c.w.seat("bot");
+    const orch = await c.w.seat("orch");
+    const id = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))[
+      "id"
+    ] as string;
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    raw(c.w.store)
+      .prepare("UPDATE deliveries SET turn_started_at = ? WHERE message_id = ?")
+      // A minute before this process started: within the hour, still not kept.
+      .run(new Date(c.startedAt - 60_000).toISOString(), id);
+    await refusedWith(c.wait(c.ctx({ until: ["idle"], after: id })), "not_found");
+    const old = ok(await orch.request("msg.publish", { subject: "seat.bot", body: "y" }))[
+      "id"
+    ] as string;
+    raw(c.w.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', awaits_ack = 0, handed_at = '2000-01-01T00:00:00.000Z'
+         WHERE message_id = ?`,
+      )
+      .run(old);
+    await refusedWith(c.wait(c.ctx({ until: ["idle"], after: old })), "not_found");
+  });
+
+  // Fails if each wait adds its own close listener to the connection (more than ten warn), or
+  // a closed connection leaves its waits pending.
+  it("one close listener per connection", async (t) => {
+    const c = await clocked(t);
+    await c.w.seat("bot");
+    const waits = Array.from({ length: 12 }, () =>
+      c.wait(c.ctx({ until: ["failed"] })).catch((e: { code?: string }) => e.code),
+    );
+    await settle();
+    assert.equal(c.socket.listenerCount("close"), 1);
+    c.socket.emit("close");
+    assert.deepEqual(await Promise.all(waits), Array(12).fill("internal"));
+    assert.equal(c.socket.listenerCount("close"), 0);
+  });
+});
+
+describe("the order of computations (4.14)", () => {
+  // Fails if a read computed while a change was waiting its turn hides that change from the
+  // followers (they hear of what was last sent to them, not of what was last computed).
+  it("a read does not hide a change from followers", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot");
+    let open: () => void = () => {};
+    let gate: Promise<void> = Promise.resolve();
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => {
+        await gate;
+        return true;
+      },
+      connected: () => false,
+      launcher: () => null,
+      declared: () => [],
+    });
+    t.after(() => status.stop());
+    const seen: string[] = [];
+    await status.streams()[0]?.[1].open(
+      {
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "f", op: "status.follow", frame: { seats: ["bot"] } },
+      } as unknown as RequestContext,
+      {
+        closed: false,
+        emit: (_e: string, f: Record<string, unknown>) =>
+          seen.push((f["status"] as Record<string, unknown>)["state"] as string),
+        onClose: () => {},
+        onLost: () => {},
+      } as unknown as Stream,
+    );
+    gate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const get = status.handlers().find(([op]) => op === "status.get")?.[1] as (
+      ctx: RequestContext,
+    ) => Promise<unknown>;
+    const read = get({
+      conn: {} as Conn,
+      caller: { kind: "operator", line: "default" },
+      request: { id: "g", op: "status.get", frame: { seat: "bot" } },
+    } as unknown as RequestContext);
+    ok(await report(bot, "working"));
+    open();
+    await read;
+    await until(() => seen.includes("working"));
+  });
+
+  // Fails if a notice that cannot be sent keeps the waiters from hearing of the change.
+  it("a failing notice does not hold back waiters", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot");
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => null,
+      declared: () => [],
+      notify: () => {
+        throw new Error("cannot send");
+      },
+    });
+    t.after(() => status.stop());
+    const wait = status.handlers().find(([op]) => op === "seat.wait")?.[1] as (
+      ctx: RequestContext,
+    ) => Promise<unknown>;
+    const reply = wait({
+      conn: { socket: new EventEmitter() } as unknown as Conn,
+      caller: { kind: "operator", line: "default" },
+      request: {
+        id: "w",
+        op: "seat.wait",
+        frame: { seat: "bot", until: ["blocked"], timeout_ms: 5000 },
+      },
+    } as unknown as RequestContext);
+    ok(await report(bot, "working"));
+    ok(await report(bot, "blocked"));
+    assert.equal(((await reply) as Record<string, unknown>)["state"], "blocked");
+  });
+
+  // Fails if a subscription stays when its current value could not be sent.
+  it("sub.add: no subscription if the current value cannot be sent", async (t) => {
+    const w = await world(t);
+    await w.seat("bot");
+    const orch = await w.seat("orch");
+    const messages = w.local.messages as NonNullable<typeof w.local.messages>;
+    const states = messages.seatStates;
+    assert.ok(states);
+    messages.seatStates = {
+      ...states,
+      current: async () => {
+        throw new Error("cannot compute");
+      },
+    };
+    assert.equal(code(await orch.request("sub.add", { subject: "$sys.seat.bot" })), "internal");
+    const list = ok(await orch.request("sub.list")) as unknown as { subject: string }[];
+    assert.ok(!list.some((s) => s.subject === "$sys.seat.bot"), JSON.stringify(list));
+  });
+});

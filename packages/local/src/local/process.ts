@@ -36,6 +36,7 @@ import { Queries } from "./queries.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
+import { Status } from "./status.ts";
 import { Store } from "./store/store.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
@@ -64,6 +65,8 @@ export class LocalProcess {
   readonly states: States | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
+  /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
+  readonly status: Status | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -133,6 +136,32 @@ export class LocalProcess {
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
           });
     const delivery = this.delivery;
+    const states = this.states;
+    this.status =
+      store === null || states === null
+        ? null
+        : new Status({
+            store,
+            states,
+            live: (seat) => this.callers.live(seat),
+            connected: (kind, line, name) => this.callers.connected(kind, line, name),
+            launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
+            declared: (line) =>
+              (extra.config?.view().config?.seats ?? [])
+                .filter((d) => d.line === line)
+                .map((d) => d.name),
+            declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            notify: (n) => messages?.sendSeatState(n),
+          });
+    const status = this.status;
+    if (status !== null && messages !== null && store !== null) {
+      messages.seatStates = {
+        seats: (line) => status.seatNames(line),
+        isSource: (line, name) => store.identities.sourceExists(line, name),
+        current: (line, seat) => status.notice(line, seat),
+      };
+    }
+    extra.planned?.on(() => status?.launcherPlanned());
     this.cleanup =
       store === null || messages === null
         ? null
@@ -170,12 +199,18 @@ export class LocalProcess {
             store?.messaging.addHostTags(hello.adapter.host_tags ?? []);
             this.declarations.record(hello.adapter);
           }
+          // A seat without a host session, or a source, lives while it has a connection.
+          if (caller.kind === "seat" || caller.kind === "source")
+            this.status?.touch(caller.kind, caller.line, caller.name);
           return caller;
         },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") this.states?.adapterGone(conn.caller.host);
           this.callers.closed(conn);
+          const c = conn.caller;
+          if (c?.kind === "seat" || c?.kind === "source")
+            this.status?.touch(c.kind, c.line, c.name);
         },
         requests: new Map([
           ...this.callers.handlers(),
@@ -202,9 +237,14 @@ export class LocalProcess {
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
+          ...(this.status?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
-        streams: new Map([...(this.queries?.streams() ?? []), ...(extra.streams ?? [])]),
+        streams: new Map([
+          ...(this.queries?.streams() ?? []),
+          ...(this.status?.streams() ?? []),
+          ...(extra.streams ?? []),
+        ]),
       },
       extra.helloTimeoutMs === undefined ? {} : { helloTimeoutMs: extra.helloTimeoutMs },
     );
@@ -303,6 +343,7 @@ export class LocalProcess {
     this.launcher?.stop();
     this.cleanup?.stop();
     this.states?.stop();
+    this.status?.stop();
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     // The store closes first: a client finding no socket starts another local process, which
@@ -343,6 +384,8 @@ export interface Registry {
   usage: UsageLimits;
   /** What adapters declared in their hello (shared with the launcher's WakeSource). */
   declarations: AdapterDeclarations;
+  /** Fired after each of the launcher's plans (its accounts of the seats may have changed). */
+  planned: Signal;
   /** The seats' synthesized states (shared with the launcher's IdleSource). */
   states: States;
   /** config.json's retention (4.15). */
@@ -353,6 +396,26 @@ export interface Registry {
   config: ConfigStore;
   /** The launcher (4.8): started with the local process, stopped before the store closes. */
   launcher: Launcher;
+}
+
+/** Something that happened, for whoever listens. */
+export class Signal {
+  private readonly listeners = new Set<() => void>();
+
+  on(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  fire(): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
 }
 
 /**
@@ -444,7 +507,12 @@ export function openLauncher(
   stores: { config: ConfigStore; rules: RulesStore },
   log: (line: string) => void,
   adapters: AdapterPort = NO_ADAPTERS,
-  shared: { declarations: AdapterDeclarations; usage: UsageLimits; states?: States } = {
+  shared: {
+    declarations: AdapterDeclarations;
+    usage: UsageLimits;
+    states?: States;
+    planned?: Signal;
+  } = {
     declarations: new AdapterDeclarations(),
     usage: NO_USAGE_LIMITS,
   },
@@ -471,6 +539,7 @@ export function openLauncher(
     socket: paths.socket,
     env: process.env,
     log,
+    ...(shared.planned === undefined ? {} : { onPlanned: () => shared.planned?.fire() }),
   });
 }
 
@@ -497,6 +566,7 @@ export function localParts(
   | "declarations"
   | "usage"
   | "states"
+  | "planned"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -510,7 +580,7 @@ export function localParts(
       stores.config.view().config?.seats.find((d) => d.line === line && d.name === seat)?.start
         ?.permission_mode ?? null,
   });
-  const shared = { declarations, usage: NO_USAGE_LIMITS, states };
+  const shared = { declarations, usage: NO_USAGE_LIMITS, states, planned: new Signal() };
   launcher = openLauncher(paths, store, stores, log, adapters, shared);
   return { ...fileParts(stores), launcher, ...shared };
 }

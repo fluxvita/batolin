@@ -126,11 +126,11 @@ describe("the hook against a real local process", () => {
     assert.equal(sb.localPidOrNull(), null);
   });
 
-  // seat.report (the hook's `observed`: turn start and end, permission mode, background tasks,
-  // and the `take` capability) is not served yet: the local process answers unknown_op, which
-  // the hook ignores; once it is served, this checks the report reached the seat's state.
+  // The hook's turn start and end alone do not make a state: an instance with a host session
+  // is synthesized from its adapter's host_status (4.11), unknown without one. This checks the
+  // hook's reports once an adapter reports beside it.
   it("seat.report: the turn start and end reach the seat's state", {
-    todo: "the local process serves seat.report and status.get",
+    todo: "needs the adapter's host_status reports beside the hook's",
   }, async (t) => {
     const { w, env } = await instance(t);
     await hook("UserPromptSubmit", env, w.sb.home);

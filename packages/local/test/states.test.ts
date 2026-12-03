@@ -17,7 +17,6 @@ assertNotRoot();
 // take that expires, push turned off for a seat that skips confirmation.
 
 const raw = (store: Store) => (store as unknown as { db: DatabaseSync }).db;
-const NONE: Capabilities = { push: [], take: [], confirms: false };
 const CC: Capabilities = { push: ["now", "turn"], take: ["passive"], confirms: false };
 
 /** A world with a seat `dev` whose instance is a Claude Code session, and a States on its store. */
@@ -91,9 +90,9 @@ async function pushed(
   raw(w.store)
     .prepare(
       `UPDATE deliveries SET stage = 'handed', mode_used = ?, awaits_ack = 0, turn_seen = 0,
-         handed_busy = ? WHERE message_id = ?`,
+         handed_at = ?, handed_busy = ? WHERE message_id = ?`,
     )
-    .run(options.mode, options.busy ? 1 : 0, id);
+    .run(options.mode, new Date().toISOString(), options.busy ? 1 : 0, id);
   return id;
 }
 
@@ -118,12 +117,7 @@ describe("seat.report (4.14)", () => {
     refused(() => s.report(s.own, { seq: 1, state: "idle" }), "not_allowed", /synthesized/);
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(
-      () => s.fromHook({ turn: "start" }, { capabilities: { ...NONE, push: ["now"] } }),
-      "not_allowed",
-      /cannot report push/,
-    );
-    refused(
-      () => s.fromHook({ turn: "start" }, { capabilities: { ...NONE, take: ["hold"] } }),
+      () => s.fromHook({ turn: "start" }, { capabilities: { take: ["hold"] } }),
       "bad_request",
       /"hold"/,
     );
@@ -250,26 +244,109 @@ describe("seat.report (4.14)", () => {
     assert.deepEqual(seen, [null, "approval of a shell command", null, "a permission prompt"]);
   });
 
-  // Fails if push is taken from anyone but the adapter, take from anyone but the taker, or
-  // confirms from a seat's own connection when the instance has a host session.
-  it("push from the adapter, take from the taker, each replaced whole", async (t) => {
+  // Fails if, with both kinds of reporter giving waiting_for, the adapter's wins over the seat's
+  // own.
+  it("waiting_for: the seat's own first", async (t) => {
     const s = await setup(t);
-    s.fromAdapter("idle", {});
-    const caps = () => s.w.store.identities.instance(s.instance.seq)?.capabilities;
+    s.fromHook({}, { waiting_for: "approval of a shell command" });
+    s.fromAdapter("waiting", {});
     s.report(s.adapter, {
       seq: 99_000,
       line: "default",
       seat: "dev",
       instance: s.instance.instance,
-      observed: { host_status: "idle" },
-      capabilities: { push: ["now"], take: ["now", "turn", "passive"], confirms: true },
+      observed: { host_status: "waiting" },
+      waiting_for: "a permission prompt",
     });
+    assert.equal(s.states.view("default", "dev")?.waitingFor, "approval of a shell command");
+  });
+
+  // Fails if a change of waiting_for alone, the state staying the same, writes a state entry
+  // to the run log.
+  it("waiting_for alone changing writes no state entry", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("waiting");
+    s.fromHook({}, { waiting_for: "approval of a shell command" });
+    s.fromAdapter("waiting");
+    s.fromHook({}, { waiting_for: "a permission prompt" });
+    s.fromAdapter("waiting");
+    const states = s.w.store
+      .events()
+      .filter((e) => e.type === "state" && e.seat === "dev")
+      .map((e) => e.reason);
+    assert.deepEqual(states, ["blocked"]);
+  });
+
+  // Fails if a reporter may report an item that is not its own (push and confirms are the
+  // adapter's; take is the taker's; confirms a seat's own connection reports only without a
+  // host session), a report naming no item is taken, or an item reported is not replaced whole
+  // while the others stay.
+  it("each reporter its own items, each replaced whole", async (t) => {
+    const s = await setup(t);
+    const caps = () => s.w.store.identities.instance(s.instance.seq)?.capabilities;
+    const fromAdapter = (capabilities: unknown) =>
+      s.report(s.adapter, {
+        seq: Date.now(),
+        line: "default",
+        seat: "dev",
+        instance: s.instance.instance,
+        observed: { host_status: "idle" },
+        capabilities,
+      });
+    const refused = (fn: () => unknown, codeWanted: string, message: RegExp) =>
+      assert.throws(fn, (e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        return err.code === codeWanted && message.test(err.message ?? "");
+      });
+    fromAdapter({ push: ["now"], confirms: true });
     assert.deepEqual(caps(), { push: ["now"], take: ["passive"], confirms: true });
-    s.fromHook(
-      { turn: "start" },
-      { capabilities: { push: [], take: ["turn", "passive"], confirms: false } },
-    );
+    refused(() => fromAdapter({ take: ["passive"] }), "not_allowed", /capabilities\.take/);
+    refused(() => fromAdapter({}), "bad_request", /names none/);
+    // The hook's report: take only, as the hook sends it.
+    s.fromHook({ turn: "start" }, { capabilities: { take: ["turn", "passive"] } });
     assert.deepEqual(caps(), { push: ["now"], take: ["turn", "passive"], confirms: true });
+    refused(
+      () => s.fromHook({ turn: "start" }, { capabilities: { push: ["now"] } }),
+      "not_allowed",
+      /capabilities\.push/,
+    );
+    refused(
+      () => s.fromHook({ turn: "start" }, { capabilities: { take: [], confirms: false } }),
+      "not_allowed",
+      /capabilities\.confirms/,
+    );
+    refused(() => s.fromHook({ turn: "start" }, { capabilities: {} }), "bad_request", /names none/);
+  });
+
+  // Fails if the hook's report with take only is refused (it would be lost whole: its turn
+  // start too).
+  it("the hook's turn start with take only takes effect", async (t) => {
+    const s = await setup(t);
+    const id = await pushed(s.w, { busy: true, mode: "turn" });
+    s.fromHook({ turn: "start" }, { capabilities: { take: ["passive"] } });
+    assert.ok(finished(s.w, id));
+  });
+
+  // Fails if a harness (no host session) may not report confirms with take, or may report push.
+  it("a harness: take and confirms", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot");
+    ok(
+      await bot.request("seat.report", {
+        seq: 1,
+        state: "idle",
+        capabilities: { take: ["passive"], confirms: true },
+      }),
+    );
+    assert.deepEqual(w.store.identities.seat("default", "bot")?.instance?.capabilities, {
+      push: [],
+      take: ["passive"],
+      confirms: true,
+    });
+    assert.equal(
+      code(await bot.request("seat.report", { seq: 2, state: "idle", capabilities: { push: [] } })),
+      "not_allowed",
+    );
   });
 });
 
@@ -404,6 +481,34 @@ describe("turn boundaries for pushed deliveries (4.14)", () => {
     assert.ok(!finished(s.w, id), "the turn it was pushed into ended: not its turn");
     s.fromAdapter("busy");
     assert.ok(finished(s.w, id));
+  });
+
+  // Fails if the turn start of a delivery is recorded at another moment than the step that
+  // made it (seat.wait's `after` compares the two: a millisecond apart, that step would not
+  // count).
+  it("a turn start is recorded at the step's own time", async (t) => {
+    const s = await setup(t);
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    s.fromAdapter("busy");
+    const id = await pushed(s.w, { busy: true, mode: "now" });
+    s.advance(7);
+    s.fromAdapter("idle");
+    const since = s.states.view("default", "dev")?.since;
+    assert.equal(s.w.store.messaging.delivery(id, "dev")?.turnStartedAt, since);
+    const turn = await pushed(s.w, { busy: false, mode: "turn" });
+    s.advance(7);
+    s.fromAdapter("busy");
+    assert.equal(
+      s.w.store.messaging.delivery(turn, "dev")?.turnStartedAt,
+      s.states.view("default", "dev")?.since,
+    );
+    const hooked = await pushed(s.w, { busy: true, mode: "turn" });
+    s.advance(7);
+    s.fromHook({ turn: "start" });
+    assert.equal(
+      s.w.store.messaging.delivery(hooked, "dev")?.turnStartedAt,
+      new Date(1_000_000 + 21).toISOString(),
+    );
   });
 
   // Fails if a now delivery pushed while busy does not finish when that turn ends.
@@ -559,10 +664,7 @@ describe("take expires (4.14 capabilities)", () => {
     assert.deepEqual(take(), [], "a turn without the hook");
     assert.ok(s.w.store.events().some((e) => e.type === "degraded" && e.reason === "take_expired"));
     // The taker reports again: take comes back.
-    s.fromHook(
-      { turn: "start" },
-      { capabilities: { push: [], take: ["passive"], confirms: false } },
-    );
+    s.fromHook({ turn: "start" }, { capabilities: { take: ["passive"] } });
     assert.deepEqual(take(), ["passive"]);
   });
 });
@@ -584,7 +686,7 @@ describe("a seat that skips confirmation (4.11)", () => {
       seat: "dev",
       instance: s.instance.instance,
       observed: { host_status: "idle" },
-      capabilities: CC,
+      capabilities: { push: CC.push, confirms: CC.confirms },
     });
     assert.deepEqual(push(), [], "stays off");
     assert.equal(s.states.view("default", "dev")?.skipsConfirmation, true);

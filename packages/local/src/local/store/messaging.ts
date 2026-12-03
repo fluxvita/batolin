@@ -51,6 +51,13 @@ export interface Delivery extends NewDelivery {
   awaitsAck: boolean;
   /** A turn started after it was handed (a host that cannot confirm: finished). */
   turnSeen: boolean;
+  /** When it was handed over, or null. */
+  handedAt: string | null;
+  /**
+   * When a turn first started after it was handed over (4.14 "结束"'s rule, for a host that
+   * can confirm too), or null.
+   */
+  turnStartedAt: string | null;
 }
 
 /** One delivery handed over: which, and with what mode. */
@@ -244,6 +251,21 @@ export class Messaging {
     for (const r of rows) del.run(r.messageId, r.seat);
   }
 
+  /**
+   * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included) and
+   * `unconfirmed`.
+   */
+  counts(line: string, seat: string): { undelivered: number; unconfirmed: number } {
+    const r = this.db
+      .prepare(
+        `SELECT coalesce(sum(stage = 'queued'), 0) AS undelivered,
+           coalesce(sum(stage = 'unconfirmed'), 0) AS unconfirmed
+         FROM deliveries WHERE line = ? AND seat = ? AND stage IN ('queued', 'unconfirmed')`,
+      )
+      .get(line, seat) as { undelivered: number; unconfirmed: number };
+    return { undelivered: Number(r.undelivered), unconfirmed: Number(r.unconfirmed) };
+  }
+
   /** One delivery, or null. */
   delivery(messageId: string, seat: string): Delivery | null {
     const r = this.db
@@ -258,9 +280,9 @@ export class Messaging {
       Number(
         this.db
           .prepare(
-            "UPDATE deliveries SET stage = ?, updated = ? WHERE message_id = ? AND seat = ? AND stage != ?",
+            "UPDATE deliveries SET stage = ?1, updated = ?2 WHERE message_id = ?3 AND seat = ?4 AND stage != ?1",
           )
-          .run(stage, this.ts(), messageId, seat, stage).changes,
+          .run(stage, this.ts(), messageId, seat).changes,
       ) > 0
     );
   }
@@ -277,36 +299,55 @@ export class Messaging {
   }
 
   /**
-   * Hands deliveries over (4.14 "交出"): stage handed, with the mode used, the time, whether
-   * the host can confirm, and whether a turn is already seen (a take's are). Only deliveries
-   * still queued change; returns those that did.
+   * Hands deliveries over (4.14 "交出"): stage handed, with the mode used, the time and whether
+   * the host can confirm. `atTurnStart` (a take's: taken as a turn starts, or to start one): the
+   * turn has started for them at once, and on a host that cannot confirm they are finished. Only
+   * deliveries still queued change; returns those that did.
    */
-  markHanded(handed: readonly Handed[], awaitsAck: boolean, turnSeen = false): Handed[] {
+  markHanded(handed: readonly Handed[], awaitsAck: boolean, atTurnStart = false): Handed[] {
     const ts = this.ts();
     const put = this.db.prepare(
       `UPDATE deliveries SET stage = 'handed', mode_used = ?, handed_at = ?, awaits_ack = ?,
-         turn_seen = ?, updated = ? WHERE message_id = ? AND seat = ? AND stage = 'queued'`,
+         turn_seen = ?, turn_started_at = ?, updated = ?
+         WHERE message_id = ? AND seat = ? AND stage = 'queued'`,
     );
     return handed.filter(
       (h) =>
         Number(
-          put.run(h.mode, ts, awaitsAck ? 1 : 0, turnSeen ? 1 : 0, ts, h.messageId, h.seat).changes,
+          put.run(
+            h.mode,
+            ts,
+            awaitsAck ? 1 : 0,
+            atTurnStart && !awaitsAck ? 1 : 0,
+            atTurnStart ? ts : null,
+            ts,
+            h.messageId,
+            h.seat,
+          ).changes,
         ) > 0,
     );
   }
 
   /**
-   * A turn started for the seat (4.14): its deliveries handed before now to a host that cannot
-   * confirm are finished. Returns how many.
+   * A turn started for the seat (4.14), at `at`: its deliveries handed before now to a host that
+   * cannot confirm are finished; for every delivery handed and not yet past a turn start (one
+   * awaiting an ack too), this is its turn start. Returns how many were finished.
    */
-  markTurnSeen(line: string, seat: string): number {
+  markTurnSeen(line: string, seat: string, at: string = this.ts()): number {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET turn_started_at = ? WHERE line = ? AND seat = ?
+           AND stage IN ('handed', 'confirmed') AND handed_at IS NOT NULL
+           AND turn_started_at IS NULL`,
+      )
+      .run(at, line, seat);
     return Number(
       this.db
         .prepare(
           `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE line = ? AND seat = ?
              AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0`,
         )
-        .run(this.ts(), line, seat).changes,
+        .run(at, line, seat).changes,
     );
   }
 
@@ -400,36 +441,43 @@ export class Messaging {
   }
 
   /**
-   * The seat went from busy to idle (4.14): a delivery pushed while busy in mode now is finished
-   * (the turn it was put into ended); any other pushed while busy is marked as having seen an
-   * idle since. Only handed deliveries not awaiting an ack and not yet finished change.
+   * The seat became idle (4.14), at `at`. A delivery pushed while busy in mode now has seen its
+   * turn start (the turn it was put into ended), and on a host that cannot confirm is finished;
+   * any other pushed while busy is marked as having seen an idle since. Deliveries handed and
+   * not yet past a turn start change (one awaiting an ack too); unconfirmed ones do not.
    */
-  markIdle(line: string, seat: string): void {
-    const ts = this.ts();
-    const where = `line = ? AND seat = ? AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0
-      AND handed_busy = 1`;
+  markIdle(line: string, seat: string, at: string = this.ts()): void {
+    const where = `line = ?2 AND seat = ?3 AND stage IN ('handed', 'confirmed')
+      AND handed_at IS NOT NULL AND turn_started_at IS NULL AND handed_busy = 1`;
     this.db
       .prepare(
-        `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE ${where} AND mode_used = 'now'`,
+        `UPDATE deliveries SET turn_started_at = ?1,
+           turn_seen = CASE WHEN stage = 'handed' AND awaits_ack = 0 THEN 1 ELSE turn_seen END,
+           updated = ?1
+         WHERE ${where} AND mode_used = 'now'`,
       )
-      .run(ts, line, seat);
+      .run(at, line, seat);
     this.db
-      .prepare(`UPDATE deliveries SET idle_after = 1, updated = ? WHERE ${where}`)
-      .run(ts, line, seat);
+      .prepare(`UPDATE deliveries SET idle_after = 1, updated = ?1 WHERE ${where}`)
+      .run(at, line, seat);
   }
 
   /**
-   * The seat went from idle to busy (4.14: the start of a turn): a delivery pushed while idle,
-   * or pushed while busy and idle since, is finished.
+   * The seat went from idle to busy (4.14: the start of a turn), at `at`: a delivery pushed
+   * while idle, or pushed while busy and idle since, has seen its turn start, and on a host that
+   * cannot confirm is finished.
    */
-  markBusyAfterIdle(line: string, seat: string): void {
+  markBusyAfterIdle(line: string, seat: string, at: string = this.ts()): void {
     this.db
       .prepare(
-        `UPDATE deliveries SET turn_seen = 1, updated = ? WHERE line = ? AND seat = ?
-           AND stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0
+        `UPDATE deliveries SET turn_started_at = ?1,
+           turn_seen = CASE WHEN stage = 'handed' AND awaits_ack = 0 THEN 1 ELSE turn_seen END,
+           updated = ?1
+         WHERE line = ?2 AND seat = ?3 AND stage IN ('handed', 'confirmed')
+           AND handed_at IS NOT NULL AND turn_started_at IS NULL
            AND (handed_busy = 0 OR idle_after = 1)`,
       )
-      .run(this.ts(), line, seat);
+      .run(at, line, seat);
   }
 
   /** Records whether the seat was busy when these deliveries were pushed (the push path). */
@@ -472,6 +520,8 @@ function toDelivery(r: Record<string, string | number | null>): Delivery {
     modeUsed: (r["mode_used"] as DeliveryMode | null) ?? null,
     awaitsAck: r["awaits_ack"] === 1,
     turnSeen: r["turn_seen"] === 1,
+    handedAt: (r["handed_at"] as string | null) ?? null,
+    turnStartedAt: (r["turn_started_at"] as string | null) ?? null,
     messageId: r["message_id"] as string,
     line: r["line"] as string,
     seat: r["seat"] as string,

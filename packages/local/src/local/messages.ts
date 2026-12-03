@@ -6,6 +6,7 @@
 // Everything here is synchronous between reading the state and writing it (node:sqlite is
 // synchronous and nothing awaits), so two publishes cannot both pass the same queue check.
 
+import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import { ProtocolError } from "../protocol/errors.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { LIMITS } from "../protocol/limits.ts";
@@ -24,12 +25,13 @@ import {
   type Rules,
   route,
 } from "../protocol/rules.ts";
-import { isPattern, isSubject, parseSubject } from "../protocol/subjects.ts";
+import { isPattern, isSubject, matches, parseSubject } from "../protocol/subjects.ts";
 import type { Caller } from "../protocol/wire.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type Notice, notice } from "./format.ts";
 import type { NamePolicy } from "./policy.ts";
+import type { SeatState } from "./states.ts";
 import type { NewDelivery, Sender } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
@@ -64,6 +66,14 @@ export const DEFAULT_RULES_SOURCE: RulesSource = {
   rules: () => ({ rules: DEFAULT_RULES, refusal: "" }),
 };
 
+/** What a `$sys.seat` notice says of a seat (4.6, 4.7). */
+export interface SeatStateNotice {
+  line: string;
+  seat: string;
+  state: SeatState;
+  launcher: LauncherView | null;
+}
+
 export interface MessagesOptions {
   store: Store;
   rules: RulesSource;
@@ -84,6 +94,15 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /**
+   * The seats' current states, for `$sys.seat` (4.7: a subscriber first gets the current
+   * value); set once the states are served. `seats` lists the seat names on a line.
+   */
+  seatStates: {
+    seats(line: string): string[];
+    isSource(line: string, name: string): boolean;
+    current(line: string, seat: string): Promise<SeatStateNotice | null>;
+  } | null = null;
   /** The rules object each line was last brought in step with (static subscriptions, tightening). */
   private readonly synced = new Map<string, Rules>();
 
@@ -292,7 +311,7 @@ export class Messages {
   // ---- subscriptions and caps ----
 
   /** sub.add (4.4, 4.15): a seat subscribes; a static subscription is reported, not duplicated. */
-  private subAdd(ctx: RequestContext): unknown {
+  private async subAdd(ctx: RequestContext): Promise<unknown> {
     const seat = this.seatCaller(ctx.caller);
     const p = ctx.request.frame;
     const pattern = p["subject"];
@@ -315,7 +334,30 @@ export class Messages {
       }
       return { seat: seat.name, subject: pattern, fallback, static: true };
     }
+    const states = this.seatStates;
+    if (states !== null && pattern.startsWith("$sys.seat.")) {
+      const name = pattern.slice("$sys.seat.".length);
+      if (states.isSource(line, name)) {
+        // A source has no $sys.seat subject (4.3): its state is read with status.follow.
+        throw new ProtocolError("not_allowed", `${name} is a source; it has no $sys.seat subject`);
+      }
+    }
     messaging.putSubscription(line, seat.name, pattern, fallback);
+    // 4.7: a subscriber of $sys.seat.<seat> first gets the current value. A pattern can match
+    // a $sys subject only if it starts with that literal segment (4.3: * and > never match a $
+    // segment). If the current values cannot be sent, a new subscription is taken back.
+    if (states !== null && pattern.startsWith("$sys.")) {
+      try {
+        for (const s of states.seats(line)) {
+          if (!matches(pattern, `$sys.seat.${s}`)) continue;
+          const current = await states.current(line, s);
+          if (current !== null) this.sendSeatState(current, [seat.name]);
+        }
+      } catch (err) {
+        if (existing === null) messaging.removeSubscription(line, seat.name, pattern);
+        throw err;
+      }
+    }
     return { seat: seat.name, subject: pattern, fallback, static: false };
   }
 
@@ -467,6 +509,38 @@ export class Messages {
   }
 
   /**
+   * A seat's state changed (4.7): a `$sys.seat.<seat>` notice to the seats whose subscriptions
+   * the rules let it reach (`to`: only these, for a new subscriber's current value). Not limited
+   * by the queue and taking no share (4.10); the `system` ceiling (passive by default).
+   */
+  sendSeatState(n: SeatStateNotice, to?: readonly string[]): void {
+    const rules = this.o.rules.rules(n.line).rules;
+    if (rules === null) return;
+    this.sync(n.line);
+    const subject = `$sys.seat.${n.seat}`;
+    const recipients = route(
+      rules,
+      subject,
+      this.o.store.messaging.subscriptions(n.line),
+      null,
+    ).filter((s) => to === undefined || to.includes(s));
+    if (recipients.length === 0) return;
+    const one: Notice = {
+      kind: "seat_state",
+      seat: n.seat,
+      state: n.state,
+      launcher: launcherNoticeFields(n.launcher),
+    };
+    const built = recipients.map((r) => this.noticeMessage(n.line, rules, one, r));
+    const message = (built[0] as { message: StoredMessage }).message;
+    this.o.store.accept(
+      message,
+      built.map((b) => b.delivery),
+    );
+    this.onQueued(n.line, recipients);
+  }
+
+  /**
    * A system notice accepted inside the caller's open transaction (e.g. inbox.ack stopping a
    * delivery at `failed`); the caller tells onQueued after its commit.
    */
@@ -480,6 +554,7 @@ export class Messages {
     line: string,
     rules: Rules,
     n: Notice,
+    to: string = n.seat,
   ): { message: StoredMessage; delivery: NewDelivery } {
     const { subject, body } = notice(n);
     const message: StoredMessage = {
@@ -494,14 +569,14 @@ export class Messages {
       refs: [],
       body,
     };
-    const top = ceiling(rules, n.seat, subject, {
+    const top = ceiling(rules, to, subject, {
       deliver: "now",
       origin: "system",
-      capSet: this.o.store.messaging.caps(line, n.seat),
+      capSet: this.o.store.messaging.caps(line, to),
     });
     return {
       message,
-      delivery: { seat: n.seat, sender: "system", bytes: bytes(body), ceiling: top },
+      delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
     };
   }
 

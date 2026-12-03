@@ -113,6 +113,20 @@ export function parseCapabilities(value: unknown, field: string): Capabilities {
   };
 }
 
+/** A part of the capabilities (4.14 seat.report): only the items present, each checked. */
+export function parseCapabilityParts(value: unknown, field: string): Partial<Capabilities> {
+  if (!isObject(value)) throw bad(`${field} must be an object`);
+  const part: Partial<Capabilities> = {};
+  if (value["push"] !== undefined) part.push = modes(value["push"], `${field}.push`);
+  if (value["take"] !== undefined) part.take = modes(value["take"], `${field}.take`);
+  if (value["confirms"] !== undefined) {
+    if (typeof value["confirms"] !== "boolean") throw bad(`${field}.confirms must be a boolean`);
+    part.confirms = value["confirms"];
+  }
+  if (Object.keys(part).length === 0) throw bad(`${field} names none of push, take, confirms`);
+  return part;
+}
+
 /** The lists of an adapter's declaration (4.14): required, possibly empty. */
 const DECLARATION_LISTS = [
   "session_env",

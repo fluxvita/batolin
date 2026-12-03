@@ -106,6 +106,9 @@ export class Delivery {
   private readonly reserved = new Set<Key>();
   /** inbox.take at: idle waiting for a wakeable message, by line and seat. */
   private readonly waiting = new Map<string, Set<() => void>>();
+  /** Waiting takes' handlers for each connection closing, and its one close listener. */
+  private readonly closeHandlers = new Map<Conn, Set<() => void>>();
+  private readonly closeListeners = new Map<Conn, () => void>();
   /** After stop(): the store is closing; late callbacks (closed connections) do nothing. */
   private stopped = false;
   /** Blocks formatted so far (diagnostics, tests: each queued message at most once per pass). */
@@ -349,7 +352,7 @@ export class Delivery {
     const store = this.o.store;
     const ts = new Date(this.now()).toISOString();
     store.transaction(() => {
-      const changed = store.messaging.markHanded(handed, awaitsAck, !awaitsAck);
+      const changed = store.messaging.markHanded(handed, awaitsAck, true);
       for (const h of changed) {
         const m = store.getMessage(h.messageId);
         store.appendEvent({
@@ -377,7 +380,7 @@ export class Delivery {
       let timer: NodeJS.Timeout | undefined;
       const done = () => {
         clearTimeout(timer);
-        conn.socket.off("close", done);
+        this.onConnClose(conn, done, false);
         waiters.delete(done);
         // Only this wait's own set: another may have replaced it since.
         if (waiters.size === 0 && this.waiting.get(k) === waiters) this.waiting.delete(k);
@@ -385,8 +388,39 @@ export class Delivery {
       };
       timer = setTimeout(done, ms);
       waiters.add(done);
-      conn.socket.once("close", done);
+      this.onConnClose(conn, done, true);
     });
+  }
+
+  /**
+   * Adds (or removes) a handler for the connection closing: one close listener per connection,
+   * however many takes wait on it.
+   */
+  private onConnClose(conn: Conn, handler: () => void, add: boolean): void {
+    let set = this.closeHandlers.get(conn);
+    if (!add) {
+      set?.delete(handler);
+      if (set !== undefined && set.size === 0) {
+        this.closeHandlers.delete(conn);
+        const l = this.closeListeners.get(conn);
+        if (l !== undefined) conn.socket.off("close", l);
+        this.closeListeners.delete(conn);
+      }
+      return;
+    }
+    if (set === undefined) {
+      set = new Set();
+      this.closeHandlers.set(conn, set);
+      const l = () => {
+        this.closeListeners.delete(conn);
+        const handlers = this.closeHandlers.get(conn);
+        this.closeHandlers.delete(conn);
+        for (const h of [...(handlers ?? [])]) h();
+      };
+      this.closeListeners.set(conn, l);
+      conn.socket.once("close", l);
+    }
+    set.add(handler);
   }
 
   /**

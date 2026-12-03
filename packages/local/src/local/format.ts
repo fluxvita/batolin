@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { isCanonicalUlid, isName } from "../protocol/names.ts";
 import { isPattern, isSubject } from "../protocol/subjects.ts";
+import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */
 export const DEFAULT_TRUNCATE_BYTES = 4096;
@@ -429,12 +430,31 @@ export type Notice =
   | { kind: "queued_dropped"; seat: string; subject: string; count: number }
   /** A message expired before it was delivered and was dropped (the relay's retention, 5.3). */
   | { kind: "expired"; seat: string; id: string }
-  /** The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line. */
-  | { kind: "seat_state"; seat: string; state: SeatState };
+  /**
+   * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
+   * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`).
+   */
+  | {
+      kind: "seat_state";
+      seat: string;
+      state: SeatState;
+      launcher?: Record<string, string | number> | null;
+    };
 
-/** The states of 4.7. */
-export type SeatState = "stopped" | "starting" | "idle" | "working" | "blocked" | "failed";
-const STATES = new Set(["stopped", "starting", "idle", "working", "blocked", "failed"]);
+const STATES = new Set([
+  "starting",
+  "idle",
+  "working",
+  "blocked",
+  "running",
+  "stopped",
+  "failed",
+  "unknown",
+]);
+/** A launcher code or field name. */
+const WORD = /^[a-z][a-z_]*$/;
+/** An RFC 3339 UTC time to the millisecond, as the local process writes them. */
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /**
  * A notice's subject and body. Every value is checked against its syntax: the templates never
@@ -475,10 +495,31 @@ export function notice(n: Notice): { subject: string; body: string } {
         subject: inbox,
         body: `message ${n.id} expired before it was delivered and was dropped\n`,
       };
-    case "seat_state":
+    case "seat_state": {
       if (!STATES.has(n.state)) throw new Error(`not a state: ${n.state}`);
-      return { subject: `$sys.seat.${n.seat}`, body: `seat ${n.seat} is ${n.state}\n` };
+      const launcher = n.launcher == null ? "" : ` (${launcherText(n.launcher)})`;
+      return {
+        subject: `$sys.seat.${n.seat}`,
+        body: `seat ${n.seat} is ${n.state}${launcher}\n`,
+      };
+    }
   }
+}
+
+/**
+ * The launcher's account in a notice: `code`, then `field value` pairs. Every value has a fixed
+ * syntax: a count, a time, or a name (a host kind).
+ */
+function launcherText(fields: Record<string, string | number>): string {
+  const { code, ...rest } = fields;
+  if (typeof code !== "string" || !WORD.test(code)) throw new Error(`not a launcher code: ${code}`);
+  const parts = Object.entries(rest).map(([k, v]) => {
+    if (!WORD.test(k)) throw new Error(`not a field name: ${k}`);
+    if (typeof v === "number") checkCount(v);
+    else if (!TIME.test(v) && !isName(v)) throw new Error(`not a time or a name: ${v}`);
+    return `${k} ${v}`;
+  });
+  return parts.length === 0 ? code : `${code}: ${parts.join(", ")}`;
 }
 
 function checkId(id: string): void {

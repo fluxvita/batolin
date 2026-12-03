@@ -1,0 +1,681 @@
+// The seats' and sources' state objects (specification 4.7, 4.14 "状态对象") and the requests
+// that read them: status.get, status.follow and seat.wait; and the `$sys.seat` notices sent when
+// a seat's state changes (4.6, 4.7).
+//
+// A seat's state comes from States (synthesized from reports, 4.11) while it has an instance;
+// `stopped` without one (or, for a seat without a host session, while it has no live instance);
+// `failed` while the launcher holds it failed. A source is `connected` while a connection is
+// identified by its credential, else `disconnected` (so after a restart, until one is).
+//
+// Each seat and source keeps a short history of its states (STATUS_HISTORY_MAX changes,
+// STATUS_HISTORY_MS): seat.wait's `after` compares the states from the moment a turn started
+// after the message was handed over (4.14 "结束"'s rule; on a host that can confirm, once it is
+// confirmed too), so "send one and wait until it is done" does not return before the message has
+// entered a turn. The history is in memory: after a restart it starts again.
+
+import type { LauncherView } from "../launcher/view.ts";
+import { ProtocolError } from "../protocol/errors.ts";
+import type { Capabilities } from "../protocol/hello.ts";
+import { isCanonicalUlid, isName } from "../protocol/names.ts";
+import type { Caller } from "../protocol/wire.ts";
+import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
+import type { SeatState, States } from "./states.ts";
+import type { SeatRecord } from "./store/identities.ts";
+import type { Store } from "./store/store.ts";
+
+/** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
+export const STATUS_HISTORY_MAX = 64;
+/** seat.wait's history: at most this long (4.14, initial value). */
+export const STATUS_HISTORY_MS = 60 * 60 * 1000;
+
+/** The states of 4.7, as `until` may name them. */
+const SEAT_STATES: ReadonlySet<string> = new Set([
+  "starting",
+  "idle",
+  "working",
+  "blocked",
+  "running",
+  "stopped",
+  "failed",
+  "unknown",
+]);
+/** A source's states (4.14 "状态对象"). */
+const SOURCE_STATES: ReadonlySet<string> = new Set(["connected", "disconnected"]);
+/** The launcher's codes that mark a seat failed (4.8, 4.15). */
+const FAILED_CODES: ReadonlySet<string> = new Set(["too_many_restarts", "requires_missing"]);
+
+/** A seat's state object (4.14 "状态对象"). */
+export interface SeatStatus {
+  line: string;
+  seat: string;
+  state: SeatState;
+  since: string;
+  instance: string | null;
+  host: string | null;
+  session_id: string | null;
+  last_active: string | null;
+  capabilities: Capabilities | null;
+  undelivered: number;
+  unconfirmed: number;
+  /** The usage limits' remainders: none while the limits are not counted. */
+  usage: unknown[];
+  waiting_for: string | null;
+  /** Unclaimed sessions of the same name (4.2): none until host sessions are listed. */
+  same_name: unknown[];
+  launcher: LauncherView | null;
+  /** How to open it the host's own way: not known until adapters declare it. */
+  open: null;
+}
+
+/** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
+export interface SourceStatus {
+  line: string;
+  seat: string;
+  state: "connected" | "disconnected";
+  since: string;
+  usage: unknown[];
+}
+
+export type StatusObject = SeatStatus | SourceStatus;
+
+/** What a `$sys.seat` notice says (4.6): the state and the launcher's account. */
+export interface SeatNotice {
+  line: string;
+  seat: string;
+  state: SeatState;
+  launcher: LauncherView | null;
+}
+
+export interface StatusOptions {
+  store: Store;
+  states: States;
+  /** Whether a seat has a live instance (Callers.live). */
+  live: (seat: SeatRecord) => Promise<boolean>;
+  /** Whether a connection is identified as this seat or source (Callers.connected). */
+  connected: (kind: "seat" | "source", line: string, name: string) => boolean;
+  /** The launcher's account of a seat (Launcher.view); null without a launcher. */
+  launcher: (line: string, seat: string) => LauncherView | null;
+  /** The seats the local configuration declares on a line. */
+  declared: (line: string) => string[];
+  /** The lines the local configuration declares seats on. */
+  declaredLines?: () => string[];
+  /** Sends a `$sys.seat` notice to the seats subscribed to it. */
+  notify?: (n: SeatNotice) => void;
+  now?: () => number;
+}
+
+interface Entry {
+  ts: number;
+  state: string;
+}
+
+/** What is known of one seat or source. */
+interface Known {
+  kind: "seat" | "source";
+  line: string;
+  name: string;
+  /** The last object computed. */
+  object: StatusObject | null;
+  /** What status.follow last sent of it (state, waiting_for, instance, capabilities, launcher). */
+  followed: string | null;
+  /** What the last `$sys.seat` notice said of it (state and launcher code), or its baseline. */
+  noticed: string | null;
+  /** The state and since this module decided (stopped, failed, a source's), when not States'. */
+  own: { state: string; since: number } | null;
+  history: Entry[];
+  /** The latest time of a step pruned from the history (-Infinity while none was). */
+  prunedTo: number;
+  /** Computations in order: one at a time per seat. */
+  chain: Promise<void>;
+  followers: Set<(object: StatusObject) => void>;
+  waiters: Set<() => void>;
+}
+
+type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
+
+const key = (line: string, name: string) => `${line}\u0000${name}`;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export class Status {
+  private readonly o: StatusOptions;
+  private readonly now: () => number;
+  private readonly startedAt: number;
+  private readonly known = new Map<string, Known>();
+  private readonly lastLauncher = new Map<string, string>();
+  private readonly unsubscribe: (() => void)[] = [];
+  /** seat.wait's handlers for each connection closing, and the one listener per connection. */
+  private readonly closeHandlers = new Map<Conn, Set<() => void>>();
+  private readonly closeListeners = new Map<Conn, () => void>();
+  private stopped = false;
+
+  constructor(options: StatusOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+    this.startedAt = this.now();
+    const store = options.store;
+    this.unsubscribe.push(
+      options.states.onChange((v) => this.touch("seat", v.line, v.seat, true)),
+      options.states.onReport((line, seat) => this.touch("seat", line, seat)),
+      store.identities.onSeatChange((line, seat) => this.touch("seat", line, seat)),
+      store.onEvent((e) => {
+        if (e.line !== undefined && e.seat !== undefined) this.touch("seat", e.line, e.seat);
+      }),
+    );
+  }
+
+  handlers(): [string, (ctx: RequestContext) => unknown][] {
+    return [
+      ["status.get", (ctx) => this.get(ctx)],
+      ["seat.wait", (ctx) => this.wait(ctx)],
+    ];
+  }
+
+  streams(): [string, StreamHandler][] {
+    return [
+      ["status.follow", { policy: "lossy", open: (ctx, stream) => this.follow(ctx, stream) }],
+    ];
+  }
+
+  /**
+   * A seat's or source's state may have changed (a connection identified as it came or went,
+   * its instance changed): computes it again; followers hear of a change.
+   */
+  touch(kind: "seat" | "source", line: string, name: string, stateChanged = false): void {
+    if (this.stopped) return;
+    // Run log events name a source in `seat` too: they are not a seat's.
+    if (this.known.get(key(line, name))?.kind === "source" && kind === "seat") return;
+    const k = this.knownOf(kind, line, name);
+    k.chain = k.chain.then(() => this.recompute(k, stateChanged)).catch(() => {});
+  }
+
+  /** Followers and waiters hear about `k` again (a delivery's stage changed). */
+  private poke(k: Known): void {
+    for (const w of [...k.waiters]) w();
+  }
+
+  /** The launcher planned: seats whose account changed are computed again. */
+  launcherPlanned(): void {
+    if (this.stopped) return;
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) {
+        const view = JSON.stringify(this.o.launcher(line, seat));
+        const k = key(line, seat);
+        const before = this.lastLauncher.get(k);
+        this.lastLauncher.set(k, view);
+        if (before !== undefined && before !== view) this.touch("seat", line, seat);
+      }
+    }
+  }
+
+  /** The current state of a seat, for a `$sys.seat` notice to a new subscriber; null if none. */
+  async notice(line: string, seat: string): Promise<SeatNotice | null> {
+    const object = await this.current(this.knownOf("seat", line, seat));
+    if (object === null || !("instance" in object)) return null;
+    return { line, seat, state: object.state, launcher: object.launcher };
+  }
+
+  /** Every seat name on a line, registered or declared. */
+  seatNames(line: string): string[] {
+    const names = new Set([...this.o.store.identities.seatsOf(line), ...this.o.declared(line)]);
+    return [...names].sort();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const u of this.unsubscribe.splice(0)) u();
+    for (const k of this.known.values()) for (const w of [...k.waiters]) w();
+  }
+
+  // ---- computing ----
+
+  private knownOf(kind: "seat" | "source", line: string, name: string): Known {
+    const k = key(line, name);
+    let known = this.known.get(k);
+    if (known === undefined || known.kind !== kind) {
+      known = {
+        kind,
+        line,
+        name,
+        object: null,
+        followed: null,
+        noticed: null,
+        own: null,
+        history: [],
+        prunedTo: Number.NEGATIVE_INFINITY,
+        chain: Promise.resolve(),
+        followers: known?.followers ?? new Set(),
+        waiters: known?.waiters ?? new Set(),
+      };
+      this.known.set(k, known);
+    }
+    return known;
+  }
+
+  /**
+   * After a change: followers get the object if what they follow changed since the last event
+   * sent (only here: reads compute too, and must not hide a change from them); `$sys.seat` if
+   * its state or launcher code changed; waiters check again.
+   */
+  private async recompute(k: Known, stateChanged: boolean): Promise<void> {
+    const hadNotice = k.noticed;
+    const object = await this.compute(k, false);
+    if (object !== null) {
+      const followed = followSignature(object);
+      if (followed !== k.followed) {
+        k.followed = followed;
+        for (const f of [...k.followers]) f(object);
+      }
+    }
+    if (object !== null && "instance" in object) {
+      const noticed = noticeSignature(object);
+      // The first account of a seat is a notice only when its state itself changed.
+      if (noticed !== hadNotice && (hadNotice !== null || stateChanged)) {
+        try {
+          this.o.notify?.({
+            line: k.line,
+            seat: k.name,
+            state: object.state,
+            launcher: object.launcher,
+          });
+        } catch {
+          // A notice that could not be sent does not hold back the followers and waiters.
+        }
+      }
+      k.noticed = noticed;
+    }
+    this.poke(k);
+  }
+
+  /**
+   * Computes the object and records its state in the history; null if none. `reading`: for a
+   * read, not after a change (a state this module decides was then in place since the start).
+   */
+  private async compute(k: Known, reading: boolean): Promise<StatusObject | null> {
+    const object =
+      k.kind === "source"
+        ? this.sourceObject(k)
+        : await this.seatObject(k.line, k.name, k, reading);
+    if (object === null) return null;
+    k.object = object;
+    const last = k.history.at(-1);
+    const since = Date.parse(object.since);
+    if (last === undefined || last.state !== object.state) {
+      k.history.push({ ts: since, state: object.state });
+    }
+    this.prune(k);
+    // The baseline for $sys.seat: a later change of state or account is noticed against it.
+    if (k.noticed === null && "instance" in object) k.noticed = noticeSignature(object);
+    return object;
+  }
+
+  /** At most STATUS_HISTORY_MAX changes, none older than STATUS_HISTORY_MS but the current. */
+  private prune(k: Known): void {
+    const oldest = this.now() - STATUS_HISTORY_MS;
+    while (
+      k.history.length > STATUS_HISTORY_MAX ||
+      (k.history.length > 1 && (k.history[1] as Entry).ts <= oldest)
+    ) {
+      k.prunedTo = Math.max(k.prunedTo, (k.history.shift() as Entry).ts);
+    }
+  }
+
+  private async seatObject(
+    line: string,
+    seat: string,
+    k: Known,
+    reading: boolean,
+  ): Promise<SeatStatus | null> {
+    const store = this.o.store;
+    const record = store.identities.seat(line, seat);
+    const declared = this.o.declared(line).includes(seat);
+    if (record === null && !declared) return null;
+    const launcher = this.o.launcher(line, seat);
+    const instance =
+      record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
+    const view = instance === null ? null : this.o.states.view(line, seat);
+    let state: SeatState;
+    let since: number;
+    if (launcher !== null && FAILED_CODES.has(launcher.code)) {
+      ({ state, since } = this.ownState(k, "failed", reading));
+    } else if (instance === null || view === null) {
+      ({ state, since } = this.ownState(k, "stopped", reading));
+    } else if (
+      (instance.host === null || instance.sessionId === null) &&
+      !(await this.o.live(record as SeatRecord))
+    ) {
+      // A seat without a host session lives while a connection or its process does (4.14).
+      ({ state, since } = this.ownState(k, "stopped", reading));
+    } else {
+      k.own = null;
+      state = view.state;
+      since = Date.parse(view.since);
+    }
+    const counts = store.messaging.counts(line, seat);
+    return {
+      line,
+      seat,
+      state,
+      since: iso(since),
+      instance: instance?.instance ?? null,
+      host: instance?.host ?? null,
+      session_id: instance?.sessionId ?? null,
+      last_active: view?.lastActive ?? null,
+      capabilities: instance?.capabilities ?? null,
+      undelivered: counts.undelivered,
+      unconfirmed: counts.unconfirmed,
+      usage: [],
+      waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
+      same_name: [],
+      launcher,
+      open: null,
+    };
+  }
+
+  private sourceObject(k: Known): SourceStatus | null {
+    if (!this.o.store.identities.sourceExists(k.line, k.name)) return null;
+    const before = k.own?.state ?? "disconnected";
+    // After a restart every source is disconnected (4.14), since the start.
+    const { state, since } = this.ownState(
+      k,
+      this.o.connected("source", k.line, k.name) ? "connected" : "disconnected",
+      k.own === null && !this.o.connected("source", k.line, k.name),
+    );
+    if (state !== before) {
+      // A source connecting or disconnecting is in the run log (4.14): a state event.
+      this.o.store.appendEvent({
+        ts: iso(since),
+        type: "state",
+        line: k.line,
+        seat: k.name,
+        reason: state,
+      });
+    }
+    return {
+      line: k.line,
+      seat: k.name,
+      state: state as "connected" | "disconnected",
+      since: iso(since),
+      usage: [],
+    };
+  }
+
+  /**
+   * A state this module decides (stopped, failed, a source's), since it was first seen: now, or
+   * the start when `fromStart` and it is the first known of this seat or source (a read finding
+   * it so, or a source still disconnected).
+   */
+  private ownState<S extends string>(
+    k: Known,
+    state: S,
+    fromStart: boolean,
+  ): { state: S; since: number } {
+    if (k.own === null || k.own.state !== state) {
+      const first = k.own === null && k.history.length === 0;
+      k.own = { state, since: first && fromStart ? this.startedAt : this.now() };
+    }
+    return { state, since: k.own.since };
+  }
+
+  // ---- requests ----
+
+  private reader(caller: Caller): Reader {
+    if (caller.kind === "seat" || caller.kind === "unclaimed" || caller.kind === "operator")
+      return caller;
+    throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot read states`);
+  }
+
+  /** A seat or source on the caller's line, or not_found. */
+  private target(line: string, name: unknown): Known {
+    if (!isName(name)) throw bad("seat must be a seat or source name");
+    if (this.seatNames(line).includes(name)) return this.knownOf("seat", line, name);
+    if (this.o.store.identities.sourceExists(line, name)) {
+      return this.knownOf("source", line, name);
+    }
+    throw new ProtocolError("not_found", `no seat or source ${name}`);
+  }
+
+  /** The lines with a seat, registered or declared. */
+  private lines(): string[] {
+    return [
+      ...new Set([...this.o.store.identities.seatLines(), ...(this.o.declaredLines?.() ?? [])]),
+    ];
+  }
+
+  /** status.get (4.14): one seat or source, or every one on the caller's line. */
+  private async get(ctx: RequestContext): Promise<unknown> {
+    const line = this.reader(ctx.caller).line;
+    const name = ctx.request.frame["seat"];
+    const targets =
+      name === undefined
+        ? [
+            ...this.seatNames(line).map((s) => this.knownOf("seat", line, s)),
+            ...this.o.store.identities.sourcesOf(line).map((s) => this.knownOf("source", line, s)),
+          ]
+        : [this.target(line, name)];
+    const out: StatusObject[] = [];
+    for (const k of targets) {
+      const object = await this.current(k);
+      if (object !== null) out.push(object);
+    }
+    return out;
+  }
+
+  /** The current object, computed in turn with the seat's other computations. */
+  private current(k: Known): Promise<StatusObject | null> {
+    const result = k.chain.then(() => this.compute(k, true));
+    k.chain = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  /**
+   * status.follow (4.14): the current object of each seat first, then each change of its state,
+   * waiting_for, instance, capabilities or launcher account. Lossy: after `lost`, the current
+   * objects again.
+   */
+  private async follow(ctx: RequestContext, stream: Stream): Promise<unknown> {
+    const line = this.reader(ctx.caller).line;
+    const seats = ctx.request.frame["seats"];
+    if (!Array.isArray(seats) || seats.length === 0) {
+      throw bad("seats must be a non-empty array of seat or source names");
+    }
+    const targets = [...new Set(seats)].map((s) => this.target(line, s));
+    const emit = (object: StatusObject) => stream.emit("state", { status: object });
+    const sendAll = async () => {
+      for (const k of targets) {
+        const object = await this.current(k);
+        if (object !== null && !stream.closed) emit(object);
+      }
+    };
+    for (const k of targets) k.followers.add(emit);
+    stream.onClose(() => {
+      for (const k of targets) k.followers.delete(emit);
+    });
+    stream.onLost(() => void sendAll());
+    await sendAll();
+    return null;
+  }
+
+  /**
+   * seat.wait (4.14): until the seat's state is one of `until`. With `after` (a message id), the
+   * states from the moment that message finished on (4.14 "结束"); its history must reach back
+   * there, or not_found. The object returned is the current one, with the state and since of the
+   * step that met the condition.
+   */
+  private async wait(ctx: RequestContext): Promise<unknown> {
+    const line = this.reader(ctx.caller).line;
+    const p = ctx.request.frame;
+    const k = this.target(line, p["seat"]);
+    const allowed = k.kind === "source" ? SOURCE_STATES : SEAT_STATES;
+    const until = p["until"];
+    if (
+      !Array.isArray(until) ||
+      until.length === 0 ||
+      !until.every((s) => typeof s === "string" && allowed.has(s))
+    ) {
+      throw bad(`until must be a non-empty array of ${[...allowed].join(", ")}`);
+    }
+    const timeout = p["timeout_ms"];
+    if (
+      timeout !== undefined &&
+      (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 0)
+    ) {
+      throw bad("timeout_ms must be a non-negative integer");
+    }
+    const after = p["after"];
+    if (after !== undefined) {
+      if (typeof after !== "string") throw bad("after must be a message id");
+      if (k.kind === "source") throw bad("a source is handed nothing: after applies to seats");
+    }
+    const wanted = new Set(until as string[]);
+    // Without `after`, from the state the seat is in now.
+    const now = await this.current(k);
+    if (now === null) throw new ProtocolError("not_found", `no seat or source ${k.name}`);
+    let start: number | null = after === undefined ? Date.parse(now.since) : null;
+    return new Promise((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        clearTimeout(timer);
+        this.onConnClose(ctx.conn, cancel, false);
+        k.waiters.delete(check);
+      };
+      const cancel = () => {
+        finish();
+        reject(new ProtocolError("internal", "the connection closed"));
+      };
+      const check = () => {
+        if (this.stopped) {
+          finish();
+          reject(new ProtocolError("internal", "the local process is stopping"));
+          return;
+        }
+        if (start === null) {
+          try {
+            // Once known, the moment stays: the history it needs is checked only then.
+            start = this.turnStart(line, k, after as string);
+          } catch (err) {
+            finish();
+            reject(err);
+            return;
+          }
+          if (start === null) return;
+        }
+        const met = this.met(k, start, wanted);
+        if (met === null) return;
+        finish();
+        resolve({ ...(k.object as StatusObject), state: met.state, since: iso(met.ts) });
+      };
+      k.waiters.add(check);
+      this.onConnClose(ctx.conn, cancel, true);
+      if (timeout !== undefined) {
+        timer = setTimeout(() => {
+          finish();
+          reject(new ProtocolError("timeout", `${k.name} did not reach ${[...wanted].join(", ")}`));
+        }, timeout);
+      }
+      check();
+    });
+  }
+
+  /**
+   * Adds (or removes) a handler for the connection closing: one close listener per connection,
+   * however many waits it has.
+   */
+  private onConnClose(conn: Conn, handler: () => void, add: boolean): void {
+    let set = this.closeHandlers.get(conn);
+    if (!add) {
+      set?.delete(handler);
+      if (set !== undefined && set.size === 0) {
+        this.closeHandlers.delete(conn);
+        const l = this.closeListeners.get(conn);
+        if (l !== undefined) conn.socket.off("close", l);
+        this.closeListeners.delete(conn);
+      }
+      return;
+    }
+    if (set === undefined) {
+      set = new Set();
+      this.closeHandlers.set(conn, set);
+      const l = () => {
+        this.closeListeners.delete(conn);
+        const handlers = this.closeHandlers.get(conn);
+        this.closeHandlers.delete(conn);
+        for (const h of [...(handlers ?? [])]) h();
+      };
+      this.closeListeners.set(conn, l);
+      conn.socket.once("close", l);
+    }
+    set.add(handler);
+  }
+
+  /**
+   * When a turn started for the seat after the message `id` was handed over (4.14 "结束"'s rule;
+   * on a host that can confirm, only once it is confirmed too), or null while not yet. Throws
+   * not_found (no such delivery; or the states from that moment are not all kept: before this
+   * process, pruned, or older than STATUS_HISTORY_MS), not_allowed (held by items 1–3 of 4.6:
+   * never handed), delivery_failed, delivery_unconfirmed.
+   */
+  private turnStart(line: string, k: Known, id: string): number | null {
+    const notFound = new ProtocolError("not_found", `no message ${id} to ${k.name}`);
+    if (!isCanonicalUlid(id)) throw notFound;
+    const d = this.o.store.messaging.delivery(id, k.name);
+    if (d === null || d.line !== line) throw notFound;
+    if (d.ceiling === "hold") {
+      throw new ProtocolError("not_allowed", `message ${id} is held: it is never handed over`);
+    }
+    if (d.stage === "failed") {
+      throw new ProtocolError("delivery_failed", `message ${id} could not be put into ${k.name}`);
+    }
+    if (d.stage === "unconfirmed") {
+      throw new ProtocolError(
+        "delivery_unconfirmed",
+        `message ${id} was marked unconfirmed: it may not have entered ${k.name}`,
+      );
+    }
+    const gone = new ProtocolError(
+      "not_found",
+      `the states of ${k.name} are no longer kept back to message ${id}`,
+    );
+    if (d.turnStartedAt === null) {
+      // Handed before this process: a turn start since cannot be told from the states kept.
+      if (d.handedAt !== null && Date.parse(d.handedAt) < this.startedAt) throw gone;
+      return null;
+    }
+    if (d.awaitsAck && d.stage !== "confirmed") return null;
+    const started = Date.parse(d.turnStartedAt);
+    if (
+      started < this.startedAt ||
+      k.prunedTo >= started ||
+      started < this.now() - STATUS_HISTORY_MS
+    ) {
+      throw gone;
+    }
+    return started;
+  }
+
+  /**
+   * The first step at or after `start` whose state is in `wanted`. A state the seat was already
+   * in before `start` does not count: after a message's turn started, only what came after.
+   */
+  private met(k: Known, start: number, wanted: ReadonlySet<string>): Entry | null {
+    return k.history.find((e) => e.ts >= start && wanted.has(e.state)) ?? null;
+  }
+}
+
+/** What status.follow follows of an object (4.14): a change of any of these is an event. */
+function followSignature(o: StatusObject): string {
+  return "instance" in o
+    ? JSON.stringify([o.state, o.waiting_for, o.instance, o.capabilities, o.launcher])
+    : JSON.stringify([o.state, o.since]);
+}
+
+/** What a `$sys.seat` notice is sent on (4.7): the state and the launcher's code. */
+function noticeSignature(o: SeatStatus): string {
+  return JSON.stringify([o.state, o.launcher?.code ?? null]);
+}
+
+function bad(message: string): ProtocolError {
+  return new ProtocolError("bad_request", message);
+}

@@ -399,7 +399,23 @@ export class Callers {
    * Whether a seat has a live instance: a connection identified as it, its recorded host
    * process still running (the same process: pid and start time), or an adapter's claim.
    */
-  private async live(seat: SeatRecord): Promise<boolean> {
+  /**
+   * Whether a connection is identified as this seat or source now (a source's state, 4.7: a
+   * connection identified by its credential).
+   */
+  connected(kind: "seat" | "source", line: string, name: string): boolean {
+    for (const identity of this.identities.values()) {
+      const c = identity.caller;
+      if (c.kind === kind && c.line === line && c.name === name) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether the seat has a live instance (4.14 seat.register): a connection identified as it,
+   * or the host process recorded for it still running.
+   */
+  async live(seat: SeatRecord): Promise<boolean> {
     const instance = seat.instance;
     if (instance === null || instance.ended !== null) return false;
     for (const identity of this.identities.values()) {

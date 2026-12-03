@@ -102,6 +102,31 @@ export class Identities {
     return this.rev;
   }
 
+  /** The seats registered on `line`, by name. */
+  seatsOf(line: string): string[] {
+    return (
+      this.db.prepare("SELECT name FROM seats WHERE line = ? ORDER BY name").all(line) as {
+        name: string;
+      }[]
+    ).map((r) => r.name);
+  }
+
+  /** The lines with a registered seat. */
+  seatLines(): string[] {
+    return (
+      this.db.prepare("SELECT DISTINCT line FROM seats ORDER BY line").all() as { line: string }[]
+    ).map((r) => r.line);
+  }
+
+  /** The sources registered on `line`, by name. */
+  sourcesOf(line: string): string[] {
+    return (
+      this.db.prepare("SELECT name FROM sources WHERE line = ? ORDER BY name").all(line) as {
+        name: string;
+      }[]
+    ).map((r) => r.name);
+  }
+
   /** SeatDirectory.isRegistered: a seat registered (4.1) that still exists. */
   isRegistered(line: string, name: string): boolean {
     return (
@@ -118,6 +143,27 @@ export class Identities {
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+  }
+
+  private readonly listeners = new Set<(line: string, seat: string) => void>();
+
+  /**
+   * Called when a seat's instance or its capabilities change (the state object, 4.7). Returns
+   * the function that removes it.
+   */
+  onSeatChange(listener: (line: string, seat: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(line: string, seat: string): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l(line, seat);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
   }
 
   private ts(): string {
@@ -167,6 +213,11 @@ export class Identities {
     this.db
       .prepare("UPDATE instances SET capabilities = ? WHERE seq = ?")
       .run(JSON.stringify(next), seq);
+    const where = this.db.prepare("SELECT line, seat FROM instances WHERE seq = ?").get(seq) as {
+      line: string;
+      seat: string;
+    };
+    this.changed(where.line, where.seat);
     return next;
   }
 
@@ -248,6 +299,7 @@ export class Identities {
         .run(seq, registeredBy, line, name);
       this.db.exec("COMMIT");
       this.rev++;
+      this.changed(line, name);
       return this.instance(seq) as InstanceRecord;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");

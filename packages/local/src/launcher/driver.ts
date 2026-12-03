@@ -186,6 +186,8 @@ export interface LauncherOptions {
   random?: () => number;
   timers?: Timers;
   log?: (line: string) => void;
+  /** Called after each plan: the seats' reports (view()) may have changed. */
+  onPlanned?: () => void;
 }
 
 const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
@@ -291,6 +293,7 @@ export class Launcher implements AdapterListener {
     } finally {
       this.planning = false;
     }
+    this.o.onPlanned?.();
   }
 
   /** The seat's current report (why it is not running, or not as declared), if any. */

@@ -10,7 +10,7 @@
 // a restart every seat is `unknown` until reported again.
 
 import { ProtocolError } from "../protocol/errors.ts";
-import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
+import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";
 import type { InstanceRecord } from "./store/identities.ts";
@@ -84,6 +84,8 @@ interface Tracked {
   hookTurnInCycle: boolean;
   /** Judged to run in a mode that skips confirmation (4.11): push stays off. */
   skipsConfirmation: boolean;
+  /** When a report for this instance was last taken (the state object's last_active). */
+  lastReport: number | null;
 }
 
 export interface StateView {
@@ -94,6 +96,7 @@ export interface StateView {
   since: string;
   waitingFor: string | null;
   skipsConfirmation: boolean;
+  lastActive: string | null;
 }
 
 export interface StatesOptions {
@@ -111,6 +114,7 @@ export class States {
   /** Set by stop(): a late connection-close callback must not write once the store is closed. */
   private stopped = false;
   private readonly listeners = new Set<(view: StateView) => void>();
+  private readonly reportListeners = new Set<(line: string, seat: string) => void>();
 
   constructor(options: StatesOptions) {
     this.o = options;
@@ -125,6 +129,15 @@ export class States {
   onChange(listener: (view: StateView) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Called after each report taken for a seat, whether or not its state changed (a hook's turn
+   * start may have finished deliveries). Returns the function that removes it.
+   */
+  onReport(listener: (line: string, seat: string) => void): () => void {
+    this.reportListeners.add(listener);
+    return () => this.reportListeners.delete(listener);
   }
 
   /** The synthesized state of a seat's current instance (4.7); null without one. */
@@ -246,12 +259,17 @@ export class States {
     }
     const waitingFor = optionalText(p["waiting_for"], "waiting_for");
     const sessionId = optionalText(p["session_id"], "session_id");
-    let caps: Capabilities | null = null;
+    let caps: Partial<Capabilities> | null = null;
     if (p["capabilities"] !== undefined) {
-      caps = parseCapabilities(p["capabilities"], "capabilities");
-      if (kind === "own" && caps.push.length > 0) {
-        // 4.14 (a guardrail): a seat's own connection cannot report push.
-        throw new ProtocolError("not_allowed", "a seat's own connection cannot report push");
+      caps = parseCapabilityParts(p["capabilities"], "capabilities");
+      // 4.14 (a guardrail): each reporter reports only its own items. The adapter: push and
+      // confirms. A seat's own connection: take, and confirms only without a host session.
+      const own: readonly (keyof Capabilities)[] =
+        kind === "adapter" ? ["push", "confirms"] : hasSession ? ["take"] : ["take", "confirms"];
+      const foreign = (Object.keys(caps) as (keyof Capabilities)[]).find((k) => !own.includes(k));
+      if (foreign !== undefined) {
+        const who = kind === "adapter" ? "an adapter" : "a seat's own connection";
+        throw new ProtocolError("not_allowed", `${who} cannot report capabilities.${foreign}`);
       }
     }
     const t = this.track(line, seat, instance);
@@ -276,32 +294,31 @@ export class States {
     }
     if (sessionId !== null && !hasSession)
       store.identities.reportSessionId(instance.seq, sessionId);
-    if (caps !== null) this.updateCapabilities(t, instance, kind, caps);
+    if (caps !== null) this.updateCapabilities(t, instance, caps);
+    t.lastReport = this.now();
     this.synthesize(t);
+    for (const l of [...this.reportListeners]) {
+      try {
+        l(line, seat);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
     return null;
   }
 
-  /** 4.14: push only from the adapter, take only from the taker, each replaced whole. */
+  /**
+   * 4.14: the items reported, each replaced whole (checked to be the reporter's own); push stays
+   * off for a seat that skips confirmation.
+   */
   private updateCapabilities(
     t: Tracked,
     instance: InstanceRecord,
-    kind: "adapter" | "own",
-    caps: Capabilities,
+    caps: Partial<Capabilities>,
   ): void {
-    const store = this.o.store;
-    if (kind === "adapter") {
-      store.identities.updateCapabilities(instance.seq, {
-        push: t.skipsConfirmation ? [] : caps.push,
-        confirms: caps.confirms,
-      });
-      return;
-    }
-    const hasSession = instance.host !== null && instance.sessionId !== null;
-    store.identities.updateCapabilities(instance.seq, {
-      take: caps.take,
-      // A harness with no host session decides whether it confirms.
-      ...(hasSession ? {} : { confirms: caps.confirms }),
-    });
+    const part = { ...caps };
+    if (part.push !== undefined && t.skipsConfirmation) part.push = [];
+    this.o.store.identities.updateCapabilities(instance.seq, part);
   }
 
   // ---- synthesis (4.11) ----
@@ -391,8 +408,11 @@ export class States {
       const store = this.o.store;
       // 4.14 "结束": becoming idle (from whatever state), and becoming busy right after idle.
       // starting, unknown, stopped and failed are neither idle nor busy.
-      if (prev === "idle" && BUSY.has(next)) store.messaging.markBusyAfterIdle(t.line, t.seat);
-      if (next === "idle") store.messaging.markIdle(t.line, t.seat);
+      // A turn that starts here starts at the very moment of this step (turn_started_at equals
+      // since): seat.wait's `after` compares the two.
+      const at = new Date(t.since).toISOString();
+      if (prev === "idle" && BUSY.has(next)) store.messaging.markBusyAfterIdle(t.line, t.seat, at);
+      if (next === "idle") store.messaging.markIdle(t.line, t.seat, at);
       this.record({ type: "state", line: t.line, seat: t.seat, reason: next });
     }
     const view = this.toView(t);
@@ -411,7 +431,7 @@ export class States {
    */
   private turnStart(t: Tracked): void {
     t.tasksAtTurnEnd = null;
-    this.o.store.messaging.markTurnSeen(t.line, t.seat);
+    this.o.store.messaging.markTurnSeen(t.line, t.seat, new Date(this.now()).toISOString());
     t.hookTurnInCycle = true;
   }
 
@@ -491,6 +511,7 @@ export class States {
       cycle: "none",
       hookTurnInCycle: false,
       skipsConfirmation: false,
+      lastReport: null,
     };
     this.tracked.set(instance.seq, t);
     // 4.11: an instance the launcher started with a mode that skips confirmation (declared in
@@ -516,6 +537,7 @@ export class States {
       since: new Date(t.since).toISOString(),
       waitingFor: t.waitingFor,
       skipsConfirmation: t.skipsConfirmation,
+      lastActive: t.lastReport === null ? null : new Date(t.lastReport).toISOString(),
     };
   }
 
