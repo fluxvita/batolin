@@ -740,7 +740,7 @@ flowchart LR
 ```json
 {"id":"01JDZ3…","line":"default","ts":"2026-12-02T03:50:39.756Z","subject":"seat.dev",
  "from":{"kind":"seat","name":"orch","instance":"1.7"},"origin":"session","deliver":"now",
- "reply_to":null,"refs":[],"body":"…"}
+ "reply_to":null,"refs":[],"body":"…","sig":null}
 ```
 
 | 字段 | 格式 |
@@ -752,6 +752,7 @@ flowchart LR
 | `refs` | 字符串的数组：消息的 `id`，或外部对象的引用（例如网址）。最多 32 项，每项最长 1 KiB。 |
 | `redelivered` | 可选，本机进程填。`true` 表示这条消息可能已经在另一个实例处理过（5.4）。 |
 | `author`、`dedup_key` | 字符串，最长 256 字节。 |
+| `sig` | 设备签名（5.6），字符串或 `null`。由发件设备的本机进程填，调用方不能带（`msg.publish` 没有这个参数）。只有本机层时总是 `null`；本机进程收到的消息原样存、原样带出，不校验。消息对象里总有这个键。不进 4.6 送进会话的文本。 |
 
 **状态对象**（4.7 的附带项）
 
