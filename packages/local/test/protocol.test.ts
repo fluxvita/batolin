@@ -6,8 +6,16 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { AbortedError, Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { resolveEndpoint, UnsafeHomeError } from "../src/home.ts";
-import { type Conn, MAX_IN_FLIGHT, READ_PAUSE_BYTES, Stream } from "../src/local/connections.ts";
+import {
+  type Conn,
+  Connections,
+  type Handlers,
+  MAX_IN_FLIGHT,
+  READ_PAUSE_BYTES,
+  Stream,
+} from "../src/local/connections.ts";
 import type { LocalProcess, Registry } from "../src/local/process.ts";
+import { LocalLog } from "../src/log.ts";
 import { ProtocolError } from "../src/protocol/errors.ts";
 import { encodeFrame } from "../src/protocol/frame.ts";
 import { LIMITS } from "../src/protocol/limits.ts";
@@ -1066,5 +1074,39 @@ describe("a stream event whose writing is known (4.14 deliver)", () => {
     assert.deepEqual(toldB, [false]);
     b.s.opened();
     assert.deepEqual(b.sent, ["other"], "the others still go out");
+  });
+});
+
+describe("a frame whose writing is known (4.14 deliver: handed once the socket takes it)", () => {
+  // Fails if the writer is told a frame was written before the socket took its bytes, or not
+  // told it was not when the socket failed first (the adapter gone before reading it): a push
+  // would then be handed although it never reached the adapter. The socket here is a stand-in
+  // whose write callbacks the test runs, so nothing depends on the kernel's buffer sizes.
+  it("told once the socket has taken it, or failed", () => {
+    const pending: ((err?: Error | null) => void)[] = [];
+    const socket = {
+      destroyed: false,
+      writableEnded: false,
+      writableLength: 0,
+      write: (_data: unknown, cb?: (err?: Error | null) => void) => {
+        if (cb !== undefined) pending.push(cb);
+        return true;
+      },
+      destroy: () => {},
+      pause: () => {},
+    };
+    const conn = { socket, closed: false, reading: true } as unknown as Conn;
+    const net = new Connections(
+      new LocalLog(join(tmpdir(), "batolin-unused.log")),
+      {} as unknown as Handlers,
+    );
+    const told: boolean[] = [];
+    net.send(conn, { event: "deliver" }, (ok) => told.push(ok));
+    net.send(conn, { event: "deliver" }, (ok) => told.push(ok));
+    assert.deepEqual(told, [], "not yet taken");
+    pending[0]?.();
+    assert.deepEqual(told, [true]);
+    pending[1]?.(new Error("EPIPE"));
+    assert.deepEqual(told, [true, false]);
   });
 });

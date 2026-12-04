@@ -1523,22 +1523,6 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(busy.handed_busy, 0);
   });
 
-  // Fails if a batch is handed before the socket has taken its bytes: the adapter, gone before
-  // reading them, never got it, and it must stay queued.
-  it("not taken by the socket: stays queued", async (t) => {
-    const s = await pushable(t, { delivery: { truncate_bytes: 300_000 } });
-    ok(await s.report("idle", "idle"));
-    s.a.conn.socket.pause();
-    // Past the send buffer of a unix socket (some 208 KiB on Linux, less on macOS).
-    const id = await s.send("x".repeat(256 * 1024), "now");
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(delivery(s, id)?.stage, "queued", "not yet taken");
-    s.a.conn.socket.destroy();
-    await until(() => s.local.adapters?.online("claude-code") === false);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(delivery(s, id)?.stage, "queued");
-  });
-
   // Fails if a seat woken by a push stays taken for busy when the adapter reports it idle again
   // after the push (its turn ran between two scans): the next batch would be handed as busy,
   // without the passive ones, and its own turn would not finish it.
