@@ -794,7 +794,7 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, declared_hosts, session_only_env}`：`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `stream.close` | 任何 | `stream` | — | |
 
