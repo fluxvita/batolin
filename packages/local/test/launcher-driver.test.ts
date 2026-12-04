@@ -938,3 +938,50 @@ test("a seat start that starts nothing leaves no mark", (t) => {
   assert.equal(w.adapters.launches.length, launches + 1);
   assert.equal(charged.length, before + 1, "the start after seat clear counts");
 });
+
+/** dev running, then stopped by a person and gone, its adapter offline: charged so far. */
+function stoppedOffline(t: TestContext) {
+  const w = world(t, ONE);
+  const charged: string[] = [];
+  const l = w.launcher({ usage: { chargeStart: (line, s) => charged.push(`${line}/${s}`) } });
+  const r = startLast(w, l);
+  l.pauseSeat("default", "dev");
+  l.exited({ line: "default", seat: "dev", instance: r.instance });
+  w.adapters.up.clear();
+  return { w, l, charged };
+}
+
+// Fails if a seat start made while the adapter is offline is counted as a wake once the adapter
+// comes online and the start goes out: it is still the start a person asked for (4.10).
+test("seat start while the adapter is offline: the start once it is online is not counted", (t) => {
+  const { w, l, charged } = stoppedOffline(t);
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, 1, "no adapter: nothing sent");
+  assert.equal(l.reason("default", "dev")?.code, "no_adapter");
+  w.clock.advance(10 * 60_000);
+  l.poke();
+  w.adapters.up.add("claude-code");
+  l.poke();
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual(charged, ["default/dev"], "only the first start counted");
+});
+
+// Fails if the mark of a seat start that never went out outlives the seat being stopped again:
+// a later, unrelated start (a restart) would then not be counted.
+test("seat start offline, then seat stop: no mark is left for a later start", (t) => {
+  const { w, l, charged } = stoppedOffline(t);
+  l.resumeSeat("default", "dev");
+  l.pauseSeat("default", "dev");
+  w.adapters.up.add("claude-code");
+  l.poke();
+  assert.equal(w.adapters.launches.length, 1, "paused: nothing sent");
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual(charged, ["default/dev"], "the second seat start: not counted");
+  const r = startLast(w, l, "s-2");
+  l.exited({ line: "default", seat: "dev", instance: r.instance });
+  afterBackoff(w, l);
+  l.poke();
+  assert.equal(w.adapters.launches.length, 3);
+  assert.deepEqual(charged, ["default/dev", "default/dev"], "the restart counts");
+});

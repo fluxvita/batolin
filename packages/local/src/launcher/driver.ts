@@ -228,7 +228,11 @@ export function describeReason(r: Reason): string {
 }
 
 export class Launcher implements AdapterListener {
-  /** Seats a person is asking to start right now (seat start): that start is no wake (4.10). */
+  /**
+   * Seats a person asked to start with seat start, not started yet only because their adapter
+   * is offline: that start, once it goes out, is no wake (4.10). Kept only while the seat waits
+   * for its adapter; see dropStaleAsks.
+   */
   private readonly askedFor = new Set<string>();
   private readonly o: Required<
     Pick<LauncherOptions, "env" | "idle" | "wake" | "usage" | "claimed" | "exists" | "now">
@@ -313,6 +317,7 @@ export class Launcher implements AdapterListener {
         this.again = false;
         this.planOnce();
       } while (this.again && !this.stopped);
+      this.dropStaleAsks();
     } finally {
       this.planning = false;
     }
@@ -343,13 +348,23 @@ export class Launcher implements AdapterListener {
 
   /** `batolin seat start`: resumes automatic starts; a start a person asked for is not a restart. */
   resumeSeat(line: string, seat: string): void {
-    // Only a launch this very seat start brings about is one a person asked for (4.10): the
-    // plan runs here, at once; nothing is left marked for a later, unrelated start.
-    const k = `${line}\u0000${seat}`;
-    this.askedFor.add(k);
+    // Only the launch this seat start brings about is one a person asked for (4.10): the plan
+    // runs here, at once, and the mark goes after it unless the seat now waits for its adapter.
+    this.askedFor.add(seatKey(line, seat));
     this.o.records.updateSeat(line, seat, { paused: false, lastExit: null });
     this.poke();
-    this.askedFor.delete(k);
+  }
+
+  /**
+   * After a plan: a seat start's mark stays only while its seat still waits for its adapter
+   * (no_adapter) and has not been started. Anything else (it was started, stopped again, is
+   * failed, running, gone from the configuration) ends it, so no mark lingers for a later,
+   * unrelated start.
+   */
+  private dropStaleAsks(): void {
+    for (const k of this.askedFor) {
+      if (this.reports.get(k)?.code !== "no_adapter") this.askedFor.delete(k);
+    }
   }
 
   /**
@@ -763,7 +778,7 @@ export class Launcher implements AdapterListener {
     // asked for with seat start is not, nor an on_message seat's (the message that woke it
     // counts when it is delivered). Charged as the launch is sent: one that then fails or times
     // out has counted all the same; its backoff bounds how often that happens.
-    const asked = this.askedFor.delete(`${d.line}\u0000${d.name}`);
+    const asked = this.askedFor.delete(seatKey(d.line, d.name));
     if (d.run === "always" && !asked) this.o.usage.chargeStart(d.line, d.name);
     const timeoutMs = (this.o.config.view().config?.launcher.launch_timeout_seconds ?? 60) * 1000;
     this.launchTimers.set(
