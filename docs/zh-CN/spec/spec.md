@@ -513,11 +513,11 @@ stateDiagram-v2
   - 会话执行的是一条不公开的 batolin 子命令，只把一次性令牌和时刻写进 `<数据目录>/probe/`，不连本机进程。
   - 同一个数据目录同一时刻只跑一个：命令行先在 `<数据目录>/probe/` 下拿一把独占的锁，拿不到就不跑（结果为 `step_failed`，`step` 为 `lock`）。清残留只在拿到锁之后做，所以不会清掉另一个正在跑的。
   - 时限（初值 180 秒，`--timeout` 可以改）是一个截止时刻，从拿到锁起算，管到得出比较结果为止：读宿主版本、清残留、起测试会话、各段等待都在里面，超时按失败算。之后的清理不受它限制，另有自己的时限（初值 30 秒），不论成败都做。
-  - 写表只看测量本身：读版本、起会话、送入、比较这几步有一步失败，就不写表。比较通过而清理失败的，照常写表，给一条警告，下一次运行时按残留清掉。
+  - 写表只看测量本身：读版本、起会话、送入、比较这几步有一步失败，就不写表。比较通过而清理失败的，照常写表，给一条警告，下一次运行时按残留清掉。比较通过而表没写成的（例如数据目录不可写），结果是 `step_failed`，`step` 为 `record`：什么都没改变，`passed` 只用于写成了的。
   - 不论成败，测试会话都停掉并从宿主里移除（Claude Code 是 `stop` 再 `rm`），连同它的设置文件和 `<数据目录>/probe/` 里的令牌文件。上一次没清理掉的（例如命令行被杀掉），下一次 `doctor --probe` 先清掉：只清名字恰好是上面那种形式（`batolin-probe-` 加 16 位小写十六进制）的会话，前缀相同而形式不同的（例如 line `batolin-probe-ops` 上的席位）不碰。
   - 表是 `<数据目录>/claude-code-later.json`：`{"version":1,"versions":[{"host_version":…,"probed_at":…}]}`，按 4.2 打开数据目录里的文件，写到临时文件再改名。适配器每次判断 `turn` 能不能提供时重读它，读不了或格式不对时按空表算，只用适配器自带的那一份。适配器每次报 `adapter.sessions` 时也重新判断一次，结果变了（测过一个新版本，或者表里删掉了一个版本）就给它负责的实例重新上报 `push`（4.14「能力」），所以测完不用重启适配器，已经认领的实例也跟着变。
   - 结果有四种：`passed`（比较通过）、`not_supported`（比较不通过：`later` 没生效）、`step_failed`（某一步没做成）、`declined`（在交互终端里问的时候人回答不）。退出码：`passed` 和 `declined` 是 `0`；`not_supported` 和 `step_failed` 是 `5`（检查没能通过，4.13）；`--yes`、`--cwd`、`--timeout` 不和 `--probe` 一起用时是 `2`。本机配置不合格时不跑，`step_failed`，`step` 为 `config`。
-  - 加 `--json` 时输出 `{outcome, recorded, host_version, step, warnings}`：`outcome` 是上面四种之一；`recorded` 是写没写表；`host_version` 是读到的宿主版本，没读到为 `null`；`step` 在 `step_failed` 时是没做成的那一步：`lock`、`config`、`version`、`sweep`、`start`、`turn`、`send`、`compare` 之一，否则为 `null`；`warnings` 是给人看的字符串数组。实现可以再加字段，客户端不认识的字段忽略。
+  - 加 `--json` 时输出 `{outcome, recorded, host_version, step, warnings}`：`outcome` 是上面四种之一；`recorded` 是写没写表；`host_version` 是读到的宿主版本，没读到为 `null`；`step` 在 `step_failed` 时是没做成的那一步：`lock`、`config`、`version`、`sweep`、`start`、`turn`、`send`、`compare`、`record` 之一，否则为 `null`；`warnings` 是给人看的字符串数组。实现可以再加字段，客户端不认识的字段忽略。
 - `passive`：socket 做不到（一写就唤醒）。靠一个很小的 hook，在下一轮开始时把积压带上；被唤醒的一轮同样触发（实测记录 §8.2，已实测）。没装这个 hook 时降为 `hold`。hook 也能在一轮中间、一次工具调用结束后带入，但那是 `now` 的行为，不用在 `passive` 上。
 - 宿主给 socket 送入的消息固定加一句要求模型「当作队友的请求来处理」（实测记录 §3），去不掉。所以 `external` 的内容默认不走 socket；收件方把某个 Thread 明确放宽到 `now` 时，才会带着这句话送入，这是收件方的选择。
 - 写 socket 时**不带发件地址**（宿主行格式里的 `from` 字段，以及宿主的 `<cross-session-message>` 包装，都不是 4.6 的信封）。带了，会话会顺手用宿主自带的发送工具直接回复到那个地址（实测记录 §10.5），这条回复不经过本机进程的规则、用量上限和运行记录。回复方式只写在送进会话的文本里（4.6），用 batolin 的命令。这是护栏：会话本来就能查到别的会话的 socket，用宿主的工具直接发过去（8.2）。
