@@ -46,16 +46,22 @@ export const doctor: Command = {
     // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
     // reason. It starts the local process if needed: whether it can start is part of the check.
     const client = await ctx.connect();
-    const local = (await client.request("local.status")) as LocalStatus & {
-      adapters?: OnlineAdapter[];
-    };
+    // A local process older than this command line may lack the newer fields: doctor still
+    // reports what it has.
+    const local = (await client.request("local.status")) as Omit<
+      LocalStatus,
+      "declared_hosts" | "session_only_env"
+    > &
+      Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env">> & {
+        adapters?: OnlineAdapter[];
+      };
     const rules = (await client.request("rules.check")) as CheckResult;
     const adapters = local.adapters ?? [];
     const warnings: Warning[] = [];
 
     // The hosts of declared seats with no adapter online: those seats are not started (4.14).
     const online = new Set(adapters.map((a) => a.host));
-    for (const host of local.declared_hosts.filter((h) => !online.has(h))) {
+    for (const host of (local.declared_hosts ?? []).filter((h) => !online.has(h))) {
       warnings.push({
         kind: "no_adapter",
         host,
@@ -76,7 +82,9 @@ export const doctor: Command = {
     // account by would start instances under the wrong account. Online adapters only: an offline
     // adapter's account_env is not in local.status.
     for (const a of adapters) {
-      for (const e of local.session_only_env.filter((x) => a.account_env.includes(x.name))) {
+      for (const e of (local.session_only_env ?? []).filter((x) =>
+        a.account_env.includes(x.name),
+      )) {
         warnings.push({
           kind: "account_env_cleared",
           host: e.host,

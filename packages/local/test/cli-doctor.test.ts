@@ -106,6 +106,8 @@ describe("batolin doctor: the adapters", () => {
     );
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     assert.ok(json.warnings.some((w: { kind: string }) => w.kind === "unlisted"));
+    // Its host has an adapter online: no no_adapter warning for the declared seat.
+    assert.ok(!json.warnings.some((w: { kind: string }) => w.kind === "no_adapter"));
     assert.equal(json.local.adapters[0].host, "claude-code");
   });
 

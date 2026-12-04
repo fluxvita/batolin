@@ -795,6 +795,40 @@ test("deliver: written needs nothing more; the probed version allows turn", asyn
   }
 });
 
+// Fails if, after a delivery, the next scan waits for fullReportMs to report a session whose
+// status looks unchanged: a short turn the delivery started may have run between two scans,
+// idle before and after, and the local process takes the session for busy until it hears idle
+// again (4.14), so a follow-up message would wait a turn. A failed write changes nothing.
+test("deliver: the next scan reports the status at once, even if unchanged", async () => {
+  let now = 1_000_000;
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev", "idle", "done")];
+  const r = await rig({ now: () => now, fullReportMs: 30_000 }, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.adapter.scanOnce();
+    const reports = () => r.link.ops("seat.report").length;
+    assert.equal(reports(), 1);
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports(), 1, "unchanged, no delivery: not sent again");
+    await r.link.emit(deliver());
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports(), 2, "after a delivery: sent at once");
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports(), 2, "only once per delivery");
+    host.inbox = async () => ({ status: "failed", reason: "no_socket", detail: "gone" });
+    await r.link.emit(deliver());
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(reports(), 2, "a failed write: nothing to report");
+  } finally {
+    await r.done();
+  }
+});
+
 test("deliver: failed is acked failed with the reason; uncertain is not acked", async () => {
   const r = await rig();
   try {

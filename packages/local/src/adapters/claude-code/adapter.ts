@@ -606,6 +606,13 @@ export class ClaudeCodeAdapter {
         text: event.text,
         turnSupported: this.turn,
       });
+      if (result.status !== "failed") {
+        // The next scan reports the session's status even if it looks unchanged: a short turn
+        // the delivery started may have ended between two scans, idle before and after, and
+        // the local process takes the session for busy until it hears idle again (4.14).
+        const owned = this.owned.get(key(event));
+        if (owned) delete owned.lastReportAt;
+      }
       if (result.status === "written") return; // handed over at the socket (4.14)
       if (result.status === "uncertain") {
         // Some bytes may have reached the host: not a definite failure, so no ack.

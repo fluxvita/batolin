@@ -319,6 +319,25 @@ test("first_launch: itself for a fresh start, the first start for each resume", 
   assert.equal(fresh.first_launch, fresh.launch);
 });
 
+// Fails if a plan checks a host's settings once per seat instead of once per host kind (the
+// checks read the store), or does not hold the host's seats back when they fail.
+test("host settings: checked once per host kind and plan", (t) => {
+  const w = world(t, { version: 1, seats: [seat("a"), seat("b")] });
+  const asked: string[] = [];
+  const l = w.launcher({
+    hostSettingsInvalid: (kind) => {
+      asked.push(kind);
+      return true;
+    },
+  });
+  assert.deepEqual(asked, ["claude-code"]);
+  assert.equal(w.adapters.launches.length, 0);
+  assert.equal(l.reason("default", "a")?.code, "host_settings_invalid");
+  assert.equal(l.reason("default", "b")?.code, "host_settings_invalid");
+  l.poke();
+  assert.deepEqual(asked, ["claude-code", "claude-code"], "again at the next plan");
+});
+
 /** Crashes the seat's instance right after every start, `n` times. */
 function crashLoop(w: World, l: Launcher, n: number): void {
   for (let i = 0; i < n; i++) {

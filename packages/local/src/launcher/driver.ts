@@ -513,6 +513,7 @@ export class Launcher implements AdapterListener {
       });
     }
 
+    const hostInvalid = new Map<string, boolean>();
     const p = plan({
       now,
       random: this.random,
@@ -523,7 +524,15 @@ export class Launcher implements AdapterListener {
       limits: config.launcher,
       configInvalid: this.o.config.configInvalid(),
       rulesInvalid: (line) => this.o.rules.view(line).rules === null,
-      hostSettingsInvalid: (kind) => this.o.hostSettingsInvalid?.(kind, config) ?? false,
+      hostSettingsInvalid: (kind) => {
+        // Once per host kind and plan: the checks read the store.
+        let invalid = hostInvalid.get(kind);
+        if (invalid === undefined) {
+          invalid = this.o.hostSettingsInvalid?.(kind, config) ?? false;
+          hostInvalid.set(kind, invalid);
+        }
+        return invalid;
+      },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
     });
