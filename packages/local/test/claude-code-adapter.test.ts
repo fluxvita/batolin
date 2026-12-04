@@ -1426,6 +1426,30 @@ test("launch: a resume that started a copy fails and the copy is stopped", async
   }
 });
 
+// Fails if a copy a resume started is left running because its list entry does not show its
+// `id` yet: it carries the old session's environment and credential.
+test("launch: a copy listed without its id is still stopped", async () => {
+  const host = new FakeHost();
+  host.dirs.set(WORK, [{ ...bg(S2, 90002, "default:dev"), shortId: null }]);
+  const run = host.run.bind(host);
+  host.run = async (command) => {
+    if (command.args.includes("--bg")) {
+      host.commands.push(command);
+      return `backgrounded · ${S2.slice(0, 8)} · default:dev\n`;
+    }
+    return run(command);
+  };
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
+    assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /copy/);
+    const stop = host.commands.find((c) => c.args[0] === "stop");
+    assert.deepEqual(stop?.args, ["stop", S2.slice(0, 8)]);
+  } finally {
+    await r.done();
+  }
+});
+
 test("launch: resuming a session that is still running is refused without running anything", async () => {
   const host = new FakeHost();
   host.dirs.set(WORK, [bg(S1, 88327, "default:dev")]);
@@ -1483,6 +1507,43 @@ test("stop: runs claude stop with the listed short id under the instance's host_
     assert.equal(r.link.ops("adapter.exited").length, 1, "the next scan reports it exited");
   } finally {
     await r.done();
+  }
+});
+
+// Fails if an instance the adapter started cannot be stopped while its list entry does not show
+// its `id` (seen for a new session on a real host), or if a claimed one, for which no short id
+// was printed, is stopped by a guess instead of being refused with the reason.
+test("stop: listed without its id: stopped by the printed short id, else refused", async () => {
+  const host = printsS1(new FakeHost());
+  host.dirs.set(WORK, [{ ...bg(S1, 88327, "default:dev"), shortId: null }]);
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    await r.link.emit({ event: "stop", ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } });
+    const stop = host.commands.find((c) => c.args[0] === "stop");
+    assert.deepEqual(stop?.args, ["stop", "37e39487"]);
+  } finally {
+    await r.done();
+  }
+  const claimed = new FakeHost();
+  claimed.dirs.set(WORK, [{ ...bg(S1, 88327, "default:dev"), shortId: null }]);
+  const r2 = await rig({}, claimed);
+  try {
+    const work = { ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } };
+    await r2.link.emit({
+      event: "instances",
+      instances: [work],
+      scan: [{ CLAUDE_CONFIG_DIR: WORK }],
+    });
+    await r2.link.emit({ event: "stop", ...work });
+    assert.equal(claimed.commands.filter((c) => c.args[0] === "stop").length, 0);
+    assert.ok(
+      r2.logs.some((l) => l.includes("no_short_id")),
+      JSON.stringify(r2.logs),
+    );
+  } finally {
+    await r2.done();
   }
 });
 

@@ -575,6 +575,24 @@ test("planStop takes the short id from the list and refuses anything ambiguous",
   }
 });
 
+// Fails if a background session listed without its `id` cannot be stopped by the short id
+// `claude --bg` printed for it, or if a printed id that is not its session id's start is used.
+test("planStop uses the printed short id while the list shows none", () => {
+  const qa = { session_id: "5b0d77aa-0000-4000-8000-000000000000", pid: 7 };
+  const sessions = withExtra({ pid: 7, kind: "background", sessionId: qa.session_id });
+  const plan = planStop(sessions, qa, "claude", {}, "/", "5b0d77aa");
+  assert.ok(plan.ok);
+  assert.deepEqual(plan.command.args, ["stop", "5b0d77aa"]);
+  for (const printed of [null, "37e39487"]) {
+    const r = planStop(sessions, qa, "claude", {}, "/", printed);
+    assert.equal(!r.ok && r.reason, "no_short_id", String(printed));
+  }
+  // The list's own id wins over a printed one.
+  const dev = { session_id: "37e39487-0594-427d-901d-fde89620dd6d", pid: 88327 };
+  const listed = planStop(parseSessionList(SESSION_LIST), dev, "claude", {}, "/", "37e39");
+  assert.ok(listed.ok && listed.command.args[1] === "37e39487");
+});
+
 test("parseBackgroundOutput and findStarted (§5a)", () => {
   const out =
     "backgrounded · 37e39487 · default:dev\n  claude agents             list sessions\n" +

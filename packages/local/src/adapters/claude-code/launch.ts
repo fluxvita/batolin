@@ -146,18 +146,22 @@ export type StopPlan =
       ok: false;
       /**
        * `exited`: the instance's run is not in the list (gone, or the session runs again under
-       * another pid): nothing to stop, report `adapter.exited`. `not_background`: the session has
-       * no short id, so the host cannot stop it. `ambiguous`: its short id could also select
-       * another session; refuse rather than risk stopping someone else's (4.8).
+       * another pid): nothing to stop, report `adapter.exited`. `not_background`: not a
+       * background session, which the host cannot stop. `no_short_id`: a background session
+       * listed without its `id`, as just after it started, and no short id printed for it:
+       * try again later. `ambiguous`: its short id could also select another session; refuse
+       * rather than risk stopping someone else's (4.8).
        */
-      reason: "exited" | "not_background" | "ambiguous";
+      reason: "exited" | "not_background" | "no_short_id" | "ambiguous";
       detail: string;
     };
 
 /**
  * The host command that stops an instance (`claude stop <short id>`), planned against the current
- * session list. The session is not removed (`claude rm`): whether a removed session can still be
- * resumed was not probed.
+ * session list. The short id is the one the list gives, else `printed`: the one `claude --bg`
+ * printed when it started or resumed this session, used only if the session's id starts with it
+ * (a new session is listed for a while without its `id`). The session is not removed (`claude
+ * rm`): whether a removed session can still be resumed was not probed.
  */
 export function planStop(
   sessions: readonly HostSession[],
@@ -165,6 +169,7 @@ export function planStop(
   exe: string,
   env: Record<string, string>,
   cwd: string,
+  printed: string | null = null,
 ): StopPlan {
   const self = sessions.find((s) => s.sessionId === instance.session_id && s.pid === instance.pid);
   if (!self) {
@@ -174,21 +179,30 @@ export function planStop(
       detail: `${instance.session_id} (pid ${instance.pid}) is not in the session list`,
     };
   }
-  if (self.shortId === null || self.kind !== "background") {
+  if (self.kind !== "background") {
     return {
       ok: false,
       reason: "not_background",
       detail: `${self.sessionId} is not a background session`,
     };
   }
-  if (sharedWith(sessions, self.shortId, self)) {
+  const short =
+    self.shortId ?? (printed !== null && self.sessionId.startsWith(printed) ? printed : null);
+  if (short === null) {
+    return {
+      ok: false,
+      reason: "no_short_id",
+      detail: `${self.sessionId} is listed without the short id that claude stop takes`,
+    };
+  }
+  if (sharedWith(sessions, short, self)) {
     return {
       ok: false,
       reason: "ambiguous",
-      detail: `the short id ${self.shortId} also matches another session`,
+      detail: `the short id ${short} also matches another session`,
     };
   }
-  return { ok: true, command: { exe, args: ["stop", self.shortId], cwd, env: { ...env } } };
+  return { ok: true, command: { exe, args: ["stop", short], cwd, env: { ...env } } };
 }
 
 /**

@@ -31,6 +31,7 @@ import { hookCommand } from "./hook/command.ts";
 import {
   buildLaunchCommand,
   commandEnv,
+  findByShortId,
   findStarted,
   parseBackgroundOutput,
   planStop,
@@ -100,6 +101,11 @@ interface Owned {
   /** The instance's account environment; null while it is unknown. */
   hostEnv: HostEnv | null;
   cwd: string;
+  /**
+   * The short id `claude --bg` printed when the adapter started or resumed it, for stopping it
+   * while the list shows it without its `id`; null for a claimed session.
+   */
+  printedId: string | null;
   lastStatus?: string;
   lastReportAt?: number;
   /** The push capabilities last reported for it (JSON), so a change is reported again. */
@@ -363,6 +369,7 @@ export class ClaudeCodeAdapter {
         exe: known?.exe ?? "claude",
         hostEnv: ref.host_env ? accountOnly(ref.host_env) : (known?.hostEnv ?? null),
         cwd: known?.cwd ?? "/",
+        printedId: known?.ref.session_id === ref.session_id ? known.printedId : null,
       });
     }
   }
@@ -404,6 +411,7 @@ export class ClaudeCodeAdapter {
         exe: existing.exe,
         hostEnv: hostEnv ? accountOnly(hostEnv) : existing.hostEnv,
         cwd: existing.cwd,
+        printedId: existing.printedId,
       });
       return;
     }
@@ -413,6 +421,7 @@ export class ClaudeCodeAdapter {
       exe,
       hostEnv: hostEnv ? accountOnly(hostEnv) : null,
       cwd,
+      printedId: existing?.printedId ?? null,
     });
   }
 
@@ -717,6 +726,7 @@ export class ClaudeCodeAdapter {
           exe: event.start.argv[0] ?? "claude",
           hostEnv: accountOnly(event.start.env),
           cwd: event.start.cwd,
+          printedId: outcome.hostId,
           reportedPush: JSON.stringify(push),
         });
       }
@@ -952,10 +962,18 @@ export class ClaudeCodeAdapter {
       : `the session ${short} it started was not cleanly ${done}: ${errors.join("; ")}`;
   }
 
-  /** Stops a copy a resume started: it carries the old session's environment and credential. */
+  /**
+   * Stops a copy a resume started: it carries the old session's environment and credential. It
+   * is found, and stopped, by the short id the resume printed, which its list entry may not show
+   * yet.
+   */
   private async stopCopy(sessions: HostSession[], short: string, event: LaunchEvent) {
-    const copy = sessions.find((s) => s.shortId === short);
-    if (!copy) return;
+    const r = findByShortId(sessions, short);
+    if (!r.found) {
+      this.o.log(`cannot stop the copy ${short}: ${r.reason}`);
+      return;
+    }
+    const copy = r.session;
     const exe = event.start.argv[0] ?? "claude";
     const plan = planStop(
       sessions,
@@ -963,6 +981,7 @@ export class ClaudeCodeAdapter {
       exe,
       commandEnv(event.start.env),
       event.start.cwd,
+      short,
     );
     if (!plan.ok) {
       this.o.log(`cannot stop the copy ${copy.sessionId}: ${plan.reason}`);
@@ -1006,6 +1025,7 @@ export class ClaudeCodeAdapter {
       owned?.exe ?? "claude",
       this.envFor(hostEnv),
       owned?.cwd ?? "/",
+      owned?.printedId ?? null,
     );
     if (!plan.ok) {
       if (plan.reason === "exited") {
