@@ -872,3 +872,69 @@ test("view: the failure while failed, else the current report, in the wire form"
     window_ms: BACKOFF.windowMs,
   });
 });
+
+// Fails if a start that 4.10 counts as a wake is not charged (an always seat's first start, its
+// restart, the start after seat clear), or one it does not count is (a start a person asked for
+// with seat start, an on_message seat's: the message that woke it counts when it is delivered).
+test("which starts are charged as wakes", (t) => {
+  const w = world(t, ONE);
+  const charged: string[] = [];
+  const l = w.launcher({ usage: { chargeStart: (line, s) => charged.push(`${line}/${s}`) } });
+  assert.deepEqual(charged, ["default/dev"], "the first start");
+  const r = startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: r.instance });
+  afterBackoff(w, l);
+  l.poke();
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual(charged, ["default/dev", "default/dev"], "a restart");
+  const again = startLast(w, l, "s-2");
+  l.pauseSeat("default", "dev");
+  l.exited({ line: "default", seat: "dev", instance: again.instance });
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, 3);
+  assert.equal(charged.length, 2, "seat start: a person asked for it");
+  crashLoop(w, l, 6);
+  assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
+  const before = charged.length;
+  const launches = w.adapters.launches.length;
+  l.clearSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, launches + 1, "started again");
+  assert.equal(charged.length, before + 1, "after seat clear: an always seat's start");
+
+  const m = world(t, { version: 1, seats: [seat("dev", { run: "on_message" })] });
+  const onMessage: string[] = [];
+  m.launcher({
+    wake: { canWake: () => true },
+    usage: { chargeStart: (line, s) => onMessage.push(`${line}/${s}`) },
+  });
+  assert.equal(m.adapters.launches.length, 1);
+  assert.deepEqual(onMessage, [], "an on_message start");
+});
+
+// Fails if a seat start that starts nothing (the seat runs, or is failed) leaves the seat marked
+// as asked for: a later, unrelated start would then not be counted.
+test("a seat start that starts nothing leaves no mark", (t) => {
+  const w = world(t, ONE);
+  const charged: string[] = [];
+  const l = w.launcher({ usage: { chargeStart: (line, s) => charged.push(`${line}/${s}`) } });
+  const r = startLast(w, l);
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, 1, "it runs: nothing to start");
+  w.clock.advance(3 * 60 * 60_000);
+  l.exited({ line: "default", seat: "dev", instance: r.instance });
+  afterBackoff(w, l);
+  l.poke();
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual(charged, ["default/dev", "default/dev"], "the restart counts");
+
+  // Failed: seat start starts nothing; the start after seat clear counts.
+  crashLoop(w, l, 6);
+  assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "too_many_restarts");
+  const launches = w.adapters.launches.length;
+  l.resumeSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, launches, "failed: seat start starts nothing");
+  const before = charged.length;
+  l.clearSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, launches + 1);
+  assert.equal(charged.length, before + 1, "the start after seat clear counts");
+});

@@ -10,7 +10,7 @@ import { ProtocolError } from "../protocol/errors.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { LIMITS } from "../protocol/limits.ts";
 import { isName } from "../protocol/names.ts";
-import { type DeliveryMode, MODES } from "../protocol/rules.ts";
+import { type DeliveryMode, type LimitName, MODES } from "../protocol/rules.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
 import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks } from "./format.ts";
@@ -18,27 +18,12 @@ import { currentMode, type Messages } from "./messages.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
 
 /** inbox.ack: this many failures in a row stop a delivery at `failed` (4.14, initial value). */
 export const MAX_ATTEMPTS = 3;
 /** inbox.take's wait_ms at most (a client waits longer by calling again). */
 export const MAX_WAIT_MS = 10 * 60 * 1000;
-
-/**
- * 4.6 item 5 and 4.10: the usage limits. Once wakes are counted they may lower a mode; until
- * then nothing is limited.
- */
-export interface UsageLimits {
-  /** The mode after the usage limits (never more intrusive than `mode`). */
-  limit(line: string, seat: string, sender: string, mode: DeliveryMode): DeliveryMode;
-  /** A wake to count (4.10): an inbox.take at idle, or any push, idle or busy, now or turn. */
-  wake(line: string, seat: string, senders: readonly string[]): void;
-}
-
-export const NO_USAGE_LIMITS: UsageLimits = {
-  limit: (_line, _seat, _sender, mode) => mode,
-  wake: () => {},
-};
 
 /**
  * The push path (4.14 `deliver` events), implemented by the adapter interface: hands a batch
@@ -74,9 +59,11 @@ export function wakeSource(
     canWake: (line, seat) => {
       const caps = options.capabilities(line, seat);
       if (caps === undefined) return false;
+      // One answer per sender for this look (the limits may have changed since the last).
+      const cache = new Map<string, LimitName | null>();
       return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
-        const mode = usage.limit(line, seat, d.sender, currentMode(caps, d.ceiling));
-        return mode === "now" || mode === "turn";
+        const mode = usageMode(store, usage, line, seat, d, currentMode(caps, d.ceiling), cache);
+        return wakes(mode);
       });
     },
   };
@@ -231,13 +218,15 @@ export class Delivery {
     // The take path cannot insert in the middle of a turn: now goes as turn (4.14).
     const can = new Set<DeliveryMode>((caps?.take ?? []).map((m) => (m === "now" ? "turn" : m)));
     const candidates: Candidate[] = [];
+    // One answer per sender while the batch is formed (4.6 item 5).
+    const cache = new Map<string, LimitName | null>();
     for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
       if (this.reserved.has(key(row.messageId, seat))) continue;
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
       // `can` holds no `now`, so a now ceiling comes out as turn at most.
       const offered = MODES.slice(MODES.indexOf(row.ceiling)).find((m) => can.has(m)) ?? "hold";
-      const mode = this.usage.limit(line, seat, row.sender, offered);
+      const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
       if (mode === "hold") continue;
       candidates.push({ row, message, mode });
     }
@@ -413,11 +402,14 @@ export class Delivery {
     // 4.6 item 4: what either path can do. A passive one rides along, if the taker takes those.
     const either = new Set<DeliveryMode>([...caps.push, ...caps.take]);
     const candidates: Candidate[] = [];
+    // One answer per sender while the batch is formed (4.6 item 5).
+    const cache = new Map<string, LimitName | null>();
     for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
       if (this.reserved.has(key(row.messageId, seat))) continue;
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
-      const mode = this.usage.limit(line, seat, row.sender, currentMode(caps, row.ceiling));
+      const offered = currentMode(caps, row.ceiling);
+      const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
       if (mode === "hold") continue;
       // now and turn only by push (otherwise they are the taker's).
       if (mode === "passive" ? !either.has("passive") : !caps.push.includes(mode)) continue;
@@ -771,4 +763,41 @@ function sizeOf(batch: Batch): number {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/**
+ * 4.6 item 5: `offered` after the usage limits (now and turn go as passive once a tier is used
+ * up). The first time a delivery is lowered so, its `limited` entry is written (4.10: once per
+ * message and seat, whether or not it is ever handed over). `cache`: one answer per sender.
+ */
+function usageMode(
+  store: Store,
+  usage: UsageLimits,
+  line: string,
+  seat: string,
+  row: Row,
+  offered: DeliveryMode,
+  cache: Map<string, LimitName | null>,
+): DeliveryMode {
+  if (!wakes(offered)) return offered;
+  let limitedBy = cache.get(row.sender);
+  if (limitedBy === undefined) {
+    limitedBy = usage.limitedBy(line, seat, row.sender);
+    cache.set(row.sender, limitedBy);
+  }
+  if (limitedBy === null) return offered;
+  if (store.messaging.firstLimited(row.messageId, seat)) {
+    const m = store.getMessage(row.messageId);
+    store.appendEvent({
+      ts: new Date(store.usage.now()).toISOString(),
+      type: "limited",
+      line,
+      seat,
+      ...(m === null ? {} : { subject: m.subject, from: m.from }),
+      message_id: row.messageId,
+      mode: "passive",
+      limited_by: limitedBy,
+    });
+  }
+  return "passive";
 }

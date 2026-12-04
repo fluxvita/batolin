@@ -213,6 +213,23 @@ export class Messaging {
     };
   }
 
+  /**
+   * A usage limit lowered the delivery (4.10): whether this is the first time (its `limited`
+   * entry is to be written now; once per message and seat).
+   */
+  firstLimited(messageId: string, seat: string): boolean {
+    return (
+      Number(
+        this.db
+          .prepare(
+            `UPDATE deliveries SET limited_logged = 1
+             WHERE message_id = ? AND seat = ? AND limited_logged = 0`,
+          )
+          .run(messageId, seat).changes,
+      ) > 0
+    );
+  }
+
   /** Writes deliveries for an accepted message (inside Store.accept's transaction). */
   insertDeliveries(messageId: string, line: string, deliveries: readonly NewDelivery[]): void {
     const ts = this.ts();

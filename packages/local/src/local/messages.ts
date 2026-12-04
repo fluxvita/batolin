@@ -17,6 +17,7 @@ import {
   type DeliveryMode,
   deliverable,
   exists,
+  type LimitName,
   limitsFor,
   MODES,
   mayAskExists,
@@ -34,6 +35,7 @@ import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { NewDelivery, Sender } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { type UsageLimits, wakes } from "./usage.ts";
 
 /**
  * The `limited_by` values of the queue limit (4.10, 4.14): the queue as a whole is full, or this
@@ -79,6 +81,8 @@ export interface MessagesOptions {
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
+  /** The usage limits, for what msg.publish estimates (4.6 item 5). */
+  usage?: Pick<UsageLimits, "limitedBy">;
   now?: () => number;
 }
 
@@ -86,7 +90,7 @@ export interface MessagesOptions {
 export interface DeliveryReport {
   seat: string;
   mode: DeliveryMode | null;
-  limited_by: QueueLimitedBy | null;
+  limited_by: QueueLimitedBy | LimitName | null;
 }
 
 export class Messages {
@@ -253,7 +257,7 @@ export class Messages {
         capSet: store.messaging.caps(line, seat),
       });
       deliveries.push({ seat, sender, bytes: size, ceiling: top });
-      reports.push({ seat, mode: this.estimate(line, seat, top), limited_by: null });
+      reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
     if (reports.length > 0 && deliveries.length === 0) {
       const why = reports.map((r) => `${r.seat} (${r.limited_by})`).join(", ");
@@ -296,10 +300,21 @@ export class Messages {
 
   /**
    * The mode msg.publish reports (4.14: estimated from the state at accept): 4.6 item 4 with the
-   * seat's current instance's capabilities, when it has one; the ceiling otherwise.
+   * seat's current instance's capabilities, when it has one (the ceiling otherwise), then item 5;
+   * and the usage limit that lowered it.
    */
-  private estimate(line: string, seat: string, top: DeliveryMode): DeliveryMode {
-    return currentMode(this.o.store.identities.seat(line, seat)?.instance?.capabilities, top);
+  private estimate(
+    line: string,
+    seat: string,
+    top: DeliveryMode,
+    sender: Sender,
+  ): { mode: DeliveryMode; limited_by: LimitName | null } {
+    const offered = currentMode(
+      this.o.store.identities.seat(line, seat)?.instance?.capabilities,
+      top,
+    );
+    const limitedBy = wakes(offered) ? (this.o.usage?.limitedBy(line, seat, sender) ?? null) : null;
+    return { mode: limitedBy === null ? offered : "passive", limited_by: limitedBy };
   }
 
   private seatExists(line: string, seat: string): boolean {

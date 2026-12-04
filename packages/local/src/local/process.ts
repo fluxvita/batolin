@@ -28,7 +28,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
-import { Delivery, NO_USAGE_LIMITS, type UsageLimits, wakeSource } from "./delivery.ts";
+import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
@@ -48,6 +48,7 @@ import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
 import { Status } from "./status.ts";
 import { Store } from "./store/store.ts";
+import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
@@ -144,6 +145,7 @@ export class LocalProcess {
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             policy: extra.policy ?? DEFAULT_POLICY,
+            ...(extra.usage === undefined ? {} : { usage: extra.usage }),
           });
     const messages = this.messages;
     this.queries =
@@ -188,6 +190,7 @@ export class LocalProcess {
             store,
             states,
             live: (seat) => this.callers.live(seat),
+            ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
             declared: (line) =>
@@ -707,6 +710,7 @@ export function openLauncher(
       },
       usage: shared.usage,
     }),
+    usage: shared.usage,
     socket: paths.socket,
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
@@ -777,7 +781,9 @@ export function localParts(
       stores.config.view().config?.seats.find((d) => d.line === line && d.name === seat)?.start
         ?.permission_mode ?? null,
   });
-  const shared = { declarations, usage: NO_USAGE_LIMITS, states, planned: new Signal() };
+  // 4.10: the usage limits, counted, by the rules of each line.
+  const usage = new CountedUsage({ store, rules: stores.rules });
+  const shared = { declarations, usage, states, planned: new Signal() };
   const adapters = new Adapters({
     store,
     declarations,

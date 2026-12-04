@@ -401,7 +401,7 @@ describe("store: accepting messages (4.6)", () => {
         Math.min(DEDUP_RETENTION_MS, EVENT_RETENTION_MS) +
         1,
     );
-    assert.deepEqual(store.prune(), { dedup: 1, ids: 1, events: 2 });
+    assert.deepEqual(store.prune(), { dedup: 1, ids: 1, events: 2, wakes: 0 });
     assert.deepEqual(store.counts(), { messages: 2, dedup: 1, ids: 1, events: 1 });
   });
 });

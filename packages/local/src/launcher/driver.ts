@@ -145,7 +145,10 @@ export interface WakeSource {
   canWake(line: string, seat: string): boolean;
 }
 
-/** 4.10: every launch counts against the seat's usage. */
+/**
+ * 4.10: the launches that count as a wake of the seat (an `always` seat's, not one a person
+ * asked for with seat start, not an on_message seat's).
+ */
 export interface Usage {
   chargeStart(line: string, seat: string): void;
 }
@@ -225,6 +228,8 @@ export function describeReason(r: Reason): string {
 }
 
 export class Launcher implements AdapterListener {
+  /** Seats a person is asking to start right now (seat start): that start is no wake (4.10). */
+  private readonly askedFor = new Set<string>();
   private readonly o: Required<
     Pick<LauncherOptions, "env" | "idle" | "wake" | "usage" | "claimed" | "exists" | "now">
   > &
@@ -338,8 +343,13 @@ export class Launcher implements AdapterListener {
 
   /** `batolin seat start`: resumes automatic starts; a start a person asked for is not a restart. */
   resumeSeat(line: string, seat: string): void {
+    // Only a launch this very seat start brings about is one a person asked for (4.10): the
+    // plan runs here, at once; nothing is left marked for a later, unrelated start.
+    const k = `${line}\u0000${seat}`;
+    this.askedFor.add(k);
     this.o.records.updateSeat(line, seat, { paused: false, lastExit: null });
     this.poke();
+    this.askedFor.delete(k);
   }
 
   /**
@@ -749,7 +759,12 @@ export class Launcher implements AdapterListener {
     // The start of the last launch sent, started or not: the exception for the first start after
     // start changed applies once (plan.ts, History.lastLaunchStart).
     this.o.records.updateSeat(d.line, d.name, { lastExit: null, lastLaunchStart: fingerprint });
-    this.o.usage.chargeStart(d.line, d.name);
+    // 4.10: an always seat's start or restart is a wake (its tier and the line's); one a person
+    // asked for with seat start is not, nor an on_message seat's (the message that woke it
+    // counts when it is delivered). Charged as the launch is sent: one that then fails or times
+    // out has counted all the same; its backoff bounds how often that happens.
+    const asked = this.askedFor.delete(`${d.line}\u0000${d.name}`);
+    if (d.run === "always" && !asked) this.o.usage.chargeStart(d.line, d.name);
     const timeoutMs = (this.o.config.view().config?.launcher.launch_timeout_seconds ?? 60) * 1000;
     this.launchTimers.set(
       issued.launch,

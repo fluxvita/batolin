@@ -22,6 +22,7 @@ import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
+import type { UsageLeft, UsageLimits } from "./usage.ts";
 
 /** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
 export const STATUS_HISTORY_MAX = 64;
@@ -62,8 +63,8 @@ export interface SeatStatus {
   capabilities: Capabilities | null;
   undelivered: number;
   unconfirmed: number;
-  /** The usage limits' remainders: none while the limits are not counted. */
-  usage: unknown[];
+  /** What is left of the usage limits (4.10). */
+  usage: UsageLeft[];
   waiting_for: string | null;
   /** Unclaimed sessions of the same name (4.2). */
   same_name: { session_id: string; pid: number; name: string | null }[];
@@ -78,7 +79,7 @@ export interface SourceStatus {
   seat: string;
   state: "connected" | "disconnected";
   since: string;
-  usage: unknown[];
+  usage: UsageLeft[];
 }
 
 export type StatusObject = SeatStatus | SourceStatus;
@@ -96,6 +97,8 @@ export interface StatusOptions {
   states: States;
   /** Whether a seat has a live instance (Callers.live). */
   live: (seat: SeatRecord) => Promise<boolean>;
+  /** The usage limits, for what is left of them (4.14 `usage`). */
+  usage?: Pick<UsageLimits, "seatLeft" | "sourceLeft">;
   /** Whether a connection is identified as this seat or source (Callers.connected). */
   connected: (kind: "seat" | "source", line: string, name: string) => boolean;
   /** The launcher's account of a seat (Launcher.view); null without a launcher. */
@@ -378,7 +381,7 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
-      usage: [],
+      usage: this.o.usage?.seatLeft(line, seat) ?? [],
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       launcher,
@@ -433,7 +436,7 @@ export class Status {
       seat: k.name,
       state: state as "connected" | "disconnected",
       since: iso(since),
-      usage: [],
+      usage: this.o.usage?.sourceLeft(k.line) ?? [],
     };
   }
 

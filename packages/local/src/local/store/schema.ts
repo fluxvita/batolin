@@ -289,6 +289,25 @@ const SEAT_REGISTERED_CAPS = `
   ALTER TABLE seats ADD COLUMN registered_caps TEXT;
 `;
 
+/**
+ * The wakes the usage limits count (4.10): one row per wake with no sender, one per waking
+ * sender; kept a day. And whether a delivery's `limited` entry (lowered by a usage limit) has
+ * been written: once per message and seat.
+ */
+const WAKES = `
+  CREATE TABLE wakes (
+    ts       TEXT NOT NULL,
+    line     TEXT NOT NULL,
+    seat     TEXT NOT NULL,
+    sender   TEXT,
+    external INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX wakes_by_seat ON wakes (line, seat, sender, ts);
+  CREATE INDEX wakes_by_line ON wakes (line, sender, ts);
+  CREATE INDEX wakes_by_line_external ON wakes (line, sender, external, ts);
+  ALTER TABLE deliveries ADD COLUMN limited_logged INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -415,6 +434,7 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_PUSH,
   LAST_SESSION_FIRST_LAUNCH,
   SEAT_REGISTERED_CAPS,
+  WAKES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

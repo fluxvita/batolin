@@ -205,7 +205,7 @@ describe("the launcher's account", () => {
     const status = await cli(["status"], env);
     assert.match(
       status.stdout,
-      /\ndev +seat +\S+ +\S+ +- +0 +- +- +launcher: no_adapter \(kind claude-code\)\n/,
+      /\ndev +seat +\S+ +\S+ +- +0 +seat_hour 30, line_day 1000, \S.*? +- +launcher: no_adapter \(kind claude-code\)\n/,
     );
     const show = await cli(["seat", "show", "dev"], env);
     assert.match(show.stdout, /\nlauncher: no_adapter \(kind claude-code\)\n/);

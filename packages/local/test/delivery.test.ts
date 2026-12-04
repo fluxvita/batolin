@@ -2,15 +2,10 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Written } from "../src/local/connections.ts";
-import {
-  type Batch,
-  Delivery,
-  type DeliveryPort,
-  MAX_ATTEMPTS,
-  type UsageLimits,
-} from "../src/local/delivery.ts";
+import { type Batch, Delivery, type DeliveryPort, MAX_ATTEMPTS } from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { NO_USAGE_LIMITS, type UsageLimits } from "../src/local/usage.ts";
 import { LocalLog } from "../src/log.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import {
@@ -699,7 +694,8 @@ describe("usage limits (4.6 item 5, 4.10)", () => {
     const orch = await w.seat("orch");
     const wakes: string[][] = [];
     const usage: UsageLimits = {
-      limit: (_l, _s, sender, mode) => (sender === "seat:limited" ? "passive" : mode),
+      ...NO_USAGE_LIMITS,
+      limitedBy: (_l, _s, sender) => (sender === "seat:limited" ? "seat_hour" : null),
       wake: (_l, _s, senders) => wakes.push([...senders]),
     };
     const messages = w.local.messages;
@@ -721,7 +717,7 @@ describe("usage limits (4.6 item 5, 4.10)", () => {
   it("an idle take counts a wake", async (t) => {
     const wakes: string[][] = [];
     const usage: UsageLimits = {
-      limit: (_l, _s, _sender, mode) => mode,
+      ...NO_USAGE_LIMITS,
       wake: (_l, _s, senders) => wakes.push([...senders]),
     };
     const w = await world(t, { version: 1 }, { usage });
@@ -731,7 +727,10 @@ describe("usage limits (4.6 item 5, 4.10)", () => {
     await take(dev, { at: "idle" });
     await until(() => wakes.length === 1, 3000);
     assert.deepEqual(wakes, [["seat:orch"]]);
-    await take(dev, { at: "turn_start" });
+    // Something to take at turn_start, so a take there would have senders to count.
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "b" }));
+    const atTurnStart = await take(dev, { at: "turn_start" });
+    assert.equal(atTurnStart.batches.length, 1);
     await sleep(100);
     assert.equal(wakes.length, 1, "turn_start is not a wake");
   });
@@ -747,7 +746,8 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     let wakes = 0;
     // One wake, and the sender is down to passive (which nothing takes here: held).
     const usage: UsageLimits = {
-      limit: (_l, _s, _sender, mode) => (wakes > 0 ? "passive" : mode),
+      ...NO_USAGE_LIMITS,
+      limitedBy: () => (wakes > 0 ? "sender_seat_hour" : null),
       wake: () => {
         wakes++;
       },
@@ -792,7 +792,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     const orch = await w.seat("orch");
     const wakes: string[][] = [];
     const usage: UsageLimits = {
-      limit: (_l, _s, _sender, mode) => mode,
+      ...NO_USAGE_LIMITS,
       wake: (_l, _s, senders) => wakes.push([...senders]),
     };
     const messages = w.local.messages;
@@ -942,7 +942,8 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     const orch = await w.seat("orch");
     const limited = await w.seat("limited");
     const usage: UsageLimits = {
-      limit: (_l, _s, sender, mode) => (sender === "seat:limited" ? "passive" : mode),
+      ...NO_USAGE_LIMITS,
+      limitedBy: (_l, _s, sender) => (sender === "seat:limited" ? "seat_hour" : null),
       wake: () => {},
     };
     const pushes: Batch[] = [];

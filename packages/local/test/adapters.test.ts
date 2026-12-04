@@ -1635,6 +1635,78 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, id)?.stage, "unconfirmed");
   });
 
+  // Fails if pushes are not counted against the sender's tier (4.10), a message past it is not
+  // estimated passive with its limited_by, is pushed to wake the seat, or goes along with
+  // another's wake without a limited run log entry naming it; or the state object's usage does
+  // not show the wakes.
+  it("a sender past its hourly wakes: passive, and logged per message", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
+    // sender_seat_hour is 10 to begin with (4.10).
+    for (let i = 0; i < 10; i++) {
+      await s.send(`n${i}`, "now");
+      assert.equal((await s.delivers()).length, 1, `push ${i}`);
+    }
+    const r = ok(await s.orch.request("msg.publish", { subject: "seat.dev", body: "past" }));
+    const past = r["id"] as string;
+    assert.deepEqual(r["deliveries"], [
+      { seat: "dev", mode: "passive", limited_by: "sender_seat_hour" },
+    ]);
+    assert.deepEqual(await s.delivers(), [], "it wakes nothing");
+    assert.equal(delivery(s, past)?.stage, "queued");
+    // Logged as soon as it is lowered, handed over or not (4.10).
+    const limitedNow = () => s.store.events().filter((e) => e.type === "limited");
+    assert.deepEqual(
+      limitedNow().map((e) => e.message_id),
+      [past],
+    );
+    const orchWakes = () =>
+      s.store.usage.count({ kind: "sender", line: "default", seat: "dev", sender: "seat:orch" }, "")
+        .n;
+    assert.equal(orchWakes(), 10);
+    // A passive one from orch was never going to wake the seat: nothing lowered, nothing logged.
+    const quiet = await s.send("quiet", "passive");
+    await s.delivers();
+    assert.equal(delivery(s, quiet)?.stage, "queued");
+    assert.deepEqual(
+      limitedNow().map((e) => e.message_id),
+      [past],
+    );
+    // Another sender wakes the seat (idle again, as its adapter observed after the pushes).
+    ok(await s.report("idle", "idle"));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "pal");
+    const pal = await s.open({ credential });
+    const woke = ok(await pal.request("msg.publish", { subject: "seat.dev", body: "wake" }))[
+      "id"
+    ] as string;
+    const [batch] = await s.delivers();
+    assert.deepEqual(new Set(batch?.["ids"] as string[]), new Set([woke, past, quiet]));
+    await until(() => delivery(s, past)?.stage === "handed");
+    assert.equal(delivery(s, past)?.modeUsed, "passive");
+    // Once, however many times it was looked at since.
+    assert.deepEqual(
+      limitedNow().map((e) => [e.message_id, e.limited_by, e.seat]),
+      [[past, "sender_seat_hour", "dev"]],
+    );
+    // It went along with pal's wake, lowered: orch's own tier is not charged for it.
+    assert.equal(orchWakes(), 10);
+    // One more from orch, still past its tier: queued, and counted against the queue.
+    await s.send("queued", "now");
+    const op = await s.open();
+    const status = (
+      ok(await op.request("status.get", { seat: "dev" })) as unknown as {
+        usage: { limit: string; left: number; resets_at: string | null }[];
+      }[]
+    )[0];
+    const seatHour = status?.usage.find((u) => u.limit === "seat_hour");
+    assert.equal(seatHour?.left, 30 - 12, "its start (always), ten pushes from orch, one from pal");
+    assert.equal(status?.usage.find((u) => u.limit === "queue_messages")?.left, 999);
+    assert.ok((status?.usage.find((u) => u.limit === "queue_bytes")?.left ?? 0) < 32 * 1024 * 1024);
+    assert.notEqual(seatHour?.resets_at, null);
+  });
+
   // Fails if a batch of passive ones that did not fit along opens a batch of its own: pushed
   // with a mode that wakes or interrupts, it would not wait for the next turn.
   it("passive left over waits; it opens no batch", async (t) => {

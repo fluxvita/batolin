@@ -8,6 +8,7 @@ import { Identities } from "./identities.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
+import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
 
 // The local store (decision 0002, "local storage"): SQLite through node:sqlite, in WAL mode
 // with synchronous=FULL, plus fullfsync on macOS (fsync there does not flush the drive's
@@ -136,6 +137,8 @@ export class Store {
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
   readonly messaging: Messaging;
+  /** The wakes the usage limits count (4.10). */
+  readonly usage: UsageRecords;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -158,6 +161,7 @@ export class Store {
     this.identities = new Identities(db, now);
     this.launcher = new LauncherRecords(db);
     this.messaging = new Messaging(db, now);
+    this.usage = new UsageRecords(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
@@ -466,7 +470,7 @@ export class Store {
    * Removes dedup records and run log events past their retention (Store.retention). Messages
    * and their deliveries are cleaned up by cleanup.ts, which calls this too.
    */
-  prune(): { dedup: number; ids: number; events: number } {
+  prune(): { dedup: number; ids: number; events: number; wakes: number } {
     const now = this.now();
     const { dedupMs, eventsMs } = this.retention();
     const dedupBefore = new Date(now - dedupMs).toISOString();
@@ -474,7 +478,9 @@ export class Store {
     const dedup = Number(this.stmt["pruneDedup"]?.run(dedupBefore).changes ?? 0);
     const ids = Number(this.stmt["pruneSeen"]?.run(dedupBefore).changes ?? 0);
     const events = Number(this.stmt["pruneEvents"]?.run(eventsBefore).changes ?? 0);
-    return { dedup, ids, events };
+    // The usage limits look back a day at most (4.10).
+    const wakes = this.usage.prune(new Date(now - WAKES_KEPT_MS).toISOString());
+    return { dedup, ids, events, wakes };
   }
 
   // ---- adapter declarations (4.14 `adapter`, 4.11 `session_only_env`) ----

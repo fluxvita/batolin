@@ -5,9 +5,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import type { Launcher } from "../src/launcher/driver.ts";
 import { Cleanup, EXPIRED_TYPE, type Retention } from "../src/local/cleanup.ts";
-import { NO_USAGE_LIMITS, wakeSource } from "../src/local/delivery.ts";
+import { wakeSource } from "../src/local/delivery.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { CountedUsage, NO_USAGE_LIMITS } from "../src/local/usage.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import { assertNotRoot, testDeclaration, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
@@ -305,7 +306,7 @@ describe("WakeSource (4.8 on_message)", () => {
     assert.equal(wake.canWake("default", "dev"), false);
     const limited = wakeSource(w.store, {
       capabilities: () => ALL,
-      usage: { limit: () => "passive", wake: () => {} },
+      usage: { ...NO_USAGE_LIMITS, limitedBy: () => "seat_hour" },
     });
     ok(await orch.request("msg.publish", { subject: "seat.dev", body: "t", deliver: "turn" }));
     assert.equal(wake.canWake("default", "dev"), true);
@@ -368,7 +369,13 @@ describe("WakeSource (4.8 on_message)", () => {
       }),
     );
     assert.equal(wake.canWake("default", "ondemand"), false);
-    assert.equal(parts.usage, NO_USAGE_LIMITS, "the one usage source the parts hand out");
+    // One usage source: what delivery is handed is what the launcher charges.
+    assert.ok(parts.usage instanceof CountedUsage, "the limits are counted");
+    assert.equal(
+      (parts.launcher as unknown as { o: { usage: unknown } }).o.usage,
+      parts.usage,
+      "the one usage source the parts hand out",
+    );
   });
 
   // Fails if an adapter's hello does not reach the declarations the WakeSource reads.
