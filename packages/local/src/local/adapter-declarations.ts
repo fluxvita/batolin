@@ -1,5 +1,6 @@
-// What the adapters have declared in their hello (4.14 `adapter`), by host kind, kept for the
-// life of the local process: the declaration of the last adapter of each kind that connected.
+// What the adapters have declared in their hello (4.14 `adapter`), by host kind: the declaration
+// of the last adapter of each kind that connected, read back from the store at start (an
+// adapter offline or not reconnected yet is still known by it).
 // The launcher's WakeSource reads `default_capabilities` from it for a seat with no instance
 // (4.8: 4.6 item 4 then goes by the host's defaults); the adapter interface reads the rest.
 
@@ -7,6 +8,10 @@ import type { AdapterDeclaration, Capabilities } from "../protocol/hello.ts";
 
 export class AdapterDeclarations {
   private readonly byHost = new Map<string, AdapterDeclaration>();
+
+  constructor(earlier: readonly AdapterDeclaration[] = []) {
+    for (const d of earlier) this.record(d);
+  }
 
   /** An adapter of `declaration.host` said hello with this declaration. */
   record(declaration: AdapterDeclaration): void {

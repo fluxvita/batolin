@@ -1,7 +1,9 @@
 import { type BigIntStats, lstatSync } from "node:fs";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { sessionOnlyRefusal } from "../../env.ts";
 import { createOwnFile } from "../../files.ts";
 import { UnsafeHomeError } from "../../home.ts";
+import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { Identities } from "./identities.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
@@ -473,6 +475,59 @@ export class Store {
     const ids = Number(this.stmt["pruneSeen"]?.run(dedupBefore).changes ?? 0);
     const events = Number(this.stmt["pruneEvents"]?.run(eventsBefore).changes ?? 0);
     return { dedup, ids, events };
+  }
+
+  // ---- adapter declarations (4.14 `adapter`, 4.11 `session_only_env`) ----
+
+  /**
+   * An adapter said hello with `declaration`: it becomes its host's latest, and its session-only
+   * variables are added to those of earlier declarations (none is dropped). A name that may not
+   * be session-only is not kept, whatever checked it before.
+   */
+  recordAdapterDeclaration(declaration: AdapterDeclaration): void {
+    const putName = this.db.prepare(
+      "INSERT INTO session_only_env (host, name) VALUES (?, ?) ON CONFLICT DO NOTHING",
+    );
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO adapter_declarations (host, declaration, declared) VALUES (?, ?, ?)
+           ON CONFLICT (host) DO UPDATE SET declaration = excluded.declaration,
+             declared = excluded.declared`,
+        )
+        .run(declaration.host, JSON.stringify(declaration), new Date(this.now()).toISOString());
+      for (const name of declaration.session_only_env) {
+        if (sessionOnlyRefusal(name) === null) putName.run(declaration.host, name);
+      }
+    });
+  }
+
+  /** Each host's latest declaration; one that no longer passes the checks is left out. */
+  adapterDeclarations(): AdapterDeclaration[] {
+    const rows = this.db
+      .prepare("SELECT declaration FROM adapter_declarations ORDER BY host")
+      .all() as { declaration: string }[];
+    const out: AdapterDeclaration[] = [];
+    for (const r of rows) {
+      try {
+        out.push(parseAdapter(JSON.parse(r.declaration)));
+      } catch {
+        // Written by another version, or damaged: as if never declared.
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Every session-only variable any adapter has declared (4.11), kept across restarts and while
+   * the adapter is offline.
+   */
+  sessionOnlyEnv(): string[] {
+    return (
+      this.db.prepare("SELECT DISTINCT name FROM session_only_env ORDER BY name").all() as {
+        name: string;
+      }[]
+    ).map((r) => r.name);
   }
 
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */

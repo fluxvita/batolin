@@ -41,6 +41,52 @@ const INTEGRATION_VARIABLES = [
   "BATOLIN_CREDENTIAL",
 ] as const;
 
+/** The base variables an instance takes from the local process (4.11); `LC_*` as well. */
+export const BASE_VARIABLES: readonly string[] = [
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "PATH",
+  "LANG",
+  "TERM",
+  "TMPDIR",
+];
+
+/** A variable name (4.15): `[A-Za-z_][A-Za-z0-9_]*`. */
+export const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Why `name` cannot be a session-only variable an adapter declares (4.11, 4.14
+ * `session_only_env`), or null if it can. Clearing one is never undone: a base variable, a
+ * batolin variable (BATOLIN_HOME included) or a malformed name would be removed from the local
+ * process's environment at every start.
+ */
+export function sessionOnlyRefusal(name: string): string | null {
+  if (!VARIABLE_NAME.test(name)) return "a variable name is [A-Za-z_][A-Za-z0-9_]*";
+  if (BASE_VARIABLES.includes(name) || name.startsWith("LC_"))
+    return "a base variable an instance takes from the local process";
+  if (name === "BATOLIN" || name.startsWith("BATOLIN_")) return "a batolin variable";
+  return null;
+}
+
+/**
+ * Removes from `env` the session-only variables the adapters declared (4.11), as `source` keeps
+ * them; a name that may not be one is left. Returns the names removed.
+ */
+export function clearSessionOnly(
+  source: { sessionOnlyEnv(): readonly string[] },
+  env: NodeJS.ProcessEnv,
+): string[] {
+  const removed: string[] = [];
+  for (const name of source.sessionOnlyEnv()) {
+    if (sessionOnlyRefusal(name) !== null || !Object.hasOwn(env, name)) continue;
+    delete env[name];
+    removed.push(name);
+  }
+  return removed;
+}
+
 /** A copy of `env` without the calling session's host variables and batolin integration variables. */
 export function withoutSessionVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };

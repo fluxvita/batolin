@@ -5,7 +5,7 @@
 //
 // Pure: no node:net, no node:fs. Reading the file is in src/local/config-store.ts.
 
-import { SESSION_VARIABLES } from "../env.ts";
+import { BASE_VARIABLES, SESSION_VARIABLES, VARIABLE_NAME } from "../env.ts";
 import { type JsonValue, parseJson, pointerOf } from "./json-strict.ts";
 import { DEFAULT_LINE, isName } from "./names.ts";
 import type { Problem } from "./rules.ts";
@@ -82,8 +82,7 @@ export function defaultConfig(): Config {
 
 // ---- validation ----
 
-/** A variable name (4.15): `[A-Za-z_][A-Za-z0-9_]*`. */
-const VAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VAR = VARIABLE_NAME;
 const RUN: readonly Run[] = ["always", "on_message", "manual"];
 const RESTART: readonly Restart[] = ["permanent", "transient", "temporary"];
 
@@ -503,17 +502,7 @@ export function hostsWithoutAdapter(config: Config, known: (host: string) => boo
 
 // ---- environments ----
 
-/** The base variables an instance takes from the local process (4.11); `LC_*` as well. */
-export const BASE_VARIABLES: readonly string[] = [
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "PATH",
-  "LANG",
-  "TERM",
-  "TMPDIR",
-];
+export { BASE_VARIABLES };
 
 /** The integration convention's variables (4.14). */
 export interface Integration {
@@ -527,17 +516,19 @@ export interface Integration {
  * An instance's environment, as an allowlist (4.11, 4.15): the base variables (and `LC_*`) from
  * the local process, then `env_pass` from the local process (those it has), then `start.env`,
  * then the `BATOLIN_*` variables; later ones override earlier ones. Nothing else of the local
- * process's environment reaches the instance.
+ * process's environment reaches the instance. Never a session-only variable (4.11): the built-in
+ * list's, nor `sessionOnly` (what the adapters declared).
  */
 export function instanceEnv(
   start: Start,
   local: Readonly<Record<string, string | undefined>>,
   integration: Integration,
+  sessionOnly: readonly string[] = [],
 ): Record<string, string> {
   // Null prototype, and only own string values of the local environment: an inherited key such
   // as constructor never becomes a variable.
   const out: Record<string, string> = Object.create(null);
-  const session = new Set<string>(SESSION_VARIABLES);
+  const session = new Set<string>([...SESSION_VARIABLES, ...sessionOnly]);
   const take = (k: string) => {
     if (!Object.hasOwn(local, k)) return;
     const v = local[k];

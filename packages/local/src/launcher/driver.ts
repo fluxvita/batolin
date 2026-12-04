@@ -182,6 +182,11 @@ export interface LauncherOptions {
   socket: string;
   /** The local process's environment, for the base variables and env_pass (4.11). */
   env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * The session-only variables the adapters declared, kept while they are offline (4.11): an
+   * instance never gets them, beside the built-in list.
+   */
+  sessionOnlyEnv?: () => readonly string[];
   idle?: IdleSource;
   wake?: WakeSource;
   usage?: Usage;
@@ -688,12 +693,17 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
-    const env = instanceEnv(start, this.o.env, {
-      line: d.line,
-      seat: d.name,
-      socket: this.o.socket,
-      credential: issued.credential ?? "",
-    });
+    const env = instanceEnv(
+      start,
+      this.o.env,
+      {
+        line: d.line,
+        seat: d.name,
+        socket: this.o.socket,
+        credential: issued.credential ?? "",
+      },
+      this.o.sessionOnlyEnv?.() ?? [],
+    );
     // A resume runs with the environment of the session's first launch (4.11): the credential
     // bound to that session stays, and none is passed.
     if (issued.credential === null) delete env["BATOLIN_CREDENTIAL"];

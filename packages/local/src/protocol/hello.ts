@@ -1,6 +1,7 @@
 // The hello frame (specification 4.14, "version and handshake"). Validates shape only: what
 // the fields mean (identifying the caller, the adapter's declarations) is decided elsewhere.
 
+import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
 import { ProtocolError } from "./errors.ts";
 import { SUPPORTED_VERSIONS } from "./limits.ts";
 import { isName } from "./names.ts";
@@ -168,10 +169,12 @@ function openCommand(value: unknown, present: boolean): string[] | null {
  * names the first one missing or malformed); `host` non-empty; `host_process` with `exe` and
  * `exclude_args`; `default_capabilities` with `push`, `take` and `confirms`; the lists may be
  * empty; `skip_permission_modes` within `permission_modes` and `session_env` within
- * `session_only_env`; `open_command` null or a template with one placeholder (`{session_id}` or
- * `{host_id}`) exactly once.
+ * `session_only_env`; variable names in `account_env` and `session_env`, and in
+ * `session_only_env` none a base or batolin variable; `open_command` null or a template with one
+ * placeholder (`{session_id}` or `{host_id}`) exactly once. Also reads a declaration back from
+ * the store.
  */
-function parseAdapter(value: unknown): AdapterDeclaration {
+export function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");
   const host = value["host"];
   if (!nonEmptyString(host)) throw bad("adapter.host must be a non-empty string");
@@ -193,6 +196,17 @@ function parseAdapter(value: unknown): AdapterDeclaration {
     if (missing !== undefined)
       throw bad(`adapter.${part} has ${echo(missing)}, which adapter.${whole} does not list`);
   };
+  // Variable names (4.15); the session-only ones are cleared from the local process's own
+  // environment at every start, so none of those may be a variable it needs (4.11).
+  for (const field of ["account_env", "session_env"] as const) {
+    const wrong = lists[field].find((name) => !VARIABLE_NAME.test(name));
+    if (wrong !== undefined)
+      throw bad(`adapter.${field} has ${echo(wrong)}: a variable name is [A-Za-z_][A-Za-z0-9_]*`);
+  }
+  for (const name of lists.session_only_env) {
+    const refusal = sessionOnlyRefusal(name);
+    if (refusal !== null) throw bad(`adapter.session_only_env has ${echo(name)}: ${refusal}`);
+  }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
   return {

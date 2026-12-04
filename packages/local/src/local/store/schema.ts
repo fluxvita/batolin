@@ -237,6 +237,26 @@ const LAUNCH_DETACHED = `
   ALTER TABLE launcher_launches ADD COLUMN detached INTEGER NOT NULL DEFAULT 0;
 `;
 
+/**
+ * What the adapters declared (4.14 `adapter`), kept while they are offline and across restarts:
+ * each host's latest declaration as JSON, read back at start; and every session-only variable
+ * any adapter of a host has declared (4.11 `session_only_env`), only ever added to, which
+ * instances never get and the local process clears from its own environment.
+ */
+const ADAPTER_DECLARATIONS = `
+  CREATE TABLE adapter_declarations (
+    host        TEXT PRIMARY KEY,
+    declaration TEXT NOT NULL,
+    declared    TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE session_only_env (
+    host TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (host, name)
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -359,6 +379,7 @@ export const MIGRATIONS: readonly string[] = [
   EVENTS_BY_LINE,
   INSTANCE_HOST,
   LAUNCH_DETACHED,
+  ADAPTER_DECLARATIONS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

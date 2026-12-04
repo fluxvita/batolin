@@ -1,4 +1,5 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
+import { clearSessionOnly } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
@@ -98,7 +99,8 @@ export class LocalProcess {
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
-    this.declarations = extra.declarations ?? new AdapterDeclarations();
+    this.declarations =
+      extra.declarations ?? new AdapterDeclarations(store?.adapterDeclarations() ?? []);
     this.states =
       extra.states ??
       (store === null ? null : new States({ store, declarations: this.declarations }));
@@ -233,6 +235,8 @@ export class LocalProcess {
           // 4.6: the union of every adapter's host tags is kept, online or not.
           if (caller.kind === "adapter" && hello.adapter !== undefined) {
             store?.messaging.addHostTags(hello.adapter.host_tags ?? []);
+            // Kept across restarts (4.11: its session-only variables also while it is offline).
+            store?.recordAdapterDeclaration(hello.adapter);
             this.declarations.record(hello.adapter);
             this.adapters?.connected(hello.adapter.host, hello.client.version ?? null);
           }
@@ -607,6 +611,7 @@ export function openLauncher(
     }),
     socket: paths.socket,
     env: process.env,
+    sessionOnlyEnv: () => store.sessionOnlyEnv(),
     log,
     // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
     claimed: {
@@ -652,7 +657,7 @@ export function localParts(
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
   // One record of adapter declarations and one source of usage limits, for the launcher's
   // WakeSource and for delivery alike.
-  const declarations = new AdapterDeclarations();
+  const declarations = new AdapterDeclarations(store.adapterDeclarations());
   const states = new States({
     store,
     declarations,
@@ -753,6 +758,9 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
+  // 4.11: the session-only variables adapters declared in earlier runs leave this process's own
+  // environment too (the command line that started it cleared only the built-in list).
+  clearSessionOnly(store, process.env);
   const local = new LocalProcess(
     paths,
     log,
