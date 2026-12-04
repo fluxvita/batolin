@@ -1,13 +1,13 @@
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
-import { ProtocolError } from "../protocol/errors.ts";
 import {
   type AdapterDeclaration,
   type Capabilities,
   type Hello,
   parseCapabilities,
 } from "../protocol/hello.ts";
-import { DEFAULT_LINE, isName } from "../protocol/names.ts";
-import type { Caller } from "../protocol/wire.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";

@@ -2,14 +2,13 @@
 // through the data-directory checks (4.2), caching by file identity so a change takes effect
 // at once, the three file states, the record of which files were ever adopted, and the last
 // valid version kept in memory when a file breaks while running. On top of the pure rules
-// (protocol/rules.ts) it answers the questions the rest of the local process asks, including
-// the NamePolicy the callers ask (policy.ts).
+// (rules.ts in @batolin/protocol) it answers the questions the rest of the local process asks,
+// including the NamePolicy the callers ask (policy.ts).
 
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
-import { parseJson } from "../protocol/json-strict.ts";
-import { isName } from "../protocol/names.ts";
+import { parseJson } from "@batolin/protocol/json-strict.ts";
+import { isName } from "@batolin/protocol/names.ts";
 import {
   DEFAULT_RULES,
   EMPTY_DIRECTORY,
@@ -21,8 +20,9 @@ import {
   type SeatDirectory,
   type SubscribeVerdict,
   validateRules,
-} from "../protocol/rules.ts";
-import type { Actor, Verdict } from "../protocol/subjects.ts";
+} from "@batolin/protocol/rules.ts";
+import type { Actor, Verdict } from "@batolin/protocol/subjects.ts";
+import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
 
 // ---- the record of adopted files ----
 

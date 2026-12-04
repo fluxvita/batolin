@@ -176,7 +176,13 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
-  packages/local: {}
+  packages/local:
+    dependencies:
+      '@batolin/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/protocol: {}
 
 packages:
 

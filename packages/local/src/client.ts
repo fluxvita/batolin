@@ -18,6 +18,10 @@ import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ErrorBody } from "@batolin/protocol/errors.ts";
+import { encodeFrame, FrameDecoder, parseFrame } from "@batolin/protocol/frame.ts";
+import { LIMITS, type Limits, PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import { withoutSessionVariables } from "./env.ts";
 import { checkOwnSocket, createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
 import {
@@ -29,11 +33,7 @@ import {
   prepareHome,
   resolveEndpoint,
 } from "./home.ts";
-import type { ErrorBody } from "./protocol/errors.ts";
-import { encodeFrame, FrameDecoder, parseFrame } from "./protocol/frame.ts";
 import type { AdapterDeclaration } from "./protocol/hello.ts";
-import { LIMITS, type Limits, PROTOCOL_VERSION } from "./protocol/limits.ts";
-import type { Caller } from "./protocol/wire.ts";
 
 const SPAWN_WAIT_MS = 5000;
 const STALE_SPAWN_LOCK_MS = 10_000;

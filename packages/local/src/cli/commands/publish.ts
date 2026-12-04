@@ -3,7 +3,7 @@
 // input to a subject. A script on this device publishes as a source, with the source's
 // credential (BATOLIN_CREDENTIAL) and a dedup key (4.4).
 
-import { MODES } from "../../protocol/rules.ts";
+import { MODES } from "@batolin/protocol/rules.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { str } from "../text.ts";
 

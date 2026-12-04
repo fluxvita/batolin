@@ -6,11 +6,9 @@
 // Everything here is synchronous between reading the state and writing it (node:sqlite is
 // synchronous and nothing awaits), so two publishes cannot both pass the same queue check.
 
-import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
-import { ProtocolError } from "../protocol/errors.ts";
-import type { Capabilities } from "../protocol/hello.ts";
-import { LIMITS } from "../protocol/limits.ts";
-import { isCanonicalUlid } from "../protocol/names.ts";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { LIMITS } from "@batolin/protocol/limits.ts";
+import { isCanonicalUlid } from "@batolin/protocol/names.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -25,9 +23,11 @@ import {
   maySubscribeByRules,
   type Rules,
   route,
-} from "../protocol/rules.ts";
-import { isPattern, isSubject, matches, parseSubject } from "../protocol/subjects.ts";
-import type { Caller } from "../protocol/wire.ts";
+} from "@batolin/protocol/rules.ts";
+import { isPattern, isSubject, matches, parseSubject } from "@batolin/protocol/subjects.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
+import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
+import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type Notice, notice } from "./format.ts";

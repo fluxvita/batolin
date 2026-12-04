@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import {
@@ -11,7 +12,6 @@ import {
 } from "../src/local/states.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
-import type { Caller } from "../src/protocol/wire.ts";
 import { assertNotRoot, testDeclaration, until } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
 

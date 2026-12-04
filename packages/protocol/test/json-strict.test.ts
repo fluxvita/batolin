@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseJson, pointerOf } from "../src/protocol/json-strict.ts";
+import { parseJson, pointerOf } from "../src/json-strict.ts";
 
 function rng(seed: number): () => number {
   let a = seed >>> 0;

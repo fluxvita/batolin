@@ -18,11 +18,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { EMPTY_DIRECTORY } from "@batolin/protocol/rules.ts";
 import { ConfigStore } from "../src/local/config-store.ts";
 import { openFileStores } from "../src/local/process.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "../src/local/rules-store.ts";
 import { Store } from "../src/local/store/store.ts";
-import { EMPTY_DIRECTORY } from "../src/protocol/rules.ts";
 import { removeTree } from "./helpers.ts";
 
 function home(t: TestContext): string {

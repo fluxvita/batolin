@@ -1,4 +1,6 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
+import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
+import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -13,8 +15,6 @@ import {
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
-import { SUPPORTED_VERSIONS } from "../protocol/limits.ts";
-import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";

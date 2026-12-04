@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { DEFAULT_RULES, type LimitName, type Rules } from "@batolin/protocol/rules.ts";
 import type { RulesSource } from "../src/local/messages.ts";
 import { Store } from "../src/local/store/store.ts";
 import { CountedUsage, DAY_MS, HOUR_MS, wakes } from "../src/local/usage.ts";
-import { DEFAULT_RULES, type LimitName, type Rules } from "../src/protocol/rules.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
 assertNotRoot();

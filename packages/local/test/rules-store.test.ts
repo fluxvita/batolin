@@ -20,13 +20,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { EMPTY_DIRECTORY, type SeatDirectory } from "@batolin/protocol/rules.ts";
 import {
   adoptionFile,
   type FilesEvent,
   memoryAdoption,
   RulesStore,
 } from "../src/local/rules-store.ts";
-import { EMPTY_DIRECTORY, type SeatDirectory } from "../src/protocol/rules.ts";
 import { removeTree } from "./helpers.ts";
 
 function home(t: TestContext): string {

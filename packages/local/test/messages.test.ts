@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { isCanonicalUlid } from "@batolin/protocol/names.ts";
+import { DEFAULT_RULES } from "@batolin/protocol/rules.ts";
 import { QUEUE_LIMITED_BY } from "../src/local/messages.ts";
 import { fileParts, openFileStores } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { storeFaults } from "../src/local/store/store.ts";
-import { isCanonicalUlid } from "../src/protocol/names.ts";
-import { DEFAULT_RULES } from "../src/protocol/rules.ts";
 import {
   assertNotRoot,
   identity,

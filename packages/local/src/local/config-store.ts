@@ -12,9 +12,9 @@
 
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import type { Problem } from "@batolin/protocol/rules.ts";
 import { readOwnFile } from "../files.ts";
 import { type Config, defaultConfig, validateConfig } from "../protocol/config.ts";
-import type { Problem } from "../protocol/rules.ts";
 import {
   type AdoptionRecord,
   type ConfigPeer,
@@ -25,7 +25,7 @@ import {
 
 const FILE = "config.json";
 
-/** The declared-seat part of the SeatDirectory (protocol/rules.ts). */
+/** The declared-seat part of the SeatDirectory (rules.ts in @batolin/protocol). */
 export interface DeclaredPart {
   state: "ok" | "invalid";
   /** Changes whenever the declared seats in effect, or the state, change. In memory. */

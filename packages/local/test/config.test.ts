@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Problem } from "@batolin/protocol/rules.ts";
 import {
   BASE_VARIABLES,
   CONFIG_DEFAULTS,
@@ -14,7 +15,6 @@ import {
   type Start,
   validateConfig,
 } from "../src/protocol/config.ts";
-import type { Problem } from "../src/protocol/rules.ts";
 
 /** The example of 4.15, verbatim. */
 const EXAMPLE = `{

@@ -7,10 +7,10 @@
 // session could clear `failed` in a loop and defeat the restart breaker. Unclaimed sessions,
 // sources and adapters are refused.
 
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { isName } from "@batolin/protocol/names.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import type { Launcher } from "../launcher/driver.ts";
-import { ProtocolError } from "../protocol/errors.ts";
-import { isName } from "../protocol/names.ts";
-import type { Caller } from "../protocol/wire.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { NamePolicy } from "./policy.ts";

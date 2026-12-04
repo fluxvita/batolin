@@ -5,10 +5,10 @@
 //
 // Pure: no node:net, no node:fs. Reading the file is in src/local/config-store.ts.
 
+import { type JsonValue, parseJson, pointerOf } from "@batolin/protocol/json-strict.ts";
+import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
+import type { Problem } from "@batolin/protocol/rules.ts";
 import { BASE_VARIABLES, SESSION_VARIABLES, VARIABLE_NAME } from "../env.ts";
-import { type JsonValue, parseJson, pointerOf } from "./json-strict.ts";
-import { DEFAULT_LINE, isName } from "./names.ts";
-import type { Problem } from "./rules.ts";
 
 export type Run = "always" | "on_message" | "manual";
 export type Restart = "permanent" | "transient" | "temporary";

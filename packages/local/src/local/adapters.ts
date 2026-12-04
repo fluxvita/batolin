@@ -9,12 +9,12 @@
 // what was handed to it and has not finished becomes unconfirmed before anything else happens to
 // the seat (4.14 "未确认"), and the launcher is told.
 
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { isName } from "@batolin/protocol/names.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import type { Config } from "../protocol/config.ts";
-import { ProtocolError } from "../protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
-import { isName } from "../protocol/names.ts";
-import type { Caller } from "../protocol/wire.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";

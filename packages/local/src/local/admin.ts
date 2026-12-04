@@ -1,12 +1,12 @@
 // Requests about the local process itself and its files (specification 4.13, 4.14):
 // local.status, local.stop, rules.check, rules.explain and rules.forget.
 
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { isName } from "@batolin/protocol/names.ts";
+import { explain, type Problem } from "@batolin/protocol/rules.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import { checkAgainstAdapter } from "../protocol/config.ts";
-import { ProtocolError } from "../protocol/errors.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
-import { isName } from "../protocol/names.ts";
-import { explain, type Problem } from "../protocol/rules.ts";
-import type { Caller } from "../protocol/wire.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";

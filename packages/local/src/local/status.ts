@@ -13,11 +13,11 @@
 // confirmed too), so "send one and wait until it is done" does not return before the message has
 // entered a turn. The history is in memory: after a restart it starts again.
 
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import type { LauncherView } from "../launcher/view.ts";
-import { ProtocolError } from "../protocol/errors.ts";
 import type { Capabilities } from "../protocol/hello.ts";
-import { isCanonicalUlid, isName } from "../protocol/names.ts";
-import type { Caller } from "../protocol/wire.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";

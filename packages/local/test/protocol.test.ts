@@ -4,6 +4,10 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { encodeFrame } from "@batolin/protocol/frame.ts";
+import { LIMITS } from "@batolin/protocol/limits.ts";
+import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
 import { AbortedError, Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { resolveEndpoint, UnsafeHomeError } from "../src/home.ts";
 import {
@@ -16,10 +20,6 @@ import {
 } from "../src/local/connections.ts";
 import type { LocalProcess, Registry } from "../src/local/process.ts";
 import { LocalLog } from "../src/log.ts";
-import { ProtocolError } from "../src/protocol/errors.ts";
-import { encodeFrame } from "../src/protocol/frame.ts";
-import { LIMITS } from "../src/protocol/limits.ts";
-import { isCanonicalUlid, isName } from "../src/protocol/names.ts";
 import { ulid } from "../src/ulid.ts";
 import {
   alive,

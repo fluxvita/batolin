@@ -5,12 +5,12 @@ import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
-import { PROTOCOL_VERSION } from "../src/protocol/limits.ts";
 
 export { LOCAL_MAIN };
 

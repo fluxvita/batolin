@@ -15,7 +15,7 @@ import {
   maySubscribe,
   parsePattern,
   parseSubject,
-} from "../src/protocol/subjects.ts";
+} from "../src/subjects.ts";
 
 // ---- syntax and kinds ----
 
@@ -301,6 +301,6 @@ test("subscribing: only seat x to seat.<x> and $sys.notice.<x>, wildcards includ
 });
 
 test("the module imports neither node:net nor node:fs", () => {
-  const source = readFileSync(new URL("../src/protocol/subjects.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/subjects.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /from "node:/);
 });

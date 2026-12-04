@@ -11,12 +11,12 @@
 // msg.get answers a message the caller may not see exactly as one that does not exist
 // (`not_found`), so ids cannot be probed.
 
-import { ProtocolError } from "../protocol/errors.ts";
-import { LIMITS } from "../protocol/limits.ts";
-import { isCanonicalUlid } from "../protocol/names.ts";
-import { maySubscribeByRules, type Rules } from "../protocol/rules.ts";
-import { isPattern, isSubject, matches, parseSubject } from "../protocol/subjects.ts";
-import type { Caller } from "../protocol/wire.ts";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { LIMITS } from "@batolin/protocol/limits.ts";
+import { isCanonicalUlid } from "@batolin/protocol/names.ts";
+import { maySubscribeByRules, type Rules } from "@batolin/protocol/rules.ts";
+import { isPattern, isSubject, matches, parseSubject } from "@batolin/protocol/subjects.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
 import type { RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved } from "./format.ts";
 import { currentMode, type RulesSource } from "./messages.ts";

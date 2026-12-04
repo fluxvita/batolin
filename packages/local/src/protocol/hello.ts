@@ -1,10 +1,10 @@
 // The hello frame (specification 4.14, "version and handshake"). Validates shape only: what
 // the fields mean (identifying the caller, the adapter's declarations) is decided elsewhere.
 
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
+import { isName } from "@batolin/protocol/names.ts";
 import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
-import { ProtocolError } from "./errors.ts";
-import { SUPPORTED_VERSIONS } from "./limits.ts";
-import { isName } from "./names.ts";
 
 /** Delivery modes (4.6). */
 export const DELIVERY_MODES = ["now", "turn", "passive", "hold"] as const;

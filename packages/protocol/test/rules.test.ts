@@ -22,8 +22,8 @@ import {
   route,
   type SeatDirectory,
   validateRules,
-} from "../src/protocol/rules.ts";
-import type { Actor } from "../src/protocol/subjects.ts";
+} from "../src/rules.ts";
+import type { Actor } from "../src/subjects.ts";
 
 /** The example of 4.15, verbatim. */
 const EXAMPLE = `{

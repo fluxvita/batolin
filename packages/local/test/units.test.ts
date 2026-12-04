@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { FrameDecoder } from "@batolin/protocol/frame.ts";
 import { withoutSessionVariables } from "../src/env.ts";
-import { FrameDecoder } from "../src/protocol/frame.ts";
 import { table } from "../src/render.ts";
 import { ulid } from "../src/ulid.ts";
 import { assertNotRoot, ps } from "./helpers.ts";

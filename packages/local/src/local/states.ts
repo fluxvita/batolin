@@ -9,7 +9,7 @@
 // latest report by seq; the kinds are combined. Nothing here is persisted but capabilities: after
 // a restart every seat is `unknown` until reported again.
 
-import { ProtocolError } from "../protocol/errors.ts";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";

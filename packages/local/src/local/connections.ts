@@ -1,9 +1,7 @@
 import { createServer, type Server, type Socket } from "node:net";
-import type { LocalLog } from "../log.ts";
-import { ProtocolError } from "../protocol/errors.ts";
-import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES, parseFrame } from "../protocol/frame.ts";
-import { type Hello, parseHello } from "../protocol/hello.ts";
-import { LIMITS, PROTOCOL_VERSION } from "../protocol/limits.ts";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES, parseFrame } from "@batolin/protocol/frame.ts";
+import { LIMITS, PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
 import {
   type Caller,
   errorReply,
@@ -12,7 +10,9 @@ import {
   parseRequest,
   type Request,
   streamEvent,
-} from "../protocol/wire.ts";
+} from "@batolin/protocol/wire.ts";
+import type { LocalLog } from "../log.ts";
+import { type Hello, parseHello } from "../protocol/hello.ts";
 
 // Connections of the local protocol (specification 4.14): framing, the hello handshake,
 // dispatching requests by `op`, request ids, and streams. What each request does is up to the

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contains, intersects, isSubject, matches } from "../src/protocol/subjects.ts";
+import { contains, intersects, isSubject, matches } from "../src/subjects.ts";
 
 test("contains: the spec's examples and the rule", () => {
   assert.equal(contains("t.github.acme.>", "t.github.acme.app.issue.*"), true);

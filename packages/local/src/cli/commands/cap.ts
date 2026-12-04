@@ -1,7 +1,7 @@
 // `batolin cap set <subject> <now|turn|passive|hold|none>` (4.6, 4.13; 4.14 cap.set): this
 // seat's ceiling on how intrusively a subject's messages may reach it; `none` removes it.
 
-import { MODES } from "../../protocol/rules.ts";
+import { MODES } from "@batolin/protocol/rules.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 
 export const capSet: Command = {

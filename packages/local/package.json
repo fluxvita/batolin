@@ -17,5 +17,8 @@
     "test": "node --test --test-concurrency=4 --test-timeout=30000 --test-force-exit 'test/**/*.test.ts'",
     "bench": "node scripts/cold-start.ts",
     "bench:store": "node scripts/store-bench.ts"
+  },
+  "dependencies": {
+    "@batolin/protocol": "workspace:*"
   }
 }

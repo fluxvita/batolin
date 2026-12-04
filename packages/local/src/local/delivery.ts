@@ -7,11 +7,11 @@
 // it is reserved in memory, so it cannot be taken twice, and it goes back to the queue if the
 // connection is gone first. Nothing is ever handed over twice (4.6: no automatic redelivery).
 
-import { ProtocolError } from "../protocol/errors.ts";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { LIMITS } from "@batolin/protocol/limits.ts";
+import { isName } from "@batolin/protocol/names.ts";
+import { type DeliveryMode, type LimitName, MODES } from "@batolin/protocol/rules.ts";
 import type { Capabilities } from "../protocol/hello.ts";
-import { LIMITS } from "../protocol/limits.ts";
-import { isName } from "../protocol/names.ts";
-import { type DeliveryMode, type LimitName, MODES } from "../protocol/rules.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
 import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks } from "./format.ts";
