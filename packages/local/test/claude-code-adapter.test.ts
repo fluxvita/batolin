@@ -152,9 +152,10 @@ class FakeHost implements Host {
     return (this.dirs.get(dir) ?? []).map((s) => ({ ...s }));
   }
   readonly versionEnvs: Record<string, string>[] = [];
+  hostVersion = "2.1.330";
   async version(env: Record<string, string>): Promise<string | null> {
     this.versionEnvs.push(env);
-    return "2.1.330";
+    return this.hostVersion;
   }
   writeInbox(options: WriteInboxOptions): Promise<InboxResult> {
     this.writes.push(options);
@@ -578,6 +579,8 @@ test("status: on change, in full after fullReportMs, and again after a reconnect
       instance: "1.1",
       seq: 1_000_000,
       observed: { host_status: "busy", host_state: "working" },
+      // Handed over by the local process: what it can be pushed, once.
+      capabilities: { push: ["now", "turn"], confirms: false },
     });
     now += 1_000;
     await r.adapter.scanOnce();
@@ -593,6 +596,37 @@ test("status: on change, in full after fullReportMs, and again after a reconnect
     now += 1;
     await r.adapter.scanOnce();
     assert.equal(reports().length, 4);
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a change in whether turn can be offered (a version doctor --probe recorded, or one
+// the table lost) is not reported for the instances at the next scan, or is reported again
+// when nothing changed (4.11).
+test("status: push reported again when the later table changes it", async () => {
+  let now = 1_000_000;
+  const host = new FakeHost();
+  host.hostVersion = "2.1.999";
+  host.sessions = [bg(S1, 88327, "default:dev", "busy", "working")];
+  let probed: string[] = [];
+  const r = await rig({ now: () => now, fullReportMs: 30_000, laterVersions: () => probed }, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.adapter.scanOnce();
+    const caps = () => r.link.ops("seat.report").map((o) => o.params["capabilities"]);
+    assert.deepEqual(caps(), [{ push: ["now"], confirms: false }]);
+    probed = ["2.1.999"];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.deepEqual(caps().at(-1), { push: ["now", "turn"], confirms: false });
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(caps().length, 2, "unchanged: not sent again");
+    probed = [];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.deepEqual(caps().at(-1), { push: ["now"], confirms: false });
   } finally {
     await r.done();
   }
@@ -824,6 +858,24 @@ test("deliver: the next scan reports the status at once, even if unchanged", asy
     now += 1_000;
     await r.adapter.scanOnce();
     assert.equal(reports(), 2, "a failed write: nothing to report");
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a version doctor --probe recorded is not taken into account without a restart (the
+// table is read again at each decision, 4.11), or turn is offered before it is recorded.
+test("deliver: a version recorded by doctor --probe allows turn, read again each time", async () => {
+  const host = new FakeHost();
+  host.hostVersion = "2.1.999";
+  let probed: string[] = [];
+  const r = await rig({ laterVersions: () => probed }, host);
+  try {
+    await r.link.emit(deliver({ mode: "turn" }));
+    assert.equal(r.host.writes.at(-1)?.turnSupported, false);
+    probed = ["2.1.999"];
+    await r.link.emit(deliver({ mode: "turn" }));
+    assert.equal(r.host.writes.at(-1)?.turnSupported, true);
   } finally {
     await r.done();
   }

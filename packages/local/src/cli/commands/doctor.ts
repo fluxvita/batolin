@@ -9,6 +9,7 @@
 
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, UsageError } from "../command.ts";
+import { doctorProbe } from "./doctor-probe.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -41,9 +42,23 @@ export const doctor: Command = {
   name: "doctor",
   summary:
     "check the data directory, the local process, the rules files and config.json, and the adapters",
-  usage: "batolin doctor",
-  async run(ctx, { positionals }) {
+  usage: "batolin doctor [--probe [--yes] [--cwd <dir>] [--timeout <seconds>]]",
+  options: {
+    probe: { type: "boolean" },
+    yes: { type: "boolean" },
+    cwd: { type: "string" },
+    timeout: { type: "string" },
+  },
+  async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
+    if (values["probe"] === true) return doctorProbe(ctx, values);
+    if (
+      values["yes"] !== undefined ||
+      values["cwd"] !== undefined ||
+      values["timeout"] !== undefined
+    ) {
+      throw new UsageError("--yes, --cwd and --timeout go with --probe");
+    }
     // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
     // reason. It starts the local process if needed: whether it can start is part of the check.
     const client = await ctx.connect();

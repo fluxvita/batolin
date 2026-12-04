@@ -172,11 +172,11 @@ function openCommand(value: unknown, present: boolean): string[] | null {
  * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
  * names the first one missing or malformed); `host` non-empty; `host_process` with `exe`,
  * `exclude_args` and `resident_args` (within `exclude_args`); `default_capabilities` with
- * `push`, `take` and `confirms`; the lists may be empty; `skip_permission_modes` within `permission_modes` and `session_env` within
- * `session_only_env`; variable names in `account_env` and `session_env`, and in
- * `session_only_env` none a base or batolin variable; `open_command` null or a template with one
- * placeholder (`{session_id}` or `{host_id}`) exactly once. Also reads a declaration back from
- * the store.
+ * `push`, `take` and `confirms`; the lists may be empty; `skip_permission_modes` within
+ * `permission_modes` and `session_env` within `session_only_env`; variable names in
+ * `account_env` and `session_env`, and in `session_only_env` none a base or batolin variable;
+ * `open_command` null or a template with one placeholder (`{session_id}` or `{host_id}`)
+ * exactly once. Also reads a declaration back from the store.
  */
 export function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");

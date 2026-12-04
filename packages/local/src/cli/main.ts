@@ -24,6 +24,7 @@ import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
 import { msgRecent } from "./commands/msg-recent.ts";
+import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
 import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
@@ -45,6 +46,7 @@ export const COMMANDS: readonly Command[] = [
   log,
   msgGet,
   msgRecent,
+  probeMark,
   publish,
   queue,
   rulesCheck,
@@ -265,6 +267,7 @@ function help(commands: readonly Command[]): string {
     "",
     "commands:",
     ...[...commands]
+      .filter((c) => c.hidden !== true)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`),
     `  ${"help".padEnd(width)}  show the commands, or one command's usage`,

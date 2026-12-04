@@ -41,6 +41,8 @@ export interface Command {
    * (the hook, which must never affect the session it runs in, 4.11).
    */
   quiet?: boolean;
+  /** Not listed by `batolin help` (an internal command another batolin process runs). */
+  hidden?: boolean;
   /** Runs the command; resolves with the exit code (undefined is 0). Throw UsageError for exit 2. */
   run(
     ctx: CommandContext,

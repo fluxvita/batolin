@@ -67,8 +67,11 @@ export interface AdapterOptions {
   env: Record<string, string>;
   version: string;
   pid: number;
-  /** Versions added to the `later` table by `batolin doctor --probe`. */
-  extraLaterVersions?: string[];
+  /**
+   * The versions `batolin doctor --probe` added to the `later` table (4.11), read again each time
+   * the adapter decides whether `turn` can be offered, so a probe takes effect without a restart.
+   */
+  laterVersions?: () => readonly string[];
   scanIntervalMs?: number;
   /** A full status report for every instance at least this often, changed or not. */
   fullReportMs?: number;
@@ -98,6 +101,8 @@ interface Owned {
   cwd: string;
   lastStatus?: string;
   lastReportAt?: number;
+  /** The push capabilities last reported for it (JSON), so a change is reported again. */
+  reportedPush?: string;
 }
 
 /** One read of the session lists, across account environments. */
@@ -117,10 +122,8 @@ const key = (r: { line: string; seat: string; instance: string }) =>
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class ClaudeCodeAdapter {
-  private readonly o: Required<
-    Omit<AdapterOptions, "extraLaterVersions" | "now" | "log" | "timers">
-  > & {
-    extraLaterVersions: string[];
+  private readonly o: Required<Omit<AdapterOptions, "laterVersions" | "now" | "log" | "timers">> & {
+    laterVersions: () => readonly string[];
     now: () => number;
     log: (line: string) => void;
     timers: NonNullable<AdapterOptions["timers"]>;
@@ -144,7 +147,7 @@ export class ClaudeCodeAdapter {
 
   constructor(options: AdapterOptions) {
     this.o = {
-      extraLaterVersions: [],
+      laterVersions: () => [],
       scanIntervalMs: 2_000,
       fullReportMs: 30_000,
       launchBudgetMs: 50_000,
@@ -183,7 +186,7 @@ export class ClaudeCodeAdapter {
   }
 
   private get turn(): boolean {
-    return supportsTurn(this.hostVersion, this.o.extraLaterVersions);
+    return supportsTurn(this.hostVersion, this.o.laterVersions());
   }
 
   /**
@@ -191,7 +194,7 @@ export class ClaudeCodeAdapter {
    * `push` and `confirms` (4.14 "能力": `take` is reported by the side that takes, the hook).
    */
   private get pushCapabilities(): Pick<Capabilities, "push" | "confirms"> {
-    const { push, confirms } = capabilitiesFor(this.hostVersion, this.o.extraLaterVersions);
+    const { push, confirms } = capabilitiesFor(this.hostVersion, this.o.laterVersions());
     return { push, confirms };
   }
 
@@ -202,7 +205,7 @@ export class ClaudeCodeAdapter {
       v: 1,
       client: { kind: "adapter", version: this.o.version },
       pid: this.o.pid,
-      adapter: declaration(this.hostVersion, this.o.extraLaterVersions),
+      adapter: declaration(this.hostVersion, this.o.laterVersions()),
     };
   }
 
@@ -520,9 +523,14 @@ export class ClaudeCodeAdapter {
     const s = sessions.find((x) => x.sessionId === ref.session_id && x.pid === ref.pid);
     if (!owned || !s) return;
     const status = `${s.status}\u0000${s.state}`;
+    // What it can be pushed may change without a restart: a version doctor --probe records (or
+    // a table that loses it) changes whether turn is offered (4.11).
+    const push = this.pushCapabilities;
+    const pushKey = JSON.stringify(push);
     const due =
       owned.lastStatus !== status ||
       owned.lastReportAt === undefined ||
+      owned.reportedPush !== pushKey ||
       seq - owned.lastReportAt >= this.o.fullReportMs;
     if (!due) return;
     const observed: Record<string, string> = {};
@@ -534,9 +542,11 @@ export class ClaudeCodeAdapter {
       instance: ref.instance,
       seq,
       observed,
+      ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
     });
     owned.lastStatus = status;
     owned.lastReportAt = seq;
+    owned.reportedPush = pushKey;
   }
 
   private async claim(
@@ -544,16 +554,21 @@ export class ClaudeCodeAdapter {
     hostEnv: HostEnv,
   ): Promise<void> {
     if (this.ownerOf(c.session_id, c.pid)) return;
+    // What is sent is what is recorded as reported: the table may change during the request.
+    const push = this.pushCapabilities;
     try {
       const result = (await this.request("adapter.claim", {
         ...c,
         host_env: hostEnv,
-        capabilities: this.pushCapabilities,
+        capabilities: push,
       })) as { instance?: unknown } | null;
       if (typeof result?.instance !== "string") return;
       // A launch may have taken this session on while the claim was in flight.
       if (this.ownerOf(c.session_id, c.pid)) return;
       this.adoptUnlessOwned({ ...c, instance: result.instance }, "claude", hostEnv, "/");
+      // The claim reported its push capabilities.
+      const claimed = this.owned.get(key({ ...c, instance: result.instance }));
+      if (claimed) claimed.reportedPush = JSON.stringify(push);
     } catch (error) {
       // `taken` (the seat has a live instance) and refusals are retried on the next scan.
       this.o.log(`claim ${c.line}:${c.seat}: ${(error as Error).message}`);
@@ -645,11 +660,12 @@ export class ClaudeCodeAdapter {
         await this.tryRequest("adapter.failed", { launch: event.launch, reason: outcome.reason });
         return;
       }
+      const push = this.pushCapabilities;
       const result = (await this.request("adapter.started", {
         launch: event.launch,
         session_id: outcome.session.sessionId,
         pid: outcome.session.pid,
-        capabilities: this.pushCapabilities,
+        capabilities: push,
         // The host's own id for it, which open_command uses (4.14): the short id the host printed,
         // by which the session was just found in its list.
         host_id: outcome.hostId,
@@ -666,6 +682,7 @@ export class ClaudeCodeAdapter {
           exe: event.start.argv[0] ?? "claude",
           hostEnv: accountOnly(event.start.env),
           cwd: event.start.cwd,
+          reportedPush: JSON.stringify(push),
         });
       }
     } finally {

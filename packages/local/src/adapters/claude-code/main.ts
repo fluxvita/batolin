@@ -12,6 +12,7 @@ import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
 import { ClaudeCodeAdapter } from "./adapter.ts";
 import { execHost } from "./host.ts";
+import { readLaterVersions } from "./later-table.ts";
 import {
   connectAdapter,
   removeSharedHooksFile,
@@ -59,6 +60,8 @@ const adapter = new ClaudeCodeAdapter({
   connect: (hello) => connectAdapter(hello, { home }),
   host: execHost(),
   writeSettings: settingsWriter(home),
+  // What doctor --probe recorded (4.11), read again at each decision.
+  laterVersions: () => readLaterVersions(home),
   home,
   batolinArgv: [process.execPath, CLI_MAIN],
   env,
