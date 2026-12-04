@@ -23,7 +23,7 @@ import type { ProbeEvent } from "./probe.ts";
 /** A probe id or token: lowercase hex, as probeId() makes them. */
 const ID = /^[0-9a-f]{8,64}$/;
 
-const KINDS = ["turn_start", "turn_end", "command"] as const;
+const KINDS = ["turn_start", "turn_end", "hold_start", "hold_end", "command"] as const;
 export type ProbeKind = (typeof KINDS)[number];
 
 export function isProbeKind(value: string): value is ProbeKind {

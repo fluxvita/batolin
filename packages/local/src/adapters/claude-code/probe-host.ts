@@ -28,8 +28,11 @@ export const PROBE_NAME_PREFIX = "batolin-probe-";
  */
 export const PROBE_NAME = /^batolin-probe-[0-9a-f]{16}$/;
 
-/** How long the session's first turn is kept busy, in seconds. */
-export const PROBE_SLEEP_SECONDS = 20;
+/**
+ * How long the session's first turn is kept busy, in seconds: by `batolin probe-mark hold`, not
+ * `sleep`, which Claude Code 2.1.330 blocks when run on its own in the foreground.
+ */
+export const PROBE_HOLD_SECONDS = 20;
 
 export interface ClaudeProbeOptions {
   host: Host;
@@ -59,8 +62,8 @@ function markCommand(batolinArgv: readonly string[], args: string[]): string {
 /**
  * The test session's settings: hooks recording each turn's start and end; the default
  * permission mode (above the person's and the project's settings: a mode that skips confirmation
- * would hold the socket write for a person, 4.11); exactly the two commands allowed, the
- * probe's with its token; and the environment `probe-mark` needs (the data directory, the probe
+ * would hold the socket write for a person, 4.11); exactly the two commands allowed, the hold
+ * and the probe's command with its token, each matched as a whole command line; and the environment `probe-mark` needs (the data directory, the probe
  * id), with the known session variables emptied (4.11).
  */
 export function probeSettings(
@@ -84,7 +87,7 @@ export function probeSettings(
       permissions: {
         defaultMode: "default",
         allow: [
-          `Bash(sleep ${PROBE_SLEEP_SECONDS})`,
+          `Bash(${markCommand(o.batolinArgv, ["hold", String(PROBE_HOLD_SECONDS)])})`,
           `Bash(${markCommand(o.batolinArgv, ["command", token])})`,
         ],
       },
@@ -95,8 +98,11 @@ export function probeSettings(
   )}\n`;
 }
 
-/** The startup prompt: one tool call that keeps the first turn busy. */
-export const PROBE_PROMPT = `Run the shell command \`sleep ${PROBE_SLEEP_SECONDS}\` with the Bash tool and wait for it to finish, then reply with the single word DONE. Do nothing else.`;
+/** The startup prompt: one tool call, in the foreground, that keeps the first turn busy. */
+export function probePrompt(batolinArgv: readonly string[]): string {
+  const hold = markCommand(batolinArgv, ["hold", String(PROBE_HOLD_SECONDS)]);
+  return `Run the shell command \`${hold}\` with the Bash tool in the foreground (not in the background) and wait for it to finish; it takes ${PROBE_HOLD_SECONDS} seconds. Then reply with the single word DONE. Do nothing else.`;
+}
 
 /** The line written while that turn runs. */
 export function probeLine(batolinArgv: readonly string[], token: string): string {
@@ -147,7 +153,7 @@ export function claudeProbeDeps(o: ClaudeProbeOptions): ProbeDeps {
         "--model",
         "haiku",
         "--",
-        PROBE_PROMPT,
+        probePrompt(o.batolinArgv),
       ]);
     } catch (error) {
       const text = (error as Error).message;

@@ -94,6 +94,8 @@ class PlayedClaude implements Host {
   private readonly failOn: string | null;
   /** The started session never shows in the list. */
   hidden = false;
+  /** The host blocks the hold: the first turn ends without it. */
+  holdBlocked = false;
   constructor(
     home: string,
     behaviour: "later" | "same_turn" | "silent" | "ended_early",
@@ -122,6 +124,12 @@ class PlayedClaude implements Host {
         shortId: SID.slice(0, 8),
       });
       recordProbeEvent(this.home, this.id as string, "turn_start", null, this.now);
+      if (this.holdBlocked) {
+        recordProbeEvent(this.home, this.id as string, "turn_end", null, this.now + 1);
+      } else {
+        // It runs the hold in the foreground, as asked.
+        recordProbeEvent(this.home, this.id as string, "hold_start", null, this.now);
+      }
       return `backgrounded · ${SID.slice(0, 8)} · ${name}\n`;
     }
     if (command.args[0] === "rm")
@@ -143,6 +151,10 @@ class PlayedClaude implements Host {
     const id = this.id as string;
     const t = this.now;
     // The first turn ends well after the line is in (sleep 20 still running).
+    if (this.behaviour !== "silent") {
+      const end = this.behaviour === "ended_early" ? t + 500 : t + 10_000;
+      recordProbeEvent(this.home, id, "hold_end", null, end - 1);
+    }
     if (this.behaviour === "later") {
       recordProbeEvent(this.home, id, "turn_end", null, t + 10_000);
       recordProbeEvent(this.home, id, "turn_start", null, t + 10_001);
@@ -408,6 +420,23 @@ describe("batolin doctor --probe", () => {
       const json = JSON.parse(r.stdout);
       assert.deepEqual([json.outcome, json.step, json.recorded], ["step_failed", "send", false]);
     }
+  });
+
+  // Fails if a hold the host blocked is not a failure at turn with a warning saying so, or
+  // anything is recorded.
+  it("the host blocks the hold: failed at turn, the warning says so", async (t) => {
+    const { sb, env } = await serve(t);
+    const host = new PlayedClaude(sb.home, "later");
+    host.holdBlocked = true;
+    useHost(host);
+    const r = await cli(["doctor", "--probe", "--yes", "--json"], env);
+    assert.equal(r.code, EXIT.problems);
+    const json = JSON.parse(r.stdout);
+    assert.deepEqual([json.outcome, json.step, json.recorded], ["step_failed", "turn", false]);
+    assert.ok(
+      json.warnings.some((w: string) => /blocked by the host, or not executed/.test(w)),
+      JSON.stringify(json.warnings),
+    );
   });
 
   // Fails if claude --bg failing leaves the settings file, or something is stopped although no
@@ -676,6 +705,21 @@ describe("the later table and the probe's records", () => {
       "nothing recorded for the bad ones",
     );
     assert.equal(existsSync(join(sb.home, "x")), false, "no file outside probe/");
+    // hold: its start and its end, the given seconds apart; nothing for a bad length.
+    const before = readProbeEvents(sb.home, "0123456789abcdef").length;
+    for (const bad of [["hold"], ["hold", "0"], ["hold", "121"], ["hold", "1.5"]]) {
+      await cli(["probe-mark", ...bad], env);
+    }
+    assert.equal(readProbeEvents(sb.home, "0123456789abcdef").length, before);
+    const t0 = Date.now();
+    assert.equal((await cli(["probe-mark", "hold", "1"], env)).code, EXIT.ok);
+    assert.ok(Date.now() - t0 >= 950, "held about a second");
+    const hold = readProbeEvents(sb.home, "0123456789abcdef").filter((e) =>
+      e.kind.startsWith("hold"),
+    );
+    assert.deepEqual(hold.map((e) => e.kind).sort(), ["hold_end", "hold_start"]);
+    const [a, b] = hold.sort((x, y) => x.at - y.at);
+    assert.ok((b?.at ?? 0) - (a?.at ?? 0) >= 950);
     assert.equal((await cli(["help"], env)).stdout.includes("probe-mark"), false, "not listed");
   });
 });

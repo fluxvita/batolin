@@ -9,7 +9,7 @@ import {
   type ProbeTimeouts,
   runProbe,
 } from "../src/adapters/claude-code/probe.ts";
-import { probeLine, probeSettings } from "../src/adapters/claude-code/probe-host.ts";
+import { probeLine, probePrompt, probeSettings } from "../src/adapters/claude-code/probe-host.ts";
 
 const TIMEOUTS: ProbeTimeouts = {
   turnStartedMs: 30,
@@ -20,14 +20,32 @@ const TIMEOUTS: ProbeTimeouts = {
 };
 
 /**
+ * The wait command around the first turn, as it runs in the foreground: it starts with the turn
+ * and ends just before the turn does. A script that has hold events of its own keeps them.
+ */
+function withHold(script: ProbeEvent[]): ProbeEvent[] {
+  if (script.some((e) => e.kind === "hold_start" || e.kind === "hold_end")) return script;
+  const start = script.find((e) => e.kind === "turn_start");
+  if (start === undefined) return script;
+  const end = script.find((e) => e.kind === "turn_end" && e.at >= start.at);
+  return [
+    ...script,
+    { kind: "hold_start", at: start.at },
+    ...(end === undefined ? [] : [{ kind: "hold_end" as const, at: end.at - 1 }]),
+  ];
+}
+
+/**
  * A played host: `script` gives the events (with their times) that become visible once the
  * fake clock reaches them; the clock moves only by sleep. The test session starts at 0 and the
- * line is written when the probe writes it.
+ * line is written when the probe writes it. The wait command is added around the first turn
+ * (withHold) unless the script says otherwise.
  */
 function played(
-  script: ProbeEvent[],
+  given: ProbeEvent[],
   over: Partial<ProbeDeps> = {},
 ): { deps: ProbeDeps; calls: string[] } {
+  const script = withHold(given);
   let now = 0;
   const calls: string[] = [];
   const deps: ProbeDeps = {
@@ -107,10 +125,113 @@ describe("doctor --probe's flow", () => {
         now += ms;
       },
       // Records show up a moment late: the command's and the next turn's together.
-      events: async () => script.filter((e) => (e.at >= 22 ? now >= 25 : e.at <= now)),
+      events: async () => withHold(script).filter((e) => (e.at >= 22 ? now >= 25 : e.at <= now)),
     });
     const r = await runProbe(deps, TIMEOUTS);
     assert.deepEqual([r.ok, !r.ok && r.step], [false, "compare"]);
+  });
+
+  // Fails if a wait command that never ran (blocked, or not executed), or one that did not keep
+  // the turn running (moved to the background: the turn ended before it did, or while it ran)
+  // is not a failure at turn with a warning saying which, or anything is written then.
+  it("the wait command blocked, or in the background: failed at turn, with a warning", async () => {
+    const NOT_RUN = /did not run in the turn/;
+    const BACKGROUND = /moved to the background/;
+    const cases: [ProbeEvent[], RegExp, boolean][] = [
+      // Blocked: the turn ends without the wait ever starting.
+      [
+        [
+          { kind: "turn_start", at: 2 },
+          { kind: "hold_end", at: 99 },
+          { kind: "turn_end", at: 5 },
+        ],
+        NOT_RUN,
+        false,
+      ],
+      // Never started and the turn goes on: timed out.
+      [
+        [
+          { kind: "turn_start", at: 2 },
+          { kind: "hold_end", at: 99 },
+        ],
+        NOT_RUN,
+        false,
+      ],
+      // Started, but the turn ended while it ran, before the line was written.
+      [
+        [
+          { kind: "turn_start", at: 2 },
+          { kind: "hold_start", at: 3 },
+          { kind: "turn_end", at: 3 },
+        ],
+        BACKGROUND,
+        false,
+      ],
+      // Started, the line written, then the turn ended before the wait did.
+      [
+        [
+          { kind: "turn_start", at: 2 },
+          { kind: "hold_start", at: 2 },
+          { kind: "turn_end", at: 20 },
+          { kind: "hold_end", at: 25 },
+          { kind: "turn_start", at: 26 },
+          { kind: "command", at: 27, token: "T1" },
+        ],
+        BACKGROUND,
+        true,
+      ],
+    ];
+    // The wait ended only as the turn did (not before it).
+    cases.push([
+      [
+        { kind: "turn_start", at: 2 },
+        { kind: "hold_start", at: 2 },
+        { kind: "turn_end", at: 20 },
+        { kind: "hold_end", at: 20 },
+        { kind: "turn_start", at: 26 },
+        { kind: "command", at: 27, token: "T1" },
+      ],
+      BACKGROUND,
+      true,
+    ]);
+    for (const [script, warning, written] of cases) {
+      const { deps, calls } = played(script);
+      const r = await runProbe(deps, TIMEOUTS);
+      assert.deepEqual([r.ok, !r.ok && r.step], [false, "turn"], JSON.stringify(script));
+      assert.match(!r.ok ? (r.warning ?? "") : "", warning, JSON.stringify(script));
+      assert.equal(
+        calls.some((c) => c.startsWith("write")),
+        written,
+        JSON.stringify(script),
+      );
+      assert.equal(calls.at(-1), "cleanup");
+    }
+  });
+
+  // Fails if a wait that started only after the first turn had ended (seen together) is taken
+  // for the one that kept it running.
+  it("a wait that started after the first turn ended: not run in it", async () => {
+    const script: ProbeEvent[] = [
+      { kind: "turn_start", at: 2 },
+      { kind: "turn_end", at: 5 },
+      { kind: "hold_start", at: 6 },
+    ];
+    let now = 0;
+    const { deps, calls } = played(script, {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+      // Everything shows up at once, a little late.
+      events: async () => (now >= 10 ? script : script.filter((e) => e.kind === "turn_start")),
+    });
+    const r = await runProbe(deps, TIMEOUTS);
+    assert.deepEqual([r.ok, !r.ok && r.step], [false, "turn"]);
+    assert.match(!r.ok ? (r.warning ?? "") : "", /did not run in the turn/);
+    assert.equal(
+      calls.some((c) => c.startsWith("write")),
+      false,
+    );
   });
 
   // Fails if a step that never comes is not named as where the probe stopped, nothing more is
@@ -170,7 +291,7 @@ describe("doctor --probe's flow", () => {
       sleep: async (ms) => {
         now += ms;
       },
-      events: async () => script.filter((e) => e.at <= now),
+      events: async () => withHold(script).filter((e) => e.at <= now),
       // The write takes until 12.
       write: async () => {
         now = 12;
@@ -308,7 +429,7 @@ describe("doctor --probe's flow", () => {
 });
 
 describe("the test session's settings", () => {
-  // Fails if the settings allow more or fewer than the sleep and the probe's command, use a
+  // Fails if the settings allow more or fewer than the hold and the probe's command, use a
   // mode that skips confirmation, lack the hooks for turn start and end (StopFailure too), or
   // lack the environment probe-mark needs; or the session variables are not emptied.
   it("hooks, exactly two allowed commands, the probe's environment", () => {
@@ -327,7 +448,7 @@ describe("the test session's settings", () => {
     assert.deepEqual(s.permissions, {
       defaultMode: "default",
       allow: [
-        "Bash(sleep 20)",
+        "Bash(/usr/bin/node /opt/batolin/cli.js probe-mark hold 20)",
         "Bash(/usr/bin/node /opt/batolin/cli.js probe-mark command fedcba9876543210)",
       ],
     });
@@ -340,6 +461,12 @@ describe("the test session's settings", () => {
     assert.equal(s.env.BATOLIN_HOME, "/home/alice/.batolin");
     assert.equal(s.env.BATOLIN_PROBE, "0123456789abcdef");
     assert.equal(s.env.CLAUDECODE, "");
+    // The first turn is kept running by the hold, in the foreground: no sleep, which the host
+    // blocks when run on its own.
+    const prompt = probePrompt(["/usr/bin/node", "/opt/batolin/cli.js"]);
+    assert.match(prompt, /`\/usr\/bin\/node \/opt\/batolin\/cli\.js probe-mark hold 20`/);
+    assert.match(prompt, /in the foreground \(not in the background\)/);
+    assert.doesNotMatch(prompt, /sleep/);
     assert.match(
       probeLine(["/usr/bin/node", "/opt/batolin/cli.js"], "fedcba9876543210"),
       /`\/usr\/bin\/node \/opt\/batolin\/cli\.js probe-mark command fedcba9876543210`/,

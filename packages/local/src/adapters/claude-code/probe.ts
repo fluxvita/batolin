@@ -24,6 +24,9 @@ export type ProbeStep =
 export type ProbeEvent =
   | { kind: "turn_start"; at: number }
   | { kind: "turn_end"; at: number }
+  /** The wait command that keeps the first turn running started, and ended. */
+  | { kind: "hold_start"; at: number }
+  | { kind: "hold_end"; at: number }
   | { kind: "command"; at: number; token: string };
 
 /** The test session, as started. */
@@ -77,6 +80,8 @@ export type ProbeResult = (
       ok: false;
       step: ProbeStep;
       detail: string;
+      /** What went wrong with the wait that keeps the first turn running, when that is known. */
+      warning?: string;
     }
 ) & {
   /** Whether the test session was cleaned up; the error if not, null if none was started. */
@@ -110,7 +115,7 @@ export async function runProbe(
   } catch (error) {
     return { ok: false, step: "start", detail: message(error), cleanup: null };
   }
-  let outcome: { ok: true } | { ok: false; step: ProbeStep; detail: string };
+  let outcome: { ok: true } | { ok: false; step: ProbeStep; detail: string; warning?: string };
   try {
     outcome = await probeSession(deps, timeouts, limits, session, token);
   } catch (error) {
@@ -134,7 +139,7 @@ async function probeSession(
   limits: ProbeLimits,
   session: ProbeSession,
   token: string,
-): Promise<{ ok: true } | { ok: false; step: ProbeStep; detail: string }> {
+): Promise<{ ok: true } | { ok: false; step: ProbeStep; detail: string; warning?: string }> {
   let stopped: string | null = null;
   /**
    * Polls the records until `found` gives a value, or `ms` pass, the probe's deadline passes or
@@ -183,16 +188,34 @@ async function probeSession(
       detail: why("the test session's first turn did not start"),
     };
   }
-  const ended = first(await deps.events(), "turn_end", started.at);
-  if (ended !== null) {
+  // The wait that keeps it running has started (or the turn ended without it).
+  const NOT_RUN = "the wait command did not run in the turn (blocked by the host, or not executed)";
+  const BACKGROUND = "the wait command did not keep the turn running (moved to the background)";
+  const hold = await waitFor(timeouts.turnStartedMs, (es) => {
+    const h = first(es, "hold_start", started.at);
+    const end = first(es, "turn_end", started.at);
+    if (h !== null && (end === null || h.at <= end.at)) return { started: h, endedFirst: false };
+    return end !== null ? { started: null, endedFirst: true } : null;
+  });
+  if (hold === null || hold.started === null) {
     return {
       ok: false,
       step: "turn",
-      detail: "the test session's first turn ended before the line could be written",
+      detail: why("the wait command that keeps the first turn running did not start"),
+      warning: NOT_RUN,
+    };
+  }
+  const holdStart = hold.started;
+  if (first(await deps.events(), "turn_end", started.at) !== null) {
+    return {
+      ok: false,
+      step: "turn",
+      detail: "the test session's first turn ended while the wait command was still running",
+      warning: BACKGROUND,
     };
   }
 
-  // The `later` line, written while that turn runs.
+  // The `later` line, written while the wait runs.
   const writtenAt = deps.now();
   try {
     await deps.write(session, token);
@@ -220,6 +243,16 @@ async function probeSession(
       ok: false,
       step: "turn",
       detail: "the end of the test session's first turn was not recorded",
+    };
+  }
+  // The wait ran to its end in the foreground: the turn ended only after it (4.11).
+  const holdEnd = first(await deps.events(), "hold_end", holdStart.at);
+  if (holdEnd === null || turnEnd.at <= holdEnd.at) {
+    return {
+      ok: false,
+      step: "turn",
+      detail: "the test session's first turn ended before the wait command did",
+      warning: BACKGROUND,
     };
   }
   if (turnEnd.at <= writeDoneAt + timeouts.marginMs) {

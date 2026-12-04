@@ -245,6 +245,7 @@ export async function doctorProbe(ctx: CommandContext, values: OptionValues): Pr
 
     // Recording depends on the measurement alone: a cleanup that failed is a warning, and its
     // leftovers are swept next time (4.11).
+    if (!result.ok && result.warning !== undefined) warnings.push(result.warning);
     if (result.cleanup !== null && !result.cleanup.ok) {
       warnings.push(`the test session was not cleaned up: ${result.cleanup.detail}`);
     }
