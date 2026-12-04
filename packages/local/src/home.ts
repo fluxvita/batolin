@@ -124,8 +124,20 @@ export const MAX_SOCKET_PATH_BYTES = process.platform === "linux" ? 107 : 104;
  * - the directory is not a directory, is not owned by `euid`, grants group or other any
  *   permission, or has an ACL allowing anyone else anything.
  */
-export function checkHome(home: string, euid: number = effectiveUid()): CheckedHome {
-  return checkResolved(realHome(home), euid);
+export function checkHome(
+  home: string,
+  euid: number = effectiveUid(),
+  options: HomeCheckOptions = {},
+): CheckedHome {
+  return checkResolved(realHome(home), euid, options);
+}
+
+export interface HomeCheckOptions {
+  /**
+   * Whether the directory must leave room for the local process's socket (default true). The
+   * cloud's data directory holds no socket.
+   */
+  socket?: boolean;
 }
 
 /**
@@ -134,10 +146,14 @@ export function checkHome(home: string, euid: number = effectiveUid()): CheckedH
  * from the parent. A missing parent is refused, not created. An existing directory is never
  * modified, only checked.
  */
-export function prepareHome(home: string, euid: number = effectiveUid()): CheckedHome {
+export function prepareHome(
+  home: string,
+  euid: number = effectiveUid(),
+  options: HomeCheckOptions = {},
+): CheckedHome {
   const path = realPathOf(home);
-  if (path.exists) return checkResolved(path.real, euid);
-  checkSocketPath(path.real);
+  if (path.exists) return checkResolved(path.real, euid, options);
+  if (options.socket !== false) checkSocketPath(path.real);
   checkFileSystem(dirname(path.real));
   checkAncestors(path.real, euid);
   try {
@@ -150,7 +166,7 @@ export function prepareHome(home: string, euid: number = effectiveUid()): Checke
   // Linux needs nothing here: created 0700, a directory's ACL mask is zero.
   if (SEPARATE_ACLS) clearAcl(path.real);
   testHooks.afterCreate?.(path.real);
-  const checked = checkResolved(path.real, euid);
+  const checked = checkResolved(path.real, euid, options);
   const entries = readdirSync(path.real);
   if (entries.length !== 0) {
     throw new UnsafeHomeError(
@@ -163,8 +179,8 @@ export function prepareHome(home: string, euid: number = effectiveUid()): Checke
 
 /**
  * Test-only. `afterCreate` runs right after the data directory is created, before it is
- * checked; `afterBind` runs between bind and the check after it; `fileSystemProblem` stands in for the real filesystem lookup (a volume that ignores
- * ownership cannot be mounted in a test).
+ * checked; `afterBind` runs between bind and the check after it; `fileSystemProblem` stands in
+ * for the real filesystem lookup (a volume that ignores ownership cannot be mounted in a test).
  */
 export const testHooks: {
   afterCreate: ((path: string) => void) | null;
@@ -187,8 +203,8 @@ function checkFileSystem(path: string): void {
   }
 }
 
-function checkResolved(real: string, euid: number): CheckedHome {
-  checkSocketPath(real);
+function checkResolved(real: string, euid: number, options: HomeCheckOptions): CheckedHome {
+  if (options.socket !== false) checkSocketPath(real);
   checkFileSystem(real);
   const acls = checkAncestors(real, euid);
   const st = inspect(real, "the data directory");

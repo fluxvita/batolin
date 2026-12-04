@@ -4,9 +4,11 @@ import { checkOwnSocket, createOwnFile, readOwnFile } from "../files.ts";
 import type { Paths } from "../home.ts";
 
 // One local process per data directory. `local.pid` is the lock: it is created exclusively
-// (O_CREAT | O_EXCL, never through a symbolic link) before the log is written, the socket is unlinked or any state is opened, so a second process never
-// touches either while another one starts or runs. A stale lock is removed only by the holder
-// of `local.pid.takeover`, after judging it stale again, so a live lock is never moved.
+// (O_CREAT | O_EXCL, never through a symbolic link) before the log is written, the socket is
+// unlinked or any state is opened, so a second process never touches either while another one
+// starts or runs. A stale lock is removed only by the holder of `local.pid.takeover`, after
+// judging it stale again, so a live lock is never moved. The same lock, with another way to
+// tell whether its holder answers, keeps one cloud process per cloud data directory.
 
 /** A pid file this old whose process lives but whose socket is silent names a reused pid. */
 const LOCK_STALE_MS = 30_000;
@@ -69,14 +71,29 @@ function ageOf(path: string): number | null {
   }
 }
 
-async function lockIsStale(paths: Paths, content: string): Promise<boolean> {
-  const age = ageOf(paths.pid);
+/**
+ * A pid lock: the file, and whether the process holding it, whose pid the lock names, answers
+ * (the local process: its socket; the cloud process: its health check at the address it
+ * recorded). A lock whose process lives but does not answer long after the lock was written
+ * names a reused pid.
+ */
+export interface PidLock {
+  path: string;
+  answers: (pid: number) => Promise<boolean>;
+}
+
+function localLock(paths: Paths): PidLock {
+  return { path: paths.pid, answers: () => socketAlive(paths.socket) };
+}
+
+async function lockIsStale(lock: PidLock, content: string): Promise<boolean> {
+  const age = ageOf(lock.path);
   if (age === null) return false; // gone meanwhile: just try again
   const pid = Number.parseInt(content, 10);
   if (!Number.isInteger(pid) || pid <= 0) return age > LOCK_STALE_MS;
   if (!processAlive(pid)) return true;
-  // Alive: a local process that is running (socket answers) or still starting (recent file).
-  return age > LOCK_STALE_MS && !(await socketAlive(paths.socket));
+  // Alive: a process that is running (it answers) or still starting (recent file).
+  return age > LOCK_STALE_MS && !(await lock.answers(pid));
 }
 
 function takeoverIsStale(path: string): boolean {
@@ -97,13 +114,18 @@ function createOurs(target: string): boolean {
 }
 
 /** Takes the single-instance lock; false if another local process holds it. */
-export async function acquireLock(paths: Paths): Promise<boolean> {
-  const takeover = `${paths.pid}.takeover`;
+export function acquireLock(paths: Paths): Promise<boolean> {
+  return acquirePidLock(localLock(paths));
+}
+
+/** Takes a pid lock; false if another live process holds it. */
+export async function acquirePidLock(lock: PidLock): Promise<boolean> {
+  const takeover = `${lock.path}.takeover`;
   for (let attempt = 0; attempt < 5; attempt++) {
-    if (createOurs(paths.pid)) return true;
-    const judged = readPid(paths.pid);
+    if (createOurs(lock.path)) return true;
+    const judged = readPid(lock.path);
     if (judged === null) continue;
-    if (!(await lockIsStale(paths, judged))) return false;
+    if (!(await lockIsStale(lock, judged))) return false;
     if (!createOurs(takeover)) {
       // Another process is taking over right now; clear the mutex only if a crash left it.
       // (Two processes clearing the same crashed mutex at once, one suspended between the
@@ -114,12 +136,12 @@ export async function acquireLock(paths: Paths): Promise<boolean> {
       continue;
     }
     try {
-      const current = readPid(paths.pid);
+      const current = readPid(lock.path);
       if (current !== null) {
-        if (!(await lockIsStale(paths, current))) return false;
-        tryUnlink(paths.pid);
+        if (!(await lockIsStale(lock, current))) return false;
+        tryUnlink(lock.path);
       }
-      return createOurs(paths.pid);
+      return createOurs(lock.path);
     } finally {
       tryUnlink(takeover);
     }
@@ -132,17 +154,23 @@ export async function acquireLock(paths: Paths): Promise<boolean> {
  * if there is no lock or it is stale (its process is gone, or it is old and nothing answers).
  */
 export async function liveLockHolder(paths: Paths): Promise<number | null> {
-  const content = readPid(paths.pid);
+  const lock = localLock(paths);
+  const content = readPid(lock.path);
   if (content === null) return null;
   const pid = Number.parseInt(content, 10);
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  return (await lockIsStale(paths, content)) ? null : pid;
+  return (await lockIsStale(lock, content)) ? null : pid;
 }
 
 /** Removes the lock if it is still ours. */
 export function releaseLock(paths: Paths): void {
+  releasePidLock(paths.pid);
+}
+
+/** Removes the pid lock at `path` if it is still ours. */
+export function releasePidLock(path: string): void {
   try {
-    if (readPid(paths.pid)?.trim() === String(process.pid)) unlinkSync(paths.pid);
+    if (readPid(path)?.trim() === String(process.pid)) unlinkSync(path);
   } catch {
     // Already gone.
   }

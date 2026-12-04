@@ -1,0 +1,196 @@
+// The cloud process (decision 0009): one process per data directory, holding the control plane,
+// the relay and the entry. This is its skeleton: the data directory checked as the local
+// process checks its own, the single-instance lock, the two databases, and an HTTP server with
+// a health check only.
+
+import { randomBytes } from "node:crypto";
+import { unlinkSync } from "node:fs";
+import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { readOwnFile, replaceOwnFile, sweepReplaceTemps } from "@batolin/local/src/files.ts";
+import { prepareHome } from "@batolin/local/src/home.ts";
+import { acquirePidLock, releasePidLock } from "@batolin/local/src/local/lock.ts";
+import type { CloudConfig } from "./config.ts";
+import { type CloudStores, openStores } from "./storage.ts";
+
+/** The health check's path. */
+export const HEALTH_PATH = "/healthz";
+
+/**
+ * The address the running process listens on, recorded in the data directory once it listens:
+ * `{pid, host, port, token}`. A process judging the lock asks the health check there, not at
+ * the address in its own configuration, and takes the holder for alive only if the answer
+ * names the lock's pid and this token: another service answering 200 does not count.
+ */
+export const ADDR_FILE = "cloud.addr";
+
+/** How long a health check of the lock's holder may take; no answer in time counts as alive. */
+export const HOLDER_PROBE_MS = 1000;
+
+/** The cloud process cannot start: a refusal, with the reason. */
+export class CloudStartError extends Error {}
+
+export interface Cloud {
+  /** The data directory's real path. */
+  dataDir: string;
+  /** The port listened on (the configured one, or the one picked for 0). */
+  port: number;
+  stores: CloudStores;
+  close(): Promise<void>;
+}
+
+export interface CloudOptions {
+  log?: (line: string) => void;
+}
+
+/**
+ * Starts the cloud process. Refuses (throws) when the data directory fails its check, another
+ * cloud process holds `cloud.pid`, a database fails to open (its files, its settings read back,
+ * a version newer than this code), or the address cannot be listened on. Nothing is left held
+ * after a refusal.
+ */
+export async function startCloud(config: CloudConfig, options: CloudOptions = {}): Promise<Cloud> {
+  const log = options.log ?? ((line: string) => process.stderr.write(`batolin-cloud: ${line}\n`));
+  const checked = prepareHome(config.dataDir, undefined, { socket: false });
+  const lockPath = join(checked.path, "cloud.pid");
+  // Nothing is written in the data directory before the lock is ours.
+  const locked = await acquirePidLock({
+    path: lockPath,
+    answers: (pid) => holderAnswers(checked.path, pid),
+  });
+  if (!locked) throw new CloudStartError(`another cloud process holds ${lockPath}`);
+  sweepReplaceTemps(checked.path, ADDR_FILE);
+  const token = randomBytes(16).toString("hex");
+  let stores: CloudStores;
+  try {
+    stores = openStores(checked.path);
+  } catch (err) {
+    releasePidLock(lockPath);
+    throw err;
+  }
+  const server = createServer((req, res) => handle(req, res, token));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(config.port, config.host, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+  } catch (err) {
+    stores.close();
+    releasePidLock(lockPath);
+    throw new CloudStartError(
+      `cannot listen on ${config.host}:${config.port}: ${(err as Error).message}`,
+    );
+  }
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const addr = { pid: process.pid, host: config.host, port, token };
+    replaceOwnFile(checked.path, ADDR_FILE, `${JSON.stringify(addr)}\n`);
+  } catch (err) {
+    server.close();
+    stores.close();
+    releasePidLock(lockPath);
+    throw err;
+  }
+  log(`listening on http://${hostForUrl(config.host)}:${port}, data directory ${checked.path}`);
+  let closing: Promise<void> | null = null;
+  return {
+    dataDir: checked.path,
+    port,
+    stores,
+    close() {
+      closing ??= new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }).finally(() => {
+        stores.close();
+        removeOwnAddr(checked.path, token);
+        releasePidLock(lockPath);
+      });
+      return closing;
+    },
+  };
+}
+
+function handle(req: IncomingMessage, res: ServerResponse, token: string): void {
+  const path = new URL(req.url ?? "/", "http://localhost").pathname;
+  if (req.method === "GET" && path === HEALTH_PATH) {
+    reply(res, 200, { ok: true, pid: process.pid, token });
+    return;
+  }
+  reply(res, 404, { error: "not_found" });
+}
+
+function reply(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+  });
+  res.end(text);
+}
+
+/** Removes the recorded address if it is still this process's (its token). */
+function removeOwnAddr(dir: string, token: string): void {
+  const path = join(dir, ADDR_FILE);
+  try {
+    if (readOwnFile(path)?.includes(`"token":"${token}"`)) unlinkSync(path);
+  } catch {
+    // Gone, or not ours.
+  }
+}
+
+/**
+ * Whether the cloud process holding the lock, `pid`, answers: its recorded address (ADDR_FILE)
+ * names that pid and its health check there gives that pid and the recorded token. Nothing
+ * recorded (it has not listened yet, or an older process's), a refused connection, another
+ * answer or a mismatch count as not answering; a connection that gets no answer within
+ * HOLDER_PROBE_MS counts as answering (busy, not gone): the lock is then left alone.
+ */
+export async function holderAnswers(dir: string, pid: number): Promise<boolean> {
+  const text = readOwnFile(join(dir, ADDR_FILE));
+  if (text === null) return false;
+  let addr: { pid?: unknown; host?: unknown; port?: unknown; token?: unknown };
+  try {
+    addr = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  const { host, port, token } = addr;
+  if (addr.pid !== pid || typeof host !== "string" || typeof token !== "string") return false;
+  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0) return false;
+  return new Promise((resolve) => {
+    const req = get({ host, port, path: HEALTH_PATH, timeout: HOLDER_PROBE_MS }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => {
+        body += c;
+      });
+      res.on("end", () => {
+        let got: { pid?: unknown; token?: unknown } = {};
+        try {
+          got = JSON.parse(body);
+        } catch {
+          // Not our answer.
+        }
+        resolve(res.statusCode === 200 && got.pid === pid && got.token === token);
+      });
+      res.on("error", () => resolve(false));
+    });
+    req.once("timeout", () => {
+      resolve(true);
+      req.destroy();
+    });
+    req.once("error", (err) => {
+      resolve((err as NodeJS.ErrnoException).code !== "ECONNREFUSED");
+    });
+  });
+}
+
+function hostForUrl(host: string): string {
+  return host.includes(":") ? `[${host}]` : host;
+}

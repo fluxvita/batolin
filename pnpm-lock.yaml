@@ -176,6 +176,15 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/cloud:
+    dependencies:
+      '@batolin/local':
+        specifier: workspace:*
+        version: link:../local
+      '@batolin/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/local:
     dependencies:
       '@batolin/protocol':
