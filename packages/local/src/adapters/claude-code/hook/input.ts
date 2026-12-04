@@ -5,16 +5,24 @@
 // the turn ended, each with `type` and `status`).
 
 /** The hook events the adapter installs (launch.ts HOOK_EVENTS). */
-export type HookEvent = "SessionStart" | "UserPromptSubmit" | "Stop";
+export type HookEvent = "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure";
 
 export function isHookEvent(value: string): value is HookEvent {
-  return value === "SessionStart" || value === "UserPromptSubmit" || value === "Stop";
+  return (
+    value === "SessionStart" ||
+    value === "UserPromptSubmit" ||
+    value === "Stop" ||
+    value === "StopFailure"
+  );
 }
 
 export interface HookInput {
   sessionId: string | null;
   permissionMode: string | null;
-  /** Stop only: how many background tasks are still running; null when the host gave no list. */
+  /**
+   * Stop and StopFailure: how many background tasks are still running; null when the host gave
+   * no list.
+   */
   backgroundTasks: number | null;
   /** SessionStart only: `startup`, `resume`, `clear`, `compact`. */
   source: string | null;

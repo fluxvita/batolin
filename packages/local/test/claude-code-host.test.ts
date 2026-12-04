@@ -637,7 +637,12 @@ test("a session's settings: its path, hooks, environment, and cleared session va
       ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION"],
     ),
   );
-  assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "UserPromptSubmit", "Stop"]);
+  assert.deepEqual(Object.keys(settings.hooks), [
+    "SessionStart",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+  ]);
   assert.deepEqual(settings.hooks.Stop, [
     {
       hooks: [

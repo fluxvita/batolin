@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
-import { parseHookInput, readHookInput } from "../src/adapters/claude-code/hook/input.ts";
+import {
+  isHookEvent,
+  parseHookInput,
+  readHookInput,
+} from "../src/adapters/claude-code/hook/input.ts";
 import {
   batchesOf,
   joinBatches,
@@ -140,7 +144,7 @@ test("hookIdentity", () => {
 });
 
 function plan(
-  event: "SessionStart" | "UserPromptSubmit" | "Stop",
+  event: "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure",
   raw: unknown,
   env: Record<string, string>,
 ) {
@@ -202,6 +206,40 @@ test("Stop: report the turn end with the background tasks still running", () => 
     seq: 1796186303123,
     observed: { turn: "end" },
   });
+});
+
+// Fails if a turn an API error ended (StopFailure, which fires instead of Stop, §12.1) is not
+// reported as a turn end, its error is reported, or a missing task list is not taken as empty.
+test("StopFailure: a turn end like Stop, without the error; no task list counts as empty", () => {
+  const failure = {
+    session_id: SESSION,
+    transcript_path: `/home/alice/.claude/projects/p/${SESSION}.jsonl`,
+    cwd: "/home/alice/project",
+    hook_event_name: "StopFailure",
+    error: "server_error",
+    last_assistant_message: "API Error: Connection refused",
+  };
+  const env = { CLAUDE_CODE_SESSION_ID: SESSION };
+  assert.deepEqual(plan("StopFailure", failure, env)?.requests, [
+    { op: "seat.report", seq: 1796186303123, observed: { turn: "end", background_tasks: 0 } },
+  ]);
+  const withTasks = plan(
+    "StopFailure",
+    {
+      ...failure,
+      permission_mode: "auto",
+      background_tasks: [{ type: "shell", status: "running" }],
+    },
+    env,
+  );
+  assert.deepEqual(withTasks?.requests, [
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { turn: "end", background_tasks: 1, permission_mode: "auto" },
+    },
+  ]);
+  assert.equal(isHookEvent("StopFailure"), true);
 });
 
 test("only the turn-start report carries capabilities, and only take", () => {

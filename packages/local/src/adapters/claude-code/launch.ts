@@ -24,10 +24,11 @@ export function sessionName(line: string, seat: string): string {
 /**
  * The hook events the adapter installs: `UserPromptSubmit` for turn start and `passive` (it fires
  * on prompts from people, socket wake-ups and task notifications alike, §8.2), `Stop` for turn end
- * and the background task list (§8.2, §10.2), `SessionStart` for registration. `PostToolUse` is
- * left out: bringing messages in after a tool call is `now` behavior (4.11).
+ * and the background task list (§8.2, §10.2), `StopFailure` for a turn an API error ended (it
+ * fires instead of `Stop`, §12.1), `SessionStart` for registration. `PostToolUse` is left out:
+ * bringing messages in after a tool call is `now` behavior (4.11).
  */
-export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "Stop"] as const;
+export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure"] as const;
 
 /** Quotes one argument for a POSIX shell: the host runs hook commands through one. */
 export function shellQuote(arg: string): string {

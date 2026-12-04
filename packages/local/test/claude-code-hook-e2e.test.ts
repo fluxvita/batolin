@@ -16,7 +16,9 @@ import { ok, world } from "./world.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 
-function input(event: "UserPromptSubmit" | "Stop", session: string): Record<string, unknown> {
+type Event = "UserPromptSubmit" | "Stop" | "StopFailure";
+
+function input(event: Event, session: string): Record<string, unknown> {
   const common = {
     session_id: session,
     transcript_path: `/home/alice/.claude/projects/p/${session}.jsonl`,
@@ -24,14 +26,17 @@ function input(event: "UserPromptSubmit" | "Stop", session: string): Record<stri
     permission_mode: "default",
     hook_event_name: event,
   };
-  return event === "UserPromptSubmit"
-    ? { ...common, prompt: "Go on." }
-    : { ...common, stop_hook_active: false, background_tasks: [] };
+  if (event === "UserPromptSubmit") return { ...common, prompt: "Go on." };
+  // A turn an API error ended (§12.1): an error class, the last message, no task list.
+  if (event === "StopFailure") {
+    return { ...common, error: "server_error", last_assistant_message: "API Error: refused" };
+  }
+  return { ...common, stop_hook_active: false, background_tasks: [] };
 }
 
 /** One run of the hook, as Claude Code runs it, against the local process of `home`. */
 function hook(
-  event: "UserPromptSubmit" | "Stop",
+  event: Event,
   env: Record<string, string>,
   home: string,
   session = SESSION,
@@ -166,5 +171,10 @@ describe("the hook against a real local process", () => {
     await hook("UserPromptSubmit", {}, sb.home);
     host.sessions = [session];
     assert.equal(await stateAfterScan(), "working");
+    // An API error ends it: StopFailure instead of Stop, and the session is idle again.
+    host.sessions = [{ ...session, status: "idle" }];
+    assert.equal(await stateAfterScan(), "running");
+    await hook("StopFailure", {}, sb.home);
+    assert.equal((await status("dev"))?.["state"], "idle");
   });
 });

@@ -124,11 +124,16 @@ export function planHook(ctx: PlanContext): HookPlan | null {
         ],
       };
     }
-    case "Stop": {
+    case "Stop":
+    case "StopFailure": {
+      // StopFailure fires instead of Stop when an API error ended the turn (§12.1): the turn
+      // ended all the same. Its error is not reported (first version), and a StopFailure with no
+      // background task list counts as an empty one, so the session can be taken for idle.
       const observed: { turn: "end"; permission_mode?: string; background_tasks?: number } = {
         turn: "end",
       };
-      if (input.backgroundTasks !== null) observed.background_tasks = input.backgroundTasks;
+      const tasks = input.backgroundTasks ?? (ctx.event === "StopFailure" ? 0 : null);
+      if (tasks !== null) observed.background_tasks = tasks;
       if (input.permissionMode !== null) observed.permission_mode = input.permissionMode;
       return { hello, requests: [{ op: "seat.report", seq, observed }] };
     }
