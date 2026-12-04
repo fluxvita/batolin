@@ -38,10 +38,20 @@ const DECLARATION = testDeclaration("claude-code", {
  * A local process with the adapters, a process table the test sets (`ps`: one line per
  * process, `pid ppid start`, all claude of this user), an operator and an attached adapter.
  */
-async function rig(t: TestContext, options: { checkMs?: number; cached?: boolean } = {}) {
+async function rig(
+  t: TestContext,
+  options: { checkMs?: number; cached?: boolean; seats?: Record<string, unknown>[] } = {},
+) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
-  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
+  writeFileSync(
+    join(sb.home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      ...(options.seats === undefined ? {} : { seats: options.seats }),
+    }),
+    { mode: 0o600 },
+  );
   writeFileSync(join(sb.home, "rules/default.json"), JSON.stringify({ version: 1 }), {
     mode: 0o600,
   });
@@ -116,6 +126,8 @@ async function rig(t: TestContext, options: { checkMs?: number; cached?: boolean
     list,
     instance,
     reads: () => reads,
+    /** The adapter's connection. */
+    a,
     /** `f` runs as the next ps runs (while a hello is being identified, say). */
     whilePs: (f: () => void) => {
       during = f;
@@ -159,6 +171,197 @@ describe("a registering session its adapter already lists (4.14 seat.register)",
 });
 
 describe("a recorded session its adapter lists later (4.14)", () => {
+  /** A hello from inside the session SESSION_PID (pid 4300, its child) with `credential`. */
+  async function fromInside(r: Awaited<ReturnType<typeof rig>>, credential: unknown) {
+    r.table([
+      [SESSION_PID, 1, STARTED],
+      [4300, SESSION_PID, STARTED],
+    ]);
+    const conn = await r.sb.raw();
+    return conn.helloReply({ credential, pid: 4300 });
+  }
+
+  // Fails if the credential of a seat whose instance its adapter claimed is refused from inside
+  // that session (the instance records the session's pid, not its start time).
+  it("a claimed instance: its seat's credential works from inside it", async (t) => {
+    const r = await rig(t);
+    await r.list([{ session_id: "s5", pid: SESSION_PID }]);
+    ok(
+      await r.a.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s5",
+        pid: SESSION_PID,
+        host_env: {},
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    assert.equal(r.instance("pal")?.hostPid, SESSION_PID);
+    const { credential } = r.store.identities.issueCredential("seat", "default", "pal");
+    const reply = await fromInside(r, credential);
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+  });
+
+  // Fails if the credential batolin started an instance with is refused from inside that
+  // session: a `batolin send` in a session batolin started would fail.
+  it("a started instance: its credential works from inside it", async (t) => {
+    const r = await rig(t, {
+      seats: [
+        {
+          line: "default",
+          name: "dev",
+          kind: "claude-code",
+          run: "always",
+          start: { argv: ["claude"], cwd: "/srv" },
+        },
+      ],
+    });
+    const launch = await r.event("launch");
+    const credential = (launch["start"] as { env: Record<string, string> }).env[
+      "BATOLIN_CREDENTIAL"
+    ];
+    assert.ok(credential);
+    ok(
+      await r.a.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s6",
+        pid: SESSION_PID,
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    await r.list([{ session_id: "s6", pid: SESSION_PID }]);
+    const reply = await fromInside(r, credential);
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+  });
+
+  /** pal claimed by its adapter: session s5 at SESSION_PID, recorded with no start time. */
+  async function claimedPal(r: Awaited<ReturnType<typeof rig>>) {
+    await r.list([{ session_id: "s5", pid: SESSION_PID }]);
+    ok(
+      await r.a.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s5",
+        pid: SESSION_PID,
+        host_env: {},
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    assert.equal(r.instance("pal")?.hostStart, null);
+    return r.store.identities.issueCredential("seat", "default", "pal").credential;
+  }
+
+  // Fails if a claimed seat's credential is accepted from a session another seat was rebound
+  // to by its pid, once that pid is the claimed session's old one, now another process's (the
+  // claimed session gone, not yet judged so): a pid alone is not the session (4.14).
+  it("a claimed seat's credential, in a session rebound to its reused pid: refused", async (t) => {
+    const r = await rig(t);
+    const credential = await claimedPal(r);
+    // The claimed session goes from the list (one list: not yet judged exited); its pid is
+    // another process's, which the operator rebinds x to.
+    await r.list([]);
+    r.table([
+      [SESSION_PID, 1, LATER],
+      [4300, SESSION_PID, LATER],
+    ]);
+    ok(await r.op.request("seat.register", { name: "x" }));
+    ok(await r.op.request("seat.rebind", { seat: "x", pid: SESSION_PID }));
+    assert.equal(r.instance("pal")?.ended, null, "pal still has its instance");
+    const conn = await r.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({ credential, pid: 4300 });
+    assert.equal((reply["error"] as Record<string, unknown>)?.["code"], "bad_credential");
+  });
+
+  // Fails if a claimed seat's credential is accepted inside another session rebound by pid.
+  it("a claimed seat's credential, in another session rebound by pid: refused", async (t) => {
+    const r = await rig(t);
+    const credential = await claimedPal(r);
+    r.table([
+      [SESSION_PID, 1, STARTED],
+      [4400, 1, STARTED],
+      [4401, 4400, STARTED],
+    ]);
+    ok(await r.op.request("seat.register", { name: "x" }));
+    ok(await r.op.request("seat.rebind", { seat: "x", pid: 4400 }));
+    const conn = await r.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({ credential, pid: 4401 });
+    assert.equal((reply["error"] as Record<string, unknown>)?.["code"], "bad_credential");
+  });
+
+  // Fails if a claimed seat's credential is accepted inside another listed session that now
+  // has the claimed session's pid: the session ids differ, whatever the pid (the order of the
+  // comparisons, 4.2).
+  it("a claimed seat's credential, in a listed session reusing its pid: refused", async (t) => {
+    const r = await rig(t);
+    const credential = await claimedPal(r);
+    await r.list([{ session_id: "s8", pid: SESSION_PID }]);
+    const reply = await fromInside(r, credential);
+    assert.equal((reply["error"] as Record<string, unknown>)?.["code"], "bad_credential");
+  });
+
+  // Fails if a session hint naming the same session id under another host kind is taken for
+  // the claimed session.
+  it("a claimed seat's credential, with another host kind's hint: refused", async (t) => {
+    const r = await rig(t);
+    const credential = await claimedPal(r);
+    const conn = await r.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({
+      credential,
+      session_hint: { host: "other-host", session_id: "s5" },
+    });
+    assert.equal((reply["error"] as Record<string, unknown>)?.["code"], "bad_credential");
+  });
+
+  // Fails if the session's own credential stops identifying it once it is handed to its
+  // adapter (4.14: the credential and the queue are unchanged; its calls are still the seat's).
+  // As the command line connects from inside the session: its credential, its pid (a process
+  // of the session), its session hint.
+  it("its credential still works from inside it, after the hand-over", async (t) => {
+    const r = await rig(t);
+    r.table([
+      [SESSION_PID, 1, STARTED],
+      [4300, SESSION_PID, STARTED],
+    ]);
+    const hint = { host: "claude-code", session_id: "s9" };
+    const u = await r.open({ session_hint: hint });
+    const reg = ok(await u.request("seat.register", { name: "tester" }));
+    await r.list([{ session_id: "s9", pid: SESSION_PID }]);
+    await until(() => r.instance("tester")?.hostPid === SESSION_PID);
+    assert.deepEqual(r.instance("tester")?.hostEnv, {}, "its adapter's now");
+    const conn = await r.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({
+      credential: reg["credential"],
+      pid: 4300,
+      session_hint: hint,
+    });
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+  });
+
+  // Fails if the hand-over does not record the process's start time: a process that later
+  // takes over its pid would then be taken for the session (4.2).
+  it("handed over: its process's start time kept, a reused pid told apart", async (t) => {
+    const r = await rig(t);
+    const hint = { host: "claude-code", session_id: "s9" };
+    const u = await r.open({ session_hint: hint });
+    const reg = ok(await u.request("seat.register", { name: "tester" }));
+    await r.list([{ session_id: "s9", pid: SESSION_PID }]);
+    await until(() => r.instance("tester")?.hostPid === SESSION_PID);
+    assert.notEqual(r.instance("tester")?.hostStart, null);
+    // The pid is another process's now (started later), with a command under it.
+    r.table([
+      [SESSION_PID, 1, LATER],
+      [4300, SESSION_PID, LATER],
+    ]);
+    const conn = await r.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({ credential: reg["credential"], pid: 4300 });
+    assert.equal((reply["error"] as Record<string, unknown>)?.["code"], "bad_credential");
+  });
+
   // Fails if a session registered by its session id is not handed to the adapter once listed:
   // assigned, push and confirms the defaults, take kept, the credential still good, a claimed
   // run log entry with reason assigned.

@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { bgSession, claudeCodeRig, FakeHost } from "./claude-code-rig.ts";
 import { assertNotRoot, until } from "./helpers.ts";
 import { ok } from "./world.ts";
@@ -21,6 +22,18 @@ describe("an on_message seat, message to idle and back (4.8, 4.14)", () => {
   // and its turn ends idle as well.
   it("a message starts it, it works and goes idle; killed, the next message resumes it", async (t) => {
     const host = new FakeHost();
+    // The host's processes as the local process reads them: the two session processes, and a
+    // command (4300) run inside the first one (no real process is read).
+    const uid = process.geteuid?.() ?? 0;
+    const at = "Wed Dec  2 11:03:10 2026";
+    const snapshots = new ProcessSnapshots({
+      read: async () =>
+        [
+          `4242 1 ${uid} ${at} claude /opt/bin/claude --bg`,
+          `4343 1 ${uid} ${at} claude /opt/bin/claude --bg`,
+          `4300 4242 ${uid} ${at} node batolin send`,
+        ].join("\n"),
+    });
     const r = await claudeCodeRig(
       t,
       (home) => [
@@ -32,7 +45,7 @@ describe("an on_message seat, message to idle and back (4.8, 4.14)", () => {
           start: { argv: ["claude"], cwd: home },
         },
       ],
-      { host },
+      { host, snapshots },
     );
     const launcher = async () =>
       ((await r.status("dev"))?.["launcher"] as { code: string } | null)?.["code"];
@@ -63,6 +76,7 @@ describe("an on_message seat, message to idle and back (4.8, 4.14)", () => {
     };
 
     await until(async () => (await launcher()) === "waiting_for_message", 10_000);
+    ok(await r.op.request("seat.register", { name: "orch" }));
     const { credential } = r.store.identities.issueCredential("seat", "default", "orch");
     const orch = await r.sb.raw();
     t.after(() => orch.close());
@@ -80,6 +94,17 @@ describe("an on_message seat, message to idle and back (4.8, 4.14)", () => {
     await scanUntil("working");
     await until(() => host.writes.some((w) => w.text.includes("first task")), 10_000);
     assert.equal(host.writes.find((w) => w.text.includes("first task"))?.pid, 4242);
+
+    // A command inside the session (`batolin send` from its turn) with the credential batolin
+    // started it with: identified as the seat, and its message accepted (4.2, 4.14).
+    const inside = await r.sb.raw();
+    t.after(() => inside.close());
+    const hello = await inside.helloReply({
+      credential: host.lastStartEnv()["BATOLIN_CREDENTIAL"],
+      pid: 4300,
+    });
+    assert.equal(hello["ok"], true, JSON.stringify(hello));
+    ok(await inside.request("msg.publish", { subject: "seat.orch", body: "on it" }));
 
     // 3. It does the work and goes idle; a waiter sees it.
     const waiting = waitIdle(first);

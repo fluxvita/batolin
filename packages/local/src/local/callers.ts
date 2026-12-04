@@ -923,11 +923,19 @@ function seatRef(seat: SeatRecord): { line: string; name: string; instance: stri
   return { line: seat.line, name: seat.name, instance: seat.instance?.instance ?? "" };
 }
 
-/** Two records of a host session are the same session: same process (pid and start), or same id. */
+/**
+ * Two records of a host session are the same session (4.2), in this order:
+ * - both start times known: the same process (pid and start), so a reused pid is told apart;
+ * - else both session ids known: the same session id (and host kind);
+ * - else not shown to be the same session. A pid alone never is: it may be reused (4.14).
+ * An instance its adapter serves records the pid its adapter listed but often no start time
+ * (claimed, started, handed over by session id): it is identified by its session id then, as
+ * the adapter lists it. What is compared comes from the caller and the adapter: a guardrail.
+ */
 function sameSession(a: RecordedSession, b: RecordedSession | null): boolean {
   if (b === null) return false;
-  if (a.hostPid !== null && b.hostPid !== null)
-    return a.hostPid === b.hostPid && a.hostStart === b.hostStart;
+  if (a.hostPid !== null && b.hostPid !== null && a.hostStart !== null && b.hostStart !== null)
+    return a.hostPid === b.hostPid && sameStart(a.hostStart, b.hostStart);
   if (a.sessionId !== null && b.sessionId !== null)
     return a.host === b.host && a.sessionId === b.sessionId;
   // Nothing known about either: not shown to be the same session.

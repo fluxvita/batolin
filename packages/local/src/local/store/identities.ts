@@ -341,6 +341,8 @@ export class Identities {
       host: string;
       sessionId: string;
       hostPid: number;
+      /** Its process's start time, when the process table has it. */
+      hostStart: string | null;
       defaults: Pick<Capabilities, "push" | "confirms">;
     },
   ): InstanceRecord | null {
@@ -353,13 +355,14 @@ export class Identities {
     };
     const r = this.db
       .prepare(
-        `UPDATE instances SET host = ?, session_id = ?, host_pid = ?, capabilities = ?,
-           reported_caps = ? WHERE seq = ? AND ended IS NULL RETURNING line, seat`,
+        `UPDATE instances SET host = ?, session_id = ?, host_pid = ?, host_start = ?,
+           capabilities = ?, reported_caps = ? WHERE seq = ? AND ended IS NULL RETURNING line, seat`,
       )
       .get(
         to.host,
         to.sessionId,
         to.hostPid,
+        to.hostStart,
         JSON.stringify(caps),
         JSON.stringify(to.defaults),
         seq,

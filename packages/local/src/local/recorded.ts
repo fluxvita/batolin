@@ -92,7 +92,7 @@ export class RecordedSessions {
     for (const { line, seat, instance } of this.o.store.identities.recordedInstances()) {
       const listed = this.listed(line, seat, instance, table);
       if (listed !== null) {
-        this.handOver(line, seat, instance, listed);
+        this.handOver(line, seat, instance, listed, table);
         continue;
       }
       if (this.isGone(instance, table)) gone.push({ line, seat, instance });
@@ -147,12 +147,20 @@ export class RecordedSessions {
     return s;
   }
 
-  private handOver(line: string, seat: string, instance: InstanceRecord, s: HostSession): void {
+  private handOver(
+    line: string,
+    seat: string,
+    instance: InstanceRecord,
+    s: HostSession,
+    table: ProcessTable | null,
+  ): void {
     const defaults = this.o.declarations.get(s.host)?.default_capabilities;
     const handed = this.o.store.identities.handToAdapter(instance.seq, {
       host: s.host,
       sessionId: s.sessionId as string,
       hostPid: s.pid,
+      // Its process as the table has it now: a reused pid is told apart later (4.2).
+      hostStart: table?.get(s.pid)?.start ?? null,
       defaults: { push: defaults?.push ?? [], confirms: defaults?.confirms ?? false },
     });
     if (handed === null) return;

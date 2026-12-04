@@ -12,6 +12,7 @@ import type { Host } from "../src/adapters/claude-code/link.ts";
 import type { HostSession } from "../src/adapters/claude-code/sessions.ts";
 import { connectAdapter, settingsWriter } from "../src/adapters/claude-code/wire.ts";
 import { localParts } from "../src/local/process.ts";
+import type { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 import { ok } from "./world.ts";
@@ -100,7 +101,12 @@ export function bgSession(
 export async function claudeCodeRig(
   t: TestContext,
   seats: (home: string) => Record<string, unknown>[],
-  options: { rules?: Record<string, unknown>; host?: FakeHost } = {},
+  options: {
+    rules?: Record<string, unknown>;
+    host?: FakeHost;
+    /** The process table the local process reads (default: the real one). */
+    snapshots?: ProcessSnapshots;
+  } = {},
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
@@ -108,7 +114,10 @@ export async function claudeCodeRig(
     writeFileSync(join(sb.home, path), JSON.stringify(doc), { mode: 0o600 });
   write("rules/default.json", options.rules ?? { version: 1 });
   write("config.json", { version: 1, seats: seats(sb.home) });
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    ...(options.snapshots === undefined ? {} : { snapshots: options.snapshots }),
+  }));
   await local.start(identity(sb.home));
   const store = local.store as Store;
   const host = options.host ?? new FakeHost();
