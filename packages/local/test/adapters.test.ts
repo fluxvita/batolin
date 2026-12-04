@@ -1707,6 +1707,57 @@ describe("the push path (4.14 deliver)", () => {
     assert.notEqual(seatHour?.resets_at, null);
   });
 
+  // Fails if a message queued before the instance is bound is pushed the moment it is (while
+  // it is starting, 4.7), rather than once its adapter has reported it busy; then it would never
+  // be seen into a turn, and a seat.wait after it would never end. For a fresh start and for the
+  // resume after an exit alike.
+  it("queued before started: pushed once reported, and its turn finishes", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    let seq = Date.now();
+    const leg = async (sessionId: string, body: string) => {
+      const launch = await a.event("launch");
+      const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body }))[
+        "id"
+      ] as string;
+      const instance = ok(
+        await a.conn.request("adapter.started", {
+          launch: launch["launch"],
+          session_id: sessionId,
+          pid: 4242,
+          capabilities: { push: ["now", "turn"], confirms: false },
+        }),
+      )["instance"] as string;
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(a.conn.pendingFrames(), 0, "nothing pushed while starting");
+      assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "queued");
+      const report = (hostStatus: string, hostState: string | null = null) =>
+        a.conn.request("seat.report", {
+          seq: ++seq,
+          line: "default",
+          seat: "dev",
+          instance,
+          observed: {
+            host_status: hostStatus,
+            ...(hostState === null ? {} : { host_state: hostState }),
+          },
+        });
+      ok(await report("busy"));
+      const pushed = await a.conn.next((f) => f["event"] === "deliver");
+      assert.deepEqual(pushed["ids"], [id]);
+      await until(() => s.store.messaging.delivery(id, "dev")?.stage === "handed");
+      ok(await report("idle", "idle"));
+      await until(() => s.store.messaging.delivery(id, "dev")?.turnStartedAt !== null);
+      return instance;
+    };
+    const first = await leg("s1", "fresh");
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance: first }));
+    await leg("s1", "resumed");
+  });
+
   // Fails if a batch of passive ones that did not fit along opens a batch of its own: pushed
   // with a mode that wakes or interrupts, it would not wait for the next turn.
   it("passive left over waits; it opens no batch", async (t) => {

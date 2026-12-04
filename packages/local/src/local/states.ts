@@ -124,6 +124,8 @@ export interface StatesOptions {
 }
 
 export class States {
+  /** Seats whose launch an adapter's started is binding right now (startingWhile). */
+  private readonly binding = new Set<string>();
   private readonly o: StatesOptions;
   private readonly now: () => number;
   private readonly tracked = new Map<number, Tracked>();
@@ -177,6 +179,23 @@ export class States {
   }
 
   /** A launched instance whose adapter has not reported yet: starting (4.7). */
+  /**
+   * Runs `bind` (an adapter's started binding the seat's launch, 4.14) with the seat's new
+   * instance tracked from `starting` as soon as it exists: whatever looks at the seat while
+   * the instance is being bound (the push path, at once) finds it starting, never unknown
+   * (4.7). Only during `bind`: a start that binds nothing, or throws, leaves nothing behind, so
+   * a session claimed or registered later starts unknown (4.11).
+   */
+  startingWhile<T>(line: string, seat: string, bind: () => T): T {
+    const k = `${line}\u0000${seat}`;
+    this.binding.add(k);
+    try {
+      return bind();
+    } finally {
+      this.binding.delete(k);
+    }
+  }
+
   starting(line: string, seat: string): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance;
     if (instance === undefined || instance === null) return;
@@ -560,6 +579,8 @@ export class States {
       lastReport: null,
     };
     this.tracked.set(instance.seq, t);
+    // Being bound by its adapter's started: starting from the first look (4.7).
+    if (this.binding.has(`${line}\u0000${seat}`)) this.set(t, "starting");
     // 4.11: an instance the launcher started with a mode that skips confirmation (declared in
     // config.json). A session someone opened and the seat later claimed is not started so.
     const declared = this.o.declaredPermissionMode?.(line, seat) ?? null;

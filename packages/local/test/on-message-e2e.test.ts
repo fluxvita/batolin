@@ -80,9 +80,12 @@ describe("an on_message seat through a real adapter (4.8)", () => {
     assert.ok(!starts()[0]?.args.includes("--resume"), "a fresh start");
 
     // The message goes into the session it started through the adapter (4.14 `deliver`: push
-    // now and turn); its hook, with the instance's credential, finds nothing left to take: what
-    // was pushed is not taken again.
-    await until(() => host.writes.some((w) => w.text.includes("first task")), 10_000);
+    // now and turn), once its adapter has reported it out of starting (4.7); its hook, with the
+    // instance's credential, finds nothing left to take: what was pushed is not taken again.
+    await until(async () => {
+      await r.adapter.scanOnce();
+      return host.writes.some((w) => w.text.includes("first task"));
+    }, 10_000);
     assert.equal(host.writes.find((w) => w.text.includes("first task"))?.pid, 4242);
     const env = host.lastStartEnv();
     assert.ok(env["BATOLIN_CREDENTIAL"], "the instance runs with its credential");

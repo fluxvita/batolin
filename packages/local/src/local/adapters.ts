@@ -624,8 +624,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.checkKind(launch, host);
     const fresh = record.state !== "started";
     let bound: { instance: string };
-    try {
-      bound = launcher.started({
+    const started = () =>
+      launcher.started({
         launch,
         host,
         session_id: sessionId,
@@ -633,6 +633,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         // take comes from whoever takes (4.14): none until it reports.
         capabilities: { push: caps.push, take: [], confirms: caps.confirms },
       });
+    try {
+      // The new instance is starting from the moment it exists (4.7): nothing is pushed to it
+      // before its adapter has reported it out of starting.
+      bound =
+        this.o.states === null
+          ? started()
+          : this.o.states.startingWhile(record.line, record.seat, started);
     } catch (err) {
       throw new ProtocolError("not_allowed", (err as Error).message);
     }

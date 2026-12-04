@@ -785,3 +785,35 @@ describe("IdleSource (4.8)", () => {
     assert.equal(s.states.isIdle("default", "dev"), false);
   });
 });
+
+describe("an instance being bound by its adapter's started (4.7)", () => {
+  // Fails if the seat's new instance is not starting from the moment it exists while its
+  // started binds it, or if the expectation outlives that binding (one that threw, or bound
+  // nothing): a session claimed or registered later must start unknown (4.11).
+  it("starting from the first look; nothing left behind", async (t) => {
+    const s = await setup(t);
+    const ids = s.w.store.identities;
+    const next = (sessionId: string) =>
+      ids.newInstance("default", "dev", "operator", CC, {
+        host: "claude-code",
+        sessionId,
+        hostPid: null,
+        hostStart: null,
+      });
+    // Looked at while it is being bound, as the push path does at once.
+    const during = s.states.startingWhile("default", "dev", () => {
+      next("s2");
+      return s.state();
+    });
+    assert.equal(during, "starting");
+    assert.equal(s.state(), "starting", "and so it stays until reported");
+    assert.throws(() =>
+      s.states.startingWhile("default", "dev", () => {
+        throw new Error("the launch was superseded");
+      }),
+    );
+    s.states.startingWhile("default", "dev", () => null);
+    next("s3");
+    assert.equal(s.state(), "unknown", "a later instance not bound by started");
+  });
+});
