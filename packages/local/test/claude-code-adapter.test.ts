@@ -491,6 +491,32 @@ test("no scanning while disconnected, and the scan timer stops with the link", a
 
 // ---- 2. scanning ----
 
+// Fails if a claim refused again and again (the seat taken) is logged at every scan instead of
+// once, or not claimed again (it is retried), or a session that left the lists and came back is
+// not logged again.
+test("a claim refused at every scan is logged once per session", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.claim", () => {
+      throw new RequestError("taken");
+    });
+    const before = r.link.ops("adapter.claim").length;
+    for (let i = 0; i < 4; i++) await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.claim").length - before, 4, "claimed again at each scan");
+    const refusals = () => r.logs.filter((l) => l.startsWith("claim default:dev")).length;
+    assert.equal(refusals(), 1);
+    host.sessions = [];
+    await r.adapter.scanOnce();
+    host.sessions = [bg(S1, 88327, "default:dev")];
+    await r.adapter.scanOnce();
+    assert.equal(refusals(), 2, "logged again after it came back");
+  } finally {
+    await r.done();
+  }
+});
+
 test("a scan reports the full list with host_env, claims with host_env, retries taken", async () => {
   const host = new FakeHost();
   host.sessions = [bg(S1, 88327, "default:dev"), bg(S2, 70000, "notes")];
@@ -1041,6 +1067,156 @@ test("launch: a scan meanwhile does not claim the session being launched", async
     assert.equal(r.link.ops("adapter.claim").length, 0);
     releaseStarted();
     await launching;
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a launch that fails after claude --bg started a session (it printed its short id,
+// but the session did not show in the list within the budget) leaves that session running: it
+// keeps the seat's name, the launcher starts another, and the leftover is claimed in vain at
+// every scan (seen on a real host: two bltest:dev sessions, "claim … has a live instance" every
+// 2 s).
+test("launch: a session started but not found in time is stopped, not left running", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 1, "default:dev");
+  host.appearAfter = 1_000;
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /did not appear/);
+    const stop = host.commands.find((c) => c.args[0] === "stop");
+    assert.deepEqual(stop?.args, ["stop", S1.slice(0, 8)], "the session it started is stopped");
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if the session it started, listed under its short id but not recognised (here its kind
+// is not background), is left running when the budget runs out, or the log does not show it was
+// listed but not taken, with its kind and name: what to look into on a real host.
+test("launch: listed but not recognised: stopped at the end of the budget, and logged", async () => {
+  const host = new FakeHost();
+  host.dirs.set(WORK, [{ ...bg(S1, 1, "default:dev"), kind: "interactive" }]);
+  host.nextStart = null;
+  // claude --bg prints the short id, but the entry it shows is not a background one.
+  const run = host.run.bind(host);
+  host.run = async (command) => {
+    if (command.args.includes("--bg")) {
+      host.commands.push(command);
+      return `backgrounded · ${S1.slice(0, 8)} · default:dev\n`;
+    }
+    return run(command);
+  };
+  const r = await rig({ launchBudgetMs: 50 }, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    assert.match(
+      String(r.link.ops("adapter.failed").at(-1)?.params["reason"]),
+      /it started was stopped and removed/,
+    );
+    assert.deepEqual(
+      host.commands.filter((c) => c.args[0] === "stop" || c.args[0] === "rm").map((c) => c.args),
+      [
+        ["stop", S1.slice(0, 8)],
+        ["rm", S1.slice(0, 8)],
+      ],
+    );
+    assert.ok(
+      r.logs.some((l) =>
+        /37e39487 listed after \d+ ms but not taken for the started session: name default:dev, kind interactive/.test(
+          l,
+        ),
+      ),
+      JSON.stringify(r.logs),
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a resume that did not show in time is removed (rm) and not only stopped: a resumed
+// session has its history and may be resumed again (4.14); a first start's is removed.
+test("launch: a resume not found in time is stopped, not removed", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 90001, "default:dev");
+  host.appearAfter = 1_000;
+  const r = await rig({}, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH, launch: "L2", resume: S1 });
+    assert.match(
+      String(r.link.ops("adapter.failed").at(-1)?.params["reason"]),
+      /the session 37e39487 it started was stopped$/,
+    );
+    assert.deepEqual(
+      host.commands.filter((c) => c.args[0] === "stop" || c.args[0] === "rm").map((c) => c.args),
+      [["stop", S1.slice(0, 8)]],
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a launch with no short id (claude --bg failed, or printed none) stops anything by
+// name (it could be a person's session) or does not say a session may be left running; or one
+// whose id could also select another session is stopped.
+test("launch: no short id, or one shared: nothing stopped, the reason says so", async () => {
+  const noId = new FakeHost();
+  noId.nextStart = null;
+  const r1 = await rig({}, noId);
+  try {
+    await r1.link.emit({ event: "launch", ...LAUNCH });
+    assert.match(
+      String(r1.link.ops("adapter.failed").at(-1)?.params["reason"]),
+      /a session named default:dev may have been left running/,
+    );
+    assert.equal(
+      noId.commands.some((c) => c.args[0] === "stop" || c.args[0] === "rm"),
+      false,
+    );
+  } finally {
+    await r1.done();
+  }
+  const shared = new FakeHost();
+  shared.nextStart = bg(S1, 1, "default:dev");
+  shared.appearAfter = 1_000;
+  // Another session's name contains the short id: `claude stop <id>` could select it.
+  shared.dirs.set(WORK, [bg(S2, 2, `notes-${S1.slice(0, 8)}`)]);
+  const r2 = await rig({}, shared);
+  try {
+    await r2.link.emit({ event: "launch", ...LAUNCH });
+    assert.match(String(r2.link.ops("adapter.failed").at(-1)?.params["reason"]), /was not stopped/);
+    assert.equal(
+      shared.commands.some((c) => c.args[0] === "stop"),
+      false,
+    );
+  } finally {
+    await r2.done();
+  }
+});
+
+// Fails if a launch does not log when claude --bg started and returned (with its short id),
+// and when the session showed in the list; or a delivery does not log where it went and how
+// the write went.
+test("launch and delivery leave a trace in the adapter's log", async () => {
+  const host = new FakeHost();
+  host.nextStart = bg(S1, 88327, "default:dev");
+  host.appearAfter = 2;
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    const launchLogs = r.logs.filter((l) => l.startsWith("launch default:dev (L1)"));
+    assert.match(launchLogs[0] ?? "", /claude --bg started$/);
+    assert.match(launchLogs[1] ?? "", /claude --bg returned after \d+ ms: short id 37e39487$/);
+    assert.match(launchLogs[2] ?? "", /37e39487 in the list after \d+ ms \(pid 88327\)$/);
+    await r.link.emit(deliver());
+    assert.ok(
+      r.logs.some(
+        (l) => l === `deliver default:dev 1.1 (session ${S1}, pid 88327, now, 1 message): written`,
+      ),
+      JSON.stringify(r.logs),
+    );
   } finally {
     await r.done();
   }

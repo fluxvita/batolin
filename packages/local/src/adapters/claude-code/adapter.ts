@@ -133,6 +133,11 @@ export class ClaudeCodeAdapter {
   private readonly owned = new Map<string, Owned>();
   /** Session names of launches in flight: not claimed by a scan meanwhile. */
   private readonly launching = new Set<string>();
+  /**
+   * The last refusal logged for a claim, by session: a session the seat cannot take is claimed
+   * again at every scan, and its refusal is logged only when it changes.
+   */
+  private readonly claimRefusals = new Map<string, string>();
   /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
   private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
   private readonly deliveries = new Map<string, Promise<void>>();
@@ -501,6 +506,11 @@ export class ClaudeCodeAdapter {
       if (this.launching.has(sessionName(c.line, c.seat))) continue;
       await this.claim(c, read.source.get(c.session_id) ?? {});
     }
+    // A session gone from the lists is forgotten: if it comes back, its refusal is logged again.
+    const listedNow = new Set(read.sessions.map((x) => x.sessionId));
+    for (const id of this.claimRefusals.keys()) {
+      if (!listedNow.has(id)) this.claimRefusals.delete(id);
+    }
   }
 
   /** Reports an exit once: only while this Owned is still the one held for its instance. */
@@ -562,6 +572,7 @@ export class ClaudeCodeAdapter {
         host_env: hostEnv,
         capabilities: push,
       })) as { instance?: unknown } | null;
+      this.claimRefusals.delete(c.session_id);
       if (typeof result?.instance !== "string") return;
       // A launch may have taken this session on while the claim was in flight.
       if (this.ownerOf(c.session_id, c.pid)) return;
@@ -570,8 +581,13 @@ export class ClaudeCodeAdapter {
       const claimed = this.owned.get(key({ ...c, instance: result.instance }));
       if (claimed) claimed.reportedPush = JSON.stringify(push);
     } catch (error) {
-      // `taken` (the seat has a live instance) and refusals are retried on the next scan.
-      this.o.log(`claim ${c.line}:${c.seat}: ${(error as Error).message}`);
+      // `taken` (the seat has a live instance) and refusals are retried on the next scan; the
+      // same refusal for the same session is logged once.
+      const message = (error as Error).message;
+      if (this.claimRefusals.get(c.session_id) !== message) {
+        this.claimRefusals.set(c.session_id, message);
+        this.o.log(`claim ${c.line}:${c.seat} (${c.session_id}): ${message}`);
+      }
     }
   }
 
@@ -596,6 +612,9 @@ export class ClaudeCodeAdapter {
   }
 
   private async deliverOne(event: DeliverEvent): Promise<void> {
+    // Which instance and session a batch went to, and how the write went: the log alone shows
+    // where a delivery stopped.
+    const what = `deliver ${event.line}:${event.seat} ${event.instance} (session ${event.session_id}, pid ${event.pid}, ${event.mode}, ${event.ids.length} message${event.ids.length === 1 ? "" : "s"})`;
     try {
       // The pid comes from the event; if the latest list shows it belongs to another session
       // now (pid reuse), or the session runs under another pid, nothing is written.
@@ -605,6 +624,7 @@ export class ClaudeCodeAdapter {
           (s.sessionId === event.session_id && s.pid !== event.pid),
       );
       if (reused) {
+        this.o.log(`${what}: not written, the pid is not this session's in the latest list`);
         await this.tryRequest("inbox.ack", {
           line: event.line,
           seat: event.seat,
@@ -628,12 +648,16 @@ export class ClaudeCodeAdapter {
         const owned = this.owned.get(key(event));
         if (owned) delete owned.lastReportAt;
       }
-      if (result.status === "written") return; // handed over at the socket (4.14)
+      if (result.status === "written") {
+        this.o.log(`${what}: written`);
+        return; // handed over at the socket (4.14)
+      }
       if (result.status === "uncertain") {
         // Some bytes may have reached the host: not a definite failure, so no ack.
-        this.o.log(`deliver ${event.seat}: uncertain (${result.reason}: ${result.detail})`);
+        this.o.log(`${what}: uncertain (${result.reason}: ${result.detail})`);
         return;
       }
+      this.o.log(`${what}: failed (${result.reason}: ${result.detail})`);
       await this.tryRequest("inbox.ack", {
         line: event.line,
         seat: event.seat,
@@ -645,7 +669,7 @@ export class ClaudeCodeAdapter {
     } catch (error) {
       // writeInbox never rejects; anything else is unexpected. Without knowing whether bytes
       // went out, do not ack.
-      this.o.log(`deliver ${event.seat}: ${(error as Error).message}`);
+      this.o.log(`${what}: ${(error as Error).message}`);
     }
   }
 
@@ -731,33 +755,67 @@ export class ClaudeCodeAdapter {
       };
     }
 
+    const name = sessionName(event.line, event.seat);
+    const tag = `launch ${name} (${event.launch}${event.resume === null ? "" : `, resume ${event.resume}`})`;
+    const began = this.o.now();
+    this.o.log(`${tag}: claude --bg started`);
     let output: string;
     try {
       output = await this.o.host.run(buildLaunchCommand(event, path));
     } catch (error) {
-      return { ok: false, reason: (error as Error).message };
+      const message = (error as Error).message;
+      this.o.log(`${tag}: claude --bg failed after ${this.o.now() - began} ms: ${message}`);
+      // No short id: nothing is stopped by name, which could be a person's session (4.8).
+      this.o.log(`${tag}: a session named ${name} may have been left running`);
+      return {
+        ok: false,
+        reason: `${message}; a session named ${name} may have been left running`,
+      };
     }
     const short = parseBackgroundOutput(output);
-    if (short === null) return { ok: false, reason: `no session id in the host's output` };
+    this.o.log(
+      `${tag}: claude --bg returned after ${this.o.now() - began} ms: ${
+        short === null
+          ? `no short id in ${JSON.stringify(output.slice(0, 200))}`
+          : `short id ${short}`
+      }`,
+    );
+    if (short === null) {
+      this.o.log(`${tag}: a session named ${name} may have been left running`);
+      return {
+        ok: false,
+        reason: `no session id in the host's output; a session named ${name} may have been left running`,
+      };
+    }
 
+    let sessions: HostSession[] = [];
     for (;;) {
-      let sessions: HostSession[] = [];
       try {
         sessions = await this.o.host.list(commandEnv(event.start.env));
       } catch (error) {
-        this.o.log(`launch ${event.seat}: session list: ${(error as Error).message}`);
+        this.o.log(`${tag}: session list: ${(error as Error).message}`);
       }
       if (event.resume === null) {
         // By the short id the command printed, never by the name: a person may have opened a
         // session with the same `<line>:<seat>` name.
         const found = findStarted(sessions, short);
         const s = found && sessions.find((x) => x.sessionId === found.session_id);
-        if (s) return { ok: true, session: s, hostId: short };
+        if (s) {
+          this.o.log(
+            `${tag}: ${short} in the list after ${this.o.now() - began} ms (pid ${s.pid})`,
+          );
+          return { ok: true, session: s, hostId: short };
+        }
       } else {
         const outcome = resumeOutcome(sessions, event.resume, short);
         if (outcome === "same") {
           const s = sessions.find((x) => x.sessionId === event.resume);
-          if (s) return { ok: true, session: s, hostId: short };
+          if (s) {
+            this.o.log(
+              `${tag}: ${short} in the list after ${this.o.now() - began} ms (pid ${s.pid})`,
+            );
+            return { ok: true, session: s, hostId: short };
+          }
         } else if (outcome === "copy") {
           await this.stopCopy(sessions, short, event);
           return { ok: false, reason: "resuming started a copy under a new session id" };
@@ -766,10 +824,81 @@ export class ClaudeCodeAdapter {
         }
       }
       if (this.o.now() >= deadline) {
-        return { ok: false, reason: "the started session did not appear in the session list" };
+        const listed = sessions.map((x) => `${x.name ?? "-"}/${x.kind}/${x.shortId ?? "-"}`);
+        // Listed under the short id, but not taken for the started session: what to look into.
+        const unrecognised = sessions.filter(
+          (x) => x.shortId === short || x.sessionId.startsWith(short),
+        );
+        this.o.log(
+          unrecognised.length > 0
+            ? `${tag}: ${short} listed after ${this.o.now() - began} ms but not taken for the started session: ${unrecognised
+                .map(
+                  (x) =>
+                    `name ${x.name ?? "-"}, kind ${x.kind}, session ${x.sessionId}, pid ${x.pid}`,
+                )
+                .join("; ")}`
+            : `${tag}: ${short} not in the list after ${this.o.now() - began} ms; listed: ${listed.join(", ") || "none"}`,
+        );
+        const removed = await this.removeStarted(short, sessions, event);
+        return {
+          ok: false,
+          reason: `the started session did not appear in the session list; ${removed}`,
+        };
       }
       await sleep(this.o.pollIntervalMs);
     }
+  }
+
+  /**
+   * A launch that fails after `claude --bg` printed a short id: the session it started is
+   * stopped by that id, so it neither keeps running under the seat's name nor gets claimed in vain
+   * (4.14). A first start's is removed too; a resume's is only stopped: it has its history and
+   * may be resumed again (its settings file is kept for the same reason, 4.11). The id is the
+   * one `claude --bg` just printed: an entry with that short id, or whose session id starts with
+   * it, is that session. Not stopped only when another entry's name contains the id, which
+   * `claude stop` could select (the host matches part of a name too). Says what was done, for
+   * the failure's reason.
+   */
+  private async removeStarted(
+    short: string,
+    sessions: readonly HostSession[],
+    event: LaunchEvent,
+  ): Promise<string> {
+    const name = sessionName(event.line, event.seat);
+    const ours = (x: HostSession) => x.shortId === short || x.sessionId.startsWith(short);
+    const shared = sessions.some((x) => !ours(x) && (x.name ?? "").includes(short));
+    if (shared) {
+      this.o.log(`launch ${name}: ${short} could select another session; not stopped`);
+      return `the session ${short} was not stopped: its id could select another session`;
+    }
+    const env = commandEnv(event.start.env);
+    const errors: string[] = [];
+    const resume = event.resume !== null;
+    const commands = resume
+      ? [["stop", short]]
+      : [
+          ["stop", short],
+          ["rm", short],
+        ];
+    const done = resume ? "stopped" : "stopped and removed";
+    for (const args of commands) {
+      try {
+        await this.o.host.run({
+          exe: event.start.argv[0] ?? "claude",
+          args,
+          cwd: event.start.cwd,
+          env,
+        });
+      } catch (error) {
+        errors.push(`claude ${args.join(" ")}: ${(error as Error).message}`);
+      }
+    }
+    this.o.log(
+      `launch ${name}: the started session ${short} ${errors.length === 0 ? done : `not cleanly ${done}: ${errors.join("; ")}`}`,
+    );
+    return errors.length === 0
+      ? `the session ${short} it started was ${done}`
+      : `the session ${short} it started was not cleanly ${done}: ${errors.join("; ")}`;
   }
 
   /** Stops a copy a resume started: it carries the old session's environment and credential. */
