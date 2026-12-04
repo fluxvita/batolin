@@ -1,6 +1,7 @@
 // Delivery (4.6 "成批", "投递语义"; 4.14 "收件的各步", "取"): forming batches from a seat's
 // queue, inbox.take (the take path) and inbox.ack, the start of a turn, and what becomes
-// unconfirmed. The push path (adapters, `deliver` events) goes through DeliveryPort, which the adapter interface implements.
+// unconfirmed. The push path (adapters, `deliver` events) goes through DeliveryPort, which the
+// adapter interface implements.
 //
 // A delivery is handed over when the reply carrying it has been completely written; until then
 // it is reserved in memory, so it cannot be taken twice, and it goes back to the queue if the
@@ -105,7 +106,19 @@ interface Candidate {
   mode: DeliveryMode;
 }
 
+/**
+ * How many pushed batches may be handed and not finished on one instance at a time (4.14
+ * "送入", an initial value): the host's inbox queue has a limit past which it drops what is
+ * written without a word (Claude Code: about 30). A guardrail.
+ */
+export const MAX_PENDING_BATCHES = 8;
+
 export class Delivery {
+  /**
+   * The batches pushed to each instance (by its seq), as their message ids, while any of them
+   * may still be handed and not finished: the 4.14 limit on what the host has been given.
+   */
+  private readonly pushedTo = new Map<number, string[][]>();
   private readonly o: DeliveryOptions;
   private readonly now: () => number;
   private readonly usage: UsageLimits;
@@ -356,6 +369,9 @@ export class Delivery {
         this.woken.delete(k);
       }
       const idle = state === "idle" && !this.woken.has(k);
+      // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
+      // goes once one of them is (a turn seen, an ack).
+      if (this.pendingBatches(seat, instance.seq) >= MAX_PENDING_BATCHES) return;
       const next = this.nextPush(line, seat, instance.capabilities, idle);
       if (next === undefined) return;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
@@ -374,12 +390,30 @@ export class Delivery {
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
       this.handOver(line, next.handed, instance.capabilities.confirms, null, busy, replaced);
       if (replaced) return;
+      const pushed = this.pushedTo.get(instance.seq) ?? [];
+      pushed.push(next.handed.map((h) => h.messageId));
+      this.pushedTo.set(instance.seq, pushed);
       // On the clock reports' seq is cut to (States'), to be compared with it.
       if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
     }
+  }
+
+  /**
+   * How many batches pushed to the instance are still handed and not finished: a batch counts
+   * while any of its deliveries is (awaiting an ack, or its turn). Those that ended, went back
+   * to the queue or became unconfirmed are no longer in the host's queue, and are forgotten;
+   * so are an earlier instance's batches.
+   */
+  private pendingBatches(seat: string, instanceSeq: number): number {
+    for (const seq of this.pushedTo.keys()) if (seq !== instanceSeq) this.pushedTo.delete(seq);
+    const batches = this.pushedTo.get(instanceSeq);
+    if (batches === undefined) return 0;
+    const pending = batches.filter((ids) => this.o.store.messaging.unfinishedOf(seat, ids) > 0);
+    this.pushedTo.set(instanceSeq, pending);
+    return pending.length;
   }
 
   /**
@@ -733,6 +767,8 @@ export class Delivery {
       const [line, seat] = k.split("\u0000") as [string, string];
       this.queued(line, [seat]);
     }
+    // A confirmed batch is no longer pending on the instance: the next may go (4.14).
+    if (rows.length > 0) this.pushFor(target.line, target.seat);
     return { unknown };
   }
 }

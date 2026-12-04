@@ -6,6 +6,7 @@ import { describe, it, type TestContext } from "node:test";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import { Adapters } from "../src/local/adapters.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
+import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -1643,12 +1644,16 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("idle", "idle"));
     const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
-    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
-    // sender_seat_hour is 10 to begin with (4.10).
+    // sender_seat_hour is 10 to begin with (4.10). Each push into a turn that then ends, so no
+    // more than a few batches are ever pending on the instance (4.14).
     for (let i = 0; i < 10; i++) {
+      ok(await s.report("busy"));
       await s.send(`n${i}`, "now");
       assert.equal((await s.delivers()).length, 1, `push ${i}`);
+      ok(await s.report("idle", "idle"));
     }
+    // Those turns had no hook in them: take expired (4.14); the hook reports it again.
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
     const r = ok(await s.orch.request("msg.publish", { subject: "seat.dev", body: "past" }));
     const past = r["id"] as string;
     assert.deepEqual(r["deliveries"], [
@@ -1756,6 +1761,50 @@ describe("the push path (4.14 deliver)", () => {
     const first = await leg("s1", "fresh");
     ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance: first }));
     await leg("s1", "resumed");
+  });
+
+  // Fails if more than MAX_PENDING_BATCHES pushed batches are handed and not finished on one
+  // instance at a time (the host's inbox queue drops what is past its limit, 4.14), or if the
+  // held one does not go once a batch finishes: here, its turn seen.
+  it("at most eight batches not finished; the next once one is", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("busy"));
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      ids.push(await s.send(`n${i}`, "now"));
+      assert.equal((await s.delivers()).length, 1, `batch ${i}`);
+    }
+    const held = await s.send("held", "now");
+    assert.deepEqual(await s.delivers(), [], "eight not finished: no ninth");
+    assert.equal(delivery(s, held)?.stage, "queued");
+    // The turn ends: the eight are finished (pushed into a running turn, now; 4.14 "结束").
+    ok(await s.report("idle", "idle"));
+    const [next] = await s.delivers();
+    assert.deepEqual(next?.["ids"], [held]);
+  });
+
+  // Fails if a batch acknowledged by a host that confirms does not free its place.
+  it("a host that confirms: an ack frees a place", async (t) => {
+    const s = await pushable(t, {}, { push: ["now", "turn"], confirms: true });
+    ok(await s.report("busy"));
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      ids.push(await s.send(`n${i}`, "now"));
+      assert.equal((await s.delivers()).length, 1, `batch ${i}`);
+    }
+    const held = await s.send("held", "now");
+    assert.deepEqual(await s.delivers(), []);
+    ok(
+      await s.a.conn.request("inbox.ack", {
+        ids: [ids[0]],
+        stage: "confirmed",
+        line: "default",
+        seat: "dev",
+        instance: s.instance,
+      }),
+    );
+    const [next] = await s.delivers();
+    assert.deepEqual(next?.["ids"], [held]);
   });
 
   // Fails if a batch of passive ones that did not fit along opens a batch of its own: pushed

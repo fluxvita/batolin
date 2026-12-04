@@ -192,8 +192,8 @@ export class Messaging {
   // ---- deliveries ----
 
   /**
-   * The seat's queue as the limit counts it (4.10, COUNTED), and the part `sender` holds. System notices count
-   * towards neither (they are not limited and take no share).
+   * The seat's queue as the limit counts it (4.10, COUNTED), and the part `sender` holds.
+   * System notices count towards neither (they are not limited and take no share).
    */
   queueUsage(line: string, seat: string, sender: Sender): QueueUsage {
     const r = this.db
@@ -228,6 +228,21 @@ export class Messaging {
           .run(messageId, seat).changes,
       ) > 0
     );
+  }
+
+  /**
+   * How many of `ids` to `seat` are handed and not finished (awaiting an ack, or the turn after
+   * them): what a pushed batch still holds in the host's queue (4.14).
+   */
+  unfinishedOf(seat: string, ids: readonly string[]): number {
+    if (ids.length === 0) return 0;
+    const r = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM deliveries WHERE seat = ? AND message_id IN (${ids.map(() => "?").join(", ")})
+           AND stage = 'handed' AND NOT (awaits_ack = 0 AND turn_seen = 1)`,
+      )
+      .get(seat, ...ids) as { n: number };
+    return Number(r.n);
   }
 
   /** Writes deliveries for an accepted message (inside Store.accept's transaction). */
