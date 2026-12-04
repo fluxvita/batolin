@@ -788,12 +788,12 @@ flowchart LR
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
-| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的 | — | 4.2 |
+| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的。另有必填的 `listed`：这一次成功列出的环境（`host_env` 的数组）；某个环境这次没列出来（例如宿主的命令超时），就不放进 `listed`，其余环境照常报 | — | 4.2 |
 | `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan}`，即它在 `hello` 里的声明和当前要扫描的环境（4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters}`：`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -815,7 +815,7 @@ flowchart LR
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired` 之一。
-  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）之一。
+  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
   - `reason` 在其他事件里是给人看的说明；在这三种事件里是上面列举的值，不认识的值按 `unknown` 处理。
@@ -856,7 +856,7 @@ flowchart LR
 - 认领：适配器按 4.2 的约定发现会话，用 `adapter.claim` 认领。可以认领到事先声明的席位上（人打开的会话，被认领后 batolin 不停它，4.8）；正在启动中（发出了 `launch` 还没有结果）的席位算有活着的实例。名字从没登记过时按 4.1 临时登记，受规则和 4.2「哪些名字会话拿不到」的限制。同一个 `session_id` 再认领一次返回原来的实例。席位已经有活着的实例时回 `taken`，本机进程把这个会话记为同名会话；适配器每次扫描都对符合约定、还没认领的会话重试，原来的实例退出后就能认领上。
 - 启动：本机进程推 `launch` 事件：`{"event":"launch","stream":…,"launch":"<编号>","line":"default","seat":"dev","start":{…},"resume":"<会话 ID>"|null}`。`start` 是 `{argv, cwd, permission_mode, prompt, env}`：`argv` 是声明里的命令和参数，`prompt` 是固定的启动文案，`env` 已经由本机进程按 4.11 拼好（`env_pass` 已经取了值，含实例凭据），适配器原样使用，不并入自己的环境。宿主专有的选项由适配器按宿主加：后台运行、带 hook 的设置（文件放在数据目录里，4.2）、权限模式与启动文案在这种宿主上的写法、续接、会话名。batolin 启动的实例，会话名一律是 `<line>:<席位>`，适配器重启之后能按约定重新认领它们。
 - 适配器用宿主自带的机制启动或续接，成功后回 `adapter.started`，本机进程把凭据绑到回报的会话 ID 上（4.2）；失败回 `adapter.failed`。超过启动的时限（初值 60 秒）没有结果，或者适配器在这之前断开，都按失败算，计入退避；实例其实起来了的，适配器重连后按约定认领它，本机进程把这次启动的凭据绑上去。这种宿主没有适配器在线时不发 `launch`，席位保持 `stopped` 并写明原因（只写事实，不建议会话去起适配器），不计入退避。
-- 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid, host_env}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了。是不是异常退出由本机进程按 4.8 判断。
+- 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid, host_env}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了；只对这一次 `listed` 里的环境下的实例这样判，没列出来的环境下的实例这次不算缺席，一个环境读失败不会被当成里面的实例都退出了。`scan` 里的一个环境从列得出来变成没进 `listed` 时，写一条 `degraded` 运行记录；它一直列不出来时不重复写，恢复时也不写，和 `take_expired` 一样。哪些环境现在列不出来，`batolin doctor` 指出。是不是异常退出由本机进程按 4.8 判断。
 - 送入：本机进程推 `deliver` 事件：`{"event":"deliver","stream":…,"line":"default","seat":"dev","instance":"1.7","session_id":"…","pid":51234,"host_env":{},"mode":"now","ids":[…],"text":"…"}`。`text` 已经由 4.6 的函数包装好、成好批，适配器原样送入，不再加工。一批只用一种推送方式，`now` 和 `turn` 不同批；只有合成的状态是 `idle` 时一批才带上 `passive` 消息，其余状态（包括 `running`、`unknown`、`blocked`）都按在一轮中处理。实例合成的状态第一次不是 `starting` 之前，本机进程不推 `deliver`，消息留在队列里。
 - 适配器断开：它负责的席位的能力降到不经它也能做到的（`take` 里的方式），状态变为 `unknown`。
 
