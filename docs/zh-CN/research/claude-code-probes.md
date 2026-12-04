@@ -548,6 +548,7 @@ Claude Code 2.1.330，macOS。目的是查第一版范围第 5 节里挡第 2 �
 |---|---|
 | 收件 socket 的消息队列有没有上限 | 有，约 30 条。超出的**静默丢掉**：写入方的连接照常成功，没有任何回应，会话记录里也没有它们 |
 | 后台会话能不能在前台执行一条长时间的 `sleep` | 不能：宿主拦下单独的一条 `sleep`，要求改到后台执行 |
+| 会话等人批准时有消息排队，人拒绝了，排队的消息怎么样 | 原来那一轮被中断，排队的消息立即取出，作为新的一轮送入，会话照常处理 |
 
 ### 13.1 收件队列的上限
 
@@ -572,8 +573,30 @@ Claude Code 2.1.330，macOS。目的是查第一版范围第 5 节里挡第 2 �
 
 模型随后把同一条命令放到后台执行，这一轮立即结束；后台任务结束时宿主再开一轮通知它。只见到它拦单独的 `sleep`，别的长时间运行的前台命令会不会被拦或被催促，没有测。
 
-### 13.3 没有测的
+### 13.3 等人批准时人拒绝了
+
+后台会话（权限模式 `default`）要执行一条需要批准的 `mkdir`，停在批准提示上（`status: waiting`、`state: blocked`、`waitingFor: "permission prompt"`）。这时往它的收件 socket 写一行，要求它只回复一个词；然后人用 `claude attach` 打开它，在提示上选 No，不输入别的，离开。
+
+```
+08:11:01.871  assistant tool_use mkdir …           ← 停在批准提示上；PermissionRequest、Notification(permission_prompt)
+08:11:08.254  queue-operation enqueue              ← 写入；状态仍是 waiting
+（约 25 分钟后人选 No）
+08:36:40.100  user tool_result「The user doesn't want to proceed with this tool use. The tool use was rejected …」
+08:36:40.106  user「[Request interrupted by user for tool use]」
+08:36:40.154  queue-operation dequeue
+08:36:40.178  user「Another Claude session sent a message: …」   ← 送入；UserPromptSubmit 触发
+08:36:44.095  assistant「BRAVO」
+             Stop
+会话列表：waiting/blocked → busy/working → idle/done
+```
+
+- 拒绝之后原来那一轮被中断，`mkdir` 没有执行；被中断的那一轮没有触发 `Stop`。
+- 排队的消息在拒绝的同一时刻被取出，作为新的一轮送入：触发 `UserPromptSubmit`，会话照常处理并回复，这一轮结束时触发 `Stop`。
+- 和 §9.3 的批准相比：批准时消息在那条命令执行完之后、同一轮里送入；拒绝时在新的一轮里送入。两种情形消息都没有丢。
+
+### 13.4 没有测的
 
 - 带 `priority` 的行是不是共用同一个上限。
 - 会话空闲时（不在一轮中）一次写入很多条，是不是同样的上限。
 - 交互式会话上的上限。
+- 交互式会话上人拒绝时的情形；人拒绝时又输入了别的话（「告诉 Claude 换个做法」）时，排队的消息和人的输入谁先送入。
