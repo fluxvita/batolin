@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { writeInbox } from "./inbox.ts";
 import type { HostCommand } from "./launch.ts";
-import type { Host } from "./link.ts";
+import type { Host, RawOutput } from "./link.ts";
 import { parseSessionList } from "./sessions.ts";
 import { parseHostVersion } from "./version.ts";
 
@@ -64,6 +64,29 @@ export function execCommand(command: HostCommand, timeoutMs: number): Promise<st
   });
 }
 
+/**
+ * Runs one command and resolves what it gave, failure included: its exit code (null when it did
+ * not exit with one: not started, timed out, killed), stdout and stderr apart, and the error.
+ */
+export function execRaw(command: HostCommand, timeoutMs: number): Promise<RawOutput> {
+  return new Promise((resolve) => {
+    execFile(
+      command.exe,
+      command.args,
+      { cwd: command.cwd, env: command.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          exit: error === null ? 0 : typeof code === "number" ? code : null,
+          stdout: String(stdout),
+          stderr: String(stderr),
+          error: error === null ? null : error.message,
+        });
+      },
+    );
+  });
+}
+
 export function execHost(options: ExecHostOptions = {}): Host {
   const exe = options.exe ?? "claude";
   const timeoutMs = options.timeoutMs ?? 30_000;
@@ -79,6 +102,7 @@ export function execHost(options: ExecHostOptions = {}): Host {
   return {
     run,
     list: async (env) => parseSessionList(await run(plain(["agents", "--json"], env))),
+    listRaw: (env) => limiter.run(() => execRaw(plain(["agents", "--json"], env), timeoutMs)),
     version: async (env) =>
       parseHostVersion(
         await limiter.run(() =>

@@ -4,7 +4,11 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type AdapterOptions, ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
+import {
+  type AdapterOptions,
+  ClaudeCodeAdapter,
+  RAW_LIST_LOG_CHARS,
+} from "../src/adapters/claude-code/adapter.ts";
 import { Limiter } from "../src/adapters/claude-code/host.ts";
 import type { InboxResult, WriteInboxOptions } from "../src/adapters/claude-code/inbox.ts";
 import type { HostCommand } from "../src/adapters/claude-code/launch.ts";
@@ -1124,7 +1128,7 @@ test("launch: listed but not recognised: stopped at the end of the budget, and l
     );
     assert.ok(
       r.logs.some((l) =>
-        /37e39487 listed after \d+ ms but not taken for the started session: name default:dev, kind interactive/.test(
+        /37e39487 listed after \d+ ms but not taken for the started session: id 37e39487, name default:dev, kind interactive/.test(
           l,
         ),
       ),
@@ -1132,6 +1136,90 @@ test("launch: listed but not recognised: stopped at the end of the budget, and l
     );
   } finally {
     await r.done();
+  }
+});
+
+// Fails if a background session listed without its `id` (only its session id starting with the
+// short id that claude --bg printed) is not taken for the started session, or the log does not
+// say it was found that way.
+test("launch: a started session listed without its id is found by its session id", async () => {
+  const host = printsS1(new FakeHost());
+  host.dirs.set(WORK, [{ ...bg(S1, 88327, "default:dev"), shortId: null }]);
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    assert.equal(r.link.ops("adapter.started").at(-1)?.params["session_id"], S1);
+    assert.ok(
+      r.logs.some((l) => l.includes("37e39487 in the list") && l.includes("listed with id none")),
+      JSON.stringify(r.logs),
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+/** A FakeHost whose claude --bg prints S1's short id but adds nothing to the list. */
+function printsS1(host: FakeHost): FakeHost {
+  host.nextStart = null;
+  const run = host.run.bind(host);
+  host.run = async (command) => {
+    if (command.args.includes("--bg")) {
+      host.commands.push(command);
+      return `backgrounded · ${S1.slice(0, 8)} · default:dev\n`;
+    }
+    return run(command);
+  };
+  return host;
+}
+
+// Fails if, when the started session is missed, the log does not show the last list command as it
+// came (exit code, stdout cut to RAW_LIST_LOG_CHARS, stderr), or if a failed last list is not
+// told apart from the sessions kept from the list before it.
+test("launch: a missed session logs the last session list as it came", async () => {
+  const host = printsS1(new FakeHost());
+  const entry = { pid: 1, kind: "interactive", name: "default:dev", sessionId: S1 };
+  const listed = JSON.stringify([entry]);
+  let calls = 0;
+  const h: Host = host;
+  h.listRaw = async () =>
+    ++calls === 1
+      ? { exit: 0, stdout: listed, stderr: "", error: null }
+      : { exit: 1, stdout: "", stderr: "boom", error: "Command failed" };
+  const r = await rig({ launchBudgetMs: 50 }, host);
+  try {
+    await r.link.emit({ event: "launch", ...LAUNCH });
+    const logs = JSON.stringify(r.logs);
+    // The entry is from the first list, kept when the later ones failed.
+    assert.ok(
+      r.logs.some((l) => l.includes("not taken") && l.includes("id none")),
+      logs,
+    );
+    assert.ok(
+      r.logs.some((l) => l.includes("session list: Command failed")),
+      logs,
+    );
+    assert.ok(
+      r.logs.some((l) =>
+        l.endsWith('the last session list: exit 1 (Command failed), stdout "", stderr "boom"'),
+      ),
+      logs,
+    );
+  } finally {
+    await r.done();
+  }
+  const long = printsS1(new FakeHost());
+  const padded = `[]${" ".repeat(RAW_LIST_LOG_CHARS)}`;
+  const l: Host = long;
+  l.listRaw = async () => ({ exit: 0, stdout: padded, stderr: "", error: null });
+  const r2 = await rig({ launchBudgetMs: 50 }, long);
+  try {
+    await r2.link.emit({ event: "launch", ...LAUNCH });
+    const line = r2.logs.find((x) => x.includes("the last session list: exit 0, stdout "));
+    assert.ok(line?.includes(`… (${padded.length} characters)`), JSON.stringify(r2.logs));
+    assert.ok(line !== undefined && line.length < RAW_LIST_LOG_CHARS + 300, line);
+  } finally {
+    await r2.done();
   }
 });
 

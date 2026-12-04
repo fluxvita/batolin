@@ -201,27 +201,32 @@ export function parseBackgroundOutput(output: string): string | null {
 }
 
 export type Lookup =
-  | { found: true; session: HostSession }
+  /** `by`: whether the entry's `id` is the short id, or only its session id starts with it. */
+  | { found: true; session: HostSession; by: "id" | "prefix" }
   /** `not_listed`: not in the list yet, poll again. `ambiguous`: more than one session has it. */
   | { found: false; reason: "not_listed" | "ambiguous" };
 
-/** The one session in the list whose `id` is `short`. */
+/**
+ * The one session in the list that `short` names: its `id` is `short`, or its session id starts
+ * with it (the short id is the session id's first 8 characters, §8.1), so an entry listed
+ * without the `id` it should have is still found. More than one such session is ambiguous.
+ */
 export function findByShortId(sessions: readonly HostSession[], short: string): Lookup {
-  const matches = sessions.filter((s) => s.shortId === short);
+  const matches = sessions.filter((s) => s.shortId === short || s.sessionId.startsWith(short));
   const [only, ...rest] = matches;
   if (only === undefined) return { found: false, reason: "not_listed" };
   if (rest.length > 0) return { found: false, reason: "ambiguous" };
-  return { found: true, session: only };
+  return { found: true, session: only, by: only.shortId === short ? "id" : "prefix" };
 }
 
 /** The session a first start created, found by the short id it printed; background only. */
 export function findStarted(
   sessions: readonly HostSession[],
   short: string,
-): { session_id: string; pid: number } | null {
+): { session_id: string; pid: number; by: "id" | "prefix" } | null {
   const r = findByShortId(sessions, short);
   if (!r.found || r.session.kind !== "background") return null;
-  return { session_id: r.session.sessionId, pid: r.session.pid };
+  return { session_id: r.session.sessionId, pid: r.session.pid, by: r.by };
 }
 
 /**

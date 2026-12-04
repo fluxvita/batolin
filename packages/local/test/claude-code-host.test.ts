@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import { parseSeatName, reconcile } from "../src/adapters/claude-code/discover.ts";
+import { execRaw } from "../src/adapters/claude-code/host.ts";
 import {
   checkSocket,
   encodeInboxLine,
@@ -584,6 +585,7 @@ test("parseBackgroundOutput and findStarted (§5a)", () => {
   assert.deepEqual(findStarted(sessions, "37e39487"), {
     session_id: "37e39487-0594-427d-901d-fde89620dd6d",
     pid: 88327,
+    by: "id",
   });
   // An interactive session with a matching prefix is not something batolin started.
   assert.equal(findStarted(sessions, "8d1f0c2a"), null);
@@ -596,6 +598,47 @@ test("findByShortId requires exactly one session", () => {
   const twin = withExtra(TWIN_ID);
   assert.deepEqual(findByShortId(twin, "37e39487"), { found: false, reason: "ambiguous" });
   assert.equal(findStarted(twin, "37e39487"), null);
+});
+
+// Fails if a background entry listed without its `id` is not found by its session id, which
+// starts with the short id, or if two entries the short id could name are not refused.
+test("findByShortId also takes the entry whose session id starts with the short id", () => {
+  const qa = "5b0d77aa-0000-4000-8000-000000000000";
+  const noId = withExtra({ pid: 7, kind: "background", name: "default:qa", sessionId: qa });
+  const r = findByShortId(noId, "5b0d77aa");
+  assert.ok(r.found && r.by === "prefix" && r.session.pid === 7);
+  assert.deepEqual(findStarted(noId, "5b0d77aa"), { session_id: qa, pid: 7, by: "prefix" });
+  assert.equal(resumeOutcome(noId, qa, "5b0d77aa"), "same");
+  const byId = findByShortId(parseSessionList(SESSION_LIST), "37e39487");
+  assert.ok(byId.found && byId.by === "id");
+  // One entry has the id, another only the prefix: either could be the one.
+  const prefixTwin = withExtra({
+    pid: 9,
+    kind: "background",
+    sessionId: "37e39487-eeee-4eee-8eee-eeeeeeeeeeee",
+  });
+  assert.deepEqual(findByShortId(prefixTwin, "37e39487"), { found: false, reason: "ambiguous" });
+  assert.equal(findStarted(prefixTwin, "37e39487"), null);
+});
+
+// Fails if a failing command is not given back with its exit code and its output apart, or if a
+// command that cannot be started rejects instead of being given back.
+test("execRaw gives the exit code, stdout and stderr apart, failure included", async () => {
+  const node = process.execPath;
+  const run = (args: string[], exe = node) => execRaw({ exe, args, cwd: "/", env: {} }, 10_000);
+  assert.deepEqual(await run(["-e", "process.stdout.write('[]');process.stderr.write('w')"]), {
+    exit: 0,
+    stdout: "[]",
+    stderr: "w",
+    error: null,
+  });
+  const bad = await run(["-e", "process.stdout.write('x');process.exit(3)"]);
+  assert.equal(bad.exit, 3);
+  assert.equal(bad.stdout, "x");
+  assert.ok(bad.error);
+  const missing = await run([], "/nonexistent/claude");
+  assert.equal(missing.exit, null);
+  assert.match(missing.error ?? "", /ENOENT/);
 });
 
 test("resumeOutcome tells a continued session from a copy, using the list", () => {

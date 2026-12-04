@@ -63,12 +63,27 @@ export interface AdapterLink {
  */
 export type Connect = (hello: AdapterHello) => Promise<AdapterLink>;
 
+/** A host command's output as it came (host.ts execRaw). */
+export interface RawOutput {
+  /** The exit code, or null when the command did not exit with one. */
+  exit: number | null;
+  stdout: string;
+  stderr: string;
+  error: string | null;
+}
+
 /** The host, as the loop uses it. */
 export interface Host {
   /** Runs a host command without a shell; resolves stdout and stderr, rejects on failure. */
   run(command: HostCommand): Promise<string>;
   /** Reads the host's session list with this environment (one configuration directory). */
   list(env: Record<string, string>): Promise<HostSession[]>;
+  /**
+   * The same list command's output as it came, failure included, for a launch that has to say
+   * what the list showed when the started session was not recognised. Optional: without it a
+   * launch uses list().
+   */
+  listRaw?(env: Record<string, string>): Promise<RawOutput>;
   /** The host version, or null. */
   version(env: Record<string, string>): Promise<string | null>;
   writeInbox(options: WriteInboxOptions): Promise<InboxResult>;

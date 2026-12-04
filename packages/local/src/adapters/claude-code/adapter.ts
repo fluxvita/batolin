@@ -45,10 +45,11 @@ import type {
   AdapterLink,
   Connect,
   Host,
+  RawOutput,
   WriteSettings,
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
-import { toAdapterSessions } from "./sessions.ts";
+import { parseSessionList, toAdapterSessions } from "./sessions.ts";
 import type { Capabilities, DeliverEvent, HostEnv, InstanceRef, LaunchEvent } from "./types.ts";
 import { capabilitiesFor, supportsTurn } from "./version.ts";
 
@@ -120,6 +121,16 @@ const key = (r: { line: string; seat: string; instance: string }) =>
   `${r.line}\u0000${r.seat}\u0000${r.instance}`;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** How much of a session list's stdout the launch log keeps when a started session is missed. */
+export const RAW_LIST_LOG_CHARS = 4096;
+
+/** `text` as JSON, cut to its first `max` characters (saying how long it was). */
+function clip(text: string, max: number): string {
+  return text.length <= max
+    ? JSON.stringify(text)
+    : `${JSON.stringify(text.slice(0, max))}… (${text.length} characters)`;
+}
 
 export class ClaudeCodeAdapter {
   private readonly o: Required<Omit<AdapterOptions, "laterVersions" | "now" | "log" | "timers">> & {
@@ -788,13 +799,14 @@ export class ClaudeCodeAdapter {
       };
     }
 
+    // A list that fails keeps the sessions of the one before; `last` says what the last one gave.
     let sessions: HostSession[] = [];
+    let last = "no list read";
     for (;;) {
-      try {
-        sessions = await this.o.host.list(commandEnv(event.start.env));
-      } catch (error) {
-        this.o.log(`${tag}: session list: ${(error as Error).message}`);
-      }
+      const listed = await this.listForLaunch(commandEnv(event.start.env));
+      last = listed.detail;
+      if (listed.sessions === null) this.o.log(`${tag}: session list: ${listed.error}`);
+      else sessions = listed.sessions;
       if (event.resume === null) {
         // By the short id the command printed, never by the name: a person may have opened a
         // session with the same `<line>:<seat>` name.
@@ -802,7 +814,11 @@ export class ClaudeCodeAdapter {
         const s = found && sessions.find((x) => x.sessionId === found.session_id);
         if (s) {
           this.o.log(
-            `${tag}: ${short} in the list after ${this.o.now() - began} ms (pid ${s.pid})`,
+            `${tag}: ${short} in the list after ${this.o.now() - began} ms (pid ${s.pid})${
+              found.by === "prefix"
+                ? `, by its session id: listed with id ${s.shortId ?? "none"}`
+                : ""
+            }`,
           );
           return { ok: true, session: s, hostId: short };
         }
@@ -834,11 +850,12 @@ export class ClaudeCodeAdapter {
             ? `${tag}: ${short} listed after ${this.o.now() - began} ms but not taken for the started session: ${unrecognised
                 .map(
                   (x) =>
-                    `name ${x.name ?? "-"}, kind ${x.kind}, session ${x.sessionId}, pid ${x.pid}`,
+                    `id ${x.shortId ?? "none"}, name ${x.name ?? "-"}, kind ${x.kind}, session ${x.sessionId}, pid ${x.pid}`,
                 )
                 .join("; ")}`
             : `${tag}: ${short} not in the list after ${this.o.now() - began} ms; listed: ${listed.join(", ") || "none"}`,
         );
+        this.o.log(`${tag}: the last session list: ${last}`);
         const removed = await this.removeStarted(short, sessions, event);
         return {
           ok: false,
@@ -846,6 +863,40 @@ export class ClaudeCodeAdapter {
         };
       }
       await sleep(this.o.pollIntervalMs);
+    }
+  }
+
+  /**
+   * One session list for a launch: the sessions, or null and why; and what the list command gave,
+   * for the log when the started session is not recognised (its exit code and the start of its
+   * output as it came, when the host gives them).
+   */
+  private async listForLaunch(
+    env: Record<string, string>,
+  ): Promise<{ sessions: HostSession[] | null; error: string; detail: string }> {
+    const host = this.o.host;
+    if (host.listRaw === undefined) {
+      try {
+        const sessions = await host.list(env);
+        return { sessions, error: "", detail: `${sessions.length} entries` };
+      } catch (error) {
+        const message = (error as Error).message;
+        return { sessions: null, error: message, detail: `failed: ${message}` };
+      }
+    }
+    let raw: RawOutput;
+    try {
+      raw = await host.listRaw(env);
+    } catch (error) {
+      const message = (error as Error).message;
+      return { sessions: null, error: message, detail: `failed: ${message}` };
+    }
+    const detail = `exit ${raw.exit ?? "none"}${raw.error === null ? "" : ` (${raw.error})`}, stdout ${clip(raw.stdout, RAW_LIST_LOG_CHARS)}, stderr ${clip(raw.stderr, 500)}`;
+    if (raw.exit !== 0) return { sessions: null, error: raw.error ?? `exit ${raw.exit}`, detail };
+    try {
+      return { sessions: parseSessionList(raw.stdout), error: "", detail };
+    } catch (error) {
+      return { sessions: null, error: (error as Error).message, detail };
     }
   }
 
