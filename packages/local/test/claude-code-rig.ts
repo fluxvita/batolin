@@ -1,0 +1,129 @@
+// A real Claude Code adapter loop against a local process run in-process, with only the host
+// played (FakeHost): `claude --bg` adds the session it is told to start next to the host's list,
+// `claude stop` removes it. For the end-to-end tests of the launcher and the hook.
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
+import type { HostCommand } from "../src/adapters/claude-code/launch.ts";
+import type { Host } from "../src/adapters/claude-code/link.ts";
+import type { HostSession } from "../src/adapters/claude-code/sessions.ts";
+import { connectAdapter, settingsWriter } from "../src/adapters/claude-code/wire.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { ok } from "./world.ts";
+
+/** A host whose sessions live in memory, in one configuration directory. */
+export class FakeHost implements Host {
+  sessions: HostSession[] = [];
+  readonly commands: HostCommand[] = [];
+  /** What the next `claude --bg` starts (or resumes). */
+  next: HostSession | null = null;
+
+  async run(command: HostCommand): Promise<string> {
+    this.commands.push(command);
+    if (command.args[0] === "stop") {
+      this.sessions = this.sessions.filter((s) => s.shortId !== command.args[1]);
+      return `stopped ${command.args[1]}\n`;
+    }
+    if (command.args.includes("--bg") && this.next !== null) {
+      const s = this.next;
+      this.next = null;
+      this.sessions = [...this.sessions.filter((x) => x.sessionId !== s.sessionId), s];
+      return `backgrounded · ${s.shortId} · ${s.name}\n`;
+    }
+    return "";
+  }
+  async list(): Promise<HostSession[]> {
+    return this.sessions.map((s) => ({ ...s }));
+  }
+  async version(): Promise<string | null> {
+    return "2.1.330";
+  }
+  async writeInbox(): Promise<{ status: "written" }> {
+    return { status: "written" };
+  }
+  /** The environment the last `claude --bg` ran with: the instance's (its credential). */
+  lastStartEnv(): Record<string, string> {
+    const c = [...this.commands].reverse().find((x) => x.args.includes("--bg"));
+    return c?.env ?? {};
+  }
+}
+
+/** A background session of the host, as `claude agents --json` lists it. */
+export function bgSession(
+  sessionId: string,
+  pid: number,
+  name: string,
+  status = "idle",
+): HostSession {
+  return {
+    sessionId,
+    pid,
+    kind: "background",
+    name,
+    status,
+    state: status === "busy" ? "working" : "done",
+    shortId: sessionId.slice(0, 8),
+  };
+}
+
+/**
+ * A local process wired as runLocalProcess wires it, with a real ClaudeCodeAdapter attached.
+ * Its config.json declares `seats` (a function of the data directory, so a seat can start in
+ * it) and the default line has `rules`. The adapter scans only when the test calls scanOnce.
+ * Pass a host whose `next` is already set when the launcher starts a seat as soon as the
+ * adapter is online.
+ */
+export async function claudeCodeRig(
+  t: TestContext,
+  seats: (home: string) => Record<string, unknown>[],
+  options: { rules?: Record<string, unknown>; host?: FakeHost } = {},
+) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  const write = (path: string, doc: unknown) =>
+    writeFileSync(join(sb.home, path), JSON.stringify(doc), { mode: 0o600 });
+  write("rules/default.json", options.rules ?? { version: 1 });
+  write("config.json", { version: 1, seats: seats(sb.home) });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const host = options.host ?? new FakeHost();
+  const logs: string[] = [];
+  const adapter = new ClaudeCodeAdapter({
+    connect: (hello) => connectAdapter(hello, { home: sb.home }),
+    host,
+    writeSettings: settingsWriter(sb.home),
+    home: sb.home,
+    batolinArgv: [process.execPath, "/opt/batolin/cli.js"],
+    env: { HOME: sb.home, PATH: "/usr/bin" },
+    version: "0.0.0",
+    pid: process.pid,
+    scanIntervalMs: 3_600_000,
+    pollIntervalMs: 10,
+    launchBudgetMs: 10_000,
+    backoffMinMs: 10,
+    backoffMaxMs: 50,
+    log: (line) => logs.push(line),
+    timers: {
+      setInterval: (fn, ms) => setInterval(fn, ms).unref(),
+      clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+    },
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  const instance = (seat: string) => store.identities.seat("default", seat)?.instance ?? null;
+  const op = await sb.raw();
+  t.after(() => op.close());
+  await op.hello();
+  /** The seat's state object, as status.get gives it to an operator. */
+  const status = async (seat: string) =>
+    (ok(await op.request("status.get", { seat })) as unknown as Record<string, unknown>[])[0];
+  return { sb, local, store, host, adapter, logs, instance, op, status };
+}

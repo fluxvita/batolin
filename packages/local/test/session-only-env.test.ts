@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { clearSessionOnly } from "../src/env.ts";
@@ -104,9 +103,11 @@ describe("clearing the local process's own environment (4.11)", () => {
 });
 
 describe("session-only variables an adapter declared (4.11)", () => {
-  // Fails if a variable the adapter declared session-only reaches an instance started after a
-  // restart with the adapter offline, or an ordinary variable passed beside it does not.
-  // Fails also if the declaration is not read back at start.
+  // Fails if a variable an adapter declared session-only reaches an instance started after a
+  // restart with that adapter offline, or an ordinary variable passed beside it does not. The
+  // adapter is of another host than the seat's, and the seat's host has declared nothing: no
+  // host-dependent check runs for it (4.15), so the seat is started and only the instance's
+  // environment keeps the variable out.
   it("never reach an instance, with the adapter offline after a restart", async (t) => {
     const sb = new Sandbox(t);
     mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
@@ -137,20 +138,18 @@ describe("session-only variables an adapter declared (4.11)", () => {
       }
     });
 
-    // First run: the adapter declares the variable session-only, then goes away.
+    // First run: an adapter of another host declares the variable session-only, then goes away.
     writeConfig("manual");
     const first = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
     await first.start(identity(sb.home));
-    const decl = declaration("2.1.330");
     const hello: AdapterHello = {
       op: "hello",
       v: 1,
       client: { kind: "adapter", version: "0.0.0" },
       pid: process.pid,
-      adapter: { ...decl, session_only_env: [...decl.session_only_env, DECLARED] },
+      adapter: testDeclaration("other-host", { session_only_env: [DECLARED] }),
     };
-    const link = await connectAdapter(hello, { home: sb.home });
-    link.close();
+    (await connectAdapter(hello, { home: sb.home })).close();
     first.stop();
 
     // Second run, no adapter has connected: the seat is started through an online port.
@@ -165,10 +164,8 @@ describe("session-only variables an adapter declared (4.11)", () => {
       localParts(sb.paths, store, () => {}, port),
     );
     await second.start(identity(sb.home));
-    assert.ok(
-      second.declarations?.get("claude-code")?.session_only_env.includes(DECLARED),
-      "read back at start",
-    );
+    assert.ok(second.declarations.get("other-host") !== undefined, "read back at start");
+    assert.equal(second.declarations.get("claude-code"), undefined);
     await until(() => launches.length === 1);
     const env = launches[0]?.start.env ?? {};
     assert.equal(env[KEPT], "kept", "env_pass works");

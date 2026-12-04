@@ -2,14 +2,16 @@
 // protocol client (wire.ts clientExchange) against a real local process. Run in-process, with the
 // hook's time budget held still: the budget counts from the hook process's start, and a node cold
 // start on a busy machine would make a subprocess test flaky (scripts/hook-coldstart.ts measures
-// that start).
+// that start). The state's test runs a real Claude Code adapter beside the hook, with the host
+// played (claude-code-rig.ts).
 
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { type HookDeps, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
-import { Sandbox } from "./helpers.ts";
+import { claudeCodeRig } from "./claude-code-rig.ts";
+import { Sandbox, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
@@ -126,18 +128,43 @@ describe("the hook against a real local process", () => {
     assert.equal(sb.localPidOrNull(), null);
   });
 
-  // The hook's turn start and end alone do not make a state: an instance with a host session
-  // is synthesized from its adapter's host_status (4.11), unknown without one. This checks the
-  // hook's reports once an adapter reports beside it.
-  it("seat.report: the turn start and end reach the seat's state", {
-    todo: "needs the adapter's host_status reports beside the hook's",
-  }, async (t) => {
-    const { w, env } = await instance(t);
-    await hook("UserPromptSubmit", env, w.sb.home);
-    const working = await (await w.open()).request("status.get", { seat: "dev" });
-    assert.equal((ok(working) as unknown as { state: string }[])[0]?.state, "working");
-    await hook("Stop", env, w.sb.home);
-    const idle = await (await w.open()).request("status.get", { seat: "dev" });
-    assert.equal((ok(idle) as unknown as { state: string }[])[0]?.state, "idle");
+  // An instance with a host session is synthesized from its adapter's host_status (4.11); the
+  // hook's turn end says whether the host's idle is idle or still running (background tasks).
+  // A session a person opened, claimed by its name: its hook carries no credential.
+  // Fails if the adapter's host_status does not reach the state, the hook's turn end is not
+  // taken (idle stays running), or a turn start does not keep an idle host running.
+  it("seat.report: the adapter's host_status and the hook's turns make the seat's state", async (t) => {
+    const { sb, host, adapter, instance: seat, status } = await claudeCodeRig(t, () => []);
+    const session = {
+      sessionId: SESSION,
+      pid: 4343,
+      kind: "interactive",
+      name: "default:dev",
+      status: "busy",
+      state: null,
+      shortId: null,
+    };
+    host.sessions = [session];
+    const stateAfterScan = async () => {
+      await adapter.scanOnce();
+      return (await status("dev"))?.["state"];
+    };
+    await until(async () => {
+      await adapter.scanOnce();
+      return seat("dev")?.sessionId === SESSION;
+    }, 10_000);
+    await until(async () => (await stateAfterScan()) === "working", 10_000);
+
+    // The turn starts; the host goes idle before the hook says the turn ended: running.
+    await hook("UserPromptSubmit", {}, sb.home);
+    host.sessions = [{ ...session, status: "idle" }];
+    assert.equal(await stateAfterScan(), "running");
+    // The turn ends with no background tasks: idle.
+    await hook("Stop", {}, sb.home);
+    assert.equal((await status("dev"))?.["state"], "idle");
+    // The next turn: the host busy again.
+    await hook("UserPromptSubmit", {}, sb.home);
+    host.sessions = [session];
+    assert.equal(await stateAfterScan(), "working");
   });
 });

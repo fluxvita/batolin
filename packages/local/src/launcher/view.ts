@@ -9,6 +9,7 @@ export type LauncherView =
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
   | { code: "no_adapter"; kind: string }
+  | { code: "host_settings_invalid"; kind: string }
   | { code: "limit_instances"; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: string }
   | {
@@ -36,6 +37,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
     case "too_many_restarts":
     case "requires_missing":
     case "no_adapter":
+    case "host_settings_invalid":
     case "limit_instances":
       return { ...reason };
     default:

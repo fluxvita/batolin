@@ -15,8 +15,10 @@ import {
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { SESSION_VARIABLES } from "../src/env.ts";
 import { testHooks, UnsafeHomeError } from "../src/home.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import { acquireLock } from "../src/local/lock.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -104,8 +106,14 @@ describe("local.status (4.14)", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
-        // No adapter is online in this test.
+        // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
+        declared_hosts: [],
+        session_only_env: SESSION_VARIABLES.map((name) => ({
+          host: "claude-code",
+          name,
+          builtin: true,
+        })),
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));
@@ -262,6 +270,65 @@ describe("rules.check (4.14)", () => {
       ok: true,
       problems: [],
     });
+  });
+});
+
+describe("rules.check: the host-dependent checks (4.15)", () => {
+  const config = {
+    version: 1,
+    adapters: { "claude-code": { env: { STRAY: "1" } } },
+    seats: [
+      {
+        line: "default",
+        name: "dev",
+        kind: "claude-code",
+        run: "manual",
+        start: {
+          argv: ["claude"],
+          cwd: "/srv",
+          permission_mode: "nope",
+          env: { S: "x" },
+          env_pass: ["T"],
+        },
+      },
+    ],
+  };
+
+  // Fails if a host's declared facts are not checked against config.json (an adapter variable
+  // that is not an account variable, an unknown permission mode, a session variable set or
+  // passed), or the problems are not errors at the item's path.
+  it("checks config.json against what the host's adapter declared", async (t) => {
+    const declarations = new AdapterDeclarations();
+    declarations.record(
+      testDeclaration("claude-code", {
+        account_env: ["CLAUDE_CONFIG_DIR"],
+        permission_modes: ["auto"],
+        session_env: ["S"],
+        session_only_env: ["S", "T"],
+      }),
+    );
+    const { sb } = await serve(t, { "config.json": config }, { declarations });
+    const r = result(await (await operator(t, sb)).request("rules.check"));
+    assert.equal(r["ok"], false);
+    const host = (r["problems"] as { path: string; severity: string; file: string }[]).filter((p) =>
+      /^\/(adapters|seats\/0\/start)/.test(p.path),
+    );
+    assert.deepEqual(host.map((p) => [p.file, p.severity, p.path]).sort(), [
+      ["config.json", "error", "/adapters/claude-code/env/STRAY"],
+      ["config.json", "error", "/seats/0/start/env/S"],
+      ["config.json", "error", "/seats/0/start/env_pass/0"],
+      ["config.json", "error", "/seats/0/start/permission_mode"],
+    ]);
+  });
+
+  // Fails if a host no adapter has declared is checked against nothing (and so reported).
+  it("a host no adapter has declared is not checked", async (t) => {
+    const { sb } = await serve(t, { "config.json": config });
+    const r = result(await (await operator(t, sb)).request("rules.check"));
+    const host = (r["problems"] as { path: string }[]).filter((p) =>
+      /^\/(adapters|seats\/0\/start)/.test(p.path),
+    );
+    assert.deepEqual(host, []);
   });
 });
 

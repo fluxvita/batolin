@@ -32,6 +32,10 @@ test("each reason in the wire form", () => {
       { code: "no_adapter", kind: "claude-code" },
     ],
     [
+      { code: "host_settings_invalid", kind: "claude-code" },
+      { code: "host_settings_invalid", kind: "claude-code" },
+    ],
+    [
       { code: "limit_instances", max: 8 },
       { code: "limit_instances", max: 8 },
     ],

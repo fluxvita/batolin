@@ -1,0 +1,161 @@
+// `batolin doctor`'s adapter part (4.13, 4.15), from local.status: the adapters online, and as
+// warnings the hosts of declared seats with no adapter online, the environments an adapter cannot
+// list, and session-only variables an adapter selects the account by.
+// Through main in-process against a local process wired as runLocalProcess wires it; the adapter
+// is a real connection that declares itself and reports its lists.
+
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { declaration } from "../src/adapters/claude-code/declaration.ts";
+import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
+import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
+import { EXIT } from "../src/cli/command.ts";
+import { main } from "../src/cli/main.ts";
+import { localParts } from "../src/local/process.ts";
+import type { AdapterDeclaration } from "../src/protocol/hello.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  testDeclaration,
+} from "./helpers.ts";
+
+assertNotRoot();
+
+async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const out: string[] = [];
+  const err: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr });
+  await new Promise((r) => setImmediate(r));
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/** A local process whose config.json declares `seats`, wired with its launcher. */
+async function serve(t: TestContext, seats: Record<string, unknown>[]) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+    mode: 0o600,
+  });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  return { sb, local, env: { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv };
+}
+
+const seat = (name: string, run: string, line = "default", kind = "claude-code") => ({
+  line,
+  name,
+  kind,
+  run,
+  start: { argv: ["claude"], cwd: "/srv" },
+});
+
+describe("batolin doctor: the adapters", () => {
+  // Fails if a host of declared seats with no adapter online is not named in a warning, whatever
+  // the seats' run (manual too) and line, a warning changes the exit code, or "none online" is
+  // not said.
+  it("no adapter online: the hosts of declared seats, as warnings", async (t) => {
+    const { env } = await serve(t, [
+      seat("dev", "always"),
+      seat("bot", "always", "ops"),
+      seat("qa", "manual", "default", "other-host"),
+    ]);
+    const r = await cli(["doctor"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /\nadapters: none online\n/);
+    assert.match(
+      r.stdout,
+      /\nwarning: no claude-code adapter is online: the seats declared with kind claude-code will not be started\n/,
+    );
+    const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    assert.deepEqual(
+      json.warnings.map((w: { kind: string; host: string }) => [w.kind, w.host]),
+      [
+        ["no_adapter", "claude-code"],
+        ["no_adapter", "other-host"],
+      ],
+    );
+    assert.deepEqual(json.local.declared_hosts, ["claude-code", "other-host"]);
+  });
+
+  // Fails if an online adapter is not listed, or an environment its last list left out is not
+  // named in a warning saying its sessions are not visible.
+  it("an adapter online, and an environment it cannot list", async (t) => {
+    const { sb, env } = await serve(t, [seat("dev", "manual")]);
+    const link = await online(t, sb.home, declaration("2.1.330"));
+    // Its list of the default environment failed: listed leaves it out.
+    await link.request("adapter.sessions", { listed: [], sessions: [] });
+    const r = await cli(["doctor"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(
+      r.stdout,
+      /\nadapters: 1 online\n {2}claude-code (\S+ )?\(built in\)|\nadapters: 1 online\n {2}claude-code\b/,
+    );
+    assert.match(r.stdout, /, online since \S+\n/);
+    assert.match(
+      r.stdout,
+      /\nwarning: the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible\n/,
+    );
+    const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    assert.ok(json.warnings.some((w: { kind: string }) => w.kind === "unlisted"));
+    assert.equal(json.local.adapters[0].host, "claude-code");
+  });
+
+  // Fails if a session-only variable an adapter selects the account by is not warned about, the
+  // warning does not say which variable and who made it session-only (an adapter's declaration,
+  // or the built-in list, in their own words), or the warning is given for variables no account
+  // depends on.
+  it("a session-only variable an adapter selects the account by", async (t) => {
+    const { sb, env } = await serve(t, [seat("dev", "manual")]);
+    // One adapter declares CLAUDE_CONFIG_DIR session-only; it goes offline, the record stays.
+    const other = await online(
+      t,
+      sb.home,
+      testDeclaration("other-host", { session_only_env: ["CLAUDE_CONFIG_DIR"] }),
+    );
+    other.close();
+    await online(t, sb.home, declaration("2.1.330"));
+    // CLAUDECODE is in the built-in list.
+    await online(t, sb.home, testDeclaration("third-host", { account_env: ["CLAUDECODE"] }));
+    const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    const cleared = json.warnings
+      .filter((w: { kind: string }) => w.kind === "account_env_cleared")
+      .map((w: { message: string }) => w.message)
+      .sort();
+    assert.deepEqual(cleared, [
+      "CLAUDECODE is in batolin's built-in list of claude-code session variables, but the third-host adapter selects the account by it: it is cleared from every instance",
+      // The claude-code adapter declares the built-in list too: both are said.
+      "the claude-code adapter declared CLAUDECODE session-only, but the third-host adapter selects the account by it: it is cleared from every instance",
+      "the other-host adapter declared CLAUDE_CONFIG_DIR session-only, but the claude-code adapter selects the account by it: it is cleared from every instance",
+    ]);
+    assert.ok(
+      json.local.session_only_env.some(
+        (e: { host: string; name: string; builtin: boolean }) =>
+          e.host === "other-host" && e.name === "CLAUDE_CONFIG_DIR" && !e.builtin,
+      ),
+    );
+  });
+});
+
+/** An adapter connected and attached, declaring `adapter`. */
+async function online(t: TestContext, home: string, adapter: AdapterDeclaration) {
+  const hello: AdapterHello = {
+    op: "hello",
+    v: 1,
+    client: { kind: "adapter", version: "0.0.0" },
+    pid: process.pid,
+    adapter,
+  };
+  const link = await connectAdapter(hello, { home });
+  t.after(() => link.close());
+  await link.attach(async () => {});
+  return link;
+}

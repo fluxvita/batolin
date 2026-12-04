@@ -28,6 +28,9 @@ const INHERITED_SESSION_VARIABLES = [
 /** The variables that belong to one Claude Code session (4.11; `session_only_env`, 4.14). */
 export const SESSION_VARIABLES: readonly string[] = INHERITED_SESSION_VARIABLES;
 
+/** The host kind the built-in list is for (local.status `session_only_env`, 4.14). */
+export const SESSION_VARIABLES_HOST = "claude-code";
+
 /**
  * batolin's own integration-convention variables (specification 4.14). A local process
  * started from inside an instance would otherwise carry that instance's seat and credential.

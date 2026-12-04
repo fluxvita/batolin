@@ -1,24 +1,93 @@
-// `batolin doctor`, the local part (4.13): the data directory and endpoint pass the checks of
-// 4.2 (connecting does them), the local process answers, and the rules files and config.json.
-// The adapters' part comes once the local process lists its adapters (local.status); `doctor
-// --probe` is not here.
+// `batolin doctor` (4.13, 4.15): the data directory and endpoint pass the checks of 4.2
+// (connecting does them), the local process answers, the rules files and config.json (rules.check,
+// which includes the host-dependent checks against what each adapter declared), and the adapters
+// (local.status): which are online, the hosts of declared seats with no adapter online, the
+// environments an adapter cannot list, and session-only variables that an adapter's account_env
+// names. Only the account_env of the adapters online is known (local.status lists no other), so
+// an offline adapter's account variables are not checked. `doctor --probe` is not here.
 
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, UsageError } from "../command.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
+/** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
+interface OnlineAdapter {
+  host: string;
+  version: string | null;
+  builtin: boolean;
+  online_since: string;
+  /** The environments of `scan` its last adapter.sessions did not list. */
+  unlisted: Record<string, string>[];
+  account_env: string[];
+}
+
+/** A warning: it does not change the exit code (4.13: only errors do). */
+interface Warning {
+  kind: "no_adapter" | "unlisted" | "account_env_cleared";
+  host: string;
+  message: string;
+}
+
+/** An account environment in words: its variables, or the default one (an empty value is the default, 4.14). */
+function envText(env: Record<string, string>): string {
+  const vars = Object.entries(env)
+    .filter(([, v]) => v !== "")
+    .map(([k, v]) => `${k}=${v}`);
+  return vars.length === 0 ? "the default environment" : vars.join(" ");
+}
+
 export const doctor: Command = {
   name: "doctor",
-  summary: "check the data directory, the local process, the rules files and config.json",
+  summary:
+    "check the data directory, the local process, the rules files and config.json, and the adapters",
   usage: "batolin doctor",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
     // reason. It starts the local process if needed: whether it can start is part of the check.
     const client = await ctx.connect();
-    const local = (await client.request("local.status")) as LocalStatus;
+    const local = (await client.request("local.status")) as LocalStatus & {
+      adapters?: OnlineAdapter[];
+    };
     const rules = (await client.request("rules.check")) as CheckResult;
-    ctx.emit({ local, rules }, () =>
+    const adapters = local.adapters ?? [];
+    const warnings: Warning[] = [];
+
+    // The hosts of declared seats with no adapter online: those seats are not started (4.14).
+    const online = new Set(adapters.map((a) => a.host));
+    for (const host of local.declared_hosts.filter((h) => !online.has(h))) {
+      warnings.push({
+        kind: "no_adapter",
+        host,
+        message: `no ${host} adapter is online: the seats declared with kind ${host} will not be started`,
+      });
+    }
+    for (const a of adapters) {
+      for (const env of a.unlisted) {
+        warnings.push({
+          kind: "unlisted",
+          host: a.host,
+          message: `the ${a.host} adapter cannot list the sessions in ${envText(env)}: sessions there are not visible`,
+        });
+      }
+    }
+
+    // A session-only variable is cleared from every instance (4.11); one an adapter selects the
+    // account by would start instances under the wrong account. Online adapters only: an offline
+    // adapter's account_env is not in local.status.
+    for (const a of adapters) {
+      for (const e of local.session_only_env.filter((x) => a.account_env.includes(x.name))) {
+        warnings.push({
+          kind: "account_env_cleared",
+          host: e.host,
+          message: e.builtin
+            ? `${e.name} is in batolin's built-in list of ${e.host} session variables, but the ${a.host} adapter selects the account by it: it is cleared from every instance`
+            : `the ${e.host} adapter declared ${e.name} session-only, but the ${a.host} adapter selects the account by it: it is cleared from every instance`,
+        });
+      }
+    }
+
+    ctx.emit({ local, rules, warnings }, () =>
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
@@ -26,6 +95,12 @@ export const doctor: Command = {
         ...formatProblems(rules)
           .split("\n")
           .map((l) => `  ${l}`),
+        `adapters: ${adapters.length === 0 ? "none online" : `${adapters.length} online`}`,
+        ...adapters.map(
+          (a) =>
+            `  ${a.host}${a.version === null ? "" : ` ${a.version}`}${a.builtin ? " (built in)" : ""}, online since ${a.online_since}`,
+        ),
+        ...warnings.map((w) => `warning: ${w.message}`),
       ].join("\n"),
     );
     return checkExit(rules);

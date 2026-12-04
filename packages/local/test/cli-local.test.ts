@@ -18,6 +18,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { SESSION_VARIABLES } from "../src/env.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import { assertNotRoot, identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
@@ -90,8 +91,14 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
-        // No adapter is online in this test.
+        // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
+        declared_hosts: [],
+        session_only_env: SESSION_VARIABLES.map((name) => ({
+          host: "claude-code",
+          name,
+          builtin: true,
+        })),
       },
     );
     const text = await run(["local", "status"], env);
@@ -245,7 +252,7 @@ describe("batolin doctor", () => {
       /\nrules and config\.json: problems\n {2}rules\/default\.json: error: \/nope: /,
     );
     const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["local", "rules"]);
+    assert.deepEqual(Object.keys(json).sort(), ["local", "rules", "warnings"]);
     assert.equal(json.rules.ok, false);
   });
 

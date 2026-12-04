@@ -192,6 +192,11 @@ export interface LauncherOptions {
   usage?: Usage;
   claimed?: ClaimedInstances;
   exists?: (path: string) => boolean;
+  /**
+   * Whether a host's settings in config.json fail the checks against what its adapter declared
+   * (4.15); default never. Its seats are not started and show as failed until fixed.
+   */
+  hostSettingsInvalid?: (kind: string, config: Config) => boolean;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -211,6 +216,8 @@ export function describeReason(r: Reason): string {
       return `required path missing: ${r.path}`;
     case "no_adapter":
       return `no ${r.kind} adapter online`;
+    case "host_settings_invalid":
+      return `the ${r.kind} settings in config.json fail the checks against its adapter (see batolin rules check)`;
     default:
       return r.code;
   }
@@ -510,6 +517,7 @@ export class Launcher implements AdapterListener {
       limits: config.launcher,
       configInvalid: this.o.config.configInvalid(),
       rulesInvalid: (line) => this.o.rules.view(line).rules === null,
+      hostSettingsInvalid: (kind) => this.o.hostSettingsInvalid?.(kind, config) ?? false,
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
     });

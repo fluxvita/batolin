@@ -518,6 +518,14 @@ export class Store {
     return out;
   }
 
+  /** Every session-only variable recorded, with the host whose adapter declared it. */
+  sessionOnlyEnvByHost(): { host: string; name: string }[] {
+    return this.db.prepare("SELECT host, name FROM session_only_env ORDER BY host, name").all() as {
+      host: string;
+      name: string;
+    }[];
+  }
+
   /**
    * Every session-only variable any adapter has declared (4.11), kept across restarts and while
    * the adapter is offline.

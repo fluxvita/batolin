@@ -1,5 +1,5 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
-import { clearSessionOnly } from "../env.ts";
+import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
@@ -12,11 +12,11 @@ import {
 } from "../home.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
-import { CONFIG_DEFAULTS } from "../protocol/config.ts";
+import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
 import { SUPPORTED_VERSIONS } from "../protocol/limits.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
-import { AdapterDeclarations } from "./adapter-declarations.ts";
+import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import { adminHandlers } from "./admin.ts";
 import { Callers } from "./callers.ts";
@@ -238,6 +238,8 @@ export class LocalProcess {
             // Kept across restarts (4.11: its session-only variables also while it is offline).
             store?.recordAdapterDeclaration(hello.adapter);
             this.declarations.record(hello.adapter);
+            // Its declaration may change what the launcher does (4.15 host_settings_invalid).
+            this.launcher?.poke();
             this.adapters?.connected(hello.adapter.host, hello.client.version ?? null);
           }
           // A seat without a host session, or a source, lives while it has a connection.
@@ -267,12 +269,25 @@ export class LocalProcess {
           ...adminHandlers({
             rules: this.rules,
             config: extra.config ?? null,
+            declarations: this.declarations,
+            sessionOnlyEnv: () => store?.sessionOnlyEnv() ?? [],
             status: () => ({
               pid: process.pid,
               version: VERSION,
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
+              declared_hosts: [
+                ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
+              ].sort(),
+              session_only_env: [
+                ...SESSION_VARIABLES.map((name) => ({
+                  host: SESSION_VARIABLES_HOST,
+                  name,
+                  builtin: true,
+                })),
+                ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
+              ],
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
                 return {
@@ -593,6 +608,15 @@ export function openLauncher(
   return new Launcher({
     config: stores.config,
     rules: stores.rules,
+    // A host whose settings fail the checks against what its adapter declared (4.15): its seats
+    // are not started. A host no adapter has declared cannot be checked.
+    hostSettingsInvalid: (kind, config) => {
+      const d = shared.declarations.get(kind);
+      return (
+        d !== undefined &&
+        checkAgainstAdapter(config, kind, hostFacts(d, store.sessionOnlyEnv())).length > 0
+      );
+    },
     records: store.launcher,
     credentials: store.identities,
     adapters,

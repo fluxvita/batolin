@@ -146,6 +146,11 @@ export interface PlanInput {
   configInvalid: boolean;
   /** The line's rules have no valid version: the launcher starts none of its seats (4.15). */
   rulesInvalid: (line: string) => boolean;
+  /**
+   * The host's declarations and settings in config.json fail the checks against what its adapter
+   * declared (4.15): none of its seats is started, and they show as failed until fixed.
+   */
+  hostSettingsInvalid: (kind: string) => boolean;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
   /**
@@ -161,6 +166,8 @@ export interface PlanInput {
 export type Reason =
   | { code: "config_invalid" }
   | { code: "rules_invalid" }
+  /** The host's settings fail the checks against its adapter's declaration (4.15). */
+  | { code: "host_settings_invalid"; kind: string }
   | { code: "paused" }
   | { code: "waiting_for_message" }
   | { code: "backoff"; until: number; restarts: number }
@@ -356,6 +363,10 @@ export function plan(input: PlanInput): Plan {
     }
     if (input.rulesInvalid(seat.line)) {
       report(seat, { code: "rules_invalid" });
+      continue;
+    }
+    if (input.hostSettingsInvalid(seat.spec.kind)) {
+      report(seat, { code: "host_settings_invalid", kind: seat.spec.kind });
       continue;
     }
     if (seat.control.paused) {

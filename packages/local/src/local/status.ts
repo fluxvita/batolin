@@ -43,7 +43,11 @@ const HOUR_MS = 60 * 60 * 1000;
 /** A source's states (4.14 "状态对象"). */
 const SOURCE_STATES: ReadonlySet<string> = new Set(["connected", "disconnected"]);
 /** The launcher's codes that mark a seat failed (4.8, 4.15). */
-const FAILED_CODES: ReadonlySet<string> = new Set(["too_many_restarts", "requires_missing"]);
+const FAILED_CODES: ReadonlySet<string> = new Set([
+  "too_many_restarts",
+  "requires_missing",
+  "host_settings_invalid",
+]);
 
 /** A seat's state object (4.14 "状态对象"). */
 export interface SeatStatus {

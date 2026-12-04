@@ -1,10 +1,13 @@
 // Requests about the local process itself and its files (specification 4.13, 4.14):
 // local.status, local.stop, rules.check, rules.explain and rules.forget.
 
+import { checkAgainstAdapter } from "../protocol/config.ts";
 import { ProtocolError } from "../protocol/errors.ts";
+import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { isName } from "../protocol/names.ts";
 import { explain, type Problem } from "../protocol/rules.ts";
 import type { Caller } from "../protocol/wire.ts";
+import { hostFacts } from "./adapter-declarations.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { RulesStore } from "./rules-store.ts";
@@ -16,6 +19,13 @@ export interface LocalStatus {
   protocols: number[];
   data_dir: string;
   started_at: string;
+  /** The host kinds the adopted config.json declares seats of, each once. */
+  declared_hosts: string[];
+  /**
+   * Every session-only variable the local process keeps (4.11): from its built-in list
+   * (`builtin`), or declared by an adapter of `host`, online or not.
+   */
+  session_only_env: { host: string; name: string; builtin: boolean }[];
 }
 
 export interface AdminOptions {
@@ -23,6 +33,10 @@ export interface AdminOptions {
   rules: RulesStore | null;
   /** The local configuration; null likewise. */
   config: ConfigStore | null;
+  /** What the adapters declared in hello, for the host-dependent checks of 4.15. */
+  declarations: { all(): AdapterDeclaration[] } | null;
+  /** Every session-only variable the adapters declared, as the store keeps them (4.11). */
+  sessionOnlyEnv?: () => readonly string[];
   status: () => LocalStatus;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
@@ -47,6 +61,16 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     if (o.rules === null) throw new ProtocolError("internal", "no rules loaded");
     return o.rules;
   };
+  // The host-dependent checks of 4.15, for each host an adapter has declared: errors with the
+  // path of the item. A host no adapter has declared yet cannot be checked (doctor says so).
+  const hostProblems = (): Problem[] => {
+    const config = o.config?.view().config ?? null;
+    if (config === null || o.declarations === null) return [];
+    const recorded = o.sessionOnlyEnv?.() ?? [];
+    return o.declarations
+      .all()
+      .flatMap((d) => checkAgainstAdapter(config, d.host, hostFacts(d, recorded)));
+  };
   return [
     [
       "local.status",
@@ -70,7 +94,11 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
         sessionOrOperator(caller, "rules.check");
         // Both files (4.14): every rules file and the local configuration. A problem both stores
         // report (the record of adopted files) is listed once.
-        const all: Problem[] = [...rules().check().problems, ...(o.config?.check().problems ?? [])];
+        const all: Problem[] = [
+          ...rules().check().problems,
+          ...(o.config?.check().problems ?? []),
+          ...hostProblems(),
+        ];
         const seen = new Set<string>();
         const problems = all.filter((p) => {
           const key = JSON.stringify([p.file, p.severity, p.path, p.message]);

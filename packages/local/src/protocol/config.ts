@@ -444,8 +444,8 @@ export interface AdapterFacts {
 /**
  * The host-dependent checks of 4.15 for `host`, once its adapter has declared itself in hello:
  * `adapters.<host>.env` uses only `account_env` variables; each seat's `permission_mode` is one
- * the adapter declares; `env` and `env_pass` do not touch `session_env` (the session hint would be
- * forged). The problems are errors that make this host's declarations and settings not used
+ * the adapter declares; `env` and `env_pass` do not touch `session_env` or `session_only_env` (the
+ * session hint would be forged, the variable dropped from the instance). The problems are errors that make this host's declarations and settings not used
  * (its seats fail), while the file stays adopted and the names stay declared.
  */
 export function checkAgainstAdapter(
@@ -482,13 +482,13 @@ export function checkAgainstAdapter(
     }
     for (const k of Object.keys(s.env)) {
       if (sessionOnly.has(k))
-        err(["seats", i, "start", "env", k], `${k} marks a ${host} session and cannot be set`);
+        err(["seats", i, "start", "env", k], `${k} belongs to a host session and cannot be set`);
     }
     for (const [j, k] of s.env_pass.entries()) {
       if (sessionOnly.has(k))
         err(
           ["seats", i, "start", "env_pass", j],
-          `${k} marks a ${host} session and cannot be passed`,
+          `${k} belongs to a host session and cannot be passed`,
         );
     }
   }

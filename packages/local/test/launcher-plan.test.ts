@@ -61,6 +61,7 @@ function run(seats: SeatInput[], over: Partial<PlanInput> = {}) {
     limits: { max_instances: 8, starts_per_hour: 30 },
     configInvalid: false,
     rulesInvalid: () => false,
+    hostSettingsInvalid: () => false,
     exists: () => true,
     hostReady: () => true,
     ...over,
@@ -609,4 +610,20 @@ test("a paused seat: our running instance is stopped; one we did not start is no
     undefined,
     "stopped once it has started",
   );
+});
+
+// Fails if a seat of a host whose settings fail the checks against its adapter (4.15) is started,
+// is not reported with the host's kind, or a seat of another host is held back too.
+test("a host whose settings fail its adapter's checks: its seats are not started", () => {
+  const other = seat({ spec: spec({ name: "ops", kind: "dsh" }), name: "ops" });
+  const p = run([seat(), other], { hostSettingsInvalid: (kind) => kind === "claude-code" });
+  assert.deepEqual(p.actions, [
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "host_settings_invalid", kind: "claude-code" },
+    },
+    { kind: "launch", line: "default", seat: "ops", mode: { kind: "fresh" }, restart: false },
+  ]);
 });
