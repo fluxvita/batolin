@@ -217,6 +217,9 @@ export class Messages {
       reply_to: replyTo as string | null,
       refs: refs as string[],
       body,
+      // 4.14: filled by the sending device's local process (5.6), never taken from the caller
+      // (an unknown parameter, ignored as 4.14 says); null on the local layer.
+      sig: null,
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -583,6 +586,7 @@ export class Messages {
       reply_to: null,
       refs: [],
       body,
+      sig: null,
     };
     const top = ceiling(rules, to, subject, {
       deliver: "now",

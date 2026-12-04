@@ -578,3 +578,15 @@ test("names and explain", () => {
   assert.match(text, /limits: .*seat_hour 20/);
   assert.ok(text.endsWith("\n"));
 });
+
+// Fails if a file of a version this implementation does not read is reported for its keys (a
+// later version's `devices` taken for an unknown key) rather than as a version not supported
+// (4.15: the version is read first; such a file is not adopted, the last good one stays).
+test("a later version: not supported, whatever keys it has", () => {
+  const e = rejected({ version: 2, devices: { orch: "laptop" }, seats: [{ match: ["a"] }] });
+  assert.deepEqual(
+    e.map((p) => p.path),
+    ["/version"],
+  );
+  assert.match(e[0]?.message ?? "", /version 2 is not supported/);
+});

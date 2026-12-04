@@ -42,6 +42,12 @@ export interface StoredMessage {
   author?: string;
   dedup_key?: string;
   body: string;
+  /**
+   * The sending device's signature (5.6), a string or null: always null while there is only
+   * the local layer. Filled by the sending device's local process, never by the caller; kept
+   * and given out as received, not checked. Always present in the message object.
+   */
+  sig: string | null;
   redelivered?: boolean;
 }
 
@@ -176,8 +182,8 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -303,6 +309,7 @@ export class Store {
       message.dedup_key ?? null,
       message.body,
       message.redelivered === true ? 1 : 0,
+      message.sig,
     );
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
@@ -653,6 +660,7 @@ function toMessage(r: Row): StoredMessage {
     reply_to: (r["reply_to"] as string | null) ?? null,
     refs: JSON.parse(r["refs"] as string) as string[],
     body: r["body"] as string,
+    sig: (r["sig"] as string | null | undefined) ?? null,
   };
   if (r["author"] !== null) m.author = r["author"] as string;
   if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;

@@ -64,6 +64,7 @@ function message(over: Partial<StoredMessage> = {}): StoredMessage {
     deliver: "now",
     reply_to: null,
     refs: [],
+    sig: null,
     body: "hello",
     ...over,
   };

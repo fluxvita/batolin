@@ -230,6 +230,7 @@ describe("msg.recent (4.12, 4.15)", () => {
       deliver: "now",
       reply_to: null,
       refs: [],
+      sig: null,
       body: "elsewhere",
     });
     assert.deepEqual(await recent({ subject: "t.gh.>", before: "01ZZZZZZZZZZZZZZZZZZZZZZZZ" }), {
@@ -489,6 +490,7 @@ describe("probing, line scope, read receipts and paging", () => {
       deliver: "now",
       reply_to: null,
       refs: [],
+      sig: null,
       body: String(n++),
     });
     store.transaction(() => {
@@ -896,5 +898,56 @@ describe("log.query and log.follow (4.12, 4.14)", () => {
       code(await all.request("log.follow", { from: "2026-12-01T00:00:00Z" })),
       "bad_request",
     );
+  });
+});
+
+describe("sig in the message object (4.14)", () => {
+  // Fails if the message object lacks the sig key, if a caller can set it through msg.publish
+  // (an unknown parameter there: ignored, so the message is accepted and its sig is null), or
+  // if the envelope an envelope-only caller gets leaves it out.
+  it("always there; null on the local layer; never the caller's", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", {
+      push: [],
+      take: ["now", "turn", "passive"],
+      confirms: false,
+    });
+    const orch = await w.seat("orch");
+    const id = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "x", sig: "forged" }),
+    )["id"] as string;
+    const stored = raw(w.store).prepare("SELECT sig FROM messages WHERE id = ?").get(id) as {
+      sig: string | null;
+    };
+    assert.equal(stored.sig, null, "not stored from the caller");
+    const got = ok(await dev.request("msg.get", { [MSG_GET_ID]: id }));
+    assert.ok("sig" in got, JSON.stringify(got));
+    assert.equal(got["sig"], null);
+    assert.ok((ENVELOPE_FIELDS as readonly string[]).includes("sig"), "in the envelope too");
+  });
+
+  // Fails if a message's sig is not given out as stored, or goes into the text delivered into
+  // the session (4.6: only the envelope fields the text names).
+  it("given out as stored; not in what goes into the session", async (t) => {
+    const w = await world(t);
+    const dev = await w.seat("dev", {
+      push: [],
+      take: ["now", "turn", "passive"],
+      confirms: false,
+    });
+    const orch = await w.seat("orch");
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "hello" }))[
+      "id"
+    ] as string;
+    // As a message received from another device would carry it (5.6).
+    raw(w.store).prepare("UPDATE messages SET sig = 'sig-from-device-a' WHERE id = ?").run(id);
+    const taken = ok(await dev.request("inbox.take", { at: "turn_start" })) as unknown as {
+      batches: { text: string }[];
+    };
+    const text = taken.batches.map((b) => b.text).join("\n");
+    assert.match(text, /hello/);
+    assert.ok(!text.includes("sig-from-device-a"), text);
+    const got = ok(await dev.request("msg.get", { [MSG_GET_ID]: id }));
+    assert.equal(got["sig"], "sig-from-device-a");
   });
 });

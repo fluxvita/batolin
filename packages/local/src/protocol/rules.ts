@@ -340,11 +340,21 @@ export function validateRules(
     return { rules: null, problems: [problem], conflictOnly: false };
   }
   const c = new Checker(file);
+  // 4.15: the version first. A file of a version this implementation does not read is reported
+  // as such, not for keys a later version added (devices, grants); it is not adopted.
+  const v = parsed.value;
+  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+    const version = (v as Record<string, unknown>)["version"];
+    if (version !== undefined && version !== 1) {
+      c.error(
+        ["version"],
+        `version ${JSON.stringify(version)} is not supported (this implementation reads version 1)`,
+      );
+      return { rules: null, problems: c.problems, conflictOnly: false };
+    }
+  }
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
   if (top === null) return { rules: null, problems: c.problems, conflictOnly: false };
-  if (top["version"] !== undefined && top["version"] !== 1) {
-    c.error(["version"], "must be 1 (the only version this implementation reads)");
-  }
   if (top["manage"] !== undefined) {
     c.error(["manage"], "management rights (4.9) are not supported by this version");
   }

@@ -22,6 +22,7 @@ for (let n = 1; n <= count; n++) {
     deliver: "now",
     reply_to: null,
     refs: [],
+    sig: null,
     body: `message ${n}`,
   });
 }

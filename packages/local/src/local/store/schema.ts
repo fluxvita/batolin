@@ -308,6 +308,11 @@ const WAKES = `
   ALTER TABLE deliveries ADD COLUMN limited_logged INTEGER NOT NULL DEFAULT 0;
 `;
 
+/** The device signature of a message (4.14 `sig`, 5.6): kept as received; null on the local layer. */
+const MESSAGE_SIG = `
+  ALTER TABLE messages ADD COLUMN sig TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -435,6 +440,7 @@ export const MIGRATIONS: readonly string[] = [
   LAST_SESSION_FIRST_LAUNCH,
   SEAT_REGISTERED_CAPS,
   WAKES,
+  MESSAGE_SIG,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

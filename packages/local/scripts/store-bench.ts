@@ -25,6 +25,7 @@ function run(fullfsync: boolean): number[] {
         deliver: "now",
         reply_to: null,
         refs: [],
+        sig: null,
         body: "x".repeat(512),
       });
       samples.push(Number(process.hrtime.bigint() - start) / 1e6);

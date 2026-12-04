@@ -663,6 +663,7 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
               deliver: "now",
               reply_to: null,
               refs: [],
+              sig: null,
               body: "b".repeat(300),
             },
             [{ seat: "dev", sender: "system", bytes: 300, ceiling: "now" }],

@@ -403,6 +403,7 @@ export const ENVELOPE_FIELDS = [
   "origin",
   "deliver",
   "reply_to",
+  "sig",
   "redelivered",
 ] as const;
 
