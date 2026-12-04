@@ -126,10 +126,4 @@ describe("an on_message seat through a real adapter (4.8)", () => {
     assert.equal(r.store.identities.verifyCredential(env["BATOLIN_CREDENTIAL"] ?? ""), null);
     assert.equal(starts()[1]?.env["BATOLIN_CREDENTIAL"], undefined, "not in the command");
   });
-
-  // The message reaching the session it woke by push (4.6 "推"), not only at the hook's next
-  // turn start.
-  it("the message that woke the seat is pushed into its session", {
-    todo: "needs the push delivery through the adapter",
-  });
 });

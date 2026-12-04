@@ -178,7 +178,6 @@ export class States {
     return this.view(line, seat)?.state === "idle";
   }
 
-  /** A launched instance whose adapter has not reported yet: starting (4.7). */
   /**
    * Runs `bind` (an adapter's started binding the seat's launch, 4.14) with the seat's new
    * instance tracked from `starting` as soon as it exists: whatever looks at the seat while
@@ -196,6 +195,7 @@ export class States {
     }
   }
 
+  /** A launched instance whose adapter has not reported yet: starting (4.7). */
   starting(line: string, seat: string): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance;
     if (instance === undefined || instance === null) return;
