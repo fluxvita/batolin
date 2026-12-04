@@ -112,6 +112,16 @@ describe("an on_message seat through a real adapter (4.8)", () => {
       SESSION,
     ]);
     assert.equal(r.instance("dev")?.sessionId, SESSION);
+    // The resumed session reads the settings file of its first start again (first_launch),
+    // which the adapter rewrote with the resume's new credential; the session's earlier one is
+    // revoked once the resumed run is bound (4.2 item 1).
+    assert.equal(resume.includes("--settings"), false);
+    const resumed = host.lastStartEnv(host.firstSettings());
+    const renewed = resumed["BATOLIN_CREDENTIAL"] ?? "";
+    assert.notEqual(renewed, env["BATOLIN_CREDENTIAL"]);
+    assert.notEqual(r.store.identities.verifyCredential(renewed), null);
+    assert.equal(r.store.identities.verifyCredential(env["BATOLIN_CREDENTIAL"] ?? ""), null);
+    assert.equal(starts()[1]?.env["BATOLIN_CREDENTIAL"], undefined, "not in the command");
   });
 
   // The message reaching the session it woke by push (4.6 "推"), not only at the hook's next

@@ -72,30 +72,35 @@ describe("launch credentials (identities)", () => {
     assert.notEqual(ids.verifyCredential(second.credential as string), null);
   });
 
-  // Fails if a resume issues a new credential (the host keeps the first environment, 4.2),
-  // accepts another session, or can resume a session that is not the seat's.
-  it("a resume keeps the session's credential and must report the same session", (t) => {
+  // Fails if a resume issues no new credential, revokes the session's before the resumed run is
+  // bound, keeps it after, accepts another session, or can resume a session that is not the
+  // seat's (4.2 item 1).
+  it("a resume issues a new credential; the old one goes when the resumed run is bound", (t) => {
     const ids = fresh(t).identities;
     const first = ids.issueLaunchCredential("default", "dev", null);
     const run1 = ids.bindStarted(first.launch, SESSION);
     const resume = ids.issueLaunchCredential("default", "dev", { sessionId: "s1" });
-    assert.equal(resume.credential, null, "no new credential");
-    assert.notEqual(ids.verifyCredential(first.credential as string), null, "the first one stays");
+    assert.notEqual(resume.credential, first.credential);
+    assert.notEqual(ids.verifyCredential(resume.credential), null, "the new one is valid");
+    assert.notEqual(ids.verifyCredential(first.credential), null, "the old one stays meanwhile");
     assert.throws(
       () => ids.bindStarted(resume.launch, { ...SESSION, sessionId: "copy" }),
       /resumed s1/,
     );
+    assert.notEqual(ids.verifyCredential(first.credential), null, "a refused bind revokes nothing");
     const run2 = ids.bindStarted(resume.launch, { ...SESSION, pid: 5555 });
     assert.notEqual(run2.instance, run1.instance, "a resumed run is another instance");
+    assert.equal(ids.verifyCredential(first.credential), null, "bound: the old one is revoked");
+    assert.notEqual(ids.verifyCredential(resume.credential), null);
     assert.throws(
       () => ids.issueLaunchCredential("default", "dev", { sessionId: "other" }),
       /not the current session/,
     );
   });
 
-  // Fails if `failed` keeps a fresh start's credential, revokes a resume's (the session's), or
-  // a timeout revokes anything (the instance may still have come up).
-  it("failures: failed revokes a fresh start's credential only; timeouts orphan", (t) => {
+  // Fails if `failed` keeps the credential issued for the launch, revokes the session's when a
+  // resume failed, or a timeout revokes anything (the instance may still have come up).
+  it("failures: failed revokes the launch's credential only; timeouts orphan", (t) => {
     const ids = fresh(t).identities;
     const a = ids.issueLaunchCredential("default", "a", null);
     ids.failLaunch(a.launch, "failed");
@@ -107,11 +112,8 @@ describe("launch credentials (identities)", () => {
     ids.bindStarted(b.launch, { ...SESSION, sessionId: "sb" });
     const resume = ids.issueLaunchCredential("default", "b", { sessionId: "sb" });
     ids.failLaunch(resume.launch, "failed");
-    assert.notEqual(
-      ids.verifyCredential(b.credential as string),
-      null,
-      "a resume's credential stays",
-    );
+    assert.notEqual(ids.verifyCredential(b.credential), null, "the session's credential stays");
+    assert.equal(ids.verifyCredential(resume.credential), null, "the resume's is revoked");
 
     for (const reason of ["timeout", "adapter_gone"] as const) {
       const c = ids.issueLaunchCredential("default", `c-${reason.length}`, null);
@@ -197,12 +199,17 @@ describe("launches that can no longer start (identities)", () => {
       .run(ids.launch(a.launch)?.credentialId ?? "");
     assert.throws(() => ids.bindStarted(a.launch, SESSION), /revoked/);
     assert.equal(ids.orphanedLaunch("default", "dev"), null, "not claimable either");
-    // Two resumes share the session's credential: only the later one may start.
+    // Two resumes of one session: the later one supersedes the earlier, whose credential goes;
+    // only the later one may start, even should the earlier be left orphaned.
     ids.bindStarted(ids.issueLaunchCredential("default", "two", null).launch, SESSION);
     const b = ids.issueLaunchCredential("default", "two", { sessionId: "s1" });
     ids.failLaunch(b.launch, "timeout");
     const c = ids.issueLaunchCredential("default", "two", { sessionId: "s1" });
+    assert.equal(ids.verifyCredential(b.credential), null, "superseded: revoked");
     raw.prepare("UPDATE launches SET state = 'orphaned' WHERE id = ?").run(b.launch);
+    raw
+      .prepare("UPDATE credentials SET revoked = NULL WHERE id = ?")
+      .run(ids.launch(b.launch)?.credentialId ?? "");
     assert.throws(() => ids.bindStarted(b.launch, SESSION), /not the latest/);
     assert.equal(ids.orphanedLaunch("default", "two"), null, "c is the latest, and pending");
     ids.bindStarted(c.launch, SESSION);
@@ -230,8 +237,9 @@ describe("launches that can no longer start (identities)", () => {
     assert.equal(ids.seat("default", "dev")?.instance?.instance, later.instance);
   });
 
-  // Fails if a resume that failed or was orphaned decides the credential: the session's
-  // credential must stay usable through its earlier started launch (should-fix 4).
+  // Fails if a resume that failed or was orphaned decides the session's credential: it must
+  // stay usable through its earlier started launch, while the resume's own goes
+  // when it failed and stays claimable when it timed out.
   it("a resume that did not happen leaves the credential with its started launch", (t) => {
     const ids = fresh(t).identities;
     const a = ids.issueLaunchCredential("default", "dev", null);
@@ -239,10 +247,27 @@ describe("launches that can no longer start (identities)", () => {
     const credentialId = ids.launch(a.launch)?.credentialId as string;
     for (const reason of ["failed", "timeout"] as const) {
       const r = ids.issueLaunchCredential("default", "dev", { sessionId: "s1" });
-      assert.equal(ids.launchOfCredential(credentialId)?.id, r.launch, "pending: the resume");
+      assert.equal(ids.launchOfCredential(credentialId)?.id, a.launch, "pending: still a's");
       ids.failLaunch(r.launch, reason);
       assert.equal(ids.launchOfCredential(credentialId)?.id, a.launch, reason);
+      assert.notEqual(ids.verifyCredential(a.credential), null, reason);
+      assert.equal(ids.verifyCredential(r.credential) === null, reason === "failed", reason);
     }
+  });
+
+  // Fails if a launch superseded by a later one keeps its credential: it can never bind, so the
+  // credential would stay valid for nothing (a fresh start superseded by a resume here).
+  it("a superseded launch's credential is revoked, a fresh start's too", (t) => {
+    const ids = fresh(t).identities;
+    const a = ids.issueLaunchCredential("default", "dev", null);
+    ids.bindStarted(a.launch, SESSION);
+    const x = ids.issueLaunchCredential("default", "dev", null);
+    ids.failLaunch(x.launch, "timeout");
+    assert.notEqual(ids.verifyCredential(x.credential), null, "timed out: still claimable");
+    const r = ids.issueLaunchCredential("default", "dev", { sessionId: "s1" });
+    assert.equal(ids.launch(x.launch)?.state, "superseded");
+    assert.equal(ids.verifyCredential(x.credential), null);
+    assert.notEqual(ids.verifyCredential(r.credential), null);
   });
 
   // Fails if a repeated started with another session is accepted (nit 5), or a refused launch
@@ -402,22 +427,27 @@ describe("held hellos and the credential's lifecycle (4.14)", () => {
     assert.equal(code(await h.reply), "bad_credential");
   });
 
-  // Fails if an earlier resume still pending keeps its state when a later one is issued: the
-  // hellos held for it must follow the later resume and be answered when that one starts.
-  it("a later resume takes over the hellos held for an earlier one", async (t) => {
+  // Fails if a hello held for an earlier resume is still answered once a later resume
+  // supersedes it (that resume's credential goes), or a hello held for the later resume is not
+  // answered when it starts, or the session's earlier credential still connects after that.
+  it("a later resume: the earlier one's hellos are refused, its own answered", async (t) => {
     const { sb, ids, held } = await serve(t);
     const a = ids.issueLaunchCredential("default", "dev", null);
     ids.bindStarted(a.launch, SESSION);
     const r1 = ids.issueLaunchCredential("default", "dev", { sessionId: "s1" });
     const hint = { session_hint: { host: "claude-code", session_id: "s1" } };
-    const h = await helloLater(sb, { credential: a.credential, ...hint });
-    t.after(() => h.conn.close());
+    const h1 = await helloLater(sb, { credential: r1.credential, ...hint });
+    t.after(() => h1.conn.close());
     await until(() => held() === 1, 3000);
     const r2 = ids.issueLaunchCredential("default", "dev", { sessionId: "s1" });
     assert.equal(ids.launch(r1.launch)?.state, "superseded");
+    assert.equal(code(await h1.reply), "bad_credential");
+    const h2 = await helloLater(sb, { credential: r2.credential, ...hint });
+    t.after(() => h2.conn.close());
     await until(() => held() === 1, 3000);
     ids.bindStarted(r2.launch, SESSION);
-    assert.equal((await h.reply)["ok"], true);
+    assert.equal((await h2.reply)["ok"], true);
+    assert.equal(ids.verifyCredential(a.credential), null);
   });
 
   // Fails if a credential revoked after the hold but before the hello is answered (while the

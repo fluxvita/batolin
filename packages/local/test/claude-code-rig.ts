@@ -2,7 +2,7 @@
 // played (FakeHost): `claude --bg` adds the session it is told to start next to the host's list,
 // `claude stop` removes it. For the end-to-end tests of the launcher and the hook.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
@@ -49,10 +49,26 @@ export class FakeHost implements Host {
     this.writes.push({ pid: o.pid, mode: o.mode, text: o.text });
     return { status: "written" };
   }
-  /** The environment the last `claude --bg` ran with: the instance's (its credential). */
-  lastStartEnv(): Record<string, string> {
+  /**
+   * The environment the session of the last `claude --bg` gets, as the host gives it (§12.3):
+   * the command's own, overridden by the `env` of the settings file it names. A resume names
+   * none: the host reads the file of the session's first start again (`settingsOf`), which the
+   * adapter rewrote for the resume.
+   */
+  lastStartEnv(settingsOf?: string): Record<string, string> {
     const c = [...this.commands].reverse().find((x) => x.args.includes("--bg"));
-    return c?.env ?? {};
+    if (c === undefined) return {};
+    const i = c.args.indexOf("--settings");
+    const path = i >= 0 ? c.args[i + 1] : settingsOf;
+    const file =
+      path === undefined ? {} : (JSON.parse(readFileSync(path, "utf8")) as { env?: object });
+    return { ...c.env, ...(file.env as Record<string, string> | undefined) };
+  }
+
+  /** The settings file the first `claude --bg` with `--settings` named. */
+  firstSettings(): string | undefined {
+    const c = this.commands.find((x) => x.args.includes("--settings"));
+    return c === undefined ? undefined : c.args[c.args.indexOf("--settings") + 1];
   }
 }
 

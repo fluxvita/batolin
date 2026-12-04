@@ -90,6 +90,8 @@ export interface LaunchEvent {
   seat: string;
   start: LaunchStart;
   resume: string | null;
+  /** The launch that first started this session (4.14); names its settings file. */
+  first_launch: string;
 }
 
 /** A `deliver` event, without the envelope fields. `text` is already wrapped and batched. */

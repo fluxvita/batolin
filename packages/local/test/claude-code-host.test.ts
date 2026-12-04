@@ -17,13 +17,13 @@ import {
 } from "../src/adapters/claude-code/inbox.ts";
 import {
   buildLaunchCommand,
+  commandEnv,
   findByShortId,
   findStarted,
-  hookSettings,
-  hookSettingsPath,
   parseBackgroundOutput,
   planStop,
   resumeOutcome,
+  sessionSettings,
   shellQuote,
   stillRunning,
 } from "../src/adapters/claude-code/launch.ts";
@@ -34,6 +34,7 @@ import {
   parseHostVersion,
   supportsTurn,
 } from "../src/adapters/claude-code/version.ts";
+import { launchOfSettingsName, launchSettingsPath } from "../src/launch-settings.ts";
 
 // `claude agents --json` (§5a, §8.3, §9.2): an interactive session, a background session working,
 // one waiting for approval, and an unnamed interactive session.
@@ -443,13 +444,30 @@ const LAUNCH: LaunchEvent = {
     cwd: "/home/alice/project",
     permission_mode: "auto",
     prompt: "You are the dev seat.",
-    env: { HOME: "/home/alice", PATH: "/usr/bin", BATOLIN: "1", BATOLIN_CREDENTIAL: "cred-1" },
+    env: {
+      HOME: "/home/alice",
+      PATH: "/usr/bin",
+      LC_ALL: "C.UTF-8",
+      CLAUDE_CONFIG_DIR: "/home/alice/.claude-work",
+      EXAMPLE_PROXY: "http://proxy.example:8080",
+      BATOLIN: "1",
+      BATOLIN_CREDENTIAL: "cred-1",
+    },
   },
   resume: null,
+  first_launch: "L1",
+};
+
+/** What the host command itself runs with: base and account variables only (4.11, §12.3). */
+const COMMAND_ENV = {
+  HOME: "/home/alice",
+  PATH: "/usr/bin",
+  LC_ALL: "C.UTF-8",
+  CLAUDE_CONFIG_DIR: "/home/alice/.claude-work",
 };
 
 test("buildLaunchCommand: first start", () => {
-  const cmd = buildLaunchCommand(LAUNCH, "/home/alice/.batolin/claude-code-hooks.json");
+  const cmd = buildLaunchCommand(LAUNCH, "/home/alice/.batolin/launch-L1.json");
   assert.deepEqual(cmd, {
     exe: "claude",
     args: [
@@ -459,18 +477,17 @@ test("buildLaunchCommand: first start", () => {
       "--name",
       "default:dev",
       "--settings",
-      "/home/alice/.batolin/claude-code-hooks.json",
+      "/home/alice/.batolin/launch-L1.json",
       "--permission-mode",
       "auto",
       "--",
       "You are the dev seat.",
     ],
     cwd: "/home/alice/project",
-    env: LAUNCH.start.env,
+    // The credential and the seat's variables go in the settings file, not the command: a
+    // command that starts the resident process would pass them on to every later session.
+    env: COMMAND_ENV,
   });
-  // env is used as given: nothing of this process's environment is merged in.
-  assert.equal(Object.keys(cmd.env).length, 4);
-  assert.notEqual(cmd.env, LAUNCH.start.env);
 });
 
 test("buildLaunchCommand: no permission mode, no prompt, a prompt that looks like an option", () => {
@@ -502,7 +519,7 @@ test("buildLaunchCommand: resume passes no option but --bg (§8.4)", () => {
     "You are the dev seat.",
   ]);
   assert.equal(cmd.exe, "claude");
-  assert.deepEqual(cmd.env, LAUNCH.start.env);
+  assert.deepEqual(cmd.env, COMMAND_ENV);
 });
 
 const TWIN_ID = {
@@ -595,12 +612,31 @@ test("resumeOutcome tells a continued session from a copy, using the list", () =
   assert.equal(stillRunning(sessions, "gone"), false);
 });
 
-test("hookSettings and its path", () => {
+test("a session's settings: its path, hooks, environment, and cleared session variables", () => {
   assert.equal(
-    hookSettingsPath("/home/alice/.batolin"),
-    "/home/alice/.batolin/claude-code-hooks.json",
+    launchSettingsPath("/home/alice/.batolin", "Xy-9_abc"),
+    "/home/alice/.batolin/launch-Xy-9_abc.json",
   );
-  const settings = JSON.parse(hookSettings(["/opt/batolin bin/batolin", "hook", "claude-code"]));
+  for (const bad of ["", "../x", "a/b", "a.b", "x".repeat(65)]) {
+    assert.throws(() => launchSettingsPath("/home/alice/.batolin", bad), bad);
+  }
+  assert.equal(launchOfSettingsName("launch-Xy-9_abc.json"), "Xy-9_abc");
+  for (const other of [
+    "claude-code-hooks.json",
+    "launch-.json",
+    "launch-a.b.json",
+    "launch-x.json.tmp",
+    "config.json",
+  ]) {
+    assert.equal(launchOfSettingsName(other), null, other);
+  }
+  const settings = JSON.parse(
+    sessionSettings(
+      ["/opt/batolin bin/batolin", "hook", "claude-code"],
+      { BATOLIN_CREDENTIAL: "cred-1", CLAUDECODE: "kept-as-given" },
+      ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION"],
+    ),
+  );
   assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "UserPromptSubmit", "Stop"]);
   assert.deepEqual(settings.hooks.Stop, [
     {
@@ -613,7 +649,13 @@ test("hookSettings and its path", () => {
       ],
     },
   ]);
-  assert.throws(() => hookSettings([]));
+  // A session variable the resident process may carry is emptied, unless env sets it.
+  assert.deepEqual(settings.env, {
+    CLAUDECODE: "kept-as-given",
+    CLAUDE_CODE_CHILD_SESSION: "",
+    BATOLIN_CREDENTIAL: "cred-1",
+  });
+  assert.throws(() => sessionSettings([]));
   assert.equal(shellQuote("it's"), `'it'\\''s'`);
   assert.equal(shellQuote("/usr/bin/batolin"), "/usr/bin/batolin");
 });
@@ -667,4 +709,16 @@ test("reconcile: alive, exited and claim candidates", () => {
   assert.ok(r2.candidates.some((c) => c.pid === 88327 && c.seat === "dev"));
   // Nothing owned yet (the adapter restarted): every conventional name is a candidate.
   assert.equal(reconcile([], sessions).candidates.length, 2);
+});
+
+test("commandEnv: the base and account variables only", () => {
+  assert.deepEqual(commandEnv(LAUNCH.start.env), COMMAND_ENV);
+  assert.deepEqual(commandEnv({ SHELL: "/bin/zsh", LC_CTYPE: "C", CLAUDECODE: "1" }), {
+    SHELL: "/bin/zsh",
+    LC_CTYPE: "C",
+  });
+  // An empty account variable means the default: left out, as for the lists and stops.
+  assert.deepEqual(commandEnv({ HOME: "/home/alice", CLAUDE_CONFIG_DIR: "" }), {
+    HOME: "/home/alice",
+  });
 });

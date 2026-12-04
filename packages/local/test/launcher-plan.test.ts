@@ -375,6 +375,17 @@ test("resume the last session when the start is unchanged; afresh if it changed 
     ]),
     launch({ kind: "resume", session_id: last.session_id }, true),
   );
+  // A session recorded without its first launch (before it was kept) starts afresh: a resume
+  // would not reach it with its credential (4.11).
+  assert.deepEqual(
+    only([
+      seat({
+        spec: permanent,
+        history: history({ lastSession: { ...last, first_launch: null }, lastExit: exit }),
+      }),
+    ]),
+    launch({ kind: "fresh" }, true),
+  );
 });
 
 // ---- running instances ----

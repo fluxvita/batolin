@@ -12,8 +12,12 @@ import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
 import { ClaudeCodeAdapter } from "./adapter.ts";
 import { execHost } from "./host.ts";
-import { hookSettingsPath } from "./launch.ts";
-import { connectAdapter, settingsWriter, sweepSettingsTemps } from "./wire.ts";
+import {
+  connectAdapter,
+  removeSharedHooksFile,
+  settingsWriter,
+  sweepSettingsTemps,
+} from "./wire.ts";
 
 /**
  * The batolin CLI as the hook settings run it: node with the CLI entry point of this same
@@ -40,8 +44,10 @@ try {
 
 // Temporary settings files an interrupted write left behind.
 try {
-  const removed = sweepSettingsTemps(home, hookSettingsPath(home));
+  const removed = sweepSettingsTemps(home);
   if (removed > 0) log(`removed ${removed} leftover temporary settings file(s)`);
+  if (removeSharedHooksFile(home))
+    log("removed the shared hook settings file of an earlier version");
 } catch (error) {
   log(`cannot sweep leftover temporary settings files: ${(error as Error).message}`);
 }

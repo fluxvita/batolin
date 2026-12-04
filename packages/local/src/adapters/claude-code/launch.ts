@@ -3,7 +3,8 @@
 //
 // Everything here builds commands and reads their output; nothing is run and no file is written.
 
-import { join } from "node:path";
+import { BASE_VARIABLES } from "../../env.ts";
+import { ACCOUNT_ENV } from "./declaration.ts";
 import type { HostSession } from "./sessions.ts";
 import type { LaunchEvent } from "./types.ts";
 
@@ -21,16 +22,6 @@ export function sessionName(line: string, seat: string): string {
 }
 
 /**
- * Where the hook settings passed with `--settings` live: inside the data directory, which only its
- * owner can enter or change (specification 4.2). Another user who could replace this file could run
- * commands in this user's sessions.
- */
-export function hookSettingsPath(home: string): string {
-  // Directly in the data directory: a subdirectory would need its own checks (4.2).
-  return join(home, "claude-code-hooks.json");
-}
-
-/**
  * The hook events the adapter installs: `UserPromptSubmit` for turn start and `passive` (it fires
  * on prompts from people, socket wake-ups and task notifications alike, §8.2), `Stop` for turn end
  * and the background task list (§8.2, §10.2), `SessionStart` for registration. `PostToolUse` is
@@ -45,10 +36,20 @@ export function shellQuote(arg: string): string {
 }
 
 /**
- * The content of the hook settings file. `hookCommand` is the argv of the hook program; the event
- * name is appended as its last argument.
+ * The content of a session's settings file: the hooks, and the instance's environment (4.11).
+ * `hookCommand` is the argv of the hook program; the event name is appended as its last argument.
+ * `env` is the instance's environment as the local process built it (its credential included):
+ * the host gives a session the environment of whichever command started its resident process, so
+ * only this file's `env` reaches this one session (§12.3). Each name in `cleared` that `env` does
+ * not set is set to the empty string: a session variable the resident process carries from
+ * whoever started it is emptied (the host cannot remove one here).
  */
-export function hookSettings(hookCommand: readonly string[], timeoutSeconds = 10): string {
+export function sessionSettings(
+  hookCommand: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+  cleared: readonly string[] = [],
+  timeoutSeconds = 10,
+): string {
   if (hookCommand.length === 0) throw new Error("the hook command is empty");
   const base = hookCommand.map(shellQuote).join(" ");
   const hooks: Record<string, unknown> = {};
@@ -57,7 +58,27 @@ export function hookSettings(hookCommand: readonly string[], timeoutSeconds = 10
       { hooks: [{ type: "command", command: `${base} ${event}`, timeout: timeoutSeconds }] },
     ];
   }
-  return `${JSON.stringify({ hooks }, null, 2)}\n`;
+  const sessionEnv: Record<string, string> = Object.create(null);
+  for (const name of cleared) sessionEnv[name] = "";
+  for (const [name, value] of Object.entries(env)) sessionEnv[name] = value;
+  return `${JSON.stringify({ hooks, env: { ...sessionEnv } }, null, 2)}\n`;
+}
+
+/**
+ * The environment of the host command itself: the base variables (and `LC_*`) and the account
+ * variables of the instance's environment, nothing else. The account variables choose the
+ * resident process (one per configuration directory); everything else reaches the session only
+ * through its settings file, and a command that happens to start the resident process leaks
+ * nothing more into the sessions it later serves (4.11, §12.3).
+ */
+export function commandEnv(env: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (BASE_VARIABLES.includes(name) || name.startsWith("LC_")) out[name] = value;
+    // An empty account variable means the default (4.14 host_env): left out, as everywhere.
+    else if ((ACCOUNT_ENV as readonly string[]).includes(name) && value !== "") out[name] = value;
+  }
+  return out;
 }
 
 /**
@@ -68,11 +89,13 @@ export function hookSettings(hookCommand: readonly string[], timeoutSeconds = 10
  *
  * Resume: only the executable (`start.argv[0]`) with `--bg --resume <session id>` and the fixed
  * prompt. Any other option makes the host start a copy under a new id instead (§8.4); the name,
- * settings and model carry over from the first start, and so does the environment.
+ * model and settings path carry over from the first start, and the host reads that settings file
+ * again (§12.3).
  *
- * `start.env` is used exactly as given (it already holds the instance credential and the seat's
- * account variables); the adapter's own environment is not merged in. `start.cwd` is the working
- * directory, which is also how the host picks the session's directory (§5a).
+ * The command runs with commandEnv(start.env) only; the rest of `start.env` (the instance
+ * credential, the seat's variables) is in the session's settings file (launch-settings.ts). The
+ * adapter's own environment is not merged in. `start.cwd` is the working directory, which is also
+ * how the host picks the session's directory (§5a).
  */
 export function buildLaunchCommand(event: LaunchEvent, settingsPath: string): HostCommand {
   const { start } = event;
@@ -84,7 +107,7 @@ export function buildLaunchCommand(event: LaunchEvent, settingsPath: string): Ho
       exe,
       args: ["--bg", "--resume", event.resume, ...prompt],
       cwd: start.cwd,
-      env: { ...start.env },
+      env: commandEnv(start.env),
     };
   }
   const args = [
@@ -97,7 +120,7 @@ export function buildLaunchCommand(event: LaunchEvent, settingsPath: string): Ho
   ];
   if (start.permission_mode !== null) args.push("--permission-mode", start.permission_mode);
   args.push(...prompt);
-  return { exe, args, cwd: start.cwd, env: { ...start.env } };
+  return { exe, args, cwd: start.cwd, env: commandEnv(start.env) };
 }
 
 // Short ids. `claude stop` and `claude rm` take the short id that `claude --bg` prints and the

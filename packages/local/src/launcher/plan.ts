@@ -79,7 +79,8 @@ export interface Current {
 /** What has happened to the seat's instances, as the driver records it. */
 export interface History {
   /** The last session batolin launched for this seat, and the start it was launched with. */
-  lastSession: { session_id: string; start: string } | null;
+  /** The seat's last session; `first_launch` null for one recorded before it was kept. */
+  lastSession: { session_id: string; start: string; first_launch?: string | null } | null;
   /**
    * The start fingerprint of the last launch sent for this seat, whether or not it started.
    * "The first start after start changed" is judged against it, so the exception applies once:
@@ -439,9 +440,14 @@ export function plan(input: PlanInput): Plan {
     const spec = seat.spec as SeatSpec;
     const last = seat.history.lastSession;
     // Resume when there is a session and the start did not change since; afresh otherwise, or
-    // when resuming it failed (4.8). A resume counts as a start too.
+    // when resuming it failed (4.8). A resume counts as a start too. A session recorded without
+    // its first launch (before it was kept) starts afresh: the host would read its old settings
+    // file, which the resume's credential never reaches (4.11).
     const mode: LaunchMode =
-      last !== null && last.start === spec.start && seat.history.resumeFailed !== last.session_id
+      last !== null &&
+      last.first_launch !== null &&
+      last.start === spec.start &&
+      seat.history.resumeFailed !== last.session_id
         ? { kind: "resume", session_id: last.session_id }
         : { kind: "fresh" };
     actions.push({ kind: "launch", line: seat.line, seat: seat.name, mode, restart });

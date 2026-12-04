@@ -35,6 +35,7 @@ const launch = (id: string, seat: string, requested: number) => ({
   resumeSession: null,
   start: "fp",
   requested,
+  firstLaunch: id,
 });
 
 // Fails if the migration does not apply over a store as it was before it, or loses its data.
@@ -70,7 +71,7 @@ test("seat state: defaults, round trip, partial updates", (t) => {
   r.updateSeat("default", "dev", {
     failed: { code: "requires_missing", path: "/x" },
     failedAt: T,
-    lastSession: { session_id: "s-1", start: "fp" },
+    lastSession: { session_id: "s-1", start: "fp", first_launch: "L1" },
     lastLaunchStart: "fp2",
     resumeFailed: "s-0",
     lastExit: { at: T, abnormal: false },
@@ -80,7 +81,7 @@ test("seat state: defaults, round trip, partial updates", (t) => {
     paused: true,
     failed: { code: "requires_missing", path: "/x" },
     failedAt: T,
-    lastSession: { session_id: "s-1", start: "fp" },
+    lastSession: { session_id: "s-1", start: "fp", first_launch: "L1" },
     lastLaunchStart: "fp2",
     resumeFailed: "s-0",
     lastExit: { at: T, abnormal: false },
@@ -132,4 +133,52 @@ test("launches: the starts of the last hour; pruning keeps running, pending and 
   assert.equal(r.running("default", "ops", "1.2")?.launch, "running");
   r.markStopping("running");
   assert.equal(r.launch("running")?.stoppedByUs, true);
+});
+
+// Fails if a session that may still be resumed (its resume failed too: it may be resumed later,
+// or still be running), a pending or running launch, or a seat's latest launch that timed out
+// loses its settings file, or one that will not be resumed keeps it: the last session of a seat
+// no longer declared; a failed launch; a timed-out launch that is no longer its seat's latest;
+// an exited one.
+test("live first launches: whose sessions' settings files are kept (4.11)", (t) => {
+  const r = open(t).launcher;
+  const declared = (_line: string, seat: string) => seat !== "gone";
+  r.updateSeat("default", "dev", {
+    lastSession: { session_id: "s-1", start: "fp", first_launch: "F1" },
+  });
+  r.updateSeat("default", "gone", {
+    lastSession: { session_id: "s-2", start: "fp", first_launch: "F2" },
+  });
+  r.updateSeat("default", "broken", {
+    lastSession: { session_id: "s-3", start: "fp", first_launch: "F3" },
+    resumeFailed: "s-3",
+  });
+  r.addLaunch(launch("pending", "a", T));
+  r.addLaunch(launch("running", "b", T));
+  r.settle("running", "started", T, { instance: "1.1", sessionId: "s-4" });
+  r.addLaunch(launch("exited", "c", T));
+  r.settle("exited", "started", T, { instance: "1.2", sessionId: "s-5" });
+  r.markExited("exited", T);
+  r.addLaunch(launch("failed", "d", T));
+  r.settle("failed", "failed", T);
+  r.addLaunch(launch("timed-out-old", "e", T));
+  r.settle("timed-out-old", "timeout", T);
+  r.addLaunch(launch("later", "e", T + 1));
+  r.settle("later", "failed", T + 1);
+  r.addLaunch(launch("timed-out", "f", T));
+  r.settle("timed-out", "timeout", T);
+  r.addLaunch({
+    ...launch("resumed", "g", T),
+    mode: "resume",
+    resumeSession: "s-6",
+    firstLaunch: "G1",
+  });
+  assert.deepEqual([...r.liveFirstLaunches(declared)].sort(), [
+    "F1",
+    "F3",
+    "G1",
+    "pending",
+    "running",
+    "timed-out",
+  ]);
 });

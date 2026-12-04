@@ -151,7 +151,9 @@ class FakeHost implements Host {
     }
     return (this.dirs.get(dir) ?? []).map((s) => ({ ...s }));
   }
-  async version(): Promise<string | null> {
+  readonly versionEnvs: Record<string, string>[] = [];
+  async version(env: Record<string, string>): Promise<string | null> {
+    this.versionEnvs.push(env);
     return "2.1.330";
   }
   writeInbox(options: WriteInboxOptions): Promise<InboxResult> {
@@ -275,7 +277,11 @@ const LAUNCH: LaunchEvent = {
     },
   },
   resume: null,
+  first_launch: "L1",
 };
+
+/** The host commands of a launch run with the base and account variables only (4.11). */
+const LAUNCH_COMMAND_ENV = { HOME: "/home/alice", PATH: "/usr/bin", CLAUDE_CONFIG_DIR: WORK };
 
 // ---- 1. lifecycle ----
 
@@ -882,14 +888,21 @@ test("launch: first start writes the settings, runs the command, reports started
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     await r.link.emit({ event: "launch", ...LAUNCH });
-    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/claude-code-hooks.json");
-    assert.ok(
-      r.settings[0]?.[1].includes(
-        "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
-      ),
+    // The session's own settings file, named by its first launch: the hooks, and the instance's
+    // environment with the session variables a resident process may carry emptied.
+    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/launch-L1.json");
+    const written = JSON.parse(r.settings[0]?.[1] ?? "{}");
+    assert.equal(
+      written.hooks.UserPromptSubmit[0].hooks[0].command,
+      "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
     );
+    assert.equal(written.env.BATOLIN_CREDENTIAL, "c");
+    assert.equal(written.env.CLAUDE_CONFIG_DIR, WORK);
+    assert.equal(written.env.CLAUDECODE, "");
+    assert.equal(written.env.CLAUDE_CODE_CHILD_SESSION, "");
     const bgCmd = host.commands.find((c) => c.args.includes("--bg"));
-    assert.deepEqual(bgCmd?.env, LAUNCH.start.env);
+    assert.ok(bgCmd?.args.includes("/home/alice/.batolin/launch-L1.json"));
+    assert.deepEqual(bgCmd?.env, LAUNCH_COMMAND_ENV);
     assert.equal(bgCmd?.cwd, "/home/alice/project");
     assert.deepEqual(r.link.ops("adapter.started").at(-1)?.params, {
       launch: "L1",
@@ -1022,10 +1035,27 @@ test("launch: resume continues the same session under a new pid", async () => {
   const r = await rig({}, host);
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.2" }));
-    await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
+    const listed = host.listEnvs.length;
+    await r.link.emit({
+      event: "launch",
+      ...LAUNCH,
+      launch: "L2",
+      start: { ...LAUNCH.start, env: { ...LAUNCH.start.env, BATOLIN_CREDENTIAL: "c2" } },
+      resume: S1,
+      first_launch: "L1",
+    });
     const cmd = host.commands.find((c) => c.args.includes("--resume"));
     assert.deepEqual(cmd?.args, ["--bg", "--resume", S1, "--", "You are the dev seat."]);
+    assert.deepEqual(cmd?.env, LAUNCH_COMMAND_ENV);
     assert.deepEqual(r.link.ops("adapter.started").at(-1)?.params["pid"], 90001);
+    // The host reads the settings file of the first start again: the resume rewrites it with
+    // its own launch's environment (its new credential).
+    assert.equal(r.settings.length, 1);
+    assert.equal(r.settings[0]?.[0], "/home/alice/.batolin/launch-L1.json");
+    assert.equal(JSON.parse(r.settings[0]?.[1] ?? "{}").env.BATOLIN_CREDENTIAL, "c2");
+    // Its session lists, too, run with the base and account variables only.
+    assert.ok(host.listEnvs.length > listed);
+    for (const env of host.listEnvs.slice(listed)) assert.deepEqual(env, LAUNCH_COMMAND_ENV);
   } finally {
     await r.done();
   }
@@ -1040,7 +1070,7 @@ test("launch: a resume that started a copy fails and the copy is stopped", async
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /copy/);
     const stop = host.commands.find((c) => c.args[0] === "stop");
     assert.deepEqual(stop?.args, ["stop", S2.slice(0, 8)]);
-    assert.deepEqual(stop?.env, LAUNCH.start.env);
+    assert.deepEqual(stop?.env, LAUNCH_COMMAND_ENV);
   } finally {
     await r.done();
   }
@@ -1054,6 +1084,8 @@ test("launch: resuming a session that is still running is refused without runnin
     await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /still running/);
     assert.equal(host.commands.length, 0);
+    // Its settings file is left alone: the running session would reload it.
+    assert.deepEqual(r.settings, []);
   } finally {
     await r.done();
   }
@@ -1064,7 +1096,20 @@ test("launch: resuming a session that is still running is refused without runnin
 test("stop: runs claude stop with the listed short id under the instance's host_env", async () => {
   const host = new FakeHost();
   host.dirs.set(WORK, [bg(S1, 88327, "default:dev")]);
-  const r = await rig({}, host);
+  // The adapter's own environment carries more than the base variables: none of it reaches a
+  // host command, which might start the resident process (4.11).
+  const r = await rig(
+    {
+      env: {
+        ...BASE_ENV,
+        LC_ALL: "C",
+        CLAUDECODE: "1",
+        EXAMPLE_PROXY: "http://proxy.example:8080",
+        CLAUDE_CONFIG_DIR: "/home/alice/.claude-other",
+      },
+    },
+    host,
+  );
   try {
     const work = { ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } };
     await r.link.emit({
@@ -1075,7 +1120,15 @@ test("stop: runs claude stop with the listed short id under the instance's host_
     await r.link.emit({ event: "stop", ...work });
     const stop = host.commands.find((c) => c.args[0] === "stop");
     assert.deepEqual(stop?.args, ["stop", "37e39487"]);
-    assert.deepEqual(stop?.env, { ...BASE_ENV, CLAUDE_CONFIG_DIR: WORK });
+    assert.deepEqual(stop?.env, { ...BASE_ENV, LC_ALL: "C", CLAUDE_CONFIG_DIR: WORK });
+    // The version probe too: the default account, the base variables only.
+    assert.deepEqual(host.versionEnvs.at(-1), { ...BASE_ENV, LC_ALL: "C" });
+    // Its lists of the default environment carry no account variable at all.
+    assert.ok(host.listEnvs.some((e) => e["CLAUDE_CONFIG_DIR"] === undefined));
+    for (const e of host.listEnvs) {
+      assert.equal(e["CLAUDECODE"], undefined);
+      assert.equal(e["EXAMPLE_PROXY"], undefined);
+    }
     await r.adapter.scanOnce();
     assert.equal(r.link.ops("adapter.exited").length, 1, "the next scan reports it exited");
   } finally {

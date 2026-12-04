@@ -25,17 +25,18 @@ import { parseHookInput } from "../src/adapters/claude-code/hook/input.ts";
 import { TAKE_MAX_BYTES } from "../src/adapters/claude-code/hook/output.ts";
 import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
 import { execHost } from "../src/adapters/claude-code/host.ts";
-import { hookSettingsPath } from "../src/adapters/claude-code/launch.ts";
 import { type AdapterHello, RequestError } from "../src/adapters/claude-code/link.ts";
 import {
   clientExchange,
   connectAdapter,
+  removeSharedHooksFile,
   settingsWriter,
   sweepSettingsTemps,
 } from "../src/adapters/claude-code/wire.ts";
 import { LocalUnavailable } from "../src/client.ts";
 import { UnsafeFileError } from "../src/files.ts";
 import { HOME_ENV } from "../src/home.ts";
+import { launchSettingsPath } from "../src/launch-settings.ts";
 import type { RequestHandler } from "../src/local/connections.ts";
 import { identity, inProcess, removeTree, Sandbox, until } from "./helpers.ts";
 
@@ -387,19 +388,19 @@ function tempHome(t: { after: (fn: () => void) => void }): string {
 
 test("the settings file is written into the data directory, ours, mode 0600, one link", async (t) => {
   const home = tempHome(t);
-  const path = hookSettingsPath(home);
+  const path = launchSettingsPath(home, "L1");
   await settingsWriter(home)(path, "{}\n");
   const st = statSync(path);
   assert.equal(readFileSync(path, "utf8"), "{}\n");
   assert.equal(st.mode & 0o777, 0o600);
   assert.equal(st.uid, process.geteuid?.());
   assert.equal(st.nlink, 1);
-  assert.deepEqual(readdirSync(home), ["claude-code-hooks.json"], "no temporary file left");
+  assert.deepEqual(readdirSync(home), ["launch-L1.json"], "no temporary file left");
 });
 
 test("the settings file: same content is left alone; new content replaces it atomically", async (t) => {
   const home = tempHome(t);
-  const path = hookSettingsPath(home);
+  const path = launchSettingsPath(home, "L1");
   const write = settingsWriter(home);
   await write(path, "a\n");
   const ino = statSync(path).ino;
@@ -408,13 +409,13 @@ test("the settings file: same content is left alone; new content replaces it ato
   await write(path, "b\n");
   assert.equal(readFileSync(path, "utf8"), "b\n");
   assert.notEqual(statSync(path).ino, ino, "replaced by rename, not rewritten in place");
-  assert.deepEqual(readdirSync(home), ["claude-code-hooks.json"]);
+  assert.deepEqual(readdirSync(home), ["launch-L1.json"]);
 });
 
 test("the settings file: a symbolic link or a second hard link there is replaced, its target untouched", async (t) => {
   const home = tempHome(t);
   const outside = tempHome(t);
-  const path = hookSettingsPath(home);
+  const path = launchSettingsPath(home, "L1");
   const target = join(outside, "target");
   writeFileSync(target, "keep\n");
   symlinkSync(target, path);
@@ -438,13 +439,13 @@ test("the settings file is refused outside the data directory, and in an unsafe 
   const open = tempHome(t);
   const { chmodSync } = await import("node:fs");
   chmodSync(open, 0o755);
-  await assert.rejects(settingsWriter(open)(hookSettingsPath(open), "{}"));
+  await assert.rejects(settingsWriter(open)(launchSettingsPath(open, "L1"), "{}"));
   assert.deepEqual(readdirSync(open), []);
 });
 
 test("a FIFO at the settings path neither blocks the event loop nor survives the write (needs O_NONBLOCK in openOwnFile)", async (t) => {
   const home = tempHome(t);
-  const path = hookSettingsPath(home);
+  const path = launchSettingsPath(home, "L1");
   execFileSync("mkfifo", [path]);
   // In a child: a blocking open would freeze the whole process, test runner included.
   const wire = fileURLToPath(new URL("../src/adapters/claude-code/wire.ts", import.meta.url));
@@ -468,17 +469,34 @@ test("a FIFO at the settings path neither blocks the event loop nor survives the
   if (out.startsWith("written")) assert.equal(statSync(path).isFile(), true);
 });
 
-test("leftover temporary settings files are swept: only matching names, only regular files", async (t) => {
+test("leftover temporary settings files are swept: only sessions' names, only regular files", async (t) => {
   const home = tempHome(t);
-  const path = hookSettingsPath(home);
-  writeFileSync(join(home, ".claude-code-hooks.json.4242.0123456789ab.tmp"), "x");
-  writeFileSync(join(home, ".claude-code-hooks.json.notes.tmp"), "x");
-  mkdirSync(join(home, ".claude-code-hooks.json.4243.0123456789ac.tmp"));
-  assert.equal(sweepSettingsTemps(home, path), 1);
+  writeFileSync(join(home, ".launch-L1.json.4242.0123456789ab.tmp"), "x");
+  writeFileSync(join(home, ".launch-L2.json.4242.0123456789ab.tmp"), "x");
+  writeFileSync(join(home, ".launch-L1.json.notes.tmp"), "x");
+  writeFileSync(join(home, ".config.json.4242.0123456789ab.tmp"), "x");
+  writeFileSync(join(home, "launch-L3.json"), "{}");
+  mkdirSync(join(home, ".launch-L4.json.4243.0123456789ac.tmp"));
+  assert.equal(sweepSettingsTemps(home), 2);
   assert.deepEqual(readdirSync(home).sort(), [
-    ".claude-code-hooks.json.4243.0123456789ac.tmp",
-    ".claude-code-hooks.json.notes.tmp",
+    ".config.json.4242.0123456789ab.tmp",
+    ".launch-L1.json.notes.tmp",
+    ".launch-L4.json.4243.0123456789ac.tmp",
+    "launch-L3.json",
   ]);
+});
+
+test("the shared hook settings file of earlier versions is removed: ours only", (t) => {
+  const home = tempHome(t);
+  const outside = tempHome(t);
+  assert.equal(removeSharedHooksFile(home), false, "not there");
+  writeFileSync(join(home, "claude-code-hooks.json"), "{}");
+  assert.equal(removeSharedHooksFile(home), true);
+  assert.deepEqual(readdirSync(home), []);
+  writeFileSync(join(outside, "target"), "keep");
+  symlinkSync(join(outside, "target"), join(home, "claude-code-hooks.json"));
+  assert.equal(removeSharedHooksFile(home), false, "a link is left alone");
+  assert.equal(readFileSync(join(outside, "target"), "utf8"), "keep");
 });
 
 test("`claude --version` gives up after its own short timeout", async (t) => {

@@ -14,7 +14,7 @@ import {
 } from "../src/adapters/claude-code/hook/output.ts";
 import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
 import { type HookDeps, type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
-import { hookSettings } from "../src/adapters/claude-code/launch.ts";
+import { sessionSettings } from "../src/adapters/claude-code/launch.ts";
 import { VERSION } from "../src/version.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
@@ -364,9 +364,9 @@ test("Stop and SessionStart print nothing", async () => {
   );
 });
 
-test("hookCommand plugs into hookSettings", () => {
+test("hookCommand plugs into sessionSettings", () => {
   const settings = JSON.parse(
-    hookSettings(hookCommand(["/usr/local/bin/node", "/opt/batolin/cli.js"])),
+    sessionSettings(hookCommand(["/usr/local/bin/node", "/opt/batolin/cli.js"])),
   );
   assert.equal(
     settings.hooks.UserPromptSubmit[0].hooks[0].command,

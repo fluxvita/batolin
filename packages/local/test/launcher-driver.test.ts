@@ -97,7 +97,7 @@ class FakeCredentials implements LaunchCredentials {
     const launch = `L${++this.n}`;
     this.launches.set(launch, { line, seat, resume: resume?.sessionId ?? null, state: "pending" });
     this.latest.set(k, launch);
-    return { credential: resume === null ? `bt1.secret${this.n}` : null, launch };
+    return { credential: `bt1.secret${this.n}`, launch };
   }
   bindStarted(launch: string, started: { sessionId: string }) {
     const l = this.launches.get(launch);
@@ -273,8 +273,8 @@ test("a crash: abnormal exit, backoff, then a resume counted as a restart", (t) 
   assert.equal(ev.resume, "s-1");
   assert.equal(
     ev.start.env["BATOLIN_CREDENTIAL"],
-    undefined,
-    "a resume keeps the session's credential",
+    "bt1.secret2",
+    "a resume passes its new credential (through the session's settings file)",
   );
   assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 1);
   assert.deepEqual(
@@ -284,6 +284,39 @@ test("a crash: abnormal exit, backoff, then a resume counted as a restart", (t) 
       ["exited", "instance 1.1 exited without batolin stopping it"],
     ],
   );
+});
+
+// Fails if a launch does not name the session's first launch (4.14 `first_launch`): itself for a
+// fresh start, the session's first start for every resume of it, also after a restart of the
+// local process; or a fresh start after a failed resume names the old session's.
+test("first_launch: itself for a fresh start, the first start for each resume", (t) => {
+  const w = world(t, ONE);
+  let l = w.launcher();
+  const first = w.adapters.last();
+  assert.equal(first.first_launch, first.launch);
+  startLast(w, l);
+  l.exited({ line: "default", seat: "dev", instance: "1.1" });
+  afterBackoff(w, l);
+  const resume1 = w.adapters.last();
+  assert.equal(resume1.resume, "s-1");
+  assert.equal(resume1.first_launch, first.launch);
+  assert.notEqual(resume1.launch, first.launch);
+  const second = startLast(w, l);
+  assert.equal(w.store.launcher.seat("default", "dev").lastSession?.first_launch, first.launch);
+  // The local process restarts: the first launch is read back with the seat.
+  l.stop();
+  l = w.launcher();
+  l.exited({ line: "default", seat: "dev", instance: second.instance });
+  afterBackoff(w, l);
+  const resume2 = w.adapters.last();
+  assert.equal(resume2.resume, "s-1");
+  assert.equal(resume2.first_launch, first.launch);
+  // The resume fails: the next launch starts afresh and names itself.
+  l.failed({ launch: resume2.launch, reason: "no such session" });
+  if (l.reason("default", "dev")?.code === "backoff") afterBackoff(w, l);
+  const fresh = w.adapters.last();
+  assert.equal(fresh.resume, null);
+  assert.equal(fresh.first_launch, fresh.launch);
 });
 
 /** Crashes the seat's instance right after every start, `n` times. */
@@ -717,8 +750,8 @@ test("degraded launcher_starts is written once while the hour stays full", (t) =
 
 // Fails if the driver does not work with the identities' real launch credentials:
 // the credential put in the environment must verify for the seat, started must bind the
-// instance to the session, a resume must carry no credential, and a superseded launch must not
-// start.
+// instance to the session, a resume must carry a new credential while the session's stays
+// valid, and a superseded launch must not start.
 test("with the real launch credentials of the identities", (t) => {
   const w = world(t, { ...ONE, launcher: { launch_timeout_seconds: 5 } });
   const ids = w.store.identities;
@@ -739,8 +772,10 @@ test("with the real launch credentials of the identities", (t) => {
   afterBackoff(w, l);
   const resume = w.adapters.last();
   assert.equal(resume.resume, "s-1");
-  assert.equal(resume.start.env["BATOLIN_CREDENTIAL"], undefined);
-  assert.ok(ids.verifyCredential(credential), "the session keeps its credential");
+  const resumeCredential = resume.start.env["BATOLIN_CREDENTIAL"] ?? "";
+  assert.notEqual(resumeCredential, credential);
+  assert.ok(ids.verifyCredential(resumeCredential), "the resume's credential is valid");
+  assert.ok(ids.verifyCredential(credential), "the session keeps its credential meanwhile");
 
   // The resume never answers; the next launch supersedes it, and its late started is refused.
   w.clock.advance(5_000);

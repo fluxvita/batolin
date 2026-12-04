@@ -13,8 +13,11 @@ export interface LauncherSeat {
   paused: boolean;
   failed: Reason | null;
   failedAt: number | null;
-  /** The last session launched for the seat, with the start fingerprint it was launched with. */
-  lastSession: { session_id: string; start: string } | null;
+  /**
+   * The last session launched for the seat, with the start fingerprint it was launched with and
+   * its first launch (null for a session recorded before that was kept).
+   */
+  lastSession: { session_id: string; start: string; first_launch: string | null } | null;
   /** The start fingerprint of the last launch sent, whether or not it started. */
   lastLaunchStart: string | null;
   /** A resume of this session failed: the next launch starts afresh. */
@@ -44,6 +47,8 @@ export interface LaunchRow {
   mode: "fresh" | "resume";
   /** The session a resume was asked to continue. */
   resumeSession: string | null;
+  /** The launch that first started its session (null for a launch recorded before it was kept). */
+  firstLaunch: string | null;
   /** The start fingerprint it was launched with. */
   start: string;
   requested: number;
@@ -68,6 +73,7 @@ function toLaunch(r: Row): LaunchRow {
     kind: r["kind"] as string,
     mode: r["mode"] as "fresh" | "resume",
     resumeSession: r["resume_session"] as string | null,
+    firstLaunch: (r["first_launch"] as string | null) ?? null,
     start: r["start"] as string,
     requested: r["requested"] as number,
     result: r["result"] as LaunchResult,
@@ -99,7 +105,11 @@ export class LauncherRecords {
       lastSession:
         r["last_session_id"] === null
           ? null
-          : { session_id: r["last_session_id"] as string, start: r["last_start"] as string },
+          : {
+              session_id: r["last_session_id"] as string,
+              start: r["last_start"] as string,
+              first_launch: r["last_session_first_launch"] as string | null,
+            },
       lastLaunchStart: r["last_launch_start"] as string | null,
       resumeFailed: r["resume_failed"] as string | null,
       lastExit:
@@ -115,14 +125,16 @@ export class LauncherRecords {
     this.db
       .prepare(
         `INSERT INTO launcher_seats (line, name, paused, failed_json, failed_at, last_session_id,
-           last_start, last_launch_start, resume_failed, last_exit_at, last_exit_abnormal)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           last_start, last_launch_start, resume_failed, last_exit_at, last_exit_abnormal,
+           last_session_first_launch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (line, name) DO UPDATE SET paused = excluded.paused,
            failed_json = excluded.failed_json, failed_at = excluded.failed_at,
            last_session_id = excluded.last_session_id, last_start = excluded.last_start,
            last_launch_start = excluded.last_launch_start,
            resume_failed = excluded.resume_failed, last_exit_at = excluded.last_exit_at,
-           last_exit_abnormal = excluded.last_exit_abnormal`,
+           last_exit_abnormal = excluded.last_exit_abnormal,
+           last_session_first_launch = excluded.last_session_first_launch`,
       )
       .run(
         line,
@@ -136,6 +148,7 @@ export class LauncherRecords {
         s.resumeFailed,
         s.lastExit?.at ?? null,
         s.lastExit === null ? null : s.lastExit.abnormal ? 1 : 0,
+        s.lastSession?.first_launch ?? null,
       );
   }
 
@@ -172,13 +185,55 @@ export class LauncherRecords {
     resumeSession: string | null;
     start: string;
     requested: number;
+    firstLaunch: string;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO launcher_launches (launch, line, name, kind, mode, resume_session, start, requested)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO launcher_launches (launch, line, name, kind, mode, resume_session, start,
+           requested, first_launch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(l.launch, l.line, l.seat, l.kind, l.mode, l.resumeSession, l.start, l.requested);
+      .run(
+        l.launch,
+        l.line,
+        l.seat,
+        l.kind,
+        l.mode,
+        l.resumeSession,
+        l.start,
+        l.requested,
+        l.firstLaunch,
+      );
+  }
+
+  /**
+   * The first launches of the sessions whose settings files are kept (4.11): the last session
+   * of each seat `declared` says is still declared, also when resuming it failed (it may be
+   * resumed later, or be running still); every launch not settled, or started and not exited;
+   * and each seat's latest launch if it timed out or was cut short (an adapter may still claim
+   * what it started, 4.14).
+   */
+  liveFirstLaunches(declared: (line: string, seat: string) => boolean): Set<string> {
+    const live = new Set<string>();
+    const seats = this.db
+      .prepare(
+        `SELECT line, name, last_session_first_launch AS f FROM launcher_seats
+           WHERE last_session_first_launch IS NOT NULL`,
+      )
+      .all() as { line: string; name: string; f: string }[];
+    for (const r of seats) if (declared(r.line, r.name)) live.add(r.f);
+    const launches = this.db
+      .prepare(
+        `SELECT COALESCE(first_launch, launch) AS f FROM launcher_launches AS l
+           WHERE result = 'pending'
+              OR (result = 'started' AND exited_at IS NULL)
+              OR (result IN ('timeout', 'adapter_gone')
+                  AND requested = (SELECT MAX(requested) FROM launcher_launches AS m
+                                   WHERE m.line = l.line AND m.name = l.name))`,
+      )
+      .all() as { f: string }[];
+    for (const r of launches) live.add(r.f);
+    return live;
   }
 
   launch(id: string): LaunchRow | null {

@@ -497,6 +497,7 @@ export class Identities {
     kind: "seat" | "source",
     line: string,
     name: string,
+    revokeEarlier = true,
   ): { credential: string; id: string; revoked: string[]; superseded: string[] } {
     const ts = this.ts();
     const id = randomBytes(9).toString("base64url");
@@ -508,18 +509,22 @@ export class Identities {
         )
         .run(line, name, ts);
     }
-    const revoked = (
+    const revoked = revokeEarlier
+      ? (
+          this.db
+            .prepare(
+              "SELECT id FROM credentials WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
+            )
+            .all(kind, line, name) as { id: string }[]
+        ).map((r) => r.id)
+      : [];
+    if (revokeEarlier) {
       this.db
         .prepare(
-          "SELECT id FROM credentials WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
+          "UPDATE credentials SET revoked = ? WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
         )
-        .all(kind, line, name) as { id: string }[]
-    ).map((r) => r.id);
-    this.db
-      .prepare(
-        "UPDATE credentials SET revoked = ? WHERE kind = ? AND line = ? AND name = ? AND revoked IS NULL",
-      )
-      .run(ts, kind, line, name);
+        .run(ts, kind, line, name);
+    }
     this.db
       .prepare(
         "INSERT INTO credentials (id, hash, kind, line, name, created) VALUES (?, ?, ?, ?, ?, ?)",
@@ -547,6 +552,14 @@ export class Identities {
       this.db
         .prepare(
           "UPDATE launches SET state = 'superseded', reason = 'superseded', settled = ? WHERE id = ?",
+        )
+        .run(ts, l);
+      // A launch superseded never binds: the credential issued for it goes. A session a superseded
+      // resume would have continued keeps the one it had (4.2 item 1).
+      this.db
+        .prepare(
+          `UPDATE credentials SET revoked = ? WHERE revoked IS NULL AND id =
+             (SELECT credential_id FROM launches WHERE id = ?)`,
         )
         .run(ts, l);
     }
@@ -594,21 +607,21 @@ export class Identities {
   // ---- launches (4.8, 4.14): the launcher issues, adapters report, held hellos wait ----
 
   /**
-   * Prepares a launch of a declared seat and returns its handle. A fresh start (or a restart)
-   * issues a new credential, revoking the seat's earlier ones, to be put in `start.env`. A
-   * resume returns no credential: the host resumes the session with the environment of its
-   * first launch (4.2 item 1), so the credential already bound to that session stays; the
-   * resumed session must be the seat's current one. Until the launch settles, a hello carrying
-   * its credential is held (4.14).
+   * Prepares a launch of a declared seat and returns its handle and a new credential, to be put
+   * in `start.env`. A fresh start (or a restart) revokes the seat's earlier credentials. A resume
+   * (of the seat's current session) keeps them until the resumed run is bound (bindStarted):
+   * its credential reaches that run through the session's settings file, which the host reads
+   * again (4.2 item 1, 4.11), and a resume that does not happen revokes only its own. Until the
+   * launch settles, a hello carrying its credential is held (4.14).
    */
   issueLaunchCredential(
     line: string,
     seat: string,
     resume: { sessionId: string } | null,
-  ): { credential: string | null; launch: string; revoked: string[] } {
+  ): { credential: string; launch: string; revoked: string[] } {
     const ts = this.ts();
     const launch = randomBytes(9).toString("base64url");
-    let credential: string | null = null;
+    let credential = "";
     let revoked: string[] = [];
     const superseded: string[] = [];
     // The seat, the credential (and the revocations) and the launch: all or nothing.
@@ -620,30 +633,19 @@ export class Identities {
            ON CONFLICT (line, name) DO UPDATE SET registered_by = 'declared'`,
         )
         .run(line, seat, ts);
-      let credentialId: string;
-      if (resume === null) {
-        const issued = this.issueCredentialIn("seat", line, seat);
-        credential = issued.credential;
-        credentialId = issued.id;
-        revoked = issued.revoked;
-        superseded.push(...issued.superseded);
-      } else {
+      if (resume !== null) {
         const current = this.seat(line, seat)?.instance;
         if (current?.sessionId !== resume.sessionId) {
           throw new Error(
             `cannot resume ${resume.sessionId}: it is not the current session of ${seat}`,
           );
         }
-        const row = this.db
-          .prepare(
-            `SELECT id FROM credentials WHERE kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL
-             ORDER BY created DESC LIMIT 1`,
-          )
-          .get(line, seat) as { id: string } | undefined;
-        if (row === undefined)
-          throw new Error(`cannot resume ${resume.sessionId}: ${seat} has no credential`);
-        credentialId = row.id;
       }
+      const issued = this.issueCredentialIn("seat", line, seat, resume === null);
+      credential = issued.credential;
+      const credentialId = issued.id;
+      revoked = issued.revoked;
+      superseded.push(...issued.superseded);
       // Only the latest launch of a seat may start (or be claimed later): earlier ones still
       // waiting are superseded.
       superseded.push(...this.supersede("line = ? AND seat = ?", [line, seat], ts));
@@ -748,13 +750,22 @@ export class Identities {
     this.db
       .prepare("UPDATE launches SET state = 'started', instance_seq = ?, settled = ? WHERE id = ?")
       .run(instance.seq, this.ts(), launch);
+    if (l.resumeSession !== null) {
+      // The resumed run is bound: the seat's earlier credentials go (4.2 item 1).
+      this.db
+        .prepare(
+          `UPDATE credentials SET revoked = ?
+           WHERE kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL AND id <> ?`,
+        )
+        .run(this.ts(), l.line, l.seat, l.credentialId);
+    }
     this.settle(launch, "started");
     return { instance: instance.instance };
   }
 
   /**
-   * The launch did not start. `failed` (the adapter knows it did not) revokes a fresh start's
-   * credential; a resume's credential belongs to the session, not to this launch, and stays.
+   * The launch did not start. `failed` (the adapter knows it did not) revokes the credential
+   * issued for it; for a resume, the session keeps the credential it had.
    * `timeout` and `adapter_gone` leave the launch orphaned without revoking anything: the
    * instance may still have come up, and an adapter claiming it later binds this launch
    * (orphanedLaunch, 4.14). Held hellos are refused. Settling a settled launch does nothing.
@@ -764,11 +775,9 @@ export class Identities {
     if (l === null || l.state !== "pending") return;
     const ts = this.ts();
     if (reason === "failed") {
-      if (l.resumeSession === null) {
-        this.db
-          .prepare("UPDATE credentials SET revoked = ? WHERE id = ? AND revoked IS NULL")
-          .run(ts, l.credentialId);
-      }
+      this.db
+        .prepare("UPDATE credentials SET revoked = ? WHERE id = ? AND revoked IS NULL")
+        .run(ts, l.credentialId);
       this.db
         .prepare("UPDATE launches SET state = 'failed', reason = ?, settled = ? WHERE id = ?")
         .run(reason, ts, launch);

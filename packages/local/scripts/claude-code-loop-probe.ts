@@ -95,6 +95,7 @@ try {
       env: base,
     },
     resume: null,
+    first_launch: "L1",
   });
   const started = requests.find((r) => r.op === "adapter.started");
   check(started !== undefined, `adapter.started ${JSON.stringify(started?.params)}`);

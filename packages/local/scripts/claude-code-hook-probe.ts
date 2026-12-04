@@ -19,9 +19,9 @@ import {
   buildLaunchCommand,
   findStarted,
   type HostCommand,
-  hookSettings,
   parseBackgroundOutput,
   planStop,
+  sessionSettings,
   stillRunning,
 } from "../src/adapters/claude-code/launch.ts";
 import { type HostSession, listSessions, runHost } from "../src/adapters/claude-code/sessions.ts";
@@ -94,7 +94,6 @@ const fake = await startFakeLocal(socket, {
 });
 const settingsPath = join(dir, "settings.json");
 const entry = new URL("./hook-entry.ts", import.meta.url).pathname;
-writeFileSync(settingsPath, hookSettings(hookCommand([process.execPath, entry])));
 const line = `batolin-probe-adapter-${tag}`;
 const env = {
   ...base,
@@ -104,6 +103,8 @@ const env = {
   BATOLIN_SOCKET: socket,
   BATOLIN_CREDENTIAL: "probe-credential",
 };
+// The session's settings: its hooks and its environment, as the adapter writes them (4.11).
+writeFileSync(settingsPath, sessionSettings(hookCommand([process.execPath, entry]), env));
 
 let started: { session_id: string; pid: number; short: string } | null = null;
 try {
@@ -121,6 +122,7 @@ try {
           env,
         },
         resume: null,
+        first_launch: "L1",
       },
       settingsPath,
     ),

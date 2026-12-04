@@ -271,6 +271,16 @@ const INSTANCE_PUSH = `
   );
 `;
 
+/**
+ * The first launch of each session (4.14 launch `first_launch`), which names its settings file
+ * (4.11): with each launch, and with the seat's last session, since launch rows are pruned and a
+ * resume names it.
+ */
+const LAST_SESSION_FIRST_LAUNCH = `
+  ALTER TABLE launcher_seats ADD COLUMN last_session_first_launch TEXT;
+  ALTER TABLE launcher_launches ADD COLUMN first_launch TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -395,6 +405,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCH_DETACHED,
   ADAPTER_DECLARATIONS,
   INSTANCE_PUSH,
+  LAST_SESSION_FIRST_LAUNCH,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

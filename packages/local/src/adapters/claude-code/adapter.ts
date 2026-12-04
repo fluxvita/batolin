@@ -23,18 +23,20 @@
 // and was listed successfully; until it is known (it is learned once the session shows up in a
 // list) the instance is neither reported exited nor stopped, and a log line says so.
 
-import { ACCOUNT_ENV, declaration } from "./declaration.ts";
+import { BASE_VARIABLES } from "../../env.ts";
+import { launchSettingsPath } from "../../launch-settings.ts";
+import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
 import {
   buildLaunchCommand,
+  commandEnv,
   findStarted,
-  hookSettings,
-  hookSettingsPath,
   parseBackgroundOutput,
   planStop,
   resumeOutcome,
   sessionName,
+  sessionSettings,
   stillRunning,
 } from "./launch.ts";
 import type {
@@ -54,7 +56,7 @@ export interface AdapterOptions {
   connect: Connect;
   host: Host;
   writeSettings: WriteSettings;
-  /** The data directory; the hook settings file goes in it (4.2). */
+  /** The data directory; the sessions' settings files go in it (4.2). */
   home: string;
   /** The absolute argv of the batolin CLI, for the hook command (hook/command.ts). */
   batolinArgv: string[];
@@ -163,13 +165,17 @@ export class ClaudeCodeAdapter {
   }
 
   /**
-   * The environment of a host command for an account environment: the adapter's own, with the
-   * account variables replaced by the instance's (an empty value means the default).
+   * The environment of a host command for an account environment (4.11): the base variables of
+   * the adapter's own environment and the account variables of `hostEnv` (an empty value means
+   * the default), nothing else. A command that starts the host's resident process passes its
+   * environment on to every session it later serves.
    */
   private envFor(hostEnv: HostEnv): Record<string, string> {
-    const env = { ...this.o.env };
+    const env: Record<string, string> = {};
+    for (const [name, value] of Object.entries(this.o.env)) {
+      if (BASE_VARIABLES.includes(name) || name.startsWith("LC_")) env[name] = value;
+    }
     for (const name of ACCOUNT_ENV) {
-      delete env[name];
       const value = hostEnv[name];
       if (value) env[name] = value;
     }
@@ -208,7 +214,7 @@ export class ClaudeCodeAdapter {
   /** Runs until stop(): connects, attaches, and reconnects with backoff. */
   async run(): Promise<void> {
     try {
-      this.hostVersion = await this.o.host.version(this.o.env);
+      this.hostVersion = await this.o.host.version(this.envFor({}));
     } catch (error) {
       this.o.log(`cannot read the host version, turn is not offered: ${(error as Error).message}`);
     }
@@ -666,24 +672,39 @@ export class ClaudeCodeAdapter {
     const deadline = this.o.now() + this.o.launchBudgetMs;
     const exe = event.start.argv[0];
     if (!exe) return { ok: false, reason: "start.argv is empty" };
-    const path = hookSettingsPath(this.o.home);
+    let path: string;
     try {
-      await this.o.writeSettings(path, hookSettings(hookCommand(this.o.batolinArgv)));
+      path = launchSettingsPath(this.o.home, event.first_launch);
     } catch (error) {
-      return { ok: false, reason: `cannot write the hook settings: ${(error as Error).message}` };
+      return { ok: false, reason: (error as Error).message };
     }
-
     if (event.resume !== null) {
-      // Resuming a session that is still running starts a copy (§8.4); refuse instead.
+      // Resuming a session that is still running starts a copy (§8.4); refuse instead, before
+      // its settings file is touched: a running session reloads it.
       let current: HostSession[];
       try {
-        current = await this.o.host.list(event.start.env);
+        current = await this.o.host.list(commandEnv(event.start.env));
       } catch (error) {
         return { ok: false, reason: `session list: ${(error as Error).message}` };
       }
       if (stillRunning(current, event.resume)) {
         return { ok: false, reason: "the session to resume is still running" };
       }
+    }
+    // The session's own settings, from this launch (4.11): its hooks, and its environment with
+    // this launch's credential. A resume rewrites the first start's file, which the host reads
+    // again from the same path (§12.3). The local process removes the file once the session
+    // will not be resumed.
+    try {
+      await this.o.writeSettings(
+        path,
+        sessionSettings(hookCommand(this.o.batolinArgv), event.start.env, SESSION_ONLY_ENV),
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `cannot write the session settings: ${(error as Error).message}`,
+      };
     }
 
     let output: string;
@@ -698,7 +719,7 @@ export class ClaudeCodeAdapter {
     for (;;) {
       let sessions: HostSession[] = [];
       try {
-        sessions = await this.o.host.list(event.start.env);
+        sessions = await this.o.host.list(commandEnv(event.start.env));
       } catch (error) {
         this.o.log(`launch ${event.seat}: session list: ${(error as Error).message}`);
       }
@@ -736,7 +757,7 @@ export class ClaudeCodeAdapter {
       sessions,
       { session_id: copy.sessionId, pid: copy.pid },
       exe,
-      event.start.env,
+      commandEnv(event.start.env),
       event.start.cwd,
     );
     if (!plan.ok) {

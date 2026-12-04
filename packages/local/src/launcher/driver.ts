@@ -40,6 +40,8 @@ export interface LaunchEvent {
   };
   /** The session to resume, or null for a fresh start. */
   resume: string | null;
+  /** The launch that first started this session (4.14): this one for a fresh start. */
+  first_launch: string;
 }
 
 /** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
@@ -102,15 +104,14 @@ export interface AdapterListener {
 /** The identities' launch credentials (store.identities). */
 export interface LaunchCredentials {
   /**
-   * A fresh start returns a new credential (the seat's earlier ones are revoked); a resume
-   * returns none, the session keeps the one bound to it, and throws unless the session is the
-   * seat's current one.
+   * Returns a new credential: a fresh start revokes the seat's earlier ones, a resume once the
+   * resumed run is bound. A resume throws unless the session is the seat's current one.
    */
   issueLaunchCredential(
     line: string,
     seat: string,
     resume: { sessionId: string } | null,
-  ): { credential: string | null; launch: string };
+  ): { credential: string; launch: string };
   /**
    * Creates the instance and binds the credential. Idempotent for a launch already started.
    * Throws when the launch failed, its credential was revoked, or it is not the seat's latest
@@ -372,8 +373,13 @@ export class Launcher implements AdapterListener {
       instance: bound.instance,
       sessionId: report.session_id,
     });
+    // The session's first launch, as the launch event named it.
     this.o.records.updateSeat(l.line, l.seat, {
-      lastSession: { session_id: report.session_id, start: l.start },
+      lastSession: {
+        session_id: report.session_id,
+        start: l.start,
+        first_launch: l.firstLaunch ?? l.launch,
+      },
       resumeFailed: null,
       lastExit: null,
     });
@@ -685,7 +691,7 @@ export class Launcher implements AdapterListener {
     const start = d.start as NonNullable<DeclaredSeat["start"]>;
     const fingerprint = startFingerprint(d.kind, start);
     const resume = a.mode.kind === "resume" ? a.mode.session_id : null;
-    let issued: { credential: string | null; launch: string };
+    let issued: { credential: string; launch: string };
     try {
       issued = this.o.credentials.issueLaunchCredential(
         d.line,
@@ -708,13 +714,17 @@ export class Launcher implements AdapterListener {
         line: d.line,
         seat: d.name,
         socket: this.o.socket,
-        credential: issued.credential ?? "",
+        credential: issued.credential,
       },
       this.o.sessionOnlyEnv?.() ?? [],
     );
-    // A resume runs with the environment of the session's first launch (4.11): the credential
-    // bound to that session stays, and none is passed.
-    if (issued.credential === null) delete env["BATOLIN_CREDENTIAL"];
+    // A resume names the session's first launch, under which the adapter keeps its settings; a
+    // session recorded without one is named by this launch.
+    const last = this.o.records.seat(d.line, d.name).lastSession;
+    const firstLaunch =
+      resume !== null && last?.session_id === resume
+        ? (last.first_launch ?? issued.launch)
+        : issued.launch;
     this.o.records.addLaunch({
       launch: issued.launch,
       line: d.line,
@@ -724,6 +734,7 @@ export class Launcher implements AdapterListener {
       resumeSession: resume,
       start: fingerprint,
       requested: now,
+      firstLaunch,
     });
     if (a.restart) this.o.records.addRestart(d.line, d.name, now);
     // The start of the last launch sent, started or not: the exception for the first start after
@@ -747,6 +758,7 @@ export class Launcher implements AdapterListener {
         env,
       },
       resume,
+      first_launch: firstLaunch,
     });
   }
 

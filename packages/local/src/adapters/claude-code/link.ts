@@ -75,7 +75,7 @@ export interface Host {
 }
 
 /**
- * Writes the hook settings file into the data directory: atomically, in the checked directory,
+ * Writes a session's settings file into the data directory: atomically, in the checked directory,
  * refusing links (specification 4.2; real: wire.ts settingsWriter).
  */
 export type WriteSettings = (path: string, content: string) => Promise<void>;

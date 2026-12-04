@@ -30,6 +30,7 @@ import {
 } from "./connections.ts";
 import { Delivery, NO_USAGE_LIMITS, type UsageLimits, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
+import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -656,7 +657,21 @@ export function openLauncher(
           : null;
       },
     },
-    ...(shared.planned === undefined ? {} : { onPlanned: () => shared.planned?.fire() }),
+    onPlanned: () => {
+      // The settings files of sessions that will not be resumed go (4.11), after each plan.
+      try {
+        const declared = stores.config.view().config?.seats ?? [];
+        const live = store.launcher.liveFirstLaunches((line, seat) =>
+          declared.some((d) => d.line === line && d.name === seat),
+        );
+        for (const first of sweepLaunchSettings(paths.home, live)) {
+          log(`removed the settings file of the session first launched as ${first}`);
+        }
+      } catch (error) {
+        log(`cannot remove the sessions' settings files: ${(error as Error).message}`);
+      }
+      shared.planned?.fire();
+    },
   });
 }
 

@@ -5,10 +5,12 @@
 // process starts its built-in adapters (4.14), and the hook runs in every session on every turn
 // (hook/run.ts).
 
-import { basename, dirname } from "node:path";
+import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { Client, RequestError as ClientRequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps, UnsafeFileError } from "../../files.ts";
 import { checkHome } from "../../home.ts";
+import { launchOfSettingsName } from "../../launch-settings.ts";
 import type { Exchange, Reply } from "./hook/run.ts";
 import {
   type AdapterEvent,
@@ -169,10 +171,37 @@ export function settingsWriter(home: string): WriteSettings {
 }
 
 /**
- * Removes temporary files a settingsWriter left for `target` (a path in the data directory) when
- * it was interrupted: only in the checked data directory itself, only names it makes, only
- * regular files owned by this user. Returns how many were removed.
+ * Removes the hook settings file earlier versions shared between all sessions
+ * (`claude-code-hooks.json`, hooks only): only in the checked data directory, only this user's
+ * regular file. Returns whether it was there. Sessions started with it are not resumed: the
+ * launcher starts them afresh (it has no first launch for them).
  */
-export function sweepSettingsTemps(home: string, target: string): number {
-  return sweepReplaceTemps(checkHome(home).path, basename(target));
+export function removeSharedHooksFile(home: string): boolean {
+  const path = join(checkHome(home).path, "claude-code-hooks.json");
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.uid !== (process.geteuid?.() ?? -1)) return false;
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Removes temporary files a settingsWriter left for the sessions' settings files when it was
+ * interrupted: only in the checked data directory itself, only names it makes for a session's
+ * settings file, only regular files owned by this user. Returns how many were removed.
+ */
+export function sweepSettingsTemps(home: string): number {
+  const dir = checkHome(home).path;
+  const names = new Set<string>();
+  for (const entry of readdirSync(dir)) {
+    // A temporary file is `.<name>.<pid>.<hex>.tmp` (files.ts replaceOwnFile).
+    const m = /^\.(.+)\.\d+\.[0-9a-f]{12}\.tmp$/.exec(entry);
+    if (m?.[1] !== undefined && launchOfSettingsName(m[1]) !== null) names.add(m[1]);
+  }
+  let removed = 0;
+  for (const name of names) removed += sweepReplaceTemps(dir, name);
+  return removed;
 }

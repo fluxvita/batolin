@@ -21,10 +21,10 @@ import {
   buildLaunchCommand,
   findStarted,
   type HostCommand,
-  hookSettings,
   parseBackgroundOutput,
   planStop,
   resumeOutcome,
+  sessionSettings,
   stillRunning,
 } from "../src/adapters/claude-code/launch.ts";
 import {
@@ -128,7 +128,10 @@ const before = new Set((await listSessions(host)).map((s) => s.sessionId));
 const scratch = mkdtempSync(join(tmpdir(), "batolin-probe-adapter-"));
 const hookLog = join(scratch, "hooks.log");
 const settingsPath = join(scratch, "settings.json");
-writeFileSync(settingsPath, hookSettings(["sh", "-c", `cat >/dev/null; echo "$0" >> ${hookLog}`]));
+writeFileSync(
+  settingsPath,
+  sessionSettings(["sh", "-c", `cat >/dev/null; echo "$0" >> ${hookLog}`], env),
+);
 
 const started: { id: string; short: string }[] = [];
 
@@ -166,6 +169,7 @@ try {
         env,
       },
       resume: null,
+      first_launch: `L${i}`,
     };
 
     // Launch.
