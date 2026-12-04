@@ -63,8 +63,9 @@ function markCommand(batolinArgv: readonly string[], args: string[]): string {
  * The test session's settings: hooks recording each turn's start and end; the default
  * permission mode (above the person's and the project's settings: a mode that skips confirmation
  * would hold the socket write for a person, 4.11); exactly the two commands allowed, the hold
- * and the probe's command with its token, each matched as a whole command line; and the environment `probe-mark` needs (the data directory, the probe
- * id), with the known session variables emptied (4.11).
+ * and the probe's command with its token, each matched as a whole command line; and the
+ * environment `probe-mark` needs (the data directory, the probe id), with the known session
+ * variables emptied (4.11).
  */
 export function probeSettings(
   o: Pick<ClaudeProbeOptions, "home" | "id" | "batolinArgv">,
