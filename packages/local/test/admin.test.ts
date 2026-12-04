@@ -114,6 +114,8 @@ describe("local.status (4.14)", () => {
           name,
           builtin: true,
         })),
+        // No adapter is online: no resident process is read.
+        resident_processes: [],
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));

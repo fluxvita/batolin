@@ -70,16 +70,28 @@ export function looksLikeHostProcess(
   args: string,
   hostProcess: { exe: readonly string[]; exclude_args: readonly string[] },
 ): boolean {
+  return namedAsHost(exe, args, hostProcess.exe) && !hasArgs(args, hostProcess.exclude_args);
+}
+
+/**
+ * Whether a process is named as one of `names` (see looksLikeHostProcess: ps `ucomm`, cut by
+ * the platform, or the first word of its command line without the directory). Shared with the
+ * resident processes (4.11: the same process table as 4.2).
+ */
+export function namedAsHost(exe: string, args: string, names: readonly string[]): boolean {
   const first = normalise(args).split(" ")[0] ?? "";
   const argv0 = first.slice(first.lastIndexOf("/") + 1);
-  const named = hostProcess.exe.some(
+  return names.some(
     (e) =>
       (exe !== "" && (e === exe || (exe.length >= COMM_CUT && e.startsWith(exe)))) ||
       (argv0 !== "" && e === argv0),
   );
-  if (!named) return false;
+}
+
+/** Whether a command line contains one of `marks`, whitespace compared normalised. */
+export function hasArgs(args: string, marks: readonly string[]): boolean {
   const line = ` ${normalise(args)} `;
-  return !hostProcess.exclude_args.some((x) => {
+  return marks.some((x) => {
     const n = normalise(x);
     return n !== "" && line.includes(n);
   });

@@ -39,12 +39,8 @@ export interface AdapterSession {
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
 export interface AdapterDeclaration {
   host: string;
-  /**
-   * `resident_args`: what marks the host's resident process among `exclude_args` (4.14, decision
-   * 0008). Sent by this adapter, ignored by the local process until its parser requires it;
-   * optional here until then.
-   */
-  host_process: { exe: string[]; exclude_args: string[]; resident_args?: string[] };
+  /** `resident_args`: what marks the host's resident process among `exclude_args` (4.14). */
+  host_process: { exe: string[]; exclude_args: string[]; resident_args: string[] };
   session_env: string[];
   default_capabilities: Capabilities;
   /** The variables that select the host's account and configuration directory (4.14). */

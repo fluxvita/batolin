@@ -14,7 +14,8 @@ import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
-import { localParts } from "../src/local/process.ts";
+import { localParts, type Registry } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { AdapterDeclaration } from "../src/protocol/hello.ts";
 import {
   assertNotRoot,
@@ -39,13 +40,23 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
 }
 
 /** A local process whose config.json declares `seats`, wired with its launcher. */
-async function serve(t: TestContext, seats: Record<string, unknown>[]) {
+async function serve(
+  t: TestContext,
+  seats: Record<string, unknown>[],
+  extra: Partial<Pick<Registry, "snapshots" | "envReader">> = {},
+) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
     mode: 0o600,
   });
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  // Never this machine's processes: an empty table and no environment unless a test gives them.
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    snapshots: new ProcessSnapshots({ read: async () => "" }),
+    envReader: async () => null,
+    ...extra,
+  }));
   await local.start(identity(sb.home));
   return { sb, local, env: { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv };
 }
@@ -143,6 +154,55 @@ describe("batolin doctor: the adapters", () => {
         (e: { host: string; name: string; builtin: boolean }) =>
           e.host === "other-host" && e.name === "CLAUDE_CONFIG_DIR" && !e.builtin,
       ),
+    );
+  });
+
+  // Fails if the variables a resident process carries beyond the base ones are not named in a
+  // warning (session variables told apart), the best-effort reading is not said, a process
+  // whose environment cannot be read is more than a note, or a value is shown.
+  it("the resident processes: extra variables, how they were read", async (t) => {
+    const uid = process.geteuid?.() ?? 0;
+    const text = [
+      `${process.pid} 1 ${uid} Wed Dec  2 11:03:10 2026 node node`,
+      `7001 1 ${uid} Wed Dec  2 11:03:10 2026 claude /opt/claude/bin/claude daemon run`,
+      `7002 1 ${uid} Wed Dec  2 11:03:10 2026 claude /opt/claude/bin/claude daemon run`,
+    ].join("\n");
+    const { sb, env } = await serve(t, [seat("dev", "manual")], {
+      snapshots: new ProcessSnapshots({ read: async () => text }),
+      envReader: async (pid) =>
+        pid === 7001
+          ? {
+              env: { HOME: "/h", HTTPS_PROXY: "http://proxy.example:8080", CLAUDECODE: "1" },
+              certain: false,
+            }
+          : null,
+    });
+    await online(t, sb.home, declaration("2.1.330"));
+    const r = await cli(["doctor"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(
+      r.stdout,
+      /\nwarning: the claude-code resident process 7001 carries variables beyond the base ones: CLAUDECODE \(a session variable, emptied for instances\), HTTPS_PROXY \(read with ps on macOS as a best effort: a name may be missing or misread\)\n/,
+    );
+    assert.match(
+      r.stdout,
+      /\nnote: cannot read the environment of the claude-code resident process 7002\n/,
+    );
+    assert.equal(r.stdout.includes("proxy.example"), false, "no value");
+    const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    assert.deepEqual(
+      json.local.resident_processes.map((p: { pid: number; env_read: string }) => [
+        p.pid,
+        p.env_read,
+      ]),
+      [
+        [7001, "best_effort"],
+        [7002, "none"],
+      ],
+    );
+    assert.equal(
+      json.warnings.filter((w: { kind: string }) => w.kind === "resident_env").length,
+      1,
     );
   });
 });

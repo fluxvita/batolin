@@ -130,7 +130,7 @@ async function rebindWorld(t: TestContext, declared: string[] = [], snapshots?: 
   const declarations = new AdapterDeclarations();
   declarations.record(
     testDeclaration("claude-code", {
-      host_process: { exe: ["claude"], exclude_args: ["daemon run"] },
+      host_process: { exe: ["claude"], exclude_args: ["daemon run"], resident_args: [] },
     }),
   );
   const w = await world(

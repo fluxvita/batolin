@@ -28,7 +28,7 @@ const SESSION_PID = 4242;
 const STARTED = "Wed Dec  2 11:03:10 2026";
 const LATER = "Wed Dec  2 12:00:00 2026";
 const DECLARATION = testDeclaration("claude-code", {
-  host_process: { exe: ["claude"], exclude_args: [] },
+  host_process: { exe: ["claude"], exclude_args: [], resident_args: [] },
   default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
   permission_modes: ["default", "bypassPermissions"],
   skip_permission_modes: ["bypassPermissions"],

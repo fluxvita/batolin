@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
@@ -88,6 +89,33 @@ describe("what the adapters declared, in the store", () => {
       ["other-host"],
       "a declaration that fails the checks is as if never declared",
     );
+  });
+});
+
+describe("a declaration stored in an earlier format", () => {
+  // Fails if a declaration an earlier local process stored, now failing the checks (here
+  // without host_process.resident_args, decision 0008), makes reading the declarations or
+  // starting the local process fail, or is used: it counts as never declared until its adapter
+  // says hello again.
+  it("is left out, and the local process starts", async (t) => {
+    const sb = new Sandbox(t);
+    const store = Store.open(sb.paths.store);
+    store.close();
+    const old = testDeclaration("claude-code", { permission_modes: ["auto"] }) as unknown as {
+      host_process: Record<string, unknown>;
+    };
+    old.host_process = { exe: ["claude"], exclude_args: ["daemon run"] };
+    const raw = new DatabaseSync(sb.paths.store);
+    raw
+      .prepare("INSERT INTO adapter_declarations (host, declaration, declared) VALUES (?, ?, ?)")
+      .run("claude-code", JSON.stringify(old), "2026-12-01T00:00:00.000Z");
+    raw.close();
+    const reopened = Store.open(sb.paths.store);
+    assert.deepEqual(reopened.adapterDeclarations(), []);
+    reopened.close();
+    const local = inProcessWithStore(t, sb, (st) => localParts(sb.paths, st, () => {}));
+    await local.start(identity(sb.home));
+    assert.equal(local.declarations.get("claude-code"), undefined);
   });
 });
 

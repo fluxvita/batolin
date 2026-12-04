@@ -3,8 +3,9 @@
 // which includes the host-dependent checks against what each adapter declared), and the adapters
 // (local.status): which are online, the hosts of declared seats with no adapter online, the
 // environments an adapter cannot list, and session-only variables that an adapter's account_env
-// names. Only the account_env of the adapters online is known (local.status lists no other), so
-// an offline adapter's account variables are not checked. `doctor --probe` is not here.
+// names, and the variables the hosts' resident processes carry beyond the base ones (4.11). Only
+// the account_env of the adapters online is known (local.status lists no other), so an offline
+// adapter's account variables are not checked. `doctor --probe` is not here.
 
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, UsageError } from "../command.ts";
@@ -23,7 +24,7 @@ interface OnlineAdapter {
 
 /** A warning: it does not change the exit code (4.13: only errors do). */
 interface Warning {
-  kind: "no_adapter" | "unlisted" | "account_env_cleared";
+  kind: "no_adapter" | "unlisted" | "account_env_cleared" | "resident_env";
   host: string;
   message: string;
 }
@@ -50,9 +51,9 @@ export const doctor: Command = {
     // reports what it has.
     const local = (await client.request("local.status")) as Omit<
       LocalStatus,
-      "declared_hosts" | "session_only_env"
+      "declared_hosts" | "session_only_env" | "resident_processes"
     > &
-      Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env">> & {
+      Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
         adapters?: OnlineAdapter[];
       };
     const rules = (await client.request("rules.check")) as CheckResult;
@@ -95,6 +96,32 @@ export const doctor: Command = {
       }
     }
 
+    // The resident processes (4.11): the variables beyond the base ones their environment passes
+    // on to every background session. A hint, not a check's conclusion; one whose environment
+    // cannot be read is only noted, as no problem.
+    const notes: string[] = [];
+    for (const r of local.resident_processes ?? []) {
+      if (r.env_read === "none") {
+        notes.push(`cannot read the environment of the ${r.host} resident process ${r.pid}`);
+        continue;
+      }
+      if (r.extra_env.length === 0) continue;
+      const names = r.extra_env
+        .map((e) =>
+          e.session_only ? `${e.name} (a session variable, emptied for instances)` : e.name,
+        )
+        .join(", ");
+      const how =
+        r.env_read === "best_effort"
+          ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
+          : "";
+      warnings.push({
+        kind: "resident_env",
+        host: r.host,
+        message: `the ${r.host} resident process ${r.pid} carries variables beyond the base ones: ${names}${how}`,
+      });
+    }
+
     ctx.emit({ local, rules, warnings }, () =>
       [
         `data directory: ${local.data_dir} (checks passed)`,
@@ -109,6 +136,7 @@ export const doctor: Command = {
             `  ${a.host}${a.version === null ? "" : ` ${a.version}`}${a.builtin ? " (built in)" : ""}, online since ${a.online_since}`,
         ),
         ...warnings.map((w) => `warning: ${w.message}`),
+        ...notes.map((n) => `note: ${n}`),
       ].join("\n"),
     );
     return checkExit(rules);

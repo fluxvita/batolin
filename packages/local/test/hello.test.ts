@@ -22,7 +22,7 @@ function refused(adapter: unknown, message: RegExp): void {
 }
 
 const FULL = testDeclaration("claude-code", {
-  host_process: { exe: ["claude"], exclude_args: ["--daemon"] },
+  host_process: { exe: ["claude"], exclude_args: ["--daemon"], resident_args: [] },
   session_env: ["S"],
   session_only_env: ["S", "T"],
   permission_modes: ["auto", "bypassPermissions"],
@@ -46,14 +46,11 @@ describe("an adapter's declaration (4.14)", () => {
     assert.deepEqual(hello(testDeclaration("x")).adapter, testDeclaration("x"));
   });
 
-  // Fails if the declaration of the adapter batolin ships does not pass. Its
-  // host_process.resident_args (decision 0008) is not read yet: the parser leaves it out.
+  // Fails if the declaration of the adapter batolin ships does not pass.
   it("the built-in Claude Code adapter's declaration passes", () => {
     for (const version of [null, "2.1.330"]) {
       const d = declaration(version);
-      assert.deepEqual(d.host_process.resident_args, ["daemon run"]);
-      const { resident_args: _ignored, ...hostProcess } = d.host_process;
-      assert.deepEqual(hello(d).adapter, { ...d, host_process: hostProcess });
+      assert.deepEqual(hello(d).adapter, d);
     }
   });
 
@@ -81,6 +78,15 @@ describe("an adapter's declaration (4.14)", () => {
     refused({ ...FULL, host: "" }, /adapter\.host/);
     refused({ ...FULL, host_process: { exe: [] } }, /adapter\.host_process\.exclude_args/);
     refused({ ...FULL, host_process: { exclude_args: [] } }, /adapter\.host_process\.exe/);
+    refused(
+      { ...FULL, host_process: { exe: ["claude"], exclude_args: [] } },
+      /adapter\.host_process\.resident_args/,
+    );
+    // resident_args within exclude_args (decision 0008).
+    refused(
+      { ...FULL, host_process: { exe: ["claude"], exclude_args: ["x"], resident_args: ["y"] } },
+      /adapter\.host_process\.resident_args has "y"/,
+    );
     refused({ ...FULL, host_process: [] }, /adapter\.host_process/);
     for (const part of ["push", "take", "confirms"]) {
       const caps: Record<string, unknown> = { ...FULL.default_capabilities };

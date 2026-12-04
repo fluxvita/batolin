@@ -99,6 +99,8 @@ describe("batolin local status", () => {
           name,
           builtin: true,
         })),
+        // No adapter is online: no resident process is read.
+        resident_processes: [],
       },
     );
     const text = await run(["local", "status"], env);

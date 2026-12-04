@@ -458,7 +458,7 @@ export function testDeclaration(
 ): import("../src/protocol/hello.ts").AdapterDeclaration {
   return {
     host,
-    host_process: { exe: [], exclude_args: [] },
+    host_process: { exe: [], exclude_args: [], resident_args: [] },
     session_env: [],
     session_only_env: [],
     default_capabilities: { push: [], take: ["now", "turn", "passive"], confirms: false },

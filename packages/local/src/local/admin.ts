@@ -10,6 +10,7 @@ import type { Caller } from "../protocol/wire.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
+import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 
 /** 4.14 `local.status`. */
@@ -26,6 +27,8 @@ export interface LocalStatus {
    * (`builtin`), or declared by an adapter of `host`, online or not.
    */
   session_only_env: { host: string; name: string; builtin: boolean }[];
+  /** The hosts' resident processes and the variables they carry beyond the base ones (4.11). */
+  resident_processes: ResidentProcess[];
 }
 
 export interface AdminOptions {
@@ -37,7 +40,7 @@ export interface AdminOptions {
   declarations: { all(): AdapterDeclaration[] } | null;
   /** Every session-only variable the adapters declared, as the store keeps them (4.11). */
   sessionOnlyEnv?: () => readonly string[];
-  status: () => LocalStatus;
+  status: () => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
 }

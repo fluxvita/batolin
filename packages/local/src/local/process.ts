@@ -37,6 +37,12 @@ import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
 import { RecordedSessions } from "./recorded.ts";
+import {
+  type EnvReader,
+  platformEnvReader,
+  type ResidentProcess,
+  residentReport,
+} from "./resident.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
@@ -67,6 +73,8 @@ export class LocalProcess {
   readonly cleanup: Cleanup | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
+  private readonly snapshots: ProcessSnapshots;
+  private readonly envReader: EnvReader;
   /** The seats' synthesized states (4.7, 4.11); null without a store. */
   readonly states: States | null;
   /** The launcher; null for in-process test instances that do not run one. */
@@ -110,6 +118,8 @@ export class LocalProcess {
       (store === null ? null : new States({ store, declarations: this.declarations }));
     let net: Connections | null = null;
     const snapshots = extra.snapshots ?? new ProcessSnapshots();
+    this.snapshots = snapshots;
+    this.envReader = extra.envReader ?? platformEnvReader();
     this.callers = new Callers({
       identities: store?.identities ?? null,
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
@@ -307,7 +317,7 @@ export class LocalProcess {
             config: extra.config ?? null,
             declarations: this.declarations,
             sessionOnlyEnv: () => store?.sessionOnlyEnv() ?? [],
-            status: () => ({
+            status: async () => ({
               pid: process.pid,
               version: VERSION,
               protocols: [...SUPPORTED_VERSIONS],
@@ -324,6 +334,7 @@ export class LocalProcess {
                 })),
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
+              resident_processes: await this.residentProcesses(),
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
                 return {
@@ -459,6 +470,27 @@ export class LocalProcess {
     return this.stopping;
   }
 
+  /**
+   * The resident processes of each host whose adapter is online (4.11, local.status): read when
+   * asked, from the process table; their environment is parsed in memory and only names kept.
+   */
+  private async residentProcesses(): Promise<ResidentProcess[]> {
+    const hosts = (this.adapters?.onlineAdapters() ?? []).flatMap((a) => {
+      const d = this.declarations.get(a.host);
+      return d === undefined
+        ? []
+        : [{ host: a.host, hostProcess: d.host_process, accountEnv: d.account_env }];
+    });
+    if (hosts.length === 0) return [];
+    return residentReport({
+      table: await this.snapshots.current(),
+      hosts,
+      uid: process.geteuid?.() ?? -1,
+      read: this.envReader,
+      sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
+    });
+  }
+
   stop(): void {
     if (this.isStopped) return;
     this.isStopped = true;
@@ -497,6 +529,8 @@ export interface Registry {
   snapshots: ProcessSnapshots;
   /** How often recorded sessions are looked at (default RECORDED_CHECK_MS; tests). */
   recordedCheckMs: number;
+  /** Reads a process's environment, for the resident processes (default: the platform's). */
+  envReader: EnvReader;
   /** Whether the local configuration is invalid (ConfigStore.configInvalid; default no). */
   configInvalid: () => boolean;
   /** config.json's launch_timeout_seconds, in ms: how long a hello is held at most (4.14). */

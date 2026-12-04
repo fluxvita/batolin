@@ -33,7 +33,11 @@ export interface Capabilities {
  */
 export interface AdapterDeclaration {
   host: string;
-  host_process: { exe: string[]; exclude_args: string[] };
+  /**
+   * `resident_args`: what marks, among the processes `exclude_args` leaves out, the host's
+   * resident process that serves sessions and passes them its environment (4.11, decision 0008).
+   */
+  host_process: { exe: string[]; exclude_args: string[]; resident_args: string[] };
   session_env: string[];
   session_only_env: string[];
   default_capabilities: Capabilities;
@@ -166,9 +170,9 @@ function openCommand(value: unknown, present: boolean): string[] | null {
 
 /**
  * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
- * names the first one missing or malformed); `host` non-empty; `host_process` with `exe` and
- * `exclude_args`; `default_capabilities` with `push`, `take` and `confirms`; the lists may be
- * empty; `skip_permission_modes` within `permission_modes` and `session_env` within
+ * names the first one missing or malformed); `host` non-empty; `host_process` with `exe`,
+ * `exclude_args` and `resident_args` (within `exclude_args`); `default_capabilities` with
+ * `push`, `take` and `confirms`; the lists may be empty; `skip_permission_modes` within `permission_modes` and `session_env` within
  * `session_only_env`; variable names in `account_env` and `session_env`, and in
  * `session_only_env` none a base or batolin variable; `open_command` null or a template with one
  * placeholder (`{session_id}` or `{host_id}`) exactly once. Also reads a declaration back from
@@ -179,11 +183,21 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   const host = value["host"];
   if (!nonEmptyString(host)) throw bad("adapter.host must be a non-empty string");
   const hp = value["host_process"];
-  if (!isObject(hp)) throw bad("adapter.host_process must be an object with exe and exclude_args");
+  if (!isObject(hp)) {
+    throw bad("adapter.host_process must be an object with exe, exclude_args and resident_args");
+  }
   const hostProcess = {
     exe: stringArray(hp["exe"], "adapter.host_process.exe"),
     exclude_args: stringArray(hp["exclude_args"], "adapter.host_process.exclude_args"),
+    resident_args: stringArray(hp["resident_args"], "adapter.host_process.resident_args"),
   };
+  const excluded = new Set(hostProcess.exclude_args);
+  const notExcluded = hostProcess.resident_args.find((a) => !excluded.has(a));
+  if (notExcluded !== undefined) {
+    throw bad(
+      `adapter.host_process.resident_args has ${echo(notExcluded)}, which adapter.host_process.exclude_args does not list`,
+    );
+  }
   const lists = {} as Record<(typeof DECLARATION_LISTS)[number], string[]>;
   for (const field of DECLARATION_LISTS)
     lists[field] = stringArray(value[field], `adapter.${field}`);
