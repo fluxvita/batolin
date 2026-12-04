@@ -302,18 +302,20 @@ export class Messaging {
    * Hands deliveries over (4.14 "交出"): stage handed, with the mode used, the time and whether
    * the host can confirm. `atTurnStart` (a take's: taken as a turn starts, or to start one,
    * given as the time of that turn start): the turn has started for them then, and on a host
-   * that cannot confirm they are finished. Only deliveries still queued change; returns those
-   * that did.
+   * that cannot confirm they are finished. `busy` (a push's): whether the seat was in a turn
+   * when it was handed over (4.14 "结束": what then ends its turn), in the same statement.
+   * Only deliveries still queued change; returns those that did.
    */
   markHanded(
     handed: readonly Handed[],
     awaitsAck: boolean,
     atTurnStart: string | null = null,
+    busy = false,
   ): Handed[] {
     const ts = this.ts();
     const put = this.db.prepare(
       `UPDATE deliveries SET stage = 'handed', mode_used = ?, handed_at = ?, awaits_ack = ?,
-         turn_seen = ?, turn_started_at = ?, updated = ?
+         turn_seen = ?, turn_started_at = ?, handed_busy = ?, idle_after = 0, updated = ?
          WHERE message_id = ? AND seat = ? AND stage = 'queued'`,
     );
     return handed.filter(
@@ -325,6 +327,7 @@ export class Messaging {
             awaitsAck ? 1 : 0,
             atTurnStart !== null && !awaitsAck ? 1 : 0,
             atTurnStart,
+            busy ? 1 : 0,
             ts,
             h.messageId,
             h.seat,
@@ -496,14 +499,6 @@ export class Messaging {
            AND turn_started_at IS NULL`,
       )
       .run(at, messageId, seat);
-  }
-
-  /** Records whether the seat was busy when these deliveries were pushed (the push path). */
-  markHandedBusy(rows: readonly { messageId: string; seat: string }[], busy: boolean): void {
-    const put = this.db.prepare(
-      "UPDATE deliveries SET handed_busy = ?, idle_after = 0 WHERE message_id = ? AND seat = ?",
-    );
-    for (const r of rows) put.run(busy ? 1 : 0, r.messageId, r.seat);
   }
 
   /** The seat's handed deliveries not finished and not awaiting an ack (pushed; unconfirmed if it goes). */

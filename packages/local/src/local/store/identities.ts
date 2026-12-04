@@ -33,6 +33,14 @@ export interface InstanceRecord extends RecordedSession {
   hostEnv: Record<string, string> | null;
   /** The host's own id for its session (4.14 `host_id`); null when none was reported. */
   hostId: string | null;
+  /**
+   * What its adapter can push and confirm, as reported when the instance began (claim, started)
+   * or its adapter's defaults (a session handed to the adapter): push comes back to this when
+   * the adapter does (4.14).
+   */
+  reported: Pick<Capabilities, "push" | "confirms"> | null;
+  /** On what ground its seat was judged to skip confirmation (4.11), or null. */
+  skipsConfirmation: string | null;
 }
 
 export interface SeatRecord {
@@ -217,6 +225,11 @@ export class Identities {
           ? null
           : (JSON.parse(r["host_env"] as string) as Record<string, string>),
       hostId: (r["host_id"] as string | null | undefined) ?? null,
+      reported:
+        r["reported_caps"] === null || r["reported_caps"] === undefined
+          ? null
+          : (JSON.parse(r["reported_caps"] as string) as Pick<Capabilities, "push" | "confirms">),
+      skipsConfirmation: (r["skips_confirmation"] as string | null | undefined) ?? null,
     };
   }
 
@@ -239,6 +252,25 @@ export class Identities {
     if (part.hostId !== undefined) {
       this.db.prepare("UPDATE instances SET host_id = ? WHERE seq = ?").run(part.hostId, seq);
     }
+  }
+
+  /** What the instance's adapter reports it can push and confirm (4.14), part by part. */
+  setReported(seq: number, part: Partial<Pick<Capabilities, "push" | "confirms">>): void {
+    const current = this.instance(seq);
+    if (current === null) return;
+    const next = { ...(current.reported ?? { push: [], confirms: false }), ...part };
+    this.db
+      .prepare("UPDATE instances SET reported_caps = ? WHERE seq = ?")
+      .run(JSON.stringify(next), seq);
+  }
+
+  /** Its seat was judged to skip confirmation (4.11): kept with the instance, on `reason`. */
+  setSkipsConfirmation(seq: number, reason: string): void {
+    this.db
+      .prepare(
+        "UPDATE instances SET skips_confirmation = ? WHERE seq = ? AND skips_confirmation IS NULL",
+      )
+      .run(reason, seq);
   }
 
   /**
@@ -334,8 +366,8 @@ export class Identities {
       const seq = Number(
         this.db
           .prepare(
-            `INSERT INTO instances (line, seat, host, session_id, host_pid, host_start, capabilities, created)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO instances (line, seat, host, session_id, host_pid, host_start, capabilities, reported_caps, created)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             line,
@@ -345,6 +377,7 @@ export class Identities {
             session.hostPid,
             session.hostStart,
             JSON.stringify(capabilities),
+            JSON.stringify({ push: capabilities.push, confirms: capabilities.confirms }),
             ts,
           ).lastInsertRowid,
       );

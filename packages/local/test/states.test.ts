@@ -3,7 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
-import { IDLE_SETTLE_MS, type SeatState, States } from "../src/local/states.ts";
+import {
+  BLOCKED_AFTER_PUSH_MS,
+  IDLE_SETTLE_MS,
+  type SeatState,
+  States,
+} from "../src/local/states.ts";
 import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import type { Caller } from "../src/protocol/wire.ts";
@@ -725,12 +730,47 @@ describe("a seat that skips confirmation (4.11)", () => {
     assert.deepEqual(degraded(claimed.w), []);
   });
 
-  // Fails if a first push that left the seat blocked is not taken.
-  it("blocked right after the first push", async (t) => {
+  /** dev idle, or as `first` says, when the first push goes; then `then` after `ms`. */
+  async function firstPush(
+    t: TestContext,
+    first: string | null,
+    then: string[],
+    ms = 1_000,
+  ): Promise<{ push: unknown; reasons: unknown }> {
     const b = await setup(t);
-    b.states.blockedAfterFirstPush("default", "dev");
-    assert.deepEqual(b.w.store.identities.instance(b.instance.seq)?.capabilities.push, []);
-    assert.deepEqual(degraded(b.w), ["skip_permission_blocked"]);
+    if (first === "idle") b.fromAdapter("idle", { host_state: "idle" });
+    else if (first !== null) b.fromAdapter(first);
+    if (first === "idle") assert.equal(b.state(), "idle");
+    b.states.pushed("default", "dev");
+    b.advance(ms);
+    for (const s of then) b.fromAdapter(s);
+    return {
+      push: b.w.store.identities.instance(b.instance.seq)?.capabilities.push,
+      reasons: degraded(b.w),
+    };
+  }
+
+  // Fails if a first push to an idle seat that turns it blocked at once is not taken.
+  it("blocked right after the first push, to an idle seat", async (t) => {
+    const r = await firstPush(t, "idle", ["waiting"], BLOCKED_AFTER_PUSH_MS);
+    assert.deepEqual(r.push, []);
+    assert.deepEqual(r.reasons, ["skip_permission_blocked"]);
+  });
+
+  // Fails if a confirmation asked for later, after work in between, or by a seat that was busy
+  // or unknown when first pushed to, is taken for a mode that skips confirmation.
+  it("a confirmation asked for in the course of work: not taken", async (t) => {
+    const cases: [string | null, string[], number][] = [
+      ["busy", ["waiting"], 1_000],
+      [null, ["waiting"], 1_000],
+      ["idle", ["busy", "waiting"], 1_000],
+      ["idle", ["waiting"], BLOCKED_AFTER_PUSH_MS + 1],
+    ];
+    for (const [first, then, ms] of cases) {
+      const r = await firstPush(t, first, then, ms);
+      assert.deepEqual(r.push, ["now", "turn"], JSON.stringify([first, then, ms]));
+      assert.deepEqual(r.reasons, [], JSON.stringify([first, then, ms]));
+    }
   });
 });
 

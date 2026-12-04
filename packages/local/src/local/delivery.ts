@@ -15,6 +15,7 @@ import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
 import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks } from "./format.ts";
 import { currentMode, type Messages } from "./messages.ts";
+import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
@@ -30,7 +31,7 @@ export const MAX_WAIT_MS = 10 * 60 * 1000;
 export interface UsageLimits {
   /** The mode after the usage limits (never more intrusive than `mode`). */
   limit(line: string, seat: string, sender: string, mode: DeliveryMode): DeliveryMode;
-  /** A batch woke the seat (at: idle, or a push to an idle session): one wake to count. */
+  /** A wake to count (4.10): an inbox.take at idle, or any push, idle or busy, now or turn. */
   wake(line: string, seat: string, senders: readonly string[]): void;
 }
 
@@ -93,6 +94,19 @@ export interface DeliveryOptions {
    * `after` compares one clock. Default `now`.
    */
   turnClock?: () => number;
+  /** The push path (the adapters'); without it nothing is pushed. */
+  port?: DeliveryPort;
+  /** A seat's synthesized state (States.view), or null without a current instance. */
+  stateOf?: (line: string, seat: string) => string | null;
+  /** A batch was pushed to the seat's instance (States.pushed: the first one is watched). */
+  pushed?: (line: string, seat: string) => void;
+  /**
+   * When the seat's adapter last observed the state it reported (its `seq`, Unix ms; States),
+   * or null: a report observed after a push shows whether the state has caught up with it.
+   */
+  adapterObservedAt?: (line: string, seat: string) => number | null;
+  /** The local process's log (a push that failed for an error of its own). */
+  log?: (line: string) => void;
 }
 
 type Key = string;
@@ -121,6 +135,15 @@ export class Delivery {
   formatted = 0;
   /** Shutting down: takes no longer wait. */
   private ending = false;
+  /** Seats with a push under way (line\0seat), and those to look at again after it. */
+  private readonly pushing = new Set<string>();
+  private readonly pushAgain = new Set<string>();
+  /**
+   * Seats pushed to while idle, with when: the state lags the push, so a second batch is not
+   * pushed as if to an idle seat. Until the state is seen to change, or the adapter reports
+   * what it observed after the push (idle still: the turn ran between two of its scans).
+   */
+  private readonly woken = new Map<string, number>();
 
   constructor(options: DeliveryOptions) {
     this.o = options;
@@ -165,6 +188,7 @@ export class Delivery {
 
   /** New deliveries were queued for these seats: wakes waiting takes. */
   queued(line: string, seats: readonly string[]): void {
+    for (const seat of seats) this.pushFor(line, seat);
     for (const seat of seats) {
       const waiters = this.waiting.get(`${line}\u0000${seat}`);
       if (waiters === undefined) continue;
@@ -294,6 +318,165 @@ export class Delivery {
     return { batches, handed, more, wakes };
   }
 
+  // ---- the push path (4.14 "适配器" `deliver`) ----
+
+  /**
+   * Looks at what can be pushed to the seat now (new messages, a change of its state or
+   * capabilities), and pushes it batch by batch, one at a time per seat. Nothing is pushed
+   * before the instance has left `starting`; a batch is handed over once every byte of its
+   * `deliver` event is taken by the socket, and stays queued otherwise.
+   */
+  pushFor(line: string, seat: string): void {
+    if (this.o.port === undefined || this.stopped) return;
+    const k = `${line}\u0000${seat}`;
+    if (this.pushing.has(k)) {
+      this.pushAgain.add(k);
+      return;
+    }
+    this.pushing.add(k);
+    void this.pushLoop(line, seat)
+      .catch((err: unknown) => {
+        // The store failed (busy, full, closed): the messages stay queued, the process goes on.
+        this.o.log?.(`push to ${seat} on ${line} failed: ${String(err)}`);
+      })
+      .finally(() => {
+        this.pushing.delete(k);
+        if (this.pushAgain.delete(k)) this.pushFor(line, seat);
+      });
+  }
+
+  /** The seat's state changed (States.onChange): what it was pushed while idle is behind it. */
+  stateChanged(line: string, seat: string, state: string): void {
+    if (state !== "idle") this.woken.delete(`${line}\u0000${seat}`);
+    this.pushFor(line, seat);
+  }
+
+  private async pushLoop(line: string, seat: string): Promise<void> {
+    const port = this.o.port as DeliveryPort;
+    for (;;) {
+      if (this.stopped) return;
+      const state = this.o.stateOf?.(line, seat) ?? null;
+      // 4.14: not before the instance has first left starting.
+      if (state === null || state === "starting") return;
+      const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+      if (instance === null || instance.ended !== null) return;
+      const k = `${line}\u0000${seat}`;
+      // Idle, and not already woken by a push the state has not caught up with.
+      const wokenAt = this.woken.get(k);
+      if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
+        this.woken.delete(k);
+      }
+      const idle = state === "idle" && !this.woken.has(k);
+      const next = this.nextPush(line, seat, instance.capabilities, idle);
+      if (next === undefined) return;
+      for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
+      let ok: boolean;
+      try {
+        ok = await port.push(line, seat, next.batch);
+      } finally {
+        for (const h of next.handed) this.reserved.delete(key(h.messageId, h.seat));
+      }
+      if (!ok || this.stopped) return;
+      // 4.14 "结束": busy is working, blocked or running; unknown is neither idle nor busy. Still
+      // idle after a push that woke it: in the turn that push starts.
+      const busy = BUSY.has(state) || (state === "idle" && !idle);
+      // Taken by the socket: handed (4.14), never pushed again. If the instance it went to is no
+      // longer the seat's, it went before that instance did: unconfirmed at once.
+      const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
+      // (No ack can come for the instance gone: none is awaited.)
+      const awaitsAck = instance.capabilities.confirms && !replaced;
+      this.handOver(line, next.handed, awaitsAck, null, busy, replaced);
+      if (replaced) return;
+      if (idle) this.woken.set(k, this.now());
+      // Every push counts as a wake (4.10), idle or busy, now or turn.
+      this.usage.wake(line, seat, next.senders);
+      this.o.pushed?.(line, seat);
+    }
+  }
+
+  /**
+   * The batch to push to the seat next (4.6, 4.14 `deliver`), if any. Each message's mode from
+   * its capabilities (push and take, 4.6 item 4) and the usage limits: now and turn go by push
+   * when push can do them (otherwise they are the taker's); passive ones only go along, while
+   * the seat is idle and its taker can take them (they are the next turn's, and cannot be
+   * pushed on their own). One mode per batch, now before turn, `external` apart, within the
+   * batch limit.
+   */
+  private nextPush(
+    line: string,
+    seat: string,
+    caps: Capabilities,
+    idle: boolean,
+  ): { batch: Batch; handed: Handed[]; senders: string[] } | undefined {
+    this.o.messages.sync(line);
+    const store = this.o.store;
+    if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
+    // 4.6 item 4: what either path can do. A passive one rides along, if the taker takes those.
+    const either = new Set<DeliveryMode>([...caps.push, ...caps.take]);
+    const candidates: Candidate[] = [];
+    for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
+      if (this.reserved.has(key(row.messageId, seat))) continue;
+      const message = store.getMessage(row.messageId);
+      if (message === null) continue;
+      const mode = this.usage.limit(line, seat, row.sender, currentMode(caps, row.ceiling));
+      if (mode === "hold") continue;
+      // now and turn only by push (otherwise they are the taker's).
+      if (mode === "passive" ? !either.has("passive") : !caps.push.includes(mode)) continue;
+      candidates.push({ row, message, mode });
+    }
+    const options = {
+      hostTags: store.messaging.hostTags(),
+      truncateBytes: this.o.truncateBytes?.() ?? DEFAULT_TRUNCATE_BYTES,
+    };
+    for (const mode of ["now", "turn"] as const) {
+      for (const external of [false, true]) {
+        const pushable = candidates.filter(
+          (c) => c.mode === mode && (c.message.origin === "external") === external,
+        );
+        if (pushable.length === 0) continue;
+        // While idle the passive ones of the same kind go along with what wakes the session
+        // (they belong to its next turn); a passive one that does not fit waits for the next.
+        const along = idle
+          ? candidates.filter(
+              (c) => c.mode === "passive" && (c.message.origin === "external") === external,
+            )
+          : [];
+        const current: { c: Candidate; block: string }[] = [];
+        let blocksSize = 0;
+        for (const c of [...pushable, ...along]) {
+          const block = formatBlock({ message: c.message, mode: c.mode }, options);
+          this.formatted++;
+          if (block === null) continue;
+          const size = Buffer.byteLength(JSON.stringify(block)) - 2;
+          if (
+            batchJsonSize(seat, line, mode, current.length + 1, blocksSize + size) > LIMITS.batch
+          ) {
+            break;
+          }
+          current.push({ c, block });
+          blocksSize += size;
+        }
+        if (current.length === 0) continue;
+        return {
+          batch: {
+            ids: current.map((x) => x.c.row.messageId),
+            mode,
+            text: joinBlocks(
+              seat,
+              line,
+              current.map((x) => x.block),
+            ) as string,
+          },
+          handed: current.map((x) => ({ messageId: x.c.row.messageId, seat, mode: x.c.mode })),
+          senders: [
+            ...new Set(current.filter((x) => x.c.mode !== "passive").map((x) => x.c.row.sender)),
+          ],
+        };
+      }
+    }
+    return undefined;
+  }
+
   private senderOf(h: Handed, candidates: Candidate[]): string {
     return candidates.find((c) => c.row.messageId === h.messageId)?.row.sender ?? "";
   }
@@ -366,12 +549,20 @@ export class Delivery {
    * (turn_start) or the turn they start (idle), so on a host that cannot confirm they are
    * finished at once and never become unconfirmed (4.14).
    */
-  private handOver(line: string, handed: Handed[], awaitsAck: boolean): void {
+  private handOver(
+    line: string,
+    handed: Handed[],
+    awaitsAck: boolean,
+    atTurnStart: string | null = this.turnAt(),
+    busy = false,
+    unconfirmed = false,
+  ): void {
     if (handed.length === 0) return;
     const store = this.o.store;
     const ts = new Date(this.now()).toISOString();
     store.transaction(() => {
-      const changed = store.messaging.markHanded(handed, awaitsAck, this.turnAt());
+      const changed = store.messaging.markHanded(handed, awaitsAck, atTurnStart, busy);
+      if (unconfirmed) store.messaging.markUnconfirmed(changed);
       for (const h of changed) {
         const m = store.getMessage(h.messageId);
         store.appendEvent({

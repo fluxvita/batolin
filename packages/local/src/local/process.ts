@@ -151,8 +151,18 @@ export class LocalProcess {
             ...(this.states === null
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
+            ...(this.adapters === null ? {} : { port: this.adapters }),
+            stateOf: (line, seat) => this.states?.view(line, seat)?.state ?? null,
+            pushed: (line, seat) => this.states?.pushed(line, seat),
+            adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
+            log: (line) => log.write(line),
           });
     const delivery = this.delivery;
+    // What can be pushed may change with a seat's state or its capabilities (4.14).
+    if (delivery !== null) {
+      this.states?.onChange((v) => delivery.stateChanged(v.line, v.seat, v.state));
+      store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
+    }
     const states = this.states;
     this.status =
       store === null || states === null

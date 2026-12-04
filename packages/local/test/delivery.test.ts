@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Written } from "../src/local/connections.ts";
-import { Delivery, MAX_ATTEMPTS, type UsageLimits } from "../src/local/delivery.ts";
+import {
+  type Batch,
+  Delivery,
+  type DeliveryPort,
+  MAX_ATTEMPTS,
+  type UsageLimits,
+} from "../src/local/delivery.ts";
 import { LocalProcess } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
@@ -694,5 +700,237 @@ describe("usage limits (4.6 item 5, 4.10)", () => {
     await take(dev, { at: "turn_start" });
     await sleep(100);
     assert.equal(wakes.length, 1, "turn_start is not a wake");
+  });
+});
+
+describe("the push path: one push at a time per seat (4.14 deliver)", () => {
+  // Fails if a second push to the seat starts while one is still being written: both would go
+  // out on the usage counted before either, and the second past the limit.
+  it("the next waits for the one being written", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", { push: ["now", "turn"], take: [], confirms: false });
+    const orch = await w.seat("orch");
+    let wakes = 0;
+    // One wake, and the sender is down to passive (which nothing takes here: held).
+    const usage: UsageLimits = {
+      limit: (_l, _s, _sender, mode) => (wakes > 0 ? "passive" : mode),
+      wake: () => {
+        wakes++;
+      },
+    };
+    const pushes: Batch[] = [];
+    let release: (ok: boolean) => void = () => {};
+    const written = new Promise<boolean>((r) => {
+      release = r;
+    });
+    const port: DeliveryPort = {
+      push: (_l, _s, batch) => {
+        pushes.push(batch);
+        return written;
+      },
+    };
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({ store: w.store, messages, usage, port, stateOf: () => "idle" });
+    t.after(() => d.stop());
+    const a = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "a" }))["id"];
+    d.pushFor("default", "dev");
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "b" }));
+    d.pushFor("default", "dev");
+    await sleep(50);
+    assert.equal(pushes.length, 1, "one in flight");
+    release(true);
+    await until(() => stageOf(w.store, a, "dev") === "handed");
+    await sleep(50);
+    assert.equal(pushes.length, 1, "the next one is past the limit");
+    assert.equal(wakes, 1);
+  });
+
+  /** dev pushable, with a port that answers as `push` says, idle as far as it knows. */
+  async function rig(
+    t: TestContext,
+    push: DeliveryPort["push"],
+    log?: (l: string) => void,
+    caps: Capabilities = { push: ["now", "turn"], take: [], confirms: false },
+  ) {
+    const w = await world(t);
+    await w.seat("dev", caps);
+    const orch = await w.seat("orch");
+    const wakes: string[][] = [];
+    const usage: UsageLimits = {
+      limit: (_l, _s, _sender, mode) => mode,
+      wake: (_l, _s, senders) => wakes.push([...senders]),
+    };
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      usage,
+      port: { push },
+      stateOf: () => "idle",
+      truncateBytes: () => 300_000,
+      ...(log === undefined ? {} : { log }),
+    });
+    t.after(() => d.stop());
+    const send = async (body: string, deliver: string) =>
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }))["id"] as string;
+    return { w, d, wakes, send };
+  }
+
+  const handedBusy = (store: Store, id: string) =>
+    (
+      raw(store)
+        .prepare("SELECT handed_busy FROM deliveries WHERE message_id = ? AND seat = 'dev'")
+        .get(id) as { handed_busy: number }
+    ).handed_busy;
+
+  // Fails if a second batch, pushed while the state has not caught up with the first, is handed
+  // as to an idle seat (the turn the first starts would finish it), or a push is not a wake.
+  it("a second batch behind the first: in its turn; each a wake", async (t) => {
+    const r = await rig(t, () => Promise.resolve(true));
+    const n = await r.send("n", "now");
+    const tn = await r.send("t", "turn");
+    r.d.pushFor("default", "dev");
+    await until(() => stageOf(r.w.store, tn, "dev") === "handed");
+    assert.equal(handedBusy(r.w.store, n), 0, "the first wakes an idle seat");
+    assert.equal(handedBusy(r.w.store, tn), 1, "the second is in the turn the first starts");
+    assert.equal(r.wakes.length, 2);
+  });
+
+  // Fails if a batch the socket took, for an instance replaced meanwhile, goes back to the queue
+  // (pushed again to the new instance: both sessions get it) or stays handed awaiting an ack
+  // that cannot come: handed, then unconfirmed at once (4.14).
+  it("the instance replaced while writing: handed, then unconfirmed", async (t) => {
+    const pushes: Batch[] = [];
+    let release: (ok: boolean) => void = () => {};
+    const r = await rig(
+      t,
+      (_l, _s, b) => {
+        pushes.push(b);
+        return new Promise<boolean>((res) => {
+          release = res;
+        });
+      },
+      undefined,
+      { push: ["now", "turn"], take: [], confirms: true },
+    );
+    const id = await r.send("x", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => r.d.isReserved(id, "dev"));
+    r.w.store.identities.newInstance(
+      "default",
+      "dev",
+      "operator",
+      { push: ["now", "turn"], take: [], confirms: true },
+      { host: null, sessionId: null, hostPid: null, hostStart: null },
+    );
+    release(true);
+    await until(() => stageOf(r.w.store, id, "dev") === "unconfirmed");
+    assert.ok(r.w.store.events().some((e) => e.type === "handed" && e.message_id === id));
+    r.d.pushFor("default", "dev");
+    await sleep(50);
+    assert.equal(pushes.length, 1, "not pushed again");
+  });
+
+  // Fails if an error on the push path escapes (the local process would exit on it) rather
+  // than being logged, the message left queued.
+  it("an error while pushing: logged; the message stays", async (t) => {
+    const logged: string[] = [];
+    const r = await rig(
+      t,
+      () => Promise.reject(new Error("disk full")),
+      (l) => logged.push(l),
+    );
+    const id = await r.send("x", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => logged.length === 1);
+    assert.match(logged[0] as string, /disk full/);
+    assert.equal(stageOf(r.w.store, id, "dev"), "queued");
+  });
+
+  // Fails if a turn message is pushed when only the taker can do turn (push now, take turn).
+  it("what only the taker can do is left to it", async (t) => {
+    const pushes: Batch[] = [];
+    const r = await rig(
+      t,
+      (_l, _s, b) => {
+        pushes.push(b);
+        return Promise.resolve(true);
+      },
+      undefined,
+      { push: ["now"], take: ["turn", "passive"], confirms: false },
+    );
+    const tn = await r.send("t", "turn");
+    const n = await r.send("n", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => stageOf(r.w.store, n, "dev") === "handed");
+    await sleep(50);
+    assert.deepEqual(
+      pushes.map((b) => b.ids),
+      [[n]],
+    );
+    assert.equal(stageOf(r.w.store, tn, "dev"), "queued");
+  });
+
+  // Fails if a batch that one message does not fit skips it for a later one: out of order.
+  it("a batch in order: it ends at the first that does not fit", async (t) => {
+    const pushes: Batch[] = [];
+    let release: (ok: boolean) => void = () => {};
+    const r = await rig(t, (_l, _s, b) => {
+      pushes.push(b);
+      return new Promise<boolean>((res) => {
+        release = res;
+      });
+    });
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push(await r.send(`${"b".repeat(250_000)}${i}`, "now"));
+    ids.push(await r.send("small", "now"));
+    r.d.pushFor("default", "dev");
+    await until(() => pushes.length === 1);
+    const first = pushes[0]?.ids as string[];
+    assert.ok(first.length < ids.length, "not all fit");
+    assert.deepEqual(first, ids.slice(0, first.length));
+    release(false);
+  });
+
+  // Fails if one a usage limit lowered to passive goes along although nothing takes passive
+  // ones (take empty): held (4.6 item 4).
+  it("lowered to passive with no taker: held, not along", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", { push: ["now", "turn"], take: [], confirms: false });
+    const orch = await w.seat("orch");
+    const limited = await w.seat("limited");
+    const usage: UsageLimits = {
+      limit: (_l, _s, sender, mode) => (sender === "seat:limited" ? "passive" : mode),
+      wake: () => {},
+    };
+    const pushes: Batch[] = [];
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      usage,
+      port: {
+        push: (_l, _s, b) => {
+          pushes.push(b);
+          return Promise.resolve(true);
+        },
+      },
+      stateOf: () => "idle",
+    });
+    t.after(() => d.stop());
+    const low = ok(await limited.request("msg.publish", { subject: "seat.dev", body: "l" }))["id"];
+    const n = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "n", deliver: "now" }),
+    )["id"];
+    d.pushFor("default", "dev");
+    await until(() => stageOf(w.store, n, "dev") === "handed");
+    assert.deepEqual(
+      pushes.map((b) => b.ids),
+      [[n]],
+    );
+    assert.equal(stageOf(w.store, low, "dev"), "queued");
   });
 });

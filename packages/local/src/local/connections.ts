@@ -117,8 +117,12 @@ export class Stream {
   readonly id: string;
   private readonly conn: Conn;
   private readonly policy: "lossy" | "lossless";
-  private readonly send: (conn: Conn, frame: Record<string, unknown>) => void;
-  private queued: Record<string, unknown>[] | null = [];
+  private readonly send: (
+    conn: Conn,
+    frame: Record<string, unknown>,
+    written?: (ok: boolean) => void,
+  ) => void;
+  private queued: { frame: Record<string, unknown>; written?: (ok: boolean) => void }[] | null = [];
   private dropped = 0;
   private closedFlag = false;
   private readonly closeHandlers: (() => void)[] = [];
@@ -128,7 +132,7 @@ export class Stream {
     id: string,
     conn: Conn,
     policy: "lossy" | "lossless",
-    send: (conn: Conn, frame: Record<string, unknown>) => void,
+    send: (conn: Conn, frame: Record<string, unknown>, written?: (ok: boolean) => void) => void,
   ) {
     this.id = id;
     this.conn = conn;
@@ -145,10 +149,55 @@ export class Stream {
     if (this.closedFlag) return;
     const frame = streamEvent(this.id, event, fields);
     if (this.queued !== null) {
-      this.queued.push(frame);
+      this.queued.push({ frame });
       return;
     }
     this.write(frame);
+  }
+
+  /**
+   * A lossless stream's event whose writing must be known (an adapter's `deliver`: handed over
+   * once every byte is taken by the socket, 4.14): `written(true)` then, `written(false)` if it
+   * cannot be (the stream closed, the connection gone, the reader too far behind). One emitted
+   * before the stream is open waits with the others and is written when it opens. Called
+   * exactly once.
+   */
+  emitWritten(
+    event: string,
+    fields: Record<string, unknown>,
+    written: (ok: boolean) => void,
+  ): void {
+    if (this.policy !== "lossless" || this.closedFlag) {
+      written(false);
+      return;
+    }
+    let called = false;
+    const once = (ok: boolean) => {
+      if (called) return;
+      called = true;
+      written(ok);
+    };
+    const frame = streamEvent(this.id, event, fields);
+    if (this.queued !== null) {
+      this.queued.push({ frame, written: once });
+      return;
+    }
+    this.writeKnown(frame, once);
+  }
+
+  /** A lossless write whose outcome is told (see emitWritten). */
+  private writeKnown(frame: Record<string, unknown>, written: (ok: boolean) => void): void {
+    if (this.closedFlag) {
+      written(false);
+      return;
+    }
+    const socket = this.conn.socket;
+    this.send(this.conn, frame, written);
+    if (socket.writableLength > LOSSLESS_LIMIT_BYTES) {
+      this.close();
+      socket.destroy();
+      written(false);
+    }
   }
 
   /** Ends the stream from the local process's side: sends `end` with `reason`. */
@@ -173,20 +222,29 @@ export class Stream {
   opened(): void {
     const queued = this.queued ?? [];
     this.queued = null;
-    for (const frame of queued) this.write(frame);
+    for (const q of queued) {
+      if (q.written !== undefined) this.writeKnown(q.frame, q.written);
+      else this.write(q.frame);
+    }
   }
 
   /** @internal */
   close(): void {
     if (this.closedFlag) return;
     this.closedFlag = true;
+    // Events whose writing must be known that waited for the stream to open: never written now
+    // (the others still go out with the opening reply, an `end` among them).
+    if (this.queued !== null) {
+      for (const q of this.queued) q.written?.(false);
+      this.queued = this.queued.filter((q) => q.written === undefined);
+    }
     this.conn.streams.delete(this.id);
     this.conn.pending.delete(this.id);
     for (const handler of this.closeHandlers.splice(0)) handler();
   }
 
   private emitNow(frame: Record<string, unknown>): void {
-    if (this.queued !== null) this.queued.push(frame);
+    if (this.queued !== null) this.queued.push({ frame });
     else this.send(this.conn, frame);
   }
 
@@ -541,7 +599,7 @@ export class Connections {
         result = this.closeStream(conn, request);
       } else if (this.handlers.streams.has(op)) {
         const handler = this.handlers.streams.get(op) as StreamHandler;
-        stream = new Stream(id, conn, handler.policy, (c, f) => this.send(c, f));
+        stream = new Stream(id, conn, handler.policy, (c, f, w) => this.send(c, f, w));
         conn.streams.set(id, stream);
         result = await handler.open(ctx, stream);
       } else if (this.handlers.requests.has(op)) {

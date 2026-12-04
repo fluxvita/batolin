@@ -17,6 +17,7 @@ import { isName } from "../protocol/names.ts";
 import type { Caller } from "../protocol/wire.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
+import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
@@ -93,7 +94,7 @@ interface Attached {
   scan: string;
 }
 
-export class Adapters implements AdapterPort, HostSessions {
+export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly o: AdaptersOptions;
   private readonly now: () => number;
   private launcher: Launcher | null = null;
@@ -239,6 +240,16 @@ export class Adapters implements AdapterPort, HostSessions {
       scan,
     });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
+    // Its instances can be pushed to again (push fell away when it went, 4.14): what each
+    // instance's adapter reported for it (or its defaults, for a session handed to it), never
+    // more; push stays off for a seat judged to skip confirmation (4.11).
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      const reported = instance.reported ?? { push: [], confirms: false };
+      this.o.store.identities.updateCapabilities(instance.seq, {
+        push: instance.skipsConfirmation !== null ? [] : reported.push,
+        confirms: reported.confirms,
+      });
+    }
     stream.onClose(() => {
       if (this.attached.get(host)?.stream === stream) this.gone(host);
     });
@@ -301,6 +312,29 @@ export class Adapters implements AdapterPort, HostSessions {
     const instance = this.instanceOf(ref.line, ref.seat, ref.instance);
     if (instance === null) return;
     a.stream.emit("stop", this.ref(ref.line, ref.seat, instance));
+  }
+
+  // ---- Delivery's DeliveryPort ----
+
+  /**
+   * Pushes a batch to the seat's current instance as a `deliver` event (4.14): resolves true
+   * once every byte is taken by the socket, false if its adapter is not attached or the event
+   * cannot be written.
+   */
+  push(line: string, seat: string, batch: Batch): Promise<boolean> {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) {
+      return Promise.resolve(false);
+    }
+    const a = this.attached.get(instance.host);
+    if (a === undefined) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      a.stream.emitWritten(
+        "deliver",
+        { ...this.ref(line, seat, instance), mode: batch.mode, ids: batch.ids, text: batch.text },
+        resolve,
+      );
+    });
   }
 
   // ---- the callers' HostSessions ----
@@ -412,14 +446,17 @@ export class Adapters implements AdapterPort, HostSessions {
     this.listed.set(host, list);
     // The scan environments this list left out: a degraded entry when one stops being listed
     // (not again while it stays so, nor when it comes back).
-    // Against the scan set already sent when the previous list came: one added since (a claim
-    // just now) may not have reached the adapter before it read this list.
+    // Against the environments both in the scan set already sent when the previous list came
+    // and in the one sent now: one added since (a claim just now) may not have reached the
+    // adapter before it read this list; one dropped since (its last instance gone) need not be
+    // listed any more.
     const sentNow = this.attached.get(host)?.scan ?? "[]";
-    const sent = JSON.parse(this.scanAtLastList.get(host) ?? sentNow) as HostEnv[];
+    const keys = (json: string) =>
+      (JSON.parse(json) as HostEnv[]).map((e) => canonical(accountOnly(e, account)));
+    const sentKeys = new Set(keys(sentNow));
+    const expected = keys(this.scanAtLastList.get(host) ?? sentNow).filter((k) => sentKeys.has(k));
     this.scanAtLastList.set(host, sentNow);
-    const unlisted = new Set(
-      sent.map((e) => canonical(accountOnly(e, account))).filter((k) => !listedEnvs.has(k)),
-    );
+    const unlisted = new Set(expected.filter((k) => !listedEnvs.has(k)));
     const was = this.unlistedNow.get(host) ?? new Set<string>();
     this.unlistedBefore.set(host, was);
     this.unlistedNow.set(host, unlisted);

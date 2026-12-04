@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { AbortedError, Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { resolveEndpoint, UnsafeHomeError } from "../src/home.ts";
-import { MAX_IN_FLIGHT, READ_PAUSE_BYTES, type Stream } from "../src/local/connections.ts";
+import { type Conn, MAX_IN_FLIGHT, READ_PAUSE_BYTES, Stream } from "../src/local/connections.ts";
 import type { LocalProcess, Registry } from "../src/local/process.ts";
 import { ProtocolError } from "../src/protocol/errors.ts";
 import { encodeFrame } from "../src/protocol/frame.ts";
@@ -1029,5 +1029,42 @@ describe("client: cancelling with an AbortSignal", () => {
       ),
       isAbort,
     );
+  });
+});
+
+describe("a stream event whose writing is known (4.14 deliver)", () => {
+  /** A lossless stream over a fake connection whose writes succeed. */
+  function stream() {
+    const conn = {
+      socket: { writableLength: 0, destroy: () => {} },
+      streams: new Map(),
+      pending: new Set(),
+    } as unknown as Conn;
+    const sent: string[] = [];
+    const s = new Stream("s1", conn, "lossless", (_c, frame, written) => {
+      sent.push(String(frame["event"]));
+      written?.(true);
+    });
+    return { s, sent };
+  }
+
+  // Fails if one emitted before the stream opens is dropped or told written before it is, or
+  // one whose stream closed before it opened is never told.
+  it("waits for the stream to open; told false if it closes first", () => {
+    const a = stream();
+    const told: boolean[] = [];
+    a.s.emitWritten("deliver", {}, (ok) => told.push(ok));
+    assert.deepEqual(told, [], "not yet: the stream is not open");
+    a.s.opened();
+    assert.deepEqual(told, [true]);
+    assert.deepEqual(a.sent, ["deliver"]);
+    const b = stream();
+    const toldB: boolean[] = [];
+    b.s.emitWritten("deliver", {}, (ok) => toldB.push(ok));
+    b.s.emit("other");
+    b.s.close();
+    assert.deepEqual(toldB, [false]);
+    b.s.opened();
+    assert.deepEqual(b.sent, ["other"], "the others still go out");
   });
 });

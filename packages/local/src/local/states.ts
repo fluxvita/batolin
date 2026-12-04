@@ -33,7 +33,14 @@ const HARNESS_STATES = new Set(["starting", "idle", "working", "blocked", "runni
 type SkipReason = "skip_permission_declared" | "skip_permission_hook" | "skip_permission_blocked";
 
 /** The states that mean the seat is in a turn (4.14 "结束"): busy. */
-const BUSY = new Set<SeatState>(["working", "blocked", "running"]);
+export const BUSY: ReadonlySet<string> = new Set<SeatState>(["working", "blocked", "running"]);
+
+/**
+ * How soon after the first push to an idle seat it must turn blocked, with nothing in between,
+ * to be judged to skip confirmation (4.11 "立刻"). Later, it is a confirmation asked for in the
+ * course of the work, which any seat may ask for.
+ */
+export const BLOCKED_AFTER_PUSH_MS = 10_000;
 
 /**
  * How long a session with no hook must stay idle as the host reports it before it is taken for
@@ -85,6 +92,14 @@ interface Tracked {
   hookTurnInCycle: boolean;
   /** Judged to run in a mode that skips confirmation (4.11): push stays off. */
   skipsConfirmation: boolean;
+  /**
+   * The first push to this instance (4.11): "pending" when it went to the seat idle, until its
+   * next change of state (blocked then, soon enough: it skips confirmation); "done" after, or at
+   * once when the seat was not idle.
+   */
+  firstPush: "none" | "pending" | "done";
+  /** When the first push went (pending). */
+  firstPushAt: number;
   /** When a report for this instance was last taken (the state object's last_active). */
   lastReport: number | null;
 }
@@ -149,6 +164,13 @@ export class States {
     return this.toView(t);
   }
 
+  /** When the adapter observed what it last reported for the seat's instance (its seq), or null. */
+  adapterObservedAt(line: string, seat: string): number | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return null;
+    return this.tracked.get(instance.seq)?.adapter?.seq ?? null;
+  }
+
   /** The launcher's IdleSource (4.8): the synthesized state is idle. */
   isIdle(line: string, seat: string): boolean {
     return this.view(line, seat)?.state === "idle";
@@ -184,13 +206,18 @@ export class States {
   }
 
   /**
-   * A first push left the seat blocked at once (4.11): it runs in a mode that skips
-   * confirmation. Called by the push path.
+   * The push path handed the seat's instance a batch. After the first, if the seat was idle, its
+   * next change of state tells whether it runs in a mode that skips confirmation (4.11: blocked
+   * at once). A first push to a seat not idle tells nothing: it may ask for a confirmation of
+   * the work it is doing.
    */
-  blockedAfterFirstPush(line: string, seat: string): void {
+  pushed(line: string, seat: string): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance;
-    if (instance === undefined || instance === null) return;
-    this.skipConfirmation(this.track(line, seat, instance), "skip_permission_blocked");
+    if (instance === undefined || instance === null || instance.ended !== null) return;
+    const t = this.track(line, seat, instance);
+    if (t.firstPush !== "none") return;
+    t.firstPush = t.state === "idle" ? "pending" : "done";
+    t.firstPushAt = this.now();
   }
 
   // ---- seat.report ----
@@ -318,6 +345,13 @@ export class States {
     caps: Partial<Capabilities>,
   ): void {
     const part = { ...caps };
+    // What the adapter reports now is what push comes back to when it reconnects (4.14).
+    const reported: Partial<Pick<Capabilities, "push" | "confirms">> = {};
+    if (caps.push !== undefined) reported.push = caps.push;
+    if (caps.confirms !== undefined) reported.confirms = caps.confirms;
+    if (Object.keys(reported).length > 0) {
+      this.o.store.identities.setReported(instance.seq, reported);
+    }
     if (part.push !== undefined && t.skipsConfirmation) part.push = [];
     this.o.store.identities.updateCapabilities(instance.seq, part);
   }
@@ -406,6 +440,13 @@ export class States {
     if (prev !== next) {
       t.state = next;
       t.since = this.now();
+      // Pending only while the seat stays idle since the first push: this is the next step.
+      if (t.firstPush === "pending") {
+        t.firstPush = "done";
+        if (next === "blocked" && t.since - t.firstPushAt <= BLOCKED_AFTER_PUSH_MS) {
+          this.skipConfirmation(t, "skip_permission_blocked");
+        }
+      }
       const store = this.o.store;
       // 4.14 "结束": becoming idle (from whatever state), and becoming busy right after idle.
       // starting, unknown, stopped and failed are neither idle nor busy.
@@ -477,6 +518,7 @@ export class States {
   private skipConfirmation(t: Tracked, reason: SkipReason): void {
     if (t.skipsConfirmation) return;
     t.skipsConfirmation = true;
+    this.o.store.identities.setSkipsConfirmation(t.seq, reason);
     this.o.store.identities.updateCapabilities(t.seq, { push: [] });
     this.record({ type: "degraded", line: t.line, seat: t.seat, reason });
   }
@@ -511,7 +553,10 @@ export class States {
       ownWaitingFor: null,
       cycle: "none",
       hookTurnInCycle: false,
-      skipsConfirmation: false,
+      // Judged before a restart: it still holds (push stays off).
+      skipsConfirmation: instance.skipsConfirmation !== null,
+      firstPush: "none",
+      firstPushAt: 0,
       lastReport: null,
     };
     this.tracked.set(instance.seq, t);

@@ -257,6 +257,20 @@ const ADAPTER_DECLARATIONS = `
   ) STRICT;
 `;
 
+/**
+ * What an instance's adapter can push, kept apart from its capabilities (push falls to nothing
+ * while the adapter is away and comes back to this, 4.14), and the ground on which its seat was
+ * judged to skip confirmation (4.11): push stays off across a restart.
+ */
+const INSTANCE_PUSH = `
+  ALTER TABLE instances ADD COLUMN reported_caps TEXT;
+  ALTER TABLE instances ADD COLUMN skips_confirmation TEXT;
+  UPDATE instances SET reported_caps = json_object(
+    'push', json_extract(capabilities, '$.push'),
+    'confirms', json(CASE WHEN json_extract(capabilities, '$.confirms') THEN 'true' ELSE 'false' END)
+  );
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -380,6 +394,7 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_HOST,
   LAUNCH_DETACHED,
   ADAPTER_DECLARATIONS,
+  INSTANCE_PUSH,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

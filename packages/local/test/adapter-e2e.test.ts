@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
+import { connectAdapter, settingsWriter } from "../src/adapters/claude-code/wire.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
 import { bgSession, claudeCodeRig, FakeHost } from "./claude-code-rig.ts";
-import { assertNotRoot, until } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
 import { ok } from "./world.ts";
 
 assertNotRoot();
@@ -10,6 +16,90 @@ assertNotRoot();
 // launcher starts a declared seat through it, a session a person opened is claimed, the launcher
 // stops the instance and the adapter reports it exited. Only the host is played (FakeHost):
 // `claude --bg` adds a session to its list, `claude stop` removes it.
+
+/**
+ * A local process with declared seat dev (run always), and Claude Code adapter loops against it
+ * that scan only when the test asks: `adapter()` starts one (again, after a stop).
+ */
+async function rig(t: TestContext) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  const write = (path: string, doc: unknown) =>
+    writeFileSync(join(sb.home, path), JSON.stringify(doc), { mode: 0o600 });
+  write("rules/default.json", { version: 1 });
+  write("config.json", {
+    version: 1,
+    seats: [
+      {
+        line: "default",
+        name: "dev",
+        kind: "claude-code",
+        run: "always",
+        start: { argv: ["claude"], cwd: sb.home },
+      },
+    ],
+  });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const host = new FakeHost();
+  host.next = {
+    sessionId: "s-dev",
+    pid: 4242,
+    kind: "background",
+    name: "default:dev",
+    status: "idle",
+    state: "idle",
+    shortId: "abc12345",
+  };
+  const adapter = () => {
+    const a = new ClaudeCodeAdapter({
+      connect: (hello) => connectAdapter(hello, { home: sb.home }),
+      host,
+      writeSettings: settingsWriter(sb.home),
+      home: sb.home,
+      batolinArgv: [process.execPath, "/opt/batolin/cli.js"],
+      env: { HOME: sb.home, PATH: "/usr/bin" },
+      version: "0.0.0",
+      pid: process.pid,
+      scanIntervalMs: 3_600_000,
+      fullReportMs: 0,
+      pollIntervalMs: 10,
+      launchBudgetMs: 10_000,
+      backoffMinMs: 10,
+      backoffMaxMs: 50,
+      timers: {
+        setInterval: (fn, ms) => setInterval(fn, ms).unref(),
+        clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+      },
+    });
+    const running = a.run();
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      a.stop();
+      await running;
+    };
+    t.after(stop);
+    return { a, stop };
+  };
+  const op = await sb.raw();
+  t.after(() => op.close());
+  await op.hello();
+  const state = async () =>
+    (
+      ok(await op.request("status.get", { seat: "dev" })) as unknown as Record<string, unknown>[]
+    )[0]?.["state"];
+  const orch = async () => {
+    const { credential } = store.identities.issueCredential("seat", "default", "orch");
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.hello({ credential });
+    return conn;
+  };
+  return { sb, local, store, host, adapter, state, orch };
+}
 
 describe("a real adapter loop against the local process (4.8, 4.14)", () => {
   // Fails if any leg of launch, started, sessions, claim, stop and exited does not go through
@@ -83,5 +173,68 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
       store.events().some((e) => e.type === "exited" && e.seat === "dev"),
       JSON.stringify(logs),
     );
+  });
+
+  // Fails if a now message pushed to an idle seat does not reach the session through the
+  // adapter, or does not finish once the host starts the turn it woke.
+  it("push now to an idle seat; the host's turn finishes it", async (t) => {
+    const r = await rig(t);
+    const { a } = r.adapter();
+    await until(() => r.store.identities.seat("default", "dev")?.instance?.sessionId === "s-dev");
+    await until(async () => {
+      await a.scanOnce();
+      return (await r.state()) === "idle";
+    });
+    const orch = await r.orch();
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "do it now" }))[
+      "id"
+    ] as string;
+    await until(() => r.host.writes.some((w) => w.text.includes("do it now")));
+    assert.equal(r.host.writes[0]?.mode, "now");
+    assert.equal(r.host.writes[0]?.pid, 4242);
+    await until(() => r.store.messaging.delivery(id, "dev")?.stage === "handed");
+    // The host takes the turn it woke: busy in its list.
+    const dev = r.host.sessions.find((x) => x.sessionId === "s-dev");
+    assert.ok(dev);
+    dev.status = "busy";
+    dev.state = "working";
+    await until(async () => {
+      await a.scanOnce();
+      return r.store.messaging.delivery(id, "dev")?.turnSeen === true;
+    });
+  });
+
+  // Fails if a message handed to an idle seat is not unconfirmed once the adapter goes away, or
+  // stops being so when another adapter comes and the seat turns working.
+  it("handed while idle, the adapter gone: unconfirmed, and so it stays", async (t) => {
+    const r = await rig(t);
+    const first = r.adapter();
+    await until(() => r.store.identities.seat("default", "dev")?.instance?.sessionId === "s-dev");
+    await until(async () => {
+      await first.a.scanOnce();
+      return (await r.state()) === "idle";
+    });
+    const orch = await r.orch();
+    const id = ok(
+      await orch.request("msg.publish", { subject: "seat.dev", body: "x", deliver: "turn" }),
+    )["id"] as string;
+    await until(() => r.store.messaging.delivery(id, "dev")?.stage === "handed");
+    await first.stop();
+    await until(() => r.store.messaging.delivery(id, "dev")?.stage === "unconfirmed");
+    // Back, the seat idle and then in a turn: what would finish a delivery still handed.
+    const dev = r.host.sessions.find((x) => x.sessionId === "s-dev");
+    assert.ok(dev);
+    const second = r.adapter();
+    await until(async () => {
+      await second.a.scanOnce();
+      return (await r.state()) === "idle";
+    });
+    dev.status = "busy";
+    dev.state = "working";
+    await until(async () => {
+      await second.a.scanOnce();
+      return (await r.state()) === "working";
+    });
+    assert.equal(r.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
   });
 });

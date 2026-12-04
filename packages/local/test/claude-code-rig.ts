@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
+import type { WriteInboxOptions } from "../src/adapters/claude-code/inbox.ts";
 import type { HostCommand } from "../src/adapters/claude-code/launch.ts";
 import type { Host } from "../src/adapters/claude-code/link.ts";
 import type { HostSession } from "../src/adapters/claude-code/sessions.ts";
@@ -42,7 +43,10 @@ export class FakeHost implements Host {
   async version(): Promise<string | null> {
     return "2.1.330";
   }
-  async writeInbox(): Promise<{ status: "written" }> {
+  /** What was written into sessions' inbox sockets (the push path, 4.14 `deliver`). */
+  readonly writes: { pid: number; mode: string; text: string }[] = [];
+  async writeInbox(o: WriteInboxOptions): Promise<{ status: "written" }> {
+    this.writes.push({ pid: o.pid, mode: o.mode, text: o.text });
     return { status: "written" };
   }
   /** The environment the last `claude --bg` ran with: the instance's (its credential). */

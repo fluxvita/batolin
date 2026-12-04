@@ -737,6 +737,36 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.equal(s.store.identities.instance(neither.seq)?.ended, null);
   });
 
+  // Fails if an environment the scan set no longer has (its last instance gone) is taken for
+  // one the adapter failed to list.
+  it("a scan set that shrinks: no list failure", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const pal = ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "/other" },
+        capabilities: { push: [], confirms: false },
+      }),
+    )["instance"] as string;
+    const both = [{ [ACCOUNT]: "" }, { [ACCOUNT]: "/other" }];
+    const s9 = [{ session_id: "s9", pid: 4343, name: "default:pal", status: "busy", state: null }];
+    ok(await a.conn.request("adapter.sessions", { listed: both, sessions: s9 }));
+    ok(await a.conn.request("adapter.sessions", { listed: both, sessions: s9 }));
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "pal", instance: pal }));
+    ok(await a.conn.request("adapter.sessions", { listed: [{ [ACCOUNT]: "" }], sessions: [] }));
+    assert.ok(
+      !s.store.events().some((e) => e.type === "degraded" && e.reason === "host_list_failed"),
+    );
+    const op = await s.open();
+    const adapters = ok(await op.request("local.status"))["adapters"] as Record<string, unknown>[];
+    assert.deepEqual(adapters[0]?.["unlisted"], []);
+  });
+
   // Fails if an instance in an environment the list could not read is judged by it, or the
   // one left out is not in the run log (once, when it starts failing) and local.status.
   it("listed: only the environments read are judged", async (t) => {
@@ -1350,5 +1380,334 @@ describe("adapter.claim (4.2, 4.14)", () => {
     );
     assert.equal(code(await claim({ seat: "Not Valid" })), "bad_request");
     assert.equal(code(await op.request("adapter.claim", {})), "not_allowed");
+  });
+});
+
+describe("the push path (4.14 deliver)", () => {
+  /** dev started through the adapter, with push now and turn; orch to send from. */
+  async function pushable(
+    t: TestContext,
+    config: Record<string, unknown> = {},
+    capabilities: Record<string, unknown> = { push: ["now", "turn"], confirms: false },
+  ) {
+    const s = await serve(t, { version: 1, seats: [DEV], ...config });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const instance = ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities,
+      }),
+    )["instance"] as string;
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const send = async (body: string, deliver?: string) =>
+      ok(
+        await orch.request("msg.publish", {
+          subject: "seat.dev",
+          body,
+          ...(deliver === undefined ? {} : { deliver }),
+        }),
+      )["id"] as string;
+    // The adapter's seq is when it observed the state (Unix ms): after anything done before.
+    let seq = Date.now();
+    const observed = () => {
+      seq = Math.max(seq + 1, Date.now());
+      return seq;
+    };
+    const report = (hostStatus: string, hostState: string | null = null) =>
+      a.conn.request("seat.report", {
+        seq: observed(),
+        line: "default",
+        seat: "dev",
+        instance,
+        observed: {
+          host_status: hostStatus,
+          ...(hostState === null ? {} : { host_state: hostState }),
+        },
+      });
+    /** The deliver events that arrive within a moment. */
+    const delivers = async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      const out: Record<string, unknown>[] = [];
+      while (a.conn.pendingFrames() > 0) {
+        const f = await a.conn.next();
+        if (f["event"] === "deliver") out.push(f);
+      }
+      return out;
+    };
+    return { ...s, a, instance, orch, send, report, delivers };
+  }
+
+  const delivery = (s: { store: Store }, id: string) => s.store.messaging.delivery(id, "dev");
+
+  // Fails if a message is pushed before the instance has first left starting, or a pushed one is
+  // not handed over (mode, busy at the time, a run log entry) once its event is written.
+  it("not while starting; handed once written, busy noted", async (t) => {
+    const s = await pushable(t);
+    const id = await s.send("first");
+    assert.deepEqual(await s.delivers(), [], "starting: nothing pushed");
+    assert.equal(delivery(s, id)?.stage, "queued");
+    ok(await s.report("busy"));
+    const [d] = await s.delivers();
+    assert.deepEqual(d?.["ids"], [id]);
+    assert.equal(d?.["mode"], "now");
+    assert.equal(d?.["session_id"], "s1");
+    assert.match(String(d?.["text"]), /first/);
+    await until(() => delivery(s, id)?.stage === "handed");
+    assert.equal(delivery(s, id)?.modeUsed, "now");
+    const handed = raw(s.store)
+      .prepare("SELECT handed_busy FROM deliveries WHERE message_id = ?")
+      .get(id) as { handed_busy: number };
+    assert.equal(handed.handed_busy, 1, "pushed into a running turn");
+    assert.ok(s.store.events().some((e) => e.type === "handed" && e.message_id === id));
+  });
+
+  // Fails if now and turn share a batch, a passive one is pushed while the seat is busy, or the
+  // passive ones do not go along with what wakes an idle seat.
+  it("now and turn apart; passive only along, while idle", async (t) => {
+    const s = await pushable(t);
+    // With no taker (take empty, 4.6 item 4) a passive one is held: it does not go along.
+    ok(await s.report("idle", "idle"));
+    const held = await s.send("held", "passive");
+    const waking = await s.send("waking", "now");
+    const first = await s.delivers();
+    assert.deepEqual(first[0]?.["ids"], [waking], "take empty: passive held");
+    assert.equal(delivery(s, held)?.stage, "queued");
+    // The hook reports it takes passive ones.
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
+    ok(await s.report("busy"));
+    await s.delivers();
+    const passive = await s.send("for the next turn", "passive");
+    assert.deepEqual(await s.delivers(), [], "busy: passive waits");
+    assert.equal(delivery(s, passive)?.stage, "queued");
+    const busyNow = await s.send("in between", "now");
+    const busyBatches = await s.delivers();
+    assert.deepEqual(busyBatches[0]?.["ids"], [busyNow], "busy: passive does not go along");
+    assert.equal(delivery(s, passive)?.stage, "queued");
+    ok(await s.report("idle", "idle"));
+    // That cycle had no hook turn: take expired (4.14); the hook reports it again.
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
+    assert.deepEqual(await s.delivers(), [], "idle with only passive: nothing wakes it");
+    const now = await s.send("now", "now");
+    const batches = await s.delivers();
+    assert.equal(batches.length, 1);
+    assert.deepEqual(new Set(batches[0]?.["ids"] as string[]), new Set([now, held, passive]));
+    await until(() => delivery(s, passive)?.stage === "handed");
+    assert.equal(delivery(s, passive)?.modeUsed, "passive");
+    // now and turn, queued together while nothing could be pushed: two batches.
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const n = await s.send("n", "now");
+    const tn = await s.send("t", "turn");
+    assert.equal(delivery(s, n)?.stage, "queued", "no adapter: stays queued");
+    // Another adapter: its push comes back (no state reported yet: unknown, a running turn).
+    const b = await s.adapter();
+    await b.event("instances");
+    const modes: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const f = await b.conn.next((x) => x["event"] === "deliver");
+      modes.push(String(f["mode"]));
+      assert.equal((f["ids"] as string[]).length, 1);
+    }
+    assert.deepEqual(modes, ["now", "turn"]);
+    await until(() => delivery(s, tn)?.stage === "handed");
+    // Unknown is not busy (4.14 "结束"): the next idle does not finish them.
+    const busy = raw(s.store)
+      .prepare("SELECT handed_busy FROM deliveries WHERE message_id = ?")
+      .get(n) as { handed_busy: number };
+    assert.equal(busy.handed_busy, 0);
+  });
+
+  // Fails if a batch is handed before the socket has taken its bytes: the adapter, gone before
+  // reading them, never got it, and it must stay queued.
+  it("not taken by the socket: stays queued", async (t) => {
+    const s = await pushable(t, { delivery: { truncate_bytes: 300_000 } });
+    ok(await s.report("idle", "idle"));
+    s.a.conn.socket.pause();
+    // Past the send buffer of a unix socket (some 208 KiB on Linux, less on macOS).
+    const id = await s.send("x".repeat(256 * 1024), "now");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(delivery(s, id)?.stage, "queued", "not yet taken");
+    s.a.conn.socket.destroy();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(delivery(s, id)?.stage, "queued");
+  });
+
+  // Fails if a seat woken by a push stays taken for busy when the adapter reports it idle again
+  // after the push (its turn ran between two scans): the next batch would be handed as busy,
+  // without the passive ones, and its own turn would not finish it.
+  it("idle again after the push: idle for the next", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
+    await s.send("first", "now");
+    assert.equal((await s.delivers()).length, 1);
+    await new Promise((r) => setTimeout(r, 5));
+    ok(await s.report("idle", "idle"));
+    const passive = await s.send("along", "passive");
+    const m2 = await s.send("second", "turn");
+    const [d] = await s.delivers();
+    assert.deepEqual(new Set(d?.["ids"] as string[]), new Set([m2, passive]));
+    const row = () =>
+      raw(s.store)
+        .prepare("SELECT handed_busy, turn_started_at FROM deliveries WHERE message_id = ?")
+        .get(m2) as { handed_busy: number; turn_started_at: string | null };
+    await until(() => delivery(s, m2)?.stage === "handed");
+    assert.equal(row().handed_busy, 0);
+    ok(await s.report("busy"));
+    await until(() => row().turn_started_at !== null);
+  });
+
+  // Fails if a batch of passive ones that did not fit along opens a batch of its own: pushed
+  // with a mode that wakes or interrupts, it would not wait for the next turn.
+  it("passive left over waits; it opens no batch", async (t) => {
+    const s = await pushable(t, { delivery: { truncate_bytes: 300_000 } });
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.updateCapabilities(seq, { take: ["passive"] });
+    ok(await s.report("idle", "idle"));
+    const big = "p".repeat(250_000);
+    const passive: string[] = [];
+    for (let i = 0; i < 5; i++) passive.push(await s.send(`${big}${i}`, "passive"));
+    await s.send("wake up", "turn");
+    const batches = await s.delivers();
+    assert.equal(batches.length, 1, "one batch: the one that wakes");
+    const left = passive.filter((id) => delivery(s, id)?.stage === "queued");
+    assert.ok(left.length > 0, "some did not fit and wait");
+  });
+
+  // Fails if a later push followed by blocked is taken for the first push's (only the first
+  // tells; a seat blocked later on asks a person something).
+  it("blocked after a later push: push stays", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    await s.send("first");
+    await s.delivers();
+    ok(await s.report("busy"));
+    ok(await s.report("idle", "idle"));
+    await s.send("second");
+    await s.delivers();
+    ok(await s.report("waiting"));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(s.store.identities.seat("default", "dev")?.instance?.capabilities.push, [
+      "now",
+      "turn",
+    ]);
+  });
+
+  // Fails if a push to a seat whose adapter is not attached does anything but answer false.
+  it("no adapter attached: push answers false", async (t) => {
+    const s = await pushable(t);
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const adapters = s.local.adapters;
+    assert.ok(adapters);
+    assert.equal(await adapters.push("default", "dev", { ids: [], mode: "now", text: "" }), false);
+  });
+
+  // Fails if a seat that turns blocked right after its first push is not judged to skip
+  // confirmation (push off), or one that does something else first is.
+  it("blocked right after the first push: push off", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    await s.send("x");
+    await s.delivers();
+    ok(await s.report("waiting"));
+    await until(
+      () => s.store.identities.seat("default", "dev")?.instance?.capabilities.push.length === 0,
+    );
+    assert.ok(
+      s.store.events().some((e) => e.type === "degraded" && e.reason === "skip_permission_blocked"),
+    );
+  });
+
+  const pushOf = (s: { store: Store }) =>
+    s.store.identities.seat("default", "dev")?.instance?.capabilities.push;
+
+  /** The adapter goes away and another attaches. */
+  async function reattach(s: Awaited<ReturnType<typeof pushable>>) {
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    assert.deepEqual(pushOf(s), [], "push falls away with the adapter");
+    const b = await s.adapter();
+    await b.event("instances");
+    return b;
+  }
+
+  // Fails if push comes back as the adapter's declared defaults (now and turn) rather than what
+  // it reported for this instance when it started.
+  it("back with the adapter: what the instance reported, not the defaults", async (t) => {
+    const s = await pushable(t, {}, { push: ["turn"], confirms: false });
+    assert.deepEqual(pushOf(s), ["turn"]);
+    await reattach(s);
+    assert.deepEqual(pushOf(s), ["turn"]);
+  });
+
+  // Fails if what the adapter reported later (seat.report) is not what push comes back to.
+  it("back with the adapter: what it reported last", async (t) => {
+    const s = await pushable(t);
+    let seq = Date.now() + 1000;
+    ok(
+      await s.a.conn.request("seat.report", {
+        seq: ++seq,
+        line: "default",
+        seat: "dev",
+        instance: s.instance,
+        observed: { host_status: "busy" },
+        capabilities: { push: ["turn"] },
+      }),
+    );
+    assert.deepEqual(pushOf(s), ["turn"]);
+    await reattach(s);
+    assert.deepEqual(pushOf(s), ["turn"]);
+  });
+
+  // Fails if a seat judged to skip confirmation is forgotten across a restart of the local
+  // process: its adapter attaching again would turn push back on.
+  it("judged to skip confirmation, then a restart: push stays off", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    await s.send("x");
+    await s.delivers();
+    ok(await s.report("waiting"));
+    await until(() => pushOf(s)?.length === 0);
+    s.a.conn.close();
+    s.local.stop();
+    const again = inProcessWithStore(t, s.sb, (store) => localParts(s.sb.paths, store, () => {}));
+    await again.start(identity(s.sb.home));
+    const store = again.store as Store;
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.helloReply({
+      client: { kind: "adapter", version: "9.9" },
+      adapter: DECLARATION,
+    });
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+    const attached = await conn.request("adapter.attach");
+    assert.equal(attached["ok"], true, JSON.stringify(attached));
+    await conn.next((f) => f["stream"] === attached["id"] && f["event"] === "instances");
+    assert.equal(again.adapters?.online("claude-code"), true);
+    const push = () => store.identities.seat("default", "dev")?.instance?.capabilities.push;
+    assert.deepEqual(push(), []);
+    // Nor when the adapter reports push again.
+    const instance = store.identities.seat("default", "dev")?.instance?.instance;
+    ok(
+      await conn.request("seat.report", {
+        seq: Date.now() + 10_000,
+        line: "default",
+        seat: "dev",
+        instance,
+        observed: { host_status: "idle", host_state: "idle" },
+        capabilities: { push: ["now", "turn"] },
+      }),
+    );
+    assert.deepEqual(push(), []);
+    assert.equal(again.states?.view("default", "dev")?.skipsConfirmation, true);
   });
 });
