@@ -1,6 +1,6 @@
 # Claude Code 实测记录
 
-> 状态：实测记录。§1–§7 做于 2026-11-28，§8、§9 做于 2026-12-01（Claude Code 2.1.326），§10 做于 2026-12-02、§11 做于 2026-12-03（2.1.330）；macOS。消息行的格式不在公开文档里，换版本可能变；§8–§10 里的行为大多只测了一次，同样可能随版本变。
+> 状态：实测记录。§1–§7 做于 2026-11-28，§8、§9 做于 2026-12-01（Claude Code 2.1.326），§10 做于 2026-12-02、§11 做于 2026-12-03、§12 做于 2026-12-04（2.1.330）；macOS。消息行的格式不在公开文档里，换版本可能变；§8–§12 里的行为大多只测了一次，同样可能随版本变。
 
 ## 结论
 
@@ -138,12 +138,12 @@ Claude Code 2.1.326，macOS。目的是核对规格 §12 当时列的几条假�
 
 | 假设 | 结果 |
 |---|---|
-| 后台启动的会话拿得到启动时给的环境变量 | 成立 |
+| 后台启动的会话拿得到启动时给的环境变量 | 成立，但只在这条命令恰好拉起后台常驻进程时（§12.3） |
 | 从会话的命令行沿进程关系找得到所属会话 | 成立（只在后台会话上看过）。环境里另有会话 ID 和进程号，可以当线索；但环境变量是调用方自己能改的，不能当凭据 |
 | 一轮开始时用 hook 带上积压 | 成立，被 socket 唤醒的一轮也触发 |
 | 轮中用 hook 带入 | 成立（`PostToolUse`） |
 | 后台启动配合按会话 ID 续接 | 成立，但**续接时不能带任何选项**，带了会另起一个副本 |
-| 续接后环境变量可以换新 | **不成立**：沿用第一次启动时保存的那一份 |
+| 续接后环境变量可以换新 | **不成立**：沿用第一次启动时保存的那一份（§12.3：沿用的很可能是常驻进程的环境；经 `--settings` 的 `env` 交的，续接时重新读，可以换） |
 | 后台任务还在跑时不报空闲 | 成立（后台 shell 任务；子代理见 §9.1，有一个提前报空闲的窗口） |
 | 等人批准时看得出来 | 成立（后台会话；交互式会话没测） |
 
@@ -176,7 +176,7 @@ CLAUDE_PID=88327
 88191  claude daemon run --origin transient …
 ```
 
-- 后台会话的进程不是启动命令的子进程，而是一个常驻 daemon 预先备好的进程。即便如此，启动命令的环境变量仍然传到了会话里。
+- 后台会话的进程不是启动命令的子进程，而是一个常驻 daemon 预先备好的进程。这一次启动命令的环境变量传到了会话里；§12.3 查明，这只在这条命令恰好拉起常驻进程时成立。
 - `--settings` 可以和 `--bg` 一起用，hook 生效。所以 batolin 启动的实例可以在启动时带上自己的 hook，不需要改用户的设置文件。
 - 后台会话的短 id 就是会话 ID 的前 8 位。
 - 交互式会话的进程关系没有记录。
@@ -287,7 +287,7 @@ CLAUDE_PID=88327
 - 那个会话能正常工作，有 socket，hook 照常触发，批准提示照常出现。
 - 但它**不出现在 `claude agents --json` 里**，也**不写会话记录文件**。界面底部有一行 `Transcript saving is off · inherited CLAUDE_CODE_CHILD_SESSION marker`。
 - 用 `env -i` 只留 `HOME`、`USER`、`PATH`、`TERM`、`SHELL`、`LANG` 再启动，一切正常。
-- `claude --bg` 起的后台会话不受影响：本轮和上一轮的后台会话都是从本会话的 Bash 里起的，都在列表里、都有记录文件。为什么不受影响没有查清：启动命令的环境变量是会传进后台会话的（8.1），所以不能用「进程来自 daemon」解释。
+- `claude --bg` 起的后台会话不受影响：本轮和上一轮的后台会话都是从本会话的 Bash 里起的，都在列表里、都有记录文件。为什么不受影响没有查清：§12.3 查明后台会话拿到的是常驻进程的环境，不是启动命令的；常驻进程带着这个标记时后台会话照样不受影响。
 - 只证实了 `CLAUDE_CODE_CHILD_SESSION` 这一个标记有这个效果（界面上点了它的名）；其他 `CLAUDE*` 变量各自有没有影响没有分别测。
 
 ### 9.6 仍然没有测的
@@ -469,3 +469,71 @@ claude agents --json
 - 用会话名能不能 `attach`。
 - `--resume` 对正在运行的会话的实际行为。
 - 交互地 `attach`（接管终端之后）的行为。
+
+## 12. 第六轮实测：出错、提问与后台会话的环境（2026-12-04）
+
+Claude Code 2.1.330，macOS。目的有两个：查清「需要人接入」的几种情形宿主怎么报（网络重试耗尽、会话向人提问、账号层面的错误），以及测试中撞到的后台会话环境的问题。测试会话都用 `claude --bg --model haiku`，名字以 `batolin-probe-` 开头，hook 用 `--settings` 只传给测试会话；每一组测完都停止、移除，并等后台常驻进程退出，核对会话列表恢复原样。每项只测了一次。
+
+### 结论
+
+| 问题 | 结果 |
+|---|---|
+| 一轮因为 API 出错而结束时有没有结构化的信号 | 有：`StopFailure` hook 代替 `Stop` 触发，带 `error`（一个固定的类别）和 `last_assistant_message` |
+| 网络连不上、重试耗尽时报什么 | `StopFailure` 的 `error` 为 `server_error`；后台会话在会话列表里是 `status: idle`、`state: blocked`，`waitingFor` 为空 |
+| 会话用「向人提问」的工具时，会话列表报什么 | `status: waiting`、`state: blocked`、`waitingFor: "input needed"`（等人批准时是 `permission prompt`，§9.2），同时触发 `PermissionRequest`，工具名 `AskUserQuestion` |
+| 起后台会话那条命令的环境变量会不会传进会话 | **只在这条命令恰好拉起后台常驻进程时传进去**。常驻进程已经在跑时，会话拿到的是拉起常驻进程的那条命令的环境，这条命令自己的环境被忽略 |
+| 怎样给一个后台会话单独设环境变量 | `--settings` 里的 `env`：每个会话单独生效，会话里 Bash 执行的命令也看得到；续接时重新读这个文件 |
+
+### 12.1 `StopFailure`
+
+程序文件里这个 hook 的说明是：「Fires instead of Stop when an API error (rate limit, auth failure, etc.) ended the turn. Fire-and-forget — hook output and exit codes are ignored.」它的输入在通常的字段之外有 `error`、可选的 `error_details` 和 `last_assistant_message`。`error` 的取值（程序文件里的列表）：`rate_limit`、`overloaded`、`authentication_failed`、`oauth_org_not_allowed`、`account_on_hold`（部分环境才有）、`verification_required`、`billing_error`、`invalid_request`、`model_not_found`、`server_error`、`max_output_tokens`、`cloud_credential_error`、`unknown`。
+
+实测（测试会话的环境里有一个连不上的代理，`CLAUDE_CODE_MAX_RETRIES=1`）：
+
+```
+StopFailure  error=server_error
+             last_assistant_message="API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)"
+会话列表：busy/working → idle/blocked（waitingFor 为空），之后一直如此
+约 60 秒后：Notification，notification_type=idle_prompt
+```
+
+- 后台会话的 `state` 在出错结束后是 `blocked`，`status` 是 `idle`。按 4.11 现在的合成（`status` 为 `idle`、`state` 不是 `working` 就报 `idle`），它会被合成为 `idle`。
+- 用宿主默认的重试次数时：重试约 180 秒，期间会话列表是 `busy`/`working`，然后同样以 `server_error` 结束（12.3 倒数第二条）。
+- 用量额度用尽（订阅的用量上限）时 `error` 是哪个值，没有测：安全地触发不了。程序里还有几个和重试、用量上限有关的环境变量（`CLAUDE_CODE_MAX_RETRIES`、`CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS` 等），宿主在用量上限上可能会自己等待，行为没有查清。
+
+### 12.2 会话向人提问
+
+让后台会话用 `AskUserQuestion` 工具问一个问题：
+
+```
+会话列表：busy/working → status=waiting, state=blocked, waitingFor="input needed"
+hook：PermissionRequest，tool_name=AskUserQuestion
+```
+
+`waitingFor` 的值能把「问人问题」和「等人批准一条命令」（`permission prompt`，§9.2）分开。
+
+### 12.3 后台会话的环境
+
+一个后台常驻进程（`claude daemon run`）托管所有后台会话，它在第一次 `claude --bg` 时被拉起，没有客户端、也没有后台会话时退出。实测：
+
+| 顺序 | 命令带的标记 | 会话里看到的 |
+|---|---|---|
+| 常驻进程不在；envB 拉起它 | `mark-B` | `mark-B` |
+| 紧接着 envC，常驻进程已经在跑 | `mark-C` | `mark-B` |
+| 常驻进程不在；envD 带 `mark-D` 拉起它 | `mark-D` | `mark-D` |
+| 紧接着 envE 用 `--settings` 的 `env` 传 | `mark-S`（在设置文件里） | `mark-S`，hook 和会话里 Bash 执行的 `printenv` 都是 `mark-S` |
+
+- 第一次测试会话的命令带着一个连不上的代理，它拉起的常驻进程带着这个代理，之后几个本该干净的测试会话也全都连不上（那几项的结果因此作废，12.1 的两行是重测的）。也就是说，**谁先拉起常驻进程，谁的环境就漏进之后所有的后台会话**，常驻进程退出之前都是如此。
+- §8.1「后台启动的会话拿得到启动时给的环境变量」只在那条命令恰好拉起常驻进程时成立。
+- 续接（`claude --bg --resume <会话 ID>`，不带别的选项）：宿主沿用第一次的 `--settings` 路径，并且重新读这个文件。停掉会话、把文件里的值改掉再续接，会话里看到的是新值。
+- `--settings` 的 `env` 把一个变量设成空串，会话里这个变量是空值，但仍然存在，删不掉。
+- `--settings` 的 `env` 里设一个连不上的代理：宿主连 API 也走它，按默认重试次数重试约 180 秒（期间会话列表一直是 `busy`/`working`），最后 `StopFailure` 为 `server_error`。也就是说设置文件的 `env` 作用到宿主自己连 API 的那部分。
+- `--settings` 的 `env` 把 `CLAUDE_CODE_SESSION_ID`、`CLAUDE_PID`、`CLAUDE_CODE_MESSAGING_SOCKET` 设成空串：会话里看到的仍是宿主设的真实值，宿主每次运行自己设的这几个覆盖不了。
+- 常驻进程带着 `CLAUDE_CODE_CHILD_SESSION=1` 时，之后的后台会话照样出现在会话列表里，也写会话记录（和 §9.5「后台会话不受影响」一致）。
+- 常驻进程的目录是 `/tmp/cc-daemon-<uid>/` 下配置目录路径的 sha256 前 8 位（读程序文件得出），所以不同的 `CLAUDE_CONFIG_DIR` 应当各有一个常驻进程。没有实测：用一个空的配置目录起会话，宿主报「Workspace not trusted」就退出了，信任是按配置目录记的。
+
+### 12.4 没有测的
+
+- 用量额度用尽、认证失败时 `StopFailure` 的 `error` 和会话列表的表现。用一个无效的 API 密钥模拟认证失败的那次没有成：密钥是经命令的环境传的，常驻进程已经在跑，没有生效（12.3）。
+- 不同配置目录是不是各有一个常驻进程（12.3 最后一条只是读程序得出的）。
+- `--settings` 的 `env` 能不能覆盖 `CLAUDECODE`、`CLAUDE_CODE_CHILD_SESSION` 这类不是每次运行重设的标记，以及覆盖之后的效果；`PATH`、`HOME` 经这里交过去的效果。
