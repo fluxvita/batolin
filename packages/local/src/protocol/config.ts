@@ -320,11 +320,21 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
     return { config: null, problems: [problem] };
   }
   const c = new Checker(file);
+  // 4.15: the version first. A file of a version this implementation does not read is reported
+  // as such, not for keys a later version added; it is not adopted.
+  const v = parsed.value;
+  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+    const version = (v as Record<string, unknown>)["version"];
+    if (version !== undefined && version !== 1) {
+      c.error(
+        ["version"],
+        `version ${JSON.stringify(version)} is not supported (this implementation reads version 1)`,
+      );
+      return { config: null, problems: c.problems };
+    }
+  }
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
   if (top === null) return { config: null, problems: c.problems };
-  if (top["version"] !== undefined && top["version"] !== 1) {
-    c.error(["version"], "must be 1 (the only version this implementation reads)");
-  }
   if (top["templates"] !== undefined) {
     c.error(["templates"], "templates (4.9) are not supported by this version");
   }

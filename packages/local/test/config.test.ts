@@ -406,3 +406,15 @@ test("the instance environment: BATOLIN_* last, session variables never, inherit
     Object.create(null),
   );
 });
+
+// Fails if a config.json of a version this implementation does not read is reported for its
+// keys (a later version's) rather than as a version not supported (4.15: the version is read
+// first; such a file is not adopted).
+test("a later version: not supported, whatever keys it has", () => {
+  const e = rejected({ version: 2, accounts: { work: {} }, seats: [SEAT] });
+  assert.deepEqual(
+    e.map((p) => p.path),
+    ["/version"],
+  );
+  assert.match(e[0]?.message ?? "", /version 2 is not supported/);
+});
