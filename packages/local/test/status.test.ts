@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { LauncherView } from "../src/launcher/view.ts";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext, Stream, Written } from "../src/local/connections.ts";
 import { Delivery } from "../src/local/delivery.ts";
 import { notice } from "../src/local/format.ts";
 import { DEFAULT_RULES_SOURCE } from "../src/local/messages.ts";
+import { fileParts, openFileStores } from "../src/local/process.ts";
 import { Queries } from "../src/local/queries.ts";
-import type { States } from "../src/local/states.ts";
+import { States } from "../src/local/states.ts";
 import {
   type SeatNotice,
   STATUS_HISTORY_MAX,
@@ -16,7 +20,15 @@ import {
   Status,
 } from "../src/local/status.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { assertNotRoot, type RawConn, testDeclaration, until } from "./helpers.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -969,6 +981,78 @@ describe("the order of computations (4.14)", () => {
 });
 
 describe("the clock of turn starts (4.14)", () => {
+  // Fails if the local process does not give Delivery and Queries the clock of its States
+  // (seat.wait compares the turn starts they record with the states' steps).
+  it("the local process wires the states' clock in", async (t) => {
+    const fixed = Date.parse("2031-01-01T00:00:00.000Z");
+    const at = new Date(fixed).toISOString();
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...fileParts(openFileStores(sb.home, store, () => {})),
+      states: new States({ store, declarations: new AdapterDeclarations(), now: () => fixed }),
+    }));
+    await local.start(identity(sb.home));
+    const store = local.store as Store;
+    const connect = async (name: string) => {
+      store.identities.newInstance(
+        "default",
+        name,
+        "operator",
+        { push: [], take: ["now", "turn", "passive"], confirms: false },
+        { host: null, sessionId: null, hostPid: null, hostStart: null },
+      );
+      const { credential } = store.identities.issueCredential("seat", "default", name);
+      const conn = await sb.raw();
+      t.after(() => conn.close());
+      await conn.hello({ credential });
+      return conn;
+    };
+    const bot = await connect("bot");
+    const orch = await connect("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const turnStart = (id: string) => store.messaging.delivery(id, "bot")?.turnStartedAt;
+    const taken = await send();
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    assert.equal(turnStart(taken), at, "a take");
+    const read = await send();
+    ok(await bot.request("msg.get", { message_id: read }));
+    assert.equal(turnStart(read), at, "a read");
+    const told = await send();
+    raw(store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+           handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), told);
+    local.delivery?.turnStarted("default", "bot");
+    assert.equal(turnStart(told), at, "a turn start Delivery is told of");
+  });
+
+  // Fails if a read moves a turn start already recorded: one after the turn started, or a
+  // second read.
+  it("a read does not move a turn start", async (t) => {
+    const w = await world(t);
+    const bot = await w.seat("bot");
+    const orch = await w.seat("orch");
+    const send = async () =>
+      ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
+    const turnStart = (id: string) => w.store.messaging.delivery(id, "bot")?.turnStartedAt;
+    const taken = await send();
+    ok(await bot.request("inbox.take", { at: "turn_start" }));
+    const first = turnStart(taken);
+    await new Promise((r) => setTimeout(r, 5));
+    ok(await bot.request("msg.get", { message_id: taken }));
+    assert.equal(turnStart(taken), first, "read after its turn start");
+    const read = await send();
+    ok(await bot.request("msg.get", { message_id: read }));
+    const once = turnStart(read);
+    await new Promise((r) => setTimeout(r, 5));
+    ok(await bot.request("msg.get", { message_id: read }));
+    assert.equal(turnStart(read), once, "read twice");
+  });
+
   // Fails if a take's hand-over, a turn start Delivery is told of, or a read is recorded by the
   // store's clock rather than the states' (seat.wait's `after` compares one clock).
   it("the states' clock, for takes, turn starts and reads", async (t) => {

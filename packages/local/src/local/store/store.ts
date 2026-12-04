@@ -503,6 +503,14 @@ export class Store {
     };
   }
 
+  /** How many run log events of `type` on `line` were written at or after `since` (RFC 3339). */
+  countEvents(line: string, type: RunEvent["type"], since: string): number {
+    const r = this.db
+      .prepare("SELECT count(*) AS n FROM events WHERE ts >= ? AND line = ? AND type = ?")
+      .get(since, line, type) as { n: number };
+    return Number(r.n);
+  }
+
   /** Run log events, oldest first (tests). */
   events(): RunEvent[] {
     const rows = this.db.prepare("SELECT * FROM events ORDER BY seq").all() as Record<

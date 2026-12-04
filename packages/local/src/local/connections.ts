@@ -103,6 +103,11 @@ export interface Handlers {
   identify(hello: Hello, conn: Conn): Caller | Promise<Caller>;
   /** Runs when a connection has closed. */
   closed?(conn: Conn): void;
+  /**
+   * Runs when a connection starts retiring (its caller changed): what waits on it must end now,
+   * empty-handed, rather than serve the old caller (inbox.take, seat.wait).
+   */
+  retiring?(conn: Conn): void;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -506,6 +511,7 @@ export class Connections {
     if (conn.closed || conn.retiring) return;
     conn.retiring = true;
     for (const stream of [...conn.streams.values()]) stream.close();
+    this.handlers.retiring?.(conn);
     this.finishRetiring(conn);
   }
 

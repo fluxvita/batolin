@@ -108,6 +108,7 @@ export class LocalProcess {
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
+      declarations: this.declarations,
     });
     this.messages =
       store === null
@@ -157,6 +158,12 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            ...(extra.rules === undefined
+              ? {}
+              : {
+                  rulesState: (line: string) =>
+                    extra.rules?.state(line) ?? { state: "ok" as const, since: null },
+                }),
             notify: (n) => messages?.sendSeatState(n),
           });
     const status = this.status;
@@ -217,6 +224,10 @@ export class LocalProcess {
           const c = conn.caller;
           if (c?.kind === "seat" || c?.kind === "source")
             this.status?.touch(c.kind, c.line, c.name);
+        },
+        retiring: (conn) => {
+          this.delivery?.connRetiring(conn);
+          this.status?.connRetiring(conn);
         },
         requests: new Map([
           ...this.callers.handlers(),

@@ -39,6 +39,7 @@ const SEAT_STATES: ReadonlySet<string> = new Set([
   "failed",
   "unknown",
 ]);
+const HOUR_MS = 60 * 60 * 1000;
 /** A source's states (4.14 "状态对象"). */
 const SOURCE_STATES: ReadonlySet<string> = new Set(["connected", "disconnected"]);
 /** The launcher's codes that mark a seat failed (4.8, 4.15). */
@@ -99,6 +100,8 @@ export interface StatusOptions {
   declared: (line: string) => string[];
   /** The lines the local configuration declares seats on. */
   declaredLines?: () => string[];
+  /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
+  rulesState?: (line: string) => { state: "ok" | "stale" | "invalid"; since: string | null };
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
   now?: () => number;
@@ -166,6 +169,7 @@ export class Status {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["status.get", (ctx) => this.get(ctx)],
+      ["line.list", (ctx) => this.lineList(ctx)],
       ["seat.wait", (ctx) => this.wait(ctx)],
     ];
   }
@@ -441,6 +445,41 @@ export class Status {
     ];
   }
 
+  /**
+   * line.list (4.14): an operator sees every line on this device, a seat or an unclaimed session
+   * its own. A line exists while it has a declared seat, a registered seat or a registered
+   * source. Counts: seats (registered or declared) and sources; the run log's accepted and
+   * limited events of the last hour (sliding); the seats whose state is blocked, and failed.
+   */
+  private async lineList(ctx: RequestContext): Promise<unknown> {
+    const caller = this.reader(ctx.caller);
+    const all = [...new Set([...this.lines(), ...this.o.store.identities.sourceLines()])].sort();
+    const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
+    const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
+    const out = [];
+    for (const line of lines) {
+      const seats = this.seatNames(line);
+      let blocked = 0;
+      let failed = 0;
+      for (const seat of seats) {
+        const state = (await this.current(this.knownOf("seat", line, seat)))?.state;
+        if (state === "blocked") blocked++;
+        if (state === "failed") failed++;
+      }
+      out.push({
+        line,
+        seats: seats.length,
+        sources: this.o.store.identities.sourcesOf(line).length,
+        messages_hour: this.o.store.countEvents(line, "accepted", hourAgo),
+        limited_hour: this.o.store.countEvents(line, "limited", hourAgo),
+        blocked,
+        failed,
+        rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },
+      });
+    }
+    return out;
+  }
+
   /** status.get (4.14): one seat or source, or every one on the caller's line. */
   private async get(ctx: RequestContext): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
@@ -543,7 +582,11 @@ export class Status {
       };
       const cancel = () => {
         finish();
-        reject(new ProtocolError("internal", "the connection closed"));
+        reject(
+          ctx.conn.retiring
+            ? new ProtocolError("caller_changed", "this connection's caller has changed")
+            : new ProtocolError("internal", "the connection closed"),
+        );
       };
       const check = () => {
         if (this.stopped) {
@@ -577,6 +620,11 @@ export class Status {
       }
       check();
     });
+  }
+
+  /** A connection started retiring: its waits end now (caller_changed). */
+  connRetiring(conn: Conn): void {
+    for (const h of [...(this.closeHandlers.get(conn) ?? [])]) h();
   }
 
   /**

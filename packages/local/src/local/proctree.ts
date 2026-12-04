@@ -14,12 +14,23 @@ export interface ProcessEntry {
   uid: number;
   /** When the process started, as ps prints it (whitespace normalised); compared, not parsed. */
   start: string;
+  /** Its executable's name (ps `ucomm`: no directory; cut to the platform's length). */
+  exe: string;
+  /** Its command line as ps prints it (whitespace normalised); empty if none was printed. */
+  args: string;
 }
+
+/** lstart is five words in the C locale: "Wed Dec  2 15:46:09 2026". */
+const LSTART_WORDS = 5;
 
 /** pid → its parent and owner. */
 export type ProcessTable = ReadonlyMap<number, ProcessEntry>;
 
-/** Parses `ps -A -o pid=,ppid=,uid=,lstart=` output; lines it cannot read are skipped. */
+/**
+ * Parses `ps -A -o pid=,ppid=,uid=,lstart=,ucomm=,args=` output; lines it cannot read are
+ * skipped. `ucomm` is one word (an executable whose name has a space is misread: it is then no
+ * host session process).
+ */
 export function parseProcessTable(output: string): ProcessTable {
   const table = new Map<number, ProcessEntry>();
   for (const line of output.split("\n")) {
@@ -30,9 +41,52 @@ export function parseProcessTable(output: string): ProcessTable {
       .map((p) => (/^\d+$/.test(p) ? Number(p) : Number.NaN));
     if (pid === undefined || ppid === undefined || uid === undefined) continue;
     if (!Number.isInteger(pid) || !Number.isInteger(ppid) || !Number.isInteger(uid)) continue;
-    table.set(pid, { ppid, uid, start: parts.slice(3).join(" ") });
+    table.set(pid, {
+      ppid,
+      uid,
+      start: parts.slice(3, 3 + LSTART_WORDS).join(" "),
+      exe: parts[3 + LSTART_WORDS] ?? "",
+      args: parts.slice(4 + LSTART_WORDS).join(" "),
+    });
   }
   return table;
+}
+
+/** ps cuts an executable's name to this many characters (macOS 16, Linux 15). */
+const COMM_CUT = 15;
+
+/**
+ * Whether a process looks like a host session process by an adapter's declared `host_process`
+ * (4.2's auxiliary recognition, 4.14 `adapter`): its name is one of `exe`, and its command line
+ * contains none of `exclude_args` (the host's own resident processes), whitespace compared
+ * normalised. Its name is either the executable's (`exe`, from ps `ucomm`: right for a native
+ * binary in a directory with a space) or the first word of its command line without the
+ * directory (right for a host run by an interpreter that renames itself: on macOS a node script
+ * setting process.title keeps `node` as its ucomm, while Linux takes the new name). A guardrail:
+ * what a process is named proves nothing.
+ */
+export function looksLikeHostProcess(
+  exe: string,
+  args: string,
+  hostProcess: { exe: readonly string[]; exclude_args: readonly string[] },
+): boolean {
+  const first = normalise(args).split(" ")[0] ?? "";
+  const argv0 = first.slice(first.lastIndexOf("/") + 1);
+  const named = hostProcess.exe.some(
+    (e) =>
+      (exe !== "" && (e === exe || (exe.length >= COMM_CUT && e.startsWith(exe)))) ||
+      (argv0 !== "" && e === argv0),
+  );
+  if (!named) return false;
+  const line = ` ${normalise(args)} `;
+  return !hostProcess.exclude_args.some((x) => {
+    const n = normalise(x);
+    return n !== "" && line.includes(n);
+  });
+}
+
+function normalise(s: string): string {
+  return s.trim().split(/\s+/).join(" ");
 }
 
 /**
@@ -103,7 +157,7 @@ function readPs(): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       "ps",
-      ["-A", "-o", "pid=,ppid=,uid=,lstart="],
+      ["-A", "-o", "pid=,ppid=,uid=,lstart=,ucomm=,args="],
       {
         encoding: "utf8",
         timeout: PS_TIMEOUT_MS,

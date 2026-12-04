@@ -331,12 +331,20 @@ export class Delivery {
     }
     if (at === "turn_start" && p["wait_ms"] !== undefined) throw bad("wait_ms is for at: idle");
     const { line, name: seat } = caller;
+    // Never to a connection whose caller has changed (retiring, or no longer the seat's current
+    // instance): what it would take belongs to the seat's new holder.
+    const stale = () =>
+      ctx.conn.retiring ||
+      this.o.store.identities.seat(line, seat)?.instance?.instance !== caller.instance;
+    if (stale()) return { batches: [], more: false };
     // 4.14: a take at the start of a turn is the start of a turn for what was handed before.
     if (at === "turn_start") this.turnStarted(line, seat);
     let r = this.takeBatches(line, seat, at, maxBytes);
     if (at === "idle" && r.batches.length === 0 && waitMs > 0 && !this.ending) {
       await this.waitFor(ctx.conn, line, seat, waitMs);
-      if (this.stopped || this.ending || ctx.conn.closed) return { batches: [], more: false };
+      if (this.stopped || this.ending || ctx.conn.closed || stale()) {
+        return { batches: [], more: false };
+      }
       r = this.takeBatches(line, seat, at, maxBytes);
     }
     const awaitsAck =
@@ -400,6 +408,11 @@ export class Delivery {
       waiters.add(done);
       this.onConnClose(conn, done, true);
     });
+  }
+
+  /** A connection started retiring: its waiting takes end now (empty-handed). */
+  connRetiring(conn: Conn): void {
+    for (const h of [...(this.closeHandlers.get(conn) ?? [])]) h();
   }
 
   /**

@@ -111,6 +111,15 @@ export class Identities {
     ).map((r) => r.name);
   }
 
+  /** The lines with a registered source. */
+  sourceLines(): string[] {
+    return (
+      this.db.prepare("SELECT DISTINCT line FROM sources ORDER BY line").all() as {
+        line: string;
+      }[]
+    ).map((r) => r.line);
+  }
+
   /** The lines with a registered seat. */
   seatLines(): string[] {
     return (
@@ -366,6 +375,39 @@ export class Identities {
     }
     this.afterIssue(issued.superseded);
     return { credential: issued.credential, id: issued.id, revoked: issued.revoked };
+  }
+
+  /**
+   * Revokes a seat's credentials and supersedes the launches still waiting on them (`seat
+   * rebind`: the seat is given to another session, which is identified by its process). Returns
+   * the ids revoked (whose connections must go).
+   */
+  revokeSeatCredentials(line: string, name: string): string[] {
+    const ts = this.ts();
+    let revoked: string[] = [];
+    const superseded: string[] = [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      revoked = (
+        this.db
+          .prepare(
+            "SELECT id FROM credentials WHERE kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL",
+          )
+          .all(line, name) as { id: string }[]
+      ).map((r) => r.id);
+      this.db
+        .prepare(
+          "UPDATE credentials SET revoked = ? WHERE kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL",
+        )
+        .run(ts, line, name);
+      for (const c of revoked) superseded.push(...this.supersede("credential_id = ?", [c], ts));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+    this.afterIssue(superseded);
+    return revoked;
   }
 
   /**

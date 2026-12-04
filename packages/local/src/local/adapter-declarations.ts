@@ -13,6 +13,11 @@ export class AdapterDeclarations {
     this.byHost.set(declaration.host, declaration);
   }
 
+  /** Every declaration recorded, one per host kind. */
+  all(): AdapterDeclaration[] {
+    return [...this.byHost.values()];
+  }
+
   get(host: string): AdapterDeclaration | undefined {
     return this.byHost.get(host);
   }

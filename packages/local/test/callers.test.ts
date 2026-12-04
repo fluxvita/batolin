@@ -121,7 +121,13 @@ describe("process table", () => {
     const t = parseProcessTable(
       "  1     0     0 Wed 25 Nov 15:46:35 2026\n  263   1   501 Wed  2 Dec 11:03:10 2026\nnot a line\n",
     );
-    assert.deepEqual(t.get(263), { ppid: 1, uid: 501, start: "Wed 2 Dec 11:03:10 2026" });
+    assert.deepEqual(t.get(263), {
+      ppid: 1,
+      uid: 501,
+      start: "Wed 2 Dec 11:03:10 2026",
+      exe: "",
+      args: "",
+    });
     assert.equal(t.size, 2);
   });
 

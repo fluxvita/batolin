@@ -1,12 +1,23 @@
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { ProtocolError } from "../protocol/errors.ts";
-import { type Capabilities, type Hello, parseCapabilities } from "../protocol/hello.ts";
+import {
+  type AdapterDeclaration,
+  type Capabilities,
+  type Hello,
+  parseCapabilities,
+} from "../protocol/hello.ts";
 import { DEFAULT_LINE, isName } from "../protocol/names.ts";
 import type { Caller } from "../protocol/wire.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
-import { ancestors, type ProcessSnapshots, type ProcessTable, sameStart } from "./proctree.ts";
+import {
+  ancestors,
+  looksLikeHostProcess,
+  type ProcessSnapshots,
+  type ProcessTable,
+  sameStart,
+} from "./proctree.ts";
 import type { Identities, LaunchState, RecordedSession, SeatRecord } from "./store/identities.ts";
 import type { RunEvent } from "./store/store.ts";
 
@@ -59,7 +70,12 @@ interface Identity {
   credentialId?: string;
   /** For unclaimed sessions: the session it is (to register it, and to retire it after). */
   session?: RecordedSession;
+  /** The pid its hello gave: a rebind retires the connections inside the session it names. */
+  pid?: number;
 }
+
+/** How many times a hello is identified again when identities changed meanwhile. */
+const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
   identities: Identities | null;
@@ -83,6 +99,8 @@ export interface CallersOptions {
    * launch first; this bounds the hold if it never does.
    */
   launchTimeoutMs?: () => number;
+  /** The adapters' declarations (`host_process`, to recognise a host session process). */
+  declarations?: { all(): AdapterDeclaration[] };
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -108,7 +126,22 @@ export class Callers {
 
   /** Identifies the caller of a connection from its hello. Throws ProtocolError to refuse. */
   async identify(hello: Hello, conn: Conn): Promise<Caller> {
-    const identity = await this.resolve(hello, conn);
+    let identity: Identity;
+    for (let attempt = 1; ; attempt++) {
+      const revision = this.o.identities?.revision ?? 0;
+      identity = await this.resolve(hello, conn);
+      // A registration, rebind or credential change while this hello was being identified (by
+      // pid, by hint, by credential) may have made what it read stale: identified again, so it
+      // is not registered as a seat's earlier instance that nothing would ever retire. An
+      // adapter holds its host's slot from the first time, and is never identified again.
+      if (
+        identity.caller.kind === "adapter" ||
+        (this.o.identities?.revision ?? 0) === revision ||
+        attempt >= IDENTIFY_ATTEMPTS
+      ) {
+        break;
+      }
+    }
     // Checked again after the last await: a credential revoked while this hello was being
     // identified (held for a launch, or walking the process table) would otherwise be accepted
     // after retireCredentials ran, and nothing would ever retire it.
@@ -120,6 +153,7 @@ export class Callers {
       this.record({ type: "rejected", line, reason: "bad_credential" });
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
+    if (hello.pid !== undefined) identity.pid = hello.pid;
     this.identities.set(conn, identity);
     return identity.caller;
   }
@@ -436,6 +470,7 @@ export class Callers {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["seat.register", (ctx) => this.registerSeat(ctx)],
+      ["seat.rebind", (ctx) => this.rebindSeat(ctx)],
       ["source.register", (ctx) => this.registerSource(ctx)],
     ];
   }
@@ -515,6 +550,116 @@ export class Callers {
       this.retireSession(session);
     }
     return { seat: name, instance: instance.instance, credential: issued.credential };
+  }
+
+  /**
+   * `seat rebind` (4.2, 4.14): an operator gives a seat to another host session on this device,
+   * by its session id (one an adapter listed) or by its process (one that is a host session
+   * process). The seat gets a new instance recording that session's process, as when a session
+   * registers; its credentials are revoked and their connections get caller_changed; no
+   * credential is issued (the session is identified by its process). A declared seat, or one
+   * with management rights, may be rebound; a source's name may not.
+   */
+  private async rebindSeat(ctx: RequestContext): Promise<unknown> {
+    const { caller } = ctx;
+    if (caller.kind !== "operator") {
+      throw new ProtocolError("not_allowed", "only an operator can rebind a seat");
+    }
+    const p = ctx.request.frame;
+    const name = p["seat"];
+    if (!isName(name)) throw new ProtocolError("bad_request", "seat must be a seat name");
+    const sessionId = p["session_id"];
+    const pid = p["pid"];
+    if ((sessionId === undefined) === (pid === undefined)) {
+      throw new ProtocolError("bad_request", "give either session_id or pid");
+    }
+    const line = caller.line;
+    const identities = this.requireIdentities();
+    if (this.o.policy.sourceListed(line, name)) {
+      throw new ProtocolError("not_allowed", `${name} is the name of a source on line ${line}`);
+    }
+    const existing = identities.seat(line, name);
+    const declared = this.o.policy.isDeclared(line, name);
+    if (existing === null && !declared) {
+      throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
+    }
+    if (sessionId !== undefined) {
+      if (typeof sessionId !== "string" || sessionId === "") {
+        throw new ProtocolError("bad_request", "session_id must be a non-empty string");
+      }
+      // Only a session an adapter listed can be named by its id; none is listed yet.
+      throw new ProtocolError("not_found", `no host session ${sessionId} is listed by an adapter`);
+    }
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+      throw new ProtocolError("bad_request", "pid must be a positive integer");
+    }
+    const table = await this.o.snapshots.fresh();
+    if (table === null) throw new ProtocolError("internal", "the process table cannot be read");
+    const entry = table.get(pid);
+    const host =
+      entry === undefined || entry.uid !== this.euid
+        ? null
+        : (this.o.hostSessions.byPid(pid)?.host ??
+          this.o.declarations
+            ?.all()
+            .find((d) => looksLikeHostProcess(entry.exe, entry.args, d.host_process))?.host ??
+          null);
+    if (entry === undefined || host === null) {
+      throw new ProtocolError("bad_request", `process ${pid} is not a host session process`);
+    }
+    // A session that is already another seat's current instance stays so (4.14): taken.
+    const other =
+      identities.seatByRecordedPid(pid, entry.start) ??
+      (() => {
+        const c = this.o.hostSessions.byPid(pid)?.claimed;
+        return c === null || c === undefined ? null : identities.seat(c.line, c.seat);
+      })();
+    if (other !== null && (other.line !== line || other.name !== name)) {
+      throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
+    }
+    const current = existing?.instance ?? null;
+    if (
+      current !== null &&
+      current.ended === null &&
+      identities.launched(current.seq) &&
+      (await this.live(existing as SeatRecord))
+    ) {
+      // Stopping it once idle needs the adapters' session list: not yet.
+      throw new ProtocolError(
+        "not_allowed",
+        `${name}'s live instance was started by batolin; rebinding it is not supported until the adapters' side can stop it once idle`,
+      );
+    }
+    const listed = this.o.hostSessions.byPid(pid);
+    const instance = identities.newInstance(
+      line,
+      name,
+      declared ? "declared" : "session",
+      DEFAULT_SEAT_CAPABILITIES,
+      {
+        host,
+        sessionId: listed?.sessionId ?? null,
+        hostPid: pid,
+        hostStart: entry.start,
+      },
+    );
+    identities.revokeSeatCredentials(line, name);
+    // Every connection identified as the seat (by credential, pid or hint) was its earlier
+    // instance: caller_changed (4.14).
+    this.retireSeat(line, name, instance.instance);
+    // So is every connection opened from inside the session now given to the seat (an operator
+    // or an unclaimed session then, or a credential of another seat): identified again.
+    for (const [conn, identity] of this.identities) {
+      if (
+        identity.caller.kind !== "adapter" &&
+        identity.pid !== undefined &&
+        ancestors(table, identity.pid).includes(pid)
+      ) {
+        this.o.retire(conn);
+      }
+    }
+    this.record({ type: "claimed", line, seat: name, reason: "rebind" });
+    return {};
   }
 
   private registerSource(ctx: RequestContext): unknown {

@@ -215,6 +215,11 @@ const TURN_STARTED_BACKFILL = `
     WHERE turn_started_at IS NULL AND (stage = 'confirmed' OR turn_seen = 1);
 `;
 
+/** line.list counts a line's accepted and limited events of the last hour. */
+const EVENTS_BY_LINE = `
+  CREATE INDEX events_by_line ON events (line, type, ts);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -334,6 +339,7 @@ export const MIGRATIONS: readonly string[] = [
   TURN_BOUNDARIES,
   TURN_STARTED_AT,
   TURN_STARTED_BACKFILL,
+  EVENTS_BY_LINE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

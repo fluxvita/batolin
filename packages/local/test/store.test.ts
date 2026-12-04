@@ -154,6 +154,10 @@ describe("store: opening", () => {
     put.run("seen", "handed", at, at, 1);
     put.run("waiting", "handed", at, at, 0);
     put.run("read", "confirmed", "2026-12-01T00:00:05.000Z", null, 0);
+    put.run("kept", "confirmed", at, at, 0);
+    raw
+      .prepare("UPDATE deliveries SET turn_started_at = ? WHERE message_id = 'kept'")
+      .run("2026-12-01T00:00:09.000Z");
     raw.close();
     chmodSync(path, 0o600);
     const store = Store.open(path);
@@ -163,6 +167,7 @@ describe("store: opening", () => {
     assert.equal(turnStart("seen"), at);
     assert.equal(turnStart("waiting"), null, "not finished: its turn start is still to come");
     assert.equal(turnStart("read"), "2026-12-01T00:00:05.000Z", "read without a hand-over");
+    assert.equal(turnStart("kept"), "2026-12-01T00:00:09.000Z", "one recorded is kept");
   });
 
   // Fails if a symbolic link, FIFO, hard link or someone else's file at the store's paths is
