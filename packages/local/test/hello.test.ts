@@ -46,11 +46,14 @@ describe("an adapter's declaration (4.14)", () => {
     assert.deepEqual(hello(testDeclaration("x")).adapter, testDeclaration("x"));
   });
 
-  // Fails if the declaration of the adapter batolin ships does not pass.
+  // Fails if the declaration of the adapter batolin ships does not pass. Its
+  // host_process.resident_args (decision 0008) is not read yet: the parser leaves it out.
   it("the built-in Claude Code adapter's declaration passes", () => {
     for (const version of [null, "2.1.330"]) {
       const d = declaration(version);
-      assert.deepEqual(hello(d).adapter, d);
+      assert.deepEqual(d.host_process.resident_args, ["daemon run"]);
+      const { resident_args: _ignored, ...hostProcess } = d.host_process;
+      assert.deepEqual(hello(d).adapter, { ...d, host_process: hostProcess });
     }
   });
 

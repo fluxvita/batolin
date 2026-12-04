@@ -101,7 +101,11 @@ test("turn is offered only on probed versions (4.11)", () => {
 test("the hello declaration", () => {
   assert.deepEqual(declaration("2.1.330"), {
     host: "claude-code",
-    host_process: { exe: ["claude"], exclude_args: ["daemon run", "bg-pty-host"] },
+    host_process: {
+      exe: ["claude"],
+      exclude_args: ["daemon run", "bg-pty-host"],
+      resident_args: ["daemon run"],
+    },
     session_env: ["CLAUDE_CODE_SESSION_ID"],
     default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
     host_tags: ["<cross-session-message", "<system-reminder"],

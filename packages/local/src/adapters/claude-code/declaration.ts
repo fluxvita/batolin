@@ -11,11 +11,13 @@ export const HOST = "claude-code";
  * 4.2, auxiliary recognition). Session processes run `claude`; a background session is a
  * `claude bg-spare --bg-spare` process prepared by the host's resident daemon, which itself runs
  * as `claude daemon run …` and `claude bg-pty-host …` (research/claude-code-probes §8.1). Those two
- * resident processes are excluded.
+ * host processes are excluded. The resident process (`resident_args`, 4.11, decision 0008) is the
+ * daemon: the one whose environment the background sessions get (§12.3).
  */
 export const HOST_PROCESS = {
   exe: ["claude"],
   exclude_args: ["daemon run", "bg-pty-host"],
+  resident_args: ["daemon run"],
 } as const;
 
 /**
@@ -87,7 +89,11 @@ export function declaration(
 ): AdapterDeclaration {
   return {
     host: HOST,
-    host_process: { exe: [...HOST_PROCESS.exe], exclude_args: [...HOST_PROCESS.exclude_args] },
+    host_process: {
+      exe: [...HOST_PROCESS.exe],
+      exclude_args: [...HOST_PROCESS.exclude_args],
+      resident_args: [...HOST_PROCESS.resident_args],
+    },
     session_env: [...SESSION_ENV],
     default_capabilities: capabilitiesFor(version, extraLaterVersions),
     host_tags: [...HOST_TAGS],
