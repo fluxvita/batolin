@@ -41,12 +41,16 @@ export interface InstanceRecord extends RecordedSession {
   reported: Pick<Capabilities, "push" | "confirms"> | null;
   /** On what ground its seat was judged to skip confirmation (4.11), or null. */
   skipsConfirmation: string | null;
+  /** When it began. */
+  created: string;
 }
 
 export interface SeatRecord {
   line: string;
   name: string;
   registeredBy: "operator" | "session" | "declared";
+  /** The capabilities it was registered with (seat.register), or null if it never was. */
+  registeredCaps: Capabilities | null;
   /** The current instance, if any. */
   instance: InstanceRecord | null;
 }
@@ -193,15 +197,23 @@ export class Identities {
 
   seat(line: string, name: string): SeatRecord | null {
     const row = this.db
-      .prepare("SELECT registered_by, instance_seq FROM seats WHERE line = ? AND name = ?")
+      .prepare(
+        "SELECT registered_by, registered_caps, instance_seq FROM seats WHERE line = ? AND name = ?",
+      )
       .get(line, name) as
-      | { registered_by: "operator" | "session" | "declared"; instance_seq: number | null }
+      | {
+          registered_by: "operator" | "session" | "declared";
+          registered_caps: string | null;
+          instance_seq: number | null;
+        }
       | undefined;
     if (row === undefined) return null;
     return {
       line,
       name,
       registeredBy: row.registered_by,
+      registeredCaps:
+        row.registered_caps === null ? null : (JSON.parse(row.registered_caps) as Capabilities),
       instance: row.instance_seq === null ? null : this.instance(row.instance_seq),
     };
   }
@@ -230,6 +242,7 @@ export class Identities {
           ? null
           : (JSON.parse(r["reported_caps"] as string) as Pick<Capabilities, "push" | "confirms">),
       skipsConfirmation: (r["skips_confirmation"] as string | null | undefined) ?? null,
+      created: r["created"] as string,
     };
   }
 
@@ -286,6 +299,75 @@ export class Identities {
     if (r === undefined) return;
     this.rev++;
     this.changed(r.line, r.seat);
+  }
+
+  /** What the seat was registered with (seat.register, 4.14). */
+  setRegisteredCaps(line: string, name: string, caps: Capabilities): void {
+    this.db
+      .prepare("UPDATE seats SET registered_caps = ? WHERE line = ? AND name = ?")
+      .run(JSON.stringify(caps), line, name);
+  }
+
+  /**
+   * Seats' current instances that are a session recorded by its process or its session id and
+   * no adapter serves (no account environment): registered by a session, or rebound by pid
+   * (4.14 seat.register, seat.rebind).
+   */
+  recordedInstances(): { line: string; seat: string; instance: InstanceRecord }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT i.seq, s.line, s.name FROM seats s JOIN instances i ON i.seq = s.instance_seq
+         WHERE i.ended IS NULL AND i.host_env IS NULL
+           AND (i.host_pid IS NOT NULL OR i.session_id IS NOT NULL)
+         ORDER BY i.seq`,
+      )
+      .all() as { seq: number; line: string; name: string }[];
+    return rows.map((r) => ({
+      line: r.line,
+      seat: r.name,
+      instance: this.instance(r.seq) as InstanceRecord,
+    }));
+  }
+
+  /**
+   * A recorded session its host's adapter now lists becomes that adapter's (4.14): its host,
+   * session id and process, push and confirms the adapter's defaults (also what push comes back
+   * to), take kept; push stays off for a seat judged to skip confirmation (4.11: until the
+   * instance changes, which this is not). One step; the credential and the queue are untouched.
+   */
+  handToAdapter(
+    seq: number,
+    to: {
+      host: string;
+      sessionId: string;
+      hostPid: number;
+      defaults: Pick<Capabilities, "push" | "confirms">;
+    },
+  ): InstanceRecord | null {
+    const current = this.instance(seq);
+    if (current === null || current.ended !== null) return null;
+    const caps: Capabilities = {
+      push: current.skipsConfirmation !== null ? [] : to.defaults.push,
+      take: current.capabilities.take,
+      confirms: to.defaults.confirms,
+    };
+    const r = this.db
+      .prepare(
+        `UPDATE instances SET host = ?, session_id = ?, host_pid = ?, capabilities = ?,
+           reported_caps = ? WHERE seq = ? AND ended IS NULL RETURNING line, seat`,
+      )
+      .get(
+        to.host,
+        to.sessionId,
+        to.hostPid,
+        JSON.stringify(caps),
+        JSON.stringify(to.defaults),
+        seq,
+      ) as { line: string; seat: string } | undefined;
+    if (r === undefined) return null;
+    this.rev++;
+    this.changed(r.line, r.seat);
+    return this.instance(seq);
   }
 
   /**

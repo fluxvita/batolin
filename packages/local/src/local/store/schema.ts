@@ -281,6 +281,14 @@ const LAST_SESSION_FIRST_LAUNCH = `
   ALTER TABLE launcher_launches ADD COLUMN first_launch TEXT;
 `;
 
+/**
+ * What a seat was registered with (4.14 seat.register: its capabilities, or the defaults): a
+ * seat with no host session whose instance exited starts its next one with them.
+ */
+const SEAT_REGISTERED_CAPS = `
+  ALTER TABLE seats ADD COLUMN registered_caps TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -406,6 +414,7 @@ export const MIGRATIONS: readonly string[] = [
   ADAPTER_DECLARATIONS,
   INSTANCE_PUSH,
   LAST_SESSION_FIRST_LAUNCH,
+  SEAT_REGISTERED_CAPS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

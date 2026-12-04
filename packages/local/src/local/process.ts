@@ -36,6 +36,7 @@ import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
+import { RecordedSessions } from "./recorded.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
@@ -60,6 +61,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
+  /** Sessions recorded for seats with no adapter serving them (4.14); null without adapters. */
+  readonly recorded: RecordedSessions | null;
   /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
   /** What the adapters declared in their hello, by host kind. */
@@ -106,10 +109,11 @@ export class LocalProcess {
       extra.states ??
       (store === null ? null : new States({ store, declarations: this.declarations }));
     let net: Connections | null = null;
+    const snapshots = extra.snapshots ?? new ProcessSnapshots();
     this.callers = new Callers({
       identities: store?.identities ?? null,
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
-      snapshots: extra.snapshots ?? new ProcessSnapshots(),
+      snapshots,
       policy: extra.policy ?? DEFAULT_POLICY,
       configInvalid: extra.configInvalid ?? (() => false),
       ...(extra.launchTimeoutMs === undefined ? {} : { launchTimeoutMs: extra.launchTimeoutMs }),
@@ -119,6 +123,8 @@ export class LocalProcess {
       beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
       detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
       assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      markUnconfirmed: (line, seat, since) =>
+        store?.messaging.markUnconfirmed({ line, seat, since }),
       release: (sessionId) => this.launcher?.release(sessionId),
     });
     this.messages =
@@ -211,6 +217,23 @@ export class LocalProcess {
       this.adapters.instanceReplaced = (line, seat, current) =>
         this.callers.instanceReplaced(line, seat, current);
     }
+    const adapters = this.adapters;
+    this.recorded =
+      store === null || adapters === null
+        ? null
+        : new RecordedSessions({
+            store,
+            hostSessions: adapters,
+            declarations: this.declarations,
+            snapshots,
+            assign: (line, seat, instance) => adapters.assign(line, seat, instance),
+            connected: (line, seat) => this.callers.connected("seat", line, seat),
+            ended: () => this.launcher?.poke(),
+            ...(extra.recordedCheckMs === undefined ? {} : { intervalMs: extra.recordedCheckMs }),
+            log: (line) => log.write(line),
+          });
+    const recorded = this.recorded;
+    if (adapters !== null && recorded !== null) adapters.onListed = () => void recorded.check();
     this.cleanup =
       store === null || messages === null
         ? null
@@ -265,6 +288,8 @@ export class LocalProcess {
             this.adapters?.gone(conn.caller.host);
           }
           this.callers.closed(conn);
+          // Not while stopping: a restart marks what is unfinished instead (4.14).
+          if (!this.isStopped) this.callers.lastConnectionClosed(conn);
           const c = conn.caller;
           if (c?.kind === "seat" || c?.kind === "source")
             this.status?.touch(c.kind, c.line, c.name);
@@ -410,6 +435,7 @@ export class LocalProcess {
     this.launcher?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
+    this.recorded?.start();
   }
 
   /**
@@ -438,6 +464,7 @@ export class LocalProcess {
     this.isStopped = true;
     this.launcher?.stop();
     this.cleanup?.stop();
+    this.recorded?.stop();
     this.states?.stop();
     this.status?.stop();
     this.adapters?.shutdown();
@@ -468,6 +495,8 @@ export interface Registry {
   hostSessions: HostSessions;
   /** The process table (tests can fix it). */
   snapshots: ProcessSnapshots;
+  /** How often recorded sessions are looked at (default RECORDED_CHECK_MS; tests). */
+  recordedCheckMs: number;
   /** Whether the local configuration is invalid (ConfigStore.configInvalid; default no). */
   configInvalid: () => boolean;
   /** config.json's launch_timeout_seconds, in ms: how long a hello is held at most (4.14). */

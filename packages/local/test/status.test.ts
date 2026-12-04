@@ -487,7 +487,7 @@ describe("seat.wait (4.14)", () => {
       ok(await orch.request("msg.publish", { subject: "seat.bot", body: "x" }))["id"] as string;
     const before = await send();
     pushed(w, before, "turn", true);
-    w.store.messaging.markUnconfirmed(w.store.messaging.unseenHanded("default", "bot"));
+    w.store.messaging.markUnconfirmed({ line: "default", seat: "bot" });
     assert.equal(
       code(await op.request("seat.wait", { seat: "bot", until: ["idle"], after: before })),
       "delivery_unconfirmed",
@@ -497,7 +497,7 @@ describe("seat.wait (4.14)", () => {
     const w1 = waiting(op, { until: ["idle"], after: during });
     await settle();
     assert.equal(w1.done(), false);
-    w.store.messaging.markUnconfirmed(w.store.messaging.unseenHanded("default", "bot"));
+    w.store.messaging.markUnconfirmed({ line: "default", seat: "bot" });
     ok(await report(bot, "blocked"));
     assert.equal(code(await w1.reply), "delivery_unconfirmed");
   });

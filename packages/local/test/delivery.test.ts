@@ -310,9 +310,9 @@ describe("hand-over semantics (4.6, 4.14)", () => {
     assert.ok(stages.has("queued"), [...stages].join(","));
   });
 
-  // Fails if what a take hands over is not in a turn at once (4.14 as of the take ruling), a
-  // turn start does not finish an earlier pushed delivery, the taking side going away marks
-  // anything, or a confirming host's deliveries are touched.
+  // Fails if what a take hands over is not in a turn at once (4.14), a turn start does not
+  // finish an earlier pushed delivery or finishes one awaiting an ack, or what was finished is
+  // touched when the taking side goes away.
   it("a take's messages are in a turn at once; nothing becomes unconfirmed (4.14)", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev", TAKE_ALL);
@@ -348,9 +348,10 @@ describe("hand-over semantics (4.6, 4.14)", () => {
       false,
       "a turn start does not finish what awaits an ack",
     );
+    // Its last connection closing is another matter: a seat with no host session has exited
+    // then (4.14), and what awaited an ack is unconfirmed.
     conf.close();
-    await sleep(200);
-    assert.equal(stageOf(w.store, c["id"], "conf"), "handed");
+    await until(() => stageOf(w.store, c["id"], "conf") === "unconfirmed", 3000);
   });
 
   // Fails if a turn start after a delivery was marked unconfirmed finishes it: unconfirmed is
@@ -372,9 +373,9 @@ describe("hand-over semantics (4.6, 4.14)", () => {
     assert.equal(stageOf(w.store, m["id"], "dev"), "confirmed");
   });
 
-  // Fails if a restart does not mark unconfirmed what was handed to a host that cannot confirm
-  // with no turn seen after it.
-  it("a restart marks the unseen handed deliveries unconfirmed", async (t) => {
+  // Fails if a restart does not mark unconfirmed what was handed and not finished: with no
+  // turn seen after it, or awaiting an ack (a host that confirms); or marks a finished one.
+  it("a restart marks the unfinished handed deliveries unconfirmed", async (t) => {
     const w = await world(t);
     await w.seat("dev", TAKE_ALL);
     const orch = await w.seat("orch");
@@ -392,7 +393,40 @@ describe("hand-over semantics (4.6, 4.14)", () => {
     new LocalProcess(w.sb.paths, new LocalLog(w.sb.paths.log), {}, w.store);
     assert.equal(stageOf(w.store, unseen["id"], "dev"), "unconfirmed");
     assert.equal(stageOf(w.store, seen["id"], "dev"), "handed");
-    assert.equal(stageOf(w.store, acked["id"], "dev"), "handed");
+    assert.equal(stageOf(w.store, acked["id"], "dev"), "unconfirmed", "awaiting an ack");
+  });
+});
+
+describe("marking unconfirmed (4.14)", () => {
+  // Fails if a seat's instance going marks another seat's deliveries, or ones handed before
+  // `since` (an earlier instance's).
+  it("only the seat's, and only since", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", TAKE_ALL);
+    await w.seat("pal", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const send = async (seat: string) =>
+      ok(await orch.request("msg.publish", { subject: `seat.${seat}`, body: "x" }))["id"] as string;
+    const handed = (id: string, at: string) =>
+      raw(w.store)
+        .prepare(
+          "UPDATE deliveries SET stage = 'handed', awaits_ack = 1, handed_at = ? WHERE message_id = ?",
+        )
+        .run(at, id);
+    const old = await send("dev");
+    const recent = await send("dev");
+    const theirs = await send("pal");
+    handed(old, "2026-01-01T00:00:00.000Z");
+    handed(recent, "2026-01-02T00:00:00.000Z");
+    handed(theirs, "2026-01-02T00:00:00.000Z");
+    w.store.messaging.markUnconfirmed({
+      line: "default",
+      seat: "dev",
+      since: "2026-01-01T12:00:00.000Z",
+    });
+    assert.equal(stageOf(w.store, recent, "dev"), "unconfirmed");
+    assert.equal(stageOf(w.store, old, "dev"), "handed", "an earlier instance's");
+    assert.equal(stageOf(w.store, theirs, "pal"), "handed", "another seat's");
   });
 });
 
@@ -763,19 +797,22 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     };
     const messages = w.local.messages;
     assert.ok(messages);
+    /** The seats pushed() was told of (States: the first push is watched). */
+    const pushedTo: string[] = [];
     const d = new Delivery({
       store: w.store,
       messages,
       usage,
       port: { push },
       stateOf: () => "idle",
+      pushed: (_l, seat) => pushedTo.push(seat),
       truncateBytes: () => 300_000,
       ...(log === undefined ? {} : { log }),
     });
     t.after(() => d.stop());
     const send = async (body: string, deliver: string) =>
       ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }))["id"] as string;
-    return { w, d, wakes, send };
+    return { w, d, wakes, send, pushedTo };
   }
 
   const handedBusy = (store: Store, id: string) =>
@@ -831,6 +868,9 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     r.d.pushFor("default", "dev");
     await sleep(50);
     assert.equal(pushes.length, 1, "not pushed again");
+    // A push to the instance gone: no wake, and nothing for the new one's first push.
+    assert.equal(r.wakes.length, 0);
+    assert.deepEqual(r.pushedTo, []);
   });
 
   // Fails if an error on the push path escapes (the local process would exit on it) rather
@@ -932,5 +972,35 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       [[n]],
     );
     assert.equal(stageOf(w.store, low, "dev"), "queued");
+  });
+
+  // Fails if the push time is kept on another clock than the one the adapter's seq is cut to
+  // (States'): a report observed after the push would be taken for one before it, or the other
+  // way round.
+  it("the push time on the states' clock", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", { push: ["now", "turn"], take: [], confirms: false });
+    const orch = await w.seat("orch");
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({
+      store: w.store,
+      messages,
+      port: { push: () => Promise.resolve(true) },
+      stateOf: () => "idle",
+      // The states' clock is far behind the wall clock; the adapter observed after the push.
+      turnClock: () => 1_000,
+      adapterObservedAt: () => 2_000,
+    });
+    t.after(() => d.stop());
+    const send = async (body: string, deliver: string) =>
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }))["id"] as string;
+    const first = await send("n", "now");
+    d.pushFor("default", "dev");
+    await until(() => stageOf(w.store, first, "dev") === "handed");
+    const second = await send("t", "turn");
+    d.pushFor("default", "dev");
+    await until(() => stageOf(w.store, second, "dev") === "handed");
+    assert.equal(handedBusy(w.store, second), 0, "idle again: observed after the push");
   });
 });

@@ -383,11 +383,10 @@ export class Delivery {
       // Taken by the socket: handed (4.14), never pushed again. If the instance it went to is no
       // longer the seat's, it went before that instance did: unconfirmed at once.
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
-      // (No ack can come for the instance gone: none is awaited.)
-      const awaitsAck = instance.capabilities.confirms && !replaced;
-      this.handOver(line, next.handed, awaitsAck, null, busy, replaced);
+      this.handOver(line, next.handed, instance.capabilities.confirms, null, busy, replaced);
       if (replaced) return;
-      if (idle) this.woken.set(k, this.now());
+      // On the clock reports' seq is cut to (States'), to be compared with it.
+      if (idle) this.woken.set(k, (this.o.turnClock ?? this.now)());
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
@@ -562,7 +561,7 @@ export class Delivery {
     const ts = new Date(this.now()).toISOString();
     store.transaction(() => {
       const changed = store.messaging.markHanded(handed, awaitsAck, atTurnStart, busy);
-      if (unconfirmed) store.messaging.markUnconfirmed(changed);
+      if (unconfirmed) store.messaging.markUnconfirmed({ only: changed });
       for (const h of changed) {
         const m = store.getMessage(h.messageId);
         store.appendEvent({

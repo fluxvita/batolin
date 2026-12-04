@@ -157,7 +157,7 @@ describe("launch credentials (identities)", () => {
 });
 
 describe("launches that can no longer start (identities)", () => {
-  // Fails if a launch superseded by a later fresh start can still bind (blocker 1): its late
+  // Fails if a launch superseded by a later fresh start can still bind: its late
   // started would create an instance with a revoked credential.
   it("a later launch supersedes a pending one, whose late started binds nothing", (t) => {
     const ids = fresh(t).identities;
@@ -171,7 +171,7 @@ describe("launches that can no longer start (identities)", () => {
   });
 
   // Fails if a launch whose credential a registration or a rebind revoked can still bind or be
-  // claimed (blocker 1).
+  // claimed.
   it("revoking a launch's credential supersedes it, pending or orphaned", (t) => {
     const ids = fresh(t).identities;
     const a = ids.issueLaunchCredential("default", "dev", null);
@@ -216,7 +216,7 @@ describe("launches that can no longer start (identities)", () => {
   });
 
   // Fails if an orphaned launch older than a later start is returned or can displace the live
-  // instance (blocker 2), for a fresh start and for a resume.
+  // instance, for a fresh start and for a resume.
   it("an orphaned launch never displaces a later start", (t) => {
     const ids = fresh(t).identities;
     const a = ids.issueLaunchCredential("default", "dev", null);
@@ -270,8 +270,8 @@ describe("launches that can no longer start (identities)", () => {
     assert.notEqual(ids.verifyCredential(r.credential), null);
   });
 
-  // Fails if a repeated started with another session is accepted (nit 5), or a refused launch
-  // leaves part of its writes behind (nit 6: one transaction).
+  // Fails if a repeated started with another session is accepted, or a refused launch
+  // leaves part of its writes behind (they are one transaction).
   it("a repeated started must name the same session; a refused launch writes nothing", (t) => {
     const ids = fresh(t).identities;
     const a = ids.issueLaunchCredential("default", "dev", null);
@@ -403,7 +403,7 @@ describe("hellos held during a launch (4.14)", () => {
 
 describe("held hellos and the credential's lifecycle (4.14)", () => {
   // Fails if a held hello is answered ok after a later launch revoked its credential, or the
-  // stale launch's late started still binds (blocker 1).
+  // stale launch's late started still binds.
   it("a later launch refuses the hellos held for the earlier one", async (t) => {
     const { sb, ids, held } = await serve(t);
     const a = ids.issueLaunchCredential("default", "dev", null);
@@ -480,8 +480,8 @@ describe("held hellos and the credential's lifecycle (4.14)", () => {
     assert.equal(code(await h.reply), "bad_credential");
   });
 
-  // Fails if a held connection that closes keeps its slot until the launch settles
-  // (should-fix 3a): the real instance's own hello would then get limit_reached.
+  // Fails if a held connection that closes keeps its slot until the launch
+  // settles: the real instance's own hello would then get limit_reached.
   it("a held connection that closes releases its slot", async (t) => {
     const { sb, ids, held } = await serve(t);
     const l = ids.issueLaunchCredential("default", "dev", null);
@@ -517,7 +517,7 @@ describe("held hellos and the credential's lifecycle (4.14)", () => {
     assert.equal(parts.launchTimeoutMs(), 7_000);
   });
 
-  // Fails if a launch nobody settles holds a hello forever (should-fix 3b), or the deadline
+  // Fails if a launch nobody settles holds a hello forever, or the deadline
   // changes the launch's state (the launcher owns failLaunch).
   it("a hello is held at most the launch time limit", async (t) => {
     const { sb, ids, held } = await serve(t, { launchTimeoutMs: () => 200 });
@@ -531,7 +531,7 @@ describe("held hellos and the credential's lifecycle (4.14)", () => {
     assert.equal(ids.launch(l.launch)?.state, "pending", "the launch is left as it is");
   });
 
-  // Fails if a failed resume makes the session's still valid credential refused (should-fix 4).
+  // Fails if a failed resume makes the session's still valid credential refused.
   it("after a failed resume, the session's credential still connects", async (t) => {
     const { sb, ids } = await serve(t);
     const a = ids.issueLaunchCredential("default", "dev", null);

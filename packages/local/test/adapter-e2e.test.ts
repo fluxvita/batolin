@@ -237,4 +237,36 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     });
     assert.equal(r.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
   });
+
+  // Fails if a session that registered itself before its adapter listed it is not handed to the
+  // adapter once listed (4.14): then a message to it does not go in through the adapter.
+  it("a session registered by itself, then listed: pushed to through the adapter", async (t) => {
+    const r = await claudeCodeRig(t, () => []);
+    const u = await r.sb.raw();
+    t.after(() => u.close());
+    await u.hello({ session_hint: { host: "claude-code", session_id: "s-pal" } });
+    const reg = ok(await u.request("seat.register", { name: "pal" }));
+    assert.equal(r.instance("pal")?.hostEnv, null, "no adapter serves it yet");
+    r.host.sessions.push({ ...bgSession("s-pal", 4545, "pal", "idle"), state: "done" });
+    await until(async () => {
+      await r.adapter.scanOnce();
+      return r.instance("pal")?.hostPid === 4545;
+    }, 10_000);
+    await until(async () => {
+      await r.adapter.scanOnce();
+      return (await r.status("pal"))?.["state"] === "idle";
+    }, 10_000);
+    const orch = await r.sb.raw();
+    t.after(() => orch.close());
+    ok(await r.op.request("seat.register", { name: "orch" }));
+    const { credential } = r.store.identities.issueCredential("seat", "default", "orch");
+    await orch.hello({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.pal", body: "over to you" }));
+    await until(() => r.host.writes.some((w) => w.text.includes("over to you")), 10_000);
+    assert.equal(r.host.writes.find((w) => w.text.includes("over to you"))?.pid, 4545);
+    // The session keeps its credential.
+    const again = await r.sb.raw();
+    t.after(() => again.close());
+    await again.hello({ credential: reg["credential"] });
+  });
 });

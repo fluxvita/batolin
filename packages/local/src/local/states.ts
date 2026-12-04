@@ -195,7 +195,7 @@ export class States {
     const store = this.o.store;
     for (const { line, seat, instance } of store.identities.liveInstancesOf(host)) {
       store.identities.updateCapabilities(instance.seq, { push: [], confirms: false });
-      store.messaging.markUnconfirmed(store.messaging.unseenHanded(line, seat));
+      store.messaging.markUnconfirmed({ line, seat });
       const t = this.track(line, seat, instance);
       t.adapter = null;
       t.adapterWaitingFor = null;

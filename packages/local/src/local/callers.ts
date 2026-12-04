@@ -9,7 +9,7 @@ import {
 import { DEFAULT_LINE, isName } from "../protocol/names.ts";
 import type { Caller } from "../protocol/wire.ts";
 import type { Conn, RequestContext } from "./connections.ts";
-import type { HostSessions } from "./host-sessions.ts";
+import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
 import {
   ancestors,
@@ -80,6 +80,11 @@ interface Identity {
   pid?: number;
   /** That pid and its ancestors when the hello was identified (it may be reparented since). */
   chain?: number[];
+  /**
+   * A seat with no host session whose instance exited: the hello starts its next instance,
+   * once nothing can refuse it any more.
+   */
+  startOver?: boolean;
 }
 
 /** How many times a hello is identified again when identities changed meanwhile. */
@@ -117,6 +122,8 @@ export interface CallersOptions {
   release?: (sessionId: string) => void;
   /** A seat's new instance is a listed session its adapter serves (Adapters.assign). */
   assign?: (line: string, seat: string, instance: InstanceRecord) => void;
+  /** Marks unconfirmed what the seat was handed since `since` and has not finished (4.14). */
+  markUnconfirmed?: (line: string, seat: string, since: string) => void;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -173,6 +180,7 @@ export class Callers {
       this.record({ type: "rejected", line, reason: "bad_credential" });
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
+    this.startOver(identity);
     if (hello.pid !== undefined) identity.pid = hello.pid;
     this.identities.set(conn, identity);
     return identity.caller;
@@ -267,16 +275,57 @@ export class Callers {
         credentialId: holder.id,
       };
     }
-    const seat = this.o.identities?.seat(holder.line, holder.name);
+    const instance = this.o.identities?.seat(holder.line, holder.name)?.instance ?? null;
     return {
       caller: {
         kind: "seat",
         line: holder.line,
         name: holder.name,
-        instance: seat?.instance?.instance ?? "",
+        instance: instance?.instance ?? "",
       },
       credentialId: holder.id,
+      startOver: instance !== null && startsOver(instance),
     };
+  }
+
+  /**
+   * A seat with no host session whose instance exited (its last connection closed, 4.14): the
+   * hello that passed every check is its next instance. Read again: nothing may have changed
+   * since, but it is cheap to be sure.
+   */
+  private startOver(identity: Identity): void {
+    const c = identity.caller;
+    if (identity.startOver !== true || c.kind !== "seat") return;
+    const identities = this.o.identities as Identities;
+    const seat = identities.seat(c.line, c.name);
+    const instance = seat?.instance ?? null;
+    if (seat === null || instance === null || !startsOver(instance)) return;
+    // What it was registered with, not what the instance before reported or lost (4.14).
+    const next = identities.newInstance(
+      c.line,
+      c.name,
+      seat.registeredBy,
+      seat.registeredCaps ?? DEFAULT_SEAT_CAPABILITIES,
+      EMPTY_SESSION,
+    );
+    identity.caller = { ...c, instance: next.instance };
+  }
+
+  /**
+   * A connection closed (after closed()): a seat with no host session whose last connection
+   * identified as its current instance it was has exited (4.14: it lives while it has one; a
+   * waiting inbox.take is on a connection). What that instance was handed and has not finished
+   * becomes unconfirmed, and it ends; the next hello with its credential is a new instance.
+   */
+  lastConnectionClosed(conn: Conn): void {
+    const c = conn.caller;
+    if (c?.kind !== "seat" || this.o.identities === null) return;
+    if (this.connected("seat", c.line, c.name)) return;
+    const instance = this.o.identities.seat(c.line, c.name)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.instance !== c.instance) return;
+    if (!noHostSession(instance)) return;
+    this.o.markUnconfirmed?.(c.line, c.name, instance.created);
+    this.o.identities.endInstance(instance.seq);
   }
 
   private held = 0;
@@ -560,15 +609,35 @@ export class Callers {
         );
       }
     }
+    // 4.14: a session its host's adapter lists (and no seat claimed) is that adapter's from now
+    // on: push and confirms its defaults, take when the hook reports (what the session sent is
+    // not taken).
+    const listed = caller.kind === "unclaimed" ? this.listedUnclaimed(session) : null;
+    let caps = capabilities;
+    if (listed !== null) {
+      const defaults = this.o.declarations
+        ?.all()
+        .find((d) => d.host === listed.host)?.default_capabilities;
+      caps = { push: defaults?.push ?? [], take: [], confirms: defaults?.confirms ?? false };
+      session = {
+        host: listed.host,
+        sessionId: listed.sessionId,
+        hostPid: listed.pid,
+        hostStart: session.hostStart,
+      };
+    }
     // What the seat's earlier instance was handed and did not finish becomes unconfirmed.
     this.o.beforeNewInstance?.(line, name);
     const instance = identities.newInstance(
       line,
       name,
       caller.kind === "operator" ? "operator" : "session",
-      capabilities,
+      caps,
       session,
     );
+    if (listed !== null) this.o.assign?.(line, name, instance);
+    // What it was registered with: what a seat with no host session starts over with (4.14).
+    identities.setRegisteredCaps(line, name, capabilities);
     const issued = identities.issueCredential("seat", line, name);
     this.retireCredentials(issued.revoked);
     // The instance was replaced: connections identified as the seat's earlier instance (by
@@ -580,6 +649,21 @@ export class Callers {
       this.retireSession(session);
     }
     return { seat: name, instance: instance.instance, credential: issued.credential };
+  }
+
+  /**
+   * The host session a registering session is, if an adapter lists it (by the process its hello
+   * walked to, or by its session id) with an id, and no seat claimed it; null otherwise.
+   */
+  private listedUnclaimed(session: RecordedSession): HostSession | null {
+    const listed =
+      session.hostPid !== null
+        ? this.o.hostSessions.byPid(session.hostPid)
+        : session.host !== null && session.sessionId !== null
+          ? this.o.hostSessions.bySessionId(session.host, session.sessionId)
+          : null;
+    if (listed === null || listed.claimed !== null || listed.sessionId === null) return null;
+    return listed;
   }
 
   /**
@@ -679,6 +763,15 @@ export class Callers {
         hostPid: pid,
         hostStart: entry.start,
       };
+      // Listed by its adapter, with an id: the adapter's at once, as when a session registers
+      // (4.14): push and confirms its defaults, take when the hook reports.
+      if (listed !== null && listed.sessionId !== null) {
+        const defaults = this.o.declarations
+          ?.all()
+          .find((d) => d.host === listed.host)?.default_capabilities;
+        caps = { push: defaults?.push ?? [], take: [], confirms: defaults?.confirms ?? false };
+        assigned = true;
+      }
       target = pid;
     }
     // From here on nothing is awaited: what was checked still holds. The seat is read again,
@@ -839,4 +932,14 @@ function sameSession(a: RecordedSession, b: RecordedSession | null): boolean {
     return a.host === b.host && a.sessionId === b.sessionId;
   // Nothing known about either: not shown to be the same session.
   return false;
+}
+
+/** An instance with no host session recorded: a harness, or a seat an operator registered. */
+function noHostSession(i: InstanceRecord): boolean {
+  return i.host === null && i.sessionId === null && i.hostPid === null;
+}
+
+/** An ended instance of a seat with no host session: the next hello starts it over. */
+function startsOver(i: InstanceRecord): boolean {
+  return i.ended !== null && noHostSession(i);
 }

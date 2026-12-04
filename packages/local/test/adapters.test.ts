@@ -1565,6 +1565,92 @@ describe("the push path (4.14 deliver)", () => {
     await until(() => row().turn_started_at !== null);
   });
 
+  // Fails if a report observed before the push (no report since) is taken to show the state
+  // caught up with it: the next batch would be handed as to an idle seat.
+  it("no report since the push: the next is in its turn", async (t) => {
+    const s = await pushable(t);
+    ok(await s.report("idle", "idle"));
+    await s.send("first", "now");
+    assert.equal((await s.delivers()).length, 1);
+    const second = await s.send("second", "turn");
+    assert.equal((await s.delivers()).length, 1);
+    await until(() => delivery(s, second)?.stage === "handed");
+    const row = raw(s.store)
+      .prepare("SELECT handed_busy FROM deliveries WHERE message_id = ?")
+      .get(second) as { handed_busy: number };
+    assert.equal(row.handed_busy, 1);
+  });
+
+  /** dev, whose host confirms, with a message pushed to it and no ack yet. */
+  async function awaitingAck(t: TestContext) {
+    const s = await pushable(t, {}, { push: ["now", "turn"], confirms: true });
+    ok(await s.report("idle", "idle"));
+    const id = await s.send("x", "now");
+    await s.delivers();
+    await until(() => delivery(s, id)?.stage === "handed");
+    assert.equal(delivery(s, id)?.awaitsAck, true);
+    return { s, id };
+  }
+
+  // Fails if what is handed to a host that confirms, with no ack yet, is not unconfirmed when
+  // the instance or its adapter goes (4.14 "未确认", whether the host confirms or not), on any
+  // of these paths.
+  it("awaiting an ack: unconfirmed when the adapter goes", async (t) => {
+    const { s, id } = await awaitingAck(t);
+    s.a.conn.close();
+    await until(() => delivery(s, id)?.stage === "unconfirmed");
+  });
+
+  it("awaiting an ack: unconfirmed when the adapter reports it exited", async (t) => {
+    const { s, id } = await awaitingAck(t);
+    ok(
+      await s.a.conn.request("adapter.exited", {
+        line: "default",
+        seat: "dev",
+        instance: s.instance,
+      }),
+    );
+    assert.equal(delivery(s, id)?.stage, "unconfirmed");
+  });
+
+  it("awaiting an ack: unconfirmed when two lists miss it", async (t) => {
+    const { s, id } = await awaitingAck(t);
+    for (let i = 0; i < 2; i++) {
+      ok(await s.a.conn.request("adapter.sessions", { listed: LISTED, sessions: [] }));
+    }
+    assert.equal(delivery(s, id)?.stage, "unconfirmed");
+  });
+
+  it("awaiting an ack: unconfirmed when the seat gets another instance", async (t) => {
+    const { s, id } = await awaitingAck(t);
+    ok(
+      await s.a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          {
+            session_id: "s1",
+            pid: 4242,
+            name: null,
+            status: "idle",
+            state: null,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+          {
+            session_id: "s2",
+            pid: 4343,
+            name: null,
+            status: "idle",
+            state: null,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+        ],
+      }),
+    );
+    const op = await s.open();
+    ok(await op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    assert.equal(delivery(s, id)?.stage, "unconfirmed");
+  });
+
   // Fails if a batch of passive ones that did not fit along opens a batch of its own: pushed
   // with a mode that wakes or interrupts, it would not wait for the next turn.
   it("passive left over waits; it opens no batch", async (t) => {

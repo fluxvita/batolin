@@ -360,30 +360,48 @@ export class Messaging {
   }
 
   /**
-   * Marks unconfirmed (4.14): deliveries handed to a host that cannot confirm, with no turn
-   * seen after them; only pushed ones can be. `only` limits it to those deliveries (the
-   * instance or the adapter went away); without it, all of them (the local process
-   * restarted). Returns those marked.
+   * Marks unconfirmed (4.14 "未确认"): deliveries handed and not finished, whether they await an
+   * ack (a host that confirms) or a turn (one that cannot). Within `scope`: the seat's (its
+   * instance or its adapter went), handed since `since` (only that instance's), or `only` these
+   * deliveries; without one, all of them (the local process restarted). Returns those marked.
    */
-  markUnconfirmed(only?: readonly { messageId: string; seat: string }[]): Delivery[] {
-    const where = "stage = 'handed' AND awaits_ack = 0 AND turn_seen = 0";
-    const rows =
-      only === undefined
-        ? (this.db.prepare(`SELECT * FROM deliveries WHERE ${where}`).all() as Record<
-            string,
-            string | number
-          >[])
-        : only.flatMap(
-            (k) =>
-              this.db
-                .prepare(`SELECT * FROM deliveries WHERE message_id = ? AND seat = ? AND ${where}`)
-                .all(k.messageId, k.seat) as Record<string, string | number>[],
-          );
+  markUnconfirmed(
+    scope: {
+      line?: string;
+      seat?: string;
+      since?: string;
+      only?: readonly { messageId: string; seat: string }[];
+    } = {},
+  ): Delivery[] {
+    const where = ["stage = 'handed'", "NOT (awaits_ack = 0 AND turn_seen = 1)"];
+    const args: string[] = [];
+    if (scope.line !== undefined) {
+      where.push("line = ?");
+      args.push(scope.line);
+    }
+    if (scope.seat !== undefined) {
+      where.push("seat = ?");
+      args.push(scope.seat);
+    }
+    if (scope.since !== undefined) {
+      where.push("handed_at >= ?");
+      args.push(scope.since);
+    }
     const put = this.db.prepare(
-      "UPDATE deliveries SET stage = 'unconfirmed', updated = ? WHERE message_id = ? AND seat = ?",
+      `UPDATE deliveries SET stage = 'unconfirmed', updated = ?
+       WHERE ${where.join(" AND ")} AND message_id = ? AND seat = ? RETURNING *`,
+    );
+    const all = this.db.prepare(
+      `UPDATE deliveries SET stage = 'unconfirmed', updated = ? WHERE ${where.join(" AND ")}
+       RETURNING *`,
     );
     const ts = this.ts();
-    for (const r of rows) put.run(ts, r["message_id"] as string, r["seat"] as string);
+    const rows =
+      scope.only === undefined
+        ? (all.all(ts, ...args) as Record<string, string | number>[])
+        : scope.only.flatMap(
+            (k) => put.all(ts, ...args, k.messageId, k.seat) as Record<string, string | number>[],
+          );
     return rows.map(toDelivery);
   }
 
@@ -499,18 +517,6 @@ export class Messaging {
            AND turn_started_at IS NULL`,
       )
       .run(at, messageId, seat);
-  }
-
-  /** The seat's handed deliveries not finished and not awaiting an ack (pushed; unconfirmed if it goes). */
-  unseenHanded(line: string, seat: string): { messageId: string; seat: string }[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT message_id FROM deliveries WHERE line = ? AND seat = ? AND stage = 'handed'
-             AND awaits_ack = 0 AND turn_seen = 0`,
-        )
-        .all(line, seat) as { message_id: string }[]
-    ).map((r) => ({ messageId: r.message_id, seat }));
   }
 
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----

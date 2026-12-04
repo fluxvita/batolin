@@ -98,6 +98,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly o: AdaptersOptions;
   private readonly now: () => number;
   private launcher: Launcher | null = null;
+  /** A list of sessions arrived (set by the local process: recorded sessions are looked at). */
+  onListed: (host: string) => void = () => {};
   /** caller_changed for the connections of a seat's earlier instances (set by the callers). */
   instanceReplaced: (line: string, seat: string, current: string) => void = () => {};
   /** host kind → its attach stream. */
@@ -505,6 +507,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       if (still.length === 0) this.sameNames.delete(k);
       else this.sameNames.set(k, still);
     }
+    this.onListed(host);
     return null;
   }
 
@@ -693,8 +696,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.launcher?.exited({ line, seat, instance: instance.instance });
       return;
     }
-    const messaging = this.o.store.messaging;
-    messaging.markUnconfirmed(messaging.unseenHanded(line, seat));
+    this.o.store.messaging.markUnconfirmed({ line, seat });
     this.o.store.identities.endInstance(instance.seq);
     this.missing.delete(instance.seq);
     this.launcher?.exited({ line, seat, instance: instance.instance });
@@ -707,8 +709,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * finish them).
    */
   beforeNewInstance(line: string, seat: string): void {
-    const messaging = this.o.store.messaging;
-    messaging.markUnconfirmed(messaging.unseenHanded(line, seat));
+    this.o.store.messaging.markUnconfirmed({ line, seat });
   }
 
   // ---- helpers ----
