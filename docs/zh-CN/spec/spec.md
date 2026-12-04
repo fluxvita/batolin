@@ -860,6 +860,7 @@ flowchart LR
 - 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid, host_env}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了；只对这一次 `listed` 里的环境下的实例这样判，没列出来的环境下的实例这次不算缺席，一个环境读失败不会被当成里面的实例都退出了。`scan` 里的一个环境从列得出来变成没进 `listed` 时，写一条 `degraded` 运行记录；它一直列不出来时不重复写，恢复时也不写，和 `take_expired` 一样。哪些环境现在列不出来，`batolin doctor` 指出。是不是异常退出由本机进程按 4.8 判断。
 - 送入：本机进程推 `deliver` 事件：`{"event":"deliver","stream":…,"line":"default","seat":"dev","instance":"1.7","session_id":"…","pid":51234,"host_env":{},"mode":"now","ids":[…],"text":"…"}`。`text` 已经由 4.6 的函数包装好、成好批，适配器原样送入，不再加工。一批只用一种推送方式，`now` 和 `turn` 不同批；只有合成的状态是 `idle` 时一批才带上 `passive` 消息，其余状态（包括 `running`、`unknown`、`blocked`）都按在一轮中处理。实例合成的状态第一次不是 `starting` 之前，本机进程不推 `deliver`，消息留在队列里。
 - 适配器断开：它负责的席位的能力降到不经它也能做到的（`take` 里的方式），状态变为 `unknown`。
+- 适配器重新连上：每个实例的 `push`、`confirms` 恢复成这个实例最近一次由适配器报的那一份（`adapter.claim`、`adapter.started` 或适配器的 `seat.report`）；未认领的会话登记后转交给适配器、适配器还没报过的，用它的 `default_capabilities`。已经认定处于跳过确认的模式的席位（4.11），`push` 仍然是空的：这个认定会持久化，本机进程重启后也保留，只在实例更换时清掉。
 
 **收件的各步**
 
