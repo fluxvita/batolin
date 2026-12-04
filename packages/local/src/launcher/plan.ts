@@ -137,6 +137,8 @@ export interface PlanInput {
   /** In [0, 1): only orders seats that compete for too few slots, so none is starved. */
   random: () => number;
   seats: readonly SeatInput[];
+  /** Instances that run but are no seat's (detached by a rebind): they count towards the limit. */
+  others?: number;
   /** When each launch (fresh or resume, any seat) happened. */
   starts: readonly number[];
   limits: Limits;
@@ -280,7 +282,7 @@ export function plan(input: PlanInput): Plan {
   const report = (seat: SeatInput, reason: Reason) =>
     actions.push({ kind: "report", line: seat.line, seat: seat.name, reason });
 
-  let active = input.seats.filter((s) => s.current !== null).length;
+  let active = input.seats.filter((s) => s.current !== null).length + (input.others ?? 0);
   const starts = input.starts.filter((t) => now - t < HOUR_MS).sort((a, b) => a - b);
 
   // Seats with an instance: only ours are ever stopped.

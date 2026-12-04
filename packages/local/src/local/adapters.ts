@@ -1,0 +1,816 @@
+// The local process's side of the adapters (specification 4.8, 4.11, 4.14 "适配器"): the
+// adapter.attach stream (instances, scan, launch, stop events) and the adapter's requests
+// (adapter.sessions, adapter.claim, adapter.started, adapter.failed, adapter.exited).
+//
+// It is the launcher's AdapterPort (an adapter is online while its attach stream is open) and the
+// callers' HostSessions (the sessions the adapters last listed). An instance whose session is
+// missing from two full lists in a row has exited (4.14: a session can be missing from a list
+// read just before it was reported started); so has one its adapter reports exited. Either way,
+// what was handed to it and has not finished becomes unconfirmed before anything else happens to
+// the seat (4.14 "未确认"), and the launcher is told.
+
+import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
+import type { Config } from "../protocol/config.ts";
+import { ProtocolError } from "../protocol/errors.ts";
+import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
+import { isName } from "../protocol/names.ts";
+import type { Caller } from "../protocol/wire.ts";
+import type { AdapterDeclarations } from "./adapter-declarations.ts";
+import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
+import type { HostSession, HostSessions } from "./host-sessions.ts";
+import type { NamePolicy } from "./policy.ts";
+import { IDLE_SETTLE_MS, type States } from "./states.ts";
+import type { InstanceRecord } from "./store/identities.ts";
+import type { Store } from "./store/store.ts";
+
+/** An instance's account environment (4.14 "账号环境"). */
+export type HostEnv = Record<string, string>;
+
+/** One entry of adapter.sessions (4.14). */
+export interface ListedSession {
+  session_id: string;
+  pid: number;
+  name: string | null;
+  status: string | null;
+  state: string | null;
+  host_env: HostEnv;
+  host_id: string | null;
+}
+
+/** An unclaimed session with a seat's name, while the seat has a live instance (4.2). */
+export interface SameName {
+  session_id: string;
+  pid: number;
+  name: string | null;
+}
+
+/** A same-name session, with the host kind whose adapter listed it. */
+type NotedSameName = SameName & { host: string };
+
+/** An online adapter, as local.status gives it (4.14). */
+export interface OnlineAdapter {
+  host: string;
+  version: string | null;
+  builtin: boolean;
+  online_since: string;
+  scan: HostEnv[];
+  /** The scan environments its last adapter.sessions could not list (4.14). */
+  unlisted: HostEnv[];
+}
+
+export interface AdaptersOptions {
+  store: Store;
+  declarations: AdapterDeclarations;
+  states: States | null;
+  /** The local configuration in effect (declared seats, adapters' default environments). */
+  config: () => Config | null;
+  policy: NamePolicy;
+  /** Whether the local configuration is invalid: claims are refused then (4.15). */
+  configInvalid?: () => boolean;
+
+  /** The local process's environment, for declared seats' env_pass (4.11). */
+  env?: Readonly<Record<string, string | undefined>>;
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+/** Missing from this many full lists in a row: exited. */
+const MISSING_LISTS = 2;
+
+/** The adapter's side as the launcher needs it, plus a way to plan again. */
+type Launcher = AdapterListener & {
+  poke(): void;
+  /** The instances of this kind detached from their seats that still run (Launcher.detached). */
+  detached(kind: string): InstanceRef[];
+  /** A session is a seat's instance again: a launch detached from it is let go. */
+  release(sessionId: string): void;
+};
+
+interface Attached {
+  stream: Stream;
+  since: number;
+  /** The scan set last sent, as JSON. */
+  scan: string;
+}
+
+export class Adapters implements AdapterPort, HostSessions {
+  private readonly o: AdaptersOptions;
+  private readonly now: () => number;
+  private launcher: Launcher | null = null;
+  /** caller_changed for the connections of a seat's earlier instances (set by the callers). */
+  instanceReplaced: (line: string, seat: string, current: string) => void = () => {};
+  /** host kind → its attach stream. */
+  private readonly attached = new Map<string, Attached>();
+  /** host kind → the version its adapter gave in hello. */
+  private readonly versions = new Map<string, string | null>();
+  /** host kind → the sessions its adapter last listed, and the list before. */
+  private readonly listed = new Map<string, ListedSession[]>();
+  private readonly previous = new Map<string, ListedSession[]>();
+  /** host kind → the scan environments (canonical) its last list and the one before left out. */
+  private readonly unlistedNow = new Map<string, Set<string>>();
+  private readonly unlistedBefore = new Map<string, Set<string>>();
+  /** host kind → the scan set sent when its previous list came (JSON). */
+  private readonly scanAtLastList = new Map<string, string>();
+  /** instance seq → how many full lists in a row it was missing from. */
+  private readonly missing = new Map<number, number>();
+  /** launch id → the account environment of what it starts (taken from its `start.env`). */
+  private readonly launchEnv = new Map<string, { host: string; env: HostEnv }>();
+  /** host\0session → when its adapter's lists first showed it idle (none: not idle). */
+  private readonly idleSince = new Map<string, number>();
+  /** line\0seat → same-name sessions an adapter tried to claim. */
+  private readonly sameNames = new Map<string, NotedSameName[]>();
+
+  constructor(options: AdaptersOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Set by stop(): a late connection-close callback must not write once the store is closed. */
+  private stopped = false;
+
+  /** The local process is stopping: late closes are ignored. */
+  shutdown(): void {
+    this.stopped = true;
+    this.attached.clear();
+  }
+
+  /** The launcher, once built (it needs this as its AdapterPort first). */
+  setLauncher(launcher: Launcher): void {
+    this.launcher = launcher;
+  }
+
+  handlers(): [string, (ctx: RequestContext) => unknown][] {
+    return [
+      ["adapter.sessions", (ctx) => this.sessions(ctx)],
+      ["adapter.claim", (ctx) => this.claim(ctx)],
+      ["adapter.started", (ctx) => this.started(ctx)],
+      ["adapter.failed", (ctx) => this.failed(ctx)],
+      ["adapter.exited", (ctx) => this.exited(ctx)],
+    ];
+  }
+
+  streams(): [string, StreamHandler][] {
+    return [
+      ["adapter.attach", { policy: "lossless", open: (ctx, stream) => this.attach(ctx, stream) }],
+    ];
+  }
+
+  // ---- the adapter's connection ----
+
+  /** An adapter of `host` said hello (its version for local.status). */
+  connected(host: string, version: string | null): void {
+    this.versions.set(host, version);
+  }
+
+  /**
+   * The adapter of `host` went away: it is offline, its launches with no result have failed
+   * (the launcher), and what it listed no longer counts.
+   */
+  gone(host: string): void {
+    if (this.stopped) return;
+    this.attached.delete(host);
+    this.listed.delete(host);
+    this.previous.delete(host);
+    this.unlistedNow.delete(host);
+    this.unlistedBefore.delete(host);
+    this.scanAtLastList.delete(host);
+    this.versions.delete(host);
+    // What it reported is void (4.14): counts of missing lists, same-name sessions it listed,
+    // the environments of its launches, when its sessions went idle.
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      this.missing.delete(instance.seq);
+    }
+    for (const [k, v] of this.sameNames) {
+      const kept = v.filter((x) => x.host !== host);
+      if (kept.length === 0) this.sameNames.delete(k);
+      else this.sameNames.set(k, kept);
+    }
+    for (const [launch, l] of this.launchEnv) if (l.host === host) this.launchEnv.delete(launch);
+    for (const k of this.idleSince.keys()) {
+      if (k.startsWith(`${host}\u0000`)) this.idleSince.delete(k);
+    }
+    // Its seats are unknown and push falls away, whether the connection or only the stream went.
+    this.o.states?.adapterGone(host);
+    this.launcher?.adapterGone(host);
+  }
+
+  /** The adapters online, for local.status (4.14). */
+  online(kind: string): boolean {
+    return this.attached.has(kind);
+  }
+
+  onlineAdapters(): OnlineAdapter[] {
+    return [...this.attached.entries()].map(([host, a]) => ({
+      host,
+      version: this.versions.get(host) ?? null,
+      // No adapter is started by the local process yet.
+      builtin: false,
+      online_since: new Date(a.since).toISOString(),
+      scan: JSON.parse(a.scan) as HostEnv[],
+      unlisted: (JSON.parse(a.scan) as HostEnv[]).filter((e) =>
+        this.unlistedNow.get(host)?.has(canonical(e)),
+      ),
+    }));
+  }
+
+  /**
+   * adapter.attach (4.14): an `instances` event with every instance it serves and the scan set,
+   * then `assigned`, `scan`, `launch` and `stop` events. One stream per host kind.
+   */
+  private attach(ctx: RequestContext, stream: Stream): unknown {
+    const host = adapterHost(ctx.caller);
+    if (this.attached.has(host)) {
+      throw new ProtocolError("taken", `an adapter.attach stream for ${host} is open already`);
+    }
+    const scan = this.scanSet(host);
+    // Every instance it serves (4.14): the seats' own, and those detached from their seats
+    // that still run (it stops them; it must not claim them back by their names).
+    const detached = (this.launcher?.detached(host) ?? []).flatMap((r) => {
+      const i = this.instanceOf(r.line, r.seat, r.instance);
+      return i === null ? [] : [this.ref(r.line, r.seat, i)];
+    });
+    stream.emit("instances", {
+      instances: [
+        ...this.o.store.identities
+          .liveInstancesOf(host)
+          .map(({ line, seat, instance }) => this.ref(line, seat, instance)),
+        ...detached,
+      ],
+      scan,
+    });
+    this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
+    stream.onClose(() => {
+      if (this.attached.get(host)?.stream === stream) this.gone(host);
+    });
+    // An adapter of this kind is online: the launcher may start what was waiting for it.
+    this.launcher?.poke();
+    return null;
+  }
+
+  /** The configuration or the instances changed: a new scan set goes to each adapter. */
+  rescan(): void {
+    for (const [host, a] of this.attached) {
+      const scan = this.scanSet(host);
+      const json = JSON.stringify(scan);
+      if (json === a.scan) continue;
+      a.scan = json;
+      a.stream.emit("scan", { scan });
+    }
+  }
+
+  /**
+   * The environments to list sessions in (4.14 `scan`): the default one, those of the declared
+   * seats of this host kind, those of its instances; each once.
+   */
+  private scanSet(host: string): HostEnv[] {
+    const account = this.o.declarations.get(host)?.account_env ?? [];
+    const config = this.o.config();
+    const envs: HostEnv[] = [accountOnly(config?.adapters.get(host)?.env ?? {}, account)];
+    for (const d of config?.seats ?? []) {
+      if (d.kind !== host || d.start === null) continue;
+      const env: Record<string, string> = {};
+      const local = this.o.env ?? process.env;
+      for (const k of d.start.env_pass) {
+        const v = local[k];
+        if (typeof v === "string") env[k] = v;
+      }
+      Object.assign(env, d.start.env);
+      envs.push(accountOnly(env, account));
+    }
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      if (instance.hostEnv !== null) envs.push(accountOnly(instance.hostEnv, account));
+    }
+    const seen = new Map<string, HostEnv>();
+    for (const e of envs) seen.set(canonical(e), e);
+    return [...seen.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, e]) => e);
+  }
+
+  // ---- the launcher's AdapterPort ----
+
+  launch(kind: string, event: LaunchEvent): void {
+    const a = this.attached.get(kind);
+    if (a === undefined) throw new Error(`no ${kind} adapter online`);
+    const account = this.o.declarations.get(kind)?.account_env ?? [];
+    this.launchEnv.set(event.launch, { host: kind, env: accountOnly(event.start.env, account) });
+    a.stream.emit("launch", { ...event });
+  }
+
+  stop(kind: string, ref: InstanceRef): void {
+    const a = this.attached.get(kind);
+    if (a === undefined) return;
+    const instance = this.instanceOf(ref.line, ref.seat, ref.instance);
+    if (instance === null) return;
+    a.stream.emit("stop", this.ref(ref.line, ref.seat, instance));
+  }
+
+  // ---- the callers' HostSessions ----
+
+  byPid(pid: number): HostSession | null {
+    for (const [host, list] of this.listed) {
+      const s = list.find((x) => x.pid === pid);
+      if (s !== undefined) return this.hostSession(host, s);
+    }
+    return null;
+  }
+
+  bySessionId(host: string, sessionId: string): HostSession | null {
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    return s === undefined ? null : this.hostSession(host, s);
+  }
+
+  private hostSession(host: string, s: ListedSession): HostSession {
+    const owner = this.o.store.identities
+      .liveInstancesOf(host)
+      .find(({ instance }) => listedAs(instance, s));
+    return {
+      host,
+      sessionId: s.session_id,
+      pid: s.pid,
+      claimed:
+        owner === undefined
+          ? null
+          : { line: owner.line, seat: owner.seat, instance: owner.instance.instance },
+    };
+  }
+
+  /**
+   * A session as its adapter last listed it (the launcher's AdapterPort.sessionState): idle,
+   * busy, gone (missing from its last two lists) or unknown (fewer than that).
+   */
+  sessionState(kind: string, sessionId: string): "idle" | "busy" | "gone" | "unknown" {
+    const list = this.listed.get(kind);
+    if (list === undefined) return "unknown";
+    const s = list.find((x) => x.session_id === sessionId);
+    if (s === undefined) {
+      const before = this.previous.get(kind);
+      if (before === undefined) return "unknown";
+      // Only when both lists covered every environment: one left out may hold it.
+      if ((this.unlistedNow.get(kind)?.size ?? 0) > 0) return "unknown";
+      if ((this.unlistedBefore.get(kind)?.size ?? 0) > 0) return "unknown";
+      return before.some((x) => x.session_id === sessionId) ? "unknown" : "gone";
+    }
+    // As 4.11 takes idle: a background session's by its state (not while working); another's
+    // once it has been idle a while (its lists say so for IDLE_SETTLE_MS).
+    if (s.status !== "idle") return "busy";
+    if (s.state !== null) return s.state === "working" ? "busy" : "idle";
+    const since = this.idleSince.get(`${kind}\u0000${sessionId}`);
+    return since !== undefined && this.now() - since >= IDLE_SETTLE_MS ? "idle" : "busy";
+  }
+
+  hasList(host: string): boolean {
+    return this.listed.has(host);
+  }
+
+  /** A session any adapter listed with this id, with its host kind (seat rebind by id). */
+  bySessionAnyHost(sessionId: string): HostSession | null {
+    for (const [host, list] of this.listed) {
+      const s = list.find((x) => x.session_id === sessionId);
+      if (s !== undefined) return this.hostSession(host, s);
+    }
+    return null;
+  }
+
+  /**
+   * A seat's new instance is a listed session its adapter serves from now on (seat rebind by
+   * id, 4.14): its account environment from the list, an `assigned` event to the adapter.
+   */
+  assign(line: string, seat: string, instance: InstanceRecord): void {
+    const host = instance.host;
+    if (host === null) return;
+    const listed = this.listed.get(host)?.find((s) => s.session_id === instance.sessionId);
+    if (listed !== undefined) {
+      this.o.store.identities.setHost(instance.seq, { hostEnv: listed.host_env });
+      if (listed.host_id !== null) {
+        this.o.store.identities.setHost(instance.seq, { hostId: listed.host_id });
+      }
+    }
+    const current = this.o.store.identities.instance(instance.seq) as InstanceRecord;
+    this.attached.get(host)?.stream.emit("assigned", this.ref(line, seat, current));
+    this.rescan();
+  }
+
+  /** Same-name sessions for a seat's state object (4.14 `same_name`). */
+  sameName(line: string, seat: string): SameName[] {
+    return (this.sameNames.get(`${line}\u0000${seat}`) ?? []).map(({ host: _, ...s }) => s);
+  }
+
+  // ---- requests ----
+
+  /**
+   * adapter.sessions (4.14): the full list of the host's sessions in every scanned
+   * environment. An instance of this host missing from MISSING_LISTS lists in a row has exited.
+   */
+  private sessions(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const list = parseSessions(ctx.request.frame["sessions"]);
+    const account = this.o.declarations.get(host)?.account_env ?? [];
+    const listedEnvs = new Set(
+      parseListed(ctx.request.frame["listed"]).map((e) => canonical(accountOnly(e, account))),
+    );
+    const before = this.listed.get(host);
+    if (before !== undefined) this.previous.set(host, before);
+    this.listed.set(host, list);
+    // The scan environments this list left out: a degraded entry when one stops being listed
+    // (not again while it stays so, nor when it comes back).
+    // Against the scan set already sent when the previous list came: one added since (a claim
+    // just now) may not have reached the adapter before it read this list.
+    const sentNow = this.attached.get(host)?.scan ?? "[]";
+    const sent = JSON.parse(this.scanAtLastList.get(host) ?? sentNow) as HostEnv[];
+    this.scanAtLastList.set(host, sentNow);
+    const unlisted = new Set(
+      sent.map((e) => canonical(accountOnly(e, account))).filter((k) => !listedEnvs.has(k)),
+    );
+    const was = this.unlistedNow.get(host) ?? new Set<string>();
+    this.unlistedBefore.set(host, was);
+    this.unlistedNow.set(host, unlisted);
+    if ([...unlisted].some((k) => !was.has(k))) {
+      this.o.store.appendEvent({
+        ts: new Date(this.now()).toISOString(),
+        type: "degraded",
+        reason: "host_list_failed",
+      });
+    }
+    // Every instance's environment is in the scan set; one just added may not have reached the
+    // adapter before this list was read, which the second list in a row covers.
+    for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(host)) {
+      // Known by neither (registered from a hint-less, pid-less session): no list judges it.
+      if (instance.sessionId === null && instance.hostPid === null) continue;
+      // Its account environment unknown (registered, or rebound by pid): no list can tell it
+      // is gone, as the adapter does not judge it either. In an environment this list could not
+      // read: neither missing nor present this time.
+      if (instance.hostEnv === null) continue;
+      if (!listedEnvs.has(canonical(accountOnly(instance.hostEnv, account)))) continue;
+      const here = list.some((s) => listedAs(instance, s));
+      if (here) {
+        this.missing.delete(instance.seq);
+        continue;
+      }
+      const n = (this.missing.get(instance.seq) ?? 0) + 1;
+      this.missing.set(instance.seq, n);
+      if (n >= MISSING_LISTS) this.exit(line, seat, instance);
+    }
+    // When each session went idle, for sessionState's settle (4.11).
+    const now = this.now();
+    for (const s of list) {
+      const k = `${host}\u0000${s.session_id}`;
+      if (s.status !== "idle") this.idleSince.delete(k);
+      else if (!this.idleSince.has(k)) this.idleSince.set(k, now);
+    }
+    for (const k of [...this.idleSince.keys()]) {
+      const [h, sid] = k.split("\u0000") as [string, string];
+      if (h === host && !list.some((s) => s.session_id === sid)) this.idleSince.delete(k);
+    }
+    // An instance detached from its seat is stopped once idle: the launcher looks again.
+    this.launcher?.poke();
+    // Same-name sessions are those the adapter keeps trying to claim; keep only listed ones.
+    for (const [k, v] of this.sameNames) {
+      const still = v.filter((x) => list.some((s) => s.session_id === x.session_id));
+      if (still.length === 0) this.sameNames.delete(k);
+      else this.sameNames.set(k, still);
+    }
+    return null;
+  }
+
+  /**
+   * adapter.claim (4.2, 4.14): a session found by the naming convention becomes the seat's
+   * instance. The same session again: its instance. A launch of the seat left without a result
+   * (orphaned): this session is its instance, the launch's credential bound to it. A seat with a
+   * live instance, or a launch out: `taken`, and the session is noted as a same-name session.
+   * Names a session may not take (4.2: a source's, one with management rights, one the rules do
+   * not allow): not_allowed.
+   */
+  private claim(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const line = p["line"];
+    const seat = p["seat"];
+    if (!isName(line) || !isName(seat)) throw bad("line and seat must be names");
+    const sessionId = text(p["session_id"], "session_id");
+    const pid = positive(p["pid"], "pid");
+    const hostEnv = parseHostEnv(p["host_env"]);
+    const caps = this.pushCaps(p["capabilities"]);
+    const identities = this.o.store.identities;
+    const current = identities.seat(line, seat)?.instance ?? null;
+    if (
+      current !== null &&
+      current.ended === null &&
+      current.host === host &&
+      current.sessionId === sessionId
+    ) {
+      return { instance: current.instance };
+    }
+    // A launch of batolin's whose instance came up after all: its credential is bound to this
+    // session (4.14), whatever the rules or the configuration say now (a seat with management
+    // rights is batolin's to start; an instance on record is claimed while config.json is
+    // invalid, 4.15).
+    const orphaned = identities.orphanedLaunch(line, seat);
+    if (orphaned !== null) {
+      return this.bindStarted(host, orphaned, sessionId, pid, caps, hostEnv, null);
+    }
+    const policy = this.o.policy;
+    if (policy.hasAdmin(line, seat)) {
+      throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
+    }
+    if (!policy.isDeclared(line, seat) && !policy.nameAllowed(line, seat)) {
+      throw new ProtocolError("not_allowed", `the rules do not allow the name ${seat} on ${line}`);
+    }
+    if (this.o.configInvalid?.() === true) {
+      throw new ProtocolError("not_allowed", "the local configuration (config.json) is invalid");
+    }
+    const pending = identities.latestLaunch(line, seat);
+    if ((current !== null && current.ended === null) || pending?.state === "pending") {
+      const k = `${line}\u0000${seat}`;
+      const listed = this.listed.get(host)?.find((s) => s.session_id === sessionId);
+      const same = (this.sameNames.get(k) ?? []).filter((x) => x.session_id !== sessionId);
+      same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host });
+      this.sameNames.set(k, same);
+      throw new ProtocolError("taken", `${seat} has a live instance`);
+    }
+    this.beforeNewInstance(line, seat);
+    const instance = identities.newInstance(
+      line,
+      seat,
+      this.o.policy.isDeclared(line, seat) ? "declared" : "session",
+      { push: caps.push, take: [], confirms: caps.confirms },
+      { host, sessionId, hostPid: pid, hostStart: null },
+    );
+    identities.setHost(instance.seq, { hostEnv });
+    this.instanceReplaced(line, seat, instance.instance);
+    // The session may have been one detached before: it is a seat's again, not to be stopped.
+    this.launcher?.release(sessionId);
+    this.o.store.appendEvent({
+      ts: new Date(this.now()).toISOString(),
+      type: "claimed",
+      line,
+      seat,
+      reason: `instance ${instance.instance}`,
+    });
+    this.rescan();
+    return { instance: instance.instance };
+  }
+
+  /** adapter.started (4.8, 4.14): the launch started as this session. */
+  private started(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const launch = text(p["launch"], "launch");
+    const sessionId = text(p["session_id"], "session_id");
+    const pid = positive(p["pid"], "pid");
+    const caps = this.pushCaps(p["capabilities"]);
+    const hostId = p["host_id"] === undefined ? null : text(p["host_id"], "host_id");
+    return this.bindStarted(
+      host,
+      launch,
+      sessionId,
+      pid,
+      caps,
+      this.launchEnv.get(launch)?.env ?? null,
+      hostId,
+    );
+  }
+
+  private bindStarted(
+    host: string,
+    launch: string,
+    sessionId: string,
+    pid: number,
+    caps: { push: Capabilities["push"]; confirms: boolean },
+    hostEnv: HostEnv | null,
+    hostId: string | null,
+  ): unknown {
+    const launcher = this.requireLauncher();
+    const record = this.o.store.identities.launch(launch);
+    if (record === null) throw new ProtocolError("not_found", `no launch ${launch}`);
+    this.checkKind(launch, host);
+    const fresh = record.state !== "started";
+    let bound: { instance: string };
+    try {
+      bound = launcher.started({
+        launch,
+        host,
+        session_id: sessionId,
+        pid,
+        // take comes from whoever takes (4.14): none until it reports.
+        capabilities: { push: caps.push, take: [], confirms: caps.confirms },
+      });
+    } catch (err) {
+      throw new ProtocolError("not_allowed", (err as Error).message);
+    }
+    // Bound (a late started for a superseded launch is refused above, touching nothing): what
+    // the seat's earlier instance was handed and did not finish becomes unconfirmed.
+    if (fresh) this.beforeNewInstance(record.line, record.seat);
+    const instance = this.instanceOf(record.line, record.seat, bound.instance);
+    if (instance !== null) {
+      // Always an account environment on record: the mark of an instance its adapter serves.
+      this.o.store.identities.setHost(instance.seq, {
+        hostEnv: hostEnv ?? instance.hostEnv ?? {},
+        ...(hostId === null ? {} : { hostId }),
+      });
+      this.instanceReplaced(record.line, record.seat, instance.instance);
+      // 4.7: starting until its adapter reports a state.
+      this.o.states?.starting(record.line, record.seat);
+    }
+    this.launchEnv.delete(launch);
+    this.rescan();
+    return { instance: bound.instance };
+  }
+
+  /** adapter.failed (4.8, 4.14). */
+  private failed(ctx: RequestContext): unknown {
+    adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const launch = text(p["launch"], "launch");
+    const reason = text(p["reason"], "reason");
+    this.checkKind(launch, adapterHost(ctx.caller));
+    this.requireLauncher().failed({ launch, reason });
+    this.launchEnv.delete(launch);
+    return null;
+  }
+
+  /** adapter.exited (4.8, 4.14): the instance's process is gone. */
+  private exited(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const line = p["line"];
+    const seat = p["seat"];
+    if (!isName(line) || !isName(seat)) throw bad("line and seat must be names");
+    const name = text(p["instance"], "instance");
+    const instance = this.instanceOf(line, seat, name);
+    if (instance === null) throw new ProtocolError("not_found", `${seat} has no instance ${name}`);
+    if (instance.host !== host) {
+      throw new ProtocolError("not_allowed", `instance ${name} is not served by ${host}`);
+    }
+    this.exit(line, seat, instance);
+    return null;
+  }
+
+  /**
+   * An instance exited: what was handed to it and has not finished becomes unconfirmed (4.14),
+   * then it is ended, and the launcher hears of it.
+   */
+  private exit(line: string, seat: string, instance: InstanceRecord): void {
+    // Exited already (an adapter retrying, or a report of an earlier instance, one detached
+    // from its seat by a rebind): what the seat's current instance was handed is not this one's
+    // to mark; the launcher still hears of it (a detached instance of ours has now exited).
+    if (instance.ended !== null) {
+      this.launcher?.exited({ line, seat, instance: instance.instance });
+      return;
+    }
+    const messaging = this.o.store.messaging;
+    messaging.markUnconfirmed(messaging.unseenHanded(line, seat));
+    this.o.store.identities.endInstance(instance.seq);
+    this.missing.delete(instance.seq);
+    this.launcher?.exited({ line, seat, instance: instance.instance });
+    this.rescan();
+  }
+
+  /**
+   * A seat is about to get a new instance: what its earlier one was handed and has not finished
+   * becomes unconfirmed first (deliveries are kept by seat; the new instance's turns must not
+   * finish them).
+   */
+  beforeNewInstance(line: string, seat: string): void {
+    const messaging = this.o.store.messaging;
+    messaging.markUnconfirmed(messaging.unseenHanded(line, seat));
+  }
+
+  // ---- helpers ----
+
+  /** A launch is its host kind's adapter's to report (a guardrail): not_allowed otherwise. */
+  private checkKind(launch: string, host: string): void {
+    const kind = this.o.store.launcher.launch(launch)?.kind;
+    if (kind !== undefined && kind !== host) {
+      throw new ProtocolError("not_allowed", `launch ${launch} is ${kind}'s, not ${host}'s`);
+    }
+  }
+
+  private requireLauncher(): Launcher {
+    if (this.launcher === null) throw new ProtocolError("internal", "no launcher");
+    return this.launcher;
+  }
+
+  /** The capabilities an adapter reports in claim and started (4.14): push and confirms. */
+  private pushCaps(value: unknown): { push: Capabilities["push"]; confirms: boolean } {
+    const part = parseCapabilityParts(value, "capabilities");
+    if (part.take !== undefined) {
+      throw new ProtocolError("not_allowed", "an adapter cannot report capabilities.take");
+    }
+    return { push: part.push ?? [], confirms: part.confirms ?? false };
+  }
+
+  /** An instance of the seat (current or not) by its name, or null. */
+  private instanceOf(line: string, seat: string, name: string): InstanceRecord | null {
+    const m = /^\d+\.(\d+)$/.exec(name);
+    if (m === null) return null;
+    const seq = Number(m[1]);
+    const instance = this.o.store.identities.instance(seq);
+    if (instance === null || instance.instance !== name) return null;
+    const owner = this.o.store.identities.instanceSeat(seq);
+    return owner?.line === line && owner.seat === seat ? instance : null;
+  }
+
+  /** An instance as adapter events name it (4.14). */
+  private ref(line: string, seat: string, instance: InstanceRecord): Record<string, unknown> {
+    return {
+      line,
+      seat,
+      instance: instance.instance,
+      session_id: instance.sessionId,
+      pid: instance.hostPid,
+      host_env: instance.hostEnv ?? {},
+    };
+  }
+}
+
+/**
+ * Whether a listed session is this instance: by what is known of it, its session id and pid,
+ * either one when only one is (registered by a hint, or rebound by a pid before any list).
+ */
+function listedAs(instance: InstanceRecord, s: ListedSession): boolean {
+  if (instance.sessionId !== null && instance.sessionId !== s.session_id) return false;
+  if (instance.hostPid !== null && instance.hostPid !== s.pid) return false;
+  return instance.sessionId !== null || instance.hostPid !== null;
+}
+
+/** The host kind of an adapter caller; anyone else is refused. */
+function adapterHost(caller: Caller): string {
+  if (caller.kind !== "adapter") {
+    throw new ProtocolError("not_allowed", "only an adapter can use this request");
+  }
+  return caller.host;
+}
+
+/** Only the account variables (4.14 "账号环境"); one that is absent is empty (the default). */
+function accountOnly(env: Readonly<Record<string, string>>, account: readonly string[]): HostEnv {
+  const out: HostEnv = {};
+  for (const k of account) out[k] = Object.hasOwn(env, k) ? (env[k] as string) : "";
+  return out;
+}
+
+/** An environment as a key: its variables sorted. */
+function canonical(env: HostEnv): string {
+  return JSON.stringify(
+    Object.keys(env)
+      .sort()
+      .map((k) => [k, env[k]]),
+  );
+}
+
+function parseSessions(value: unknown): ListedSession[] {
+  if (!Array.isArray(value)) throw bad("sessions must be an array");
+  return value.map((v, i) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) {
+      throw bad(`sessions[${i}] must be an object`);
+    }
+    const o = v as Record<string, unknown>;
+    return {
+      session_id: text(o["session_id"], `sessions[${i}].session_id`),
+      pid: positive(o["pid"], `sessions[${i}].pid`),
+      name: nullableText(o["name"], `sessions[${i}].name`),
+      status: nullableText(o["status"], `sessions[${i}].status`),
+      state: nullableText(o["state"], `sessions[${i}].state`),
+      host_env: o["host_env"] === undefined ? {} : parseHostEnv(o["host_env"]),
+      host_id: o["host_id"] === undefined ? null : text(o["host_id"], `sessions[${i}].host_id`),
+    };
+  });
+}
+
+/** adapter.sessions `listed` (4.14): required, the environments listed this time. */
+function parseListed(value: unknown): HostEnv[] {
+  if (!Array.isArray(value)) throw bad("listed must be an array of host_env objects");
+  return value.map((v) => parseHostEnv(v));
+}
+
+function parseHostEnv(value: unknown): HostEnv {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw bad("host_env must be an object of strings");
+  }
+  const out: HostEnv = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== "string") throw bad("host_env must be an object of strings");
+    out[k] = v;
+  }
+  return out;
+}
+
+function text(value: unknown, field: string): string {
+  if (typeof value !== "string" || value === "") throw bad(`${field} must be a non-empty string`);
+  return value;
+}
+
+function nullableText(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw bad(`${field} must be a string or null`);
+  return value;
+}
+
+function positive(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw bad(`${field} must be a positive integer`);
+  }
+  return value;
+}
+
+function bad(message: string): ProtocolError {
+  return new ProtocolError("bad_request", message);
+}

@@ -104,6 +104,8 @@ describe("local.status (4.14)", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        // No adapter is online in this test.
+        adapters: [],
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));

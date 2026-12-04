@@ -45,7 +45,8 @@ const MAX_TEXT = 256;
 
 interface AdapterReport {
   seq: number;
-  hostStatus: string;
+  /** The host's raw status; null when it gave none (synthesized as unknown). */
+  hostStatus: string | null;
   hostState: string | null;
 }
 
@@ -279,7 +280,7 @@ export class States {
       const before = t.adapter?.hostStatus ?? null;
       t.adapter = { seq, ...o };
       t.adapterWaitingFor = waitingFor;
-      if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus);
+      if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
     } else {
       const own = state !== undefined ? ownState(state) : ownObserved(observed);
       if (t.own !== null && seq <= t.own.seq) return null;
@@ -557,9 +558,12 @@ export class States {
   }
 }
 
-function observedAdapter(value: unknown): { hostStatus: string; hostState: string | null } {
+function observedAdapter(value: unknown): {
+  hostStatus: string | null;
+  hostState: string | null;
+} {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw bad("an adapter's observed is {host_status, host_state?}");
+    throw bad("an adapter's observed is {host_status?, host_state?}");
   }
   const o = value as Record<string, unknown>;
   for (const k of Object.keys(o)) {
@@ -567,7 +571,8 @@ function observedAdapter(value: unknown): { hostStatus: string; hostState: strin
       throw new ProtocolError("not_allowed", `an adapter does not report observed.${k}`);
     }
   }
-  const hostStatus = requiredText(o["host_status"], "observed.host_status");
+  // Absent when the host gave no status: nothing to go by, so unknown (4.7: never idle unsure).
+  const hostStatus = optionalText(o["host_status"], "observed.host_status");
   const hostState = optionalText(o["host_state"], "observed.host_state");
   return { hostStatus, hostState };
 }

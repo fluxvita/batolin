@@ -19,6 +19,10 @@ export interface HostSessions {
   byPid(pid: number): HostSession | null;
   /** The host session with this id, if an adapter listed one. */
   bySessionId(host: string, sessionId: string): HostSession | null;
+  /** The host session with this id listed by any adapter (seat rebind by id), if one is. */
+  bySessionAnyHost?(sessionId: string): HostSession | null;
+  /** Whether an adapter of this host kind has listed its sessions (since it came online). */
+  hasList?(host: string): boolean;
 }
 
 export const NO_HOST_SESSIONS: HostSessions = {

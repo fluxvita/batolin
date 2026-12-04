@@ -87,17 +87,16 @@ after(() => removeTree(NODE_ONLY_PATH));
 test("the adapter connects without autospawning and is identified as the adapter", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello(); // starts a local process
-  // The local process identifies adapter connections (4.14); adapter.attach is not served yet.
+  // The local process identifies adapter connections (4.14) and serves adapter.attach: its
+  // first event lists the instances the adapter serves.
   const link = await connectAdapter(hello(), { home: sb.home });
   t.after(() => link.close());
-  await assert.rejects(
-    link.attach(async () => {}),
-    (e: unknown) => {
-      assert.ok(e instanceof RequestError, String(e));
-      assert.equal(e.code, "unknown_op");
-      return true;
-    },
-  );
+  const events: string[] = [];
+  await link.attach(async (e) => {
+    events.push(e.event);
+  });
+  await until(() => events.length > 0);
+  assert.equal(events[0], "instances");
 });
 
 test("the adapter never starts the local process", async (t) => {
@@ -111,8 +110,84 @@ test("the adapter never starts the local process", async (t) => {
   assert.throws(() => statSync(missing));
 });
 
-test.skip("adapter.attach: events reach the loop, and the stream ending closes the link (waits for the local process to serve adapter.attach)", () => {});
-test.skip("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ack) over a real connection (waits for the local process to serve them)", () => {});
+test("adapter.attach: events reach the loop, and the stream ending closes the link", async (t) => {
+  const sb = new Sandbox(t);
+  await sb.hello();
+  const link = await connectAdapter(hello(), { home: sb.home });
+  t.after(() => link.close());
+  const events: string[] = [];
+  await link.attach(async (e) => {
+    events.push(e.event);
+  });
+  await until(() => events.includes("instances"));
+  // The local process stopping ends the stream: the link closes, and the loop would reconnect.
+  const op = await sb.raw();
+  t.after(() => op.close());
+  await op.hello();
+  await op.request("local.stop");
+  await link.closed;
+});
+
+test("the adapter's requests (adapter.sessions, claim, started, exited, inbox.ack) over a real connection", async (t) => {
+  const sb = new Sandbox(t);
+  await sb.hello();
+  const link = await connectAdapter(hello(), { home: sb.home });
+  t.after(() => link.close());
+  await link.attach(async () => {});
+  assert.deepEqual(
+    await link.request("adapter.sessions", {
+      listed: [{}],
+      sessions: [
+        {
+          session_id: SESSION,
+          pid: 4242,
+          name: "default:pal",
+          status: "idle",
+          state: null,
+          host_env: {},
+        },
+      ],
+    }),
+    {},
+  );
+  const claimed = (await link.request("adapter.claim", {
+    line: "default",
+    seat: "pal",
+    session_id: SESSION,
+    pid: 4242,
+    host_env: {},
+    capabilities: { push: ["now", "turn"], confirms: false },
+  })) as { instance: string };
+  assert.match(claimed.instance, /^\d+\.\d+$/);
+  await assert.rejects(
+    link.request("adapter.started", {
+      launch: "no-such-launch",
+      session_id: SESSION,
+      pid: 4242,
+      capabilities: { push: [], confirms: false },
+    }),
+    (e: unknown) => e instanceof RequestError && e.code === "not_found",
+  );
+  // An id that is no delivery to the instance it names: unknown.
+  assert.deepEqual(
+    await link.request("inbox.ack", {
+      line: "default",
+      seat: "pal",
+      instance: claimed.instance,
+      ids: ["01J0000000000000000000000A"],
+      stage: "confirmed",
+    }),
+    { unknown: ["01J0000000000000000000000A"] },
+  );
+  assert.deepEqual(
+    await link.request("adapter.exited", {
+      line: "default",
+      seat: "pal",
+      instance: claimed.instance,
+    }),
+    {},
+  );
+});
 
 // ---- the hook's exchange ----
 
@@ -449,20 +524,21 @@ function run(
   };
 }
 
-test("the adapter's entry point starts, keeps retrying while attach is not implemented, and stops on SIGTERM", async (t) => {
+test("the adapter's entry point starts, attaches and scans, and stops on SIGTERM", async (t) => {
   const sb = new Sandbox(t);
   await sb.hello();
   const p = run(ADAPTER_MAIN, { [HOME_ENV]: sb.home, HOME: sb.home, PATH: NODE_ONLY_PATH });
   t.after(() => p.kill());
-  // It connects, adapter.attach is not served yet, and it backs off; no local process is
-  // started anew. Wait for that log line rather than a fixed time: SIGTERM before the entry
-  // point installed its handler would kill it outright (as on a loaded CI runner).
-  await until(() => /unknown request "adapter\.attach"/.test(p.stderr()), 15000);
+  // It connects, attaches and scans; with no claude on PATH the scan cannot list sessions and
+  // says so (only an attached adapter scans); no local process is started anew. Wait for that
+  // log line rather than a fixed time: SIGTERM before the entry point installed its handler
+  // would kill it outright (as on a loaded CI runner).
+  await until(() => /session list|scan skipped/.test(p.stderr()), 15000);
   const pid = sb.localPid();
   p.kill();
   const r = await p.done;
   assert.equal(r.code, 0, r.stderr);
-  assert.match(r.stderr, /unknown request "adapter\.attach"/);
+  assert.doesNotMatch(r.stderr, /unknown request "adapter\.attach"/);
   assert.equal(sb.localPid(), pid);
 });
 

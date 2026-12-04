@@ -264,6 +264,19 @@ test("requires: a missing path fails the seat and says which", () => {
 
 // ---- the shared limits ----
 
+test("max_instances: instances no seat holds (detached by a rebind) count too", () => {
+  const others = Array.from({ length: 7 }, (_, i) =>
+    seat({ spec: spec({ name: `s${i}` }), current: running({ instance: `1.${i}` }) }),
+  );
+  assert.deepEqual(only([...others, seat()], { others: 1 }), {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "limit_instances", max: 8 },
+  });
+  assert.equal(only([...others, seat()])?.kind, "launch", "without it, room for one");
+});
+
 test("max_instances: no start while that many run; reported, not counted in backoff", () => {
   const others = Array.from({ length: 8 }, (_, i) =>
     seat({ spec: spec({ name: `s${i}` }), current: running({ instance: `1.${i}` }) }),

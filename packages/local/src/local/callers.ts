@@ -18,7 +18,13 @@ import {
   type ProcessTable,
   sameStart,
 } from "./proctree.ts";
-import type { Identities, LaunchState, RecordedSession, SeatRecord } from "./store/identities.ts";
+import type {
+  Identities,
+  InstanceRecord,
+  LaunchState,
+  RecordedSession,
+  SeatRecord,
+} from "./store/identities.ts";
 import type { RunEvent } from "./store/store.ts";
 
 // Who is calling (specification 4.2, 4.14 "callers"), and registration of seats and sources
@@ -72,6 +78,8 @@ interface Identity {
   session?: RecordedSession;
   /** The pid its hello gave: a rebind retires the connections inside the session it names. */
   pid?: number;
+  /** That pid and its ancestors when the hello was identified (it may be reparented since). */
+  chain?: number[];
 }
 
 /** How many times a hello is identified again when identities changed meanwhile. */
@@ -101,6 +109,14 @@ export interface CallersOptions {
   launchTimeoutMs?: () => number;
   /** The adapters' declarations (`host_process`, to recognise a host session process). */
   declarations?: { all(): AdapterDeclaration[] };
+  /** A seat is about to get a new instance: what its earlier one was handed becomes unconfirmed. */
+  beforeNewInstance?: (line: string, seat: string) => void;
+  /** An instance batolin started is no longer its seat's (seat rebind): Launcher.detach. */
+  detach?: (line: string, seat: string, instance: string) => void;
+  /** A session is a seat's instance again: a launch detached from it is let go. */
+  release?: (sessionId: string) => void;
+  /** A seat's new instance is a listed session its adapter serves (Adapters.assign). */
+  assign?: (line: string, seat: string, instance: InstanceRecord) => void;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -130,6 +146,10 @@ export class Callers {
     for (let attempt = 1; ; attempt++) {
       const revision = this.o.identities?.revision ?? 0;
       identity = await this.resolve(hello, conn);
+      if (hello.pid !== undefined && identity.caller.kind !== "adapter") {
+        const t = await this.o.snapshots.current();
+        if (t !== null) identity.chain = ancestors(t, hello.pid);
+      }
       // A registration, rebind or credential change while this hello was being identified (by
       // pid, by hint, by credential) may have made what it read stale: identified again, so it
       // is not registered as a seat's earlier instance that nothing would ever retire. An
@@ -456,6 +476,14 @@ export class Callers {
       const c = identity.caller;
       if (c.kind === "seat" && c.line === seat.line && c.name === seat.name) return true;
     }
+    // One its adapter serves (claimed, started, rebound by its id: an account environment on
+    // record): alive while its adapter lists it. With no list (its adapter offline, or not yet
+    // scanned), assumed alive: a session cannot take it over then, which an operator still can
+    // (seat.register, seat.rebind); refusing is the safer side.
+    if (instance.host !== null && instance.sessionId !== null && instance.hostEnv !== null) {
+      if (this.o.hostSessions.hasList?.(instance.host) !== true) return true;
+      return this.o.hostSessions.bySessionId(instance.host, instance.sessionId) !== null;
+    }
     if (instance.hostPid !== null) {
       const table = await this.o.snapshots.current();
       // If the process table cannot be read, assume it lives: refusing is the safer side.
@@ -532,6 +560,8 @@ export class Callers {
         );
       }
     }
+    // What the seat's earlier instance was handed and did not finish becomes unconfirmed.
+    this.o.beforeNewInstance?.(line, name);
     const instance = identities.newInstance(
       line,
       name,
@@ -583,80 +613,118 @@ export class Callers {
     if (existing === null && !declared) {
       throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
     }
+    let session: RecordedSession;
+    let target: number;
+    let caps = DEFAULT_SEAT_CAPABILITIES;
+    let table: ProcessTable | null;
+    let assigned = false;
     if (sessionId !== undefined) {
       if (typeof sessionId !== "string" || sessionId === "") {
         throw new ProtocolError("bad_request", "session_id must be a non-empty string");
       }
-      // Only a session an adapter listed can be named by its id; none is listed yet.
-      throw new ProtocolError("not_found", `no host session ${sessionId} is listed by an adapter`);
-    }
-    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
-      throw new ProtocolError("bad_request", "pid must be a positive integer");
-    }
-    const table = await this.o.snapshots.fresh();
-    if (table === null) throw new ProtocolError("internal", "the process table cannot be read");
-    const entry = table.get(pid);
-    const host =
-      entry === undefined || entry.uid !== this.euid
-        ? null
-        : (this.o.hostSessions.byPid(pid)?.host ??
-          this.o.declarations
-            ?.all()
-            .find((d) => looksLikeHostProcess(entry.exe, entry.args, d.host_process))?.host ??
-          null);
-    if (entry === undefined || host === null) {
-      throw new ProtocolError("bad_request", `process ${pid} is not a host session process`);
-    }
-    // A session that is already another seat's current instance stays so (4.14): taken.
-    const other =
-      identities.seatByRecordedPid(pid, entry.start) ??
-      (() => {
-        const c = this.o.hostSessions.byPid(pid)?.claimed;
-        return c === null || c === undefined ? null : identities.seat(c.line, c.seat);
-      })();
-    if (other !== null && (other.line !== line || other.name !== name)) {
-      throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
-    }
-    const current = existing?.instance ?? null;
-    if (
-      current !== null &&
-      current.ended === null &&
-      identities.launched(current.seq) &&
-      (await this.live(existing as SeatRecord))
-    ) {
-      // Stopping it once idle needs the adapters' session list: not yet.
-      throw new ProtocolError(
-        "not_allowed",
-        `${name}'s live instance was started by batolin; rebinding it is not supported until the adapters' side can stop it once idle`,
-      );
-    }
-    const listed = this.o.hostSessions.byPid(pid);
-    const instance = identities.newInstance(
-      line,
-      name,
-      declared ? "declared" : "session",
-      DEFAULT_SEAT_CAPABILITIES,
-      {
+      // The process table first: no await between the checks below and the new instance.
+      table = await this.o.snapshots.current();
+      // Only a session an adapter listed can be named by its id (4.14).
+      const listed = this.o.hostSessions.bySessionAnyHost?.(sessionId) ?? null;
+      if (listed === null) {
+        throw new ProtocolError(
+          "not_found",
+          `no host session ${sessionId} is listed by an adapter`,
+        );
+      }
+      const c = listed.claimed;
+      if (c !== null && (c.line !== line || c.seat !== name)) {
+        throw new ProtocolError("taken", `session ${sessionId} is ${c.seat}'s instance`);
+      }
+      // Its adapter serves it from now on: push and confirms its defaults, take when it reports.
+      const defaults = this.o.declarations
+        ?.all()
+        .find((d) => d.host === listed.host)?.default_capabilities;
+      caps = { push: defaults?.push ?? [], take: [], confirms: defaults?.confirms ?? false };
+      session = { host: listed.host, sessionId, hostPid: listed.pid, hostStart: null };
+      target = listed.pid;
+      assigned = true;
+    } else {
+      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+        throw new ProtocolError("bad_request", "pid must be a positive integer");
+      }
+      table = await this.o.snapshots.fresh();
+      if (table === null) throw new ProtocolError("internal", "the process table cannot be read");
+      const entry = table.get(pid);
+      const host =
+        entry === undefined || entry.uid !== this.euid
+          ? null
+          : (this.o.hostSessions.byPid(pid)?.host ??
+            this.o.declarations
+              ?.all()
+              .find((d) => looksLikeHostProcess(entry.exe, entry.args, d.host_process))?.host ??
+            null);
+      if (entry === undefined || host === null) {
+        throw new ProtocolError("bad_request", `process ${pid} is not a host session process`);
+      }
+      // A session that is already another seat's current instance stays so (4.14): taken.
+      const other =
+        identities.seatByRecordedPid(pid, entry.start) ??
+        (() => {
+          const c = this.o.hostSessions.byPid(pid)?.claimed;
+          return c === null || c === undefined ? null : identities.seat(c.line, c.seat);
+        })();
+      if (other !== null && (other.line !== line || other.name !== name)) {
+        throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
+      }
+      const listed = this.o.hostSessions.byPid(pid);
+      session = {
         host,
         sessionId: listed?.sessionId ?? null,
         hostPid: pid,
         hostStart: entry.start,
-      },
+      };
+      target = pid;
+    }
+    // From here on nothing is awaited: what was checked still holds. The seat is read again,
+    // after the awaits (an adapter's started may have given it an instance meanwhile).
+    const current = identities.seat(line, name)?.instance ?? null;
+    // The session it has already: nothing to do.
+    if (
+      current !== null &&
+      current.ended === null &&
+      ((session.sessionId !== null && current.sessionId === session.sessionId) ||
+        (session.sessionId === null && current.hostPid === session.hostPid))
+    ) {
+      return {};
+    }
+    // An instance batolin started is no longer the seat's: the launcher stops it once idle.
+    const detached =
+      current !== null && current.ended === null && identities.launched(current.seq)
+        ? current.instance
+        : null;
+    this.o.beforeNewInstance?.(line, name);
+    const instance = identities.newInstance(
+      line,
+      name,
+      declared ? "declared" : "session",
+      caps,
+      session,
     );
     identities.revokeSeatCredentials(line, name);
+    if (detached !== null) this.o.detach?.(line, name, detached);
+    // The session may have been one detached before: it is a seat's again, not to be stopped.
+    if (session.sessionId !== null) this.o.release?.(session.sessionId);
+    if (assigned) this.o.assign?.(line, name, instance);
     // Every connection identified as the seat (by credential, pid or hint) was its earlier
     // instance: caller_changed (4.14).
     this.retireSeat(line, name, instance.instance);
     // So is every connection opened from inside the session now given to the seat (an operator
-    // or an unclaimed session then, or a credential of another seat): identified again.
+    // or an unclaimed session then, or a credential of another seat): identified again. Inside
+    // by the process chain its hello walked, or by the table now.
     for (const [conn, identity] of this.identities) {
-      if (
-        identity.caller.kind !== "adapter" &&
-        identity.pid !== undefined &&
-        ancestors(table, identity.pid).includes(pid)
-      ) {
-        this.o.retire(conn);
-      }
+      if (identity.caller.kind === "adapter") continue;
+      const inside =
+        identity.chain?.includes(target) === true ||
+        (table !== null &&
+          identity.pid !== undefined &&
+          ancestors(table, identity.pid).includes(target));
+      if (inside) this.o.retire(conn);
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });
     return {};
@@ -719,6 +787,11 @@ export class Callers {
       if (identity.credentialId !== undefined && ids.has(identity.credentialId))
         this.o.retire(conn);
     }
+  }
+
+  /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */
+  instanceReplaced(line: string, seat: string, current: string): void {
+    this.retireSeat(line, seat, current);
   }
 
   /** Connections identified as this seat but not as `current` (its new instance). */

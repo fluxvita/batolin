@@ -220,6 +220,23 @@ const EVENTS_BY_LINE = `
   CREATE INDEX events_by_line ON events (line, type, ts);
 `;
 
+/**
+ * An instance's account environment (4.14 "账号环境": the adapter's `account_env` variables, as
+ * JSON) and the host's own id for its session (4.14 `host_id`, which `open_command` may use).
+ */
+const INSTANCE_HOST = `
+  ALTER TABLE instances ADD COLUMN host_env TEXT;
+  ALTER TABLE instances ADD COLUMN host_id TEXT;
+`;
+
+/**
+ * A launch whose instance is no longer its seat's (`seat rebind` gave the seat another session):
+ * the launcher stops it once it is idle (4.8, 4.14).
+ */
+const LAUNCH_DETACHED = `
+  ALTER TABLE launcher_launches ADD COLUMN detached INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -340,6 +357,8 @@ export const MIGRATIONS: readonly string[] = [
   TURN_STARTED_AT,
   TURN_STARTED_BACKFILL,
   EVENTS_BY_LINE,
+  INSTANCE_HOST,
+  LAUNCH_DETACHED,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

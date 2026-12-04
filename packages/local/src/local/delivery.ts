@@ -9,6 +9,7 @@
 import { ProtocolError } from "../protocol/errors.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { LIMITS } from "../protocol/limits.ts";
+import { isName } from "../protocol/names.ts";
 import { type DeliveryMode, MODES } from "../protocol/rules.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
@@ -454,15 +455,14 @@ export class Delivery {
    * other stage (confirmed, which is final; queued or held; stopped at failed; unconfirmed) is
    * left as it is, with no error and no attempt counted. An id that is no delivery of this seat
    * on this line (expired and removed, never existed, someone else's) is skipped and listed in
-   * `unknown`. A repeated id counts once.
+   * `unknown`. A repeated id counts once. An adapter names the instance (`line`, `seat`,
+   * `instance`, as in the `deliver` event): one of its host, the seat's current one; an id that
+   * is no delivery to it is `unknown`.
    */
   private ack(ctx: RequestContext): unknown {
     const caller = ctx.caller;
-    if (caller.kind !== "seat") {
-      throw new ProtocolError(
-        "not_allowed",
-        "only a seat acknowledges its deliveries (an adapter's comes with the adapter interface)",
-      );
+    if (caller.kind !== "seat" && caller.kind !== "adapter") {
+      throw new ProtocolError("not_allowed", "only a seat or an adapter acknowledges deliveries");
     }
     const p = ctx.request.frame;
     const ids = p["ids"];
@@ -478,22 +478,46 @@ export class Delivery {
     if (reason !== undefined && (typeof reason !== "string" || Buffer.byteLength(reason) > 1024)) {
       throw bad("reason must be a string of at most 1024 bytes");
     }
-    const { line, name: seat } = caller;
     const store = this.o.store;
     const rows: Row[] = [];
     const unknown: string[] = [];
+    // Whose deliveries: the seat's own, or those to the instance the adapter names (4.14).
+    let target: { line: string; seat: string };
+    if (caller.kind === "seat") {
+      target = { line: caller.line, seat: caller.name };
+    } else {
+      const line = p["line"];
+      const seat = p["seat"];
+      const instance = p["instance"];
+      if (!isName(line) || !isName(seat) || typeof instance !== "string" || instance === "") {
+        throw bad("an adapter's ack names the instance: line, seat and instance");
+      }
+      const current = store.identities.seat(line, seat)?.instance ?? null;
+      if (current === null || current.instance !== instance || current.ended !== null) {
+        throw new ProtocolError("not_found", `${seat} has no instance ${instance}`);
+      }
+      if (current.host !== caller.host) {
+        throw new ProtocolError(
+          "not_allowed",
+          `instance ${instance} is not served by ${caller.host}`,
+        );
+      }
+      target = { line, seat };
+    }
     for (const id of new Set(ids as string[])) {
-      const d = store.messaging.delivery(id, seat);
-      if (d === null || d.line !== line) {
+      const d = store.messaging.delivery(id, target.seat);
+      if (d === null || d.line !== target.line) {
         unknown.push(id);
         continue;
       }
-      if (d.stage === "handed") rows.push(d); // anything else stays as it is
+      // Only a handed one changes; anything else stays as it is.
+      if (d.stage === "handed") rows.push(d);
     }
     const ts = new Date(this.now()).toISOString();
-    let requeued = false;
+    const requeued = new Set<string>();
     store.transaction(() => {
       for (const d of rows) {
+        const { line, seat } = d;
         const m = store.getMessage(d.messageId);
         const event: RunEvent = {
           ts,
@@ -511,7 +535,7 @@ export class Delivery {
         }
         const now = store.messaging.failAttempt(d.messageId, seat, MAX_ATTEMPTS);
         if (now === "queued") {
-          requeued = true;
+          requeued.add(`${line}\u0000${seat}`);
           continue;
         }
         this.o.messages.noticeInTransaction(line, {
@@ -520,10 +544,13 @@ export class Delivery {
           id: d.messageId,
           attempts: MAX_ATTEMPTS,
         });
-        requeued = true; // the notice is new in the seat's queue
+        requeued.add(`${line}\u0000${seat}`); // the notice is new in the seat's queue
       }
     });
-    if (requeued) this.queued(line, [seat]);
+    for (const k of requeued) {
+      const [line, seat] = k.split("\u0000") as [string, string];
+      this.queued(line, [seat]);
+    }
     return { unknown };
   }
 }

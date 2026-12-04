@@ -57,6 +57,11 @@ export interface AdapterPort {
   launch(kind: string, event: LaunchEvent): void;
   /** Pushes a `stop` event to the adapter of this kind. */
   stop(kind: string, ref: InstanceRef): void;
+  /**
+   * A session as its adapter last listed it: idle, busy, gone (missing from its last two full
+   * lists) or unknown (no list yet). For an instance detached from its seat (seat rebind).
+   */
+  sessionState?(kind: string, sessionId: string): "idle" | "busy" | "gone" | "unknown";
 }
 
 /**
@@ -388,6 +393,21 @@ export class Launcher implements AdapterListener {
     const now = this.o.now();
     this.o.records.markExited(l.launch, now);
     this.sentStops.delete(l.launch);
+    if (l.detached) {
+      // No longer its seat's instance (seat rebind): its exit is not the seat's, and is no
+      // restart of it (nor an abnormal exit) when the seat is started next.
+      this.o.record({
+        ts: new Date(now).toISOString(),
+        type: "exited",
+        line: l.line,
+        seat: l.seat,
+        reason: `instance ${report.instance}, detached from the seat, ${
+          l.stoppedByUs ? "stopped by batolin" : "exited"
+        }`,
+      });
+      this.poke();
+      return;
+    }
     // Gone without the launcher stopping it: abnormal (4.8), even if a person stopped it with
     // the host's own command.
     const abnormal = !l.stoppedByUs;
@@ -441,8 +461,13 @@ export class Launcher implements AdapterListener {
     for (const s of config.seats) declared.set(seatKey(s.line, s.name), s);
     const active = new Map<string, LaunchRow>();
     for (const l of this.o.records.active()) {
-      active.set(seatKey(l.line, l.seat), l);
       if (l.stoppedByUs && l.result === "started") this.requestStop(l);
+      // No longer its seat's instance: stopped once idle, and not the seat's current one.
+      if (l.detached) {
+        this.retireDetached(l);
+        continue;
+      }
+      active.set(seatKey(l.line, l.seat), l);
     }
     const keys = new Set([...declared.keys(), ...active.keys()]);
 
@@ -474,6 +499,8 @@ export class Launcher implements AdapterListener {
       now,
       random: this.random,
       seats,
+      // Detached instances still run: they count towards max_instances until they exit.
+      others: this.o.records.active().filter((l) => l.detached).length,
       starts: this.o.records.startsSince(now),
       limits: config.launcher,
       configInvalid: this.o.config.configInvalid(),
@@ -578,6 +605,54 @@ export class Launcher implements AdapterListener {
         return;
       }
     }
+  }
+
+  /**
+   * `seat rebind` gave the seat another session while our instance was running (4.14): that
+   * instance is no longer the seat's, and is stopped once it is idle, as a seat removed from the
+   * configuration is (4.8).
+   */
+  detach(line: string, seat: string, instance: string): void {
+    const l = this.o.records.running(line, seat, instance);
+    if (l === null) return;
+    this.o.records.markDetached(l.launch);
+    this.poke();
+  }
+
+  /** The instances of this host kind detached from their seats that still run. */
+  detached(kind: string): InstanceRef[] {
+    return this.o.records
+      .active()
+      .filter((l) => l.detached && l.kind === kind && l.result === "started" && l.instance !== null)
+      .map((l) => ({ line: l.line, seat: l.seat, instance: l.instance as string }));
+  }
+
+  /**
+   * A session is a seat's instance again (a rebind or a claim gave it one): a detached launch
+   * of it is let go. It is not stopped, not counted any more, and its end is not the seat's.
+   */
+  release(sessionId: string): void {
+    const now = this.o.now();
+    for (const l of this.o.records.active()) {
+      if (!l.detached || l.sessionId !== sessionId) continue;
+      this.o.records.markExited(l.launch, now);
+      this.sentStops.delete(l.launch);
+      this.o.record({
+        ts: new Date(now).toISOString(),
+        type: "claimed",
+        line: l.line,
+        seat: l.seat,
+        reason: `instance ${l.instance}, detached from the seat, is a seat's instance again`,
+      });
+    }
+  }
+
+  /** A detached instance: stopped once its session is idle; exited once it is gone. */
+  private retireDetached(l: LaunchRow): void {
+    if (l.result !== "started" || l.instance === null || l.sessionId === null) return;
+    const state = this.o.adapters.sessionState?.(l.kind, l.sessionId) ?? "unknown";
+    if (state === "idle") this.requestStop(l);
+    else if (state === "gone") this.exited({ line: l.line, seat: l.seat, instance: l.instance });
   }
 
   /**

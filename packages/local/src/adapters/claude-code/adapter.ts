@@ -105,6 +105,8 @@ interface Read {
   source: Map<string, HostEnv>;
   /** The environments (envKey) whose list was read successfully. */
   listed: Set<string>;
+  /** The same environments, as adapter.sessions reports them (4.14 `listed`). */
+  listedEnvs: HostEnv[];
 }
 
 const key = (r: { line: string; seat: string; instance: string }) =>
@@ -304,7 +306,7 @@ export class ClaudeCodeAdapter {
         this.setScan(event.scan);
         return Promise.resolve();
       case "assigned":
-        this.adoptUnlessOwned(refOf(event), "claude", event.host_env ?? null, "/");
+        this.adoptUnlessOwned(refOf(event), "claude", event.host_env ?? null, "/", true);
         return Promise.resolve();
       case "deliver":
         return this.deliver(event);
@@ -355,15 +357,31 @@ export class ClaudeCodeAdapter {
     return undefined;
   }
 
-  /** Takes on an instance, unless the same session run is already owned: never downgrade. */
+  /**
+   * Takes on an instance, unless the same session run is already owned: never downgrade. With
+   * `replace` (an `assigned` event: the local process says this run is now that instance, e.g.
+   * a seat rebound to a session it had before), the earlier instance's reference gives way, and
+   * what it knew (executable, directory, environment) is kept.
+   */
   private adoptUnlessOwned(
     ref: InstanceRef,
     exe: string,
     hostEnv: HostEnv | null,
     cwd: string,
+    replace = false,
   ): void {
     const existing = this.ownerOf(ref.session_id, ref.pid);
-    if (existing && key(existing.ref) !== key(ref)) return;
+    if (existing && key(existing.ref) !== key(ref)) {
+      if (!replace) return;
+      this.owned.delete(key(existing.ref));
+      this.owned.set(key(ref), {
+        ref: refOf(ref),
+        exe: existing.exe,
+        hostEnv: hostEnv ? accountOnly(hostEnv) : existing.hostEnv,
+        cwd: existing.cwd,
+      });
+      return;
+    }
     if (existing && existing.hostEnv !== null && hostEnv === null) return;
     this.owned.set(key(ref), {
       ref: refOf(ref),
@@ -390,7 +408,7 @@ export class ClaudeCodeAdapter {
     const sessions = new Map<string, HostSession>();
     const source = new Map<string, HostEnv>();
     const listed = new Set<string>();
-    let lastError: Error | null = null;
+    const listedEnvs: HostEnv[] = [];
     for (const hostEnv of envs) {
       try {
         for (const s of await this.o.host.list(this.envFor(hostEnv))) {
@@ -399,13 +417,14 @@ export class ClaudeCodeAdapter {
           source.set(s.sessionId, hostEnv);
         }
         listed.add(envKey(hostEnv));
+        listedEnvs.push(hostEnv);
       } catch (error) {
-        lastError = error as Error;
-        this.o.log(`session list (${envKey(hostEnv)}): ${lastError.message}`);
+        this.o.log(`session list (${envKey(hostEnv)}): ${(error as Error).message}`);
       }
     }
-    if (listed.size === 0) throw lastError ?? new Error("no session list");
-    return { sessions: [...sessions.values()], source, listed };
+    // Reported even when no environment could be listed: `listed` says which were (4.14), and
+    // nothing in the others is judged by this list.
+    return { sessions: [...sessions.values()], source, listed, listedEnvs };
   }
 
   /** Records the environment of instances whose session showed up in a list. */
@@ -437,7 +456,7 @@ export class ClaudeCodeAdapter {
       ...entry,
       host_env: read.source.get(entry.session_id) ?? {},
     }));
-    await this.tryRequest("adapter.sessions", { sessions });
+    await this.tryRequest("adapter.sessions", { sessions, listed: read.listedEnvs });
     this.learnEnvironments(read);
 
     const current = [...before.values()].filter((o) => this.owned.get(key(o.ref)) === o);
@@ -566,6 +585,9 @@ export class ClaudeCodeAdapter {
       );
       if (reused) {
         await this.tryRequest("inbox.ack", {
+          line: event.line,
+          seat: event.seat,
+          instance: event.instance,
           ids: event.ids,
           stage: "failed",
           reason: "pid_mismatch",
@@ -585,6 +607,9 @@ export class ClaudeCodeAdapter {
         return;
       }
       await this.tryRequest("inbox.ack", {
+        line: event.line,
+        seat: event.seat,
+        instance: event.instance,
         ids: event.ids,
         stage: "failed",
         reason: result.reason,

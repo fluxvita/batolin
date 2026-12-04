@@ -1,0 +1,1354 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
+import { Adapters } from "../src/local/adapters.ts";
+import type { Conn, RequestContext } from "../src/local/connections.ts";
+import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import type { Capabilities } from "../src/protocol/hello.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
+import { code, ok } from "./world.ts";
+
+assertNotRoot();
+
+// The local process's side of the adapters (4.8, 4.11, 4.14 "适配器"): the adapter.attach stream
+// and the adapter's requests, with the launcher behind them as the local process wires it.
+
+const raw = (store: Store) => (store as unknown as { db: DatabaseSync }).db;
+const ACCOUNT = "CLAUDE_CONFIG_DIR";
+/** Every environment the tests use: each list reads them all unless a test says otherwise. */
+const LISTED = ["", "/acct", "/me", "/other"].map((v) => ({ [ACCOUNT]: v }));
+const DECLARATION = testDeclaration("claude-code", {
+  account_env: [ACCOUNT],
+  default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+  open_command: ["claude", "--resume", "{session_id}"],
+});
+
+/** A local process over `config` (config.json), as the local process wires it. */
+async function serve(t: TestContext, config: Record<string, unknown> = { version: 1 }) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  writeFileSync(
+    join(sb.home, "rules/default.json"),
+    JSON.stringify({ version: 1, sources: { gh: { publish: ["t.gh.>"] } } }),
+    {
+      mode: 0o600,
+    },
+  );
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const conns: RawConn[] = [];
+  t.after(() => {
+    for (const c of conns) c.close();
+  });
+  const open = async (fields: Record<string, unknown> = {}) => {
+    const conn = await sb.raw();
+    conns.push(conn);
+    const reply = await conn.helloReply(fields);
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+    return conn;
+  };
+  /** An adapter connection, attached: its stream id. */
+  const adapter = async (declaration = DECLARATION) => {
+    const conn = await open({ client: { kind: "adapter", version: "9.9" }, adapter: declaration });
+    const attached = await conn.request("adapter.attach");
+    assert.equal(attached["ok"], true, JSON.stringify(attached));
+    const stream = attached["id"];
+    const event = (name: string) => conn.next((f) => f["stream"] === stream && f["event"] === name);
+    return { conn, stream, event };
+  };
+  return { sb, local, store, open, adapter };
+}
+
+const DEV = {
+  line: "default",
+  name: "dev",
+  kind: "claude-code",
+  run: "always",
+  start: { argv: ["claude"], cwd: "/srv", env: { [ACCOUNT]: "/acct" } },
+};
+
+describe("adapter.attach (4.14)", () => {
+  // Fails if the stream does not start with the instances and the scan set, a second stream for
+  // the same host is opened, anyone but an adapter may attach, or local.status does not list the
+  // adapter online with its declaration and scan set.
+  it("instances first; one per host; online in local.status", async (t) => {
+    const s = await serve(t);
+    const op = await s.open();
+    assert.equal(code(await op.request("adapter.attach")), "not_allowed");
+    const a = await s.adapter();
+    const first = await a.event("instances");
+    assert.deepEqual(first["instances"], []);
+    assert.deepEqual(first["scan"], [{ [ACCOUNT]: "" }]);
+    assert.equal(code(await a.conn.request("adapter.attach")), "taken");
+    const status = ok(await op.request("local.status"));
+    const adapters = status["adapters"] as Record<string, unknown>[];
+    assert.equal(adapters.length, 1);
+    assert.deepEqual(
+      { ...adapters[0], online_since: undefined },
+      {
+        host: "claude-code",
+        version: "9.9",
+        builtin: false,
+        online_since: undefined,
+        host_process: DECLARATION.host_process,
+        default_capabilities: DECLARATION.default_capabilities,
+        account_env: [ACCOUNT],
+        permission_modes: [],
+        skip_permission_modes: [],
+        session_env: [],
+        session_only_env: [],
+        host_tags: [],
+        open_command: DECLARATION.open_command,
+        scan: [{ [ACCOUNT]: "" }],
+        unlisted: [],
+      },
+    );
+    a.conn.close();
+    await until(
+      async () => (ok(await op.request("local.status"))["adapters"] as unknown[]).length === 0,
+    );
+  });
+});
+
+describe("a launch through the adapter (4.8, 4.14)", () => {
+  // Fails if the launcher's launch does not reach the attached adapter, adapter.started does not
+  // make the instance (its account environment from the launch, the host's id, push and
+  // confirms from the report and no take), the seat is not starting, or open is not filled.
+  it("launch, started: the instance, starting, open", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    const first = await a.event("instances");
+    assert.deepEqual(first["scan"], [{ [ACCOUNT]: "" }, { [ACCOUNT]: "/acct" }]);
+    const launch = await a.event("launch");
+    assert.equal(launch["seat"], "dev");
+    const env = (launch["start"] as Record<string, Record<string, string>>)["env"];
+    assert.equal(env?.[ACCOUNT], "/acct");
+    assert.ok(env?.["BATOLIN_CREDENTIAL"]);
+    assert.equal(
+      code(
+        await a.conn.request("adapter.started", {
+          launch: launch["launch"],
+          session_id: "s1",
+          pid: 4242,
+          capabilities: { push: ["now"], take: ["passive"], confirms: false },
+        }),
+      ),
+      "not_allowed",
+      "take is not the adapter's",
+    );
+    const started = ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now", "turn"], confirms: false },
+        host_id: "abc",
+      }),
+    );
+    const instance = s.store.identities.seat("default", "dev")?.instance;
+    assert.equal(started["instance"], instance?.instance);
+    assert.deepEqual(instance?.hostEnv, { [ACCOUNT]: "/acct" });
+    assert.equal(instance?.hostId, "abc");
+    assert.deepEqual(instance?.capabilities, { push: ["now", "turn"], take: [], confirms: false });
+    const op = await s.open();
+    const object = (
+      ok(await op.request("status.get", { seat: "dev" })) as unknown as Record<string, unknown>[]
+    )[0];
+    assert.equal(object?.["state"], "starting");
+    assert.deepEqual(object?.["open"], {
+      argv: ["claude", "--resume", "s1"],
+      env: { [ACCOUNT]: "/acct" },
+    });
+    // Asked again (an adapter retrying): the same instance.
+    assert.equal(
+      ok(
+        await a.conn.request("adapter.started", {
+          launch: launch["launch"],
+          session_id: "s1",
+          pid: 4242,
+          capabilities: { push: ["now", "turn"], confirms: false },
+        }),
+      )["instance"],
+      instance?.instance,
+    );
+  });
+
+  /** A declared seat dev started through the adapter: its instance. */
+  async function startedDev(t: TestContext) {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    const instance = s.store.identities.seat("default", "dev")?.instance?.instance as string;
+    /** A delivery to dev, handed on the push path and not finished. */
+    const handed = async () => {
+      const orch = await s.open();
+      ok(await orch.request("seat.register", { name: "orch" }));
+      const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+      const o = await s.open({ credential });
+      const id = ok(await o.request("msg.publish", { subject: "seat.dev", body: "x" }))[
+        "id"
+      ] as string;
+      raw(s.store)
+        .prepare(
+          `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+             turn_seen = 0, handed_at = ? WHERE message_id = ?`,
+        )
+        .run(new Date().toISOString(), id);
+      return id;
+    };
+    const listed = (present: boolean) =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: present
+          ? [
+              {
+                session_id: "s1",
+                pid: 4242,
+                name: "default:dev",
+                status: "busy",
+                state: null,
+                host_env: { [ACCOUNT]: "/acct" },
+              },
+            ]
+          : [],
+      });
+    return { ...s, a, instance, handed, listed };
+  }
+
+  // Fails if connections left identified as a seat's earlier instance stay so once a launch
+  // starts its next one (their takes would come back empty with no word why).
+  it("started: the earlier instance's connections get caller_changed", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const first = await a.event("launch");
+    const credential = (first["start"] as Record<string, Record<string, string>>)["env"]?.[
+      "BATOLIN_CREDENTIAL"
+    ] as string;
+    const started = (launch: unknown, sessionId: string) =>
+      a.conn.request("adapter.started", {
+        launch,
+        session_id: sessionId,
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      });
+    const one = ok(await started(first["launch"], "s1"))["instance"];
+    const hook = await s.open({ credential });
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance: one }));
+    const again = await a.conn.next((f) => f["event"] === "launch", 10_000);
+    ok(await started(again["launch"], "s1"));
+    const changed = await hook.next((f) => f["id"] === null);
+    assert.equal((changed["error"] as Record<string, unknown>)["code"], "caller_changed");
+  });
+
+  // Fails if an instance missing from one full list is taken for exited (a list read before it
+  // started), one missing from two in a row is not, or its exit leaves what it was handed and
+  // did not finish anything but unconfirmed, or the launcher unaware.
+  it("missing from two lists in a row: exited, unconfirmed", async (t) => {
+    const s = await startedDev(t);
+    const id = await s.handed();
+    ok(await s.listed(false));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "one list");
+    ok(await s.listed(true));
+    ok(await s.listed(false));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "reset");
+    ok(await s.listed(false));
+    assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null);
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+    assert.ok(s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
+  });
+
+  // Fails if adapter.exited does not end the instance (unconfirmed first, the launcher told), is
+  // not idempotent, or an adapter may report another host's instance.
+  it("adapter.exited", async (t) => {
+    const s = await startedDev(t);
+    const id = await s.handed();
+    const exited = { line: "default", seat: "dev", instance: s.instance };
+    ok(await s.a.conn.request("adapter.exited", exited));
+    assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null);
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+    assert.ok(s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
+    ok(await s.a.conn.request("adapter.exited", exited), "again");
+    assert.equal(
+      code(await s.a.conn.request("adapter.exited", { ...exited, instance: "1.999" })),
+      "not_found",
+    );
+    // dev gets another instance, handed a message; the earlier one reported exited again must
+    // not mark what the new one was handed.
+    ok(
+      await s.a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "dev",
+        session_id: "s2",
+        pid: 4244,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    const later = await s.handed();
+    ok(await s.a.conn.request("adapter.exited", exited));
+    assert.equal(s.store.messaging.delivery(later, "dev")?.stage, "handed");
+    // Another host's instance: not this adapter's to report.
+    const theirs = s.store.identities.newInstance(
+      "default",
+      "x",
+      "session",
+      { push: [], take: [], confirms: false },
+      { host: "other-host", sessionId: "o1", hostPid: 5000, hostStart: null },
+    );
+    assert.equal(
+      code(
+        await s.a.conn.request("adapter.exited", {
+          line: "default",
+          seat: "x",
+          instance: theirs.instance,
+        }),
+      ),
+      "not_allowed",
+    );
+    assert.equal(s.store.identities.seat("default", "x")?.instance?.ended, null);
+  });
+
+  // Fails if an adapter's ack does not name its instance (line, seat, instance), may name one
+  // it does not serve or no current one, or changes another seat's delivery of the same message.
+  it("inbox.ack from the adapter: by its instance", async (t) => {
+    const s = await startedDev(t);
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    // pal: another instance of the same host, claimed; both get one message on a Thread.
+    const pal = ok(
+      await s.a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    )["instance"] as string;
+    for (const seat of ["dev", "pal"]) {
+      s.store.messaging.putSubscription("default", seat, "t.work.both", false);
+    }
+    const id = ok(await orch.request("msg.publish", { subject: "t.work.both", body: "x" }))[
+      "id"
+    ] as string;
+    raw(s.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0, turn_seen = 0,
+           handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    const ack = (over: Record<string, unknown>) =>
+      s.a.conn.request("inbox.ack", { ids: [id], stage: "failed", reason: "no_socket", ...over });
+    ok(await ack({ line: "default", seat: "pal", instance: pal }));
+    assert.equal(s.store.messaging.delivery(id, "pal")?.stage, "queued", "pal's back in its queue");
+    assert.equal(s.store.messaging.delivery(id, "pal")?.attempts, 1);
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "handed", "dev's untouched");
+    assert.equal(s.store.messaging.delivery(id, "dev")?.attempts, 0);
+    ok(await ack({ line: "default", seat: "dev", instance: s.instance, stage: "confirmed" }));
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "confirmed");
+    // An id that is no delivery to the instance named: unknown.
+    s.store.identities.newInstance(
+      "default",
+      "other",
+      "operator",
+      { push: [], take: ["passive"], confirms: false },
+      { host: null, sessionId: null, hostPid: null, hostStart: null },
+    );
+    const foreign = ok(await orch.request("msg.publish", { subject: "seat.other", body: "y" }))[
+      "id"
+    ] as string;
+    assert.deepEqual(
+      ok(
+        await ack({
+          ids: [foreign],
+          line: "default",
+          seat: "dev",
+          instance: s.instance,
+          stage: "confirmed",
+        }),
+      ),
+      { unknown: [foreign] },
+    );
+    assert.equal(code(await ack({})), "bad_request", "no instance named");
+    assert.equal(code(await ack({ line: "default", seat: "dev" })), "bad_request");
+    assert.equal(code(await ack({ line: "default", seat: "dev", instance: "1.999" })), "not_found");
+    assert.equal(
+      code(
+        await ack({
+          line: "default",
+          seat: "other",
+          instance: s.store.identities.seat("default", "other")?.instance?.instance,
+        }),
+      ),
+      "not_allowed",
+      "an instance it does not serve",
+    );
+  });
+
+  // Fails if the launcher's stop does not reach the adapter with the instance's session, pid and
+  // account environment.
+  it("stop", async (t) => {
+    const s = await startedDev(t);
+    const op = await s.open();
+    ok(await op.request("seat.stop", { seat: "dev" }));
+    const stop = await s.a.event("stop");
+    assert.deepEqual(
+      { ...stop, stream: undefined },
+      {
+        event: "stop",
+        stream: undefined,
+        line: "default",
+        seat: "dev",
+        instance: s.instance,
+        session_id: "s1",
+        pid: 4242,
+        host_env: { [ACCOUNT]: "/acct" },
+      },
+    );
+  });
+
+  // Fails if the sessions an adapter lists are not what identifies callers (by pid, by session
+  // id), with the instance a listed session is claimed as.
+  it("the listed sessions identify callers", async (t) => {
+    const s = await startedDev(t);
+    ok(await s.listed(true));
+    const adapters = s.local.adapters;
+    assert.ok(adapters);
+    assert.deepEqual(adapters.byPid(4242), {
+      host: "claude-code",
+      sessionId: "s1",
+      pid: 4242,
+      claimed: { line: "default", seat: "dev", instance: s.instance },
+    });
+    assert.equal(adapters.bySessionId("claude-code", "s1")?.pid, 4242);
+    assert.equal(adapters.byPid(1), null);
+  });
+
+  // Fails if closing the attach stream (the connection staying) keeps the adapter online, or a
+  // connection that never attached keeps its sessions listed once it is gone.
+  it("the attach stream closed: offline; a list from a connection gone: void", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    ok(await a.conn.request("stream.close", { stream: a.stream }));
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const other = await s.open({
+      client: { kind: "adapter" },
+      adapter: testDeclaration("other-host"),
+    });
+    ok(
+      await other.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [{ session_id: "z1", pid: 6000, name: null, status: "idle", state: null }],
+      }),
+    );
+    assert.equal(s.local.adapters?.byPid(6000)?.host, "other-host");
+    other.close();
+    await until(() => s.local.adapters?.byPid(6000) === null);
+  });
+
+  // Fails if a session claimed after its launch was left without a result (the adapter gone
+  // before it reported) does not take that launch's place: its credential bound to it (4.14).
+  it("a claim binds an orphaned launch", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    a.conn.close();
+    await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
+    const b = await s.adapter();
+    await b.event("instances");
+    const claimed = ok(
+      await b.conn.request("adapter.claim", {
+        line: "default",
+        seat: "dev",
+        session_id: "s1",
+        pid: 4242,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "started");
+    assert.equal(
+      s.store.identities.seat("default", "dev")?.instance?.instance,
+      claimed["instance"],
+    );
+  });
+
+  // Fails if a new instance's account environment does not reach the adapter as a new scan set.
+  it("a new environment: a scan event", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "/other" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const scan = await a.event("scan");
+    assert.deepEqual(scan["scan"], [{ [ACCOUNT]: "" }, { [ACCOUNT]: "/other" }]);
+  });
+
+  // Fails if an open_command with {host_id} is filled for an instance whose adapter gave no
+  // host_id.
+  it("open needs the host_id its command names", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter({ ...DECLARATION, open_command: ["claude", "attach", "{host_id}"] });
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    const op = await s.open();
+    const object = (
+      ok(await op.request("status.get", { seat: "dev" })) as unknown as Record<string, unknown>[]
+    )[0];
+    assert.equal(object?.["open"], null);
+  });
+
+  // Fails if the sessions an adapter lists do not identify callers: a hello from a listed
+  // session's process is that session's seat.
+  it("a hello from a listed, claimed session is its seat", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: process.pid,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s9", pid: process.pid, name: "default:pal", status: "idle", state: null },
+        ],
+      }),
+    );
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.hello({ pid: process.pid });
+    assert.equal((reply["caller"] as Record<string, unknown>)["name"], "pal");
+  });
+
+  // Fails if a launch starting while the seat has another instance (given it meanwhile) leaves
+  // what that instance was handed and did not finish as it is: the new instance's turns would
+  // finish it.
+  it("started over an instance given meanwhile: its deliveries unconfirmed", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    s.store.identities.newInstance(
+      "default",
+      "dev",
+      "declared",
+      { push: ["now"], take: [], confirms: false },
+      { host: "claude-code", sessionId: "meanwhile", hostPid: 4999, hostStart: null },
+    );
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }))[
+      "id"
+    ] as string;
+    raw(s.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+           turn_seen = 0, handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+  });
+
+  // Fails if a started that is refused (its launch failed already) marks the seat's current
+  // instance's deliveries unconfirmed on its way to not_allowed.
+  it("a refused started touches nothing", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(await a.conn.request("adapter.failed", { launch: launch["launch"], reason: "no" }));
+    s.store.identities.newInstance(
+      "default",
+      "dev",
+      "declared",
+      { push: ["now"], take: [], confirms: false },
+      { host: "claude-code", sessionId: "other", hostPid: 4999, hostStart: null },
+    );
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }))[
+      "id"
+    ] as string;
+    raw(s.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+           turn_seen = 0, handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    assert.equal(
+      code(
+        await a.conn.request("adapter.started", {
+          launch: launch["launch"],
+          session_id: "s1",
+          pid: 4242,
+          capabilities: { push: [], confirms: false },
+        }),
+      ),
+      "not_allowed",
+    );
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "handed");
+  });
+
+  // Fails if a launch can be reported by an adapter of another host kind.
+  it("a launch is its host kind's adapter's to report", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const other = await s.adapter({ ...DECLARATION, host: "other-host" });
+    await other.event("instances");
+    const report = {
+      launch: launch["launch"],
+      session_id: "x1",
+      pid: 5050,
+      capabilities: { push: [], confirms: false },
+    };
+    assert.equal(code(await other.conn.request("adapter.started", report)), "not_allowed");
+    assert.equal(
+      code(await other.conn.request("adapter.failed", { launch: launch["launch"], reason: "no" })),
+      "not_allowed",
+    );
+    assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "pending");
+  });
+
+  // Fails if instances the adapter only knows in part are judged by its lists by both parts
+  // (registered from a hint: no pid; rebound by pid before any list: no session id): they
+  // would be ended though listed.
+  it("an instance known by its session id only, or its pid only", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const byId = s.store.identities.newInstance(
+      "default",
+      "mine",
+      "session",
+      { push: [], take: ["passive"], confirms: false },
+      { host: "claude-code", sessionId: "zz", hostPid: null, hostStart: null },
+    );
+    const byPid = s.store.identities.newInstance(
+      "default",
+      "yours",
+      "session",
+      { push: [], take: ["passive"], confirms: false },
+      {
+        host: "claude-code",
+        sessionId: null,
+        hostPid: 7000,
+        hostStart: "Wed Dec  2 11:03:10 2026",
+      },
+    );
+    for (const i of [byId, byPid])
+      s.store.identities.setHost(i.seq, { hostEnv: { [ACCOUNT]: "" } });
+    const list = (sessions: Record<string, unknown>[]) =>
+      a.conn.request("adapter.sessions", { listed: LISTED, sessions });
+    const both = [
+      { session_id: "zz", pid: 9999, name: null, status: "idle", state: null },
+      { session_id: "y1", pid: 7000, name: null, status: "idle", state: null },
+    ];
+    ok(await list(both));
+    ok(await list(both));
+    assert.equal(s.store.identities.instance(byId.seq)?.ended, null);
+    assert.equal(s.store.identities.instance(byPid.seq)?.ended, null);
+    ok(await list([]));
+    ok(await list([]));
+    assert.notEqual(s.store.identities.instance(byId.seq)?.ended, null, "gone: exited");
+    // Its account environment unknown (registered from a session that may be under another
+    // account): no list judges it.
+    const elsewhere = s.store.identities.newInstance(
+      "default",
+      "mine",
+      "session",
+      { push: [], take: ["passive"], confirms: false },
+      { host: "claude-code", sessionId: "zz2", hostPid: null, hostStart: null },
+    );
+    ok(await list([]));
+    ok(await list([]));
+    assert.equal(s.store.identities.instance(elsewhere.seq)?.ended, null);
+    // Known by neither: no list judges it.
+    const neither = s.store.identities.newInstance(
+      "default",
+      "theirs",
+      "session",
+      { push: [], take: ["passive"], confirms: false },
+      { host: "claude-code", sessionId: null, hostPid: null, hostStart: null },
+    );
+    s.store.identities.setHost(neither.seq, { hostEnv: { [ACCOUNT]: "" } });
+    ok(await list([]));
+    ok(await list([]));
+    assert.equal(s.store.identities.instance(neither.seq)?.ended, null);
+  });
+
+  // Fails if an instance in an environment the list could not read is judged by it, or the
+  // one left out is not in the run log (once, when it starts failing) and local.status.
+  it("listed: only the environments read are judged", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      seats: [DEV, { ...DEV, name: "qa", start: { ...DEV.start, env: { [ACCOUNT]: "/qa" } } }],
+    });
+    const a = await s.adapter();
+    await a.event("instances");
+    const started: Record<string, string> = {};
+    for (const [i, sid] of [
+      [0, "s-a"],
+      [1, "s-b"],
+    ] as const) {
+      const l = await a.event("launch");
+      started[l["seat"] as string] = ok(
+        await a.conn.request("adapter.started", {
+          launch: l["launch"],
+          session_id: sid,
+          pid: 6000 + i,
+          capabilities: { push: [], confirms: false },
+        }),
+      )["instance"] as string;
+    }
+    const acct = { [ACCOUNT]: "/acct" };
+    // /qa cannot be read: qa's session is in no list, but is not judged missing.
+    for (let n = 0; n < 2; n++) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{ [ACCOUNT]: "" }, acct],
+          sessions: [],
+        }),
+      );
+    }
+    assert.equal(s.store.identities.seat("default", "qa")?.instance?.ended, null);
+    assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null, "dev's read");
+    const failed = s.store
+      .events()
+      .filter((e) => e.type === "degraded" && e.reason === "host_list_failed");
+    assert.equal(failed.length, 1, "once, when it starts failing");
+    const op = await s.open();
+    const adapters = ok(await op.request("local.status"))["adapters"] as Record<string, unknown>[];
+    assert.deepEqual(adapters[0]?.["unlisted"], [{ [ACCOUNT]: "/qa" }]);
+    assert.equal(
+      code(await a.conn.request("adapter.sessions", { sessions: [] })),
+      "bad_request",
+      "listed is required",
+    );
+    // A claim brings a new environment; the next list was read before the adapter heard of it:
+    // not a failure to list it.
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s-new",
+        pid: 6100,
+        host_env: { [ACCOUNT]: "/new" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{ [ACCOUNT]: "" }, acct, { [ACCOUNT]: "/qa" }],
+        sessions: [{ session_id: "s-b", pid: 6001, name: null, status: "busy", state: null }],
+      }),
+    );
+    assert.equal(
+      s.store.events().filter((e) => e.type === "degraded" && e.reason === "host_list_failed")
+        .length,
+      1,
+      "the scan set it was sent, not the one just grown",
+    );
+  });
+
+  // Fails if closing the attach stream alone leaves the adapter's seats in their reported
+  // state (the launcher takes the adapter for gone; the seats must agree).
+  it("the attach stream closed: its seats unknown", async (t) => {
+    const s = await startedDev(t);
+    ok(
+      await s.a.conn.request("seat.report", {
+        seq: Date.now(),
+        line: "default",
+        seat: "dev",
+        instance: s.instance,
+        observed: { host_status: "busy" },
+      }),
+    );
+    assert.equal(s.local.states?.view("default", "dev")?.state, "working");
+    ok(await s.a.conn.request("stream.close", { stream: s.a.stream }));
+    await until(() => s.local.states?.view("default", "dev")?.state === "unknown");
+  });
+
+  // Fails if a claim may take a seat while a launch of it is still out.
+  it("claim while a launch is out: taken", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    await a.event("launch");
+    assert.equal(
+      code(
+        await a.conn.request("adapter.claim", {
+          line: "default",
+          seat: "dev",
+          session_id: "other",
+          pid: 4300,
+          host_env: { [ACCOUNT]: "/acct" },
+          capabilities: { push: [], confirms: false },
+        }),
+      ),
+      "taken",
+    );
+  });
+
+  // Fails if the adapter going away keeps it online or leaves its launch without a result
+  // pending.
+  it("the adapter going away: offline, its launch failed", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    a.conn.close();
+    await until(() => s.store.identities.launch(launch["launch"] as string)?.state !== "pending");
+    assert.notEqual(s.store.identities.launch(launch["launch"] as string)?.state, "started");
+    assert.equal(s.local.adapters?.online("claude-code"), false);
+  });
+});
+
+describe("seat.rebind by session id (4.2, 4.14)", () => {
+  /** dev started through the adapter (s1), and a session s2 listed beside it. */
+  async function twoSessions(t: TestContext, config: Record<string, unknown> = {}) {
+    const s = await serve(t, { version: 1, seats: [DEV], ...config });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    const old = s.store.identities.seat("default", "dev")?.instance?.instance as string;
+    const list = (s1: string | null) =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          ...(s1 === null
+            ? []
+            : [
+                {
+                  session_id: "s1",
+                  pid: 4242,
+                  name: "default:dev",
+                  status: s1,
+                  state: s1 === "idle" ? "idle" : null,
+                },
+              ]),
+          {
+            session_id: "s2",
+            pid: 4343,
+            name: "mine",
+            status: "idle",
+            state: null,
+            host_env: { [ACCOUNT]: "/me" },
+            host_id: "ab12cd34",
+          },
+        ],
+      });
+    ok(await list("busy"));
+    const op = await s.open();
+    const listIdleWorking = () =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s1", pid: 4242, name: "default:dev", status: "idle", state: "working" },
+          { session_id: "s2", pid: 4343, name: "mine", status: "idle", state: null },
+        ],
+      });
+    // Idle by its status, no background state: idle only once it has stayed so a while (4.11).
+    const listIdleNoState = () =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s1", pid: 4242, name: "default:dev", status: "idle", state: null },
+          { session_id: "s2", pid: 4343, name: "mine", status: "idle", state: null },
+        ],
+      });
+    return { ...s, a, old, list, op, listIdleWorking, listIdleNoState };
+  }
+
+  // Fails if a session no adapter listed can be named, or one that is another seat's current
+  // instance can be given to a second seat.
+  it("listed only; another seat's: taken", async (t) => {
+    const s = await twoSessions(t);
+    assert.equal(
+      code(await s.op.request("seat.rebind", { seat: "dev", session_id: "nowhere" })),
+      "not_found",
+    );
+    ok(await s.op.request("seat.register", { name: "pal" }));
+    assert.equal(
+      code(await s.op.request("seat.rebind", { seat: "pal", session_id: "s1" })),
+      "taken",
+      "s1 is dev's",
+    );
+  });
+
+  // Fails if a seat rebound to a listed session does not get it as an instance its adapter
+  // serves (its account environment and host id from the list, push and confirms from the
+  // adapter's defaults, no take, an assigned event), or if the instance batolin started before
+  // stays the seat's, is not stopped once idle, or its exit is not batolin's stop.
+  it("to a listed session; the instance batolin started stopped once idle", async (t) => {
+    const s = await twoSessions(t);
+    // Handed to the earlier instance and not finished: unconfirmed once the seat moves on.
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }))[
+      "id"
+    ] as string;
+    raw(s.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+           turn_seen = 0, handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
+    const now = s.store.identities.seat("default", "dev")?.instance;
+    assert.equal(now?.sessionId, "s2");
+    assert.equal(now?.host, "claude-code");
+    assert.deepEqual(now?.hostEnv, { [ACCOUNT]: "/me" });
+    assert.equal(now?.hostId, "ab12cd34");
+    assert.deepEqual(now?.capabilities, { push: ["now", "turn"], take: [], confirms: false });
+    const assigned = await s.a.event("assigned");
+    assert.equal(assigned["instance"], now?.instance);
+    assert.equal(assigned["session_id"], "s2");
+    // Its account environment is scanned from now on.
+    const scan = await s.a.event("scan");
+    assert.ok((scan["scan"] as Record<string, string>[]).some((e) => e[ACCOUNT] === "/me"));
+    // The earlier instance, still busy (or idle by its status with its state working): not
+    // stopped yet.
+    ok(await s.list("busy"));
+    ok(await s.listIdleWorking());
+    ok(await s.listIdleNoState());
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.a.conn.pendingFrames(), 0, "no stop while it is busy");
+    ok(await s.list("idle"));
+    const stop = await s.a.event("stop");
+    assert.equal(stop["instance"], s.old);
+    assert.equal(stop["session_id"], "s1");
+    ok(await s.a.conn.request("adapter.exited", { line: "default", seat: "dev", instance: s.old }));
+    const exited = s.store.events().filter((e) => e.type === "exited" && e.seat === "dev");
+    assert.equal(exited.length, 1);
+    assert.match(String(exited[0]?.reason), /detached from the seat, stopped by batolin/);
+    // Not the seat's exit: its next start is no restart.
+    assert.equal(s.store.launcher.seat("default", "dev").lastExit, null);
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.instance, now?.instance);
+  });
+
+  // Fails if a detached instance, still running, does not count towards max_instances: the
+  // limit would be passed until it is stopped.
+  it("a detached instance counts towards max_instances", async (t) => {
+    const qa = { ...DEV, name: "qa", run: "on_message" };
+    const s = await twoSessions(t, {
+      seats: [DEV, qa],
+      launcher: { max_instances: 2 },
+    });
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.qa", body: "wake up" }));
+    await until(async () => {
+      const o = (
+        ok(await s.op.request("status.get", { seat: "qa" })) as unknown as Record<string, unknown>[]
+      )[0];
+      return (o?.["launcher"] as Record<string, unknown> | null)?.["code"] === "limit_instances";
+    });
+  });
+
+  // Fails if the instance batolin started, detached by a rebind, is not taken for exited once
+  // its session is gone from two lists in a row.
+  it("the detached instance gone from the lists: exited", async (t) => {
+    const s = await twoSessions(t);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    ok(await s.list(null));
+    assert.ok(!s.store.events().some((e) => e.type === "exited" && e.seat === "dev"), "one list");
+    ok(await s.list(null));
+    await until(() => s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
+    assert.equal(s.store.launcher.seat("default", "dev").lastExit, null, "not the seat's exit");
+  });
+
+  // Fails if rebinding a seat to the session it has already, or back to a session it was
+  // detached from, leaves that session to be stopped once idle.
+  it("back to its own session: not stopped", async (t) => {
+    const s = await twoSessions(t);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s1" }), "its own: nothing");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.instance, s.old);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    ok(await s.list("busy"));
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s1" }), "back to s1");
+    ok(await s.list("idle"));
+    await new Promise((r) => setTimeout(r, 100));
+    const frames: string[] = [];
+    while (s.a.conn.pendingFrames() > 0) {
+      frames.push(String((await s.a.conn.next())["event"]));
+    }
+    assert.ok(!frames.includes("stop"), JSON.stringify(frames));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.sessionId, "s1");
+  });
+
+  // Fails if a detached launch is still read as its seat's current instance: once the seat's
+  // rebound session exits, the launcher must start the seat again.
+  it("the seat's new session exits: the seat is started again", async (t) => {
+    const s = await twoSessions(t);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    const now = s.store.identities.seat("default", "dev")?.instance?.instance as string;
+    ok(await s.a.conn.request("adapter.exited", { line: "default", seat: "dev", instance: now }));
+    ok(await s.list("busy"));
+    await s.a.conn.next((f) => f["event"] === "launch", 10_000);
+  });
+
+  // Fails if a detached session is taken for gone from lists that left its environment out.
+  it("the detached instance's environment not listed: not gone", async (t) => {
+    // Either of the two lists leaving an environment out keeps it from being judged gone.
+    for (const order of [
+      ["full", "partial"],
+      ["partial", "full"],
+    ] as const) {
+      const s = await twoSessions(t);
+      ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+      const s2 = { session_id: "s2", pid: 4343, name: "mine", status: "idle", state: null };
+      const send = (kind: "full" | "partial") =>
+        s.a.conn.request("adapter.sessions", {
+          listed: kind === "full" ? LISTED : [{ [ACCOUNT]: "" }, { [ACCOUNT]: "/me" }],
+          sessions: [s2],
+        });
+      for (const kind of order) ok(await send(kind));
+      await new Promise((r) => setTimeout(r, 100));
+      assert.ok(
+        !s.store.events().some((e) => e.type === "exited" && e.seat === "dev"),
+        order.join(" then "),
+      );
+    }
+  });
+
+  // Fails if a detached session claimed for a seat is still stopped once idle.
+  it("a detached session claimed again: not stopped", async (t) => {
+    const s = await twoSessions(t);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    await s.a.event("assigned");
+    ok(
+      await s.a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s1",
+        pid: 4242,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    ok(await s.list("idle"));
+    await new Promise((r) => setTimeout(r, 100));
+    const frames: string[] = [];
+    while (s.a.conn.pendingFrames() > 0) frames.push(String((await s.a.conn.next())["event"]));
+    assert.ok(!frames.includes("stop"), JSON.stringify(frames));
+  });
+
+  // Fails if attaching again leaves out an instance detached from its seat that still runs
+  // (the adapter would take it for a session to claim by its name).
+  it("attach lists the detached instances too", async (t) => {
+    const s = await twoSessions(t);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const b = await s.adapter();
+    const first = await b.event("instances");
+    const names = (first["instances"] as Record<string, unknown>[]).map((i) => i["instance"]);
+    assert.ok(names.includes(s.old), JSON.stringify(names));
+  });
+});
+
+describe("adapter.claim: names and liveness (4.2, 4.14)", () => {
+  /** An Adapters over a served store, with a policy and a config validity the test sets. */
+  async function direct(t: TestContext, over: Partial<NamePolicy>, configInvalid = false) {
+    const s = await serve(t);
+    const adapters = new Adapters({
+      store: s.store,
+      declarations: new AdapterDeclarations(),
+      states: null,
+      config: () => null,
+      policy: { ...DEFAULT_POLICY, ...over },
+      configInvalid: () => configInvalid,
+    });
+    const handler = adapters.handlers().find(([op]) => op === "adapter.claim");
+    assert.ok(handler);
+    const claim = (seat: string) =>
+      handler[1]({
+        conn: {} as Conn,
+        caller: { kind: "adapter", host: "claude-code" },
+        request: {
+          id: "c",
+          op: "adapter.claim",
+          frame: {
+            line: "default",
+            seat,
+            session_id: `s-${seat}`,
+            pid: 4400,
+            host_env: {},
+            capabilities: { push: [], confirms: false },
+          },
+        },
+      } as unknown as RequestContext);
+    return claim;
+  }
+
+  const refusal = (fn: () => unknown) => {
+    try {
+      fn();
+      return "ok";
+    } catch (e) {
+      return (e as { code?: string }).code;
+    }
+  };
+
+  // Fails if a name with management rights, or any name while config.json is invalid, is
+  // claimed by the naming convention.
+  it("management rights; an invalid configuration", async (t) => {
+    const admin = await direct(t, { hasAdmin: (_l, n) => n === "boss" });
+    assert.equal(
+      refusal(() => admin("boss")),
+      "not_allowed",
+    );
+    assert.equal(
+      refusal(() => admin("worker")),
+      "ok",
+    );
+    const invalid = await direct(t, {}, true);
+    assert.equal(
+      refusal(() => invalid("worker")),
+      "not_allowed",
+    );
+  });
+
+  // Fails if a launch of batolin's, left without a result, is not bound when its session is
+  // claimed, for a seat with management rights or while config.json is invalid (the instance
+  // is batolin's, on record: 4.2, 4.15).
+  it("an orphaned launch is bound whatever the names or the configuration", async (t) => {
+    const s = await serve(t);
+    const adapters = new Adapters({
+      store: s.store,
+      declarations: new AdapterDeclarations(),
+      states: null,
+      config: () => null,
+      policy: { ...DEFAULT_POLICY, hasAdmin: () => true },
+      configInvalid: () => true,
+    });
+    adapters.setLauncher({
+      started: (r) =>
+        s.store.identities.bindStarted(r.launch, {
+          host: r.host,
+          sessionId: r.session_id,
+          pid: r.pid,
+          capabilities: (r.capabilities ?? { push: [], take: [], confirms: false }) as Capabilities,
+        }),
+      failed: () => {},
+      exited: () => {},
+      adapterGone: () => {},
+      poke: () => {},
+      detached: () => [],
+      release: () => {},
+    });
+    const { launch } = s.store.identities.issueLaunchCredential("default", "boss", null);
+    s.store.identities.failLaunch(launch, "adapter_gone");
+    assert.equal(s.store.identities.orphanedLaunch("default", "boss"), launch);
+    const handler = adapters.handlers().find(([op]) => op === "adapter.claim");
+    assert.ok(handler);
+    const r = handler[1]({
+      conn: {} as Conn,
+      caller: { kind: "adapter", host: "claude-code" },
+      request: {
+        id: "c",
+        op: "adapter.claim",
+        frame: {
+          line: "default",
+          seat: "boss",
+          session_id: "s-boss",
+          pid: 4500,
+          host_env: {},
+          capabilities: { push: [], confirms: false },
+        },
+      },
+    } as unknown as RequestContext) as { instance: string };
+    assert.equal(s.store.identities.launch(launch)?.state, "started");
+    assert.equal(s.store.identities.seat("default", "boss")?.instance?.instance, r.instance);
+  });
+
+  // Fails if a seat whose adapter is offline (no list) can be taken over by a session: with
+  // nothing to go by it is taken to be alive.
+  it("no list: a claimed seat is taken", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const u = await s.open({ session_hint: { host: "claude-code", session_id: "u1" } });
+    assert.equal(code(await u.request("seat.register", { name: "pal" })), "taken");
+  });
+
+  // Fails if an unclaimed session can register a seat an adapter claimed and still lists (its
+  // instance has no process start on record), or one it no longer lists cannot be taken over
+  // with what its earlier instance was handed left unconfirmed.
+  it("a claimed seat its adapter lists is taken; one it does not list can be", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const list = (sessions: Record<string, unknown>[]) =>
+      a.conn.request("adapter.sessions", { listed: LISTED, sessions });
+    ok(
+      await list([
+        { session_id: "s9", pid: 4343, name: "default:pal", status: "busy", state: null },
+      ]),
+    );
+    const u = await s.open({ session_hint: { host: "claude-code", session_id: "u1" } });
+    assert.equal(code(await u.request("seat.register", { name: "pal" })), "taken");
+    // Handed to pal and not finished; then pal is no longer listed (once: not yet exited).
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const id = ok(await orch.request("msg.publish", { subject: "seat.pal", body: "x" }))[
+      "id"
+    ] as string;
+    raw(s.store)
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', mode_used = 'turn', awaits_ack = 0,
+           turn_seen = 0, handed_at = ? WHERE message_id = ?`,
+      )
+      .run(new Date().toISOString(), id);
+    ok(await list([]));
+    ok(await u.request("seat.register", { name: "pal" }));
+    assert.equal(s.store.messaging.delivery(id, "pal")?.stage, "unconfirmed");
+  });
+});
+
+describe("adapter.claim (4.2, 4.14)", () => {
+  // Fails if a claimed session does not become the seat's instance (its account environment,
+  // push and confirms, no take, a claimed entry in the run log), the same session again is not
+  // the same instance, a second session is not taken and noted as a same-name session, or a
+  // name a session may not take is claimed.
+  it("claims, the same session, taken and same_name, refusals", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = (over: Record<string, unknown> = {}) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4343,
+        host_env: { [ACCOUNT]: "" },
+        capabilities: { push: ["now", "turn"], confirms: false },
+        ...over,
+      });
+    const first = ok(await claim());
+    const instance = s.store.identities.seat("default", "pal")?.instance;
+    assert.equal(first["instance"], instance?.instance);
+    assert.deepEqual(instance?.capabilities, { push: ["now", "turn"], take: [], confirms: false });
+    assert.deepEqual(instance?.hostEnv, { [ACCOUNT]: "" });
+    assert.ok(s.store.events().some((e) => e.type === "claimed" && e.seat === "pal"));
+    assert.equal(ok(await claim())["instance"], instance?.instance, "the same session");
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s9", pid: 4343, name: "default:pal", status: "idle", state: null },
+          { session_id: "s10", pid: 4344, name: "default:pal", status: "idle", state: null },
+        ],
+      }),
+    );
+    assert.equal(code(await claim({ session_id: "s10", pid: 4344 })), "taken");
+    const op = await s.open();
+    const object = (
+      ok(await op.request("status.get", { seat: "pal" })) as unknown as Record<string, unknown>[]
+    )[0];
+    assert.deepEqual(object?.["same_name"], [
+      { session_id: "s10", pid: 4344, name: "default:pal" },
+    ]);
+    assert.equal(object?.["open"], null, "claimed: not batolin's to open");
+    assert.equal(code(await claim({ seat: "gh", session_id: "s11" })), "not_allowed");
+    assert.equal(
+      code(await claim({ seat: "x", session_id: "s12", capabilities: { take: ["passive"] } })),
+      "not_allowed",
+    );
+    assert.equal(code(await claim({ seat: "Not Valid" })), "bad_request");
+    assert.equal(code(await op.request("adapter.claim", {})), "not_allowed");
+  });
+});

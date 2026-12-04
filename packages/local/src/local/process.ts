@@ -16,6 +16,7 @@ import { SUPPORTED_VERSIONS } from "../protocol/limits.ts";
 import type { SeatDirectory } from "../protocol/rules.ts";
 import { VERSION } from "../version.ts";
 import { AdapterDeclarations } from "./adapter-declarations.ts";
+import { Adapters } from "./adapters.ts";
 import { adminHandlers } from "./admin.ts";
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
@@ -65,6 +66,8 @@ export class LocalProcess {
   readonly states: States | null;
   /** The launcher; null for in-process test instances that do not run one. */
   readonly launcher: Launcher | null;
+  /** The adapters' side (adapter.*); null for in-process instances built without it. */
+  readonly adapters: Adapters | null;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -91,6 +94,7 @@ export class LocalProcess {
     this.store = store;
     this.rules = extra.rules ?? null;
     this.launcher = extra.launcher ?? null;
+    this.adapters = extra.adapters ?? null;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -101,7 +105,7 @@ export class LocalProcess {
     let net: Connections | null = null;
     this.callers = new Callers({
       identities: store?.identities ?? null,
-      hostSessions: extra.hostSessions ?? NO_HOST_SESSIONS,
+      hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       snapshots: extra.snapshots ?? new ProcessSnapshots(),
       policy: extra.policy ?? DEFAULT_POLICY,
       configInvalid: extra.configInvalid ?? (() => false),
@@ -109,6 +113,10 @@ export class LocalProcess {
       record: (event) => store?.appendEvent(event),
       retire: (conn) => net?.retire(conn),
       declarations: this.declarations,
+      beforeNewInstance: (line, seat) => this.adapters?.beforeNewInstance(line, seat),
+      detach: (line, seat, instance) => this.launcher?.detach(line, seat, instance),
+      assign: (line, seat, instance) => this.adapters?.assign(line, seat, instance),
+      release: (sessionId) => this.launcher?.release(sessionId),
     });
     this.messages =
       store === null
@@ -165,6 +173,13 @@ export class LocalProcess {
                     extra.rules?.state(line) ?? { state: "ok" as const, since: null },
                 }),
             notify: (n) => messages?.sendSeatState(n),
+            ...(this.adapters === null
+              ? {}
+              : {
+                  sameName: (line: string, seat: string) =>
+                    this.adapters?.sameName(line, seat) ?? [],
+                }),
+            openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
     const status = this.status;
     if (status !== null && messages !== null && store !== null) {
@@ -174,7 +189,15 @@ export class LocalProcess {
         current: (line, seat) => status.notice(line, seat),
       };
     }
-    extra.planned?.on(() => status?.launcherPlanned());
+    extra.planned?.on(() => {
+      status?.launcherPlanned();
+      // The configuration may have changed: the adapters' scan sets with it (4.14).
+      this.adapters?.rescan();
+    });
+    if (this.adapters !== null) {
+      this.adapters.instanceReplaced = (line, seat, current) =>
+        this.callers.instanceReplaced(line, seat, current);
+    }
     this.cleanup =
       store === null || messages === null
         ? null
@@ -211,6 +234,7 @@ export class LocalProcess {
           if (caller.kind === "adapter" && hello.adapter !== undefined) {
             store?.messaging.addHostTags(hello.adapter.host_tags ?? []);
             this.declarations.record(hello.adapter);
+            this.adapters?.connected(hello.adapter.host, hello.client.version ?? null);
           }
           // A seat without a host session, or a source, lives while it has a connection.
           if (caller.kind === "seat" || caller.kind === "source")
@@ -219,7 +243,10 @@ export class LocalProcess {
         },
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
-          if (conn.caller?.kind === "adapter") this.states?.adapterGone(conn.caller.host);
+          if (conn.caller?.kind === "adapter") {
+            this.states?.adapterGone(conn.caller.host);
+            this.adapters?.gone(conn.caller.host);
+          }
           this.callers.closed(conn);
           const c = conn.caller;
           if (c?.kind === "seat" || c?.kind === "source")
@@ -242,6 +269,26 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
+              adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
+                const d = this.declarations.get(a.host);
+                return {
+                  host: a.host,
+                  version: a.version,
+                  builtin: a.builtin,
+                  online_since: a.online_since,
+                  host_process: d?.host_process ?? null,
+                  default_capabilities: d?.default_capabilities ?? null,
+                  account_env: d?.account_env ?? [],
+                  permission_modes: d?.permission_modes ?? [],
+                  skip_permission_modes: d?.skip_permission_modes ?? [],
+                  session_env: d?.session_env ?? [],
+                  session_only_env: d?.session_only_env ?? [],
+                  host_tags: d?.host_tags ?? [],
+                  open_command: d?.open_command ?? null,
+                  scan: a.scan,
+                  unlisted: a.unlisted,
+                };
+              }),
             }),
             stop: () => void this.shutdown(),
           }),
@@ -255,11 +302,13 @@ export class LocalProcess {
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
+          ...(this.adapters?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([
           ...(this.queries?.streams() ?? []),
           ...(this.status?.streams() ?? []),
+          ...(this.adapters?.streams() ?? []),
           ...(extra.streams ?? []),
         ]),
       },
@@ -361,6 +410,7 @@ export class LocalProcess {
     this.cleanup?.stop();
     this.states?.stop();
     this.status?.stop();
+    this.adapters?.shutdown();
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     // The store closes first: a client finding no socket starts another local process, which
@@ -403,6 +453,8 @@ export interface Registry {
   declarations: AdapterDeclarations;
   /** Fired after each of the launcher's plans (its accounts of the seats may have changed). */
   planned: Signal;
+  /** The adapters' side (4.14 adapter.*): the launcher's AdapterPort and the HostSessions. */
+  adapters: Adapters;
   /** The seats' synthesized states (shared with the launcher's IdleSource). */
   states: States;
   /** config.json's retention (4.15). */
@@ -556,6 +608,15 @@ export function openLauncher(
     socket: paths.socket,
     env: process.env,
     log,
+    // A seat's instance batolin did not start (claimed, registered): not ours (4.8).
+    claimed: {
+      current: (line, seat) => {
+        const i = store.identities.seat(line, seat)?.instance ?? null;
+        return i !== null && i.ended === null && !store.identities.launched(i.seq)
+          ? i.instance
+          : null;
+      },
+    },
     ...(shared.planned === undefined ? {} : { onPlanned: () => shared.planned?.fire() }),
   });
 }
@@ -569,7 +630,8 @@ export function localParts(
   paths: Paths,
   store: Store,
   log: (line: string) => void,
-  adapters: AdapterPort = NO_ADAPTERS,
+  /** The launcher's adapter side, in place of the adapters' (tests). */
+  port?: AdapterPort,
 ): Pick<
   Registry,
   | "rules"
@@ -584,6 +646,7 @@ export function localParts(
   | "usage"
   | "states"
   | "planned"
+  | "adapters"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -598,8 +661,18 @@ export function localParts(
         ?.permission_mode ?? null,
   });
   const shared = { declarations, usage: NO_USAGE_LIMITS, states, planned: new Signal() };
-  launcher = openLauncher(paths, store, stores, log, adapters, shared);
-  return { ...fileParts(stores), launcher, ...shared };
+  const adapters = new Adapters({
+    store,
+    declarations,
+    states,
+    config: () => stores.config.view().config,
+    policy: stores.rules.policy,
+    configInvalid: () => stores.config.configInvalid(),
+    log,
+  });
+  launcher = openLauncher(paths, store, stores, log, port ?? adapters, shared);
+  adapters.setLauncher(launcher);
+  return { ...fileParts(stores), launcher, adapters, ...shared };
 }
 
 /**

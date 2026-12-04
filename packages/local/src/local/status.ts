@@ -20,7 +20,7 @@ import { isCanonicalUlid, isName } from "../protocol/names.ts";
 import type { Caller } from "../protocol/wire.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { SeatState, States } from "./states.ts";
-import type { SeatRecord } from "./store/identities.ts";
+import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 
 /** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
@@ -61,11 +61,11 @@ export interface SeatStatus {
   /** The usage limits' remainders: none while the limits are not counted. */
   usage: unknown[];
   waiting_for: string | null;
-  /** Unclaimed sessions of the same name (4.2): none until host sessions are listed. */
-  same_name: unknown[];
+  /** Unclaimed sessions of the same name (4.2). */
+  same_name: { session_id: string; pid: number; name: string | null }[];
   launcher: LauncherView | null;
-  /** How to open it the host's own way: not known until adapters declare it. */
-  open: null;
+  /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
+  open: { argv: string[]; env: Record<string, string> } | null;
 }
 
 /** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
@@ -102,6 +102,13 @@ export interface StatusOptions {
   declaredLines?: () => string[];
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => { state: "ok" | "stale" | "invalid"; since: string | null };
+  /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
+  sameName?: (
+    line: string,
+    seat: string,
+  ) => { session_id: string; pid: number; name: string | null }[];
+  /** The `open_command` its adapter declared for a host kind (4.14), or null. */
+  openCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
   now?: () => number;
@@ -369,10 +376,33 @@ export class Status {
       unconfirmed: counts.unconfirmed,
       usage: [],
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
-      same_name: [],
+      same_name: this.o.sameName?.(line, seat) ?? [],
       launcher,
-      open: null,
+      open: instance === null ? null : this.openOf(instance),
     };
+  }
+
+  /**
+   * 4.14 `open`: the adapter's open_command with this instance's session id or the host's own id
+   * for it put in, and its account environment. Only for an instance batolin started; null
+   * without a host session, an open_command, or the host_id it needs.
+   */
+  private openOf(instance: InstanceRecord): SeatStatus["open"] {
+    const { host, sessionId } = instance;
+    if (host === null || sessionId === null) return null;
+    if (!this.o.store.identities.launched(instance.seq)) return null;
+    const template = this.o.openCommand?.(host) ?? null;
+    if (template === null) return null;
+    const argv: string[] = [];
+    for (const a of template) {
+      if (a.includes("{host_id}")) {
+        if (instance.hostId === null) return null;
+        argv.push(a.replaceAll("{host_id}", instance.hostId));
+      } else {
+        argv.push(a.replaceAll("{session_id}", sessionId));
+      }
+    }
+    return { argv, env: { ...(instance.hostEnv ?? {}) } };
   }
 
   private sourceObject(k: Known): SourceStatus | null {

@@ -29,6 +29,10 @@ export interface InstanceRecord extends RecordedSession {
   instance: string;
   capabilities: Capabilities;
   ended: string | null;
+  /** Its account environment (4.14 "账号环境"); null when unknown. */
+  hostEnv: Record<string, string> | null;
+  /** The host's own id for its session (4.14 `host_id`); null when none was reported. */
+  hostId: string | null;
 }
 
 export interface SeatRecord {
@@ -208,7 +212,48 @@ export class Identities {
       hostStart: r["host_start"] as string | null,
       capabilities: JSON.parse(r["capabilities"] as string) as Capabilities,
       ended: r["ended"] as string | null,
+      hostEnv:
+        r["host_env"] === null || r["host_env"] === undefined
+          ? null
+          : (JSON.parse(r["host_env"] as string) as Record<string, string>),
+      hostId: (r["host_id"] as string | null | undefined) ?? null,
     };
+  }
+
+  /** The seat an instance is (or was) of, or null without the instance. */
+  instanceSeat(seq: number): { line: string; seat: string } | null {
+    return (
+      (this.db.prepare("SELECT line, seat FROM instances WHERE seq = ?").get(seq) as
+        | { line: string; seat: string }
+        | undefined) ?? null
+    );
+  }
+
+  /** Records an instance's account environment and the host's own id for it (4.14). */
+  setHost(seq: number, part: { hostEnv?: Record<string, string>; hostId?: string | null }): void {
+    if (part.hostEnv !== undefined) {
+      this.db
+        .prepare("UPDATE instances SET host_env = ? WHERE seq = ?")
+        .run(JSON.stringify(part.hostEnv), seq);
+    }
+    if (part.hostId !== undefined) {
+      this.db.prepare("UPDATE instances SET host_id = ? WHERE seq = ?").run(part.hostId, seq);
+    }
+  }
+
+  /**
+   * An instance exited (4.8, 4.14 adapter.exited): it is ended; the seat keeps its name and its
+   * queue, and has no live instance until the next one.
+   */
+  endInstance(seq: number): void {
+    const r = this.db
+      .prepare(
+        "UPDATE instances SET ended = ? WHERE seq = ? AND ended IS NULL RETURNING line, seat",
+      )
+      .get(this.ts(), seq) as { line: string; seat: string } | undefined;
+    if (r === undefined) return;
+    this.rev++;
+    this.changed(r.line, r.seat);
   }
 
   /**
@@ -613,8 +658,8 @@ export class Identities {
     return null;
   }
 
-  /** The seat's latest launch, if any. */
-  private latestLaunch(line: string, seat: string): LaunchRecord | null {
+  /** The seat's latest launch, or null. */
+  latestLaunch(line: string, seat: string): LaunchRecord | null {
     const r = this.db
       .prepare(
         "SELECT * FROM launches WHERE line = ? AND seat = ? ORDER BY created DESC, rowid DESC LIMIT 1",

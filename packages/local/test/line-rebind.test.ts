@@ -231,28 +231,6 @@ describe("seat.rebind (4.2, 4.14)", () => {
     );
     assert.equal(w.store.identities.seat("default", "lead")?.registeredBy, "declared");
   });
-
-  // Fails if a seat whose live instance batolin started may be rebound now: stopping that
-  // instance once it is idle needs the adapters' session list, which is not there yet.
-  it("a live instance batolin started: not yet", async (t) => {
-    const w = await rebindWorld(t, [], sessionTable());
-    const op = await w.open();
-    await w.seat("bot");
-    const seq = w.store.identities.seat("default", "bot")?.instance?.seq as number;
-    raw(w.store)
-      .prepare(
-        `INSERT INTO launches (id, line, seat, credential_id, state, instance_seq, created)
-         VALUES ('l1', 'default', 'bot', 'c1', 'started', ?, '2026-01-01T00:00:00.000Z')`,
-      )
-      .run(seq);
-    let r: Record<string, unknown> = {};
-    await until(async () => {
-      r = await op.request("seat.rebind", { seat: "bot", pid: SESSION_PID });
-      return code(r) !== "bad_request";
-    }, 5000);
-    assert.equal(code(r), "not_allowed");
-    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /started by batolin/);
-  });
 });
 
 /** Rebinds `seat` to `pid` (retried while ps has not seen the process yet). */
@@ -382,6 +360,70 @@ describe("seat.rebind: what the old holder keeps (4.14)", () => {
       "bad_credential",
       "another seat's credential inside bot's session",
     );
+  });
+
+  // Fails if a connection from inside the session keeps what it was identified as because its
+  // process was reparented (to pid 1) before the rebind: what its hello walked counts.
+  it("a connection inside the session when it said hello, reparented since", async (t) => {
+    const uid = process.geteuid?.() ?? 0;
+    const session = `${SESSION_PID} 1 ${uid} Wed Dec  2 11:03:10 2026 claude /opt/bin/claude --bg`;
+    let helper = `4300 ${SESSION_PID} ${uid} Wed Dec  2 11:04:00 2026 node node helper.js`;
+    let clock = 0;
+    const snapshots = new ProcessSnapshots({
+      now: () => (clock += 10_000),
+      read: async () => `${session}\n${helper}`,
+    });
+    const w = await rebindWorld(t, [], snapshots);
+    const op = await w.open();
+    await w.seat("bot");
+    const inside = await w.open({ pid: 4300 });
+    // Its parent, the session, gave it away: it is pid 1's now.
+    helper = `4300 1 ${uid} Wed Dec  2 11:04:00 2026 node node helper.js`;
+    ok(await rebind(op, "bot", SESSION_PID));
+    const changed = await inside.next((f) => f["id"] === null);
+    assert.equal((changed["error"] as Record<string, unknown>)["code"], "caller_changed");
+  });
+
+  // Fails if what the seat had before the process table was read is what the rebind goes by:
+  // it may have been given the same session meanwhile, and then there is nothing to do.
+  it("the seat read again after the process table", async (t) => {
+    const uid = process.geteuid?.() ?? 0;
+    const text = `${SESSION_PID} 1 ${uid} Wed Dec  2 11:03:10 2026 claude /opt/bin/claude --bg`;
+    let during: () => void = () => {};
+    const snapshots = new ProcessSnapshots({
+      read: async () => {
+        during();
+        return text;
+      },
+    });
+    const w = await rebindWorld(t, [], snapshots);
+    const op = await w.open();
+    await w.seat("bot");
+    during = () => {
+      during = () => {};
+      // While ps runs, the seat gets this very session (as an adapter's started would).
+      w.store.identities.newInstance(
+        "default",
+        "bot",
+        "declared",
+        { push: [], take: [], confirms: false },
+        {
+          host: "claude-code",
+          sessionId: null,
+          hostPid: SESSION_PID,
+          hostStart: "Wed Dec 2 11:03:10 2026",
+        },
+      );
+    };
+    const given = () => w.store.identities.seat("default", "bot")?.instance?.instance;
+    ok(await op.request("seat.rebind", { seat: "bot", pid: SESSION_PID }));
+    const after = given();
+    assert.equal(
+      w.store.events().filter((e) => e.type === "claimed" && e.reason === "rebind").length,
+      0,
+      "nothing to do: the seat has that session already",
+    );
+    assert.ok(after);
   });
 
   // Fails if a session that is already another seat's current instance can be given to a second

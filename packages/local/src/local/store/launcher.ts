@@ -53,6 +53,8 @@ export interface LaunchRow {
   sessionId: string | null;
   /** The launcher asked for it to be stopped: its exit is not abnormal. */
   stoppedByUs: boolean;
+  /** Its instance is no longer its seat's (seat rebind): stopped once idle. */
+  detached: boolean;
   exitedAt: number | null;
 }
 
@@ -73,6 +75,7 @@ function toLaunch(r: Row): LaunchRow {
     instance: r["instance"] as string | null,
     sessionId: r["session_id"] as string | null,
     stoppedByUs: r["stopped_by_us"] === 1,
+    detached: r["detached"] === 1,
     exitedAt: r["exited_at"] as number | null,
   };
 }
@@ -201,6 +204,10 @@ export class LauncherRecords {
 
   markStopping(id: string): void {
     this.db.prepare("UPDATE launcher_launches SET stopped_by_us = 1 WHERE launch = ?").run(id);
+  }
+
+  markDetached(id: string): void {
+    this.db.prepare("UPDATE launcher_launches SET detached = 1 WHERE launch = ?").run(id);
   }
 
   markExited(id: string, at: number): void {

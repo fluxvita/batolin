@@ -351,6 +351,22 @@ describe("seat.report (4.14)", () => {
 });
 
 describe("synthesis (4.11)", () => {
+  // Fails if an adapter's report without host_status (the host gave none) is refused, or taken
+  // for anything but unknown.
+  it("no host_status: unknown", async (t) => {
+    const s = await setup(t);
+    s.fromAdapter("busy");
+    assert.equal(s.state(), "working");
+    s.report(s.adapter, {
+      seq: Date.now(),
+      line: "default",
+      seat: "dev",
+      instance: s.instance.instance,
+      observed: {},
+    });
+    assert.equal(s.state(), "unknown");
+  });
+
   // Fails if the host's busy and waiting do not map to working and blocked.
   it("busy is working, waiting is blocked", async (t) => {
     const s = await setup(t);

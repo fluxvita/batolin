@@ -90,6 +90,8 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        // No adapter is online in this test.
+        adapters: [],
       },
     );
     const text = await run(["local", "status"], env);

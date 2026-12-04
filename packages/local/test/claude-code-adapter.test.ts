@@ -675,7 +675,7 @@ test("an instance whose environment could not be listed is not reported exited",
   }
 });
 
-test("a scan whose every list fails reports nothing", async () => {
+test("a scan whose every list fails reports an empty list with nothing listed, and no exit", async () => {
   const host = new FakeHost();
   const r = await rig({}, host);
   try {
@@ -683,7 +683,12 @@ test("a scan whose every list fails reports nothing", async () => {
     const before = r.link.requests.length;
     host.failing.add("");
     await r.adapter.scanOnce();
-    assert.equal(r.link.requests.length, before);
+    const sent = r.link.requests.slice(before);
+    assert.deepEqual(
+      sent.map((q) => q.op),
+      ["adapter.sessions"],
+    );
+    assert.deepEqual(sent[0]?.params, { sessions: [], listed: [] });
     assert.deepEqual(r.adapter.instances().map(plain), [plain(DEV)]);
   } finally {
     await r.done();
@@ -741,6 +746,21 @@ test("assigned adds an instance", async () => {
   }
 });
 
+// Fails if an assigned instance of a session run the adapter already holds under another
+// instance (a seat rebound back to a session it had) does not take that reference's place: the
+// adapter would go on reporting the earlier instance, and never the new one.
+test("assigned replaces the reference of the same session run", async () => {
+  const r = await rig();
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    const again = { ...DEV, instance: "1.3" };
+    await r.link.emit({ event: "assigned", ...again });
+    assert.deepEqual(r.adapter.instances().map(plain), [plain(again)]);
+  } finally {
+    await r.done();
+  }
+});
+
 // ---- 3. deliver ----
 
 const deliver = (over: Record<string, unknown> = {}): AdapterEvent =>
@@ -775,6 +795,9 @@ test("deliver: failed is acked failed with the reason; uncertain is not acked", 
     r.host.inbox = async () => ({ status: "failed", reason: "no_socket", detail: "gone" });
     await r.link.emit(deliver());
     assert.deepEqual(r.link.ops("inbox.ack").at(-1)?.params, {
+      line: "default",
+      seat: "dev",
+      instance: "1.1",
       ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
       stage: "failed",
       reason: "no_socket",
