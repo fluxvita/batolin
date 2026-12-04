@@ -19,6 +19,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "./command.t
 import { capSet } from "./commands/cap.ts";
 import { doctor } from "./commands/doctor.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
+import { lineLs } from "./commands/line.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -27,6 +28,7 @@ import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
 import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
+import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { send } from "./commands/send.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
@@ -37,6 +39,7 @@ export const COMMANDS: readonly Command[] = [
   capSet,
   doctor,
   hookClaudeCode,
+  lineLs,
   localStatus,
   localStop,
   log,
@@ -48,6 +51,7 @@ export const COMMANDS: readonly Command[] = [
   rulesExplain,
   rulesForget,
   seatClear,
+  seatRebind,
   seatRegister,
   seatShow,
   seatStart,

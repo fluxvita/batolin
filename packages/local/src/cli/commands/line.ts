@@ -1,0 +1,53 @@
+// `batolin line ls` (4.13; 4.14 line.list): the lines and their counts. Which lines a caller
+// sees is the local process's to decide (an operator every line of the device, a session its
+// own); the command shows what it gets.
+
+import { table } from "../../render.ts";
+import { type Command, EXIT, UsageError } from "../command.ts";
+
+interface LineSummary {
+  line: string;
+  seats: number;
+  sources: number;
+  messages_hour: number;
+  limited_hour: number;
+  blocked: number;
+  failed: number;
+  rules: { state: string; since: string | null };
+}
+
+/** `ok`, `invalid`, or `stale since <time>` (the time of the version in use, 4.15). */
+function rulesText(rules: LineSummary["rules"]): string {
+  return rules.state === "stale" && rules.since !== null
+    ? `stale since ${rules.since}`
+    : rules.state;
+}
+
+export const lineLs: Command = {
+  name: "line ls",
+  summary: "list the lines with their seats, sources, messages and rules",
+  usage: "batolin line ls",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const client = await ctx.connect();
+    const lines = (await client.request("line.list", {}, { signal: ctx.signal })) as LineSummary[];
+    ctx.emit(lines, () =>
+      lines.length === 0
+        ? "no lines"
+        : table(
+            ["LINE", "SEATS", "SOURCES", "MSG/H", "LIMITED/H", "BLOCKED", "FAILED", "RULES"],
+            lines.map((l) => [
+              l.line,
+              String(l.seats),
+              String(l.sources),
+              String(l.messages_hour),
+              String(l.limited_hour),
+              String(l.blocked),
+              String(l.failed),
+              rulesText(l.rules),
+            ]),
+          ),
+    );
+    return EXIT.ok;
+  },
+};
