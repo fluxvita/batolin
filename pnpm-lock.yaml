@@ -206,6 +206,13 @@ importers:
       '@batolin/protocol':
         specifier: workspace:*
         version: link:../protocol
+    devDependencies:
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
 
   packages/protocol: {}
 
