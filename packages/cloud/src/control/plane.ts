@@ -11,6 +11,7 @@
 // boundaries (section 8): a compromised device is held by them.
 
 import type { DatabaseSync } from "node:sqlite";
+import { type Capabilities, parseCapabilities } from "@batolin/local/src/protocol/hello.ts";
 import { LIMITS } from "@batolin/protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
 import {
@@ -211,7 +212,8 @@ export class ControlPlane implements ControlView {
   private readonly revokeListeners = new Set<(device: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
-  private readonly follows = new Set<Follow>();
+  /** The follows, by line and seat (statusKey). */
+  private readonly follows = new Map<string, Set<Follow>>();
 
   constructor(o: ControlPlaneOptions) {
     this.db = o.db;
@@ -563,6 +565,8 @@ export class ControlPlane implements ControlView {
     const seat = p["seat"];
     if (typeof line !== "string") throw new ControlError("bad_request", "line must be a name");
     if (typeof seat !== "string") throw new ControlError("bad_request", "seat must be a name");
+    // The fields are checked before who owns the seat, on purpose: bad_request tells nothing of
+    // whose a seat is.
     const status = reportedStatus(line, seat, p);
     this.read(() => {
       this.joinedRules(c, line);
@@ -593,8 +597,9 @@ export class ControlPlane implements ControlView {
   ): { status: SeatStatus; close(): void } {
     this.read(() => this.visibleSeat(c, p.line, p.seat));
     const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener };
-    this.follows.add(f);
-    return { status: this.statusOf(p.line, p.seat), close: () => this.follows.delete(f) };
+    const key = statusKey(p.line, p.seat);
+    this.follows.set(key, (this.follows.get(key) ?? new Set()).add(f));
+    return { status: this.statusOf(p.line, p.seat), close: () => this.unfollow(f) };
   }
 
   // ---- sync.pull (5.10) ----
@@ -799,22 +804,35 @@ export class ControlPlane implements ControlView {
     const had = this.statuses.get(key);
     if (had !== undefined && JSON.stringify(had) === JSON.stringify(s)) return;
     this.statuses.set(key, s);
-    for (const f of [...this.follows]) {
-      if (f.line === s.line && f.seat === s.seat) {
-        this.guard(`a status follow (${s.line} ${s.seat})`, () => f.listener.status(s));
-      }
+    for (const f of this.followsOf(s.line, s.seat)) {
+      this.guard(`a status follow (${s.line} ${s.seat})`, () => f.listener.status(s));
     }
   }
 
   /** Ends the device's follows on lines it no longer takes part in. */
   private endFollowsOf(device: string, lines: string[], reason: FollowEnd): void {
-    for (const f of [...this.follows]) {
-      if (f.device === device && !lines.includes(f.line)) this.endFollow(f, reason);
+    for (const set of [...this.follows.values()]) {
+      for (const f of [...set]) {
+        if (f.device === device && !lines.includes(f.line)) this.endFollow(f, reason);
+      }
     }
   }
 
+  /** The follows of a seat, as they are now. */
+  private followsOf(line: string, seat: string): Follow[] {
+    return [...(this.follows.get(statusKey(line, seat)) ?? [])];
+  }
+
+  private unfollow(f: Follow): void {
+    const key = statusKey(f.line, f.seat);
+    const set = this.follows.get(key);
+    if (set === undefined) return;
+    set.delete(f);
+    if (set.size === 0) this.follows.delete(key);
+  }
+
   private endFollow(f: Follow, reason: FollowEnd): void {
-    this.follows.delete(f);
+    this.unfollow(f);
     this.guard(`a status follow (${f.line} ${f.seat})`, () => f.listener.end(reason));
   }
 
@@ -905,8 +923,7 @@ export class ControlPlane implements ControlView {
     for (const { name } of released) {
       this.statuses.delete(statusKey(line, name));
       const gone = unknownStatus(line, name, this.ts());
-      for (const f of [...this.follows]) {
-        if (f.line !== line || f.seat !== name) continue;
+      for (const f of this.followsOf(line, name)) {
         this.guard(`a status follow (${line} ${name})`, () => f.listener.status(gone));
         this.endFollow(f, "released");
       }
@@ -1028,8 +1045,24 @@ function unknownStatus(line: string, seat: string, since: string | null): SeatSt
   };
 }
 
-/** An RFC 3339 date and time (5.6 of the RFC), with a real date. */
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+/** RFC 3339 in UTC, to the millisecond at most (4.14): 0 to 3 digits of fraction, then Z. */
+const UTC_MILLIS = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?Z$/;
+
+/** A time as 4.14 writes them, whose date and time exist (no February 30th, no hour 24). */
+function isUtcMillis(text: string): boolean {
+  const m = UTC_MILLIS.exec(text);
+  if (m === null) return false;
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number) as number[];
+  const t = new Date(Date.UTC(y as number, (mo as number) - 1, d, h, mi, sec));
+  return (
+    t.getUTCFullYear() === y &&
+    t.getUTCMonth() === (mo as number) - 1 &&
+    t.getUTCDate() === d &&
+    t.getUTCHours() === h &&
+    t.getUTCMinutes() === mi &&
+    t.getUTCSeconds() === sec
+  );
+}
 
 /** The status a `status.report` gives (bad_request when a field does not fit, 4.7). */
 function reportedStatus(line: string, seat: string, p: Record<string, unknown>): SeatStatus {
@@ -1038,31 +1071,50 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
   if (typeof state !== "string" || !(SEAT_STATES as readonly string[]).includes(state)) {
     throw bad(`state must be one of ${SEAT_STATES.join(", ")}`);
   }
-  if (typeof since !== "string" || !RFC3339.test(since) || Number.isNaN(Date.parse(since))) {
-    throw bad("since must be an RFC 3339 time");
+  if (typeof since !== "string" || !isUtcMillis(since)) {
+    throw bad("since must be an RFC 3339 UTC time, to the millisecond at most");
   }
-  const orNull = (k: string, v: unknown) => {
-    if (v === undefined || v === null) return null;
-    if (typeof v !== "string") throw bad(`${k} must be a string or null`);
-    return v;
-  };
-  if (
-    capabilities !== undefined &&
-    capabilities !== null &&
-    (typeof capabilities !== "object" || Array.isArray(capabilities))
-  ) {
-    throw bad("capabilities must be an object or null");
+  if (instance !== undefined && instance !== null) {
+    if (typeof instance !== "string" || !isInstance(instance)) {
+      throw bad("instance must be <holder>.<sequence> or null");
+    }
   }
+  if (waiting_for !== undefined && waiting_for !== null) {
+    if (typeof waiting_for !== "string" || Buffer.byteLength(waiting_for) > WAITING_FOR_BYTES) {
+      throw bad(`waiting_for must be a string of at most ${WAITING_FOR_BYTES} bytes, or null`);
+    }
+  }
+  let caps: Capabilities | null = null;
+  if (capabilities !== undefined && capabilities !== null) {
+    // As 4.14 says them: push and take of now, turn, passive, each once; confirms a boolean.
+    try {
+      caps = parseCapabilities(capabilities, "capabilities");
+    } catch (err) {
+      throw bad((err as Error).message);
+    }
+  }
+  // Only these fields are kept: anything else the device sent is dropped.
   return {
     line,
     seat,
     state: state as SeatState,
     since,
-    instance: orNull("instance", instance),
-    waiting_for: orNull("waiting_for", waiting_for),
-    capabilities: (capabilities ?? null) as Record<string, unknown> | null,
+    instance: (instance ?? null) as string | null,
+    waiting_for: (waiting_for ?? null) as string | null,
+    capabilities: caps as Record<string, unknown> | null,
   };
 }
+
+/** An instance is `<holder>.<local sequence>` (4.14, 5.4). */
+const INSTANCE = /^([1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** An instance whose two numbers are safe integers (so its length is bounded). */
+function isInstance(text: string): boolean {
+  const m = INSTANCE.exec(text);
+  return m !== null && Number.isSafeInteger(Number(m[1])) && Number.isSafeInteger(Number(m[2]));
+}
+/** status.report's waiting_for: at most this many bytes (5.10). */
+const WAITING_FOR_BYTES = 256;
 
 /** A value's size in a JSON frame, in bytes. */
 function byteSize(value: unknown): number {

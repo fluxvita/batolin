@@ -697,7 +697,7 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     since: "2026-12-05T10:00:00.000Z",
     instance: "1.7",
     waiting_for: null,
-    capabilities: { push: ["now", "turn"] },
+    capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
     ...over,
   });
   const reported = {
@@ -707,7 +707,7 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     since: "2026-12-05T10:00:00.000Z",
     instance: "1.7",
     waiting_for: null,
-    capabilities: { push: ["now", "turn"] },
+    capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
   };
   const unknown = (since: string | null = null) => ({
     line: "team",
@@ -750,6 +750,22 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
       { waiting_for: false },
       { capabilities: [] },
       { capabilities: "push" },
+      { capabilities: { push: ["now"], take: [] } },
+      { capabilities: { push: ["hold"], take: [], confirms: true } },
+      { capabilities: { push: ["now", "now"], take: [], confirms: true } },
+      { capabilities: { push: ["now"], take: "passive", confirms: true } },
+      { instance: "x.1" },
+      { instance: "0.1" },
+      { waiting_for: "w".repeat(257) },
+      { waiting_for: "é".repeat(129) },
+      { since: "2026-12-05T10:00:00.0000Z" },
+      { since: `2026-12-05T10:00:00.${"1".repeat(4_000)}Z` },
+      { since: "2026-12-05T10:00:00+08:00" },
+      { since: "2026-02-30T10:00:00Z" },
+      { since: "2026-12-05T24:00:00Z" },
+      { instance: `1.${"9".repeat(4_000)}` },
+      { instance: "1.07" },
+      { instance: "99999999999999999.1" },
       { line: 1 },
       { seat: 1 },
     ]) {
@@ -763,11 +779,26 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
       code(() => r.cp.statusReport(A1, report({ line: "nowhere" }))),
       "not_joined",
     );
-    assert.equal(r.cp.statusReport(A1, report()), null);
+    assert.equal(
+      r.cp.statusReport(
+        A1,
+        report({
+          extra: "dropped",
+          capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false, more: 1 },
+        }),
+      ),
+      null,
+    );
     assert.deepEqual(r.cp.statusGet(A2, at), reported);
     assert.deepEqual(r.cp.statusGet(A1, at), reported);
     r.cp.statusReport(A1, report({ instance: undefined, capabilities: undefined }));
     assert.deepEqual(r.cp.statusGet(A2, at), { ...reported, instance: null, capabilities: null });
+    // At the bounds: 256 bytes of waiting_for (128 two-byte characters), milliseconds, seq 0.
+    r.cp.statusReport(
+      A1,
+      report({ waiting_for: "é".repeat(128), since: "2026-12-05T10:00:00.123Z", instance: "1.0" }),
+    );
+    assert.equal(r.cp.statusGet(A2, at).waiting_for, "é".repeat(128));
     assert.equal(
       code(() => r.cp.statusGet(B1, at)),
       "not_found",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CLOSE_CODE, endFrame, readMessage } from "../src/device/frames.ts";
 import { GRACE_MS, Grace, Heartbeat, PING_INTERVAL_MS } from "../src/device/liveness.ts";
+import { StreamEvents } from "../src/device/streams.ts";
 import { fakeTimers } from "./fake-timers.ts";
 
 // The device connection's pieces that do not need a socket (5.10 "连接", 5.5): reading a
@@ -121,5 +122,70 @@ describe("the grace period (5.5)", () => {
     grace.stop();
     clock.advance(GRACE_MS);
     assert.deepEqual(lost, ["a1", "a2"], "stopped: no loss");
+  });
+});
+
+describe("stream events (5.10, 4.14 lost)", () => {
+  // Fails if more events than the limit are in flight, dropped ones are not counted and told
+  // as lost (then the current value), the catch-up goes before there is room for both, or a
+  // stream forgotten is still owed a catch-up.
+  it("past the limit: dropped, then lost and the current value", () => {
+    const out: Record<string, unknown>[] = [];
+    const flush: (() => void)[] = [];
+    const events = new StreamEvents((frame, flushed) => {
+      out.push(frame);
+      flush.push(flushed);
+    }, 2);
+    let value = 0;
+    const s = { id: "s1", current: () => ({ event: "state", stream: "s1", v: value }) };
+    const other = { id: "s2", current: () => ({ event: "state", stream: "s2" }) };
+    for (value = 1; value <= 4; value++) events.emit(s, { event: "state", stream: "s1", v: value });
+    value = 4;
+    events.emit(other, { event: "state", stream: "s2" });
+    assert.deepEqual(
+      out.map((f) => f["v"]),
+      [1, 2],
+    );
+    (flush.shift() as () => void)();
+    assert.equal(out.length, 2, "room for one only: no catch-up yet");
+    events.emit(s, { event: "state", stream: "s1", v: 5 });
+    value = 5;
+    assert.equal(out.length, 2, "while it is behind, its events wait for the catch-up");
+    (flush.shift() as () => void)();
+    assert.deepEqual(out.slice(2), [
+      { event: "lost", stream: "s1", count: 3 },
+      { event: "state", stream: "s1", v: 5 },
+    ]);
+    events.forget(other);
+    (flush.shift() as () => void)();
+    (flush.shift() as () => void)();
+    assert.equal(out.length, 4, "the forgotten stream is owed nothing");
+  });
+});
+
+describe("a stream's end (5.10)", () => {
+  // Fails if a stream that ends while it owes a catch-up ends without lost first (the device
+  // would take its last value as complete), or one that owes nothing gets lost.
+  it("owing a catch-up: lost, then end; owing nothing: end", () => {
+    const out: Record<string, unknown>[] = [];
+    const flush: (() => void)[] = [];
+    const events = new StreamEvents((frame, flushed) => {
+      out.push(frame);
+      flush.push(flushed);
+    }, 2);
+    const s = { id: "s1", current: () => ({ event: "state", stream: "s1" }) };
+    const t = { id: "s2", current: () => ({ event: "state", stream: "s2" }) };
+    events.emit(s, { event: "state", stream: "s1" });
+    events.emit(s, { event: "state", stream: "s1" });
+    events.emit(s, { event: "state", stream: "s1" });
+    events.end(s, { event: "end", stream: "s1", reason: "released" });
+    events.end(t, { event: "end", stream: "s2", reason: "released" });
+    assert.deepEqual(out.slice(2), [
+      { event: "lost", stream: "s1", count: 1 },
+      { event: "end", stream: "s1", reason: "released" },
+      { event: "end", stream: "s2", reason: "released" },
+    ]);
+    for (const f of flush.splice(0)) f();
+    assert.equal(out.length, 5, "ended: owed no catch-up afterwards");
   });
 });
