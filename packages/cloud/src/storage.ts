@@ -319,6 +319,27 @@ const JOIN_KEYS = `
   CREATE INDEX join_keys_by_expiry ON join_keys (expires);
 `;
 
+/**
+ * Notices' sequence numbers (5.10): counted per user, so a device acknowledges up to one
+ * (notice.ack) and drops repeats; the existing ones numbered in the order they were recorded.
+ * `device_notice_cursors.delivered_to` is the seq a device has acknowledged; `notice_counters`
+ * the last seq given per user (never reused, whatever is purged).
+ */
+const NOTICE_SEQ = `
+  ALTER TABLE user_notices ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;
+  UPDATE user_notices SET seq = (
+    SELECT count(*) FROM user_notices AS earlier
+    WHERE earlier.user_id = user_notices.user_id AND earlier.id <= user_notices.id);
+  CREATE UNIQUE INDEX user_notices_by_seq ON user_notices (user_id, seq);
+  CREATE INDEX user_notices_by_time ON user_notices (at);
+  CREATE TABLE notice_counters (
+    user_id TEXT PRIMARY KEY REFERENCES users (id),
+    last    INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO notice_counters (user_id, last)
+    SELECT user_id, max(seq) FROM user_notices GROUP BY user_id;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -328,6 +349,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   DEVICE_TOKENS,
   PROPOSALS,
   JOIN_KEYS,
+  NOTICE_SEQ,
 ];
 
 /**

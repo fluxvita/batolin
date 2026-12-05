@@ -15,6 +15,7 @@ import { AdmissionList, admissionWarning } from "./admission.ts";
 import type { CloudConfig, ProviderConfig } from "./config.ts";
 import { ControlPlane } from "./control/plane.ts";
 import { DeviceAuth } from "./device/auth.ts";
+import { Notices } from "./device/notices.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
 import { ConfirmPages } from "./proposals/confirm-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
@@ -68,6 +69,8 @@ export interface Cloud {
   control: ControlPlane;
   /** Proposals: devices submit them (proposal.submit, proposal.get, proposal.decided). */
   proposals: Proposals;
+  /** Notices for a user's devices: hello's notices, pushing them, notice.ack. */
+  notices: Notices;
   close(): Promise<void>;
 }
 
@@ -133,6 +136,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
+  const notices = new Notices(stores.control, options.now);
   const proposals = new Proposals({
     db: stores.control,
     origin: config.origin,
@@ -231,6 +235,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     try {
       deviceAuth.sweep();
       proposals.sweep();
+      notices.purge();
     } catch (err) {
       log(`sweep: ${String(err)}`);
     }
@@ -244,6 +249,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     deviceAuth,
     control,
     proposals,
+    notices,
     close() {
       clearInterval(sweeping);
       proposals.close();

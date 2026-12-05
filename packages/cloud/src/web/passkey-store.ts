@@ -3,6 +3,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { addNotice } from "../device/notices.ts";
 
 /** How long a WebAuthn challenge may be used for (5.10: initial value 5 minutes). */
 export const CHALLENGE_MS = 5 * 60 * 1000;
@@ -226,12 +227,9 @@ export class PasskeyStore {
 
   // ---- notices for a user's devices (5.10) ----
 
-  /** Records a notice for all of the user's devices; the device connection delivers it. */
+  /** Records a notice for all of the user's devices (notices.ts), for the connection to deliver. */
   notify(userId: string, event: Record<string, unknown> & { event: string }): void {
-    const now = this.now();
-    this.db
-      .prepare("INSERT INTO user_notices (user_id, event, at) VALUES (?, ?, ?)")
-      .run(userId, JSON.stringify({ ...event, at: Math.floor(now / 1000) }), now);
+    addNotice(this.db, userId, event, this.now());
   }
 
   /** The user's notices, oldest first (for the tests and, later, delivery). */
