@@ -6,7 +6,7 @@ import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
 import { connectAdapter, settingsWriter } from "../src/adapters/claude-code/wire.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { bgSession, claudeCodeRig, FakeHost } from "./claude-code-rig.ts";
+import { bgSession, claudeCodeRig, distinctMs, FakeHost } from "./claude-code-rig.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
 import { ok } from "./world.ts";
 
@@ -64,6 +64,7 @@ async function rig(t: TestContext) {
       pid: process.pid,
       scanIntervalMs: 3_600_000,
       fullReportMs: 0,
+      now: distinctMs(),
       pollIntervalMs: 10,
       launchBudgetMs: 10_000,
       backoffMinMs: 10,

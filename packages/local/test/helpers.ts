@@ -78,6 +78,8 @@ export const HELLO = fileURLToPath(new URL("../scripts/hello.ts", import.meta.ur
 
 export interface Result {
   code: number | null;
+  /** The signal that ended it, when one did (code is then null). */
+  signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
 }
@@ -120,10 +122,11 @@ export class Sandbox {
     child.stdout?.on("data", (d: Buffer) => out.push(d));
     child.stderr?.on("data", (d: Buffer) => err.push(d));
     const done = new Promise<Result>((resolve) => {
-      child.on("close", (code) => {
+      child.on("close", (code, signal) => {
         this.children.delete(child);
         resolve({
           code,
+          signal,
           stdout: Buffer.concat(out).toString("utf8"),
           stderr: Buffer.concat(err).toString("utf8"),
         });
@@ -138,7 +141,7 @@ export class Sandbox {
    */
   async hello(): Promise<Record<string, unknown>> {
     const r = await this.spawn(HELLO).done;
-    if (r.code !== 0) throw new Error(`hello exited ${r.code}: ${r.stderr}`);
+    if (r.code !== 0) throw new Error(`hello exited ${r.code ?? r.signal}: ${r.stderr}`);
     return JSON.parse(r.stdout) as Record<string, unknown>;
   }
 
