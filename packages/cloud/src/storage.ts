@@ -236,7 +236,26 @@ const RELAY_PUSHED = `
 `;
 
 export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN, PASSKEYS];
-export const RELAY_MIGRATIONS: readonly string[] = [CREATED, RELAY_QUEUES, RELAY_PUSHED];
+
+/**
+ * When the record of a send goes (5.10): fixed when the relay took the message, the line's
+ * retention from the later of then and the message's `ts`; a later change of the retention does
+ * not move it. Records from before are given the initial 14 days from when they were taken.
+ */
+const RELAY_SEND_EXPIRY = `
+  ALTER TABLE sends ADD COLUMN expires_at TEXT NOT NULL DEFAULT '';
+  UPDATE sends SET expires_at =
+    coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', accepted_at, '+14 days'), accepted_at);
+  DROP INDEX sends_by_time;
+  CREATE INDEX sends_by_expiry ON sends (expires_at);
+`;
+
+export const RELAY_MIGRATIONS: readonly string[] = [
+  CREATED,
+  RELAY_QUEUES,
+  RELAY_PUSHED,
+  RELAY_SEND_EXPIRY,
+];
 
 export interface CloudStores {
   control: DatabaseSync;

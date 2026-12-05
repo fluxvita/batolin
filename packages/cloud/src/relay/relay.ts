@@ -22,7 +22,13 @@ import {
 } from "@batolin/protocol/rules.ts";
 import { parseSubject } from "@batolin/protocol/subjects.ts";
 import { ControlError } from "../control/errors.ts";
-import type { Caller, ControlView, LineSnapshot, NameRecord } from "../control/plane.ts";
+import type {
+  Caller,
+  ControlView,
+  LineSnapshot,
+  NameRecord,
+  ReleasedName,
+} from "../control/plane.ts";
 
 /** Why a message is refused for good (5.10 `msg.send`, `accepted: false`). */
 export type SendRefusal =
@@ -102,8 +108,10 @@ export interface RelayOptions {
 
 /**
  * Where a connection takes its queue (the connection layer): `push` sends one item down;
- * `end` closes the connection when the relay cannot go on with it (a push or a check failed),
- * so that the device reconnects from what it acknowledged and nothing is skipped.
+ * `end` closes the connection: `internal` when the relay cannot go on with it (a push or a
+ * check failed), so that the device reconnects from what it acknowledged and nothing is
+ * skipped; `replaced` when a newer connection of the device took over; `revoked` when the
+ * device was revoked (5.10).
  */
 export interface QueueSink {
   push(e: QueueEvent): void;
@@ -126,6 +134,8 @@ interface Downstream extends Downlink {
   sink: QueueSink;
   /** Pushing starts at `sync.ready` (5.10), not at `hello`. */
   ready: boolean;
+  /** This connection's push loop is running (a newer connection has its own). */
+  pushing: boolean;
   /** The highest sequence number pushed on this connection (or resumed from). */
   pushed: number;
   /** The sequence numbers pushed and not yet acknowledged. */
@@ -148,6 +158,8 @@ interface ItemRow {
 export const INFLIGHT = 256;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A line's retention when the line is no longer there to ask (5.3: 14 days). */
+const DEFAULT_RETENTION_DAYS = 14;
 /** An instance is `<holder>.<local sequence>` (4.14, 5.4). */
 const INSTANCE = /^([1-9]\d*)\.(\d+)$/;
 /** An RFC 3339 date and time. */
@@ -188,6 +200,8 @@ export class Relay {
     this.epoch = o.epoch ?? randomBytes(8).toString("hex");
     this.inflightCap = o.inflight ?? INFLIGHT;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: relay: ${line}\n`));
+    this.view.onReleased((line, released) => this.released(line, released));
+    this.view.onRevoked((device) => this.revoked(device));
   }
 
   // ---- msg.send (5.10 上行) ----
@@ -226,11 +240,25 @@ export class Relay {
         result = refusal(err.reason, err.message);
       }
       const line = typeof p["line"] === "string" ? p["line"] : "";
+      // Kept for the line's retention as it is now (5.10), from the later of when the relay
+      // took it and the time the device gave it, so that a retry within that is still known.
+      const days =
+        (isName(line) ? this.view.snapshot(line)?.retention_days : undefined) ??
+        DEFAULT_RETENTION_DAYS;
+      const ts = typeof p["ts"] === "string" && isRfc3339(p["ts"]) ? Date.parse(p["ts"]) : at;
       this.db
         .prepare(
-          "INSERT INTO sends (sender_device, id, line, result, accepted_at) VALUES (?, ?, ?, ?, ?)",
+          `INSERT INTO sends (sender_device, id, line, result, accepted_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(c.device, id, line, JSON.stringify(result), iso(at));
+        .run(
+          c.device,
+          id,
+          line,
+          JSON.stringify(result),
+          iso(at),
+          iso(Math.max(at, ts) + days * DAY_MS),
+        );
     });
     this.pumpTouched();
     return result;
@@ -376,6 +404,7 @@ export class Relay {
     const current = this.queueId(device);
     const resume =
       at !== null &&
+      this.generation.has(device) &&
       at.id === current &&
       Number.isInteger(at.seq) &&
       at.seq >= 0 &&
@@ -388,8 +417,19 @@ export class Relay {
     } else {
       queue = this.renewQueue(device);
     }
-    const d: Downstream = { device, queue, sink, ready: false, pushed: from, inflight: new Set() };
+    const d: Downstream = {
+      device,
+      queue,
+      sink,
+      ready: false,
+      pushing: false,
+      pushed: from,
+      inflight: new Set(),
+    };
+    const older = this.down.get(device);
     this.down.set(device, d);
+    // The older connection ends with `replaced` (5.10); the connection layer closes it.
+    if (older !== undefined) this.end(older, "replaced");
     return d;
   }
 
@@ -491,6 +531,112 @@ export class Relay {
     this.notify(sender, line, snap, messageId, { kind: "rejected", seat, reason });
   }
 
+  // ---- clearing: released names, revoked devices, expiry (5.10) ----
+
+  /**
+   * Names of a line were released: what the relay holds for them (as they were held: that
+   * device, that holder number or an older one) goes, and each sender is told
+   * (`msg.rejected`, `unregistered`). A later holder of the same name keeps what is its own.
+   */
+  private released(line: string, released: ReleasedName[]): void {
+    const snap = this.view.snapshot(line);
+    this.tx(() => {
+      for (const r of released) {
+        const held = this.db
+          .prepare(
+            `SELECT s.device, s.seq, i.message_id, i.sender_device, i.pushed_version
+             FROM item_seats s JOIN items i ON i.device = s.device AND i.seq = s.seq
+             WHERE s.line = ? AND s.seat = ? AND s.device = ? AND s.holder <= ?`,
+          )
+          .all(line, r.name, r.device, r.holder) as {
+          device: string;
+          seq: number;
+          message_id: string;
+          sender_device: string | null;
+          pushed_version: number | null;
+        }[];
+        for (const h of held) {
+          this.dropSeat(h.device, Number(h.seq), r.name);
+          // One already pushed goes without a notice: the device may have taken it (5.10).
+          if (h.pushed_version !== null) continue;
+          this.rejected(h.sender_device, line, snap, h.message_id, r.name, "unregistered");
+        }
+      }
+    });
+    this.pumpTouched();
+  }
+
+  /** A device was revoked: its queue goes whole, and nothing more is pushed to it (5.10). */
+  private revoked(device: string): void {
+    this.db.prepare("DELETE FROM items WHERE device = ?").run(device);
+    // Its connection ends with `revoked` (5.10).
+    const d = this.down.get(device);
+    if (d !== undefined) this.end(d, "revoked");
+  }
+
+  /**
+   * Expiry (5.10): an item not acknowledged within the line's retention since the relay took
+   * it goes. A `msg.deliver` going tells its sender (`msg.expired`, with the seats it was for);
+   * notices going are silent. Dedup records go once the retention has passed, with the
+   * rejections of their messages. Called by the connection layer on a timer.
+   */
+  sweep(): void {
+    const at = this.now();
+    this.tx(() => {
+      const due = this.db
+        .prepare(
+          `SELECT device, seq, kind, line, message_id, sender_device, payload FROM items
+           WHERE expires_at <= ? ORDER BY device, seq`,
+        )
+        .all(iso(at)) as {
+        device: string;
+        seq: number;
+        kind: string;
+        line: string;
+        message_id: string;
+        sender_device: string | null;
+        payload: string;
+      }[];
+      for (const d of due) {
+        this.db.prepare("DELETE FROM items WHERE device = ? AND seq = ?").run(d.device, d.seq);
+        if (d.kind !== "deliver") continue;
+        // A seat its sender was already told rejected it is not told again as expired.
+        const told = this.db.prepare("SELECT 1 FROM rejects WHERE message_id = ? AND seat = ?");
+        const seats = (JSON.parse(d.payload) as DeliverPayload).to.filter(
+          (seat) => told.get(d.message_id, seat) === undefined,
+        );
+        if (seats.length === 0) continue;
+        this.notify(d.sender_device, d.line, this.view.snapshot(d.line), d.message_id, {
+          kind: "expired",
+          seats,
+        });
+      }
+      this.db.prepare("DELETE FROM sends WHERE expires_at <= ?").run(iso(at));
+      this.db.prepare("DELETE FROM rejects WHERE message_id NOT IN (SELECT id FROM sends)").run();
+    });
+    this.pumpTouched();
+  }
+
+  /** Drops one seat from a queued `msg.deliver`; the item goes with its last seat. */
+  private dropSeat(device: string, seq: number, seat: string): void {
+    this.db
+      .prepare("DELETE FROM item_seats WHERE device = ? AND seq = ? AND seat = ?")
+      .run(device, seq, seat);
+    const row = this.db
+      .prepare("SELECT payload FROM items WHERE device = ? AND seq = ?")
+      .get(device, seq) as { payload: string } | undefined;
+    if (row === undefined) return;
+    const payload = JSON.parse(row.payload) as DeliverPayload;
+    const to = payload.to.filter((s) => s !== seat);
+    if (to.length === 0) {
+      this.db.prepare("DELETE FROM items WHERE device = ? AND seq = ?").run(device, seq);
+    } else {
+      this.db
+        .prepare("UPDATE items SET payload = ? WHERE device = ? AND seq = ?")
+        .run(JSON.stringify({ ...payload, to }), device, seq);
+    }
+  }
+
   /** The queue id this start gives the device now. */
   private queueId(device: string): string {
     return `${this.epoch}.${this.generation.get(device) ?? 0}`;
@@ -520,7 +666,7 @@ export class Relay {
     const info = this.view.deviceInfo(sender);
     if (info === null || info.revoked) return;
     const at = this.now();
-    const days = snap?.retention_days ?? 14;
+    const days = snap?.retention_days ?? DEFAULT_RETENTION_DAYS;
     const payload = n.kind === "rejected" ? { seat: n.seat, reason: n.reason } : { seats: n.seats };
     this.db
       .prepare(
@@ -562,37 +708,40 @@ export class Relay {
   }
 
   /**
-   * The push loop. An item counts as pushed only once `push` returned: if pushing or checking
-   * it fails, the connection is ended instead (the device reconnects from what it acknowledged),
-   * so a later ack never covers an item the device did not get.
+   * The push loop. If pushing or checking an item fails, the connection is ended rather than
+   * the item skipped (the device reconnects from what it acknowledged), so a later ack never
+   * covers an item the device did not get.
    */
   private pushNext(device: string): void {
     const d = this.down.get(device);
-    if (d === undefined || !d.ready) return;
-    const next = this.db.prepare(
-      `SELECT seq, kind, line, message_id, sender_device, accepted_at, payload, pushed_version
-       FROM items WHERE device = ? AND seq > ? ORDER BY seq LIMIT 1`,
-    );
-    const mark = this.db.prepare(
-      "UPDATE items SET pushed_version = ? WHERE device = ? AND seq = ?",
-    );
+    // A sink calling back into the relay from inside a push (an ack, a reject) does not start
+    // a second loop: the one running goes on with whatever that freed.
+    if (d === undefined || !d.ready || d.pushing) return;
+    d.pushing = true;
     try {
+      const next = this.db.prepare(
+        `SELECT seq, kind, line, message_id, sender_device, accepted_at, payload, pushed_version
+         FROM items WHERE device = ? AND seq > ? ORDER BY seq LIMIT 1`,
+      );
       while (this.down.get(device) === d && d.inflight.size < this.inflightCap) {
         const row = next.get(device, d.pushed) as ItemRow | undefined;
         if (row === undefined) return;
         const seq = Number(row.seq);
         const event = this.eventOf(d, seq, row);
+        // Counted as pushed before the push, so that an ack of it from inside the push is
+        // taken; if the push fails, the connection ends and none of this outlives it.
+        d.pushed = seq;
         if (event !== null) {
-          d.sink.push(event);
           d.inflight.add(seq);
-          if (event.event === "msg.deliver") mark.run(event.line_version, device, seq);
+          d.sink.push(event);
           this.pushedHigh.set(device, Math.max(this.pushedHigh.get(device) ?? 0, seq));
         }
-        d.pushed = seq;
       }
     } catch (err) {
       this.log(`pushing to ${device} failed: ${err instanceof Error ? err.message : String(err)}`);
       this.end(d, "internal");
+    } finally {
+      d.pushing = false;
     }
   }
 
@@ -617,9 +766,15 @@ export class Relay {
     }
     if (row.kind === "deliver") {
       let event: QueueEvent | null = null;
+      // Marked as pushed in the transaction of its check, before the push (5.10): from then on
+      // it goes as it is, the device checking it itself, even if this push fails.
       this.tx(() => {
         const checked = this.recheck(d.device, seq, row);
-        if (checked !== null) event = { event: "msg.deliver", queue: position, ...checked };
+        if (checked === null) return;
+        event = { event: "msg.deliver", queue: position, ...checked };
+        this.db
+          .prepare("UPDATE items SET pushed_version = ? WHERE device = ? AND seq = ?")
+          .run(checked.line_version, d.device, seq);
       });
       return event;
     }

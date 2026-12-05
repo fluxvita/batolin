@@ -125,8 +125,19 @@ export interface ControlView {
   /**
    * Names of a line were released (unregistered, the device left the line or was revoked):
    * what the relay holds for them goes, and their senders are told (5.10, `unregistered`).
+   * Each with the device and holder number it had, so that what is cleared is the old holder's
+   * only, never a later one's.
    */
-  onReleased(listener: (line: string, names: string[]) => void): () => void;
+  onReleased(listener: (line: string, released: ReleasedName[]) => void): () => void;
+  /** A device was revoked: the relay drops its queue (5.10 "设备被吊销之后"). */
+  onRevoked(listener: (device: string) => void): () => void;
+}
+
+/** A released name, as it was held. */
+export interface ReleasedName {
+  name: string;
+  device: string;
+  holder: number;
 }
 
 export interface ControlPlaneOptions {
@@ -181,7 +192,8 @@ export class ControlPlane implements ControlView {
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
-  private readonly releaseListeners = new Set<(line: string, names: string[]) => void>();
+  private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
+  private readonly revokeListeners = new Set<(device: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   private readonly follows = new Set<Follow>();
@@ -275,7 +287,7 @@ export class ControlPlane implements ControlView {
    */
   setDeviceLines(device: string, lines: string[]): void {
     const wanted = [...new Set(lines)];
-    const released: { line: string; names: string[]; version: number }[] = [];
+    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
     let before: string[] = [];
     let after: string[] = [];
     this.tx(() => {
@@ -315,7 +327,7 @@ export class ControlPlane implements ControlView {
    * line. Refusing it afterwards (renewal, a new registration) is authentication's.
    */
   revokeDevice(device: string): void {
-    const released: { line: string; names: string[]; version: number }[] = [];
+    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
     this.tx(() => {
       this.device(device);
       // Every line it holds a name on, whether or not it still takes part in it.
@@ -334,6 +346,9 @@ export class ControlPlane implements ControlView {
     });
     for (const r of released) this.changed(r.line, r.version, r.names);
     this.endFollowsOf(device, [], "revoked");
+    for (const l of [...this.revokeListeners]) {
+      this.guard(`a revoked listener (${device})`, () => l(device));
+    }
   }
 
   /**
@@ -420,6 +435,7 @@ export class ControlPlane implements ControlView {
     }
     if (!isName(p.name)) throw new ControlError("bad_request", "name must be a name");
     let version = 0;
+    const gone: ReleasedName[] = [];
     this.tx(() => {
       this.joinedRules(c, p.line);
       const held = this.db
@@ -428,10 +444,10 @@ export class ControlPlane implements ControlView {
       if (held === undefined || held.device !== c.device || held.kind !== p.kind) {
         throw new ControlError("not_owner", `${p.name} is not this device's ${p.kind}`);
       }
-      this.release(p.line, p.name);
+      gone.push(this.release(p.line, p.name));
       version = this.bump(p.line);
     });
-    this.changed(p.line, version, [p.name]);
+    this.changed(p.line, version, gone);
   }
 
   // ---- the control channel's subscriptions (5.10 sub.add, sub.remove) ----
@@ -659,9 +675,14 @@ export class ControlPlane implements ControlView {
     return () => this.changeListeners.delete(listener);
   }
 
-  onReleased(listener: (line: string, names: string[]) => void): () => void {
+  onReleased(listener: (line: string, released: ReleasedName[]) => void): () => void {
     this.releaseListeners.add(listener);
     return () => this.releaseListeners.delete(listener);
+  }
+
+  onRevoked(listener: (device: string) => void): () => void {
+    this.revokeListeners.add(listener);
+    return () => this.revokeListeners.delete(listener);
   }
 
   // ---- helpers ----
@@ -798,21 +819,23 @@ export class ControlPlane implements ControlView {
       : new ControlError("name_taken", `${name} is taken`);
   }
 
-  /** Unregisters one name and its subscriptions (inside a transaction). */
-  private release(line: string, name: string): void {
-    this.db.prepare("DELETE FROM names WHERE line = ? AND name = ?").run(line, name);
+  /** Unregisters one name and its subscriptions (inside a transaction); returns it as held. */
+  private release(line: string, name: string): ReleasedName {
+    const held = this.db
+      .prepare("DELETE FROM names WHERE line = ? AND name = ? RETURNING device, holder")
+      .get(line, name) as { device: string; holder: number };
     this.db.prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ?").run(line, name);
+    return { name, device: held.device, holder: Number(held.holder) };
   }
 
   /** Unregisters every name of `device` in `line` (inside a transaction); returns them. */
-  private releaseNames(line: string, device: string): string[] {
+  private releaseNames(line: string, device: string): ReleasedName[] {
     const names = (
       this.db
         .prepare("SELECT name FROM names WHERE line = ? AND device = ? ORDER BY name")
         .all(line, device) as { name: string }[]
     ).map((r) => r.name);
-    for (const n of names) this.release(line, n);
-    return names;
+    return names.map((n) => this.release(line, n));
   }
 
   /** The line's version, one more (inside the transaction that changed the line). */
@@ -828,9 +851,9 @@ export class ControlPlane implements ControlView {
    * whatever a listener or a delivery does, so each is on its own: one that throws is logged
    * and the rest are still told, and the caller is not failed for it.
    */
-  private changed(line: string, version: number, released: string[]): void {
+  private changed(line: string, version: number, released: ReleasedName[]): void {
     // A released seat's status goes: its followers see it unknown, then their follow ends.
-    for (const name of released) {
+    for (const { name } of released) {
       this.statuses.delete(statusKey(line, name));
       const gone = unknownStatus(line, name, this.ts());
       for (const f of [...this.follows]) {

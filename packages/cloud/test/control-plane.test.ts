@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { ControlError } from "../src/control/errors.ts";
-import { ControlPlane, type DeviceEvent } from "../src/control/plane.ts";
+import { ControlPlane, type DeviceEvent, type ReleasedName } from "../src/control/plane.ts";
 import { openStores } from "../src/storage.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
@@ -221,7 +221,7 @@ describe("names and their holders (5.0, 5.10 name.register)", () => {
     const r = rig(t);
     team(r);
     const changes: [string, number][] = [];
-    const released: [string, string[]][] = [];
+    const released: [string, ReleasedName[]][] = [];
     // Told after the change is committed: what a listener reads is what was written.
     const inTransaction: boolean[] = [];
     r.cp.onChange((l, v) => {
@@ -242,7 +242,7 @@ describe("names and their holders (5.0, 5.10 name.register)", () => {
     ]);
     r.events.length = 0;
     r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
-    assert.deepEqual(released, [["team", ["dev"]]]);
+    assert.deepEqual(released, [["team", [{ name: "dev", device: "a1", holder: 1 }]]]);
     assert.equal(version(r), v + 1, "unregistering changes the version");
     assert.deepEqual(changes, [
       ["team", v],
@@ -270,7 +270,7 @@ describe("names and their holders (5.0, 5.10 name.register)", () => {
     r.cp.onReleased(() => {
       throw new Error("relay boom");
     });
-    r.cp.onReleased((l, n) => released.push([l, n]));
+    r.cp.onReleased((l, n) => released.push([l, n.map((x) => x.name)]));
     r.cp.onChange(() => {
       throw new Error("change boom");
     });
@@ -383,7 +383,7 @@ describe("lines (5.0, 5.10 line.create, device.lines)", () => {
     r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
     r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "ops" });
     const released: [string, string[]][] = [];
-    r.cp.onReleased((l, n) => released.push([l, n]));
+    r.cp.onReleased((l, n) => released.push([l, n.map((x) => x.name)]));
     const before = version(r) as number;
     r.events.length = 0;
     r.cp.setDeviceLines("a1", []);
@@ -447,8 +447,11 @@ describe("a revoked device (5.10 设备被吊销之后)", () => {
       )
       .run();
     const released: [string, string[]][] = [];
-    r.cp.onReleased((l, n) => released.push([l, n]));
+    r.cp.onReleased((l, n) => released.push([l, n.map((x) => x.name)]));
+    const told: string[] = [];
+    r.cp.onRevoked((d) => told.push(d));
     r.cp.revokeDevice("a1");
+    assert.deepEqual(told, ["a1"], "the relay is told");
     assert.deepEqual(released.sort(), [
       ["old", ["gone"]],
       ["side", ["ops"]],

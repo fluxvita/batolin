@@ -283,14 +283,22 @@ describe("msg.send: the queue limits (4.10, 5.10)", () => {
 });
 
 describe("relay.db's migrations", () => {
-  // Fails if upgrading relay.db loses the records of earlier sends (the table they move to).
-  it("the records of sends survive the upgrade", (t) => {
+  // Fails if upgrading relay.db loses the records of earlier sends (the table they move to) or
+  // queue items, marks an item queued before it as pushed, or leaves an earlier record of a
+  // send without its expiry (the initial 14 days).
+  it("the records of sends and the queues survive the upgrade", (t) => {
     const dir = mkdtempSync(join(tmpdir(), "bl-relay-mig-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const old = openDatabase(join(dir, "relay.db"), { migrations: RELAY_MIGRATIONS.slice(0, 2) });
     old
       .prepare(
-        "INSERT INTO accepted (sender_device, id, line, result, accepted_at) VALUES ('a1', 'X', 'team', '{}', 't')",
+        "INSERT INTO accepted (sender_device, id, line, result, accepted_at) VALUES ('a1', 'X', 'team', '{}', '2026-12-01T00:00:00.000Z')",
+      )
+      .run();
+    old
+      .prepare(
+        `INSERT INTO items (device, seq, kind, line, message_id, sender_device, accepted_at,
+           expires_at, payload) VALUES ('a2', 1, 'deliver', 'team', 'X', 'a1', 't', 't', '{}')`,
       )
       .run();
     old.close();
@@ -298,7 +306,16 @@ describe("relay.db's migrations", () => {
     t.after(() => stores.close());
     assert.deepEqual(
       { ...(stores.relay.prepare("SELECT * FROM sends").get() as object) },
-      { id: "X", sender_device: "a1", line: "team", result: "{}", accepted_at: "t" },
+      {
+        id: "X",
+        sender_device: "a1",
+        line: "team",
+        result: "{}",
+        accepted_at: "2026-12-01T00:00:00.000Z",
+        expires_at: "2026-12-15T00:00:00.000Z",
+      },
     );
+    const item = stores.relay.prepare("SELECT seq, kind, pushed_version FROM items").get();
+    assert.deepEqual({ ...(item as object) }, { seq: 1, kind: "deliver", pushed_version: null });
   });
 });

@@ -221,6 +221,73 @@ describe("acks and reconnects (5.10)", () => {
     assert.equal(fresh.got.length, 3, "disconnected: nothing pushed");
   });
 
+  // Fails if the older connection is not ended as replaced, or a queue id this start never
+  // gave (its generation 0) resumes.
+  it("the older ends as replaced; an id never given does not resume", (t) => {
+    const r = rig(t);
+    sendMany(r, 1);
+    const never = connect(r, { id: "e1.0", seq: 0 });
+    assert.notEqual(never.queue, "e1.0");
+    const newer = connect(r, { id: never.queue, seq: 1 });
+    assert.deepEqual(never.ended, ["replaced"]);
+    assert.deepEqual(newer.ended, []);
+  });
+
+  // Fails if a sink acking from inside its push stalls the queue (the ack taken as past what
+  // was pushed), pushes the same item again, or is pushed to from a second loop inside the
+  // first (pushes nested in pushes: the stack grows with the queue).
+  it("a sink acking from inside its push: everything once, in order", (t) => {
+    for (const [lag, inflight] of [
+      [0, 1],
+      [0, 2],
+      [1, 2],
+    ] as const) {
+      const r = rig(t, { version: 1 }, { inflight });
+      sendMany(r, 4);
+      const seqs: number[] = [];
+      let depth = 0;
+      let deepest = 0;
+      let link: Downlink | null = null;
+      link = r.relay.connect("a2", null, {
+        push(e) {
+          deepest = Math.max(deepest, ++depth);
+          seqs.push(e.queue.seq);
+          // Ack this item, or the one before it.
+          const seq = e.queue.seq - lag;
+          if (link !== null && seq > 0) r.relay.ack(link, { id: e.queue.id, seq });
+          depth--;
+        },
+        end() {},
+      });
+      r.relay.ready(link);
+      assert.deepEqual(seqs, [1, 2, 3, 4], `acking ${lag} behind, ${inflight} in flight`);
+      assert.equal(deepest, 1, "no push inside a push");
+    }
+  });
+
+  // Fails if a newer connection made ready from inside the older's push is not pushed to
+  // (held up by the older's push loop).
+  it("a newer connection made ready inside the older's push: pushed to", (t) => {
+    const r = rig(t);
+    sendMany(r, 2);
+    const fresh: QueueEvent[] = [];
+    let done = false;
+    const old = r.relay.connect("a2", null, {
+      push() {
+        if (done) return;
+        done = true;
+        const link = r.relay.connect("a2", null, { push: (e) => fresh.push(e), end() {} });
+        r.relay.ready(link);
+      },
+      end() {},
+    });
+    r.relay.ready(old);
+    assert.deepEqual(
+      fresh.map((e) => e.queue.seq),
+      [1, 2],
+    );
+  });
+
   // Fails if a connection replaced from inside a push keeps being pushed to.
   it("replaced while pushing: the older stops at once", (t) => {
     const r = rig(t);
@@ -241,7 +308,8 @@ describe("acks and reconnects (5.10)", () => {
 
 describe("a push or a check that fails (5.10: nothing skipped)", () => {
   // Fails if an item whose push failed is skipped on that connection, so that a later ack
-  // removes it unseen: the connection is to end, and the reconnect bring it again.
+  // removes it unseen (the connection is to end, and the reconnect bring it again), or is
+  // checked again then: it was marked as pushed before its push.
   it("a push fails: the connection ends; the item comes again", (t) => {
     const r = rig(t);
     const a2 = connect(r);
@@ -253,10 +321,12 @@ describe("a push or a check that fails (5.10: nothing skipped)", () => {
     r.relay.ack(a2.link, { id: a2.queue, seq: 3 });
     assert.equal(r.items("a2").length, 3, "its ack: dropped");
     const again = connect(r, { id: a2.queue, seq: 0 }, "a2", { ready: false });
-    // Not pushed, so checked when it is: the rules now refuse it.
+    // The first was marked as pushed before its push failed: it goes again as it was (the
+    // device checks it). The others were never pushed, so they are checked: the rules now
+    // refuse them.
     tighten(r);
     r.relay.ready(again.link);
-    assert.deepEqual(again.seqs(), [], "checked: none allowed any more");
+    assert.deepEqual(again.seqs(), [1]);
   });
 
   // Fails if an item whose check before the push failed (the control plane not answering) is
@@ -275,6 +345,7 @@ describe("a push or a check that fails (5.10: nothing skipped)", () => {
       deviceInfo: (d) => cp.deviceInfo(d),
       onChange: (f) => cp.onChange(f),
       onReleased: (f) => cp.onReleased(f),
+      onRevoked: (f) => cp.onRevoked(f),
     });
     const r = rig(t, { version: 1 }, { view: flaky });
     sendMany(r, 2);

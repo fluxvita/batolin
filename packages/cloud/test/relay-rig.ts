@@ -29,7 +29,8 @@ export function rig(
     stores.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const now = () => NOW;
+  let clock = NOW;
+  const now = () => clock;
   let cp = new ControlPlane({ db: stores.control, now, log: () => {} });
   let starts = 0;
   const make = () =>
@@ -55,6 +56,10 @@ export function rig(
   cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });
   cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
   return {
+    /** Moves the clock (both the control plane's and the relay's). */
+    at(ms: number) {
+      clock = ms;
+    },
     get cp() {
       return cp;
     },
