@@ -571,6 +571,18 @@ export class ControlPlane implements ControlView {
     this.read(() => {
       this.joinedRules(c, line);
       this.ownSeat(c, line, seat);
+      // An instance of an earlier holder (a report arriving late) cannot speak for this one.
+      if (status.instance !== null) {
+        const held = this.db
+          .prepare("SELECT holder FROM names WHERE line = ? AND name = ?")
+          .get(line, seat) as { holder: number };
+        if (Number(status.instance.split(".")[0]) !== Number(held.holder)) {
+          throw new ControlError(
+            "bad_request",
+            `instance ${status.instance} is not of the seat's current holder ${held.holder}`,
+          );
+        }
+      }
     });
     this.setStatus(status);
     return null;

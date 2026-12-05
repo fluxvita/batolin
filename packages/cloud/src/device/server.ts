@@ -13,6 +13,8 @@ import { errorReply, okReply } from "@batolin/protocol/wire.ts";
 import { type WebSocket, WebSocketServer } from "ws";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane, DeviceEvent, SeatStatus } from "../control/plane.ts";
+import type { Downlink, QueuePosition, Relay } from "../relay/relay.ts";
+import type { DeviceRefusal } from "./auth.ts";
 import { CLOSE_CODE, type EndCode, endFrame, readMessage } from "./frames.ts";
 import { type Authenticate, DEVICE_PATH } from "./handshake.ts";
 import { Grace, Heartbeat, REAL_TIMERS, type Timers } from "./liveness.ts";
@@ -20,6 +22,8 @@ import { type BufferedStream, STREAM_EVENTS, StreamEvents } from "./streams.ts";
 
 /** At most this many `msg.send` in flight on a connection (5.10 `hello`, initial value). */
 export const INFLIGHT_SENDS = 64;
+/** At most this many requests answered later in flight on a connection (5.10, initial). */
+export const LATER_PER_CONNECTION = 16;
 /** At most this many status.follow open at once on a connection (5.10, initial value). */
 export const FOLLOWS_PER_CONNECTION = 64;
 /** A handshake not upgraded within this is dropped (authentication taking too long). */
@@ -37,6 +41,8 @@ export interface DeviceControl {
   linesOf(device: string): string[];
   /** The device's last connection is gone past the grace period (5.5). */
   deviceLost(device: string): void;
+  /** A device was revoked: every connection of it ends (5.10). */
+  onRevoked?(listener: (device: string) => void): () => void;
 }
 
 /** The control channel's requests (5.10 "控制通道"), as the control plane serves them. */
@@ -52,15 +58,56 @@ export type ControlChannel = Pick<
   | "statusFollow"
 >;
 
+/** The relay's side of a connection (5.10 "中继队列"). */
+export type RelayLink = Pick<Relay, "send" | "connect" | "ready" | "ack" | "reject" | "disconnect">;
+
+/** What authentication does for open connections (A3). */
+export interface ConnectionAuth {
+  /** `auth.renew` (5.10): a new token and proof for the connection's device. */
+  renew(
+    conn: { device: string },
+    params: { access_token: unknown; dpop: unknown },
+  ): Promise<{ ok: true; expiresAt: number } | { ok: false; code: DeviceRefusal }>;
+  /** A user taken off the admission list: the device's connections end with not_admitted. */
+  onEnded(listener: (device: string, code: "not_admitted") => void): () => void;
+  /**
+   * The device's standing now (checked again at hello, since the handshake may be a while
+   * before): `{user}`, or why it may not connect, or null for no such device.
+   */
+  standing(device: string, options: { offline: false }): { user: string } | DeviceRefusal | null;
+}
+
+/** Proposals a device submits (5.10 proposal.submit, proposal.get, proposal.decided). */
+export interface DeviceProposals {
+  submit(device: string, jws: unknown): Promise<unknown>;
+  state(device: string, proposalId: unknown): Promise<unknown>;
+  onDecided(
+    listener: (
+      device: string,
+      proposalId: string,
+      decided: { state: string; reason?: string },
+    ) => void,
+  ): () => void;
+}
+
+/** 5.10: `auth_expiring` this long before the access token expires. */
+export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
+
 export interface DeviceServerOptions {
   authenticate: Authenticate;
+  auth?: ConnectionAuth;
+  proposals?: DeviceProposals;
   control: DeviceControl;
+  /** The relay; without it, msg.* requests are unknown. */
+  relay?: RelayLink;
   /** The control channel; without it, requests after hello are unknown. */
   channel?: ControlChannel;
   /** At most this many stream events in flight per connection (5.10: 256). */
   streamEvents?: number;
   /** At most this many status.follow open at once on a connection (5.10: 64). */
   followsPerConnection?: number;
+  /** At most this many requests answered later in flight on a connection (5.10: 16). */
+  laterPerConnection?: number;
   /** The notices kept for the device while it was offline (the `hello` reply's `notices`). */
   notices?: (device: string) => unknown[];
   now?: () => number;
@@ -92,6 +139,12 @@ interface Conn extends DeviceConnection {
   ended: boolean;
   /** Ends it if hello has not come by then. */
   helloTimer: unknown;
+  /** Its requests answered later (auth.renew, proposal.*) still in flight. */
+  later: number;
+  /** The timers of its token: auth_expiring, then the end. */
+  tokenTimers: unknown[];
+  /** Its connection as the relay knows it, once hello was accepted. */
+  link: Downlink | null;
   /** Its open streams (status.follow), by the id of the request that opened them. */
   streams: Map<string, Follow>;
   events: StreamEvents;
@@ -134,7 +187,25 @@ export class DeviceServer {
       perMessageDeflate: false,
     });
     this.grace = new Grace(this.timers, (device) => this.lost(device), o.graceMs);
+    // Every connection of the device ends, not only the one past hello: one still waiting for
+    // its hello must not slip through (the admission list and revocation are boundaries).
+    const off = (unsubscribe: (() => unknown) | undefined) => {
+      if (unsubscribe !== undefined) this.unsubscribers.push(unsubscribe);
+    };
+    off(o.auth?.onEnded((device, code) => this.endAll(device, code)));
+    off(o.control.onRevoked?.((device) => this.endAll(device, "revoked")));
+    off(
+      o.proposals?.onDecided((device, proposalId, decided) => {
+        const c = this.current.get(device);
+        if (c !== undefined) {
+          this.send(c, { event: "proposal.decided", proposal_id: proposalId, ...decided });
+        }
+      }),
+    );
   }
+
+  /** What close() unsubscribes from. */
+  private readonly unsubscribers: (() => unknown)[] = [];
 
   /** Takes `/v1/device` upgrades on `server`; other upgrades are refused. */
   attach(server: Server): void {
@@ -158,6 +229,7 @@ export class DeviceServer {
   /** Ends every connection and stops the timers. */
   close(): void {
     this.detachServer();
+    for (const u of this.unsubscribers.splice(0)) u();
     for (const c of [...this.all]) this.end(c, "internal", "the cloud is stopping");
     this.grace.stop();
     this.wss.close();
@@ -229,6 +301,9 @@ export class DeviceServer {
         () => this.end(c, "bad_request", "no hello in time"),
         this.o.helloTimeoutMs ?? HELLO_TIMEOUT_MS,
       ),
+      link: null,
+      tokenTimers: [],
+      later: 0,
       streams: new Map(),
       events: new StreamEvents(
         // Under the same bound as every other frame: a reader too far behind is dropped.
@@ -245,6 +320,7 @@ export class DeviceServer {
     this.all.add(c);
     this.waiting.set(device, (this.waiting.get(device) ?? 0) + 1);
     c.heartbeat.start();
+    this.token(c);
     ws.on("pong", () => c.heartbeat.pong());
     ws.on("message", (data, isBinary) => this.message(c, data as Buffer, isBinary));
     ws.on("error", (err) => this.log(`connection of ${device}: ${err.message}`));
@@ -280,6 +356,7 @@ export class DeviceServer {
    * cloud's time, the limits, the lines and the notices kept for it.
    */
   private hello(c: Conn, frame: Record<string, unknown>): void {
+    let at: QueuePosition | null = null;
     try {
       if (frame["op"] !== "hello")
         throw new ProtocolError("bad_request", "the first frame is hello");
@@ -314,25 +391,54 @@ export class DeviceServer {
       ) {
         throw new ProtocolError("bad_request", "queue must be {id, seq} or null");
       }
+      at = queue as QueuePosition | null;
     } catch (err) {
       const e = err as ProtocolError;
       this.send(c, errorReply(null, e.body()));
       this.end(c, null, "");
       return;
     }
-    // What the reply needs, before taking over: a failure here ends only this connection.
-    let lines: string[];
-    let notices: unknown[];
+    // What hello needs, before taking over: a failure here ends only this connection. The
+    // device's standing first (revoked or taken off the admission list since its handshake, it
+    // does not get in), then what the reply carries.
+    let standing: ReturnType<ConnectionAuth["standing"]> | undefined;
+    let lines: string[] = [];
+    let notices: unknown[] = [];
     try {
-      lines = this.o.control.linesOf(c.device);
-      notices = this.o.notices?.(c.device) ?? [];
+      standing = this.o.auth?.standing(c.device, { offline: false });
+      if (standing !== null && typeof standing !== "string") {
+        lines = this.o.control.linesOf(c.device);
+        notices = this.o.notices?.(c.device) ?? [];
+      }
     } catch (err) {
       this.log(`hello of ${c.device} failed: ${String(err)}`);
       this.end(c, "internal", "internal error");
       return;
     }
-    this.timers.clearTimeout(c.helloTimer);
+    if (standing === null || typeof standing === "string") {
+      const code = standing ?? "bad_credential";
+      this.end(c, code, ENDS[code] ?? code);
+      return;
+    }
+    // The older connection, if any, as it is now: the relay ends it (replaced) when the new one
+    // is connected below, and each replacement is recorded (5.10).
     const older = this.current.get(c.device);
+    // The relay's queue for it (pushed from its sync.ready on, 5.10), before taking over: a
+    // failure here ends only this connection.
+    let link: Downlink | null;
+    try {
+      link =
+        this.o.relay?.connect(c.device, at, {
+          push: (e) => this.send(c, e),
+          end: (reason) => this.end(c, reason as EndCode, ENDS[reason] ?? reason),
+        }) ?? null;
+    } catch (err) {
+      this.log(`connecting the queue of ${c.device} failed: ${String(err)}`);
+      this.end(c, "internal", "internal error");
+      return;
+    }
+    c.link = link;
+    this.timers.clearTimeout(c.helloTimer);
     this.current.set(c.device, c);
     this.unwait(c);
     c.ready = true;
@@ -352,6 +458,15 @@ export class DeviceServer {
       lines,
       notices,
     });
+    // Its token's timers, auth_expiring among them now that the reply is out.
+    this.token(c);
+  }
+
+  /** Ends every connection of the device, past its hello or not. */
+  private endAll(device: string, code: EndCode): void {
+    for (const c of [...this.all]) {
+      if (c.device === device) this.end(c, code, ENDS[code] ?? code);
+    }
   }
 
   /**
@@ -387,17 +502,39 @@ export class DeviceServer {
       );
       return;
     }
-    try {
-      this.send(c, okReply(id, this.answer(c, id, frame)));
-    } catch (err) {
-      if (err instanceof ControlError || err instanceof ProtocolError) {
-        this.send(c, errorReply(id, err.body() as never));
-        return;
-      }
-      this.log(`${String(frame["op"])} from ${c.device} failed: ${(err as Error).stack ?? err}`);
-      this.send(c, errorReply(id, { code: "internal", message: "internal error" }));
+    // Requests answered later (not msg.send): at most so many in flight (5.10: flow control).
+    // Every request but msg.send counts while it is answered later (5.10).
+    const later = frame["op"] !== "msg.send";
+    if (later && c.later >= (this.o.laterPerConnection ?? LATER_PER_CONNECTION)) {
+      this.send(
+        c,
+        errorReply(id, {
+          code: "limit_reached",
+          message: `at most ${this.o.laterPerConnection ?? LATER_PER_CONNECTION} such requests in flight`,
+        }),
+      );
       return;
     }
+    let answered: unknown;
+    try {
+      answered = this.answer(c, id, frame);
+    } catch (err) {
+      this.failed(c, id, frame, err);
+      return;
+    }
+    if (answered instanceof Promise) {
+      c.later++;
+      answered
+        .finally(() => c.later--)
+        .then(
+          (result) => {
+            if (result !== ANSWERED) this.send(c, okReply(id, result));
+          },
+          (err) => this.failed(c, id, frame, err),
+        );
+      return;
+    }
+    this.send(c, okReply(id, answered));
     // A follow's first value goes after its reply (once).
     const opened = c.streams.get(id)?.opened;
     if (opened !== undefined) {
@@ -406,12 +543,82 @@ export class DeviceServer {
     }
   }
 
+  private failed(c: Conn, id: string, frame: Record<string, unknown>, err: unknown): void {
+    if (err instanceof ControlError || err instanceof ProtocolError) {
+      this.send(c, errorReply(id, err.body() as never));
+      return;
+    }
+    this.log(`${String(frame["op"])} from ${c.device} failed: ${(err as Error).stack ?? err}`);
+    this.send(c, errorReply(id, { code: "internal", message: "internal error" }));
+  }
+
+  /**
+   * The connection's token (5.10): `{"event":"auth_expiring"}` five minutes before it expires;
+   * not renewed by then, the connection ends with token_expired.
+   */
+  private token(c: Conn): void {
+    for (const t of c.tokenTimers) this.timers.clearTimeout(t);
+    const left = c.expiresAt - this.now();
+    c.tokenTimers = [
+      this.timers.setTimeout(
+        () => this.end(c, "token_expired", "the access token expired"),
+        Math.max(0, left),
+      ),
+    ];
+    // auth_expiring only once hello is answered: never before the reply.
+    if (c.ready) {
+      c.tokenTimers.push(
+        this.timers.setTimeout(
+          () => this.send(c, { event: "auth_expiring" }),
+          Math.max(0, left - AUTH_EXPIRING_MS),
+        ),
+      );
+    }
+  }
+
+  /**
+   * `auth.renew` (5.10): authentication checks the new token and proof against the
+   * connection's device; renewed, the token's timers start over; refused, the reply carries
+   * the code and the connection ends.
+   */
+  private async renew(
+    c: Conn,
+    id: string,
+    f: Record<string, unknown>,
+  ): Promise<Record<string, never> | typeof ANSWERED> {
+    const auth = this.o.auth;
+    if (auth === undefined) throw new ProtocolError("unknown_op", 'unknown request "auth.renew"');
+    const r = await auth.renew(
+      { device: c.device },
+      { access_token: f["access_token"], dpop: f["dpop"] },
+    );
+    // The connection may have ended while the renewal was checked: nothing more for it.
+    if (c.ended) return ANSWERED;
+    if (!r.ok) {
+      // The reply first, then the end as 5.10 ends a connection (the code, then 1008).
+      this.send(
+        c,
+        errorReply(id, { code: r.code as never, message: "the access token was not renewed" }),
+      );
+      this.end(c, r.code, "the access token was not renewed");
+      return ANSWERED;
+    }
+    c.expiresAt = r.expiresAt;
+    this.token(c);
+    return {};
+  }
+
   private answer(c: Conn, id: string, f: Record<string, unknown>): unknown {
     const op = f["op"];
-    const ch = this.o.channel;
+    // The control channel's requests need the control plane; without it they are unknown.
+    const ch = (): ControlChannel => {
+      if (this.o.channel === undefined) {
+        throw new ProtocolError("unknown_op", `unknown request ${quoted(op)}`);
+      }
+      return this.o.channel;
+    };
     const caller = { device: c.device, user: c.user };
     if (op === "hello") throw new ProtocolError("bad_request", "hello is only the first frame");
-    if (ch === undefined) throw new ProtocolError("unknown_op", `unknown request ${quoted(op)}`);
     // Parameters go to the control plane as sent: it checks each of them (bad_request).
     const p = f as never;
     switch (op) {
@@ -425,31 +632,42 @@ export class DeviceServer {
         if (next !== undefined && typeof next !== "string") {
           throw new ProtocolError("bad_request", "next must be a string");
         }
-        return ch.syncPull(caller, {
+        return ch().syncPull(caller, {
           ...(lines === undefined ? {} : { lines: lines as string[] }),
           ...(next === undefined ? {} : { next }),
         });
       }
       case "sync.ready":
-        // What the relay holds for the device is pushed from here on (wired with the relay).
+        // What the relay holds for the device is pushed from here on (5.10).
+        if (c.link !== null) this.o.relay?.ready(c.link);
         return {};
+      case "msg.send":
+      case "msg.ack":
+      case "msg.reject":
+        return this.queue(c, caller, op, f);
+      case "auth.renew":
+        return this.renew(c, id, f);
+      case "proposal.submit":
+        return this.proposals(op).submit(c.device, f["proposal"]);
+      case "proposal.get":
+        return this.proposals(op).state(c.device, f["proposal_id"]);
       case "name.register":
-        return ch.nameRegister(caller, p);
+        return ch().nameRegister(caller, p);
       case "name.unregister":
-        ch.nameUnregister(caller, p);
+        ch().nameUnregister(caller, p);
         return {};
       case "sub.add":
-        return ch.subAdd(caller, p);
+        return ch().subAdd(caller, p);
       case "sub.remove":
-        ch.subRemove(caller, p);
+        ch().subRemove(caller, p);
         return {};
       case "status.report":
-        ch.statusReport(caller, f);
+        ch().statusReport(caller, f);
         return {};
       case "status.get":
-        return ch.statusGet(caller, p);
+        return ch().statusGet(caller, p);
       case "status.follow":
-        return this.follow(c, id, ch, caller, p);
+        return this.follow(c, id, ch(), caller, p);
       case "stream.close": {
         const target = typeof f["stream"] === "string" ? c.streams.get(f["stream"]) : undefined;
         if (target === undefined) {
@@ -519,6 +737,51 @@ export class DeviceServer {
     return {};
   }
 
+  /**
+   * The relay's requests (5.10 "中继队列"). msg.send is answered as the relay decides it, at
+   * once, so no more than one is in flight on a connection here (inflight_sends is never
+   * reached).
+   */
+  private queue(
+    c: Conn,
+    caller: { device: string; user: string },
+    op: "msg.send" | "msg.ack" | "msg.reject",
+    f: Record<string, unknown>,
+  ): unknown {
+    const relay = this.o.relay;
+    if (relay === undefined || c.link === null) {
+      throw new ProtocolError("unknown_op", `unknown request ${quoted(op)}`);
+    }
+    if (op === "msg.send") return relay.send(caller, f["envelope"]);
+    if (op === "msg.reject") {
+      relay.reject(c.link, {
+        message_id: f["message_id"],
+        seat: f["seat"],
+        reason: f["reason"],
+      });
+      return {};
+    }
+    const q = f["queue"] as Record<string, unknown> | undefined;
+    if (
+      typeof q !== "object" ||
+      q === null ||
+      typeof q["id"] !== "string" ||
+      !Number.isInteger(q["seq"]) ||
+      (q["seq"] as number) < 0
+    ) {
+      throw new ProtocolError("bad_request", "queue must be {id, seq}");
+    }
+    relay.ack(c.link, { id: q["id"], seq: q["seq"] as number });
+    return {};
+  }
+
+  private proposals(op: string): DeviceProposals {
+    if (this.o.proposals === undefined) {
+      throw new ProtocolError("unknown_op", `unknown request ${quoted(op)}`);
+    }
+    return this.o.proposals;
+  }
+
   private closeFollow(c: Conn, f: Follow): void {
     c.streams.delete(f.id);
     c.events.forget(f);
@@ -565,7 +828,9 @@ export class DeviceServer {
   private detach(c: Conn): void {
     c.heartbeat.stop();
     this.timers.clearTimeout(c.helloTimer);
+    for (const t of c.tokenTimers) this.timers.clearTimeout(t);
     for (const f of [...c.streams.values()]) this.closeFollow(c, f);
+    if (c.link !== null) this.o.relay?.disconnect(c.link);
     if (!this.all.delete(c)) return;
     if (!c.ready) this.unwait(c);
     if (this.current.get(c.device) === c) {
@@ -639,6 +904,20 @@ function quoted(value: unknown): string {
   const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
   return JSON.stringify(text.length > 64 ? `${text.slice(0, 64)}…` : text);
 }
+
+/** A request whose reply was already sent by its handler. */
+const ANSWERED = Symbol("answered");
+
+/** What a connection is told when the relay ends it. */
+const ENDS: Record<string, string> = {
+  replaced: "a newer connection of this device took over",
+  revoked: "this device is revoked",
+  not_admitted: "this device's user is not admitted",
+  internal: "the relay could not go on with this connection; reconnect",
+  bad_credential: "this device's credential is not valid",
+  token_expired: "the access token expired",
+  reregister_required: "this device must register again",
+};
 
 /** Refuses an upgrade with a plain HTTP reply and closes the socket. */
 function reject(

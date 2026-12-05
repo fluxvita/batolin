@@ -16,10 +16,12 @@ import type { CloudConfig, ProviderConfig } from "./config.ts";
 import { ControlPlane } from "./control/plane.ts";
 import { DeviceAuth } from "./device/auth.ts";
 import { Notices } from "./device/notices.ts";
+import { DeviceServer } from "./device/server.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
 import { ConfirmPages } from "./proposals/confirm-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
 import { StartPages } from "./proposals/start-pages.ts";
+import { Relay } from "./relay/relay.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { securityHeaders } from "./web/http.ts";
@@ -89,6 +91,8 @@ export interface CloudOptions {
   providerTimeoutMs?: number;
   /** Tests only: GitHub's or Feishu's endpoints by provider id, in place of the real ones. */
   endpoints?: ReadonlyMap<string, Endpoints>;
+  /** Tests only: how often the sweeps run (default ADMISSION_SWEEP_MS). */
+  sweepMs?: number;
 }
 
 /**
@@ -130,10 +134,12 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const tokens = new TokenEndpoint(deviceAuth, options.now);
-  // Events to devices are the connection layer's to deliver; it is not here yet.
+  // Events to devices go through the connection layer, made below once the server is.
+  let devices: DeviceServer | null = null;
   const control = new ControlPlane({
     db: stores.control,
     log,
+    toDevice: (device, event) => devices?.deliver(device, event),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const notices = new Notices(stores.control, options.now);
@@ -193,6 +199,26 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
+  const relay = new Relay({
+    db: stores.relay,
+    view: control,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  devices = new DeviceServer({
+    authenticate: (req) => deviceAuth.authenticate(req),
+    auth: deviceAuth,
+    proposals: {
+      submit: (device, jws) => proposals.submitProposal(device, jws),
+      state: async (device, id) => proposals.proposalState(device, id),
+      onDecided: (listener) => proposals.onDecided(listener),
+    },
+    control,
+    channel: control,
+    relay,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
   const server = createServer((req, res) => {
     void handle(req, res, token, [
       (q, r) => pages.handle(q, r),
@@ -218,6 +244,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       `cannot listen on ${config.host}:${config.port}: ${(err as Error).message}`,
     );
   }
+  devices.attach(server);
   const port = (server.address() as AddressInfo).port;
   try {
     const addr = { pid: process.pid, host: config.host, port, token };
@@ -232,14 +259,21 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   // Devices whose user left the admission list end their connections (5.10), soon after an edit;
   // proposals past their time are recorded as expired and their devices told, old ones go.
   const sweeping = setInterval(() => {
-    try {
-      deviceAuth.sweep();
-      proposals.sweep();
-      notices.purge();
-    } catch (err) {
-      log(`sweep: ${String(err)}`);
+    // Each on its own: one failing does not keep the others from running.
+    const sweeps: [string, () => void][] = [
+      ["devices", () => deviceAuth.sweep()],
+      ["proposals", () => proposals.sweep()],
+      ["notices", () => notices.purge()],
+      ["relay", () => relay.sweep()],
+    ];
+    for (const [name, sweep] of sweeps) {
+      try {
+        sweep();
+      } catch (err) {
+        log(`sweep (${name}): ${String(err)}`);
+      }
     }
-  }, ADMISSION_SWEEP_MS);
+  }, options.sweepMs ?? ADMISSION_SWEEP_MS);
   sweeping.unref();
   let closing: Promise<void> | null = null;
   return {
@@ -253,6 +287,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     close() {
       clearInterval(sweeping);
       proposals.close();
+      devices?.close();
       closing ??= new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

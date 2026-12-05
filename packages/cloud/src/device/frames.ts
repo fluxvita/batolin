@@ -12,7 +12,13 @@ import { LIMITS } from "@batolin/protocol/limits.ts";
 export const CLOSE_CODE = 1008;
 
 /** Why the cloud ends a connection (5.10): an error code, or one of the connection's own. */
-export type EndCode = ErrorCode | "replaced" | "revoked" | "not_admitted" | "token_expired";
+export type EndCode =
+  | ErrorCode
+  | "replaced"
+  | "revoked"
+  | "not_admitted"
+  | "token_expired"
+  | "reregister_required";
 
 /** A message as it came off the connection, read. */
 export type Incoming =

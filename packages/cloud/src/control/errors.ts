@@ -12,6 +12,11 @@ export const CONTROL_ERROR_CODES = [
   "not_owner",
   "snapshot_changed",
   "line_taken",
+  "token_expired",
+  "revoked",
+  "reregister_required",
+  "not_admitted",
+  "replaced",
 ] as const;
 export type ControlErrorCode = ErrorCode | (typeof CONTROL_ERROR_CODES)[number];
 

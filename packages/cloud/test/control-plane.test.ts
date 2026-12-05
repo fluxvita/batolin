@@ -900,6 +900,29 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     assert.deepEqual(again, ["revoked"]);
   });
 
+  // Fails if a report whose instance is of another holder of the seat than the current one is
+  // taken (an earlier holder's report arriving late would speak for the new one, 5.10).
+  it("the instance of the current holder only", (t) => {
+    const r = seated(t);
+    const at = { line: "team", seat: "dev" };
+    assert.equal(
+      code(() => r.cp.statusReport(A1, report({ instance: "2.1" }))),
+      "bad_request",
+    );
+    r.cp.statusReport(A1, report());
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.equal(
+      code(() => r.cp.statusReport(A1, report({ instance: "1.7" }))),
+      "bad_request",
+      "registered again: the old holder's instance is refused",
+    );
+    r.cp.statusReport(A1, report({ instance: "2.1" }));
+    assert.equal(r.cp.statusGet(A2, at).instance, "2.1");
+    r.cp.statusReport(A1, report({ instance: null }));
+    assert.equal(r.cp.statusGet(A2, at).instance, null, "no instance: nothing to compare");
+  });
+
   // Fails if a status outlives a restart of the cloud (5.10: in memory only).
   it("not kept: unknown after a restart", (t) => {
     const r = seated(t);
