@@ -168,8 +168,29 @@ const RELAY_QUEUES = `
   ) STRICT;
 `;
 
+/**
+ * What an item was pushed as (5.10): an item pushed once is pushed again as it was, not checked
+ * again, so it is marked with the line version it was pushed at (null: never pushed); kept
+ * across restarts. And the record of each msg.send's reply, by message id (it holds refusals
+ * too), replacing the earlier table with a redundant key.
+ */
+const RELAY_PUSHED = `
+  ALTER TABLE items ADD COLUMN pushed_version INTEGER;
+  CREATE TABLE sends (
+    id            TEXT PRIMARY KEY,
+    sender_device TEXT NOT NULL,
+    line          TEXT NOT NULL,
+    result        TEXT NOT NULL,
+    accepted_at   TEXT NOT NULL
+  ) STRICT;
+  INSERT INTO sends (id, sender_device, line, result, accepted_at)
+    SELECT id, sender_device, line, result, accepted_at FROM accepted;
+  DROP TABLE accepted;
+  CREATE INDEX sends_by_time ON sends (accepted_at);
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN];
-export const RELAY_MIGRATIONS: readonly string[] = [CREATED, RELAY_QUEUES];
+export const RELAY_MIGRATIONS: readonly string[] = [CREATED, RELAY_QUEUES, RELAY_PUSHED];
 
 export interface CloudStores {
   control: DatabaseSync;

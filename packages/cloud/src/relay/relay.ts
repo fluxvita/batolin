@@ -8,12 +8,20 @@
 // name, the holder number, the rules, the users) are boundaries (section 8): a compromised device
 // is held by them. The recipient device checks again; that is a guardrail.
 
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { type MessageFields, messageFields } from "@batolin/protocol/message.ts";
 import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
-import { limitsFor, mayPublishByRules, type Rules, route } from "@batolin/protocol/rules.ts";
+import {
+  deliverable,
+  limitsFor,
+  mayPublishByRules,
+  type Rules,
+  route,
+} from "@batolin/protocol/rules.ts";
 import { parseSubject } from "@batolin/protocol/subjects.ts";
+import { ControlError } from "../control/errors.ts";
 import type { Caller, ControlView, LineSnapshot, NameRecord } from "../control/plane.ts";
 
 /** Why a message is refused for good (5.10 `msg.send`, `accepted: false`). */
@@ -49,11 +57,95 @@ export interface DeliverPayload {
   to: string[];
 }
 
+/** Where a queue item stands: the queue's id and the item's sequence number (5.10). */
+export interface QueuePosition {
+  id: string;
+  seq: number;
+}
+
+/** Why a sender is told its message was not taken (5.10 `msg.rejected`). */
+export type RejectReason = string;
+
+/** What is pushed down to a device (5.10 下行), in its queue's order. */
+export type QueueEvent =
+  | {
+      event: "msg.deliver";
+      queue: QueuePosition;
+      line_version: number;
+      accepted_at: string;
+      to: string[];
+      envelope: Envelope;
+    }
+  | { event: "msg.expired"; queue: QueuePosition; message_id: string; seats: string[] }
+  | {
+      event: "msg.rejected";
+      queue: QueuePosition;
+      message_id: string;
+      seat: string;
+      reason: RejectReason;
+    };
+
 export interface RelayOptions {
   db: DatabaseSync;
   view: ControlView;
   now?: () => number;
+  /**
+   * This start's epoch, from which queue ids are derived (5.10): new at every start, so a
+   * restart, a rebuilt queue or a restore from backup makes every device realign. Random by
+   * default.
+   */
+  epoch?: string;
+  /** At most this many items pushed and not yet acknowledged per device (5.10: 256). */
+  inflight?: number;
+  log?: (line: string) => void;
 }
+
+/**
+ * Where a connection takes its queue (the connection layer): `push` sends one item down;
+ * `end` closes the connection when the relay cannot go on with it (a push or a check failed),
+ * so that the device reconnects from what it acknowledged and nothing is skipped.
+ */
+export interface QueueSink {
+  push(e: QueueEvent): void;
+  end(reason: string): void;
+}
+
+/**
+ * A device's connection as the relay knows it, from `connect`. Acks and rejects come through
+ * it: once it is replaced by a newer connection, or ended, what still arrives on it is dropped
+ * (5.10: frames not yet handled on a replaced connection are dropped).
+ */
+export interface Downlink {
+  readonly device: string;
+  /** The queue id this connection is pushed under. */
+  readonly queue: string;
+}
+
+/** A device connected: where its queue is pushed. */
+interface Downstream extends Downlink {
+  sink: QueueSink;
+  /** Pushing starts at `sync.ready` (5.10), not at `hello`. */
+  ready: boolean;
+  /** The highest sequence number pushed on this connection (or resumed from). */
+  pushed: number;
+  /** The sequence numbers pushed and not yet acknowledged. */
+  inflight: Set<number>;
+}
+
+/** A queue item as read back. */
+interface ItemRow {
+  seq: number;
+  kind: "deliver" | "expired" | "rejected";
+  line: string;
+  message_id: string;
+  sender_device: string | null;
+  accepted_at: string;
+  payload: string;
+  pushed_version: number | null;
+}
+
+/** The initial cap on items in flight per device (5.10). */
+export const INFLIGHT = 256;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** An instance is `<holder>.<local sequence>` (4.14, 5.4). */
@@ -78,11 +170,24 @@ export class Relay {
   private readonly db: DatabaseSync;
   private readonly view: ControlView;
   private readonly now: () => number;
+  private readonly epoch: string;
+  private readonly inflightCap: number;
+  private readonly log: (line: string) => void;
+  /** Each device's queue generation this start: the id is `<epoch>.<n>` (kept in memory). */
+  private readonly generation = new Map<string, number>();
+  private readonly down = new Map<string, Downstream>();
+  /** The highest sequence number pushed under each device's current queue id (in memory). */
+  private readonly pushedHigh = new Map<string, number>();
+  /** Devices given new items in the transaction under way: pushed to after it commits. */
+  private touched = new Set<string>();
 
   constructor(o: RelayOptions) {
     this.db = o.db;
     this.view = o.view;
     this.now = o.now ?? Date.now;
+    this.epoch = o.epoch ?? randomBytes(8).toString("hex");
+    this.inflightCap = o.inflight ?? INFLIGHT;
+    this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: relay: ${line}\n`));
   }
 
   // ---- msg.send (5.10 上行) ----
@@ -102,9 +207,9 @@ export class Relay {
     if (!isCanonicalUlid(id)) return refusal("bad_request", "id must be a ULID in canonical form");
     let result: SendResult = { accepted: false, reason: "bad_request" };
     this.tx(() => {
-      const had = this.db
-        .prepare("SELECT sender_device, result FROM accepted WHERE id = ?")
-        .get(id) as { sender_device: string; result: string } | undefined;
+      const had = this.db.prepare("SELECT sender_device, result FROM sends WHERE id = ?").get(id) as
+        | { sender_device: string; result: string }
+        | undefined;
       if (had !== undefined) {
         result =
           had.sender_device === c.device
@@ -123,10 +228,11 @@ export class Relay {
       const line = typeof p["line"] === "string" ? p["line"] : "";
       this.db
         .prepare(
-          "INSERT INTO accepted (sender_device, id, line, result, accepted_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO sends (sender_device, id, line, result, accepted_at) VALUES (?, ?, ?, ?, ?)",
         )
         .run(c.device, id, line, JSON.stringify(result), iso(at));
     });
+    this.pumpTouched();
     return result;
   }
 
@@ -252,7 +358,356 @@ export class Relay {
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const s of to) seat.run(device, seq, env.line, s.name, s.holder, sender, bytes);
+      this.touched.add(device);
     }
+  }
+
+  // ---- 下行 (5.10): connect, push, ack, msg.reject ----
+
+  /**
+   * A device's connection was accepted (its `hello`), replacing an earlier connection's: its
+   * queue will be pushed to `sink`, once `ready` is called (at its `sync.ready`, 5.10). `at` is
+   * where it last acknowledged: the same queue id and a sequence number not past the highest
+   * pushed under it go on after it, and what it covers counts as acknowledged (as an ack
+   * would); otherwise (another id, past that, or null) the queue gets a new id and is pushed
+   * from its start, the device absorbing what it already has by dedup.
+   */
+  connect(device: string, at: QueuePosition | null, sink: QueueSink): Downlink {
+    const current = this.queueId(device);
+    const resume =
+      at !== null &&
+      at.id === current &&
+      Number.isInteger(at.seq) &&
+      at.seq >= 0 &&
+      at.seq <= (this.pushedHigh.get(device) ?? 0);
+    let queue = current;
+    let from = 0;
+    if (resume) {
+      from = at.seq;
+      this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(device, from);
+    } else {
+      queue = this.renewQueue(device);
+    }
+    const d: Downstream = { device, queue, sink, ready: false, pushed: from, inflight: new Set() };
+    this.down.set(device, d);
+    return d;
+  }
+
+  /** The device sent `sync.ready` on this connection: its queue is pushed from here on. */
+  ready(link: Downlink): void {
+    const d = this.live(link);
+    if (d === null) return;
+    d.ready = true;
+    this.pump(link.device);
+  }
+
+  /** The connection ended: nothing more is pushed on it. A newer one is left alone. */
+  disconnect(link: Downlink): void {
+    if (this.live(link) !== null) this.down.delete(link.device);
+  }
+
+  /**
+   * `msg.ack` on this connection: every item of the queue up to `at.seq` is done and goes. An
+   * ack for another queue id, past what was pushed, or on a connection replaced or ended, is
+   * ignored whole (5.10).
+   */
+  ack(link: Downlink, at: QueuePosition): void {
+    const d = this.live(link);
+    if (d === null || at.id !== d.queue || !Number.isInteger(at.seq) || at.seq > d.pushed) {
+      return;
+    }
+    this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(d.device, at.seq);
+    for (const seq of [...d.inflight]) if (seq <= at.seq) d.inflight.delete(seq);
+    this.pump(d.device);
+  }
+
+  /** The connection behind `link`, if it is still the device's current one. */
+  private live(link: Downlink): Downstream | null {
+    const d = this.down.get(link.device);
+    return d === link ? d : null;
+  }
+
+  /**
+   * `msg.reject` on this connection: the device would not take a message queued for one of its
+   * seats; the sending device is told (`msg.rejected`), once per (message, seat), persisted
+   * before the reply. A seat not the device's: not_owner. A message not queued for that seat on
+   * this device (it expired, or was never for it): ok, and no one is told, so the device's acks
+   * do not stall (5.10). On a connection replaced or ended: dropped.
+   */
+  reject(link: Downlink, p: { message_id: unknown; seat: unknown; reason: unknown }): null {
+    if (!isCanonicalUlid(p.message_id)) {
+      throw new ControlError("bad_request", "message_id must be a ULID in canonical form");
+    }
+    if (!isName(p.seat)) throw new ControlError("bad_request", "seat must be a name");
+    if (typeof p.reason !== "string" || !/^[a-z][a-z_]{0,63}$/.test(p.reason)) {
+      throw new ControlError("bad_request", "reason must be a reason code");
+    }
+    if (this.live(link) === null) return null;
+    const device = link.device;
+    const messageId = p.message_id;
+    const seat = p.seat;
+    const reason = p.reason;
+    this.tx(() => {
+      const known = this.db.prepare("SELECT line FROM sends WHERE id = ?").get(messageId) as
+        | { line: string }
+        | undefined;
+      const snap = known === undefined ? null : this.view.snapshot(known.line);
+      if (snap !== null) {
+        const own = snap.names.find((n) => n.kind === "seat" && n.name === seat);
+        if (own === undefined || own.device !== device) {
+          throw new ControlError("not_owner", `${seat} is not this device's seat`);
+        }
+      }
+      const queued = this.db
+        .prepare(
+          `SELECT i.line, i.sender_device FROM item_seats s
+           JOIN items i ON i.device = s.device AND i.seq = s.seq
+           WHERE s.device = ? AND s.seat = ? AND i.message_id = ? AND i.kind = 'deliver'`,
+        )
+        .get(device, seat, messageId) as { line: string; sender_device: string | null } | undefined;
+      if (queued === undefined) return;
+      this.rejected(queued.sender_device, queued.line, snap, messageId, seat, reason);
+    });
+    this.pumpTouched();
+    return null;
+  }
+
+  /**
+   * Tells the sender a seat did not take its message, once per (message, seat) whichever way
+   * it comes (a device's reject, or the check before a push), inside a transaction (5.10).
+   */
+  private rejected(
+    sender: string | null,
+    line: string,
+    snap: LineSnapshot | null,
+    messageId: string,
+    seat: string,
+    reason: RejectReason,
+  ): void {
+    const fresh = this.db
+      .prepare("INSERT INTO rejects (message_id, seat, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+      .run(messageId, seat, iso(this.now()));
+    if (Number(fresh.changes) === 0) return;
+    this.notify(sender, line, snap, messageId, { kind: "rejected", seat, reason });
+  }
+
+  /** The queue id this start gives the device now. */
+  private queueId(device: string): string {
+    return `${this.epoch}.${this.generation.get(device) ?? 0}`;
+  }
+
+  /** A new queue id for the device: it realigns from the start. */
+  private renewQueue(device: string): string {
+    this.generation.set(device, (this.generation.get(device) ?? 0) + 1);
+    this.pushedHigh.delete(device);
+    return this.queueId(device);
+  }
+
+  /**
+   * Queues a notice for the sending device (inside a transaction): none when there is no such
+   * device or it is revoked (5.10). It goes when the line's retention has passed since.
+   */
+  private notify(
+    sender: string | null,
+    line: string,
+    snap: LineSnapshot | null,
+    messageId: string,
+    n:
+      | { kind: "rejected"; seat: string; reason: RejectReason }
+      | { kind: "expired"; seats: string[] },
+  ): void {
+    if (sender === null) return;
+    const info = this.view.deviceInfo(sender);
+    if (info === null || info.revoked) return;
+    const at = this.now();
+    const days = snap?.retention_days ?? 14;
+    const payload = n.kind === "rejected" ? { seat: n.seat, reason: n.reason } : { seats: n.seats };
+    this.db
+      .prepare(
+        `INSERT INTO items (device, seq, kind, line, message_id, sender_device, accepted_at,
+           expires_at, payload) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      )
+      .run(
+        sender,
+        this.nextSeq(sender),
+        n.kind,
+        line,
+        messageId,
+        iso(at),
+        iso(at + days * DAY_MS),
+        JSON.stringify(payload),
+      );
+    this.touched.add(sender);
+  }
+
+  /** Pushes to every device given new items; one that fails does not hold up the others. */
+  private pumpTouched(): void {
+    for (let n = this.touched.values().next(); !n.done; n = this.touched.values().next()) {
+      this.touched.delete(n.value);
+      this.pushNext(n.value);
+    }
+  }
+
+  /**
+   * Pushes the device's next items while fewer than the cap are in flight. A `msg.deliver` is
+   * checked again first against the line as it is now (5.10: the rules, the recipient name's
+   * device and holder number): seats no longer allowed are dropped from it and their senders
+   * told (`not_allowed`, or `unregistered` for a name no longer the one it was queued for); an
+   * item left with no seat goes.
+   */
+  private pump(device: string): void {
+    this.pushNext(device);
+    // Notices queued by the checks: pushed once this device's turn is over, keeping its order.
+    this.pumpTouched();
+  }
+
+  /**
+   * The push loop. An item counts as pushed only once `push` returned: if pushing or checking
+   * it fails, the connection is ended instead (the device reconnects from what it acknowledged),
+   * so a later ack never covers an item the device did not get.
+   */
+  private pushNext(device: string): void {
+    const d = this.down.get(device);
+    if (d === undefined || !d.ready) return;
+    const next = this.db.prepare(
+      `SELECT seq, kind, line, message_id, sender_device, accepted_at, payload, pushed_version
+       FROM items WHERE device = ? AND seq > ? ORDER BY seq LIMIT 1`,
+    );
+    const mark = this.db.prepare(
+      "UPDATE items SET pushed_version = ? WHERE device = ? AND seq = ?",
+    );
+    try {
+      while (this.down.get(device) === d && d.inflight.size < this.inflightCap) {
+        const row = next.get(device, d.pushed) as ItemRow | undefined;
+        if (row === undefined) return;
+        const seq = Number(row.seq);
+        const event = this.eventOf(d, seq, row);
+        if (event !== null) {
+          d.sink.push(event);
+          d.inflight.add(seq);
+          if (event.event === "msg.deliver") mark.run(event.line_version, device, seq);
+          this.pushedHigh.set(device, Math.max(this.pushedHigh.get(device) ?? 0, seq));
+        }
+        d.pushed = seq;
+      }
+    } catch (err) {
+      this.log(`pushing to ${device} failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.end(d, "internal");
+    }
+  }
+
+  /**
+   * What an item is pushed as; null when the check before the push leaves nothing of it. A
+   * `msg.deliver` pushed before (on any connection, before a restart too) is pushed again as it
+   * was, not checked again (5.10): the device may hold it already with only its ack lost, and
+   * checks it itself (5.3), rejecting it if it does not.
+   */
+  private eventOf(d: Downstream, seq: number, row: ItemRow): QueueEvent | null {
+    const position = { id: d.queue, seq };
+    if (row.kind === "deliver" && row.pushed_version !== null) {
+      const payload = JSON.parse(row.payload) as DeliverPayload;
+      return {
+        event: "msg.deliver",
+        queue: position,
+        line_version: Number(row.pushed_version),
+        accepted_at: row.accepted_at,
+        to: payload.to,
+        envelope: payload.envelope,
+      };
+    }
+    if (row.kind === "deliver") {
+      let event: QueueEvent | null = null;
+      this.tx(() => {
+        const checked = this.recheck(d.device, seq, row);
+        if (checked !== null) event = { event: "msg.deliver", queue: position, ...checked };
+      });
+      return event;
+    }
+    const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    return row.kind === "expired"
+      ? {
+          event: "msg.expired",
+          queue: position,
+          message_id: row.message_id,
+          seats: payload["seats"] as string[],
+        }
+      : {
+          event: "msg.rejected",
+          queue: position,
+          message_id: row.message_id,
+          seat: payload["seat"] as string,
+          reason: payload["reason"] as string,
+        };
+  }
+
+  /** Ends a connection the relay cannot go on with; the connection layer closes it. */
+  private end(d: Downstream, reason: string): void {
+    if (this.down.get(d.device) === d) this.down.delete(d.device);
+    try {
+      d.sink.end(reason);
+    } catch (err) {
+      this.log(`ending ${d.device} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * A `msg.deliver` checked again before it is pushed (inside a transaction): what is left of
+   * it, or null when nothing is (the item is then gone). Users are not checked again: in this
+   * version a recipient name can only pass to another user by being released and registered
+   * again, which the holder number check already catches (look again when step 5 opens
+   * messages across users).
+   */
+  private recheck(
+    device: string,
+    seq: number,
+    row: ItemRow,
+  ): Omit<Extract<QueueEvent, { event: "msg.deliver" }>, "event" | "queue"> | null {
+    const payload = JSON.parse(row.payload) as DeliverPayload;
+    const env = payload.envelope;
+    const snap = this.view.snapshot(row.line);
+    const queued = new Map(
+      (
+        this.db
+          .prepare("SELECT seat, holder FROM item_seats WHERE device = ? AND seq = ?")
+          .all(device, seq) as { seat: string; holder: number }[]
+      ).map((r) => [r.seat, Number(r.holder)]),
+    );
+    const publishOk =
+      snap !== null &&
+      mayPublishByRules(snap.rules, { kind: env.from.kind, name: env.from.name }, env.subject).ok;
+    const keep: string[] = [];
+    for (const seat of payload.to) {
+      const held = snap?.names.find((n) => n.kind === "seat" && n.name === seat);
+      let why: RejectReason | null = null;
+      if (held === undefined || held.device !== device || held.holder !== queued.get(seat)) {
+        why = "unregistered";
+      } else if (!publishOk || !deliverable((snap as LineSnapshot).rules, seat, env.subject)) {
+        why = "not_allowed";
+      }
+      if (why === null) {
+        keep.push(seat);
+        continue;
+      }
+      this.db
+        .prepare("DELETE FROM item_seats WHERE device = ? AND seq = ? AND seat = ?")
+        .run(device, seq, seat);
+      this.rejected(row.sender_device, row.line, snap, row.message_id, seat, why);
+    }
+    if (keep.length === 0) {
+      this.db.prepare("DELETE FROM items WHERE device = ? AND seq = ?").run(device, seq);
+      return null;
+    }
+    if (keep.length !== payload.to.length) {
+      this.db
+        .prepare("UPDATE items SET payload = ? WHERE device = ? AND seq = ?")
+        .run(JSON.stringify({ ...payload, to: keep }), device, seq);
+    }
+    return {
+      line_version: (snap as LineSnapshot).version,
+      accepted_at: row.accepted_at,
+      to: keep,
+      envelope: env,
+    };
   }
 
   /** The device's next sequence number: one past the highest ever given (kept). */

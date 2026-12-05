@@ -2,94 +2,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
+import { openDatabase } from "@batolin/local/src/sqlite.ts";
 import { ulid } from "@batolin/local/src/ulid.ts";
 import { LIMITS } from "@batolin/protocol/limits.ts";
-import { ControlPlane } from "../src/control/plane.ts";
-import { type DeliverPayload, Relay } from "../src/relay/relay.ts";
-import { openStores } from "../src/storage.ts";
+import type { DeliverPayload } from "../src/relay/relay.ts";
+import { openStores, RELAY_MIGRATIONS } from "../src/storage.ts";
+import { A1, A2, B1, env, NOW, reason, rig } from "./relay-rig.ts";
 
 // The relay's msg.send (5.3, 5.10 上行): the envelope's checks, the sender's (taking part,
 // owning the name, the holder number, the rules), the recipients (seat.<x>, a Thread's
 // subscribers, users kept apart), the queue limits, and dedup written with the queue items.
-
-const A1 = { device: "a1", user: "alice" };
-const A2 = { device: "a2", user: "alice" };
-const B1 = { device: "b1", user: "bob" };
-const NOW = Date.parse("2026-12-05T10:00:00.000Z");
-
-/**
- * A control plane and a relay on fresh stores. alice has a1 (seat dev) and a2 (seat ops); bob's
- * b1 (seat bobs) is on the line too, as a collaborator will be (6.1).
- */
-function rig(t: TestContext, rules: object = { version: 1 }) {
-  const dir = mkdtempSync(join(tmpdir(), "bl-relay-"));
-  let stores = openStores(dir);
-  t.after(() => {
-    stores.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const now = () => NOW;
-  let cp = new ControlPlane({ db: stores.control, now, log: () => {} });
-  let relay = new Relay({ db: stores.relay, view: cp, now });
-  cp.addUser("alice");
-  cp.addUser("bob");
-  cp.addDevice({ id: "a1", user: "alice", name: "laptop" });
-  cp.addDevice({ id: "a2", user: "alice", name: "desktop" });
-  cp.addDevice({ id: "b1", user: "bob", name: "bobs" });
-  cp.createLine("alice", { name: "team", rules: JSON.stringify(rules) });
-  cp.setDeviceLines("a1", ["team"]);
-  cp.setDeviceLines("a2", ["team"]);
-  stores.control.prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
-  cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
-  cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });
-  cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
-  return {
-    get cp() {
-      return cp;
-    },
-    get relay() {
-      return relay;
-    },
-    db: () => stores.relay,
-    /** The queue items of `device`, in order. */
-    items(device: string) {
-      return (
-        stores.relay
-          .prepare("SELECT seq, kind, payload FROM items WHERE device = ? ORDER BY seq")
-          .all(device) as { seq: number; kind: string; payload: string }[]
-      ).map((r) => ({ seq: Number(r.seq), kind: r.kind, ...(JSON.parse(r.payload) as object) }));
-    },
-    reopen() {
-      stores.close();
-      stores = openStores(dir);
-      cp = new ControlPlane({ db: stores.control, now, log: () => {} });
-      relay = new Relay({ db: stores.relay, view: cp, now });
-    },
-  };
-}
-
-/** An envelope from a1's seat dev; `over` replaces fields (undefined removes one). */
-function env(over: Record<string, unknown> = {}): Record<string, unknown> {
-  const e: Record<string, unknown> = {
-    id: ulid(NOW),
-    line: "team",
-    ts: "2026-12-05T09:59:00.000Z",
-    subject: "seat.ops",
-    from: { kind: "seat", name: "dev", instance: "1.3" },
-    origin: "session",
-    deliver: "now",
-    reply_to: null,
-    refs: [],
-    body: "hello",
-    sig: null,
-    ...over,
-  };
-  for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
-  return e;
-}
-
-const reason = (r: { accepted: boolean; reason?: string }) => (r.accepted ? "accepted" : r.reason);
 
 describe("msg.send: accepted, once", () => {
   // Fails if an accepted message is not queued for the device holding the seat (with the
@@ -134,7 +57,7 @@ describe("msg.send: accepted, once", () => {
     assert.equal(r.db().isTransaction, false);
     r.db().exec("DROP TRIGGER fail_seat");
     assert.equal(r.items("a2").length, 0);
-    assert.equal(r.db().prepare("SELECT count(*) AS n FROM accepted").get()?.["n"], 0);
+    assert.equal(r.db().prepare("SELECT count(*) AS n FROM sends").get()?.["n"], 0);
     assert.deepEqual(r.relay.send(A1, e), { accepted: true });
     assert.equal(r.items("a2").length, 1);
   });
@@ -356,5 +279,26 @@ describe("msg.send: the queue limits (4.10, 5.10)", () => {
     r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
     const dev2 = { from: { kind: "seat", name: "dev", instance: "2.1" } };
     assert.equal(send(dev2), "accepted", "the new holder of dev has its own share");
+  });
+});
+
+describe("relay.db's migrations", () => {
+  // Fails if upgrading relay.db loses the records of earlier sends (the table they move to).
+  it("the records of sends survive the upgrade", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "bl-relay-mig-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const old = openDatabase(join(dir, "relay.db"), { migrations: RELAY_MIGRATIONS.slice(0, 2) });
+    old
+      .prepare(
+        "INSERT INTO accepted (sender_device, id, line, result, accepted_at) VALUES ('a1', 'X', 'team', '{}', 't')",
+      )
+      .run();
+    old.close();
+    const stores = openStores(dir);
+    t.after(() => stores.close());
+    assert.deepEqual(
+      { ...(stores.relay.prepare("SELECT * FROM sends").get() as object) },
+      { id: "X", sender_device: "a1", line: "team", result: "{}", accepted_at: "t" },
+    );
   });
 });
