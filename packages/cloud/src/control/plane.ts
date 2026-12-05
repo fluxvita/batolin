@@ -10,8 +10,14 @@
 // boundaries (section 8): a compromised device is held by them.
 
 import type { DatabaseSync } from "node:sqlite";
+import { LIMITS } from "@batolin/protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
-import { nameListed, type Rules, validateRules } from "@batolin/protocol/rules.ts";
+import {
+  maySubscribeByRules,
+  nameListed,
+  type Rules,
+  validateRules,
+} from "@batolin/protocol/rules.ts";
 import { ControlError } from "./errors.ts";
 
 /** A device as the connection layer identified it. */
@@ -76,10 +82,37 @@ export interface ControlPlaneOptions {
   db: DatabaseSync;
   /** Delivers an event to a device (the connection layer). */
   toDevice?: (device: string, event: DeviceEvent) => void;
+  /** The largest reply frame (bytes): sync.pull pages to stay under it. Default LIMITS.frame. */
+  frameLimit?: number;
   now?: () => number;
   /** Where a listener's or a delivery's failure is written (stderr by default). */
   log?: (line: string) => void;
 }
+
+/**
+ * One part of a line's snapshot in a sync.pull page (5.10). A line that does not fit in one
+ * page goes on in the next ones, in order, with the same line and version: `rules` only in its
+ * first part; the device appends `names` and `subscriptions`.
+ */
+export interface SnapshotPart {
+  line: string;
+  version: number;
+  retention_days: number;
+  rules?: unknown;
+  names: NameRecord[];
+  subscriptions: SubscriptionRecord[];
+}
+
+/** Where a paged sync.pull goes on (the opaque `next`, decoded). */
+interface PullCursor {
+  /** The lines of this pull with the versions their snapshot was fixed at. */
+  lines: [string, number][];
+  /** Where the next page starts: the line, then the item in its names, then subscriptions. */
+  at: [number, number];
+}
+
+/** Room left in a frame for the reply's own fields (id, ok, result, next). */
+const PAGE_OVERHEAD = 1024;
 
 /**
  * The keys a line's first rules may have (5.10 `line.create`): only ones that tighten. Giving a
@@ -95,6 +128,7 @@ export class ControlPlane implements ControlView {
   private readonly toDevice: (device: string, event: DeviceEvent) => void;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  private readonly frameLimit: number;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, names: string[]) => void>();
 
@@ -103,6 +137,7 @@ export class ControlPlane implements ControlView {
     this.toDevice = o.toDevice ?? (() => {});
     this.now = o.now ?? Date.now;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
+    this.frameLimit = o.frameLimit ?? LIMITS.frame;
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -326,6 +361,136 @@ export class ControlPlane implements ControlView {
     this.changed(p.line, version, [p.name]);
   }
 
+  // ---- the control channel's subscriptions (5.10 sub.add, sub.remove) ----
+
+  /**
+   * `sub.add`: as the local protocol's (4.4, 4.14), for a seat of the caller's device in the
+   * line (not_owner otherwise: the device is the unit of trust, 8.1). Doing it again gives the
+   * same result; a new `fallback` replaces the old.
+   */
+  subAdd(
+    c: Caller,
+    p: { line: string; seat: string; subject: string; fallback?: boolean },
+  ): { seat: string; subject: string; fallback: boolean; static: false } {
+    const fallback = p.fallback ?? false;
+    if (typeof p.subject !== "string")
+      throw new ControlError("bad_request", "subject must be a string");
+    if (typeof fallback !== "boolean") {
+      throw new ControlError("bad_request", "fallback must be a boolean");
+    }
+    let version: number | null = null;
+    this.tx(() => {
+      const rules = this.joinedRules(c, p.line);
+      this.ownSeat(c, p.line, p.seat);
+      const verdict = maySubscribeByRules(rules, p.seat, p.subject);
+      if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
+      const had = this.db
+        .prepare("SELECT fallback FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?")
+        .get(p.line, p.seat, p.subject) as { fallback: number } | undefined;
+      if (had !== undefined && (had.fallback === 1) === fallback) return;
+      this.db
+        .prepare(
+          `INSERT INTO subscriptions (line, seat, pattern, fallback, created) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (line, seat, pattern) DO UPDATE SET fallback = excluded.fallback`,
+        )
+        .run(p.line, p.seat, p.subject, fallback ? 1 : 0, this.ts());
+      version = this.bump(p.line);
+    });
+    if (version !== null) this.changed(p.line, version, []);
+    return { seat: p.seat, subject: p.subject, fallback, static: false };
+  }
+
+  /** `sub.remove`: the seat (the caller device's) no longer subscribes; none to remove is fine. */
+  subRemove(c: Caller, p: { line: string; seat: string; subject: string }): null {
+    if (typeof p.subject !== "string")
+      throw new ControlError("bad_request", "subject must be a string");
+    let version: number | null = null;
+    this.tx(() => {
+      this.joinedRules(c, p.line);
+      this.ownSeat(c, p.line, p.seat);
+      const gone = this.db
+        .prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?")
+        .run(p.line, p.seat, p.subject);
+      if (Number(gone.changes) > 0) version = this.bump(p.line);
+    });
+    if (version !== null) this.changed(p.line, version, []);
+    return null;
+  }
+
+  // ---- sync.pull (5.10) ----
+
+  /**
+   * `sync.pull`: a full snapshot of each line (`lines`, or all the device takes part in), with
+   * what this user sees of it: the rules, and of names and subscriptions only those of the
+   * user's own devices (6.2: another user's are shown only when the owner opens them, not in
+   * step 3). Paged under the frame limit; `next` fixes the versions, and a version that changes
+   * between pages is snapshot_changed (the device pulls again from the start).
+   */
+  syncPull(
+    c: Caller,
+    p: { lines?: string[]; next?: string } = {},
+  ): { snapshots: SnapshotPart[]; next?: string } {
+    // One read transaction: the versions checked are the ones the page is read at.
+    return this.read(() => this.pullNow(c, p));
+  }
+
+  private pullNow(
+    c: Caller,
+    p: { lines?: string[]; next?: string },
+  ): { snapshots: SnapshotPart[]; next?: string } {
+    let cursor: PullCursor;
+    if (p.next !== undefined) {
+      cursor = decodeCursor(p.next);
+      for (const [line, version] of cursor.lines) {
+        this.joinedRules(c, line);
+        if (this.versionOf(line) !== version) {
+          throw new ControlError("snapshot_changed", `${line} changed while it was paged`);
+        }
+      }
+    } else {
+      const lines = p.lines === undefined ? this.linesOf(c.device) : [...new Set(p.lines)];
+      for (const line of lines) this.joinedRules(c, line);
+      cursor = { lines: lines.map((l) => [l, this.versionOf(l)]), at: [0, 0] };
+    }
+    const budget = this.frameLimit - PAGE_OVERHEAD;
+    const out: SnapshotPart[] = [];
+    let size = 2;
+    let [li, item] = cursor.at;
+    for (; li < cursor.lines.length; li++, item = 0) {
+      const [line] = cursor.lines[li] as [string, number];
+      const full = this.visibleSnapshot(c, line);
+      const items: ({ names: NameRecord } | { subscriptions: SubscriptionRecord })[] = [
+        ...full.names.map((n) => ({ names: n })),
+        ...full.subscriptions.map((s) => ({ subscriptions: s })),
+      ];
+      const part: SnapshotPart = {
+        line,
+        version: full.version,
+        retention_days: full.retention_days,
+        ...(item === 0 ? { rules: full.rulesDoc } : {}),
+        names: [],
+        subscriptions: [],
+      };
+      size += byteSize(part) + 1;
+      // Not even the part's head fits after what is in this page: the next page starts here.
+      if (size > budget && out.length > 0) {
+        return { snapshots: out, next: encodeCursor({ lines: cursor.lines, at: [li, item] }) };
+      }
+      out.push(part);
+      for (; item < items.length; item++) {
+        const it = items[item] as { names: NameRecord } | { subscriptions: SubscriptionRecord };
+        const add = byteSize("names" in it ? it.names : it.subscriptions) + 1;
+        if (size + add > budget) {
+          return { snapshots: out, next: encodeCursor({ lines: cursor.lines, at: [li, item] }) };
+        }
+        size += add;
+        if ("names" in it) part.names.push(it.names);
+        else part.subscriptions.push(it.subscriptions);
+      }
+    }
+    return { snapshots: out };
+  }
+
   // ---- ControlView (decision 0009) ----
 
   snapshot(line: string): LineSnapshot | null {
@@ -387,6 +552,47 @@ export class ControlPlane implements ControlView {
         .prepare("SELECT line FROM device_lines WHERE device = ? ORDER BY line")
         .all(device) as { line: string }[]
     ).map((r) => r.line);
+  }
+
+  /** The line's version now. */
+  private versionOf(line: string): number {
+    const r = this.db.prepare("SELECT version FROM lines WHERE name = ?").get(line) as
+      | { version: number }
+      | undefined;
+    return r === undefined ? -1 : Number(r.version);
+  }
+
+  /**
+   * The line as `c`'s user sees it (5.8, 6.2): the rules (as written), and of names and
+   * subscriptions only those of this user's devices.
+   */
+  private visibleSnapshot(c: Caller, line: string): LineSnapshot & { rulesDoc: unknown } {
+    const full = this.snapshotNow(line) as LineSnapshot;
+    const mine = new Set(
+      (
+        this.db
+          .prepare(
+            "SELECT n.name FROM names n JOIN devices d ON d.id = n.device WHERE n.line = ? AND d.user = ?",
+          )
+          .all(line, c.user) as { name: string }[]
+      ).map((r) => r.name),
+    );
+    return {
+      ...full,
+      names: full.names.filter((n) => mine.has(n.name)),
+      subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
+      rulesDoc: JSON.parse(full.rules_text) as unknown,
+    };
+  }
+
+  /** The seat must be the caller device's in the line: not_owner otherwise. */
+  private ownSeat(c: Caller, line: string, seat: string): void {
+    if (!isName(seat)) throw new ControlError("bad_request", "seat must be a name");
+    const held = this.db
+      .prepare("SELECT 1 FROM names WHERE line = ? AND name = ? AND kind = 'seat' AND device = ?")
+      .get(line, seat, c.device);
+    if (held === undefined)
+      throw new ControlError("not_owner", `${seat} is not this device's seat`);
   }
 
   private device(id: string): { user: string; name: string; revoked: boolean } {
@@ -533,4 +739,33 @@ function firstRulesBeyond(text: string): string | null {
     }
   }
   return null;
+}
+
+/** A value's size in a JSON frame, in bytes. */
+function byteSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+function encodeCursor(c: PullCursor): string {
+  return Buffer.from(JSON.stringify(c)).toString("base64url");
+}
+
+/** The `next` a device brought back: bad_request if it is not one this plane gave. */
+function decodeCursor(next: unknown): PullCursor {
+  try {
+    if (typeof next !== "string") throw new Error();
+    const c = JSON.parse(Buffer.from(next, "base64url").toString()) as PullCursor;
+    const ok =
+      Array.isArray(c.lines) &&
+      c.lines.every(
+        (l) => Array.isArray(l) && typeof l[0] === "string" && Number.isInteger(l[1]),
+      ) &&
+      Array.isArray(c.at) &&
+      c.at.length === 2 &&
+      c.at.every((n) => Number.isInteger(n) && n >= 0);
+    if (!ok) throw new Error();
+    return c;
+  } catch {
+    throw new ControlError("bad_request", "next is not one this cloud gave");
+  }
 }

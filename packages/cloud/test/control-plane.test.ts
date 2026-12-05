@@ -12,7 +12,7 @@ import { openStores } from "../src/storage.ts";
 // in, names and their holder numbers, revoking a device, and what the relay reads (0009).
 
 /** A control plane on a fresh control.db: alice with devices a1, a2; bob with b1. */
-function rig(t: TestContext) {
+function rig(t: TestContext, frameLimit?: number) {
   const dir = mkdtempSync(join(tmpdir(), "bl-control-"));
   let stores = openStores(dir);
   t.after(() => {
@@ -34,6 +34,7 @@ function rig(t: TestContext) {
       // Each time asked, a second later.
       now: () => ++clock * 1000,
       log: (line) => logs.push(line),
+      ...(frameLimit === undefined ? {} : { frameLimit }),
     });
   let cp = make(stores.control);
   cp.addUser("alice");
@@ -487,5 +488,199 @@ describe("kept by control.db", () => {
     assert.equal(before?.rules_text, JSON.stringify({ version: 1, names: ["dev"] }));
     r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
     assert.equal(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }).holder, 3);
+  });
+});
+
+describe("subscriptions (5.10 sub.add, sub.remove)", () => {
+  // Fails if a device subscribes or unsubscribes a seat that is not its own, the rules are not
+  // applied, doing it again changes the line's version, or a change is not told.
+  it("only the device's own seats; the rules; again changes nothing", (t) => {
+    const r = rig(t);
+    team(r, { version: 1, seats: [{ match: ["dev"], subscribe: { deny: ["t.secret.>"] } }] });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    const sub = { line: "team", seat: "dev", subject: "t.a.>" };
+    assert.equal(
+      code(() => r.cp.subAdd(A2, sub)),
+      "not_owner",
+    );
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, seat: "nobody" })),
+      "not_owner",
+    );
+    // A source of the device's under that name is not a seat.
+    r.db()
+      .prepare(
+        "INSERT INTO names (line, name, kind, device, holder, registered) VALUES ('team', 'feed', 'source', 'a1', 1, 'x')",
+      )
+      .run();
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, seat: "feed" })),
+      "not_owner",
+    );
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, subject: "t.secret.x" })),
+      "not_allowed",
+    );
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, subject: "nope" })),
+      "bad_request",
+    );
+    const v0 = version(r) as number;
+    r.events.length = 0;
+    assert.deepEqual(r.cp.subAdd(A1, sub), {
+      seat: "dev",
+      subject: "t.a.>",
+      fallback: false,
+      static: false,
+    });
+    assert.equal(version(r), v0 + 1);
+    assert.deepEqual(r.events[0], ["a1", { event: "sync.changed", line: "team", version: v0 + 1 }]);
+    r.cp.subAdd(A1, sub);
+    assert.equal(version(r), v0 + 1, "again: nothing changes");
+    r.cp.subAdd(A1, { ...sub, fallback: true });
+    assert.equal(version(r), v0 + 2, "a new fallback replaces the old");
+    assert.deepEqual(r.cp.snapshot("team")?.subscriptions, [
+      { seat: "dev", subject: "t.a.>", fallback: true },
+    ]);
+    assert.equal(
+      code(() => r.cp.subRemove(A2, sub)),
+      "not_owner",
+    );
+    r.cp.subRemove(A1, sub);
+    assert.equal(version(r), v0 + 3);
+    r.cp.subRemove(A1, sub);
+    assert.equal(version(r), v0 + 3, "none to remove: nothing changes");
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, line: "nowhere" })),
+      "not_joined",
+    );
+  });
+});
+
+describe("sync.pull (5.10)", () => {
+  // Fails if a pull shows another user's names or subscriptions (6.2: not in step 3), leaves
+  // out the rules as written, or pulls a line the device does not take part in.
+  it("what the user sees: its own names and subscriptions, the rules", (t) => {
+    const r = rig(t);
+    const rules = { version: 1, names: ["dev", "ops", "bobs"] };
+    team(r, rules);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "t.a.>" });
+    // bob's device on the line, as a collaborator will be (6.1), with a name and a subscription.
+    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "t.b.>" });
+    const pulled = r.cp.syncPull(A1);
+    assert.equal(pulled.next, undefined);
+    assert.deepEqual(pulled.snapshots, [
+      {
+        line: "team",
+        version: version(r),
+        retention_days: 14,
+        rules,
+        names: [
+          { kind: "seat", name: "dev", device: "a1", holder: 1 },
+          { kind: "seat", name: "ops", device: "a2", holder: 1 },
+        ],
+        subscriptions: [{ seat: "dev", subject: "t.a.>", fallback: false }],
+      },
+    ]);
+    const bobs = r.cp.syncPull(B1).snapshots[0];
+    assert.deepEqual(
+      bobs?.names.map((n) => n.name),
+      ["bobs"],
+    );
+    r.cp.createLine("alice", { name: "side", rules: '{"version": 1}' });
+    assert.equal(
+      code(() => r.cp.syncPull(A1, { lines: ["side"] })),
+      "not_joined",
+    );
+    assert.equal(
+      code(() => r.cp.syncPull(A1, { lines: ["nowhere"] })),
+      "not_joined",
+    );
+  });
+
+  /** team with `n` names of a1's, `dev0`…, each with a subscription. */
+  function many(t: TestContext, n: number, frameLimit: number) {
+    const r = rig(t, frameLimit);
+    team(r);
+    for (let i = 0; i < n; i++) {
+      r.cp.nameRegister(A1, { line: "team", kind: "seat", name: `dev${i}` });
+      r.cp.subAdd(A1, { line: "team", seat: `dev${i}`, subject: `t.d${i}.>` });
+    }
+    r.cp.createLine("alice", { name: "side", rules: '{"version": 1}' });
+    r.cp.setDeviceLines("a1", ["team", "side"]);
+    return r;
+  }
+
+  // Fails if a pull too big for one frame is not paged under it, or the pages do not add up to
+  // the whole (each line's rules once, its names and subscriptions in order, the other line
+  // after it).
+  it("paged under the frame: the pages add up to the whole", (t) => {
+    const whole = many(t, 60, 4 * 1024 * 1024).cp.syncPull(A1).snapshots;
+    const limit = 3000;
+    const r = many(t, 60, limit);
+    const parts: ReturnType<typeof r.cp.syncPull>["snapshots"] = [];
+    let next: string | undefined;
+    let pages = 0;
+    do {
+      const page = r.cp.syncPull(A1, next === undefined ? {} : { next });
+      assert.ok(JSON.stringify(page).length < limit, "under the frame");
+      parts.push(...page.snapshots);
+      next = page.next;
+      pages++;
+    } while (next !== undefined);
+    assert.ok(pages > 2, `paged: ${pages}`);
+    // Put back together: one entry per line, rules from its first part.
+    const joined = new Map<string, (typeof parts)[number]>();
+    for (const p of parts) {
+      const had = joined.get(p.line);
+      if (had === undefined) {
+        joined.set(p.line, { ...p, names: [...p.names], subscriptions: [...p.subscriptions] });
+        continue;
+      }
+      assert.equal("rules" in p, false, "rules only in a line's first part");
+      assert.equal(p.version, had.version);
+      had.names.push(...p.names);
+      had.subscriptions.push(...p.subscriptions);
+    }
+    assert.deepEqual([...joined.values()], whole);
+  });
+
+  // Fails if a change between pages is not snapshot_changed, a line left between pages is
+  // pulled on, or a next not given by the cloud is taken.
+  it("a change between pages: snapshot_changed; a made-up next: bad_request", (t) => {
+    const r = many(t, 60, 3000);
+    const first = r.cp.syncPull(A1);
+    assert.ok(first.next);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "late" });
+    assert.equal(
+      code(() => r.cp.syncPull(A1, { next: first.next as string })),
+      "snapshot_changed",
+    );
+    assert.equal(
+      code(() => r.cp.syncPull(A1, { next: "bm9wZQ" })),
+      "bad_request",
+    );
+    // Left a line of the pull between pages: not_joined, not the rest of it.
+    const again = r.cp.syncPull(A1);
+    r.cp.setDeviceLines("a1", ["team"]);
+    assert.equal(
+      code(() => r.cp.syncPull(A1, { next: again.next as string })),
+      "not_joined",
+    );
+    const shaped = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    for (const bad of [
+      { lines: 1 },
+      { lines: [["team", 1]], at: [0] },
+      { lines: [], at: [-1, 0] },
+    ]) {
+      assert.equal(
+        code(() => r.cp.syncPull(A1, { next: shaped(bad) })),
+        "bad_request",
+      );
+    }
   });
 });
