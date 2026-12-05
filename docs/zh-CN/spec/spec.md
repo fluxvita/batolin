@@ -1498,11 +1498,25 @@ sequenceDiagram
 - 访问令牌能做的事就是 5.1「设备令牌能做的事」那份封闭的白名单（下面「控制通道」逐项对应；「上报运行记录」随 5.8 推迟），此外一律回 `not_allowed`。
 - DPoP 让只拿到令牌、没拿到私钥的一方（日志、代理）用不了令牌，这对他们是边界；能读数据目录的人两样都有，对他们不是（8.1 前提 1）。
 
+**部署配置**
+
+云端的部署配置是一个 JSON 文件，和本机配置（4.15）一样严格校验，不合格时云端不启动。和 5.10 有关的键：
+
+| 键 | 含义 |
+|---|---|
+| `origin` | 云端的地址，必须是 `https://`；WebAuthn 的依赖方标识、`aud`、`htu` 都按它。 |
+| `providers` | 身份提供方的列表，每项 `{id, kind, issuer, client_id, client_secret_env, org_claim}`：`kind` 是 `oidc`、`github`、`feishu` 之一；`issuer` 必须是 `https://`（回环地址例外），GitHub 固定为 `https://github.com`，飞书固定为 `https://open.feishu.cn`；客户端密钥不写进文件，`client_secret_env` 是放它的环境变量名，启动时取不到就不启动；`org_claim` 只用于 `oidc`，是表示组织的声明名。 |
+| `admission` | 准入名单，每项是 `{provider, account}`、`{provider, org}`（GitHub 的组织数字 ID、OIDC 的 `org_claim` 的值）、`{provider, tenant}`（飞书的 `tenant_key`）或 `{email, provider?}`（不写 `provider` 时匹配任何提供方，但只在那个提供方声明邮箱已验证时）。没有这个键时任何能登录的人都能用，启动时警告；写成 `[]` 时谁都登不上，同样警告。 |
+
+- 账号标识：OIDC 是（`iss`，`sub`）；GitHub 是用户的数字 ID；飞书是 `tenant_key:open_id`。
+- 名单改动立即生效：云端每次检查名单时看配置文件有没有变，变了就重读。新内容不合格时，名单按「谁都不在」处理（名单是边界，出错时关上），并大声记进日志，不沿用旧的名单。
+- 因为不在名单上被拒的登录不建用户、不写进存储；拒绝页上显示这个账号的标识，让人可以把它交给部署者加进名单，云端的日志里同样记下。
+
 **人那一侧：网页、登录与确认**
 
 - 人登录走身份提供方的授权码流程，带 PKCE 和 `state`；`state` 绑定登录前设下的浏览器 Cookie，只能用一次，短时过期。OIDC 的提供方另带 `nonce`，并校验 ID 令牌的签名（按提供方的 JWKS）、`iss`、`aud`、`exp`、`nonce`。GitHub、飞书是普通 OAuth，身份取自它们用户接口里不会变的标识（GitHub 的数字 ID，飞书的 `open_id` 加 `tenant_key`）。
 - **准入名单**（5.1）按稳定的标识匹配：账号是（签发方，账号标识）；GitHub 的组织按数字 ID（要 `read:org` 授权，私有的成员关系可能看不到）；飞书的企业按 `tenant_key`；OIDC 的组织按部署配置里写明的声明。邮箱条目只在提供方声明邮箱已验证时才匹配。名单在登录、续期、连接握手、每次使用网页会话时都查。一个用户被移出名单是暂停，不是吊销：他的续期、握手、网页会话都以 `not_admitted` 失败，开着的连接以 `not_admitted` 结束；设备记录、名字、中继队列都保留，加回名单后照常恢复。名单本身的改动立即生效，由云端执行，是边界；按组织、企业匹配的，成员关系取自这个用户最近一次登录时身份提供方给的，离开组织在他下次登录之前不生效（设备续期不需要登录），这一部分是护栏。
-- 登录之后云端给一个网页会话：Cookie 名带 `__Host-` 前缀，`HttpOnly`、`Secure`、`SameSite=Lax`，有效期初值 12 小时。网页会话只用来显示页面和发起确认，本身不能完成任何要人确认的操作。改变状态的请求只用 `POST`，并核对 `Origin` 是云端自己。通行密钥被重置、用户被移出名单时，他的网页会话一并失效。
+- 登录之后云端给一个网页会话：Cookie 名带 `__Host-` 前缀，`HttpOnly`、`Secure`、`SameSite=Lax`，有效期初值 12 小时。网页会话只用来显示页面和发起确认，本身不能完成任何要人确认的操作。改变状态的请求只用 `POST`，并核对 `Origin` 是云端自己。例外是身份提供方的登录回调：它按 OAuth 的做法是一个 `GET`，在这里建立网页会话，靠绑定浏览器 Cookie 的 `state` 保护。登出是 `POST /logout`，结束这个网页会话。通行密钥被重置、用户被移出名单时，他的网页会话一并失效。
 - 页面醒目地显示当前登录的是哪个账号。发起方给的文本（设备名、line 名、规则里的文本）去掉控制字符和改变书写方向的字符，放在和核对码、按钮视觉上分开的框里，当数据显示。
 - 通行密钥用 WebAuthn，依赖方标识是云端的域名。
   - 登记：要求用户验证（`userVerification: required`）；核对 `clientDataJSON.type` 是 `webauthn.create`、挑战和 `origin` 精确匹配、`rpIdHash`、UP 和 UV 标志都在；只接受 `ES256` 和 `RS256` 的公钥；凭据的标识在整个部署里唯一；用 `excludeCredentials` 避免同一把登记两次。按认证器的型号限制（5.1）靠 attestation 里的 AAGUID：没有验证 attestation 时它是自报的，这项限制是护栏。页面显示这把通行密钥会不会同步（BE、BS 标志）：同步到同一台电脑上的正是 5.1「不是边界」的情形。
@@ -1523,7 +1537,7 @@ sequenceDiagram
 
 - `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带新凭据的标识、公钥、AAGUID、BE 和 BS；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
-- `line.create`：line 名在部署里唯一（5.0），已被占用时只说「已被占用」，不说是谁的。第一份规则按 4.15 校验，还不能给某个名字或前缀默认之外的权限：5.0 要求这样的规则同时写明名字归哪台设备登记，而写明它的 `devices` 键（4.15 保留）还没有定义。所以第一份规则只能有 `version`、`names`、`limits`，以及 `seats` 里只写 `match`、`publish.deny`、`subscribe.deny`、`limits` 的项（都只收紧）；有 `sources`、`star`、`subscriptions`、`manage`、`grants`、`devices`，或者 `seats` 里有 `allow`、`caps` 的，提交时拒绝。
+- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按 4.15 校验，还不能给某个名字或前缀默认之外的权限：5.0 要求这样的规则同时写明名字归哪台设备登记，而写明它的 `devices` 键（4.15 保留）还没有定义。所以第一份规则只能有 `version`、`names`、`limits`，以及 `seats` 里只写 `match`、`publish.deny`、`subscribe.deny`、`limits` 的项（都只收紧）；有 `sources`、`star`、`subscriptions`、`manage`、`grants`、`devices`，或者 `seats` 里有 `allow`、`caps` 的，提交时拒绝。因此在 `devices` 定义之前，联网的 line 上没有来源：来源要在规则的 `sources` 里列出才能登记（4.1），`name.register` 的 `kind` 为 `source` 一律回 `not_allowed`。
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
 - **首次信任**（5.1）：还没有通行密钥的用户第一次登录时，在同一个流程里先登记第一把通行密钥，再用它确认 `device.approve`。登记第一把时，提交那一刻这个用户的通行密钥数必须是 0，否则失败（两个并发的流程只有一个成功）。这时还没有已登记的设备，没人收得到通知；页面列出这个用户已有的通行密钥和登记时间，正当的用户回来时据此发现。之后再登记的（`passkey.add`），给这个用户的所有设备推通知。
 - **通行密钥全丢了**（5.1）：管理命令重置后打印一个重置码，至少 128 位，云端只存哈希，绑定这个用户，只能用一次，初值 1 小时过期，输错 5 次（初值）作废。重置后登记第一把通行密钥要身份提供方登录加这个码，不需要待批的设备码。重置时给这个用户的所有设备推 `passkey.reset`；重置后登记的那一把同样推 `passkey.added`，攻击者赢了这个窗口时，设备看得到。
@@ -1549,7 +1563,9 @@ sequenceDiagram
 3. 登记还没登记的名字（本机配置里事先声明、控制面还没有的，5.0）。回 `name_taken` 的，这个名字在本机待发出里的消息按拒收处理，给发件方系统通知。
 4. 提交离线期间排着的 `sub.add`、`sub.remove`（5.0）。`sync.pull` 拿到的订阅表要叠上这些还没提交的改动来用，直到它们提交。
 5. 发 `sync.ready`。中继收到它之前不推 `msg.deliver`。
-6. 按信封的 `ts` 顺序发本机待发出里的消息（`msg.send`）。
+6. 按信封的 `ts` 顺序发本机待发出里的消息（`msg.send`），并对归属本设备的每个席位做一次 `status.report`。
+
+云端只在内存里记席位的状态，不持久化：云端重启后所有席位都是 `unknown`，等持有设备重连后按上面第 6 步重报，和 5.5 设备失联时一样。
 
 **控制通道**
 
@@ -1634,6 +1650,7 @@ sequenceDiagram
 | `not_admitted` | 设备的用户不在准入名单里（暂停），连接结束，之后续期也失败，加回名单后恢复 |
 | `replaced` | 同一台设备的新连接取代了这一条 |
 | `snapshot_changed` | 分页的 `sync.pull` 翻页期间版本变了，从头重拉 |
+| `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
