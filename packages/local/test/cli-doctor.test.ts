@@ -5,7 +5,7 @@
 // is a real connection that declares itself and reports its lists.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -14,6 +14,7 @@ import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
+import { DEVICE_KEY_FILE, deviceKey, readDeviceKey } from "../src/device-key.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { AdapterDeclaration } from "../src/protocol/hello.ts";
@@ -221,3 +222,22 @@ async function online(t: TestContext, home: string, adapter: AdapterDeclaration)
   await link.attach(async () => {});
   return link;
 }
+
+describe("batolin doctor: the device key (5.1)", () => {
+  // Fails if doctor does not report the device key (none yet; its thumbprint), or does not
+  // report a refused key file as an error (exit 5), or makes a key itself.
+  it("none yet; its thumbprint; a refused file is an error", async (t) => {
+    const { sb, env } = await serve(t, []);
+    const none = await cli(["doctor"], env);
+    assert.equal(none.code, 0, none.stdout + none.stderr);
+    assert.match(none.stdout, /device key: none yet/);
+    assert.deepEqual(readDeviceKey(sb.home), { kind: "absent" }, "not made by doctor");
+    const key = deviceKey(sb.home);
+    const shown = await cli(["doctor"], env);
+    assert.match(shown.stdout, new RegExp(`device key: ${key.thumbprint}`));
+    chmodSync(join(sb.home, DEVICE_KEY_FILE), 0o644);
+    const bad = await cli(["doctor"], env);
+    assert.equal(bad.code, 5);
+    assert.match(bad.stdout, /device key: refused: .*mode 644/);
+  });
+});

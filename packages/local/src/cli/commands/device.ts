@@ -1,0 +1,52 @@
+// `batolin device show` (5.1): this device's key, by its public key's thumbprint (RFC 7638), or
+// that there is none yet. It only reads: the key is made when the device joins, never here.
+
+import { existsSync } from "node:fs";
+import { type DeviceKeyState, readDeviceKey } from "../../device-key.ts";
+import { checkHome, resolveHome } from "../../home.ts";
+import { type Command, EXIT, UsageError } from "../command.ts";
+
+/** The device key in the data directory this environment names (checked as 4.2 says). */
+export function deviceKeyIn(env: NodeJS.ProcessEnv): DeviceKeyState {
+  const home = resolveHome(env);
+  // No data directory yet: no key either.
+  if (!existsSync(home)) return { kind: "absent" };
+  return readDeviceKey(checkHome(home).path);
+}
+
+/** The device key in words, for doctor and device show. */
+export function deviceKeyText(state: DeviceKeyState): string {
+  switch (state.kind) {
+    case "present":
+      return `device key: ${state.key.thumbprint}`;
+    case "absent":
+      return "device key: none yet (made when this device joins)";
+    case "unusable":
+      return `device key: refused: ${state.reason}`;
+  }
+}
+
+/** The device key as --json gives it. */
+export function deviceKeyJson(state: DeviceKeyState): Record<string, unknown> {
+  switch (state.kind) {
+    case "present":
+      return { state: "present", thumbprint: state.key.thumbprint };
+    case "absent":
+      return { state: "absent" };
+    case "unusable":
+      return { state: "unusable", reason: state.reason };
+  }
+}
+
+export const deviceShow: Command = {
+  name: "device show",
+  summary: "show this device's key (its public key's thumbprint), or that there is none yet",
+  usage: "batolin device show",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const state = deviceKeyIn(ctx.env);
+    ctx.emit(deviceKeyJson(state), () => deviceKeyText(state));
+    // A refused key file is an error-level problem (4.13), as in doctor.
+    return state.kind === "unusable" ? EXIT.problems : EXIT.ok;
+  },
+};

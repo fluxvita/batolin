@@ -8,7 +8,8 @@
 // adapter's account variables are not checked. `doctor --probe` is not here.
 
 import type { LocalStatus } from "../../local/admin.ts";
-import { type Command, UsageError } from "../command.ts";
+import { type Command, EXIT, UsageError } from "../command.ts";
+import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
@@ -30,7 +31,10 @@ interface Warning {
   message: string;
 }
 
-/** An account environment in words: its variables, or the default one (an empty value is the default, 4.14). */
+/**
+ * An account environment in words: its variables, or the default one (an empty value is the
+ * default, 4.14).
+ */
 function envText(env: Record<string, string>): string {
   const vars = Object.entries(env)
     .filter(([, v]) => v !== "")
@@ -137,10 +141,13 @@ export const doctor: Command = {
       });
     }
 
-    ctx.emit({ local, rules, warnings }, () =>
+    // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
+    const device = deviceKeyIn(ctx.env);
+    ctx.emit({ local, rules, warnings, device_key: deviceKeyJson(device) }, () =>
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
+        deviceKeyText(device),
         `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
         ...formatProblems(rules)
           .split("\n")
@@ -154,6 +161,6 @@ export const doctor: Command = {
         ...notes.map((n) => `note: ${n}`),
       ].join("\n"),
     );
-    return checkExit(rules);
+    return device.kind === "unusable" ? EXIT.problems : checkExit(rules);
   },
 };

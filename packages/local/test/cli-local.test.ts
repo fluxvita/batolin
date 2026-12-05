@@ -254,7 +254,7 @@ describe("batolin doctor", () => {
       /\nrules and config\.json: problems\n {2}rules\/default\.json: error: \/nope: /,
     );
     const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["local", "rules", "warnings"]);
+    assert.deepEqual(Object.keys(json).sort(), ["device_key", "local", "rules", "warnings"]);
     assert.equal(json.rules.ok, false);
   });
 
