@@ -1483,17 +1483,17 @@ sequenceDiagram
 
 **令牌**
 
-控制面是 OAuth 2.1 的授权服务（5.1），设备的令牌一律绑定设备私钥（DPoP，RFC 9449）：访问令牌里带 `cnf.jkt`（设备指纹），每次使用都要带一个由同一把私钥签的证明，证明的公钥指纹必须等于 `cnf.jkt`。
+控制面是 OAuth 2.1 的授权服务（5.1），设备的令牌一律绑定设备私钥（DPoP，RFC 9449）：访问令牌绑定设备指纹（`cnf.jkt`），每次使用都要带一个由同一把私钥签的证明，证明的公钥指纹必须等于它。访问令牌对设备是不透明的；云端可以只存它的哈希，在记录里存设备、`cnf.jkt` 和过期时间，用的时候查库（握手和续期本来就要查吊销和准入）。
 
 | 端点 | 用途 |
 |---|---|
 | `POST /oauth/device_authorization` | 设备码流程的第一步（RFC 8628）。参数：`client_id`（固定为 `batolin`）、`device_jwk`（设备公钥）、`device_name`（给人看的名字，最长 64 字节）。请求带 DPoP 证明，证明的公钥必须就是 `device_jwk`：没有私钥的人建不出显示别人核对码的待批记录。回 `device_code`、`user_code`、`verification_uri`、`verification_uri_complete`、`expires_in`（初值 600 秒）、`interval`（初值 5 秒）。 |
 | `POST /oauth/token` | 换令牌。三种 `grant_type`：设备码（`urn:ietf:params:oauth:grant-type:device_code`）；入网密钥（`urn:batolin:params:oauth:grant-type:join_key`，参数 `join_key`、`device_jwk`、`device_name`）；续期（`urn:ietf:params:oauth:grant-type:jwt-bearer`，参数 `assertion`：设备私钥签的 JWT，`iss`、`sub` 都是设备标识，`aud` 是这个端点，有效期不超过 60 秒，`jti` 只能用一次）。每次请求都带 DPoP 证明，证明的公钥必须就是这台设备的公钥。 |
 
-- `user_code` 是 8 个字符，取自 `BCDFGHJKLMNPQRSTVWXZ`，显示成 `XXXX-XXXX`，比对时忽略大小写和连字符。人在 `verification_uri` 上输入它，或者打开 `verification_uri_complete`：那个地址只预填码，用 `GET` 打开它不创建、不确认任何东西。输错用户码按用户、按网页会话、按来源地址分别计数，任何一项达到 5 次（初值）就锁定 15 分钟；`device_authorization` 按来源地址限速。这些是护栏。
+- `user_code` 是 8 个字符，取自 `BCDFGHJKLMNPQRSTVWXZ`，显示成 `XXXX-XXXX`，比对时忽略大小写和连字符。人在 `verification_uri` 上输入它，或者打开 `verification_uri_complete`：那个地址只预填码，用 `GET` 打开它不创建、不确认任何东西。输错用户码按用户、按网页会话、按来源地址分别计数，任何一项达到 5 次（初值）就锁定 15 分钟；`device_authorization` 按来源地址限速（初值每分钟 10 次）。这些是护栏。
 - 换到的是访问令牌（`token_type` 为 `DPoP`），有效期初值 1 小时，不发刷新令牌：续期用设备私钥签的断言。控制面在续期时检查：设备没被吊销；设备的用户仍在准入名单里（不在时回 `not_admitted`）；离上次续期没超过离线上限（初值 90 天，5.1），超过了回 `reregister_required`，设备要重新走设备码流程。回复里带 `device_id`（设备标识）和 `server_time`。
 - DPoP 证明：`htm`、`htu` 对得上这次请求（`htu` 是不带查询串和片段的地址，scheme 和主机小写，省掉默认端口）；`iat` 和云端的时间差超过 60 秒拒绝，拒绝的回复里同样带 `server_time`（并有 HTTP `Date` 头），设备据此发现自己的时钟偏了，`batolin doctor` 报告。防重放表按（设备指纹，`jti`）记，至少保留 120 秒，证明和续期断言共用这张表。
-- 入网密钥（5.1）只能用一次，有效期初值 1 小时，签发时可以绑定一个设备名。它**只显示在确认结果的网页上**，不经控制通道返回、也不进任何事件：否则用户任一设备上被注入的会话就能拿到它。云端只存它的哈希，比对用常数时间，兑换时原子地消耗。用它登记的设备归属签发它的用户，没有当面核对核对码，是护栏；登记之后给这个用户的其他设备推「某时用入网密钥登记了设备 X」（见下面 `device.added`）。
+- 入网密钥（5.1）至少 256 位随机，只能用一次，有效期初值 1 小时，签发时可以绑定一个设备名。它**只显示在确认结果的网页上**，不经控制通道返回、也不进任何事件：否则用户任一设备上被注入的会话就能拿到它。云端只存它的哈希，比对用常数时间，兑换时原子地消耗。用它登记的设备归属签发它的用户，没有当面核对核对码，是护栏；登记之后给这个用户的其他设备推「某时用入网密钥登记了设备 X」（见下面 `device.added`）。
 - OAuth 层的错误照 RFC 8628、RFC 6749、RFC 9449 的写法：`authorization_pending`、`slow_down`、`expired_token`、`access_denied`、`invalid_grant`、`invalid_dpop_proof`；需要 batolin 自己的原因时，回复里另带 `batolin_error`（取下面「错误码」里的值）。
 - 访问令牌能做的事就是 5.1「设备令牌能做的事」那份封闭的白名单（下面「控制通道」逐项对应；「上报运行记录」随 5.8 推迟），此外一律回 `not_allowed`。
 - DPoP 让只拿到令牌、没拿到私钥的一方（日志、代理）用不了令牌，这对他们是边界；能读数据目录的人两样都有，对他们不是（8.1 前提 1）。
@@ -1507,6 +1507,7 @@ sequenceDiagram
 | `origin` | 云端的地址，必须是 `https://`；WebAuthn 的依赖方标识、`aud`、`htu` 都按它。 |
 | `providers` | 身份提供方的列表，每项 `{id, kind, issuer, client_id, client_secret_env, org_claim}`：`kind` 是 `oidc`、`github`、`feishu` 之一；`issuer` 必须是 `https://`（回环地址例外），GitHub 固定为 `https://github.com`，飞书固定为 `https://open.feishu.cn`；客户端密钥不写进文件，`client_secret_env` 是放它的环境变量名，启动时取不到就不启动；`org_claim` 只用于 `oidc`，是表示组织的声明名。 |
 | `admission` | 准入名单，每项是 `{provider, account}`、`{provider, org}`（GitHub 的组织数字 ID、OIDC 的 `org_claim` 的值）、`{provider, tenant}`（飞书的 `tenant_key`）或 `{email, provider?}`（不写 `provider` 时匹配任何提供方，但只在那个提供方声明邮箱已验证时；飞书的邮箱由管理员导入、不声明已验证，所以飞书的用户不能靠邮箱条目准入，只能按账号或企业）。没有这个键时任何能登录的人都能用，启动时警告；写成 `[]` 时谁都登不上，同样警告。 |
+| `client_ip_header` | 可选。云端在反向代理（TLS 终结）后面时，从哪个请求头取来源地址，例如 `x-forwarded-for`，取最后一个值（离云端最近的那一层代理写入的）。不写时用连接的地址；这时如果云端在代理后面，所有请求看起来都来自代理，按来源地址的锁定和限速就成了全局的，启动时警告。这个头只有代理会改写时才可信，是部署者的责任。 |
 
 - 账号标识：OIDC 是（`iss`，`sub`）；GitHub 是用户的数字 ID；飞书是 `tenant_key:open_id`。
 - 名单改动立即生效：云端每次检查名单时看配置文件有没有变，变了就重读。新内容不合格时，名单按「谁都不在」处理（名单是边界，出错时关上），并大声记进日志，不沿用旧的名单。
@@ -1527,7 +1528,7 @@ sequenceDiagram
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
 |---|---|---|---|
-| `device.approve` | 只能由 `device_authorization` 产生 | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、发起的时间和来源地址 |
+| `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | 绑定的设备名（可选）、有效期 |
 | `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
