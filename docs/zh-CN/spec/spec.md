@@ -1588,6 +1588,7 @@ sequenceDiagram
 | `msg.send` | `envelope` | 见下面「中继队列」 |
 | `msg.ack` | `queue`：`{id, seq}` | —。见下面「中继队列」 |
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
+| `notice.ack` | `seq` | —。见下面给用户所有设备推的通知 |
 | `proposal.submit` | `proposal`：设备私钥签名的 JWS，载荷见上面「提案」 | `{proposal_id, confirm_url}`。只接受写明可以由设备发起的种类 |
 | `proposal.get` | `proposal_id` | `{state}`：`pending`、`confirmed`、`rejected`、`expired`。只能查本设备交的，别的回 `not_found` |
 
@@ -1595,6 +1596,7 @@ sequenceDiagram
 - 设备参加的 line 变了（`device.lines` 确认之后），云端推 `{"event":"lines.changed","lines":[…]}`。
 - 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…}`，只推给交这份提案的设备。
 - 给这个用户的所有设备推、离线时放进下一次 `hello` 的 `notices` 的通知：`{"event":"passkey.added","at":…}`、`{"event":"device.added","at":…,"device_name":…,"method":"device_code"|"join_key"}`、`{"event":"passkey.reset","at":…}`、`{"event":"passkey.removed","at":…}`、`{"event":"passkey.counter_regressed","at":…}`。本机进程写进运行记录，命令行下一次运行时显著提示。这些通知是护栏：那台设备上被注入的会话可以压下本地的提示。
+- 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
 - 别的设备上的席位，`seat.wait` 带 `after`（4.14）第一版回 `not_allowed`：要判断那条消息交出之后的一轮，需要持有设备上的投递历史，第一版不上报。不带 `after` 的照常按 `status.follow` 等。
 
 **中继队列**
