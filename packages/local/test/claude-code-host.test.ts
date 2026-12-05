@@ -191,6 +191,11 @@ test("the hello declaration has exactly the ten fields 4.14 lists", () => {
 test("parseSessionList and adapter.sessions carry the host's raw values", () => {
   const sessions = parseSessionList(SESSION_LIST);
   assert.equal(sessions.length, 4);
+  // What a session waiting on a person waits for (4.11 waiting_for); null for the others.
+  assert.deepEqual(
+    sessions.map((x) => x.waitingFor),
+    [null, null, "permission prompt", null],
+  );
   assert.deepEqual(toAdapterSessions(sessions), [
     {
       session_id: "8d1f0c2a-6b1e-4f6a-9c3d-2a7e5b9f0d11",

@@ -1,8 +1,9 @@
 // Reading what Claude Code hands a hook on standard input (research/claude-code-probes §8.2,
 // §9.1, §10.2). The input is one JSON object; the fields used here are `session_id`,
 // `permission_mode` (on UserPromptSubmit, PostToolUse and Stop, not on SessionStart), `source` (on
-// SessionStart) and `background_tasks` (on Stop: the shell tasks and subagents still running when
-// the turn ended, each with `type` and `status`).
+// SessionStart), `background_tasks` (on Stop: the shell tasks and subagents still running when
+// the turn ended, each with `type` and `status`) and `error` (on StopFailure: the host's own error
+// category, §12.1).
 
 /** The hook events the adapter installs (launch.ts HOOK_EVENTS). */
 export type HookEvent = "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure";
@@ -26,6 +27,43 @@ export interface HookInput {
   backgroundTasks: number | null;
   /** SessionStart only: `startup`, `resume`, `clear`, `compact`. */
   source: string | null;
+  /** StopFailure only: the host's error category as given, e.g. `server_error` (§12.1). */
+  error: string | null;
+}
+
+/**
+ * The classes of a turn a host error ended (specification 4.16 `error`): `transient` (try
+ * again), `request` (the request itself is wrong), `quota` (the account's usage limit),
+ * `account` (authentication, organisation, billing), `unknown`.
+ */
+export type HostErrorClass = "transient" | "request" | "quota" | "account" | "unknown";
+
+/** StopFailure's `error` values (the host program's list, §12.1) by class (4.16). */
+const ERROR_CLASSES: Readonly<Record<string, HostErrorClass>> = {
+  server_error: "transient",
+  overloaded: "transient",
+  rate_limit: "quota",
+  authentication_failed: "account",
+  oauth_org_not_allowed: "account",
+  account_on_hold: "account",
+  verification_required: "account",
+  billing_error: "account",
+  cloud_credential_error: "account",
+  invalid_request: "request",
+  model_not_found: "request",
+  max_output_tokens: "request",
+};
+
+/** The class of a StopFailure `error`: `unknown` for `unknown`, a missing one, or any other. */
+export function classifyHostError(error: string | null): HostErrorClass {
+  return (
+    (error !== null && Object.hasOwn(ERROR_CLASSES, error) && ERROR_CLASSES[error]) || "unknown"
+  );
+}
+
+/** The host's own category as 4.16 `host_error` takes it (`[a-z0-9_]{1,64}`), or null. */
+export function hostErrorOf(error: string | null): string | null {
+  return error !== null && /^[a-z0-9_]{1,64}$/.test(error) ? error : null;
 }
 
 /** The largest input read; anything longer is treated as unreadable. */
@@ -65,6 +103,7 @@ export function parseHookInput(raw: unknown): HookInput | null {
     permissionMode: stringOrNull(r["permission_mode"]),
     backgroundTasks: runningTasks(r["background_tasks"]),
     source: stringOrNull(r["source"]),
+    error: stringOrNull(r["error"]),
   };
 }
 

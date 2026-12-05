@@ -499,6 +499,23 @@ export class Messaging {
   }
 
   /**
+   * The seat's turn ended with a host error (4.16): a delivery pushed in mode now while it was
+   * busy, handed and not past a turn start, went into that turn and was likely not handled. It
+   * becomes unconfirmed (4.14 "未确认"). Returns those marked.
+   */
+  markNowUnconfirmed(line: string, seat: string): Delivery[] {
+    const rows = this.db
+      .prepare(
+        `UPDATE deliveries SET stage = 'unconfirmed', updated = ?
+         WHERE line = ? AND seat = ? AND stage = 'handed' AND handed_at IS NOT NULL
+           AND turn_started_at IS NULL AND handed_busy = 1 AND mode_used = 'now'
+         RETURNING *`,
+      )
+      .all(this.ts(), line, seat) as Record<string, string | number>[];
+    return rows.map(toDelivery);
+  }
+
+  /**
    * The seat became idle (4.14), at `at`. A delivery pushed while busy in mode now has seen its
    * turn start (the turn it was put into ended), and on a host that cannot confirm is finished;
    * any other pushed while busy is marked as having seen an idle since. Deliveries handed and

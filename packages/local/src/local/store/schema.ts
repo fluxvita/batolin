@@ -313,6 +313,15 @@ const MESSAGE_SIG = `
   ALTER TABLE messages ADD COLUMN sig TEXT;
 `;
 
+/**
+ * The last turn of an instance ended with a host error (4.11, 4.16): the seq of the report that
+ * said so and the error's class, kept across a restart (4.16 keeps it as it keeps attention).
+ */
+const INSTANCE_HOST_ERROR = `
+  ALTER TABLE instances ADD COLUMN host_error_at INTEGER;
+  ALTER TABLE instances ADD COLUMN host_error TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -441,6 +450,7 @@ export const MIGRATIONS: readonly string[] = [
   SEAT_REGISTERED_CAPS,
   WAKES,
   MESSAGE_SIG,
+  INSTANCE_HOST_ERROR,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

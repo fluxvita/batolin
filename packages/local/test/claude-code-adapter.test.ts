@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   type AdapterOptions,
   ClaudeCodeAdapter,
+  MAX_WAITING_FOR_BYTES,
   RAW_LIST_LOG_CHARS,
 } from "../src/adapters/claude-code/adapter.ts";
 import { Limiter } from "../src/adapters/claude-code/host.ts";
@@ -626,6 +627,61 @@ test("status: on change, in full after fullReportMs, and again after a reconnect
     now += 1;
     await r.adapter.scanOnce();
     assert.equal(reports().length, 4);
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a report's seq is taken after the session list was read (it takes a host command):
+// it would come out later than a hook report made while the list was read, and seem newer.
+test("status: the seq is when the list was asked for, not when it came back", async () => {
+  let now = 1_000_000;
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev", "busy", "working")];
+  const r = await rig({ now: () => now }, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    const list = host.list.bind(host);
+    host.list = async (env) => {
+      now += 1_500; // reading the list takes a while
+      return list(env);
+    };
+    const started = now;
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("seat.report").at(-1)?.params["seq"], started);
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if what the host says a session waits for (waitingFor) is not reported as waiting_for,
+// a change of it alone is not reported, or one over the report's limit is not cut to it on a
+// character boundary (the local process refuses a longer one).
+test("status: waiting_for, as the host says it, within the limit", async () => {
+  let now = 1_000_000;
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev", "busy", "working")];
+  const r = await rig({ now: () => now, fullReportMs: 30_000 }, host);
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.adapter.scanOnce();
+    const last = () => r.link.ops("seat.report").at(-1)?.params;
+    assert.equal(last()?.["waiting_for"], undefined, "nothing waited for: not sent");
+    const waiting = { ...bg(S1, 88327, "default:dev", "waiting", "blocked") };
+    host.sessions = [{ ...waiting, waitingFor: "permission prompt" }];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(last()?.["waiting_for"], "permission prompt");
+    host.sessions = [{ ...waiting, waitingFor: "input needed" }];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(last()?.["waiting_for"], "input needed", "a change of it alone is reported");
+    const long = "é".repeat(200); // 400 bytes
+    host.sessions = [{ ...waiting, waitingFor: long }];
+    now += 1_000;
+    await r.adapter.scanOnce();
+    assert.equal(last()?.["waiting_for"], "é".repeat(128));
+    assert.equal(MAX_WAITING_FOR_BYTES, 256);
   } finally {
     await r.done();
   }

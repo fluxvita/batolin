@@ -14,7 +14,13 @@
 // - Not inside a Claude Code session at all: do nothing.
 
 import { HOST, SESSION_ENV } from "../declaration.ts";
-import type { HookEvent, HookInput } from "./input.ts";
+import {
+  classifyHostError,
+  type HookEvent,
+  type HookInput,
+  type HostErrorClass,
+  hostErrorOf,
+} from "./input.ts";
 
 const NAME = /^[a-z0-9_-]{1,64}$/;
 
@@ -127,14 +133,24 @@ export function planHook(ctx: PlanContext): HookPlan | null {
     case "Stop":
     case "StopFailure": {
       // StopFailure fires instead of Stop when an API error ended the turn (§12.1): the turn
-      // ended all the same. Its error is not reported (first version), and a StopFailure with no
-      // background task list counts as an empty one, so the session can be taken for idle.
-      const observed: { turn: "end"; permission_mode?: string; background_tasks?: number } = {
-        turn: "end",
-      };
+      // ended, with its error classified (4.16 `error`) and the host's own category given as
+      // `host_error` when it has the form 4.16 takes. A StopFailure with no background task
+      // list counts as an empty one (4.11).
+      const observed: {
+        turn: "end";
+        permission_mode?: string;
+        background_tasks?: number;
+        error?: HostErrorClass;
+        host_error?: string;
+      } = { turn: "end" };
       const tasks = input.backgroundTasks ?? (ctx.event === "StopFailure" ? 0 : null);
       if (tasks !== null) observed.background_tasks = tasks;
       if (input.permissionMode !== null) observed.permission_mode = input.permissionMode;
+      if (ctx.event === "StopFailure") {
+        observed.error = classifyHostError(input.error);
+        const hostError = hostErrorOf(input.error);
+        if (hostError !== null) observed.host_error = hostError;
+      }
       return { hello, requests: [{ op: "seat.report", seq, observed }] };
     }
   }

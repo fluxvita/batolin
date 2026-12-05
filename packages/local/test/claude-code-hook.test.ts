@@ -1,11 +1,13 @@
-// Unit tests for the pure modules of the Claude Code hook. The input samples follow the probe record
-// (§8.2, §9.1, §10.2) and the hooks reference; ids and paths are fictional.
+// Unit tests for the pure modules of the Claude Code hook. The input samples follow the probe
+// record (§8.2, §9.1, §10.2) and the hooks reference; ids and paths are fictional.
 
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
 import {
+  classifyHostError,
+  hostErrorOf,
   isHookEvent,
   parseHookInput,
   readHookInput,
@@ -61,18 +63,21 @@ test("parseHookInput: UserPromptSubmit, Stop, SessionStart", () => {
     permissionMode: "auto",
     backgroundTasks: null,
     source: null,
+    error: null,
   });
   assert.deepEqual(parseHookInput(STOP), {
     sessionId: SESSION,
     permissionMode: "auto",
     backgroundTasks: 2,
     source: null,
+    error: null,
   });
   assert.deepEqual(parseHookInput(SESSION_START), {
     sessionId: SESSION,
     permissionMode: null,
     backgroundTasks: null,
     source: "startup",
+    error: null,
   });
 });
 
@@ -209,8 +214,9 @@ test("Stop: report the turn end with the background tasks still running", () => 
 });
 
 // Fails if a turn an API error ended (StopFailure, which fires instead of Stop, §12.1) is not
-// reported as a turn end, its error is reported, or a missing task list is not taken as empty.
-test("StopFailure: a turn end like Stop, without the error; no task list counts as empty", () => {
+// reported as a turn end with its error classified and the host's category, or a missing task
+// list is not taken as empty.
+test("StopFailure: a turn end with its error classified; no task list counts as empty", () => {
   const failure = {
     session_id: SESSION,
     transcript_path: `/home/alice/.claude/projects/p/${SESSION}.jsonl`,
@@ -221,7 +227,16 @@ test("StopFailure: a turn end like Stop, without the error; no task list counts 
   };
   const env = { CLAUDE_CODE_SESSION_ID: SESSION };
   assert.deepEqual(plan("StopFailure", failure, env)?.requests, [
-    { op: "seat.report", seq: 1796186303123, observed: { turn: "end", background_tasks: 0 } },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: {
+        turn: "end",
+        background_tasks: 0,
+        error: "transient",
+        host_error: "server_error",
+      },
+    },
   ]);
   const withTasks = plan(
     "StopFailure",
@@ -236,10 +251,60 @@ test("StopFailure: a turn end like Stop, without the error; no task list counts 
     {
       op: "seat.report",
       seq: 1796186303123,
-      observed: { turn: "end", background_tasks: 1, permission_mode: "auto" },
+      observed: {
+        turn: "end",
+        background_tasks: 1,
+        permission_mode: "auto",
+        error: "transient",
+        host_error: "server_error",
+      },
     },
   ]);
+  // No error given, or one not in the host's form: unknown, without host_error.
+  for (const error of [undefined, "Rate Limit!"]) {
+    const odd = plan("StopFailure", { ...failure, error }, env);
+    assert.deepEqual(odd?.requests, [
+      {
+        op: "seat.report",
+        seq: 1796186303123,
+        observed: { turn: "end", background_tasks: 0, error: "unknown" },
+      },
+    ]);
+  }
+  // A plain Stop carries no error.
+  const stop = plan("Stop", { ...failure, hook_event_name: "Stop", background_tasks: [] }, env);
+  assert.deepEqual(stop?.requests, [
+    { op: "seat.report", seq: 1796186303123, observed: { turn: "end", background_tasks: 0 } },
+  ]);
   assert.equal(isHookEvent("StopFailure"), true);
+});
+
+// Fails if a StopFailure error is put in the wrong class of 4.16's table, or an error the table
+// does not list is not unknown, or host_error takes a value outside its form.
+test("StopFailure errors by class (4.16), and the form host_error takes", () => {
+  const table: Record<string, string[]> = {
+    transient: ["server_error", "overloaded"],
+    quota: ["rate_limit"],
+    account: [
+      "authentication_failed",
+      "oauth_org_not_allowed",
+      "account_on_hold",
+      "verification_required",
+      "billing_error",
+      "cloud_credential_error",
+    ],
+    request: ["invalid_request", "model_not_found", "max_output_tokens"],
+    unknown: ["unknown", "a_new_error", "toString", "__proto__"],
+  };
+  for (const [cls, errors] of Object.entries(table)) {
+    for (const e of errors) assert.equal(classifyHostError(e), cls, e);
+  }
+  assert.equal(classifyHostError(null), "unknown");
+  assert.equal(hostErrorOf("server_error"), "server_error");
+  for (const bad of ["Server_Error", "server-error", "x".repeat(65), "", null]) {
+    assert.equal(hostErrorOf(bad), null, String(bad));
+  }
+  assert.equal(hostErrorOf("x".repeat(64)), "x".repeat(64));
 });
 
 test("only the turn-start report carries capabilities, and only take", () => {

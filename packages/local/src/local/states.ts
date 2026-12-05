@@ -6,8 +6,9 @@
 //
 // Reports are kept per instance and per kind of reporter: the adapter (`adapter`) and the seat's
 // own connections (`own`: the hook, a harness, the command line). Each kind keeps only its
-// latest report by seq; the kinds are combined. Nothing here is persisted but capabilities: after
-// a restart every seat is `unknown` until reported again.
+// latest report by seq; the kinds are combined. Nothing here is persisted but capabilities and a
+// turn a host error ended (4.16): after a restart every seat is `unknown` until reported again,
+// and one whose last turn a host error ended is blocked again once its adapter reports.
 
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
@@ -63,7 +64,19 @@ interface OwnReport {
   backgroundTasks: number | null;
   turn: "start" | "end" | null;
   permissionMode: string | null;
+  /** turn:end only: the class of the host error that ended the turn (4.16), or null. */
+  error: HostErrorClass | null;
 }
+
+/** The classes of a turn a host error ended (4.16 `error`). */
+export type HostErrorClass = "transient" | "request" | "quota" | "account" | "unknown";
+const HOST_ERROR_CLASSES: ReadonlySet<string> = new Set([
+  "transient",
+  "request",
+  "quota",
+  "account",
+  "unknown",
+]);
 
 /** What is known of one instance. */
 interface Tracked {
@@ -102,6 +115,17 @@ interface Tracked {
   firstPushAt: number;
   /** When a report for this instance was last taken (the state object's last_active). */
   lastReport: number | null;
+  /**
+   * The last turn ended with a host error (4.11, 4.16): the seq of the report that said so, and
+   * its class; null when it did not, or once cleared (a newer turn start or busy report, the
+   * host waiting on a person). Not exposed: the first version has no `attention`.
+   */
+  hostError: { at: number; error: HostErrorClass } | null;
+  /** Whether the state last set was blocked on a host error (see set()). */
+  setOnHostError: boolean;
+  /** The seq of the hook's latest turn start and turn end, or null. */
+  lastTurnStart: number | null;
+  lastTurnEnd: number | null;
 }
 
 export interface StateView {
@@ -113,6 +137,16 @@ export interface StateView {
   waitingFor: string | null;
   skipsConfirmation: boolean;
   lastActive: string | null;
+  /**
+   * blocked because the last turn ended with a host error (4.16): the session takes a new turn,
+   * so for delivery, hand-off and stopping once idle it counts as idle. Internal.
+   */
+  hostError: boolean;
+}
+
+/** Whether a view counts as idle where 4.16 says a host-error blocked does. */
+export function idleLike(view: StateView | null): boolean {
+  return view !== null && (view.state === "idle" || (view.state === "blocked" && view.hostError));
 }
 
 export interface StatesOptions {
@@ -173,9 +207,22 @@ export class States {
     return this.tracked.get(instance.seq)?.adapter?.seq ?? null;
   }
 
-  /** The launcher's IdleSource (4.8): the synthesized state is idle. */
+  /**
+   * The launcher's IdleSource (4.8): the synthesized state is idle, or blocked on a host error
+   * (4.16: "stop once idle" counts it as idle).
+   */
   isIdle(line: string, seat: string): boolean {
-    return this.view(line, seat)?.state === "idle";
+    return idleLike(this.view(line, seat));
+  }
+
+  /**
+   * The state delivery goes by: idle for a seat blocked on a host error (4.16: batches carry
+   * passive messages, and what is handed counts as handed while idle), else the state.
+   */
+  deliveryState(line: string, seat: string): SeatState | null {
+    const view = this.view(line, seat);
+    if (view === null) return null;
+    return idleLike(view) ? "idle" : view.state;
   }
 
   /**
@@ -327,13 +374,25 @@ export class States {
       t.adapter = { seq, ...o };
       t.adapterWaitingFor = waitingFor;
       if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
+      this.hostErrorFromAdapter(t, seq, waitingFor);
     } else {
       const own = state !== undefined ? ownState(state) : ownObserved(observed);
       if (t.own !== null && seq <= t.own.seq) return null;
       t.own = { seq, ...own };
       t.ownWaitingFor = waitingFor;
       if (own.turn !== null) t.hookTurns = true;
-      if (own.turn === "start") this.turnStart(t);
+      if (own.turn === "start") {
+        this.turnStart(t);
+        t.lastTurnStart = seq;
+      }
+      if (own.turn === "end") t.lastTurnEnd = seq;
+      // 4.16: a turn a host error ended; cleared by a newer turn start, or a newer turn end
+      // without an error (a turn happened, even if its start was not reported).
+      if (own.turn === "end" && own.error !== null) {
+        this.setHostError(t, { at: seq, error: own.error });
+      } else if (own.turn !== null && t.hostError !== null && seq > t.hostError.at) {
+        this.setHostError(t, null);
+      }
       if (own.turn === "end" && own.backgroundTasks !== null)
         t.tasksAtTurnEnd = own.backgroundTasks;
       if (own.turn === "end" && own.backgroundTasks === null) t.tasksAtTurnEnd = null;
@@ -394,19 +453,63 @@ export class States {
   /** The adapter's raw status to a state (4.11). */
   private fromHost(t: Tracked): SeatState {
     const a = t.adapter as AdapterReport;
+    // The hook says a turn started after the adapter last observed the host, and has not said
+    // it ended: a new turn (4.16 takes the hook's turn start for one), whatever the older report
+    // says. The adapter reports only changes, so its busy may come a poll later.
+    if (
+      t.lastTurnStart !== null &&
+      t.lastTurnStart > a.seq &&
+      (t.lastTurnEnd === null || t.lastTurnStart > t.lastTurnEnd)
+    ) {
+      this.clearIdleTimer(t);
+      return "working";
+    }
     switch (a.hostStatus) {
       case "busy":
         this.clearIdleTimer(t);
-        return "working";
+        // A busy report from before the turn ended with a host error is behind it.
+        return t.hostError !== null ? "blocked" : "working";
       case "waiting":
         this.clearIdleTimer(t);
         return "blocked";
       case "idle":
+        // 4.11, 4.16: a turn a host error ended is not done: blocked, not idle.
+        if (t.hostError !== null) {
+          this.clearIdleTimer(t);
+          return "blocked";
+        }
         return this.idleOrRunning(t);
       default:
         this.clearIdleTimer(t);
         return "unknown";
     }
+  }
+
+  /**
+   * What an adapter's report says of a host error (4.11, 4.16). A background session the host
+   * lists idle with state blocked and no waitingFor ended its turn on a host error (§12.1):
+   * unknown, unless the hook said which. A newer busy report (a new turn) clears it; so does
+   * the host waiting on a person (permission, question: the new reason replaces the old).
+   */
+  private hostErrorFromAdapter(t: Tracked, seq: number, waitingFor: string | null): void {
+    const a = t.adapter as AdapterReport;
+    if (a.hostStatus === "idle" && a.hostState === "blocked" && waitingFor === null) {
+      // Not when the hook has since said a new turn started: this report is from before it.
+      if (t.hostError === null && (t.lastTurnStart === null || seq > t.lastTurnStart)) {
+        this.setHostError(t, { at: seq, error: "unknown" });
+      }
+      return;
+    }
+    if (t.hostError === null || seq <= t.hostError.at) return;
+    if (a.hostStatus === "waiting" || a.hostStatus === "busy") this.setHostError(t, null);
+  }
+
+  /** Records whether the last turn ended with a host error, kept with the instance (4.16). */
+  private setHostError(t: Tracked, value: { at: number; error: HostErrorClass } | null): void {
+    const before = t.hostError;
+    if (before?.at === value?.at && before?.error === value?.error) return;
+    t.hostError = value;
+    if (!this.stopped) this.o.store.identities.setHostError(t.seq, value);
   }
 
   /**
@@ -454,9 +557,13 @@ export class States {
   private set(t: Tracked, next: SeatState): void {
     const prev = t.state;
     const prevWaitingFor = t.waitingFor;
+    const prevOnError = t.setOnHostError;
+    const onError = next === "blocked" && t.hostError !== null;
     t.waitingFor = next === "blocked" ? (t.ownWaitingFor ?? t.adapterWaitingFor) : null;
-    if (prev === next && prevWaitingFor === t.waitingFor) return;
-    if (prev !== next) {
+    t.setOnHostError = onError;
+    if (prev === next && prevWaitingFor === t.waitingFor && prevOnError === onError) return;
+    // Blocked for another reason than before (4.16: the new one replaces the old) is a change.
+    if (prev !== next || prevOnError !== onError) {
       t.state = next;
       t.since = this.now();
       // Pending only while the seat stays idle since the first push: this is the next step.
@@ -472,9 +579,19 @@ export class States {
       // A turn that starts here starts at the very moment of this step (turn_started_at equals
       // since): seat.wait's `after` compares the two.
       const at = new Date(t.since).toISOString();
-      if (prev === "idle" && BUSY.has(next)) store.messaging.markBusyAfterIdle(t.line, t.seat, at);
-      if (next === "idle") store.messaging.markIdle(t.line, t.seat, at);
-      this.record({ type: "state", line: t.line, seat: t.seat, reason: next });
+      // 4.16: blocked on a host error counts as idle here (the session takes a new turn), except
+      // that a now delivery put into the turn the error ended was likely not handled: it is
+      // unconfirmed, not finished.
+      const wasIdle = prev === "idle" || (prev === "blocked" && prevOnError);
+      const isIdle = next === "idle" || onError;
+      if (wasIdle && BUSY.has(next) && !isIdle) {
+        store.messaging.markBusyAfterIdle(t.line, t.seat, at);
+      }
+      if (isIdle && !wasIdle) {
+        if (onError) store.messaging.markNowUnconfirmed(t.line, t.seat);
+        store.messaging.markIdle(t.line, t.seat, at);
+      }
+      if (prev !== next) this.record({ type: "state", line: t.line, seat: t.seat, reason: next });
     }
     const view = this.toView(t);
     for (const l of [...this.listeners]) {
@@ -577,6 +694,19 @@ export class States {
       firstPush: "none",
       firstPushAt: 0,
       lastReport: null,
+      // Kept across a restart (4.16).
+      hostError:
+        instance.hostError === null
+          ? null
+          : {
+              at: instance.hostError.at,
+              error: HOST_ERROR_CLASSES.has(instance.hostError.error)
+                ? (instance.hostError.error as HostErrorClass)
+                : "unknown",
+            },
+      setOnHostError: false,
+      lastTurnStart: null,
+      lastTurnEnd: null,
     };
     this.tracked.set(instance.seq, t);
     // Being bound by its adapter's started: starting from the first look (4.7).
@@ -605,6 +735,7 @@ export class States {
       waitingFor: t.waitingFor,
       skipsConfirmation: t.skipsConfirmation,
       lastActive: t.lastReport === null ? null : new Date(t.lastReport).toISOString(),
+      hostError: t.state === "blocked" && t.setOnHostError,
     };
   }
 
@@ -645,11 +776,15 @@ function observedAdapter(value: unknown): {
 
 function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw bad("a seat's observed is {background_tasks?, turn?, permission_mode?}");
+    throw bad(
+      "a seat's observed is {background_tasks?, turn?, permission_mode?, error?, host_error?}",
+    );
   }
   const o = value as Record<string, unknown>;
+  const allowed = ["background_tasks", "turn", "permission_mode", "error", "host_error"];
   for (const k of Object.keys(o)) {
-    if (k !== "background_tasks" && k !== "turn" && k !== "permission_mode") {
+    // retry_at (4.16) belongs to the account pause, not in the first version.
+    if (!allowed.includes(k)) {
       // 4.14 (a guardrail): a seat's own connection reports only these.
       throw new ProtocolError(
         "not_allowed",
@@ -665,11 +800,31 @@ function ownObserved(value: unknown): Omit<OwnReport, "seq"> {
   if (turn !== undefined && turn !== "start" && turn !== "end") {
     throw bad("observed.turn must be start or end");
   }
+  // 4.16: a turn a host error ended reports turn:end with the error's class; a class this
+  // process does not know counts as unknown. host_error (the host's own category, only for
+  // people to read) is checked and, with no attention to show it in the first version, dropped.
+  const error = o["error"];
+  const hostError = o["host_error"];
+  if ((error !== undefined || hostError !== undefined) && turn !== "end") {
+    throw bad("observed.error and observed.host_error come with turn: end");
+  }
+  if (error !== undefined && (typeof error !== "string" || error === "")) {
+    throw bad("observed.error must be a non-empty string");
+  }
+  if (hostError !== undefined && typeof hostError !== "string") {
+    throw bad("observed.host_error must be a string");
+  }
   return {
     state: null,
     backgroundTasks: (tasks as number | undefined) ?? null,
     turn: (turn as "start" | "end" | undefined) ?? null,
     permissionMode: optionalText(o["permission_mode"], "observed.permission_mode"),
+    error:
+      error === undefined
+        ? null
+        : HOST_ERROR_CLASSES.has(error as string)
+          ? (error as HostErrorClass)
+          : "unknown",
   };
 }
 
@@ -677,7 +832,13 @@ function ownState(value: unknown): Omit<OwnReport, "seq"> {
   if (typeof value !== "string" || !HARNESS_STATES.has(value)) {
     throw bad(`state must be one of ${[...HARNESS_STATES].join(", ")}`);
   }
-  return { state: value as SeatState, backgroundTasks: null, turn: null, permissionMode: null };
+  return {
+    state: value as SeatState,
+    backgroundTasks: null,
+    turn: null,
+    permissionMode: null,
+    error: null,
+  };
 }
 
 function requiredText(value: unknown, field: string): string {

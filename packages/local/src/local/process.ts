@@ -171,7 +171,7 @@ export class LocalProcess {
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
             ...(this.adapters === null ? {} : { port: this.adapters }),
-            stateOf: (line, seat) => this.states?.view(line, seat)?.state ?? null,
+            stateOf: (line, seat) => this.states?.deliveryState(line, seat) ?? null,
             pushed: (line, seat) => this.states?.pushed(line, seat),
             adapterObservedAt: (line, seat) => this.states?.adapterObservedAt(line, seat) ?? null,
             log: (line) => log.write(line),

@@ -128,6 +128,20 @@ const key = (r: { line: string; seat: string; instance: string }) =>
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** The most of the host's waitingFor a seat.report carries (the local process's limit). */
+export const MAX_WAITING_FOR_BYTES = 256;
+
+/** `text` cut to at most `max` bytes of UTF-8, never inside a character. */
+function cutBytes(text: string, max: number): string {
+  if (Buffer.byteLength(text) <= max) return text;
+  let out = "";
+  for (const ch of text) {
+    if (Buffer.byteLength(out + ch) > max) break;
+    out += ch;
+  }
+  return out;
+}
+
 /** How much of a session list's stdout the launch log keeps when a started session is missed. */
 export const RAW_LIST_LOG_CHARS = 4096;
 
@@ -476,6 +490,11 @@ export class ClaudeCodeAdapter {
     // reported (a launch finishing, an `assigned`) is not in this list and must not be judged
     // exited by it.
     const before = new Map(this.owned);
+    // The reports' seq is when the host was observed (4.11, 4.14): taken before the list is read,
+    // which runs a host command and takes a while. Taken after, a report would come out later
+    // than a hook report made while the list was read (a turn that ended meanwhile), and seem
+    // newer than it.
+    const seq = this.o.now();
     let read: Read;
     try {
       read = await this.readSessions(this.scanEnvs.values());
@@ -484,7 +503,6 @@ export class ClaudeCodeAdapter {
       this.o.log(`scan skipped: ${(error as Error).message}`);
       return;
     }
-    const seq = this.o.now();
     this.lastSessions = read.sessions;
     const sessions = toAdapterSessions(read.sessions).map((entry) => ({
       ...entry,
@@ -552,7 +570,9 @@ export class ClaudeCodeAdapter {
     const owned = this.owned.get(key(ref));
     const s = sessions.find((x) => x.sessionId === ref.session_id && x.pid === ref.pid);
     if (!owned || !s) return;
-    const status = `${s.status}\u0000${s.state}`;
+    // What it waits for, as the host says it (4.11 waiting_for), within the report's limit.
+    const waitingFor = s.waitingFor ? cutBytes(s.waitingFor, MAX_WAITING_FOR_BYTES) : null;
+    const status = JSON.stringify([s.status, s.state, waitingFor]);
     // What it can be pushed may change without a restart: a version doctor --probe records (or
     // a table that loses it) changes whether turn is offered (4.11).
     const push = this.pushCapabilities;
@@ -572,6 +592,7 @@ export class ClaudeCodeAdapter {
       instance: ref.instance,
       seq,
       observed,
+      ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
       ...(owned.reportedPush === pushKey ? {} : { capabilities: push }),
     });
     owned.lastStatus = status;

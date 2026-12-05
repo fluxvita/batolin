@@ -17,6 +17,8 @@ export interface HostSession {
   state: string | null;
   /** The short id that `claude stop` takes: background sessions only. */
   shortId: string | null;
+  /** What a session waiting on a person waits for, as the host says it (`waitingFor`). */
+  waitingFor?: string | null;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -46,6 +48,7 @@ export function parseSessionList(output: string): HostSession[] {
       status: stringOrNull(e["status"]),
       state: stringOrNull(e["state"]),
       shortId: stringOrNull(e["id"]),
+      waitingFor: stringOrNull(e["waitingFor"]),
     });
   }
   return sessions;

@@ -41,6 +41,8 @@ export interface InstanceRecord extends RecordedSession {
   reported: Pick<Capabilities, "push" | "confirms"> | null;
   /** On what ground its seat was judged to skip confirmation (4.11), or null. */
   skipsConfirmation: string | null;
+  /** Its last turn ended with a host error (4.11, 4.16): the report's seq and the class. */
+  hostError: { at: number; error: string } | null;
   /** When it began. */
   created: string;
 }
@@ -242,6 +244,10 @@ export class Identities {
           ? null
           : (JSON.parse(r["reported_caps"] as string) as Pick<Capabilities, "push" | "confirms">),
       skipsConfirmation: (r["skips_confirmation"] as string | null | undefined) ?? null,
+      hostError:
+        r["host_error_at"] === null || r["host_error_at"] === undefined
+          ? null
+          : { at: Number(r["host_error_at"]), error: String(r["host_error"]) },
       created: r["created"] as string,
     };
   }
@@ -275,6 +281,13 @@ export class Identities {
     this.db
       .prepare("UPDATE instances SET reported_caps = ? WHERE seq = ?")
       .run(JSON.stringify(next), seq);
+  }
+
+  /** Its last turn ended with a host error (4.16), or (null) that no longer holds. */
+  setHostError(seq: number, value: { at: number; error: string } | null): void {
+    this.db
+      .prepare("UPDATE instances SET host_error_at = ?, host_error = ? WHERE seq = ?")
+      .run(value?.at ?? null, value?.error ?? null, seq);
   }
 
   /** Its seat was judged to skip confirmation (4.11): kept with the instance, on `reason`. */

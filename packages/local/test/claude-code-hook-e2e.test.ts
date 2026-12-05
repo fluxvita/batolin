@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { type HookDeps, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { claudeCodeRig } from "./claude-code-rig.ts";
 import { Sandbox, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
@@ -139,7 +140,7 @@ describe("the hook against a real local process", () => {
   // Fails if the adapter's host_status does not reach the state, the hook's turn end is not
   // taken (idle stays running), or a turn start does not keep an idle host running.
   it("seat.report: the adapter's host_status and the hook's turns make the seat's state", async (t) => {
-    const { sb, host, adapter, instance: seat, status } = await claudeCodeRig(t, () => []);
+    const { sb, store, host, adapter, instance: seat, status } = await claudeCodeRig(t, () => []);
     const session = {
       sessionId: SESSION,
       pid: 4343,
@@ -171,10 +172,36 @@ describe("the hook against a real local process", () => {
     await hook("UserPromptSubmit", {}, sb.home);
     host.sessions = [session];
     assert.equal(await stateAfterScan(), "working");
-    // An API error ends it: StopFailure instead of Stop, and the session is idle again.
+    // An API error ends it: StopFailure instead of Stop. The turn did not finish its work, so
+    // the seat is blocked, not idle (4.11, 4.16), with nothing it waits for.
     host.sessions = [{ ...session, status: "idle" }];
     assert.equal(await stateAfterScan(), "running");
     await hook("StopFailure", {}, sb.home);
-    assert.equal((await status("dev"))?.["state"], "idle");
+    assert.equal((await status("dev"))?.["state"], "blocked");
+    assert.equal(await stateAfterScan(), "blocked");
+    // Blocked on a host error counts as idle for delivery (4.16): a passive message goes along
+    // with the next one that wakes the session, in the same push.
+    store.identities.newInstance("default", "orch", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    const orch = await sb.raw();
+    t.after(() => orch.close());
+    const { credential } = store.identities.issueCredential("seat", "default", "orch");
+    assert.equal((await orch.helloReply({ credential }))["ok"], true);
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "fyi", deliver: "passive" }));
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "please retry" }));
+    await until(() => host.writes.some((w) => w.text.includes("please retry")), 10_000);
+    const pushed = host.writes.find((w) => w.text.includes("please retry"));
+    assert.ok(pushed?.text.includes("fyi"), "the passive one went along");
+    // A new turn clears it: working, then idle when it ends normally.
+    await hook("UserPromptSubmit", {}, sb.home);
+    host.sessions = [session];
+    assert.equal(await stateAfterScan(), "working");
+    host.sessions = [{ ...session, status: "idle" }];
+    await hook("Stop", {}, sb.home);
+    assert.equal(await stateAfterScan(), "idle");
   });
 });
