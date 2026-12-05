@@ -1523,7 +1523,8 @@ sequenceDiagram
   - 登记：WebAuthn 的 `user.id` 是用户在云端的随机标识，不是个人信息；要求用户验证（`userVerification: required`）；核对 `clientDataJSON.type` 是 `webauthn.create`、挑战和 `origin` 精确匹配、`rpIdHash`、UP 和 UV 标志都在；只接受 `ES256` 和 `RS256` 的公钥；凭据的标识在整个部署里唯一；用 `excludeCredentials` 避免同一把登记两次。按认证器的型号限制（5.1）靠 attestation 里的 AAGUID：没有验证 attestation 时它是自报的，这项限制是护栏。页面显示这把通行密钥会不会同步（BE、BS 标志）：同步到同一台电脑上的正是 5.1「不是边界」的情形。
   - 验证：`clientDataJSON.type` 是 `webauthn.get`；挑战、`origin` 精确匹配；`rpIdHash` 是依赖方标识的哈希；UP、UV 标志都在；签名对得上登记时的公钥；签名计数为 0 表示认证器不支持计数，不比较，不为 0 而倒退了拒绝这次确认，并通知这个用户的所有设备（`passkey.counter_regressed`）。
 - **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device}`（在网页上发起的，`device` 为 `null`），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
-- **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次。人也可以在确认页上拒绝，提案变成 `rejected`。
+- **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次；变成 `confirmed` 和执行在同一个事务里。人也可以在确认页上拒绝，提案变成 `rejected`。
+- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，它还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`。确认页显示状态和原因。
 - 提案种类，每一种只能从写明的地方发起：
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
@@ -1590,11 +1591,11 @@ sequenceDiagram
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
 | `notice.ack` | `seq` | —。见下面给用户所有设备推的通知 |
 | `proposal.submit` | `proposal`：设备私钥签名的 JWS，载荷见上面「提案」 | `{proposal_id, confirm_url}`。只接受写明可以由设备发起的种类 |
-| `proposal.get` | `proposal_id` | `{state}`：`pending`、`confirmed`、`rejected`、`expired`。只能查本设备交的，别的回 `not_found` |
+| `proposal.get` | `proposal_id` | `{state, reason}`：状态见上面「提案」，`reason` 只在 `failed`、`cancelled` 时有。只能查本设备交的，别的回 `not_found` |
 
 - 规则、订阅表、名字或保留期限变了，云端给参加这条 line 的设备推 `{"event":"sync.changed","line":…,"version":…}`，设备收到后对这条 line 做一次 `sync.pull`。版本只比较相等，不比较大小。
 - 设备参加的 line 变了（`device.lines` 确认之后），云端推 `{"event":"lines.changed","lines":[…]}`。
-- 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…}`，只推给交这份提案的设备。
+- 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…,"reason":…}`，只推给交这份提案的设备。
 - 给这个用户的所有设备推、离线时放进下一次 `hello` 的 `notices` 的通知：`{"event":"passkey.added","at":…}`、`{"event":"device.added","at":…,"device_name":…,"method":"device_code"|"join_key"}`、`{"event":"passkey.reset","at":…}`、`{"event":"passkey.removed","at":…}`、`{"event":"passkey.counter_regressed","at":…}`。本机进程写进运行记录，命令行下一次运行时显著提示。这些通知是护栏：那台设备上被注入的会话可以压下本地的提示。
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
 - 别的设备上的席位，`seat.wait` 带 `after`（4.14）第一版回 `not_allowed`：要判断那条消息交出之后的一轮，需要持有设备上的投递历史，第一版不上报。不带 `after` 的照常按 `status.follow` 等。
