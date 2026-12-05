@@ -340,6 +340,46 @@ const NOTICE_SEQ = `
     SELECT user_id, max(seq) FROM user_notices GROUP BY user_id;
 `;
 
+/**
+ * The device code flow (RFC 8628, 5.10): a device's authorization pending until a person enters
+ * its user code and confirms the device.approve proposal that makes; the device code kept by its
+ * hash; `consumed` when its token was given (once). Wrong user codes counted by user, web session
+ * and source address, each locked for a while after too many; and counters for rate limits (per
+ * scope and key, in a fixed window). The counts and limits are guardrails.
+ */
+const DEVICE_CODES = `
+  CREATE TABLE device_authorizations (
+    device_code_hash TEXT PRIMARY KEY,
+    user_code        TEXT NOT NULL UNIQUE,
+    device           TEXT NOT NULL,
+    device_name      TEXT NOT NULL,
+    source           TEXT NOT NULL,
+    created          INTEGER NOT NULL,
+    expires          INTEGER NOT NULL,
+    interval_s       INTEGER NOT NULL,
+    last_poll        INTEGER,
+    user_id          TEXT REFERENCES users (id),
+    proposal_id      TEXT,
+    consumed         INTEGER
+  ) STRICT;
+  CREATE INDEX device_authorizations_by_expiry ON device_authorizations (expires);
+  CREATE TABLE code_failures (
+    scope        TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    failures     INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL DEFAULT 0,
+    updated      INTEGER NOT NULL,
+    PRIMARY KEY (scope, key)
+  ) STRICT;
+  CREATE TABLE rate_counts (
+    scope        TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    count        INTEGER NOT NULL,
+    PRIMARY KEY (scope, key)
+  ) STRICT;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -350,6 +390,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   PROPOSALS,
   JOIN_KEYS,
   NOTICE_SEQ,
+  DEVICE_CODES,
 ];
 
 /**

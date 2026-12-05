@@ -342,7 +342,8 @@ function describe(p: StoredPasskey, removable: boolean): string {
   return `<li>Added ${new Date(p.created).toISOString()} · ${used} · ${synced} · model (as it says) ${shown(p.aaguid)}${remove}</li>`;
 }
 
-function registerForm(reset: boolean): string {
+/** The form registering a first passkey (with the reset code's field after a reset). */
+export function registerForm(reset: boolean): string {
   const code = reset
     ? `<p>Your passkeys were reset. Enter the reset code you were given.</p><input name="reset_code" autocomplete="off" required>`
     : "";

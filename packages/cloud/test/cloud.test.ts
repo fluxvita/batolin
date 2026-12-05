@@ -39,6 +39,7 @@ function sandbox(t: { after: (fn: () => void) => void }): CloudConfig {
     origin: "https://batolin.example.com",
     providers: [],
     admission: null,
+    clientIpHeader: null,
   };
 }
 

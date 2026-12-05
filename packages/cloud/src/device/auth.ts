@@ -58,6 +58,8 @@ export function single(headers: DistinctHeaders, name: string): string | undefin
 export interface TokenAnswer {
   status: number;
   body: Record<string, unknown>;
+  /** Headers to send with it (Retry-After on a limit). */
+  headers?: Record<string, string>;
 }
 
 export interface DeviceAuthOptions {
@@ -99,20 +101,31 @@ export class DeviceAuth {
    * starts again), in the same transaction.
    */
   issue(device: string): { token: string; expiresAt: number } {
-    const now = this.now();
-    const token = randomBytes(32).toString("base64url");
     const db = this.o.db;
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare(
-        "INSERT INTO access_tokens (token_hash, device, jkt, issued, expires) VALUES (?, ?, ?, ?, ?)",
-      ).run(hash(token), device, device, now, now + ACCESS_TOKEN_MS);
-      db.prepare("UPDATE devices SET last_renewed = ? WHERE id = ?").run(now, device);
+      const issued = this.issueIn(device);
       db.exec("COMMIT");
+      return issued;
     } catch (err) {
-      db.exec("ROLLBACK");
+      if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  /**
+   * issue() inside the caller's transaction (a registration: the code or key taken, the device
+   * recorded and its token given together, or none of it).
+   */
+  issueIn(device: string): { token: string; expiresAt: number } {
+    const now = this.now();
+    const token = randomBytes(32).toString("base64url");
+    this.o.db
+      .prepare(
+        "INSERT INTO access_tokens (token_hash, device, jkt, issued, expires) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(hash(token), device, device, now, now + ACCESS_TOKEN_MS);
+    this.o.db.prepare("UPDATE devices SET last_renewed = ? WHERE id = ?").run(now, device);
     return { token, expiresAt: now + ACCESS_TOKEN_MS };
   }
 

@@ -47,6 +47,7 @@ async function rig(
       origin: ORIGIN,
       providers: two ? [provider("corp"), provider("other")] : [provider("corp")],
       admission,
+      clientIpHeader: null,
     },
     {
       log: (l) => logs.push(l),

@@ -19,7 +19,7 @@ import { FakeDevice } from "./fake-device.ts";
 export const ORIGIN = "https://batolin.example.com";
 export type T = { after: (fn: () => void | Promise<void>) => void };
 
-export async function rig(t: T) {
+export async function rig(t: T, o: { clientIpHeader?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bl-proposals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "cloud.json");
@@ -42,6 +42,7 @@ export async function rig(t: T) {
           },
         ],
         ...(admission === undefined ? {} : { admission }),
+        ...(o.clientIpHeader === undefined ? {} : { client_ip_header: o.clientIpHeader }),
       }),
     );
     renameSync(`${file}.tmp`, file);

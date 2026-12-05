@@ -27,6 +27,8 @@ import { ControlError } from "./errors.ts";
  * works on the database there; what it announces waits for the commit.
  */
 export interface ConfirmedOps {
+  /** Records a device of a user (as addDevice: again for the same user changes nothing). */
+  addDevice(d: { id: string; user: string; name: string }): void;
   createLine(user: string, line: { name: string; rules: string }): void;
   setDeviceLines(device: string, lines: string[]): void;
   revokeDevice(device: string): void;
@@ -238,21 +240,24 @@ export class ControlPlane implements ControlView {
    * (5.10). Whether to approve it is authentication's; this only does not hide the mismatch.
    */
   addDevice(d: { id: string; user: string; name: string }): void {
-    this.tx(() => {
-      const had = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(d.id) as
-        | { user: string; revoked_at: string | null }
-        | undefined;
-      if (had === undefined) {
-        this.db
-          .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
-          .run(d.id, d.user, d.name, this.ts());
-        return;
-      }
-      if (had.user !== d.user) {
-        throw new ControlError("not_allowed", "the device is recorded for another user");
-      }
-      if (had.revoked_at !== null) throw new ControlError("not_allowed", "the device is revoked");
-    });
+    this.inTransaction((ops) => ops.addDevice(d));
+  }
+
+  private addDeviceIn(d: { id: string; user: string; name: string }): () => void {
+    const had = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(d.id) as
+      | { user: string; revoked_at: string | null }
+      | undefined;
+    if (had === undefined) {
+      this.db
+        .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+        .run(d.id, d.user, d.name, this.ts());
+      return () => {};
+    }
+    if (had.user !== d.user) {
+      throw new ControlError("not_allowed", "the device is recorded for another user");
+    }
+    if (had.revoked_at !== null) throw new ControlError("not_allowed", "the device is revoked");
+    return () => {};
   }
 
   // ---- what a confirmed proposal does ----
@@ -298,6 +303,7 @@ export class ControlPlane implements ControlView {
   inTransaction<T>(fn: (ops: ConfirmedOps) => T): T {
     const after: (() => void)[] = [];
     const ops: ConfirmedOps = {
+      addDevice: (d) => after.push(this.addDeviceIn(d)),
       createLine: (user, line) => after.push(this.createLineIn(user, line)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),

@@ -26,6 +26,7 @@ import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { ControlError } from "../control/errors.ts";
 import { type ConfirmedOps, checkNewLine } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
+import { registerDeviceIn } from "../device/register.ts";
 import { hasUnsafe } from "../web/http.ts";
 import { PasskeyStore } from "../web/passkey-store.ts";
 import { PASSKEY_ALGS } from "../web/webauthn.ts";
@@ -63,8 +64,9 @@ export const PROPOSAL_STATES = [
 ] as const;
 export type ProposalState = (typeof PROPOSAL_STATES)[number];
 
-/** The kinds made here (device.approve comes with the device code flow). */
+/** The kinds made here. */
 export const PROPOSAL_KINDS = [
+  "device.approve",
   "device.revoke",
   "line.create",
   "device.lines",
@@ -88,6 +90,18 @@ export const JOIN_KEY_MAX_S = 24 * 3600;
 /** The longest device name (bytes of UTF-8), as device_authorization takes it. */
 const DEVICE_NAME_MAX_BYTES = 64;
 
+/**
+ * A device to register, as device.approve's content holds it (5.10): the name it gave, its full
+ * thumbprint (the page shows its check code), when and from where it asked.
+ */
+export interface DeviceApproveParams {
+  device_name: string;
+  device: string;
+  /** Unix seconds. */
+  authorized_at: number;
+  source: string;
+}
+
 /** A passkey being added, as the content holds it (5.10: id, key, AAGUID, BE and BS). */
 export interface PasskeyAddParams {
   credential_id: string;
@@ -102,6 +116,7 @@ export interface PasskeyAddParams {
 
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
+  | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
   | { kind: "device.lines"; params: { device: string; lines: string[] } }
@@ -111,6 +126,7 @@ export type ProposalRequest =
 
 /** The parameters as the content holds them: a target device's name as it was then (5.10). */
 export type ProposalParams =
+  | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string; device_name: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
   | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
@@ -523,12 +539,16 @@ export class Proposals {
       throw new ControlError("not_allowed", "a device may not make this kind of proposal");
     }
     const params = this.checkParams(p, by.user);
-    // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to.
-    const initiator: Initiator = {
-      user: by.user,
-      device: by.device,
-      device_name: by.device === null ? null : this.deviceName(by.device),
-    };
+    // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to. A
+    // device asking to be approved is not recorded yet: it is named as it named itself.
+    const initiator: Initiator =
+      p.kind === "device.approve"
+        ? { user: by.user, device: p.params.device, device_name: p.params.device_name }
+        : {
+            user: by.user,
+            device: by.device,
+            device_name: by.device === null ? null : this.deviceName(by.device),
+          };
     const now = this.now();
     const expires = Math.min(now + PROPOSAL_MS, notAfter);
     const id = reservedId ?? randomBytes(16).toString("base64url");
@@ -566,8 +586,13 @@ export class Proposals {
     submission: { jti: string; until: number } | null,
   ): { proposal_id: string; confirm_url: string } {
     const db = this.o.db;
-    const device = p.initiator.device;
-    db.exec("BEGIN IMMEDIATE");
+    // A device asking to be approved is not recorded, so not a submitting device: no pending
+    // limit, no revocation to cancel it, nothing to tell it (it polls the token endpoint).
+    const device = p.kind === "device.approve" ? null : p.initiator.device;
+    // Inside the caller's transaction when there is one (the code claimed with it): theirs to
+    // commit or roll back.
+    const own = !db.isTransaction;
+    if (own) db.exec("BEGIN IMMEDIATE");
     try {
       if (device !== null) {
         const pending = db
@@ -595,9 +620,9 @@ export class Proposals {
         `INSERT INTO proposals (id, kind, content, user_id, initiator_device, created, expires)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(p.id, p.kind, p.content, p.initiator.user, device, p.now, p.expires);
-      db.exec("COMMIT");
+      if (own) db.exec("COMMIT");
     } catch (err) {
-      if (db.isTransaction) db.exec("ROLLBACK");
+      if (own && db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
     return { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
@@ -616,6 +641,16 @@ export class Proposals {
   ): string | undefined {
     const user = content.initiator.user;
     switch (content.kind) {
+      case "device.approve":
+        // The device recorded (or revived) as the confirming user's, its devices told.
+        registerDeviceIn(this.o.db, ops, {
+          device: content.params.device,
+          user,
+          name: content.params.device_name,
+          by: "device_code",
+          now,
+        });
+        return undefined;
       case "device.revoke":
         ops.revokeDevice(content.params.device);
         return undefined;
@@ -745,6 +780,21 @@ export class Proposals {
       }
     };
     switch (p.kind) {
+      case "device.approve": {
+        only(["device_name", "device", "authorized_at", "source"]);
+        const g = given as Record<string, unknown>;
+        if (
+          typeof g["device_name"] !== "string" ||
+          typeof g["device"] !== "string" ||
+          !/^[A-Za-z0-9_-]{43}$/.test(g["device"]) ||
+          typeof g["authorized_at"] !== "number" ||
+          !Number.isSafeInteger(g["authorized_at"]) ||
+          typeof g["source"] !== "string"
+        ) {
+          throw new ControlError("bad_request", "params are not a device authorization's");
+        }
+        return given as unknown as DeviceApproveParams;
+      }
       case "device.revoke": {
         only(["device"]);
         const name = this.usersDevice(given["device"], user);

@@ -29,6 +29,7 @@ async function prepared(t: T): Promise<CloudConfig & { dir: string }> {
     origin: "https://batolin.example.com",
     providers: [],
     admission: null,
+    clientIpHeader: null,
   };
   const first = await startCloud(config, quiet);
   await first.close();

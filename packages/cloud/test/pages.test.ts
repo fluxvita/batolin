@@ -165,7 +165,7 @@ test("a warning at start when there is no admission list", async (t) => {
   );
   const quiet: string[] = [];
   await rig(t, [{ provider: "corp", account: "u-1" }], quiet);
-  assert.ok(!quiet.some((l) => /warning/.test(l)), quiet.join("\n"));
+  assert.ok(!quiet.some((l) => /warning: no admission list/.test(l)), quiet.join("\n"));
 });
 
 // Fails if the command line starts with a provider whose client secret is not in its environment

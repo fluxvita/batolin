@@ -10,11 +10,15 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
 import { readJson, sameOrigin, send, sendJson, shown, visible } from "../web/http.ts";
 import { loggedIn, type Pages, page } from "../web/pages.ts";
+import { hasReset } from "../web/passkey-reset.ts";
 import type { PasskeyStore } from "../web/passkey-store.ts";
+import { registerForm } from "../web/passkeys.ts";
 import { assertionOptions, relyingParty } from "../web/webauthn.ts";
 import {
   confirmChallenge,
@@ -36,6 +40,7 @@ const ID = /^[A-Za-z0-9_-]{22}$/;
 
 export interface ConfirmPagesOptions {
   origin: string;
+  db: DatabaseSync;
   proposals: Proposals;
   store: PasskeyStore;
   pages: Pages;
@@ -168,7 +173,7 @@ export class ConfirmPages {
       200,
       page(
         "Confirm",
-        `${head}${render(p.content)}${actions(id, passkeys > 0)}` +
+        `${head}${render(p.content)}${actions(id, passkeys > 0, this.firstTrust(v.account.userId, p.content, passkeys))}` +
           `<script src="/static/confirm.js" defer></script>`,
       ),
     );
@@ -233,20 +238,52 @@ export class ConfirmPages {
   private rp() {
     return relyingParty(this.o.origin);
   }
+
+  /**
+   * First trust (5.1, 5.10): a user with no passkey yet registers the first one here, in the
+   * same flow, then confirms device.approve with it. Null for anything else.
+   */
+  private firstTrust(user: string, c: ProposalContent, passkeys: number): string | null {
+    if (passkeys > 0 || c.kind !== "device.approve") return null;
+    return (
+      "<p>You have no passkey yet. Register one first; then confirm with it.</p>" +
+      registerForm(hasReset(this.o.db, user)) +
+      `<script src="/static/webauthn.js" defer></script>`
+    );
+  }
 }
 
 /** The proposal in a fixed layout: what it does and its consequences, then its data. */
 function render(c: ProposalContent): string {
   const by =
-    c.initiator.device === null
-      ? "Started on this site."
-      : `Started by your device ${device(c.initiator.device_name ?? "", c.initiator.device)}.`;
+    c.kind === "device.approve"
+      ? // The device asking is not registered: never called the user's, whatever it named itself.
+        "Asked by the device below; it is not registered yet."
+      : c.initiator.device === null
+        ? "Started on this site."
+        : `Started by your device ${device(c.initiator.device_name ?? "", c.initiator.device)}.`;
   const when =
     `Made ${new Date(c.created * 1000).toISOString()}; ` +
     `can be confirmed until ${new Date(c.exp * 1000).toISOString()}.`;
   let what: string;
   let data: string;
   switch (c.kind) {
+    case "device.approve": {
+      const k = c.params;
+      what =
+        "<h2>Register a device</h2>" +
+        `<p class="device-warning"><strong>If this device is not in front of you, refuse.</strong> ` +
+        "Someone may have sent you its code to get a device into your account.</p>" +
+        `<p>Its check code: <strong class="check-code">${checkCode(k.device)}</strong>. ` +
+        "The device shows the same; compare them before you confirm.</p>" +
+        "<p>Once confirmed, the device acts as yours: it takes part in the lines you choose for it. " +
+        "If this device was registered before, the lines it took part in are kept.</p>";
+      data =
+        `<dt>Device name (as it says)</dt><dd>“${shown(k.device_name)}”</dd>` +
+        `<dt>Key</dt><dd><code>${shown(k.device)}</code></dd>` +
+        `<dt>Asked</dt><dd>${new Date(k.authorized_at * 1000).toISOString()} from ${shown(k.source)}</dd>`;
+      break;
+    }
     case "device.revoke":
       what =
         "<h2>Revoke a device</h2><p>The device is revoked for good: its names on every line " +
@@ -331,10 +368,11 @@ function outcome(state: string, reason: string | null): string {
   return `<p id="proposal-state" data-state="${shown(state)}"><strong>${what[state] ?? shown(state)}</strong>${why}</p>`;
 }
 
-function actions(id: string, hasPasskey: boolean): string {
+function actions(id: string, hasPasskey: boolean, firstTrust: string | null): string {
   const confirm = hasPasskey
     ? `<button type="button" id="confirm-proposal">Confirm with a passkey</button>`
-    : `<p>You need a passkey to confirm. <a href="/passkeys">Register one</a> first.</p>`;
+    : (firstTrust ??
+      `<p>You need a passkey to confirm. <a href="/passkeys">Register one</a> first.</p>`);
   return (
     `<div id="proposal-actions" data-proposal="${id}">${confirm} ` +
     `<button type="button" id="reject-proposal">Refuse</button></div>` +

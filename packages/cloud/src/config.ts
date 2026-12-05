@@ -31,6 +31,11 @@ export interface CloudConfig {
   providers: ProviderConfig[];
   /** null: no admission list (anyone may log in). */
   admission: AdmissionEntry[] | null;
+  /**
+   * The request header a reverse proxy writes the source address into (lower case), its last
+   * value taken; null: the connection's address. Trusted only because the deployer says so.
+   */
+  clientIpHeader: string | null;
 }
 
 export type ProviderKind = "oidc" | "github" | "feishu";
@@ -100,7 +105,7 @@ export function parseConfig(text: string, file: string): CloudConfig {
     "",
     ["version", "data_dir", "listen", "origin", "providers"],
     fail,
-    ["admission"],
+    ["admission", "client_ip_header"],
   );
   if (root["version"] !== VERSION) {
     fail("/version", `must be ${VERSION}, not ${JSON.stringify(root["version"])}`);
@@ -125,6 +130,10 @@ export function parseConfig(text: string, file: string): CloudConfig {
   const providers = parseProviders(root["providers"], fail);
   const admission =
     root["admission"] === undefined ? null : parseAdmission(root["admission"], providers, fail);
+  const header = root["client_ip_header"];
+  if (header !== undefined && (typeof header !== "string" || !/^[a-z0-9-]{1,64}$/.test(header))) {
+    fail("/client_ip_header", "must be a request header's name in lower case");
+  }
   return {
     dataDir: dataDir as string,
     host: host as string,
@@ -132,6 +141,7 @@ export function parseConfig(text: string, file: string): CloudConfig {
     origin,
     providers,
     admission,
+    clientIpHeader: (header as string | undefined) ?? null,
   };
 }
 

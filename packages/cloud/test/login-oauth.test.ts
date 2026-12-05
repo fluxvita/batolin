@@ -51,6 +51,7 @@ async function rig(t: T, admission: AdmissionEntry[] | null = null, providerTime
         },
       ],
       admission,
+      clientIpHeader: null,
     },
     {
       log: (l) => logs.push(l),

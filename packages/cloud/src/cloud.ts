@@ -16,6 +16,7 @@ import type { CloudConfig, ProviderConfig } from "./config.ts";
 import { ControlPlane } from "./control/plane.ts";
 import { DeviceAuth } from "./device/auth.ts";
 import { Notices } from "./device/notices.ts";
+import { Registration } from "./device/registration.ts";
 import { DeviceServer } from "./device/server.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
 import { ConfirmPages } from "./proposals/confirm-pages.ts";
@@ -122,6 +123,12 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   }
   const warning = admissionWarning(config);
   if (warning !== null) log(`warning: ${warning}`);
+  if (config.clientIpHeader === null) {
+    log(
+      "warning: client_ip_header is not set: source addresses are the connection's, and behind " +
+        "a reverse proxy the per-address limits apply to everyone at once",
+    );
+  }
   const accounts = new Accounts(stores.control, options.now);
   const admission = new AdmissionList(config, options.configFile ?? null, log);
   const pages = new Pages({ origin: config.origin, accounts, admission, log });
@@ -133,7 +140,6 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     admission,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  const tokens = new TokenEndpoint(deviceAuth, options.now);
   // Events to devices go through the connection layer, made below once the server is.
   let devices: DeviceServer | null = null;
   const control = new ControlPlane({
@@ -166,7 +172,20 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     proposals,
     pages,
   });
+  const registration = new Registration({
+    origin: config.origin,
+    db: stores.control,
+    auth: deviceAuth,
+    control,
+    proposals,
+    pages,
+    clientIpHeader: config.clientIpHeader,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const tokens = new TokenEndpoint(deviceAuth, options.now, registration);
   const confirmPages = new ConfirmPages({
+    db: stores.control,
     origin: config.origin,
     proposals,
     store: passkeyStore,
@@ -227,6 +246,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       (q, r) => passkeys.handle(q, r),
       (q, r) => confirmPages.handle(q, r),
       (q, r) => startPages.handle(q, r),
+      (q, r) => registration.handle(q, r),
       (q, r, path) => tokens.handle(q, r, path),
     ]);
   });
@@ -266,6 +286,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       ["proposals", () => proposals.sweep()],
       ["notices", () => notices.purge()],
       ["relay", () => relay.sweep()],
+      ["registration", () => registration.sweep()],
     ];
     for (const [name, sweep] of sweeps) {
       try {

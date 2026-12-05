@@ -45,6 +45,7 @@ test("a valid configuration", () => {
       },
     ],
     admission: null,
+    clientIpHeader: null,
   });
 });
 

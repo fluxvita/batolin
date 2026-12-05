@@ -1,19 +1,26 @@
 // POST /oauth/token (5.10): the token endpoint of the control plane's OAuth service. Requests
 // are form-encoded, carry a DPoP proof, and are answered with JSON, never cached. A renewal
-// (jwt-bearer) is here; the device code and join key grants come with the device's registration.
+// (jwt-bearer) is DeviceAuth's; the device code and join key grants are Registration's.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readForm, sendJson } from "../web/http.ts";
 import type { DeviceAuth } from "./auth.ts";
+import { DEVICE_CODE_GRANT, JOIN_KEY_GRANT, type Registration } from "./registration.ts";
 
 export const JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 export class TokenEndpoint {
   private readonly auth: DeviceAuth;
+  private readonly registration: Registration | null;
   private readonly now: () => number;
 
-  constructor(auth: DeviceAuth, now: () => number = Date.now) {
+  constructor(
+    auth: DeviceAuth,
+    now: () => number = Date.now,
+    registration: Registration | null = null,
+  ) {
     this.auth = auth;
+    this.registration = registration;
     this.now = now;
   }
 
@@ -39,6 +46,14 @@ export class TokenEndpoint {
     const grant = form.get("grant_type");
     if (grant === JWT_BEARER) {
       const answer = await this.auth.renewal(form, req.headersDistinct["dpop"]);
+      sendJson(res, answer.status, answer.body);
+      return true;
+    }
+    if (this.registration !== null && (grant === DEVICE_CODE_GRANT || grant === JOIN_KEY_GRANT)) {
+      const answer =
+        grant === DEVICE_CODE_GRANT
+          ? await this.registration.deviceCodeGrant(req, form)
+          : await this.registration.joinKeyGrant(req, form);
       sendJson(res, answer.status, answer.body);
       return true;
     }
