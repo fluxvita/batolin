@@ -1531,13 +1531,13 @@ sequenceDiagram
 |---|---|---|---|
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
-| `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | 绑定的设备名（可选）、有效期 |
+| `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
 | `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
 | `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
-| `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥、AAGUID、BE 和 BS 标志 |
+| `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
 
-- `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带新凭据的标识、公钥、AAGUID、BE 和 BS；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
+- `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带上表 `passkey.add` 那一行的各项；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
 - `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按 4.15 校验，还不能给某个名字或前缀默认之外的权限：5.0 要求这样的规则同时写明名字归哪台设备登记，而写明它的 `devices` 键（4.15 保留）还没有定义。所以第一份规则只能有 `version`、`names`、`limits`，以及 `seats` 里只写 `match`、`publish.deny`、`subscribe.deny`、`limits` 的项（都只收紧）；有 `sources`、`star`、`subscriptions`、`manage`、`grants`、`devices`，或者 `seats` 里有 `allow`、`caps` 的，提交时拒绝。因此在 `devices` 定义之前，联网的 line 上没有来源：来源要在规则的 `sources` 里列出才能登记（4.1），`name.register` 的 `kind` 为 `source` 一律回 `not_allowed`。
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
