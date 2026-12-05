@@ -9,11 +9,14 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { openDatabase } from "@batolin/local/src/sqlite.ts";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
+import { AdmissionList } from "../src/admission.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
-import { ACCESS_TOKEN_MS, OFFLINE_LIMIT_MS } from "../src/device/auth.ts";
+import { ACCESS_TOKEN_MS, DeviceAuth, OFFLINE_LIMIT_MS } from "../src/device/auth.ts";
 import { canonicalUrl } from "../src/device/dpop.ts";
+import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 import { Accounts } from "../src/web/accounts.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -72,7 +75,7 @@ async function rig(t: T) {
   cloud.stores.control
     .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
     .run(device.id, userId, "laptop", new Date(now).toISOString());
-  return { cloud, device, userId, write, clock, advance: (ms: number) => (now += ms) };
+  return { cloud, device, userId, write, file, clock, advance: (ms: number) => (now += ms) };
 }
 
 /** A handshake as the connection layer would make it, with the token and a proof. */
@@ -630,8 +633,10 @@ test("tokens: bound to their device's key, kept by their hash", async (t) => {
   assert.match(a.token, /^[A-Za-z0-9_-]{43}$/, "256 bits");
   assert.notEqual(a.token, b.token);
   const rows = JSON.stringify(r.cloud.stores.control.prepare("SELECT * FROM access_tokens").all());
-  assert.ok(!rows.includes(a.token), "only the hash is kept");
-  assert.ok(rows.includes(createHash("sha256").update(a.token).digest("base64url")));
+  assert.ok(!rows.includes(a.token) && !rows.includes(b.token), "only the hash is kept");
+  assert.ok(rows.includes(createHash("sha256").update(b.token).digest("base64url")));
+  // The newer token voids the earlier one (5.10).
+  assert.ok(!rows.includes(createHash("sha256").update(a.token).digest("base64url")));
 });
 
 // Fails if a token given another way than a renewal (a registration, a revived record) leaves
@@ -704,4 +709,93 @@ test("the token endpoint: one DPoP header, each parameter once, the edges", asyn
   assert.equal(get.status, 405);
   assert.equal(get.headers.get("allow"), "POST");
   assert.equal(((await get.json()) as Record<string, unknown>)["server_time"], r.clock());
+});
+
+// Fails if a renewal leaves the device's earlier token usable for a new handshake, or ends a
+// connection the earlier token opened (it changes to the new token with auth.renew).
+test("renewal voids the earlier token; a connection it opened goes on", async (t) => {
+  const r = await rig(t);
+  const first = r.cloud.deviceAuth.issue(r.device.id);
+  const opened = await handshake(
+    r.cloud,
+    first.token,
+    await r.device.proof({ htu: CONNECT, accessToken: first.token }),
+  );
+  assert.ok(opened.ok);
+  const ended: string[] = [];
+  r.cloud.deviceAuth.onEnded((d) => ended.push(d));
+  const renewed = await renew(
+    r,
+    { grant_type: BEARER, assertion: await r.device.assertion({ aud: TOKEN }) },
+    await r.device.proof({ htm: "POST", htu: TOKEN }),
+  );
+  assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+  const next = renewed.body["access_token"] as string;
+  const old = await handshake(
+    r.cloud,
+    first.token,
+    await r.device.proof({ htu: CONNECT, accessToken: first.token }),
+  );
+  assert.equal(!old.ok && old.body.batolin_error, "bad_credential", "the earlier token is void");
+  assert.deepEqual(ended, [], "no connection is ended by it");
+  const changed = await r.cloud.deviceAuth.renew(
+    { device: r.device.id },
+    { access_token: next, dpop: await r.device.proof({ htu: CONNECT, accessToken: next }) },
+  );
+  assert.equal(changed.ok, true, "the open connection takes the new token");
+  assert.ok(
+    (await handshake(r.cloud, next, await r.device.proof({ htu: CONNECT, accessToken: next }))).ok,
+  );
+});
+
+// Fails if a device can renew more than 10 times a minute, renewals made through another
+// connection to control.db (another process) not counting, or the limit outlasting its minute.
+test("renewals: 10 a minute per device, counted across processes (flow control)", async (t) => {
+  const r = await rig(t);
+  const second = openDatabase(join(r.cloud.dataDir, "control.db"), {
+    migrations: CONTROL_MIGRATIONS,
+  });
+  t.after(() => second.close());
+  const config = parseConfig(readFileSync(r.file, "utf8"), r.file);
+  const elsewhere = new DeviceAuth({
+    origin: ORIGIN,
+    db: second,
+    accounts: new Accounts(second, r.clock),
+    admission: new AdmissionList(config, r.file, () => {}),
+    now: r.clock,
+  });
+  const form = async () =>
+    new URLSearchParams({
+      grant_type: BEARER,
+      assertion: await r.device.assertion({ aud: TOKEN }),
+    });
+  const proof = () => r.device.proof({ htm: "POST", htu: TOKEN });
+  for (let i = 0; i < 5; i++) {
+    assert.equal(
+      (await elsewhere.renewal(await form(), [await proof()])).status,
+      200,
+      `there ${i}`,
+    );
+    const here = await renew(
+      r,
+      { grant_type: BEARER, assertion: await r.device.assertion({ aud: TOKEN }) },
+      await proof(),
+    );
+    assert.equal(here.status, 200, `here ${i}`);
+  }
+  const eleventh = await renew(
+    r,
+    { grant_type: BEARER, assertion: await r.device.assertion({ aud: TOKEN }) },
+    await proof(),
+  );
+  assert.equal(eleventh.status, 400);
+  assert.equal(eleventh.body["error"], "slow_down");
+  assert.equal((await elsewhere.renewal(await form(), [await proof()])).body["error"], "slow_down");
+  r.advance(60_000);
+  const later = await renew(
+    r,
+    { grant_type: BEARER, assertion: await r.device.assertion({ aud: TOKEN }) },
+    await proof(),
+  );
+  assert.equal(later.status, 200, "the next minute");
 });

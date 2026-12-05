@@ -16,11 +16,17 @@ import { importJWK, jwtVerify } from "jose";
 import type { AdmissionList, Identity } from "../admission.ts";
 import type { Accounts } from "../web/accounts.ts";
 import { purgeExpired, REPLAY_KEEP_MS, rememberJti, rememberProof, verifyProof } from "./dpop.ts";
+import { countRate } from "./register.ts";
 
 /** How long an access token lasts (5.10: initial value 1 hour). */
 export const ACCESS_TOKEN_MS = 60 * 60 * 1000;
 /** How long a device may go without renewing before it must register again (5.1: 90 days). */
 export const OFFLINE_LIMIT_MS = 90 * 24 * 60 * 60 * 1000;
+/**
+ * Renewals per device a minute (5.10: initial value 10), beyond which slow_down: flow control,
+ * counted in control.db so other processes add to it.
+ */
+export const RENEWALS_PER_MINUTE = 10;
 /** The longest a renewal assertion may be valid for (5.10: 60 s). */
 export const ASSERTION_MAX_S = 60;
 
@@ -115,11 +121,14 @@ export class DeviceAuth {
 
   /**
    * issue() inside the caller's transaction (a registration: the code or key taken, the device
-   * recorded and its token given together, or none of it).
+   * recorded and its token given together, or none of it). The device's earlier tokens are void
+   * from now on (5.10): a connection they opened goes on, and changes to the new token with
+   * auth.renew before its own runs out.
    */
   issueIn(device: string): { token: string; expiresAt: number } {
     const now = this.now();
     const token = randomBytes(32).toString("base64url");
+    this.o.db.prepare("DELETE FROM access_tokens WHERE device = ?").run(device);
     this.o.db
       .prepare(
         "INSERT INTO access_tokens (token_hash, device, jkt, issued, expires) VALUES (?, ?, ?, ?, ?)",
@@ -214,6 +223,10 @@ export class DeviceAuth {
     const keepUntil = Math.max(now + REPLAY_KEEP_MS, exp * 1000);
     if (!rememberJti(this.o.db, proof.jkt, `assertion:${jti}`, keepUntil)) {
       return this.oauthError(400, "invalid_grant", "the assertion was used already");
+    }
+    // Flow control per device, counted only for a known device's key.
+    if (countRate(this.o.db, "renewal", proof.jkt, 60_000, now) > RENEWALS_PER_MINUTE) {
+      return this.oauthError(400, "slow_down", `at most ${RENEWALS_PER_MINUTE} renewals a minute`);
     }
     if (typeof standing === "string")
       return this.oauthError(400, "invalid_grant", standing, standing);
