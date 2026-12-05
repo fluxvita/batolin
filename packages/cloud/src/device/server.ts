@@ -77,6 +77,21 @@ export interface ConnectionAuth {
   standing(device: string, options: { offline: false }): { user: string } | DeviceRefusal | null;
 }
 
+/** The notices for a user's devices (5.10), as the cloud keeps them (Notices). */
+export interface DeviceNotices {
+  /** Those the device has not acknowledged, oldest first (hello's `notices`). */
+  noticesFor(device: string): unknown[];
+  /** notice.ack: the device has recorded every notice up to `seq` (bad_request otherwise). */
+  acknowledge(device: string, seq: unknown): void;
+  /** Notices recorded after a position, with their users, and the position to go on from. */
+  pollNotices(sinceId: number): { next: number; notices: { user: string; notice: unknown }[] };
+  /** The position polling starts from: the latest notice recorded now. */
+  latest(): number;
+}
+
+/** 5.10: new notices are looked for every second (written from another process too). */
+export const NOTICE_POLL_MS = 1000;
+
 /** Proposals a device submits (5.10 proposal.submit, proposal.get, proposal.decided). */
 export interface DeviceProposals {
   submit(device: string, jws: unknown): Promise<unknown>;
@@ -108,8 +123,13 @@ export interface DeviceServerOptions {
   followsPerConnection?: number;
   /** At most this many requests answered later in flight on a connection (5.10: 16). */
   laterPerConnection?: number;
-  /** The notices kept for the device while it was offline (the `hello` reply's `notices`). */
-  notices?: (device: string) => unknown[];
+  /**
+   * The notices for a user's devices (5.10): given at hello, pushed to the devices online as
+   * they come, moved past by notice.ack.
+   */
+  notices?: DeviceNotices;
+  /** How often new notices are looked for (they may be written by another process). */
+  noticePollMs?: number;
   now?: () => number;
   timers?: Timers;
   log?: (line: string) => void;
@@ -194,6 +214,10 @@ export class DeviceServer {
     };
     off(o.auth?.onEnded((device, code) => this.endAll(device, code)));
     off(o.control.onRevoked?.((device) => this.endAll(device, "revoked")));
+    if (o.notices !== undefined) {
+      this.noticesFrom = o.notices.latest();
+      this.scheduleNotices();
+    }
     off(
       o.proposals?.onDecided((device, proposalId, decided) => {
         const c = this.current.get(device);
@@ -220,6 +244,41 @@ export class DeviceServer {
   }
 
   private detachServer: () => void = () => {};
+  /** Where polling for notices goes on from, and its timer. */
+  private noticesFrom = 0;
+  private noticeTimer: unknown = null;
+
+  private scheduleNotices(): void {
+    this.noticeTimer = this.timers.setTimeout(() => {
+      this.pushNotices();
+      if (this.noticeTimer !== null) this.scheduleNotices();
+    }, this.o.noticePollMs ?? NOTICE_POLL_MS);
+  }
+
+  /**
+   * Pushes the notices recorded since the last look to their users' devices online (past
+   * hello). One not acknowledged is given again at the next hello; the device drops repeats by
+   * seq (5.10).
+   */
+  private pushNotices(): void {
+    const notices = this.o.notices;
+    if (notices === undefined) return;
+    try {
+      for (;;) {
+        const batch = notices.pollNotices(this.noticesFrom);
+        // Nothing past where it got to (a position that does not move on: never loop on it). A
+        // page whose notices were all skipped as unreadable still moves it on.
+        if (batch.next <= this.noticesFrom) return;
+        for (const { user, notice } of batch.notices) {
+          for (const c of this.current.values()) if (c.user === user) this.send(c, notice);
+        }
+        // Past this page only once it is pushed.
+        this.noticesFrom = batch.next;
+      }
+    } catch (err) {
+      this.log(`pushing notices failed: ${String(err)}`);
+    }
+  }
 
   /** The device's current connection, if any. */
   connectionOf(device: string): DeviceConnection | null {
@@ -230,6 +289,8 @@ export class DeviceServer {
   close(): void {
     this.detachServer();
     for (const u of this.unsubscribers.splice(0)) u();
+    if (this.noticeTimer !== null) this.timers.clearTimeout(this.noticeTimer);
+    this.noticeTimer = null;
     for (const c of [...this.all]) this.end(c, "internal", "the cloud is stopping");
     this.grace.stop();
     this.wss.close();
@@ -408,7 +469,7 @@ export class DeviceServer {
       standing = this.o.auth?.standing(c.device, { offline: false });
       if (standing !== null && typeof standing !== "string") {
         lines = this.o.control.linesOf(c.device);
-        notices = this.o.notices?.(c.device) ?? [];
+        notices = this.o.notices?.noticesFor(c.device) ?? [];
       }
     } catch (err) {
       this.log(`hello of ${c.device} failed: ${String(err)}`);
@@ -645,6 +706,13 @@ export class DeviceServer {
       case "msg.ack":
       case "msg.reject":
         return this.queue(c, caller, op, f);
+      case "notice.ack": {
+        if (this.o.notices === undefined) {
+          throw new ProtocolError("unknown_op", 'unknown request "notice.ack"');
+        }
+        this.o.notices.acknowledge(c.device, f["seq"]);
+        return {};
+      }
       case "auth.renew":
         return this.renew(c, id, f);
       case "proposal.submit":

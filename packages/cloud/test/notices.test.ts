@@ -302,3 +302,25 @@ test("migrated: earlier notices numbered per user in their order", (t) => {
     4,
   );
 });
+
+// Fails if one stored notice that cannot be read holds up the others (given at hello, or pushed)
+// instead of being skipped and logged, or keeps polling from moving past it.
+test("a notice that cannot be read: skipped and logged, the rest given", (t) => {
+  const r = rig(t);
+  const logs: string[] = [];
+  const notices = new Notices(r.db, r.clock, (line) => logs.push(line));
+  r.note("alice", "passkey.added");
+  r.note("alice", "passkey.removed");
+  r.db.prepare("UPDATE user_notices SET event = '{nope' WHERE seq = 1").run();
+  assert.deepEqual(
+    notices.noticesFor("a1").map((n) => n.seq),
+    [2],
+  );
+  const polled = notices.pollNotices(0);
+  assert.deepEqual(
+    polled.notices.map((p) => p.notice.seq),
+    [2],
+  );
+  assert.equal(polled.next, notices.latest(), "polling moves past it");
+  assert.ok(logs.some((l) => l.includes("notice 1")));
+});

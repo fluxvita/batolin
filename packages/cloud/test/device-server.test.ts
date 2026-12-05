@@ -27,7 +27,13 @@ const authenticate: Authenticate = async (req) => {
       body: { batolin_error: "revoked", server_time: NOW },
     };
   }
-  return { ok: true, device, user: "alice", expiresAt: NOW + 3600_000 };
+  // Devices named b… are bob's; all others alice's.
+  return {
+    ok: true,
+    device,
+    user: device.startsWith("b") ? "bob" : "alice",
+    expiresAt: NOW + 3600_000,
+  };
 };
 
 async function rig(t: TestContext, o: Partial<DeviceServerOptions> = {}) {
@@ -43,9 +49,14 @@ async function rig(t: TestContext, o: Partial<DeviceServerOptions> = {}) {
       },
       deviceLost: (d) => lost.push(d),
     },
-    notices: () => [
-      { event: "device.added", at: "x", device_name: "desktop", method: "device_code" },
-    ],
+    notices: {
+      noticesFor: () => [
+        { event: "device.added", at: "x", device_name: "desktop", method: "device_code" },
+      ],
+      acknowledge: () => {},
+      pollNotices: (since) => ({ next: since, notices: [] }),
+      latest: () => 0,
+    },
     now: () => NOW,
     timers: clock.timers,
     log: () => {},
@@ -501,5 +512,139 @@ describe("after the upgrade: bounded (5.10)", () => {
     r.devices.close();
     r.clock.advance(GRACE_MS);
     assert.deepEqual(r.lost, []);
+  });
+});
+
+describe("notices (5.10)", () => {
+  // Fails if polling for notices starts anywhere but at the latest one recorded when the server
+  // starts (those before are given at hello, not pushed), or does not go on from where the last
+  // look ended.
+  it("polled from the latest at start, then from where it got to", async (t) => {
+    const seen: number[] = [];
+    const r = await rig(t, {
+      notices: {
+        noticesFor: () => [],
+        acknowledge: () => {},
+        latest: () => 7,
+        pollNotices: (since) => {
+          seen.push(since);
+          if (seen.length > 50) throw new Error("looping");
+          return since === 7
+            ? { next: 9, notices: [{ user: "nobody", notice: { seq: 1, event: "x" } }] }
+            : { next: since, notices: [] };
+        },
+      },
+    });
+    r.clock.advance(1000);
+    r.clock.advance(1000);
+    assert.deepEqual(seen, [7, 9, 9]);
+  });
+
+  /**
+   * Notices stood in: pollNotices answering as `poll` says, acknowledge recorded. Past 50 polls
+   * it throws: the server is looping on a position, and the test is to fail, not hang.
+   */
+  const stub = (
+    poll: (since: number) => { next: number; notices: { user: string; notice: unknown }[] },
+    acks: [string, unknown][] = [],
+  ) => {
+    let polls = 0;
+    return {
+      noticesFor: () => [],
+      acknowledge: (device: string, seq: unknown) => {
+        acks.push([device, seq]);
+      },
+      latest: () => 0,
+      pollNotices: (since: number) => {
+        if (++polls > 50) throw new Error("looping");
+        return poll(since);
+      },
+    };
+  };
+
+  // Fails if a notice is not pushed to every device of its user that is past hello, or is
+  // pushed to another user's device or to one still waiting for its hello.
+  it("pushed to each of the user's devices past hello, and only those", async (t) => {
+    const notice = { seq: 1, event: "passkey.added", at: 1 };
+    const r = await rig(t, {
+      notices: stub((since) =>
+        since === 0
+          ? { next: 1, notices: [{ user: "alice", notice }] }
+          : { next: since, notices: [] },
+      ),
+    });
+    const ready = async (device: string) => {
+      const c = await client(r, device);
+      c.send(hello());
+      await c.frames(1);
+      return c;
+    };
+    const a1 = await ready("a1");
+    const a2 = await ready("a2");
+    const b1 = await ready("b1");
+    const waiting = await client(r, "a3");
+    r.clock.advance(1000);
+    await a1.frames(2);
+    await a2.frames(2);
+    await tick(30);
+    assert.deepEqual(a1.got[1], notice);
+    assert.deepEqual(a2.got[1], notice);
+    assert.equal(b1.got.length, 1, "another user's device: nothing");
+    assert.equal(waiting.got.length, 0, "not past hello: nothing");
+  });
+
+  // Fails if pages of notices are not all pushed in one look, or a look loops on a position
+  // that does not move on.
+  it("every page in one look; a position not moving on: one call", async (t) => {
+    const n = (seq: number) => ({ user: "alice", notice: { seq, event: "x", at: 1 } });
+    const pages: Record<number, { next: number; notices: ReturnType<typeof n>[] }> = {
+      0: { next: 5, notices: [n(1), n(2)] },
+      5: { next: 9, notices: [n(3)] },
+    };
+    let looks = 0;
+    const r = await rig(t, {
+      notices: stub((since) => {
+        // More looks than pages: it is not moving on; stop it, so the test fails, not hangs.
+        if (++looks > 10) throw new Error("looping");
+        return pages[since] ?? { next: since, notices: [] };
+      }),
+    });
+    const a1 = await client(r, "a1");
+    a1.send(hello());
+    await a1.frames(1);
+    r.clock.advance(1000);
+    await a1.frames(4);
+    assert.deepEqual(
+      a1.got.slice(1).map((f) => f["seq"]),
+      [1, 2, 3],
+    );
+    let calls = 0;
+    const stuck = await rig(t, {
+      notices: stub((since) => {
+        // Past a few calls it is looping: stop it here, so the test fails rather than hangs.
+        if (++calls > 3) throw new Error("looping");
+        return { next: since, notices: [n(1)] };
+      }),
+    });
+    stuck.clock.advance(1000);
+    assert.equal(calls, 1, "next === since: looked at once, not looped on");
+  });
+
+  // Fails if notice.ack moves another device's cursor named in the parameters (the device is
+  // the connection's), or close() leaves the polling timer behind.
+  it("notice.ack: the connection's device; closed: no timer left", async (t) => {
+    const acks: [string, unknown][] = [];
+    const r = await rig(t, { notices: stub((since) => ({ next: since, notices: [] }), acks) });
+    const a1 = await client(r, "a1");
+    a1.send(hello());
+    await a1.frames(1);
+    a1.send({ id: "k", op: "notice.ack", seq: 3, device: "a2" });
+    await a1.frames(2);
+    assert.deepEqual(acks, [["a1", 3]]);
+    a1.ws.close();
+    await a1.closed;
+    await tick(20);
+    r.devices.close();
+    assert.equal(r.clock.pending(), 0, "nothing left scheduled");
   });
 });

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { WebSocket } from "ws";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
+import { addNotice } from "../src/device/notices.ts";
 import { Accounts } from "../src/web/accounts.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -164,10 +165,11 @@ async function connect(r: Rig) {
   };
   ws.send(JSON.stringify({ op: "hello", v: 1, device: { version: "0.1.0" }, queue: null }));
   await until(() => got.length > 0);
-  got.shift();
+  const helloReply = got.shift() as Frame;
   let n = 0;
   return {
     ws,
+    helloReply,
     got,
     closed,
     until,
@@ -264,4 +266,49 @@ test("in the cloud: a replacement is logged", async (t) => {
     r.logs.some((l) => l.includes(r.device.id) && l.includes("replaced")),
     r.logs.join("\n"),
   );
+});
+
+// Fails if, in the cloud, the notices for a user's devices are not given at hello (with their
+// seq), not pushed while the device is online, given again after notice.ack, or pushed to
+// another user's device; or a malformed notice.ack is taken.
+test("in the cloud: notices at hello, pushed, acknowledged", async (t) => {
+  const r = await rig(t);
+  const db = r.cloud.stores.control;
+  addNotice(db, r.user, { event: "passkey.added" }, Date.now());
+  const first = await connect(r);
+  const notices = first.helloReply["notices"] as { seq: number; event: string }[];
+  assert.deepEqual(
+    notices.map((n) => [n.seq, n.event]),
+    [[1, "passkey.added"]],
+    "given at hello, with its seq",
+  );
+  first.ws.close();
+  await first.closed;
+  const d = await connect(r);
+  t.after(() => d.ws.close());
+  // Pushed while online; another user's is not.
+  const other = new Accounts(db).login({
+    issuer: "https://idp.example.com",
+    subject: "u-2",
+    provider: "corp",
+    displayName: "Bob",
+    email: null,
+    emailVerified: false,
+    orgs: [],
+  });
+  addNotice(db, other, { event: "passkey.reset" }, Date.now());
+  addNotice(db, r.user, { event: "passkey.removed" }, Date.now());
+  await d.until(() => d.events("passkey.removed").length > 0);
+  assert.equal(d.events("passkey.removed")[0]?.["seq"], 2);
+  assert.deepEqual(d.events("passkey.reset"), [], "another user's: not pushed");
+  assert.equal(
+    ((await d.ask("notice.ack", { seq: "x" }))["error"] as { code?: string } | undefined)?.code,
+    "bad_request",
+  );
+  assert.deepEqual((await d.ask("notice.ack", { seq: 2 }))["result"], {});
+  d.ws.close();
+  await d.closed;
+  const after = await connect(r);
+  t.after(() => after.ws.close());
+  assert.deepEqual(r.cloud.notices.noticesFor(r.device.id), [], "acknowledged: not given again");
 });

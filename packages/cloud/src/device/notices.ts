@@ -13,6 +13,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { ControlError } from "../control/errors.ts";
+import type { DeviceNotices } from "./server.ts";
 
 /** How long a notice is kept at most (5.10: as the offline limit, 90 days). */
 export const NOTICE_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
@@ -64,13 +65,32 @@ export function addNotice(
   }
 }
 
-export class Notices {
+export class Notices implements DeviceNotices {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
+  private readonly log: (line: string) => void;
 
-  constructor(db: DatabaseSync, now: () => number = Date.now) {
+  constructor(
+    db: DatabaseSync,
+    now: () => number = Date.now,
+    log: (line: string) => void = () => {},
+  ) {
     this.db = db;
     this.now = now;
+    this.log = log;
+  }
+
+  /**
+   * A stored notice as a device is given it; null (logged) for one that cannot be read, which is
+   * skipped rather than holding up every notice after it.
+   */
+  private notice(r: { seq: number; event: string }): Notice | null {
+    try {
+      return toNotice(r);
+    } catch (err) {
+      this.log(`notice ${r.seq} cannot be read, skipped: ${String(err)}`);
+      return null;
+    }
   }
 
   /**
@@ -101,7 +121,7 @@ export class Notices {
          ORDER BY n.seq`,
       )
       .all(device) as { seq: number; event: string }[];
-    return rows.map(toNotice);
+    return rows.map((r) => this.notice(r)).filter((n): n is Notice => n !== null);
   }
 
   /**
@@ -134,7 +154,10 @@ export class Notices {
       .all(sinceId, POLL_LIMIT) as { id: number; user_id: string; seq: number; event: string }[];
     return {
       next: rows.at(-1)?.id ?? sinceId,
-      notices: rows.map((r) => ({ user: r.user_id, notice: toNotice(r) })),
+      notices: rows.flatMap((r) => {
+        const notice = this.notice(r);
+        return notice === null ? [] : [{ user: r.user_id, notice }];
+      }),
     };
   }
 

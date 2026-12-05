@@ -142,7 +142,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     toDevice: (device, event) => devices?.deliver(device, event),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  const notices = new Notices(stores.control, options.now);
+  const notices = new Notices(stores.control, options.now, log);
   const proposals = new Proposals({
     db: stores.control,
     origin: config.origin,
@@ -216,6 +216,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     control,
     channel: control,
     relay,
+    notices,
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
   });
