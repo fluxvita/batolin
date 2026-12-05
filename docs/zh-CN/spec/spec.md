@@ -1571,7 +1571,7 @@ sequenceDiagram
 云端只在内存里记席位的状态，不持久化：云端重启后所有席位都是 `unknown`，等持有设备重连后按上面第 6 步重报，和 5.5 设备失联时一样。
 
 - 登记了而还没报过、或者云端重启之后的席位，状态对象是 `{line, seat, state: "unknown", since: null, instance: null, waiting_for: null, capabilities: null}`。持有设备失联（5.5 的宽限期过了）时，`state` 变成 `unknown`，`since` 是失联的时刻，其余字段清成 `null`。没登记的名字 `status.get` 回 `not_found`。
-- 席位被释放（注销、持有设备退出这条 line、持有设备被吊销）时，云端删掉它的状态；跟随它的 `status.follow` 先收到一次 `unknown`，再以 `released` 为原因结束（4.14 的 `end`）。
+- 席位被释放（注销、持有设备退出这条 line、持有设备被吊销）时，云端删掉它的状态；跟随它的 `status.follow` 先收到一次 `unknown`，再以 `released` 为原因结束（4.14 的 `end`）；发送缓冲满了、这次 `unknown` 被丢掉时，以 `lost` 代替它，再结束。
 - 跟随方的设备自己退出这条 line 时，它在这条 line 上的流以 `not_joined` 为原因结束；被吊销时整条连接以 `revoked` 结束。
 
 **控制通道**
@@ -1585,8 +1585,8 @@ sequenceDiagram
 | `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed` |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
-| `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位 |
-| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
+| `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；不合格回 `bad_request` |
+| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。一条连接上同时开着的 `status.follow` 最多 64 条（初值），再开回 `limit_reached`。这些是流量控制。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
 | `msg.send` | `envelope` | 见下面「中继队列」 |
 | `msg.ack` | `queue`：`{id, seq}` | —。见下面「中继队列」 |
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
