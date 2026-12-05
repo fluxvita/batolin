@@ -10,6 +10,9 @@ import { DatabaseSync } from "node:sqlite";
 import { createOwnFile } from "./files.ts";
 import { UnsafeHomeError } from "./home.ts";
 
+/** How long a write waits for another connection's write lock before it fails. */
+export const BUSY_TIMEOUT_MS = 5000;
+
 /** The database cannot be used: a refusal to start, with the reason. */
 export class StoreError extends UnsafeHomeError {}
 
@@ -51,6 +54,9 @@ export function openDatabase(path: string, options: OpenDatabaseOptions): Databa
     setPragma(db, "journal_mode", "WAL", "wal");
     setPragma(db, "synchronous", "FULL", 2);
     setPragma(db, "foreign_keys", "ON", 1);
+    // Another process writing (the cloud's administrator commands beside the running cloud) is
+    // waited for, a few seconds, instead of failing at once with "database is locked".
+    setPragma(db, "busy_timeout", String(BUSY_TIMEOUT_MS), BUSY_TIMEOUT_MS);
     if (macos) {
       setPragma(db, "fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
       setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);

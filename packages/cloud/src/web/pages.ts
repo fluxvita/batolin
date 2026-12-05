@@ -18,7 +18,7 @@ export interface PagesOptions {
 }
 
 /** Who a request comes from: nobody, a user, or a user not admitted now (5.10 not_admitted). */
-type Visitor =
+export type Visitor =
   | { kind: "anonymous" }
   | { kind: "user"; account: Account; session: string }
   | { kind: "not_admitted"; account: Account };

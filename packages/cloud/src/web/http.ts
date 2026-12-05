@@ -54,9 +54,10 @@ export function sameOrigin(req: IncomingMessage, origin: string): boolean {
 export function securityHeaders(): Record<string, string> {
   return {
     "cache-control": "no-store",
-    // No script; forms and links only to this origin; never in a frame.
+    // Scripts only from this origin's own files (WebAuthn needs the browser's API), never inline;
+    // requests, forms and links only to this origin; never in a frame.
     "content-security-policy":
-      "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
     // A login callback's address carries the authorization code: never sent on.
@@ -129,4 +130,36 @@ export function localPath(value: string | null): string {
   // Only printable ASCII: it goes into a Location header as it is.
   if (!/^[!-~]+$/.test(value) || value.includes("\\")) return "/";
   return value;
+}
+
+/** Sends JSON with the security headers. */
+export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  send(res, status, JSON.stringify(body), { "content-type": "application/json" });
+}
+
+/** A JSON object body of at most `max` bytes, or null when it is not one. */
+export async function readJson(
+  req: IncomingMessage,
+  max: number,
+): Promise<Record<string, unknown> | null> {
+  if (!(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    req.resume();
+    return null;
+  }
+  // Bytes, not characters, and decoded once whole (a character split across chunks stays whole).
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > max) return null;
+    chunks.push(chunk);
+  }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }

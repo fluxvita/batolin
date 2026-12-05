@@ -68,13 +68,17 @@ test("Origin: exactly the cloud's own", () => {
   assert.ok(!sameOrigin(req({}), origin), "no Origin: refused");
 });
 
-test("every page: not cached, no script, never framed, no referrer", () => {
+test("every page: not cached, scripts only from this origin's files, never framed, no referrer", () => {
   const h = securityHeaders();
   assert.equal(h["cache-control"], "no-store");
   assert.match(h["content-security-policy"] ?? "", /default-src 'none'/);
   assert.match(h["content-security-policy"] ?? "", /frame-ancestors 'none'/);
   assert.match(h["content-security-policy"] ?? "", /form-action 'self'/);
-  assert.doesNotMatch(h["content-security-policy"] ?? "", /script-src/);
+  // WebAuthn needs the browser's API: scripts from this origin's files only, never inline.
+  assert.match(h["content-security-policy"] ?? "", /script-src 'self';/);
+  assert.match(h["content-security-policy"] ?? "", /connect-src 'self';/);
+  assert.doesNotMatch(h["content-security-policy"] ?? "", /unsafe-inline|unsafe-eval|data:|\*/);
+
   assert.equal(h["referrer-policy"], "no-referrer");
   assert.equal(h["x-frame-options"], "DENY");
 });

@@ -235,7 +235,29 @@ const RELAY_PUSHED = `
   CREATE INDEX sends_by_time ON sends (accepted_at);
 `;
 
-export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN, PASSKEYS];
+/**
+ * Passkey resets (5.1, 5.10): the code an administrator's command printed, by its hash, for one
+ * user, single use, an hour, void after 5 wrong tries. Once a user has one, their next first
+ * passkey needs it.
+ */
+const PASSKEY_RESETS = `
+  CREATE TABLE passkey_resets (
+    user_id   TEXT PRIMARY KEY REFERENCES users (id),
+    code_hash TEXT NOT NULL,
+    created   INTEGER NOT NULL,
+    expires   INTEGER NOT NULL,
+    failures  INTEGER NOT NULL DEFAULT 0,
+    used      INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+`;
+
+export const CONTROL_MIGRATIONS: readonly string[] = [
+  CREATED,
+  CONTROL_PLANE,
+  WEB_LOGIN,
+  PASSKEYS,
+  PASSKEY_RESETS,
+];
 
 /**
  * When the record of a send goes (5.10): fixed when the relay took the message, the line's

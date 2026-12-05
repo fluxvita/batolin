@@ -26,6 +26,8 @@ import {
 } from "./web/oauth-plain.ts";
 import { OidcProvider } from "./web/oidc.ts";
 import { Pages } from "./web/pages.ts";
+import { PasskeyStore } from "./web/passkey-store.ts";
+import { PasskeyPages } from "./web/passkeys.ts";
 import type { IdentityProvider } from "./web/providers.ts";
 
 /** The health check's path. */
@@ -101,6 +103,15 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   const accounts = new Accounts(stores.control, options.now);
   const admission = new AdmissionList(config, options.configFile ?? null, log);
   const pages = new Pages({ origin: config.origin, accounts, admission, log });
+  const passkeys = new PasskeyPages({
+    origin: config.origin,
+    db: stores.control,
+    store: new PasskeyStore(stores.control, options.now),
+    pages,
+    admission,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
   let providers: IdentityProvider[];
   try {
     providers = config.providers.map((p) =>
@@ -128,7 +139,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const server = createServer((req, res) => {
-    void handle(req, res, token, pages, login);
+    void handle(req, res, token, pages, login, passkeys);
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -200,6 +211,7 @@ async function handle(
   token: string,
   pages: Pages,
   login: Login,
+  passkeys: PasskeyPages,
 ): Promise<void> {
   let path: string;
   try {
@@ -216,6 +228,7 @@ async function handle(
   try {
     if (pages.handle(req, res)) return;
     if (await login.handle(req, res)) return;
+    if (await passkeys.handle(req, res)) return;
   } catch (err) {
     // A database that failed, say: this request fails, the process goes on.
     if (!res.headersSent) reply(res, 500, { error: "internal" });

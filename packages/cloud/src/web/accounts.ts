@@ -22,6 +22,9 @@ export interface Account extends LoginIdentity {
 
 const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
 
+/** How a web session is referred to elsewhere (a challenge bound to it): its cookie's hash. */
+export const sessionHash = hash;
+
 export class Accounts {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -130,7 +133,8 @@ export class Accounts {
 
   /**
    * Voids every web session the user has now (5.10: when their passkeys are reset); sessions
-   * created from this moment on are valid.
+   * created from the next millisecond on are valid (one created in the same millisecond counts as
+   * before: the safe side).
    */
   voidSessions(userId: string): void {
     this.db
