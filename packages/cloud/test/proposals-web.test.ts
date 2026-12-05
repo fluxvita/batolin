@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { Cloud } from "../src/cloud.ts";
 import { ControlError } from "../src/control/errors.ts";
@@ -622,4 +623,69 @@ test("the devices page: another user's devices are not found", async (t) => {
     0,
   );
   assert.ok(!(await get(r.cloud, "/devices", bob.session)).body.includes(laptop.id));
+});
+
+// Fails if a passkey reset (the administrator's command, on another connection to control.db)
+// leaves any of the user's pending proposals confirmable (a passkey.add proposed before it, by
+// whoever held the session, most of all), does not record them cancelled for passkey_reset, or
+// touches another user's.
+test("a passkey reset cancels the user's pending proposals", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const bob = await r.user("bob");
+  const laptop = await r.device(alice.id, "laptop");
+  const bobs = await r.device(bob.id, "bobs");
+  const added = await proposeAdd(r, alice);
+  const fromDevice = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const fromWeb = await form(r.cloud, "/devices/revoke", [["device", laptop.id]], alice.session);
+  const theirs = await r.submit(bobs, "device.lines", { device: bobs.id, lines: [] });
+  const { openDatabase } = await import("@batolin/local/src/sqlite.ts");
+  const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
+  const { resetPasskeys } = await import("../src/web/passkey-reset.ts");
+  const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
+    migrations: CONTROL_MIGRATIONS,
+  });
+  let code: string;
+  try {
+    code = resetPasskeys(other, alice.id, r.clock);
+  } finally {
+    other.close();
+  }
+  for (const id of [added.id, fromDevice.proposal_id, idOf(fromWeb.location)]) {
+    const p = r.cloud.proposals.get(id);
+    assert.deepEqual([p?.state, p?.reason], ["cancelled", "passkey_reset"], id);
+  }
+  assert.deepEqual(r.cloud.proposals.proposalState(laptop.id, fromDevice.proposal_id), {
+    state: "cancelled",
+    reason: "passkey_reset",
+  });
+  assert.equal(r.cloud.proposals.get(theirs.proposal_id)?.state, "pending", "bob's untouched");
+  // A first passkey again, with the code: it cannot confirm what was proposed before the reset.
+  r.advance(1);
+  const session = r.accounts.createSession(alice.id);
+  const o = await post(r.cloud, "/passkeys/register/options", { reset_code: code }, session);
+  const options = o.body as { challenge: string; rp: { id: string }; user: { id: string } };
+  const fresh = new FakeAuthenticator();
+  const response = fresh.create({
+    challenge: options.challenge,
+    rpId: options.rp.id,
+    origin: ORIGIN,
+    userId: options.user.id,
+  });
+  const registered = await post(
+    r.cloud,
+    "/passkeys/register",
+    { response, reset_code: code },
+    session,
+  );
+  assert.equal(registered.status, 200, JSON.stringify(registered.body));
+  assert.equal((await post(r.cloud, `/confirm/${added.id}/options`, {}, session)).status, 404);
+  assert.deepEqual(r.cloud.proposals.confirm(alice.id, added.id), {
+    ok: false,
+    state: "not_pending",
+  });
+  assert.equal(r.store.get(added.credential), null, "the passkey proposed before is not recorded");
+  const page = (await get(r.cloud, `/confirm/${added.id}`, session)).body;
+  assert.match(page, /data-state="cancelled"/);
+  assert.match(page, /passkey_reset/);
 });

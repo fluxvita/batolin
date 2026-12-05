@@ -2,7 +2,12 @@
 // machine runs a command; it removes all of the user's passkeys (an attacker's too), voids their
 // web sessions, and prints a code (256 bits) that, with a login, lets them register a first
 // passkey again. Only the code's hash is kept; it is single use, lasts an hour, and is void after
-// 5 wrong tries. The user's devices are told (`passkey.reset`).
+// 5 wrong tries. The user's pending proposals, started on the web or by any device, are cancelled
+// (passkey_reset): a passkey.add proposed before, by whoever held the session, never goes through.
+// The user's devices are told (`passkey.reset`).
+//
+// The command runs in another process than the cloud: a device that submitted one of the
+// cancelled proposals learns it at its next proposal.get, not by proposal.decided.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -17,8 +22,8 @@ const hash = (code: string) => createHash("sha256").update(code).digest();
 
 /**
  * Resets the user's passkeys, in one transaction: removes them all, voids the user's web
- * sessions, replaces any earlier reset with a new one, and records the notice. Returns the code
- * (shown only here).
+ * sessions, cancels the user's pending proposals, replaces any earlier reset with a new one, and
+ * records the notice. Returns the code (shown only here).
  */
 export function resetPasskeys(
   db: DatabaseSync,
@@ -36,6 +41,11 @@ export function resetPasskeys(
     // Sessions created before the next millisecond are void: one created in the same millisecond
     // as the reset counts as before it (the safe side).
     db.prepare("UPDATE users SET sessions_valid_after = ? WHERE id = ?").run(at + 1, userId);
+    // Every pending proposal of the user, whoever started it (5.10).
+    db.prepare(
+      `UPDATE proposals SET state = 'cancelled', reason = 'passkey_reset', decided = ?
+       WHERE user_id = ? AND state = 'pending'`,
+    ).run(at, userId);
     db.prepare(
       `INSERT INTO passkey_resets (user_id, code_hash, created, expires) VALUES (?, ?, ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET code_hash = excluded.code_hash,
