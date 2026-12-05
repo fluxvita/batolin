@@ -1,9 +1,10 @@
 // The control plane (5.0, 5.10): lines and their authoritative rules, which lines each device
-// takes part in, the names in a line with the device each belongs to and its holder number. It
-// works on control.db and is called in process: by the connection layer with a caller already
-// identified (a device of a user; authentication is not here), by the confirmation of a
-// proposal (create a line, set a device's lines, revoke a device), and by the relay through
-// ControlView (decision 0009). A line's version changes whenever its rules, names,
+// takes part in, the names in a line with the device each belongs to and its holder number,
+// the subscriptions, and the seats' statuses (in memory only). It works on control.db and is
+// called in process: by the connection layer with a caller already identified (a device of a
+// user; authentication is not here), by the confirmation of a proposal (create a line, set a
+// device's lines, revoke a device), and by the relay through ControlView (decision 0009) and
+// deviceLost (5.5). A line's version changes whenever its rules, names,
 // subscriptions or retention change; devices only compare it for equality.
 //
 // The checks done here for a device (taking part in the line, owning a name, the rules) are
@@ -55,6 +56,54 @@ export interface LineSnapshot {
   subscriptions: SubscriptionRecord[];
 }
 
+/** A seat's state (4.7) as a device reports it; `unknown` when nothing is known. */
+export const SEAT_STATES = [
+  "starting",
+  "idle",
+  "working",
+  "blocked",
+  "stopped",
+  "failed",
+  "running",
+  "unknown",
+] as const;
+export type SeatState = (typeof SEAT_STATES)[number];
+
+/**
+ * A seat's status as other devices see it (5.10 `status.report`): the part of the status
+ * object (4.14) a device reports. Kept in memory only: after a restart every seat is `unknown`
+ * until its device reports again.
+ */
+export interface SeatStatus {
+  line: string;
+  seat: string;
+  state: SeatState;
+  /** RFC 3339; null when nothing was ever known. */
+  since: string | null;
+  instance: string | null;
+  waiting_for: string | null;
+  capabilities: Record<string, unknown> | null;
+}
+
+/**
+ * Why a follow ended (5.10): the seat was released, the following device left the line, or it
+ * was revoked (its whole connection ends with `revoked`).
+ */
+export type FollowEnd = "released" | "not_joined" | "revoked";
+
+/** What `status.follow` calls: each change, then once, its end. */
+export interface FollowListener {
+  status(s: SeatStatus): void;
+  end(reason: FollowEnd): void;
+}
+
+interface Follow {
+  device: string;
+  line: string;
+  seat: string;
+  listener: FollowListener;
+}
+
 /** What a device is told (5.10): the connection layer sends it, or keeps it while offline. */
 export type DeviceEvent =
   | { event: "sync.changed"; line: string; version: number }
@@ -91,13 +140,13 @@ export interface ControlPlaneOptions {
 
 /**
  * One part of a line's snapshot in a sync.pull page (5.10). A line that does not fit in one
- * page goes on in the next ones, in order, with the same line and version: `rules` only in its
- * first part; the device appends `names` and `subscriptions`.
+ * page goes on in the next ones, in order, with the same line and version: `retention_days`
+ * and `rules` only in its first part; the device appends `names` and `subscriptions`.
  */
 export interface SnapshotPart {
   line: string;
   version: number;
-  retention_days: number;
+  retention_days?: number;
   rules?: unknown;
   names: NameRecord[];
   subscriptions: SubscriptionRecord[];
@@ -131,6 +180,9 @@ export class ControlPlane implements ControlView {
   private readonly frameLimit: number;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, names: string[]) => void>();
+  /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
+  private readonly statuses = new Map<string, SeatStatus>();
+  private readonly follows = new Set<Follow>();
 
   constructor(o: ControlPlaneOptions) {
     this.db = o.db;
@@ -248,6 +300,7 @@ export class ControlPlane implements ControlView {
       after = this.linesOf(device);
     });
     for (const r of released) this.changed(r.line, r.version, r.names);
+    this.endFollowsOf(device, after, "not_joined");
     // Told when they changed (5.10), not on every confirmation.
     if (after.join("\n") !== before.join("\n")) {
       this.deliver(device, { event: "lines.changed", lines: after });
@@ -278,6 +331,24 @@ export class ControlPlane implements ControlView {
         .run(this.ts(), device);
     });
     for (const r of released) this.changed(r.line, r.version, r.names);
+    this.endFollowsOf(device, [], "revoked");
+  }
+
+  /**
+   * The relay found the device gone past its grace period (5.5): every seat it holds is
+   * `unknown` from now, and their followers are told. Nothing else follows from it.
+   */
+  deviceLost(device: string): void {
+    const seats = this.read(
+      () =>
+        this.db
+          .prepare(
+            "SELECT line, name FROM names WHERE device = ? AND kind = 'seat' ORDER BY line, name",
+          )
+          .all(device) as { line: string; name: string }[],
+    );
+    const since = this.ts();
+    for (const { line, name } of seats) this.setStatus(unknownStatus(line, name, since));
   }
 
   // ---- the control channel's names (5.10 name.register, name.unregister) ----
@@ -417,6 +488,48 @@ export class ControlPlane implements ControlView {
     return null;
   }
 
+  // ---- the control channel's status (5.10 status.report, status.get, status.follow) ----
+
+  /** `status.report`: the status of a seat of the caller's device (not_owner otherwise). */
+  statusReport(c: Caller, p: Record<string, unknown>): null {
+    const line = p["line"];
+    const seat = p["seat"];
+    if (typeof line !== "string") throw new ControlError("bad_request", "line must be a name");
+    if (typeof seat !== "string") throw new ControlError("bad_request", "seat must be a name");
+    const status = reportedStatus(line, seat, p);
+    this.read(() => {
+      this.joinedRules(c, line);
+      this.ownSeat(c, line, seat);
+    });
+    this.setStatus(status);
+    return null;
+  }
+
+  /**
+   * `status.get`: the status of a seat the caller's user sees (not_found otherwise: no such
+   * seat, or another user's, 5.10 and 6.2). `unknown` when nothing has been reported.
+   */
+  statusGet(c: Caller, p: { line: string; seat: string }): SeatStatus {
+    this.read(() => this.visibleSeat(c, p.line, p.seat));
+    return this.statusOf(p.line, p.seat);
+  }
+
+  /**
+   * `status.follow`: as status.get, then each change to `listener`. It ends when the seat is
+   * released (its status goes `unknown` first) or the caller's device leaves the line. The
+   * buffer and `lost` (4.14) are the connection layer's.
+   */
+  statusFollow(
+    c: Caller,
+    p: { line: string; seat: string },
+    listener: FollowListener,
+  ): { status: SeatStatus; close(): void } {
+    this.read(() => this.visibleSeat(c, p.line, p.seat));
+    const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener };
+    this.follows.add(f);
+    return { status: this.statusOf(p.line, p.seat), close: () => this.follows.delete(f) };
+  }
+
   // ---- sync.pull (5.10) ----
 
   /**
@@ -466,8 +579,7 @@ export class ControlPlane implements ControlView {
       const part: SnapshotPart = {
         line,
         version: full.version,
-        retention_days: full.retention_days,
-        ...(item === 0 ? { rules: full.rulesDoc } : {}),
+        ...(item === 0 ? { retention_days: full.retention_days, rules: full.rulesDoc } : {}),
         names: [],
         subscriptions: [],
       };
@@ -585,6 +697,48 @@ export class ControlPlane implements ControlView {
     };
   }
 
+  /** The seat as the caller's user sees it: not_joined, or not_found when it is not seen. */
+  private visibleSeat(c: Caller, line: string, seat: string): void {
+    this.joinedRules(c, line);
+    if (!isName(seat)) throw new ControlError("bad_request", "seat must be a name");
+    const seen = this.db
+      .prepare(
+        `SELECT 1 FROM names n JOIN devices d ON d.id = n.device
+         WHERE n.line = ? AND n.name = ? AND n.kind = 'seat' AND d.user = ?`,
+      )
+      .get(line, seat, c.user);
+    if (seen === undefined) throw new ControlError("not_found", `no seat ${seat} in ${line}`);
+  }
+
+  private statusOf(line: string, seat: string): SeatStatus {
+    return this.statuses.get(statusKey(line, seat)) ?? unknownStatus(line, seat, null);
+  }
+
+  /** Records a status; when it changed, its followers are told. */
+  private setStatus(s: SeatStatus): void {
+    const key = statusKey(s.line, s.seat);
+    const had = this.statuses.get(key);
+    if (had !== undefined && JSON.stringify(had) === JSON.stringify(s)) return;
+    this.statuses.set(key, s);
+    for (const f of [...this.follows]) {
+      if (f.line === s.line && f.seat === s.seat) {
+        this.guard(`a status follow (${s.line} ${s.seat})`, () => f.listener.status(s));
+      }
+    }
+  }
+
+  /** Ends the device's follows on lines it no longer takes part in. */
+  private endFollowsOf(device: string, lines: string[], reason: FollowEnd): void {
+    for (const f of [...this.follows]) {
+      if (f.device === device && !lines.includes(f.line)) this.endFollow(f, reason);
+    }
+  }
+
+  private endFollow(f: Follow, reason: FollowEnd): void {
+    this.follows.delete(f);
+    this.guard(`a status follow (${f.line} ${f.seat})`, () => f.listener.end(reason));
+  }
+
   /** The seat must be the caller device's in the line: not_owner otherwise. */
   private ownSeat(c: Caller, line: string, seat: string): void {
     if (!isName(seat)) throw new ControlError("bad_request", "seat must be a name");
@@ -666,6 +820,16 @@ export class ControlPlane implements ControlView {
    * and the rest are still told, and the caller is not failed for it.
    */
   private changed(line: string, version: number, released: string[]): void {
+    // A released seat's status goes: its followers see it unknown, then their follow ends.
+    for (const name of released) {
+      this.statuses.delete(statusKey(line, name));
+      const gone = unknownStatus(line, name, this.ts());
+      for (const f of [...this.follows]) {
+        if (f.line !== line || f.seat !== name) continue;
+        this.guard(`a status follow (${line} ${name})`, () => f.listener.status(gone));
+        this.endFollow(f, "released");
+      }
+    }
     if (released.length > 0) {
       for (const l of [...this.releaseListeners]) {
         this.guard(`a released listener (${line})`, () => l(line, released));
@@ -739,6 +903,56 @@ function firstRulesBeyond(text: string): string | null {
     }
   }
   return null;
+}
+
+const statusKey = (line: string, seat: string) => `${line}\n${seat}`;
+
+function unknownStatus(line: string, seat: string, since: string | null): SeatStatus {
+  return {
+    line,
+    seat,
+    state: "unknown",
+    since,
+    instance: null,
+    waiting_for: null,
+    capabilities: null,
+  };
+}
+
+/** An RFC 3339 date and time (5.6 of the RFC), with a real date. */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+/** The status a `status.report` gives (bad_request when a field does not fit, 4.7). */
+function reportedStatus(line: string, seat: string, p: Record<string, unknown>): SeatStatus {
+  const bad = (m: string) => new ControlError("bad_request", m);
+  const { state, since, instance, waiting_for, capabilities } = p;
+  if (typeof state !== "string" || !(SEAT_STATES as readonly string[]).includes(state)) {
+    throw bad(`state must be one of ${SEAT_STATES.join(", ")}`);
+  }
+  if (typeof since !== "string" || !RFC3339.test(since) || Number.isNaN(Date.parse(since))) {
+    throw bad("since must be an RFC 3339 time");
+  }
+  const orNull = (k: string, v: unknown) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v !== "string") throw bad(`${k} must be a string or null`);
+    return v;
+  };
+  if (
+    capabilities !== undefined &&
+    capabilities !== null &&
+    (typeof capabilities !== "object" || Array.isArray(capabilities))
+  ) {
+    throw bad("capabilities must be an object or null");
+  }
+  return {
+    line,
+    seat,
+    state: state as SeatState,
+    since,
+    instance: orNull("instance", instance),
+    waiting_for: orNull("waiting_for", waiting_for),
+    capabilities: (capabilities ?? null) as Record<string, unknown> | null,
+  };
 }
 
 /** A value's size in a JSON frame, in bytes. */

@@ -616,8 +616,8 @@ describe("sync.pull (5.10)", () => {
   }
 
   // Fails if a pull too big for one frame is not paged under it, or the pages do not add up to
-  // the whole (each line's rules once, its names and subscriptions in order, the other line
-  // after it).
+  // the whole (each line's rules and retention once, its names and subscriptions in order, the
+  // other line after it).
   it("paged under the frame: the pages add up to the whole", (t) => {
     const whole = many(t, 60, 4 * 1024 * 1024).cp.syncPull(A1).snapshots;
     const limit = 3000;
@@ -642,6 +642,7 @@ describe("sync.pull (5.10)", () => {
         continue;
       }
       assert.equal("rules" in p, false, "rules only in a line's first part");
+      assert.equal("retention_days" in p, false, "retention_days only in a line's first part");
       assert.equal(p.version, had.version);
       had.names.push(...p.names);
       had.subscriptions.push(...p.subscriptions);
@@ -682,5 +683,194 @@ describe("sync.pull (5.10)", () => {
         "bad_request",
       );
     }
+  });
+});
+
+describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () => {
+  const report = (over: Record<string, unknown> = {}) => ({
+    line: "team",
+    seat: "dev",
+    state: "working",
+    since: "2026-12-05T10:00:00.000Z",
+    instance: "1.7",
+    waiting_for: null,
+    capabilities: { push: ["now", "turn"] },
+    ...over,
+  });
+  const reported = {
+    line: "team",
+    seat: "dev",
+    state: "working",
+    since: "2026-12-05T10:00:00.000Z",
+    instance: "1.7",
+    waiting_for: null,
+    capabilities: { push: ["now", "turn"] },
+  };
+  const unknown = (since: string | null = null) => ({
+    line: "team",
+    seat: "dev",
+    state: "unknown",
+    since,
+    instance: null,
+    waiting_for: null,
+    capabilities: null,
+  });
+
+  /** team with a1's seat dev, and bob's b1 on the line holding bobs. */
+  function seated(t: TestContext) {
+    const r = rig(t);
+    team(r, { version: 1, names: ["dev", "bobs"] });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    return r;
+  }
+
+  // Fails if a device reports a seat not its own, a field outside 4.7 is taken, a seat nothing
+  // was reported for is not unknown, or another user's seat (or none) is shown.
+  it("reported by its device; seen by the same user only", (t) => {
+    const r = seated(t);
+    const at = { line: "team", seat: "dev" };
+    assert.deepEqual(r.cp.statusGet(A2, at), unknown());
+    assert.equal(
+      code(() => r.cp.statusReport(A2, report())),
+      "not_owner",
+    );
+    for (const bad of [
+      { state: "busy" },
+      { state: undefined },
+      { since: "yesterday" },
+      { since: "2026-12-05" },
+      { since: "2026-13-45T10:00:00Z" },
+      { since: 5 },
+      { instance: 7 },
+      { waiting_for: false },
+      { capabilities: [] },
+      { capabilities: "push" },
+      { line: 1 },
+      { seat: 1 },
+    ]) {
+      assert.equal(
+        code(() => r.cp.statusReport(A1, report(bad))),
+        "bad_request",
+        JSON.stringify(bad),
+      );
+    }
+    assert.equal(
+      code(() => r.cp.statusReport(A1, report({ line: "nowhere" }))),
+      "not_joined",
+    );
+    assert.equal(r.cp.statusReport(A1, report()), null);
+    assert.deepEqual(r.cp.statusGet(A2, at), reported);
+    assert.deepEqual(r.cp.statusGet(A1, at), reported);
+    r.cp.statusReport(A1, report({ instance: undefined, capabilities: undefined }));
+    assert.deepEqual(r.cp.statusGet(A2, at), { ...reported, instance: null, capabilities: null });
+    assert.equal(
+      code(() => r.cp.statusGet(B1, at)),
+      "not_found",
+      "another user's seat",
+    );
+    assert.equal(
+      code(() => r.cp.statusGet(A1, { line: "team", seat: "bobs" })),
+      "not_found",
+    );
+    assert.equal(
+      code(() => r.cp.statusGet(A1, { line: "team", seat: "nobody" })),
+      "not_found",
+    );
+    assert.equal(
+      code(() => r.cp.statusGet(A1, { line: "nowhere", seat: "dev" })),
+      "not_joined",
+    );
+    assert.equal(
+      code(() => r.cp.statusFollow(B1, at, { status() {}, end() {} })),
+      "not_found",
+    );
+  });
+
+  // Fails if a follow does not start with the current status, misses a change, is told one
+  // that changed nothing, is told after it was closed, or a device found lost leaves its seats
+  // as they were (5.5).
+  it("followed: the current status, then each change; lost makes it unknown", (t) => {
+    const r = seated(t);
+    const seen: unknown[] = [];
+    const followed = r.cp.statusFollow(
+      A2,
+      { line: "team", seat: "dev" },
+      { status: (s) => seen.push(s), end: (why) => seen.push(why) },
+    );
+    assert.deepEqual(followed.status, unknown());
+    r.cp.statusReport(A1, report());
+    r.cp.statusReport(A1, report());
+    r.cp.statusReport(A1, report({ state: "idle" }));
+    assert.deepEqual(seen, [reported, { ...reported, state: "idle" }]);
+    seen.length = 0;
+    r.cp.deviceLost("a1");
+    assert.equal(seen.length, 1);
+    const lost = seen[0] as { state: string; since: string };
+    assert.deepEqual(lost, unknown(lost.since));
+    assert.ok(lost.since !== null && !Number.isNaN(Date.parse(lost.since)));
+    assert.deepEqual(r.cp.statusGet(A2, { line: "team", seat: "dev" }), lost);
+    r.cp.deviceLost("b1");
+    assert.equal(seen.length, 1, "another device's seats: nothing here");
+    followed.close();
+    r.cp.statusReport(A1, report());
+    assert.equal(seen.length, 1, "closed: told nothing more");
+  });
+
+  // Fails if a follow goes on after its seat was released (without telling it unknown first)
+  // or after the following device left the line or was revoked (each with its reason), or a
+  // follower that throws keeps the others from being told.
+  it("ends: the seat released, or the follower gone from the line", (t) => {
+    const r = seated(t);
+    const follow = (c: typeof A1) => {
+      const seen: unknown[] = [];
+      r.cp.statusFollow(
+        c,
+        { line: "team", seat: "dev" },
+        { status: (s) => seen.push(s.state), end: (why) => seen.push(why) },
+      );
+      return seen;
+    };
+    r.cp.statusFollow(
+      A2,
+      { line: "team", seat: "dev" },
+      {
+        status() {
+          throw new Error("follow boom");
+        },
+        end() {
+          throw new Error("end boom");
+        },
+      },
+    );
+    const byA2 = follow(A2);
+    const byA1 = follow(A1);
+    // Another line more: the follow on team goes on.
+    r.cp.createLine("alice", { name: "side", rules: '{"version": 1}' });
+    r.cp.setDeviceLines("a2", ["team", "side"]);
+    r.cp.statusReport(A1, report());
+    r.cp.setDeviceLines("a2", ["side"]);
+    assert.deepEqual(byA2, ["working", "not_joined"]);
+    r.cp.statusReport(A1, report({ state: "idle" }));
+    assert.deepEqual(byA2, ["working", "not_joined"], "ended: told nothing more");
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(byA1, ["working", "idle", "unknown", "released"]);
+    assert.ok(r.logs.some((l) => l.includes("follow boom")));
+    // Registered again: nothing of the old status is left.
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(r.cp.statusGet(A1, { line: "team", seat: "dev" }), unknown());
+    r.cp.setDeviceLines("a2", ["team"]);
+    const again = follow(A2);
+    r.cp.revokeDevice("a2");
+    assert.deepEqual(again, ["revoked"]);
+  });
+
+  // Fails if a status outlives a restart of the cloud (5.10: in memory only).
+  it("not kept: unknown after a restart", (t) => {
+    const r = seated(t);
+    r.cp.statusReport(A1, report());
+    r.reopen();
+    assert.deepEqual(r.cp.statusGet(A2, { line: "team", seat: "dev" }), unknown());
   });
 });
