@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
+import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
+import { dial } from "@batolin/local/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@batolin/local/src/device-key.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
@@ -38,7 +40,7 @@ function makeKey(): DeviceKey {
 }
 
 /** A cloud with one user and `key`'s device registered, and a TokenClient reaching it. */
-async function rig(t: T) {
+async function rig(t: T, now: () => number = Date.now) {
   const dir = mkdtempSync(join(tmpdir(), "bl-localclient-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "cloud.json");
@@ -64,9 +66,10 @@ async function rig(t: T) {
     configFile: file,
     log: () => {},
     secrets: new Map([["corp", "s"]]),
+    now,
   });
   t.after(() => cloud.close());
-  const user = new Accounts(cloud.stores.control).login({
+  const user = new Accounts(cloud.stores.control, now).login({
     issuer: "https://idp.example.com",
     subject: "u-1",
     provider: "corp",
@@ -81,7 +84,7 @@ async function rig(t: T) {
     .run(key.thumbprint, user, "laptop", new Date().toISOString());
   const loopback: typeof fetch = (input, init) =>
     fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${cloud.port}`), init);
-  const client = new TokenClient({ key, address: ADDRESS, fetch: loopback });
+  const client = new TokenClient({ key, address: ADDRESS, fetch: loopback, now });
   return { cloud, key, user, client };
 }
 
@@ -182,4 +185,117 @@ test("a local proposal submission is taken", async (t) => {
     }),
   );
   assert.match(made.confirm_url, /^https:\/\/batolin\.example\.com\//);
+});
+
+/** The local connection to this cloud, its states and hello replies recorded. */
+function connection(r: Awaited<ReturnType<typeof rig>>) {
+  const states: ConnectionState[] = [];
+  const hellos: Record<string, unknown>[] = [];
+  const conn = new CloudConnection({
+    key: r.key,
+    address: ADDRESS,
+    version: "0.0.0-test",
+    renew: () => r.client.renew(),
+    dial,
+    connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+    queue: () => null,
+    onHello: (h) => hellos.push(h),
+    onEvent: () => {},
+    onState: (s) => states.push(s),
+    log: () => {},
+  });
+  return { conn, states, hellos };
+}
+
+/** Waits until `ok()`, failing after 5 s. */
+async function until(ok: () => boolean): Promise<void> {
+  const end = Date.now() + 5_000;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error("not so within 5 s");
+    await new Promise((x) => setTimeout(x, 10));
+  }
+}
+
+// Fails if the local connection does not get through the real handshake and hello: its token,
+// its proof, its frames.
+test("the local connection: handshake and hello with the real cloud", async (t) => {
+  const r = await rig(t);
+  const c = connection(r);
+  t.after(() => c.conn.stop());
+  c.conn.start();
+  await until(() => c.conn.state === "connected");
+  const [hello] = c.hellos as [Record<string, unknown>];
+  assert.equal(hello["device_id"], r.key.thumbprint);
+  assert.equal(hello["user"], r.user);
+  assert.deepEqual(hello["lines"], []);
+});
+
+// Fails if a second connection of the same device does not end the first with replaced, or the
+// first then reconnects by itself.
+test("a second connection of the device: the first is replaced and stays so", async (t) => {
+  const r = await rig(t);
+  const first = connection(r);
+  const second = connection(r);
+  t.after(() => {
+    first.conn.stop();
+    second.conn.stop();
+  });
+  first.conn.start();
+  await until(() => first.conn.state === "connected");
+  second.conn.start();
+  await until(() => first.conn.state === "replaced" && second.conn.state === "connected");
+  await new Promise((x) => setTimeout(x, 1_200));
+  assert.equal(first.conn.state, "replaced");
+  assert.equal(second.conn.state, "connected");
+});
+
+// Fails if revoking the device does not end the local connection with revoked, for good.
+test("the device revoked: the connection ends with revoked", async (t) => {
+  const r = await rig(t);
+  const c = connection(r);
+  t.after(() => c.conn.stop());
+  c.conn.start();
+  await until(() => c.conn.state === "connected");
+  r.cloud.control.revokeDevice(r.key.thumbprint);
+  await until(() => c.conn.state === "revoked");
+});
+
+// Fails if auth_expiring on the real connection does not lead to a renewal and an auth.renew the
+// cloud takes (the new token's ath in the proof): the connection would end with token_expired
+// when the first token runs out. One clock for both sides, moved on between the first renewal
+// and hello, so the first token has 2 s left and auth_expiring comes at once.
+test("auth_expiring: renewed, auth.renew taken by the real cloud", async (t) => {
+  let offset = 0;
+  const now = () => Date.now() + offset;
+  const r = await rig(t, now);
+  let renewals = 0;
+  const logs: string[] = [];
+  const states: ConnectionState[] = [];
+  const conn = new CloudConnection({
+    key: r.key,
+    address: ADDRESS,
+    version: "0.0.0-test",
+    renew: async () => {
+      const got = await r.client.renew();
+      renewals++;
+      if (renewals === 1) offset += 3_600_000 - 2_000;
+      return got;
+    },
+    dial,
+    connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+    queue: () => null,
+    onHello: () => {},
+    onEvent: () => {},
+    onState: (s) => states.push(s),
+    log: (l) => logs.push(l),
+    now,
+  });
+  t.after(() => conn.stop());
+  conn.start();
+  await until(() => renewals === 2);
+  // Past the first token's end: still the same connection.
+  await new Promise((x) => setTimeout(x, 3_000));
+  assert.equal(conn.state, "connected", logs.join("\n"));
+  assert.deepEqual(states, ["connecting", "connected"]);
+  assert.doesNotMatch(logs.join("\n"), /auth.renew refused|token_expired/);
 });
