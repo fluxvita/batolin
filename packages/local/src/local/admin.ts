@@ -1,10 +1,11 @@
 // Requests about the local process itself and its files (specification 4.13, 4.14):
-// local.status, local.stop, rules.check, rules.explain and rules.forget.
+// local.status, local.stop, device.connect, rules.check, rules.explain and rules.forget.
 
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { isName } from "@batolin/protocol/names.ts";
 import { explain, type Problem } from "@batolin/protocol/rules.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
+import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import { checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { hostFacts } from "./adapter-declarations.ts";
@@ -29,6 +30,8 @@ export interface LocalStatus {
   session_only_env: { host: string; name: string; builtin: boolean }[];
   /** The hosts' resident processes and the variables they carry beyond the base ones (4.11). */
   resident_processes: ResidentProcess[];
+  /** This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state. */
+  cloud: CloudStatus;
 }
 
 export interface AdminOptions {
@@ -43,6 +46,8 @@ export interface AdminOptions {
   status: () => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
+  /** Connects to the cloud again (device.connect), or says why it cannot. */
+  cloudConnect?: () => ConnectResult;
 }
 
 /** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */
@@ -88,6 +93,26 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
         operatorOnly(caller, "local.stop");
         // After the reply is written: the caller gets its answer before the streams end.
         setImmediate(o.stop);
+        return {};
+      },
+    ],
+    [
+      "device.connect",
+      ({ caller }: RequestContext) => {
+        operatorOnly(caller, "device.connect");
+        const result = o.cloudConnect?.() ?? "not_joined";
+        if (result === "not_joined") {
+          throw new ProtocolError(
+            "not_found",
+            "this device has not joined a cloud (no cloud.json)",
+          );
+        }
+        if (result === "unusable") {
+          throw new ProtocolError(
+            "not_found",
+            "cloud.json or the device key cannot be used; see batolin doctor",
+          );
+        }
         return {};
       },
     ],

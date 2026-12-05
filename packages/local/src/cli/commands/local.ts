@@ -28,6 +28,10 @@ export const localStatus: Command = {
         `protocols: ${s.protocols.join(", ")}`,
         `data directory: ${s.data_dir}`,
         `started: ${s.started_at}`,
+        // An older local process gives no `cloud`.
+        s.cloud === undefined || s.cloud.state === "none"
+          ? "cloud: not joined"
+          : `cloud: ${s.cloud.state} (${s.cloud.origin}, device ${s.cloud.device_id})`,
       ].join("\n"),
     );
     return EXIT.ok;

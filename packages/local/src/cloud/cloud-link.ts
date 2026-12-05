@@ -1,0 +1,295 @@
+// The local process's side of the cloud (4.15 "云端登记", 5.10 "连接"): it looks at cloud.json
+// every CHECK_MS (by the file's identity, as config.json is cached) and keeps one connection
+// for what it says, made once the file is there, made again when it changes, closed when it
+// goes. The same look notices waking up (the clock jumped past the look's own interval) and a
+// network change (the machine's addresses changed): both connect again at once with the
+// back-off reset (5.10), except after replaced, revoked or reregister_required, which wait for
+// `batolin device connect` (device.connect, 4.14).
+//
+// local.status's `cloud` (4.14) comes from here: `none` without a usable cloud.json and device
+// key, else the connection's state.
+
+import { lstatSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import {
+  DEVICE_KEY_FILE,
+  type DeviceKey,
+  type DeviceKeyState,
+  readDeviceKey,
+} from "../device-key.ts";
+import { cloudAddress } from "./address.ts";
+import { CLOUD_FILE, type CloudFile, type CloudFileState, readCloudFile } from "./cloud-file.ts";
+import {
+  CloudConnection,
+  type ConnectionState,
+  type ConnectionTimers,
+  REAL_TIMERS,
+} from "./connection.ts";
+import { TokenClient } from "./token-client.ts";
+import { type DialOptions, dial } from "./websocket.ts";
+
+/** How often cloud.json, the clock and the network are looked at. */
+export const CHECK_MS = 2_000;
+/** A look this much later than due means the machine slept. */
+export const WAKE_GAP_MS = 10_000;
+
+export type CloudState = "none" | ConnectionState;
+
+/** 4.14 local.status `cloud`. */
+export interface CloudStatus {
+  state: CloudState;
+  origin: string | null;
+  device_id: string | null;
+}
+
+/** What CloudLink needs of a connection (CloudConnection). */
+export interface Link {
+  readonly state: ConnectionState;
+  start(): void;
+  stop(): void;
+  /** Waking up, a network change: again at once, unless stopped (replaced, revoked, …). */
+  wake(): void;
+  /** device.connect: again at once, also out of the stopped states. */
+  connectNow(): void;
+}
+
+export interface LinkParams {
+  key: DeviceKey;
+  file: CloudFile;
+  version: string;
+  log(line: string): void;
+}
+
+export interface CloudLinkOptions {
+  /** The checked data directory. */
+  home: string;
+  version: string;
+  log(line: string): void;
+  now?: () => number;
+  timers?: ConnectionTimers;
+  checkMs?: number;
+  readFile?: (home: string) => CloudFileState;
+  readKey?: (home: string) => DeviceKeyState;
+  /** The machine's addresses as one string; a change is a network change. */
+  addresses?: () => string;
+  makeLink?: (p: LinkParams) => Link;
+}
+
+/**
+ * The connections a real device makes. Tests reach a cloud on a loopback address with `reach`:
+ * where the connection dials, and a fetch that sends the cloud's addresses there.
+ */
+export function realLink(
+  p: LinkParams,
+  reach?: { connect: NonNullable<DialOptions["connect"]>; fetch: typeof fetch },
+): Link {
+  const address = cloudAddress(p.file.origin);
+  const tokens = new TokenClient({
+    key: p.key,
+    address,
+    ...(reach === undefined ? {} : { fetch: reach.fetch }),
+  });
+  const connect = reach?.connect;
+  return new CloudConnection({
+    key: p.key,
+    address,
+    version: p.version,
+    renew: () => tokens.renew(),
+    dial,
+    ...(connect === undefined ? {} : { connect }),
+    // The relay queue's position, sync and events come with the steps that use them.
+    queue: () => null,
+    onHello: () => {},
+    onEvent: () => {},
+    onState: (state) => p.log(`cloud: ${state}`),
+    log: p.log,
+  });
+}
+
+/** The machine's non-internal addresses; "" when they cannot be read (a restricted sandbox). */
+function machineAddresses(): string {
+  try {
+    const all = Object.values(networkInterfaces()).flatMap((list) =>
+      (list ?? []).filter((a) => !a.internal).map((a) => a.address),
+    );
+    return all.sort().join(",");
+  } catch {
+    return "";
+  }
+}
+
+/** What device.connect found: connecting again, or why it cannot. */
+export type ConnectResult = "connecting" | "not_joined" | "unusable";
+
+/** The states only `batolin device connect` leaves (5.10). */
+const WAITING = new Set<CloudState>(["replaced", "revoked", "reregister_required"]);
+
+export class CloudLink {
+  private readonly o: CloudLinkOptions;
+  private readonly now: () => number;
+  private readonly timers: ConnectionTimers;
+  private readonly checkMs: number;
+  private readonly addresses: () => string;
+  private current: { file: CloudFile; link: Link } | null = null;
+  /**
+   * The identities of cloud.json and the device key at the last look, so unchanged files are
+   * not read again; undefined until the first look, which always reads.
+   */
+  private identity: string | undefined = undefined;
+  /** Without a connection: whether cloud.json was missing, or it (or the key) unusable. */
+  private lastRead: "absent" | "unusable" = "absent";
+  private lastLook = 0;
+  private lastAddresses = "";
+  private timer: unknown = null;
+  private lastProblem: string | null = null;
+
+  constructor(o: CloudLinkOptions) {
+    this.o = o;
+    this.now = o.now ?? Date.now;
+    this.timers = o.timers ?? REAL_TIMERS;
+    this.checkMs = o.checkMs ?? CHECK_MS;
+    this.addresses = o.addresses ?? machineAddresses;
+  }
+
+  start(): void {
+    if (this.timer !== null) return;
+    this.lastAddresses = this.guard("reading the addresses", () => this.addresses()) ?? "";
+    this.lastLook = this.now();
+    this.look();
+  }
+
+  stop(): void {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+    this.current?.link.stop();
+    this.current = null;
+    this.identity = undefined;
+  }
+
+  status(): CloudStatus {
+    if (this.current === null) return { state: "none", origin: null, device_id: null };
+    return {
+      state: this.current.link.state,
+      origin: this.current.file.origin,
+      device_id: this.current.file.device_id,
+    };
+  }
+
+  /**
+   * device.connect (4.14): connects again now, whatever the state; false when this device has
+   * not joined a cloud (no usable cloud.json), which the request answers with not_found.
+   */
+  connect(): ConnectResult {
+    const made = this.guard("reading cloud.json", () => this.read(true)) ?? false;
+    if (this.current === null) return this.lastRead === "unusable" ? "unusable" : "not_joined";
+    // A connection made just now is connecting already.
+    if (!made) this.guard("connecting again", () => this.current?.link.connectNow());
+    return "connecting";
+  }
+
+  /** Runs `fn`; what it throws is logged (the next look tries again), never thrown on. */
+  private guard<T>(what: string, fn: () => T): T | undefined {
+    try {
+      return fn();
+    } catch (err) {
+      this.o.log(`cloud: ${what} failed: ${String(err)}`);
+      return undefined;
+    }
+  }
+
+  private look(): void {
+    try {
+      const now = this.now();
+      const slept = now - this.lastLook > this.checkMs + WAKE_GAP_MS;
+      this.lastLook = now;
+      const addresses = this.guard("reading the addresses", () => this.addresses());
+      const moved = addresses !== undefined && addresses !== this.lastAddresses;
+      if (addresses !== undefined) this.lastAddresses = addresses;
+      this.read(false);
+      if ((slept || moved) && this.current !== null && !WAITING.has(this.current.link.state)) {
+        this.o.log(`cloud: ${slept ? "woke up" : "the network changed"}; connecting again`);
+        this.current.link.wake();
+      }
+    } catch (err) {
+      this.o.log(`cloud: looking at cloud.json failed: ${String(err)}`);
+    } finally {
+      // The next look is always due, whatever this one met.
+      this.timer = this.timers.setTimeout(() => this.look(), this.checkMs);
+    }
+  }
+
+  /**
+   * Reads cloud.json and the device key if either changed (or `force`), and follows what they
+   * say. True when a new connection was made.
+   */
+  private read(force: boolean): boolean {
+    // 4.15: cached by the files' identity, as config.json is; the key's too, so a key that
+    // appears or is mended after cloud.json is noticed.
+    const identity = `${fingerprint(join(this.o.home, CLOUD_FILE))}|${fingerprint(join(this.o.home, DEVICE_KEY_FILE))}`;
+    if (!force && identity === this.identity) return false;
+    this.identity = identity;
+    const wanted = this.wanted();
+    const cur = this.current;
+    if (
+      cur !== null &&
+      wanted !== null &&
+      cur.file.origin === wanted.file.origin &&
+      cur.file.device_id === wanted.file.device_id
+    ) {
+      cur.file = wanted.file;
+      return false;
+    }
+    cur?.link.stop();
+    this.current = null;
+    if (wanted === null) return false;
+    const link = (this.o.makeLink ?? realLink)({
+      key: wanted.key,
+      file: wanted.file,
+      version: this.o.version,
+      log: this.o.log,
+    });
+    this.current = { file: wanted.file, link };
+    this.o.log(`cloud: joined to ${wanted.file.origin} as ${wanted.file.device_id}; connecting`);
+    link.start();
+    return true;
+  }
+
+  /** What cloud.json and the device key say to connect to, or null (logged once per reason). */
+  private wanted(): { file: CloudFile; key: DeviceKey } | null {
+    const file = (this.o.readFile ?? readCloudFile)(this.o.home);
+    this.lastRead = file.kind === "absent" ? "absent" : "unusable";
+    if (file.kind === "absent") return this.problem(null);
+    if (file.kind === "unusable") return this.problem(`cloud.json refused: ${file.reason}`);
+    const key = (this.o.readKey ?? readDeviceKey)(this.o.home);
+    if (key.kind !== "present") {
+      const why = key.kind === "absent" ? "there is no device key" : key.reason;
+      return this.problem(`cloud.json is there but ${why}`);
+    }
+    if (key.key.thumbprint !== file.file.device_id) {
+      return this.problem("cloud.json's device_id is not this device key's");
+    }
+    this.problem(null);
+    return { file: file.file, key: key.key };
+  }
+
+  private problem(why: string | null): null {
+    if (why !== null && why !== this.lastProblem) this.o.log(`cloud: not connecting: ${why}`);
+    this.lastProblem = why;
+    return null;
+  }
+}
+
+/**
+ * A file's identity as config.json's is taken (config-store.ts): device, inode, size, times,
+ * mode, links and owner, so a chmod or a new link is a change; or why there is none.
+ */
+function fingerprint(path: string): string {
+  try {
+    const st = lstatSync(path, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs, st.mode, st.nlink, st.uid].join(":");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? "missing" : `error:${code}`;
+  }
+}

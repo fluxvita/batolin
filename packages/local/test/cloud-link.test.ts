@@ -1,0 +1,432 @@
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import {
+  CLOUD_FILE,
+  type CloudFile,
+  readCloudFile,
+  writeCloudFile,
+} from "../src/cloud/cloud-file.ts";
+import {
+  CHECK_MS,
+  CloudLink,
+  type Link,
+  type LinkParams,
+  WAKE_GAP_MS,
+} from "../src/cloud/cloud-link.ts";
+import type { ConnectionState } from "../src/cloud/connection.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { assertNotRoot, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
+
+// cloud.json (4.15 "云端登记") and the local process's side of the cloud: the connection made
+// when the file is there, made again when it changes, closed when it goes; waking up and network
+// changes connecting again; device.connect.
+
+const FILE: CloudFile = {
+  origin: "https://batolin.example.com",
+  device_id: "A".repeat(43),
+  device_name: "laptop",
+};
+
+describe("cloud.json", () => {
+  // Fails if what is written does not read back, is not mode 600, or a temporary file is left.
+  it("written atomically, mode 600; read back", (t: TestContext) => {
+    const sb = new Sandbox(t);
+    assert.deepEqual(readCloudFile(sb.home), { kind: "absent" });
+    writeCloudFile(sb.home, { ...FILE, origin: "HTTPS://Batolin.Example.com:443" });
+    assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: FILE });
+    assert.equal(statSync(join(sb.home, CLOUD_FILE)).mode & 0o777, 0o600);
+    writeCloudFile(sb.home, { ...FILE, device_name: "desk" });
+    assert.deepEqual(readCloudFile(sb.home), {
+      kind: "present",
+      file: { ...FILE, device_name: "desk" },
+    });
+    assert.deepEqual(
+      readdirSync(sb.home).filter((n) => n.includes(CLOUD_FILE) && n !== CLOUD_FILE),
+      [],
+    );
+    assert.throws(() => writeCloudFile(sb.home, { ...FILE, origin: "http://x.example" }));
+    // The rename fails (a directory is where cloud.json goes): nothing is left behind.
+    const other = new Sandbox(t);
+    mkdirSync(join(other.home, CLOUD_FILE));
+    assert.throws(() => writeCloudFile(other.home, FILE));
+    assert.deepEqual(
+      readdirSync(other.home).filter((n) => n.endsWith(".tmp")),
+      [],
+      "no temporary file left when the rename fails",
+    );
+    assert.equal(
+      readdirSync(sb.home).filter((n) => n.endsWith(".tmp")).length,
+      0,
+      "nothing left by a refused write",
+    );
+  });
+
+  // Fails if a file that is not exactly 4.15's cloud.json, or not only the owner's, is used.
+  it("refused unless exactly as 4.15 says", (t: TestContext) => {
+    const sb = new Sandbox(t);
+    const path = join(sb.home, CLOUD_FILE);
+    const good = { version: 1, ...FILE };
+    const bad: [string, unknown][] = [
+      ["not JSON", "{"],
+      ["an array", [good]],
+      ["an unknown key", { ...good, token: "x" }],
+      ["version 2", { ...good, version: 2 }],
+      ["http", { ...good, origin: "http://batolin.example.com" }],
+      ["a path", { ...good, origin: "https://batolin.example.com/x" }],
+      ["device_id short", { ...good, device_id: "A".repeat(42) }],
+      ["device_id characters", { ...good, device_id: `${"A".repeat(42)}=` }],
+      ["no device_name", { ...good, device_name: "" }],
+      ["device_name over 64 bytes", { ...good, device_name: "é".repeat(33) }],
+    ];
+    for (const [what, doc] of bad) {
+      writeFileSync(path, typeof doc === "string" ? doc : JSON.stringify(doc), { mode: 0o600 });
+      assert.equal(readCloudFile(sb.home).kind, "unusable", what);
+    }
+    writeFileSync(path, JSON.stringify(good), { mode: 0o600 });
+    chmodSync(path, 0o644);
+    assert.equal(readCloudFile(sb.home).kind, "unusable", "mode 644");
+    unlinkSync(path);
+    const elsewhere = join(sb.home, "elsewhere.json");
+    writeFileSync(elsewhere, JSON.stringify(good), { mode: 0o600 });
+    symlinkSync(elsewhere, path);
+    assert.equal(readCloudFile(sb.home).kind, "unusable", "a symbolic link");
+  });
+});
+
+/** A fake clock: advance(ms) runs what falls due; jump(ms) moves the time without running. */
+function clock() {
+  let now = 1_800_000_000_000;
+  let next = 1;
+  const due = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => now,
+    timers: {
+      setTimeout(fn: () => void, ms: number) {
+        const id = next++;
+        due.set(id, { at: now + ms, fn });
+        return id;
+      },
+      clearTimeout(h: unknown) {
+        due.delete(h as number);
+      },
+    },
+    advance(ms: number) {
+      const until = now + ms;
+      for (;;) {
+        const first = [...due.entries()].sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (first === undefined || first[1].at > until) break;
+        due.delete(first[0]);
+        now = Math.max(now, first[1].at);
+        first[1].fn();
+      }
+      now = Math.max(now, until);
+    },
+    jump(ms: number) {
+      now += ms;
+    },
+    pending: () => due.size,
+  };
+}
+
+class FakeLink implements Link {
+  state: ConnectionState = "connecting";
+  started = 0;
+  stopped = 0;
+  wakes = 0;
+  connects = 0;
+  readonly p: LinkParams;
+  constructor(p: LinkParams) {
+    this.p = p;
+  }
+  start() {
+    this.started++;
+  }
+  stop() {
+    this.stopped++;
+  }
+  wake() {
+    this.wakes++;
+  }
+  connectNow() {
+    this.connects++;
+  }
+}
+
+function rig(t: TestContext) {
+  const sb = new Sandbox(t);
+  const c = clock();
+  const links: FakeLink[] = [];
+  const logs: string[] = [];
+  let addresses = "10.0.0.2";
+  const link = new CloudLink({
+    home: sb.home,
+    version: "0.0.0-test",
+    log: (l) => logs.push(l),
+    now: c.now,
+    timers: c.timers,
+    addresses: () => addresses,
+    makeLink: (p) => {
+      const l = new FakeLink(p);
+      links.push(l);
+      return l;
+    },
+  });
+  t.after(() => link.stop());
+  const key = () => deviceKey(sb.home);
+  const join_ = (over: Partial<CloudFile> = {}) =>
+    writeCloudFile(sb.home, { ...FILE, device_id: key().thumbprint, ...over });
+  return {
+    sb,
+    c,
+    link,
+    links,
+    logs,
+    key,
+    join: join_,
+    setAddresses: (a: string) => {
+      addresses = a;
+    },
+  };
+}
+
+describe("the cloud link", () => {
+  // Fails if no file is not `none`, or a file appearing is not connected to at the next look
+  // with this device's key, or the status does not follow the connection.
+  it("cloud.json appears: connected to at the next look", (t) => {
+    const r = rig(t);
+    r.link.start();
+    assert.deepEqual(r.link.status(), { state: "none", origin: null, device_id: null });
+    r.join();
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 1);
+    const l = r.links[0] as FakeLink;
+    assert.equal(l.started, 1);
+    assert.equal(l.p.key.thumbprint, r.key().thumbprint);
+    assert.equal(l.p.file.origin, FILE.origin);
+    l.state = "connected";
+    assert.deepEqual(r.link.status(), {
+      state: "connected",
+      origin: FILE.origin,
+      device_id: r.key().thumbprint,
+    });
+  });
+
+  // Fails if an unchanged cloud.json is read again at every look (it is cached by identity).
+  it("an unchanged cloud.json is not read again", (t) => {
+    const sb = new Sandbox(t);
+    const c = clock();
+    let reads = 0;
+    const link = new CloudLink({
+      home: sb.home,
+      version: "0.0.0-test",
+      log: () => {},
+      now: c.now,
+      timers: c.timers,
+      addresses: () => "",
+      readFile: (home) => {
+        reads++;
+        return readCloudFile(home);
+      },
+      makeLink: (p) => new FakeLink(p),
+    });
+    t.after(() => link.stop());
+    writeCloudFile(sb.home, FILE);
+    link.start();
+    c.advance(CHECK_MS * 5);
+    assert.equal(reads, 1);
+  });
+
+  // Fails if a rewrite with the same cloud and device makes a new connection, or another cloud
+  // does not replace it, or the file going does not close it.
+  it("rewritten: kept, or replaced for another cloud; removed: closed", (t) => {
+    const r = rig(t);
+    r.join();
+    r.link.start();
+    r.join({ device_name: "desk" });
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 1, "the same cloud and device: kept");
+    r.join({ origin: "https://other.example.com" });
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 2);
+    assert.equal((r.links[0] as FakeLink).stopped, 1);
+    assert.equal(r.link.status().origin, "https://other.example.com");
+    unlinkSync(join(r.sb.home, CLOUD_FILE));
+    r.c.advance(CHECK_MS);
+    assert.equal((r.links[1] as FakeLink).stopped, 1);
+    assert.equal(r.link.status().state, "none");
+  });
+
+  // Fails if a cloud.json for another key, or with no key, is connected to; or the reason is
+  // logged at every look.
+  it("another device's cloud.json, or no key: not connected, logged once", (t) => {
+    const r = rig(t);
+    writeCloudFile(r.sb.home, FILE);
+    r.link.start();
+    r.c.advance(CHECK_MS * 3);
+    assert.equal(r.links.length, 0);
+    assert.equal(r.logs.filter((l) => /not connecting/.test(l)).length, 1);
+    assert.match(r.logs.join("\n"), /there is no device key/);
+    // The file rewritten as it was (read again, the same reason): still logged once.
+    writeCloudFile(r.sb.home, FILE);
+    r.c.advance(CHECK_MS);
+    assert.equal(r.logs.filter((l) => /not connecting/.test(l)).length, 1, "the same reason");
+    r.key();
+    writeCloudFile(r.sb.home, { ...FILE, device_name: "again" });
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 0);
+    assert.match(r.logs.join("\n"), /not this device key's/);
+  });
+
+  // Fails if waking up or a network change does not connect again at once, or does so after
+  // replaced, revoked or reregister_required.
+  it("woke up, or the network changed: connected again; not after replaced", (t) => {
+    const r = rig(t);
+    r.join();
+    r.link.start();
+    const l = r.links[0] as FakeLink;
+    r.c.advance(CHECK_MS * 2);
+    assert.equal(l.wakes, 0, "looks on time: nothing");
+    r.c.jump(CHECK_MS + WAKE_GAP_MS + 1);
+    r.c.advance(CHECK_MS);
+    assert.equal(l.wakes, 1, "woke up");
+    r.setAddresses("192.168.1.9");
+    r.c.advance(CHECK_MS);
+    assert.equal(l.wakes, 2, "the network changed");
+    for (const state of ["replaced", "revoked", "reregister_required"] as const) {
+      l.state = state;
+      r.c.jump(CHECK_MS + WAKE_GAP_MS + 1);
+      r.setAddresses(state);
+      r.c.advance(CHECK_MS);
+      assert.equal(l.wakes, 2, state);
+    }
+  });
+
+  // Fails if device.connect does not read the file now (written since the last look), connect
+  // again, and say whether there was a cloud to connect to.
+  it("connect(): not_joined, unusable, or connecting (again at once)", (t) => {
+    const r = rig(t);
+    r.link.start();
+    assert.equal(r.link.connect(), "not_joined");
+    r.join();
+    assert.equal(r.link.connect(), "connecting", "read now, not at the next look");
+    const l = r.links[0] as FakeLink;
+    assert.equal(l.started, 1);
+    assert.equal(l.connects, 0, "made just now: not told to connect again");
+    assert.equal(r.link.connect(), "connecting");
+    assert.equal(l.connects, 1, "an existing one connects again (out of replaced too)");
+    chmodSync(join(r.sb.home, CLOUD_FILE), 0o644);
+    assert.equal(r.link.connect(), "unusable");
+  });
+
+  // Fails if a cloud.json refused for its mode is still refused once mended (a chmod changes no
+  // size or modification time), or a device key that appears after cloud.json is not noticed.
+  it("mended by a chmod, or a key that appears later: connected", (t) => {
+    const r = rig(t);
+    r.join();
+    chmodSync(join(r.sb.home, CLOUD_FILE), 0o644);
+    r.link.start();
+    assert.equal(r.links.length, 0);
+    chmodSync(join(r.sb.home, CLOUD_FILE), 0o600);
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 1, "the chmod is a change");
+
+    const later = rig(t);
+    later.join();
+    const keyFile = join(later.sb.home, "device-key.json");
+    renameSync(keyFile, `${keyFile}.away`);
+    later.link.start();
+    assert.equal(later.links.length, 0, "no key yet");
+    renameSync(`${keyFile}.away`, keyFile);
+    later.c.advance(CHECK_MS);
+    assert.equal(later.links.length, 1, "the key appeared");
+  });
+
+  // Fails if cloud.json naming another device (same cloud, with that device's key) keeps the
+  // old connection.
+  it("the same cloud, another device: a new connection", (t) => {
+    const r = rig(t);
+    r.join();
+    r.link.start();
+    const first = r.links[0] as FakeLink;
+    const keyFile = join(r.sb.home, "device-key.json");
+    unlinkSync(keyFile);
+    const other = r.key();
+    r.join({ device_id: other.thumbprint });
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 2);
+    assert.equal(first.stopped, 1);
+    assert.equal((r.links[1] as FakeLink).p.key.thumbprint, other.thumbprint);
+  });
+
+  // Fails if a look that throws (the addresses, cloud.json) escapes, or stops the looks.
+  it("a look that throws: logged, and the next one still comes", (t) => {
+    const sb = new Sandbox(t);
+    const c = clock();
+    const logs: string[] = [];
+    let broken = true;
+    const links: FakeLink[] = [];
+    const link = new CloudLink({
+      home: sb.home,
+      version: "0.0.0-test",
+      log: (l) => logs.push(l),
+      now: c.now,
+      timers: c.timers,
+      addresses: () => {
+        throw new Error("no interfaces here");
+      },
+      readFile: (home) => {
+        if (broken) throw new Error("cannot read");
+        return readCloudFile(home);
+      },
+      makeLink: (p) => {
+        const l = new FakeLink(p);
+        links.push(l);
+        return l;
+      },
+    });
+    t.after(() => link.stop());
+    link.start();
+    deviceKey(sb.home);
+    writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
+    c.advance(CHECK_MS);
+    assert.match(logs.join("\n"), /no interfaces here/);
+    assert.match(logs.join("\n"), /cannot read/);
+    assert.equal(c.pending(), 1, "the next look is due");
+    broken = false;
+    writeCloudFile(sb.home, {
+      ...FILE,
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "x",
+    });
+    c.advance(CHECK_MS);
+    assert.equal(links.length, 1);
+  });
+
+  // Fails if stop() leaves the connection or a timer behind.
+  it("stop(): the connection closed, no timer left", (t) => {
+    const r = rig(t);
+    r.join();
+    r.link.start();
+    r.link.stop();
+    assert.equal((r.links[0] as FakeLink).stopped, 1);
+    assert.equal(r.c.pending(), 0);
+    assert.equal(r.link.status().state, "none");
+    assert.equal(existsSync(join(r.sb.home, CLOUD_FILE)), true, "the file is left alone");
+    assert.ok(readFileSync(join(r.sb.home, CLOUD_FILE), "utf8").includes(FILE.origin));
+  });
+});

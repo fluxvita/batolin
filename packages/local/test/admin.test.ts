@@ -15,6 +15,7 @@ import {
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { CloudLink, type Link } from "../src/cloud/cloud-link.ts";
 import { SESSION_VARIABLES } from "../src/env.ts";
 import { testHooks, UnsafeHomeError } from "../src/home.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
@@ -116,6 +117,7 @@ describe("local.status (4.14)", () => {
         })),
         // No adapter is online: no resident process is read.
         resident_processes: [],
+        cloud: { state: "none", origin: null, device_id: null },
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));
@@ -125,6 +127,80 @@ describe("local.status (4.14)", () => {
     t.after(() => conn.close());
     await conn.hello({ credential: result(src)["credential"] });
     assert.equal(code(await conn.request("local.status")), "not_allowed", "a source");
+  });
+});
+
+describe("device.connect (4.14)", () => {
+  // Fails if anyone but an operator may ask, a device that has not joined is not answered with
+  // not_found, or a joined one does not connect again; or local.status does not give the
+  // cloud's state, origin and device id.
+  it("operators only; not joined: not_found; joined: connects again", async (t) => {
+    const plain = await serve(t);
+    const op = await operator(t, plain.sb);
+    assert.equal(code(await op.request("device.connect")), "not_found");
+    assert.equal(
+      code(await (await unclaimed(t, plain.sb)).request("device.connect")),
+      "not_allowed",
+    );
+    assert.equal(
+      code(await (await seat(t, plain.sb, op, "dev")).request("device.connect")),
+      "not_allowed",
+    );
+
+    const id = "A".repeat(43);
+    let reconnects = 0;
+    const link: Link = {
+      state: "replaced",
+      start: () => {},
+      stop: () => {},
+      wake: () => {},
+      connectNow: () => {
+        reconnects++;
+      },
+    };
+    const joinedSb = new Sandbox(t);
+    const cloud = new CloudLink({
+      home: joinedSb.home,
+      version: VERSION,
+      log: () => {},
+      readFile: () => ({
+        kind: "present",
+        file: { origin: "https://batolin.example.com", device_id: id, device_name: "laptop" },
+      }),
+      readKey: () => ({
+        kind: "present",
+        key: { jwk: { kty: "EC", crv: "P-256", x: "", y: "", d: "" }, thumbprint: id },
+      }),
+      makeLink: () => link,
+      addresses: () => "",
+    });
+    const joined = await serve(t, {}, { cloud });
+    const jop = await operator(t, joined.sb);
+    assert.deepEqual(result(await jop.request("local.status"))["cloud"], {
+      state: "replaced",
+      origin: "https://batolin.example.com",
+      device_id: id,
+    });
+    assert.equal((await jop.request("device.connect"))["ok"], true);
+    assert.equal(reconnects, 1);
+
+    // cloud.json there but refused: not_found too, saying so and pointing at doctor.
+    const refusedSb = new Sandbox(t);
+    const refusedCloud = new CloudLink({
+      home: refusedSb.home,
+      version: VERSION,
+      log: () => {},
+      readFile: () => ({ kind: "unusable", reason: "mode 644" }),
+      addresses: () => "",
+    });
+    const refused = await serve(t, {}, { cloud: refusedCloud });
+    const rop = await operator(t, refused.sb);
+    const answer = await rop.request("device.connect");
+    assert.equal(code(answer), "not_found");
+    assert.match(
+      String((answer["error"] as Record<string, unknown>)["message"]),
+      /cannot be used; see batolin doctor/,
+    );
   });
 });
 

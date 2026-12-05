@@ -1,6 +1,7 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
+import { CloudLink } from "../cloud/cloud-link.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -82,6 +83,8 @@ export class LocalProcess {
   readonly launcher: Launcher | null;
   /** The adapters' side (adapter.*); null for in-process instances built without it. */
   readonly adapters: Adapters | null;
+  /** The cloud (cloud.json, 5.10); null for in-process instances built without it. */
+  readonly cloud: CloudLink | null;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -109,6 +112,7 @@ export class LocalProcess {
     this.rules = extra.rules ?? null;
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
+    this.cloud = extra.cloud ?? null;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -338,6 +342,7 @@ export class LocalProcess {
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
               resident_processes: await this.residentProcesses(),
+              cloud: this.cloud?.status() ?? { state: "none", origin: null, device_id: null },
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
                 return {
@@ -360,6 +365,7 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            cloudConnect: () => this.cloud?.connect() ?? "not_joined",
           }),
           ...seatControlHandlers({
             launcher: this.launcher,
@@ -450,6 +456,7 @@ export class LocalProcess {
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.recorded?.start();
+    this.cloud?.start();
   }
 
   /**
@@ -497,6 +504,7 @@ export class LocalProcess {
   stop(): void {
     if (this.isStopped) return;
     this.isStopped = true;
+    this.cloud?.stop();
     this.launcher?.stop();
     this.cleanup?.stop();
     this.recorded?.stop();
@@ -561,6 +569,8 @@ export interface Registry {
   config: ConfigStore;
   /** The launcher (4.8): started with the local process, stopped before the store closes. */
   launcher: Launcher;
+  /** The cloud (cloud.json, 5.10): started with the local process, stopped with it. */
+  cloud: CloudLink;
 }
 
 /** Something that happened, for whoever listens. */
@@ -768,6 +778,7 @@ export function localParts(
   | "states"
   | "planned"
   | "adapters"
+  | "cloud"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -795,7 +806,8 @@ export function localParts(
   });
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, shared);
   adapters.setLauncher(launcher);
-  return { ...fileParts(stores), launcher, adapters, ...shared };
+  const cloud = new CloudLink({ home: paths.home, version: VERSION, log });
+  return { ...fileParts(stores), launcher, adapters, cloud, ...shared };
 }
 
 /**

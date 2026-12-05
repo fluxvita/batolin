@@ -70,6 +70,7 @@ describe("batolin help", () => {
       "rules explain",
       "rules forget",
       "seat register",
+      "device connect",
     ]) {
       assert.match(r.stdout, new RegExp(`^  ${name} `, "m"), name);
     }
@@ -101,18 +102,32 @@ describe("batolin local status", () => {
         })),
         // No adapter is online: no resident process is read.
         resident_processes: [],
+        // No cloud.json: not joined to a cloud.
+        cloud: { state: "none", origin: null, device_id: null },
       },
     );
     const text = await run(["local", "status"], env);
     assert.equal(
       text.stdout,
-      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${s.started_at}\n`,
+      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${s.started_at}\ncloud: not joined\n`,
     );
     const none = idle(t);
     const r = await run(["local", "status"], none);
     assert.equal(r.code, EXIT.unreachable);
     assert.equal(existsSync(none.socket), false, "no local process was started");
     assert.equal((await run(["local", "status", "extra"], env)).code, EXIT.usage);
+  });
+});
+
+describe("batolin device connect", () => {
+  // Fails if a device that has not joined a cloud is not answered with not_found (exit 1), or
+  // the command takes arguments.
+  it("not joined: not_found, exit 1", async (t) => {
+    const { env } = await serve(t);
+    const r = await run(["device", "connect", "--json"], env);
+    assert.equal(r.code, EXIT.error);
+    assert.equal(JSON.parse(r.stdout).error.code, "not_found");
+    assert.equal((await run(["device", "connect", "extra"], env)).code, EXIT.usage);
   });
 });
 

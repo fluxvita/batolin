@@ -1,5 +1,7 @@
 // `batolin device show` (5.1): this device's key, by its public key's thumbprint (RFC 7638), or
 // that there is none yet. It only reads: the key is made when the device joins, never here.
+// `batolin device connect` (4.13, 4.14 device.connect): the local process connects to the cloud
+// again, e.g. after its connection was replaced (5.10).
 
 import { existsSync } from "node:fs";
 import { type DeviceKeyState, readDeviceKey } from "../../device-key.ts";
@@ -48,5 +50,18 @@ export const deviceShow: Command = {
     ctx.emit(deviceKeyJson(state), () => deviceKeyText(state));
     // A refused key file is an error-level problem (4.13), as in doctor.
     return state.kind === "unusable" ? EXIT.problems : EXIT.ok;
+  },
+};
+
+export const deviceConnect: Command = {
+  name: "device connect",
+  summary: "connect to the cloud again (after this device's connection was replaced)",
+  usage: "batolin device connect",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const client = await ctx.connect();
+    const result = await client.request("device.connect");
+    ctx.emit(result, () => "connecting to the cloud again; see batolin local status");
+    return EXIT.ok;
   },
 };

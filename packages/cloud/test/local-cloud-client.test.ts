@@ -5,11 +5,13 @@
 
 import assert from "node:assert/strict";
 import { generateKeyPairSync, type JsonWebKey } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
+import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
+import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
@@ -258,6 +260,35 @@ test("the device revoked: the connection ends with revoked", async (t) => {
   await until(() => c.conn.state === "connected");
   r.cloud.control.revokeDevice(r.key.thumbprint);
   await until(() => c.conn.state === "revoked");
+});
+
+// Fails if the local process's side does not connect by itself once cloud.json and the device
+// key are in its data directory, or does not close the connection when cloud.json goes.
+test("the cloud link: cloud.json written, connected; removed, closed", async (t) => {
+  const r = await rig(t);
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  link.start();
+  assert.equal(link.status().state, "none");
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  await until(() => link.status().state === "connected");
+  rmSync(join(home, "cloud.json"));
+  await until(() => link.status().state === "none");
 });
 
 // Fails if auth_expiring on the real connection does not lead to a renewal and an auth.renew the
