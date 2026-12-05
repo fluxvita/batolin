@@ -380,6 +380,18 @@ const DEVICE_CODES = `
   ) STRICT;
 `;
 
+/**
+ * Whether a decided proposal's device was told (proposal.decided, 5.10). Decisions made in the
+ * cloud's process are marked as they are made; another process's (the administrator's passkey
+ * reset) are found by polling. Proposals decided before this are taken as told.
+ */
+const PROPOSAL_ANNOUNCED = `
+  ALTER TABLE proposals ADD COLUMN announced INTEGER NOT NULL DEFAULT 0;
+  UPDATE proposals SET announced = 1 WHERE state != 'pending';
+  CREATE INDEX proposals_unannounced ON proposals (decided)
+    WHERE announced = 0 AND state != 'pending' AND initiator_device IS NOT NULL;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -391,6 +403,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   JOIN_KEYS,
   NOTICE_SEQ,
   DEVICE_CODES,
+  PROPOSAL_ANNOUNCED,
 ];
 
 /**

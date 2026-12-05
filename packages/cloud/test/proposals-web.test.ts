@@ -660,6 +660,13 @@ test("a passkey reset cancels the user's pending proposals", async (t) => {
     reason: "passkey_reset",
   });
   assert.equal(r.cloud.proposals.get(theirs.proposal_id)?.state, "pending", "bob's untouched");
+  // Decided in another process: the device is told when the cloud polls, once. The web's
+  // proposals have no device to tell.
+  r.decided.length = 0;
+  r.cloud.proposals.announceDecided();
+  assert.deepEqual(r.decided, [`laptop:${fromDevice.proposal_id}:cancelled:passkey_reset`]);
+  r.cloud.proposals.announceDecided();
+  assert.equal(r.decided.length, 1, "once");
   // A first passkey again, with the code: it cannot confirm what was proposed before the reset.
   r.advance(1);
   const session = r.accounts.createSession(alice.id);
@@ -688,4 +695,56 @@ test("a passkey reset cancels the user's pending proposals", async (t) => {
   const page = (await get(r.cloud, `/confirm/${added.id}`, session)).body;
   assert.match(page, /data-state="cancelled"/);
   assert.match(page, /passkey_reset/);
+});
+
+// Fails if a decision made in the cloud's process is told again by the polling, or one made by
+// another process is not told by the cloud's own timer within a few seconds.
+test("proposal.decided: told once, decided here or in another process", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  const here = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  assert.equal(
+    (await post(r.cloud, `/confirm/${here.proposal_id}/reject`, {}, alice.session)).status,
+    200,
+  );
+  assert.deepEqual(r.decided, [`laptop:${here.proposal_id}:rejected`]);
+  // Every kind of decision made here: confirmed, failed, expired, cancelled by a revocation.
+  const ok = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  await confirm(r.cloud, ok.proposal_id, alice.session, alice.authenticator);
+  const rules = JSON.stringify({ version: 1 });
+  const taken = await r.submit(laptop, "line.create", { name: "taken", rules });
+  r.cloud.control.createLine(alice.id, { name: "taken", rules });
+  await confirm(r.cloud, taken.proposal_id, alice.session, alice.authenticator);
+  const late = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const phone = await r.device(alice.id, "phone");
+  const fromPhone = await r.submit(phone, "device.lines", { device: phone.id, lines: [] });
+  r.cloud.control.revokeDevice(phone.id);
+  r.advance(15 * 60_000);
+  r.cloud.proposals.sweep();
+  const told = r.decided.length;
+  assert.equal(told, 5, r.decided.join("\n"));
+  assert.ok(r.decided.some((d) => d.startsWith(`laptop:${late.proposal_id}:expired`)));
+  assert.ok(r.decided.some((d) => d.startsWith(`phone:${fromPhone.proposal_id}:cancelled`)));
+  r.cloud.proposals.announceDecided();
+  assert.equal(r.decided.length, told, "none told again");
+  // Another process decides (a direct write, as the reset command makes): the timer tells it.
+  const there = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const { openDatabase } = await import("@batolin/local/src/sqlite.ts");
+  const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
+  const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
+    migrations: CONTROL_MIGRATIONS,
+  });
+  other
+    .prepare(
+      "UPDATE proposals SET state = 'cancelled', reason = 'passkey_reset', decided = ? WHERE id = ?",
+    )
+    .run(r.clock(), there.proposal_id);
+  other.close();
+  const expected = `laptop:${there.proposal_id}:cancelled:passkey_reset`;
+  for (let i = 0; i < 50 && !r.decided.includes(expected); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(r.decided.includes(expected), "told by the cloud's own polling");
+  assert.equal(r.decided.filter((d) => d === expected).length, 1);
 });

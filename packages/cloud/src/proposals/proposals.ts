@@ -432,7 +432,7 @@ export class Proposals {
       this.o.control.inTransaction((ops) => {
         const r = this.o.db
           .prepare(
-            `UPDATE proposals SET state = 'confirmed', decided = ?1
+            `UPDATE proposals SET state = 'confirmed', decided = ?1, announced = 1
              WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
                AND (initiator_device IS NULL OR EXISTS (
                  SELECT 1 FROM devices d
@@ -459,7 +459,10 @@ export class Proposals {
           if (!(err instanceof ControlError)) throw err;
           failure = err;
           this.o.db
-            .prepare("UPDATE proposals SET state = 'failed', reason = ? WHERE id = ?")
+            .prepare(
+              // Marked told already, by the confirmation's UPDATE in this transaction.
+              "UPDATE proposals SET state = 'failed', reason = ? WHERE id = ?",
+            )
             .run(err.code, proposalId);
         }
       });
@@ -484,7 +487,7 @@ export class Proposals {
   reject(userId: string, proposalId: string): boolean {
     const r = this.o.db
       .prepare(
-        `UPDATE proposals SET state = 'rejected', decided = ?1
+        `UPDATE proposals SET state = 'rejected', decided = ?1, announced = 1
          WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
          RETURNING initiator_device`,
       )
@@ -494,6 +497,34 @@ export class Proposals {
       this.decided(r.initiator_device, proposalId, { state: "rejected" });
     }
     return true;
+  }
+
+  /**
+   * Tells devices of decisions this process did not make (another process's: the administrator's
+   * passkey reset, say), which it learns by polling. Each is claimed by a conditional UPDATE
+   * before it is told, so it is told once; decisions made here were marked told when made.
+   */
+  announceDecided(): void {
+    const rows = this.o.db
+      .prepare(
+        `SELECT id, initiator_device, state, reason FROM proposals
+         WHERE announced = 0 AND state != 'pending' AND initiator_device IS NOT NULL
+         ORDER BY decided LIMIT 100`,
+      )
+      .all() as {
+      id: string;
+      initiator_device: string;
+      state: ProposalState;
+      reason: string | null;
+    }[];
+    const claim = this.o.db.prepare(
+      "UPDATE proposals SET announced = 1 WHERE id = ? AND announced = 0",
+    );
+    for (const r of rows) {
+      if (Number(claim.run(r.id).changes) === 1) {
+        this.decided(r.initiator_device, r.id, decision(r.state, r.reason));
+      }
+    }
   }
 
   /**
@@ -507,7 +538,7 @@ export class Proposals {
       .run(now - DECIDED_KEEP_MS);
     const rows = this.o.db
       .prepare(
-        `UPDATE proposals SET state = 'expired', decided = ?1
+        `UPDATE proposals SET state = 'expired', decided = ?1, announced = 1
          WHERE state = 'pending' AND expires <= ?1 RETURNING id, initiator_device`,
       )
       .all(now) as { id: string; initiator_device: string | null }[];
@@ -722,7 +753,7 @@ export class Proposals {
     return (
       this.o.db
         .prepare(
-          `UPDATE proposals SET state = 'cancelled', reason = 'initiator_revoked', decided = ?
+          `UPDATE proposals SET state = 'cancelled', reason = 'initiator_revoked', announced = 1, decided = ?
            WHERE initiator_device = ? AND state = 'pending' RETURNING id`,
         )
         .all(now, device) as { id: string }[]

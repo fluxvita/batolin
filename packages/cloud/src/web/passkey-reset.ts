@@ -6,8 +6,8 @@
 // (passkey_reset): a passkey.add proposed before, by whoever held the session, never goes through.
 // The user's devices are told (`passkey.reset`).
 //
-// The command runs in another process than the cloud: a device that submitted one of the
-// cancelled proposals learns it at its next proposal.get, not by proposal.decided.
+// The command runs in another process than the cloud: the running cloud learns of the cancelled
+// proposals by polling (Proposals.announceDecided) and tells their devices then.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";

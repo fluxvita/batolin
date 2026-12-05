@@ -43,6 +43,9 @@ import type { IdentityProvider } from "./web/providers.ts";
 /** How often devices whose user left the admission list are looked for. */
 export const ADMISSION_SWEEP_MS = 10_000;
 
+/** How often decisions made by another process are looked for, to tell their devices. */
+export const ANNOUNCE_MS = 1_000;
+
 /** The health check's path. */
 export const HEALTH_PATH = "/healthz";
 
@@ -297,6 +300,15 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     }
   }, options.sweepMs ?? ADMISSION_SWEEP_MS);
   sweeping.unref();
+  // Decisions another process made (a passkey reset's cancellations): told within a second.
+  const announcing = setInterval(() => {
+    try {
+      proposals.announceDecided();
+    } catch (err) {
+      log(`announcing decisions: ${String(err)}`);
+    }
+  }, ANNOUNCE_MS);
+  announcing.unref();
   let closing: Promise<void> | null = null;
   return {
     dataDir: checked.path,
@@ -308,6 +320,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     notices,
     close() {
       clearInterval(sweeping);
+      clearInterval(announcing);
       proposals.close();
       devices?.close();
       closing ??= new Promise<void>((resolve) => {
