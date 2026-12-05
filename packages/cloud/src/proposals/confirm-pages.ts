@@ -16,7 +16,12 @@ import { readJson, sameOrigin, send, sendJson, shown, visible } from "../web/htt
 import { loggedIn, type Pages, page } from "../web/pages.ts";
 import type { PasskeyStore } from "../web/passkey-store.ts";
 import { assertionOptions, relyingParty } from "../web/webauthn.ts";
-import { confirmChallenge, type ProposalContent, type Proposals } from "./proposals.ts";
+import {
+  confirmChallenge,
+  type ProposalContent,
+  type Proposals,
+  type StoredProposal,
+} from "./proposals.ts";
 
 /** The browser side of confirming: a file of the cloud, never inline (CSP). */
 const CONFIRM_JS = readFileSync(new URL("./static/confirm.js", import.meta.url), "utf8");
@@ -91,7 +96,11 @@ export class ConfirmPages {
       return true;
     }
     if (action === "options") {
-      const passkeys = this.o.store.list(v.account.userId);
+      // Removing a passkey is confirmed with another one (5.10): the one to go is not offered.
+      const removing = p.content.kind === "passkey.remove" ? p.content.params.credential_id : null;
+      const passkeys = this.o.store
+        .list(v.account.userId)
+        .filter((k) => k.credentialId !== removing);
       if (passkeys.length === 0) {
         sendJson(res, 409, { error: "you have no passkey to confirm with" });
         return true;
@@ -113,7 +122,7 @@ export class ConfirmPages {
       sendJson(res, 400, { error: "a JSON object is expected" });
       return true;
     }
-    await this.confirm(v.account, session, id, p.contentHash, body["response"], res);
+    await this.confirm(v.account, session, p, body["response"], res);
     return true;
   }
 
@@ -140,7 +149,17 @@ export class ConfirmPages {
     const head = `<link rel="stylesheet" href="/static/confirm.css">${loggedIn(v.account)}`;
     if (p.state !== "pending") {
       // Decided: shown to its user with its state and reason (5.10), read only.
-      send(res, 200, page("Proposal", `${head}${outcome(p.state, p.reason)}${render(p.content)}`));
+      // A join key was shown once, in the answer to the confirmation: lost with it if not copied.
+      const once =
+        p.content.kind === "join_key.issue" && p.state === "confirmed"
+          ? `<p id="join-key-once">The join key was shown once, when this was confirmed, and is ` +
+            "kept nowhere. If you did not copy it, propose a new one.</p>"
+          : "";
+      send(
+        res,
+        200,
+        page("Proposal", `${head}${outcome(p.state, p.reason)}${once}${render(p.content)}`),
+      );
       return;
     }
     const passkeys = this.o.store.count(v.account.userId);
@@ -158,12 +177,12 @@ export class ConfirmPages {
   private async confirm(
     account: Account,
     session: string,
-    id: string,
-    contentHash: string,
+    p: StoredProposal,
     response: unknown,
     res: ServerResponse,
   ): Promise<void> {
     const userId = account.userId;
+    const { id, contentHash } = p;
     const checked = await assertion(this.o.store, this.rp(), response, {
       userId,
       sessionHash: session,
@@ -180,9 +199,23 @@ export class ConfirmPages {
       sendJson(res, 400, { error: "the passkey check did not pass; start again" });
       return;
     }
+    if (
+      p.content.kind === "passkey.remove" &&
+      checked.passkey.credentialId === p.content.params.credential_id
+    ) {
+      sendJson(res, 400, { error: "confirm with another passkey than the one to remove" });
+      return;
+    }
     const outcome = this.o.proposals.confirm(userId, id);
     if (outcome.ok) {
-      sendJson(res, 200, { state: "confirmed" });
+      // A join key just issued: in this answer only (never cached), for the page to show once.
+      sendJson(
+        res,
+        200,
+        outcome.join_key === undefined
+          ? { state: "confirmed" }
+          : { state: "confirmed", join_key: outcome.join_key },
+      );
       return;
     }
     if (outcome.state === "failed") {
@@ -243,6 +276,35 @@ function render(c: ProposalContent): string {
         `<dt>Lines</dt><dd><ul>${lines}</ul></dd>`;
       break;
     }
+    case "join_key.issue": {
+      const minutes = Math.round(c.params.expires_in / 60);
+      what =
+        "<h2>Issue a join key</h2><p>A one-time key that registers one unattended device as " +
+        `yours, without its check code being compared in front of you, within ${minutes} ` +
+        "minutes of being issued. It is shown once, on the next page only: whoever holds it can " +
+        "add a device to your account.</p>";
+      data =
+        `<dt>Bound to the device name</dt><dd>${c.params.device_name === null ? "(any name)" : `“${shown(c.params.device_name)}”`}</dd>` +
+        `<dt>Valid for</dt><dd>${minutes} minutes</dd>`;
+      break;
+    }
+    case "passkey.add": {
+      const k = c.params;
+      what =
+        "<h2>Add a passkey</h2><p>This passkey can confirm everything on your account from now " +
+        "on. Your devices are told.</p>";
+      data =
+        `<dt>Credential</dt><dd><code>${shown(k.credential_id)}</code></dd>` +
+        `<dt>Model (as it says)</dt><dd><code>${shown(k.aaguid)}</code></dd>` +
+        `<dt>Synced</dt><dd>${k.backup_eligible ? (k.backup_state ? "synced to other devices" : "can be synced") : "only on its device"}</dd>`;
+      break;
+    }
+    case "passkey.remove":
+      what =
+        "<h2>Remove a passkey</h2><p>This passkey can no longer confirm anything. Confirm " +
+        "with another of your passkeys. Your devices are told.</p>";
+      data = `<dt>Credential</dt><dd><code>${shown(c.params.credential_id)}</code></dd>`;
+      break;
   }
   return (
     `${what}<p>${by} ${when}</p>` +

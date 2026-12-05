@@ -18,6 +18,7 @@ import { DeviceAuth } from "./device/auth.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
 import { ConfirmPages } from "./proposals/confirm-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
+import { StartPages } from "./proposals/start-pages.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { securityHeaders } from "./web/http.ts";
@@ -118,15 +119,6 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   const admission = new AdmissionList(config, options.configFile ?? null, log);
   const pages = new Pages({ origin: config.origin, accounts, admission, log });
   const passkeyStore = new PasskeyStore(stores.control, options.now);
-  const passkeys = new PasskeyPages({
-    origin: config.origin,
-    db: stores.control,
-    store: passkeyStore,
-    pages,
-    admission,
-    log,
-    ...(options.now === undefined ? {} : { now: options.now }),
-  });
   const deviceAuth = new DeviceAuth({
     origin: config.origin,
     db: stores.control,
@@ -147,6 +139,22 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     control,
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const passkeys = new PasskeyPages({
+    origin: config.origin,
+    db: stores.control,
+    store: passkeyStore,
+    pages,
+    admission,
+    proposals,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const startPages = new StartPages({
+    origin: config.origin,
+    db: stores.control,
+    proposals,
+    pages,
   });
   const confirmPages = new ConfirmPages({
     origin: config.origin,
@@ -187,6 +195,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       (q, r) => login.handle(q, r),
       (q, r) => passkeys.handle(q, r),
       (q, r) => confirmPages.handle(q, r),
+      (q, r) => startPages.handle(q, r),
       (q, r, path) => tokens.handle(q, r, path),
     ]);
   });

@@ -3,11 +3,8 @@
 // (jwt-bearer) is here; the device code and join key grants come with the device's registration.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { sendJson } from "../web/http.ts";
+import { readForm, sendJson } from "../web/http.ts";
 import type { DeviceAuth } from "./auth.ts";
-
-/** The most of a token request's body read. */
-const MAX_FORM_BYTES = 16 * 1024;
 
 export const JWT_BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
@@ -56,20 +53,4 @@ export class TokenEndpoint {
   private error(error: string, description: string) {
     return { error, error_description: description, server_time: this.now() };
   }
-}
-
-async function readForm(req: IncomingMessage): Promise<URLSearchParams | null> {
-  if (!(req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")) {
-    req.resume();
-    return null;
-  }
-  // Bytes, not characters, and decoded once whole (a character split across chunks stays whole).
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > MAX_FORM_BYTES) return null;
-    chunks.push(chunk);
-  }
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }

@@ -122,18 +122,27 @@ export class FakeAuthenticator {
 
   /** The response to navigator.credentials.create() for these options, as the page sends it. */
   create(
-    o: { challenge: string; rpId: string; origin: string; userId: string; alg?: Alg },
+    o: {
+      challenge: string;
+      rpId: string;
+      origin: string;
+      userId: string;
+      alg?: Alg;
+      /** Registers this credential again (its id and key) instead of making a new one. */
+      reuse?: Credential;
+    },
     f: Faults = {},
   ) {
-    const alg = o.alg ?? -7;
+    const alg = o.reuse?.alg ?? o.alg ?? -7;
     const keys =
-      alg === -7
-        ? generateKeyPairSync("ec", { namedCurve: "P-256" })
-        : alg === -8
-          ? generateKeyPairSync("ed25519")
-          : generateKeyPairSync("rsa", { modulusLength: 2048 });
-
-    const credential: Credential = {
+      o.reuse !== undefined
+        ? { privateKey: o.reuse.privateKey, publicKey: o.reuse.publicKey }
+        : alg === -7
+          ? generateKeyPairSync("ec", { namedCurve: "P-256" })
+          : alg === -8
+            ? generateKeyPairSync("ed25519")
+            : generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const credential: Credential = o.reuse ?? {
       id: randomBytes(16),
       alg,
       privateKey: keys.privateKey,
@@ -142,7 +151,7 @@ export class FakeAuthenticator {
       signCount: 0,
       userHandle: Buffer.from(o.userId, "base64url"),
     };
-    this.credentials.push(credential);
+    if (o.reuse === undefined) this.credentials.push(credential);
     const clientData = this.clientData("webauthn.create", o, f);
     const idLen = Buffer.alloc(2);
     idLen.writeUInt16BE(credential.id.length);

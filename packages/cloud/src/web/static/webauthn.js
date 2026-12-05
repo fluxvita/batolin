@@ -27,10 +27,10 @@
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
   };
-  const register = async (form) => {
-    const field = form.querySelector("[name=reset_code]");
-    const code = field?.value ? { reset_code: field.value } : {};
-    const o = await post("/passkeys/register/options", code);
+  // Options from `optionsPath`, a credential made by the browser, sent to `path`: the server's
+  // answer (a first passkey is recorded; a further one is proposed, to confirm next).
+  const create = async (optionsPath, path, extra) => {
+    const o = await post(optionsPath, extra);
     const publicKey = {
       ...o,
       challenge: decode(o.challenge),
@@ -39,8 +39,8 @@
     };
     const cred = await navigator.credentials.create({ publicKey });
     const r = cred.response;
-    await post("/passkeys/register", {
-      ...code,
+    return post(path, {
+      ...extra,
       response: {
         id: cred.id,
         rawId: encode(cred.rawId),
@@ -54,17 +54,31 @@
         authenticatorAttachment: cred.authenticatorAttachment || undefined,
       },
     });
+  };
+  const register = async (form) => {
+    const field = form.querySelector("[name=reset_code]");
+    const code = field?.value ? { reset_code: field.value } : {};
+    await create("/passkeys/register/options", "/passkeys/register", code);
     location.reload();
   };
-  document.addEventListener("DOMContentLoaded", () => {
-    const form = document.getElementById("register-passkey");
+  const add = async () => {
+    const j = await create("/passkeys/add/options", "/passkeys/add", {});
+    // On to the proposal's confirmation, with one of the passkeys already recorded.
+    location.assign(j.confirm_url);
+  };
+  const on = (id, run, failed) => {
+    const form = document.getElementById(id);
     if (!form) return;
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       const out = document.getElementById("passkey-status");
-      register(form).catch((err) => {
-        out.textContent = `Registration failed: ${err.message}`;
+      run(form).catch((err) => {
+        out.textContent = `${failed}: ${err.message}`;
       });
     });
+  };
+  document.addEventListener("DOMContentLoaded", () => {
+    on("register-passkey", register, "Registration failed");
+    on("add-passkey", add, "Adding failed");
   });
 })();

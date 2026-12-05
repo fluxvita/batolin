@@ -2,17 +2,20 @@
 // one. The first passkey is first trust: a user who never had one registers it with their login
 // alone; a user whose passkeys were reset needs the code the administrator's command printed.
 // Either way it is recorded only while the user has none (two concurrent first registrations:
-// one succeeds). Adding a further passkey, or removing one, is confirmed with an existing passkey
-// (passkey.add, passkey.remove) and comes with the confirmation page.
+// one succeeds). Adding a further passkey, or removing one, is a proposal confirmed with an
+// existing passkey (passkey.add, passkey.remove): a further one is registered with a challenge
+// bound to the proposal id reserved for it, and recorded only when that proposal is confirmed.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { AdmissionList } from "../admission.ts";
+import { ControlError } from "../control/errors.ts";
+import type { Proposals } from "../proposals/proposals.ts";
 import { type Account, sessionHash } from "./accounts.ts";
 import { register } from "./ceremony.ts";
-import { readJson, sameOrigin, send, sendJson, shown } from "./http.ts";
+import { readForm, readJson, sameOrigin, send, sendJson, shown } from "./http.ts";
 import { type Pages, page } from "./pages.ts";
 import { checkResetCode, hasReset } from "./passkey-reset.ts";
 import type { PasskeyStore, StoredPasskey } from "./passkey-store.ts";
@@ -30,6 +33,7 @@ export interface PasskeyPagesOptions {
   store: PasskeyStore;
   pages: Pages;
   admission: AdmissionList;
+  proposals: Proposals;
   log: (line: string) => void;
   now?: () => number;
 }
@@ -55,7 +59,18 @@ export class PasskeyPages {
       this.list(req, res);
       return true;
     }
-    if (path === "/passkeys/register/options" || path === "/passkeys/register") {
+    if (path === "/passkeys/remove") {
+      if (method !== "POST") return notAllowed(res, "POST");
+      await this.remove(req, res);
+      return true;
+    }
+    const json = [
+      "/passkeys/register/options",
+      "/passkeys/register",
+      "/passkeys/add/options",
+      "/passkeys/add",
+    ];
+    if (json.includes(path)) {
       if (method !== "POST") return notAllowed(res, "POST");
       if (!sameOrigin(req, this.o.origin)) {
         sendJson(res, 403, { error: "this request did not come from this site" });
@@ -73,9 +88,11 @@ export class PasskeyPages {
         sendJson(res, 400, { error: "a JSON object is expected" });
         return true;
       }
-      if (path === "/passkeys/register/options")
-        this.options(v.account, sessionHash(v.session), body, res);
-      else await this.register(v.account, sessionHash(v.session), body, res);
+      const session = sessionHash(v.session);
+      if (path === "/passkeys/register/options") this.options(v.account, session, body, res);
+      else if (path === "/passkeys/register") await this.register(v.account, session, body, res);
+      else if (path === "/passkeys/add/options") this.addOptions(v.account, session, res);
+      else await this.add(v.account, session, body, res);
       return true;
     }
     return false;
@@ -97,10 +114,11 @@ export class PasskeyPages {
     }
     const passkeys = this.o.store.list(v.account.userId);
     const who = `<h1>Passkeys of ${shown(v.account.displayName ?? v.account.subject)}</h1>`;
-    const rows = passkeys.map(describe).join("");
+    const removable = passkeys.length > 1;
+    const rows = passkeys.map((p) => describe(p, removable)).join("");
     const body =
       passkeys.length > 0
-        ? `${who}<ul>${rows}</ul>`
+        ? `${who}<ul>${rows}</ul>${addForm()}`
         : `${who}<p>You have no passkey yet.</p>${registerForm(hasReset(this.o.db, v.account.userId))}`;
     send(res, 200, page("Passkeys", `${body}<script src="/static/webauthn.js" defer></script>`));
   }
@@ -190,6 +208,116 @@ export class PasskeyPages {
     sendJson(res, 200, { ok: true });
   }
 
+  /**
+   * Registration options for a further passkey (passkey.add, 5.10): a proposal id reserved, the
+   * challenge bound to it, the user's passkeys excluded.
+   */
+  private addOptions(account: Account, session: string, res: ServerResponse) {
+    const userId = account.userId;
+    const existing = this.o.store.list(userId);
+    if (existing.length === 0) {
+      sendJson(res, 409, { error: "your first passkey is registered without a proposal" });
+      return;
+    }
+    const challenge = this.o.store.issueChallenge({
+      purpose: "register",
+      userId,
+      sessionHash: session,
+      proposalId: randomBytes(16).toString("base64url"),
+    });
+    const name = account.displayName ?? `${account.provider}:${account.subject}`;
+    sendJson(res, 200, registrationOptions(this.rp(), { id: userId, name }, challenge, existing));
+  }
+
+  /**
+   * A further passkey registered: the challenge taken back once (its reserved proposal id with
+   * it), the registration checked, and the passkey.add proposal made with that id. Recorded only
+   * when that proposal is confirmed with an existing passkey.
+   */
+  private async add(
+    account: Account,
+    session: string,
+    body: Record<string, unknown>,
+    res: ServerResponse,
+  ) {
+    const userId = account.userId;
+    const checked = await register(this.o.store, this.rp(), body["response"], {
+      userId,
+      sessionHash: session,
+    });
+    if (!checked.ok || checked.proposalId === null) {
+      this.o.log(
+        `passkey add for ${userId} refused: ${checked.ok ? "no reserved proposal" : checked.reason}`,
+      );
+      sendJson(res, 400, { error: "the registration did not check out; start again" });
+      return;
+    }
+    const k = checked.passkey;
+    try {
+      const made = this.o.proposals.create(
+        {
+          kind: "passkey.add",
+          params: {
+            credential_id: k.credentialId,
+            public_key: Buffer.from(k.publicKey).toString("base64url"),
+            alg: k.alg,
+            aaguid: k.aaguid,
+            backup_eligible: k.backupEligible,
+            backup_state: k.backupState,
+            transports: k.transports,
+          },
+        },
+        { user: userId, device: null },
+        Number.POSITIVE_INFINITY,
+        checked.proposalId,
+      );
+      sendJson(res, 200, { confirm_url: `/confirm/${made.proposal_id}` });
+    } catch (err) {
+      if (!(err instanceof ControlError)) throw err;
+      // Neither why (with attestation "none" a client names any credential id it likes, and
+      // "recorded already" would tell whether one exists in the deployment), as first trust.
+      this.o.log(`passkey add for ${userId} refused: ${err.code}: ${err.message}`);
+      sendJson(res, 409, { error: "this passkey was not proposed; reload the page and try again" });
+    }
+  }
+
+  /** passkey.remove proposed from the list (a form): on to its confirmation page. */
+  private async remove(req: IncomingMessage, res: ServerResponse) {
+    if (!sameOrigin(req, this.o.origin)) {
+      send(res, 403, page("Refused", "<p>This request did not come from this site.</p>"));
+      return;
+    }
+    const v = this.o.pages.visitor(req);
+    if (v.kind !== "user") {
+      send(
+        res,
+        v.kind === "not_admitted" ? 403 : 401,
+        page(v.kind === "not_admitted" ? "Not admitted" : "Not logged in", "<p>Not allowed.</p>"),
+      );
+      return;
+    }
+    const form = await readForm(req);
+    const ids = form?.getAll("credential_id") ?? [];
+    if (ids.length !== 1) {
+      send(res, 400, page("Refused", "<p>One passkey to remove is expected.</p>"));
+      return;
+    }
+    try {
+      const made = this.o.proposals.create(
+        { kind: "passkey.remove", params: { credential_id: ids[0] as string } },
+        { user: v.account.userId, device: null },
+      );
+      send(res, 303, "", { location: `/confirm/${made.proposal_id}` });
+    } catch (err) {
+      if (!(err instanceof ControlError)) throw err;
+      send(
+        res,
+        err.code === "not_found" ? 404 : 400,
+        page("Not proposed", `<p>Nothing was proposed: ${shown(err.message)}.</p>`),
+      );
+    }
+  }
+
   private rp() {
     return relyingParty(this.o.origin);
   }
@@ -199,8 +327,8 @@ export class PasskeyPages {
   }
 }
 
-/** One passkey in the list: when, and whether it syncs (BE, BS) and what it says it is. */
-function describe(p: StoredPasskey): string {
+/** One passkey in the list: when, whether it syncs (BE, BS), what it says it is; removing it. */
+function describe(p: StoredPasskey, removable: boolean): string {
   const synced = p.backupEligible
     ? p.backupState
       ? "synced to other devices"
@@ -208,7 +336,10 @@ function describe(p: StoredPasskey): string {
     : "only on its device";
   const used =
     p.lastUsed === null ? "never used" : `last used ${new Date(p.lastUsed).toISOString()}`;
-  return `<li>Added ${new Date(p.created).toISOString()} · ${used} · ${synced} · model (as it says) ${shown(p.aaguid)}</li>`;
+  const remove = removable
+    ? `<form method="post" action="/passkeys/remove"><input type="hidden" name="credential_id" value="${shown(p.credentialId)}"><button type="submit">Propose removing it</button></form>`
+    : "";
+  return `<li>Added ${new Date(p.created).toISOString()} · ${used} · ${synced} · model (as it says) ${shown(p.aaguid)}${remove}</li>`;
 }
 
 function registerForm(reset: boolean): string {
@@ -216,6 +347,10 @@ function registerForm(reset: boolean): string {
     ? `<p>Your passkeys were reset. Enter the reset code you were given.</p><input name="reset_code" autocomplete="off" required>`
     : "";
   return `<form id="register-passkey">${code}<button type="submit">Register a passkey</button></form><p id="passkey-status"></p>`;
+}
+
+function addForm(): string {
+  return `<form id="add-passkey"><button type="submit">Add another passkey</button></form><p id="passkey-status"></p>`;
 }
 
 function notAllowed(res: ServerResponse, allow: string): true {

@@ -1,0 +1,625 @@
+// Proposals started on the web and the kinds that need it (5.1, 5.10): a join key shown once on
+// the result page and kept nowhere in the clear; adding a passkey (registered with a challenge
+// bound to its reserved proposal, recorded only when confirmed with an existing one) and removing
+// one (with another, never the last); the devices page and its forms.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import type { Cloud } from "../src/cloud.ts";
+import { ControlError } from "../src/control/errors.ts";
+import { JOIN_KEY_DEFAULT_S } from "../src/proposals/proposals.ts";
+import { SESSION_COOKIE } from "../src/web/http.ts";
+import { FakeAuthenticator } from "./fake-authenticator.ts";
+import { assertion, confirm, get, ORIGIN, post, refusal, rig } from "./proposal-rig.ts";
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+type User = Awaited<ReturnType<Rig["user"]>>;
+
+/** A form POST as a browser sends it, a field given twice if listed twice. */
+async function form(
+  cloud: Cloud,
+  path: string,
+  fields: [string, string][],
+  session: string | null,
+  origin: string | null = ORIGIN,
+) {
+  const headers: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded",
+  };
+  if (session !== null) headers["cookie"] = `${SESSION_COOKIE}=${session}`;
+  if (origin !== null) headers["origin"] = origin;
+  const res = await fetch(`http://127.0.0.1:${cloud.port}${path}`, {
+    method: "POST",
+    headers,
+    body: new URLSearchParams(fields),
+    redirect: "manual",
+  });
+  return { status: res.status, location: res.headers.get("location"), body: await res.text() };
+}
+
+/** The proposal a form or a page led to, from its confirmation page's address. */
+const idOf = (location: string | null) => {
+  const m = /^\/confirm\/([A-Za-z0-9_-]{22})$/.exec(location ?? "");
+  assert.ok(m, `not a confirmation page: ${location}`);
+  return m[1] as string;
+};
+
+/**
+ * Proposes adding a passkey from the passkeys page (options, a new credential, the proposal) and
+ * returns its id, the new authenticator, and the new credential's id; not confirmed.
+ */
+async function proposeAdd(r: Rig, u: User) {
+  const o = await post(r.cloud, "/passkeys/add/options", {}, u.session);
+  assert.equal(o.status, 200, JSON.stringify(o.body));
+  const options = o.body as {
+    challenge: string;
+    rp: { id: string };
+    user: { id: string };
+    excludeCredentials: { id: string }[];
+  };
+  const fresh = new FakeAuthenticator();
+  const response = fresh.create({
+    challenge: options.challenge,
+    rpId: options.rp.id,
+    origin: ORIGIN,
+    userId: options.user.id,
+  });
+  const made = await post(r.cloud, "/passkeys/add", { response }, u.session);
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  return {
+    id: idOf(made.body["confirm_url"] as string),
+    authenticator: fresh,
+    credential: response.id,
+    excluded: options.excludeCredentials.map((c) => c.id),
+  };
+}
+
+/** Everything control.db holds, as text: to look for what must never be kept. */
+function everything(cloud: Cloud): string {
+  const db = cloud.stores.control;
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+    name: string;
+  }[];
+  return tables
+    .map((t) => JSON.stringify(db.prepare(`SELECT * FROM "${t.name}"`).all()))
+    .join("\n");
+}
+
+// Fails if a join key is not issued on confirmation, is not 256 random bits with its prefix, is
+// kept in the clear or reaches anything but the confirming answer (the device's proposal.get and
+// proposal.decided, the logs, the database), or is cached; or if its record lacks what binds it.
+test("join_key.issue: shown once on the result page, kept by its hash only", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  // From the web: the form, then its confirmation.
+  const made = await form(
+    r.cloud,
+    "/join-keys/new",
+    [
+      ["device_name", " build-box "],
+      ["expires_in", String(JOIN_KEY_DEFAULT_S)],
+    ],
+    alice.session,
+  );
+  assert.equal(made.status, 303, made.body);
+  const id = idOf(made.location);
+  const page = (await get(r.cloud, `/confirm/${id}`, alice.session)).body;
+  assert.match(page, /Issue a join key/);
+  assert.match(page, /“build-box”/);
+  const content = r.cloud.proposals.get(id)?.content;
+  assert.deepEqual(content?.initiator, { user: alice.id, device: null, device_name: null });
+  const response = await assertion(r.cloud, id, alice.session, alice.authenticator);
+  const res = await fetch(`http://127.0.0.1:${r.cloud.port}/confirm/${id}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      cookie: `${SESSION_COOKIE}=${alice.session}`,
+      origin: ORIGIN,
+    },
+    body: JSON.stringify({ response }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const body = (await res.json()) as { state: string; join_key: string };
+  assert.equal(body.state, "confirmed");
+  assert.match(body.join_key, /^bjk_[A-Za-z0-9_-]{43}$/, "256 bits after its prefix");
+  const row = r.cloud.stores.control
+    .prepare("SELECT * FROM join_keys WHERE proposal_id = ?")
+    .get(id) as Record<string, unknown>;
+  assert.equal(row["key_hash"], createHash("sha256").update(body.join_key).digest("base64url"));
+  assert.equal(row["user_id"], alice.id);
+  assert.equal(row["device_name"], "build-box");
+  assert.equal(row["expires"], r.clock() + JOIN_KEY_DEFAULT_S * 1000);
+  assert.equal(row["used"], null);
+  assert.ok(!everything(r.cloud).includes(body.join_key), "not in the database");
+  assert.ok(!r.logs.join("\n").includes(body.join_key), "not in the logs");
+  // Shown once: the page afterwards has it no more.
+  assert.ok(!(await get(r.cloud, `/confirm/${id}`, alice.session)).body.includes(body.join_key));
+  // From a device: it learns the state, never the key.
+  const fromDevice = await r.submit(laptop, "join_key.issue", {
+    device_name: null,
+    expires_in: 600,
+  });
+  const second = await confirm(r.cloud, fromDevice.proposal_id, alice.session, alice.authenticator);
+  const key = second.body["join_key"] as string;
+  assert.match(key, /^bjk_/);
+  assert.deepEqual(r.cloud.proposals.proposalState(laptop.id, fromDevice.proposal_id), {
+    state: "confirmed",
+  });
+  assert.deepEqual(r.decided, [`laptop:${fromDevice.proposal_id}:confirmed`]);
+  assert.ok(!r.decided.join("\n").includes(key) && !everything(r.cloud).includes(key));
+  const bound = r.cloud.stores.control
+    .prepare("SELECT device_name, expires FROM join_keys WHERE proposal_id = ?")
+    .get(fromDevice.proposal_id) as { device_name: string | null; expires: number };
+  assert.deepEqual({ ...bound }, { device_name: null, expires: r.clock() + 600_000 });
+});
+
+// Fails if a join key is proposed with a lifetime outside the range, a name that is blank or too
+// long, or parameters 5.10 does not list.
+test("join_key.issue: its parameters checked", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  const bad: [string, unknown][] = [
+    ["59 s", { device_name: null, expires_in: 59 }],
+    ["a day and a second", { device_name: null, expires_in: 86_401 }],
+    ["not whole seconds", { device_name: null, expires_in: 90.5 }],
+    ["seconds as text", { device_name: null, expires_in: "600" }],
+    ["a blank name", { device_name: "  ", expires_in: 600 }],
+    ["a name of 65 bytes", { device_name: `${"é".repeat(32)}x`, expires_in: 600 }],
+    ["no name given", { expires_in: 600 }],
+    ["more", { device_name: null, expires_in: 600, uses: 2 }],
+  ];
+  for (const [what, params] of bad) {
+    assert.equal(await refusal(r.submit(laptop, "join_key.issue", params)), "bad_request", what);
+  }
+  // The edges: 60 s and a day, a name of 64 bytes.
+  assert.ok(
+    await r.submit(laptop, "join_key.issue", { device_name: "é".repeat(32), expires_in: 60 }),
+  );
+  assert.ok(await r.submit(laptop, "join_key.issue", { device_name: null, expires_in: 86_400 }));
+});
+
+// Fails if a further passkey is recorded before its proposal is confirmed, can confirm anything
+// (its own proposal among them) before that, is not registered with excludeCredentials, or its
+// users' devices are not told; or if the first passkey can be added by a proposal.
+test("passkey.add: registered, proposed, recorded only when confirmed with an existing one", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  const added = await proposeAdd(r, alice);
+  assert.deepEqual(added.excluded, [alice.authenticator.credentials[0]?.id.toString("base64url")]);
+  const content = r.cloud.proposals.get(added.id)?.content;
+  assert.equal(content?.kind, "passkey.add");
+  assert.equal(content?.kind === "passkey.add" && content.params.credential_id, added.credential);
+  assert.equal(r.store.get(added.credential), null, "not recorded yet");
+  // The proposal is the one reserved for the registration's challenge (5.10's order).
+  const reserved = r.cloud.stores.control
+    .prepare("SELECT proposal_id FROM webauthn_challenges WHERE purpose = 'register' AND used = 1")
+    .all() as { proposal_id: string | null }[];
+  assert.ok(
+    reserved.some((c) => c.proposal_id === added.id),
+    "registered with the challenge bound to it",
+  );
+  // The new one cannot confirm: neither its own proposal nor another.
+  const own = await post(
+    r.cloud,
+    `/confirm/${added.id}`,
+    { response: await assertion(r.cloud, added.id, alice.session, added.authenticator) },
+    alice.session,
+  );
+  assert.equal(own.status, 400, "its own proposal");
+  const other = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const byNew = await confirm(r.cloud, other.proposal_id, alice.session, added.authenticator);
+  assert.equal(byNew.status, 400, "another proposal");
+  // Confirmed with the existing one: recorded, told, and usable from then on.
+  const done = await confirm(r.cloud, added.id, alice.session, alice.authenticator);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal(r.store.get(added.credential)?.userId, alice.id);
+  assert.deepEqual(
+    r.store.notices(alice.id).map((n) => n["event"]),
+    ["passkey.added", "passkey.added"],
+  );
+  assert.equal(
+    (await confirm(r.cloud, other.proposal_id, alice.session, added.authenticator)).status,
+    200,
+  );
+  // A user with no passkey adds none by a proposal: the first is first trust.
+  const bob = r.accounts.createSession(
+    r.accounts.login({
+      issuer: "https://idp.example.com",
+      subject: "bob",
+      provider: "corp",
+      displayName: "Bob",
+      email: null,
+      emailVerified: false,
+      orgs: [],
+    }),
+  );
+  assert.equal((await post(r.cloud, "/passkeys/add/options", {}, bob)).status, 409);
+  const bobId = r.accounts.sessionUser(bob) as string;
+  const asIf = r.cloud.proposals.get(added.id)?.content;
+  assert.ok(asIf?.kind === "passkey.add");
+  assert.throws(
+    () =>
+      r.cloud.proposals.create(
+        { kind: "passkey.add", params: { ...asIf.params, credential_id: "AAAA" } },
+        { user: bobId, device: null },
+      ),
+    (err: unknown) => err instanceof ControlError && err.code === "not_allowed",
+    "not the first one",
+  );
+});
+
+// Fails if two proposals adding the same credential can both be performed: the uniqueness is
+// checked again in the confirming transaction.
+test("passkey.add: the same credential twice, one is recorded", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const first = await proposeAdd(r, alice);
+  const params = r.cloud.proposals.get(first.id)?.content;
+  assert.ok(params?.kind === "passkey.add");
+  const twin = r.cloud.proposals.create(
+    { kind: "passkey.add", params: params.params },
+    { user: alice.id, device: null },
+  );
+  assert.deepEqual(r.cloud.proposals.confirm(alice.id, first.id), { ok: true });
+  const second = r.cloud.proposals.confirm(alice.id, twin.proposal_id);
+  assert.equal(second.ok, false);
+  assert.equal(!second.ok && second.state === "failed" && second.reason, "not_allowed");
+  assert.equal(r.store.count(alice.id), 2);
+  // Once recorded, the same credential is not proposed again at all.
+  assert.throws(
+    () =>
+      r.cloud.proposals.create(
+        { kind: "passkey.add", params: params.params },
+        { user: alice.id, device: null },
+      ),
+    (err: unknown) => err instanceof ControlError && err.code === "not_allowed",
+  );
+});
+
+// Fails if a passkey can be removed with itself, the last one at all (proposed or performed),
+// another user's, or the devices are not told.
+test("passkey.remove: with another passkey, never the last", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const added = await proposeAdd(r, alice);
+  await confirm(r.cloud, added.id, alice.session, alice.authenticator);
+  const first = alice.authenticator.credentials[0]?.id.toString("base64url") as string;
+  const list = (await get(r.cloud, "/passkeys", alice.session)).body;
+  assert.equal(list.match(/action="\/passkeys\/remove"/g)?.length, 2, "each can be removed");
+  // Remove the new one: it is not offered, and confirming with it is refused.
+  const made = await form(
+    r.cloud,
+    "/passkeys/remove",
+    [["credential_id", added.credential]],
+    alice.session,
+  );
+  assert.equal(made.status, 303, made.body);
+  const id = idOf(made.location);
+  const o = await post(r.cloud, `/confirm/${id}/options`, {}, alice.session);
+  assert.deepEqual(
+    (o.body["allowCredentials"] as { id: string }[]).map((c) => c.id),
+    [first],
+    "the one to remove is not offered",
+  );
+  const withItself = await post(
+    r.cloud,
+    `/confirm/${id}`,
+    {
+      response: added.authenticator.get({
+        challenge: o.body["challenge"] as string,
+        rpId: "batolin.example.com",
+        origin: ORIGIN,
+      }),
+    },
+    alice.session,
+  );
+  assert.equal(withItself.status, 400, "not with itself");
+  assert.equal((await confirm(r.cloud, id, alice.session, alice.authenticator)).status, 200);
+  assert.equal(r.store.get(added.credential), null);
+  assert.equal(r.store.notices(alice.id).at(-1)?.["event"], "passkey.removed");
+  // The last one: not proposed.
+  const last = await form(r.cloud, "/passkeys/remove", [["credential_id", first]], alice.session);
+  assert.equal(last.status, 400);
+  assert.match(last.body, /the last passkey cannot be removed/);
+  assert.doesNotMatch((await get(r.cloud, "/passkeys", alice.session)).body, /\/passkeys\/remove/);
+  // From another site: refused.
+  assert.equal(
+    (await form(r.cloud, "/passkeys/remove", [["credential_id", first]], alice.session, null))
+      .status,
+    403,
+  );
+  // Another user's: not found.
+  const bob = await r.user("bob");
+  const theirs = bob.authenticator.credentials[0]?.id.toString("base64url") as string;
+  assert.equal(
+    (await form(r.cloud, "/passkeys/remove", [["credential_id", theirs]], alice.session)).status,
+    404,
+  );
+});
+
+// Fails if two removals made while there were two passkeys can both be performed, leaving none:
+// the count is checked in the confirming transaction, and the second fails.
+test("passkey.remove: two at once, one fails", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const added = await proposeAdd(r, alice);
+  await confirm(r.cloud, added.id, alice.session, alice.authenticator);
+  const first = alice.authenticator.credentials[0]?.id.toString("base64url") as string;
+  const a = r.cloud.proposals.create(
+    { kind: "passkey.remove", params: { credential_id: first } },
+    { user: alice.id, device: null },
+  );
+  const b = r.cloud.proposals.create(
+    { kind: "passkey.remove", params: { credential_id: added.credential } },
+    { user: alice.id, device: null },
+  );
+  assert.deepEqual(r.cloud.proposals.confirm(alice.id, a.proposal_id), { ok: true });
+  assert.deepEqual(r.cloud.proposals.confirm(alice.id, b.proposal_id), {
+    ok: false,
+    state: "failed",
+    reason: "not_allowed",
+    message: "the last passkey cannot be removed",
+  });
+  assert.equal(r.store.count(alice.id), 1);
+});
+
+// Fails if a device can propose adding or removing a passkey (the web only).
+test("passkeys: never proposed by a device", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  // Two passkeys: removing one would be allowed from the web.
+  const added = await proposeAdd(r, alice);
+  await confirm(r.cloud, added.id, alice.session, alice.authenticator);
+  const first = alice.authenticator.credentials[0]?.id.toString("base64url") as string;
+  assert.equal(
+    await refusal(r.submit(laptop, "passkey.remove", { credential_id: first })),
+    "not_allowed",
+  );
+  assert.throws(
+    () =>
+      r.cloud.proposals.create(
+        { kind: "passkey.remove", params: { credential_id: first } },
+        { user: alice.id, device: laptop.id },
+      ),
+    (err: unknown) => err instanceof ControlError && err.code === "not_allowed",
+  );
+});
+
+// Fails if the devices page or its forms work without a login, for someone not admitted, from
+// another site; if a form changes anything itself instead of proposing; or if the proposal's
+// initiator is not the user alone, or its parameters not the form's.
+test("the devices page: forms that propose, from this site, by an admitted user", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  r.cloud.control.createLine(alice.id, { name: "beta", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.createLine(alice.id, { name: "alpha", rules: JSON.stringify({ version: 1 }) });
+  const page = await get(r.cloud, "/devices", alice.session);
+  assert.equal(page.status, 200);
+  assert.match(page.body, /“laptop”/);
+  assert.match(page.body, /name="lines" value="alpha"/);
+  assert.match(page.body, /action="\/join-keys\/new"/);
+  assert.equal((await get(r.cloud, "/devices", null)).status, 303);
+  // Lines: proposed, sorted, the device named; nothing changed yet.
+  const lines = await form(
+    r.cloud,
+    "/devices/lines",
+    [
+      ["device", laptop.id],
+      ["lines", "beta"],
+      ["lines", "alpha"],
+    ],
+    alice.session,
+  );
+  assert.equal(lines.status, 303, lines.body);
+  const content = r.cloud.proposals.get(idOf(lines.location))?.content;
+  assert.deepEqual(content?.initiator, { user: alice.id, device: null, device_name: null });
+  assert.deepEqual(content?.params, {
+    device: laptop.id,
+    device_name: "laptop",
+    lines: ["alpha", "beta"],
+  });
+  assert.deepEqual(r.cloud.control.linesOf(laptop.id), [], "proposed, not done");
+  // Revoke and a new line.
+  const revoke = await form(r.cloud, "/devices/revoke", [["device", laptop.id]], alice.session);
+  assert.equal(r.cloud.proposals.get(idOf(revoke.location))?.content.kind, "device.revoke");
+  const line = await form(
+    r.cloud,
+    "/lines/new",
+    [
+      ["name", "gamma"],
+      ["rules", '{"version": 1}'],
+    ],
+    alice.session,
+  );
+  assert.equal(r.cloud.proposals.get(idOf(line.location))?.content.kind, "line.create");
+  // Refused: a name in use (its code shown), a field given twice, another site, no login.
+  const taken = await form(
+    r.cloud,
+    "/lines/new",
+    [
+      ["name", "alpha"],
+      ["rules", '{"version": 1}'],
+    ],
+    alice.session,
+  );
+  assert.equal(taken.status, 400);
+  assert.match(taken.body, /line_taken/);
+  const twice = await form(
+    r.cloud,
+    "/devices/revoke",
+    [
+      ["device", laptop.id],
+      ["device", laptop.id],
+    ],
+    alice.session,
+  );
+  assert.equal(twice.status, 400);
+  assert.equal(
+    (await form(r.cloud, "/devices/revoke", [["device", laptop.id]], alice.session, null)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await form(
+        r.cloud,
+        "/devices/revoke",
+        [["device", laptop.id]],
+        alice.session,
+        "https://evil.example",
+      )
+    ).status,
+    403,
+  );
+  assert.equal((await form(r.cloud, "/devices/revoke", [["device", laptop.id]], null)).status, 401);
+  // Not admitted: every form and the page refuse, 403.
+  r.admit([{ provider: "corp", account: "someone-else" }]);
+  assert.equal((await get(r.cloud, "/devices", alice.session)).status, 403);
+  for (const path of ["/devices/revoke", "/devices/lines", "/lines/new", "/join-keys/new"]) {
+    assert.equal(
+      (await form(r.cloud, path, [["device", laptop.id]], alice.session)).status,
+      403,
+      path,
+    );
+  }
+  assert.equal(
+    (await form(r.cloud, "/passkeys/remove", [["credential_id", "x"]], alice.session)).status,
+    403,
+  );
+  assert.equal((await post(r.cloud, "/passkeys/add/options", {}, alice.session)).status, 403);
+  assert.equal(r.cloud.control.linesOf(laptop.id).length, 0);
+});
+
+// Fails if a join key's bound name is kept otherwise than it will be compared (untrimmed from a
+// device, or with characters the page does not show), or a decided join_key.issue does not say
+// the key was shown once.
+test("join_key.issue: the bound name as it will be compared; shown once, said so", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  for (const name of ["build-box​", "build‮box", "a­b", "x\u{e0041}"]) {
+    assert.equal(
+      await refusal(r.submit(laptop, "join_key.issue", { device_name: name, expires_in: 600 })),
+      "bad_request",
+      JSON.stringify(name),
+    );
+  }
+  const made = await r.submit(laptop, "join_key.issue", {
+    device_name: "  build-box ",
+    expires_in: 600,
+  });
+  const content = r.cloud.proposals.get(made.proposal_id)?.content;
+  assert.deepEqual(content?.params, { device_name: "build-box", expires_in: 600 }, "trimmed");
+  await confirm(r.cloud, made.proposal_id, alice.session, alice.authenticator);
+  const page = (await get(r.cloud, `/confirm/${made.proposal_id}`, alice.session)).body;
+  assert.match(page, /id="join-key-once"/);
+  assert.match(page, /propose a new one/);
+});
+
+// Fails if adding a passkey tells why it was not proposed (whether a credential id exists in the
+// deployment), or a removal form with the credential twice is taken.
+test("passkeys: a neutral refusal; one credential per removal form", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const recorded = alice.authenticator.credentials[0];
+  assert.ok(recorded);
+  const o = await post(r.cloud, "/passkeys/add/options", {}, alice.session);
+  const options = o.body as { challenge: string; rp: { id: string }; user: { id: string } };
+  // The recorded credential registered again (excludeCredentials is the browser's to honour).
+  const again = alice.authenticator.create({
+    challenge: options.challenge,
+    rpId: options.rp.id,
+    origin: ORIGIN,
+    userId: options.user.id,
+    reuse: recorded,
+  });
+  const refused = await post(r.cloud, "/passkeys/add", { response: again }, alice.session);
+  assert.equal(refused.status, 409);
+  assert.doesNotMatch(JSON.stringify(refused.body), /recorded|already|exists/);
+  assert.ok(
+    r.logs.some((l) => l.includes("recorded already")),
+    "the reason is logged",
+  );
+  // Two passkeys, so that removing one would otherwise be proposed.
+  const second = await proposeAdd(r, alice);
+  await confirm(r.cloud, second.id, alice.session, alice.authenticator);
+  const twice = await form(
+    r.cloud,
+    "/passkeys/remove",
+    [
+      ["credential_id", recorded.id.toString("base64url")],
+      ["credential_id", recorded.id.toString("base64url")],
+    ],
+    alice.session,
+  );
+  assert.equal(twice.status, 400);
+});
+
+// Fails if a passkey removed while an assertion with it was being checked is taken for a sign
+// count that went back (a false passkey.counter_regressed) or the assertion passes.
+test("an assertion by a passkey removed meanwhile: refused, nothing notified", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const { assert: ceremonyAssert } = await import("../src/web/ceremony.ts");
+  const { relyingParty } = await import("../src/web/webauthn.ts");
+  const { sessionHash } = await import("../src/web/accounts.ts");
+  const session = sessionHash(alice.session);
+  const challenge = r.store.issueChallenge({
+    purpose: "assert",
+    userId: alice.id,
+    sessionHash: session,
+  });
+  const response = alice.authenticator.get({
+    challenge,
+    rpId: "batolin.example.com",
+    origin: ORIGIN,
+  });
+  const id = response.id;
+  // The passkey goes after it was looked up, before the sign count is recorded.
+  const racing = new Proxy(r.store, {
+    get(target, prop, receiver) {
+      if (prop === "used") {
+        return (credentialId: string, count: number) => {
+          r.cloud.stores.control.prepare("DELETE FROM passkeys WHERE credential_id = ?").run(id);
+          return target.used(credentialId, count);
+        };
+      }
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const out = await ceremonyAssert(racing, relyingParty(ORIGIN), response, {
+    userId: alice.id,
+    sessionHash: session,
+  });
+  assert.deepEqual(out, {
+    ok: false,
+    reason: "this passkey was removed meanwhile",
+    regressed: false,
+  });
+  assert.ok(!r.store.notices(alice.id).some((n) => n["event"] === "passkey.counter_regressed"));
+});
+
+// Fails if a user can propose, from the web, revoking another user's device or choosing its lines.
+test("the devices page: another user's devices are not found", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const bob = await r.user("bob");
+  const laptop = await r.device(alice.id, "laptop");
+  const revoke = await form(r.cloud, "/devices/revoke", [["device", laptop.id]], bob.session);
+  assert.equal(revoke.status, 404, revoke.body);
+  const lines = await form(r.cloud, "/devices/lines", [["device", laptop.id]], bob.session);
+  assert.equal(lines.status, 404, lines.body);
+  assert.equal(
+    (r.cloud.stores.control.prepare("SELECT count(*) AS n FROM proposals").get() as { n: number })
+      .n,
+    0,
+  );
+  assert.ok(!(await get(r.cloud, "/devices", bob.session)).body.includes(laptop.id));
+});

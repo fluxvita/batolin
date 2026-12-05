@@ -163,6 +163,35 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
   send(res, status, JSON.stringify(body), { "content-type": "application/json" });
 }
 
+/** The most a form's body may be (a line's first rules fit easily). */
+export const MAX_FORM_BYTES = 16 * 1024;
+
+/**
+ * A form-encoded body of at most MAX_FORM_BYTES, every value of each name kept; null when it is
+ * not one. Bytes, not characters, decoded once whole (a character split across chunks stays
+ * whole).
+ */
+export async function readForm(req: IncomingMessage): Promise<URLSearchParams | null> {
+  if (!(req.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")) {
+    req.resume();
+    return null;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_FORM_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+/** Whether `text` has a character that is not seen as it is (see UNSAFE). */
+export function hasUnsafe(text: string): boolean {
+  UNSAFE.lastIndex = 0;
+  return UNSAFE.test(text);
+}
+
 /** A JSON object body of at most `max` bytes, or null when it is not one. */
 export async function readJson(
   req: IncomingMessage,

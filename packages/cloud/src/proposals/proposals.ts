@@ -26,6 +26,9 @@ import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { ControlError } from "../control/errors.ts";
 import { type ConfirmedOps, checkNewLine } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
+import { hasUnsafe } from "../web/http.ts";
+import { PasskeyStore } from "../web/passkey-store.ts";
+import { PASSKEY_ALGS } from "../web/webauthn.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
 /** How long a proposal may be confirmed for, from when it is made (5.10: initial value 15 min). */
@@ -60,24 +63,60 @@ export const PROPOSAL_STATES = [
 ] as const;
 export type ProposalState = (typeof PROPOSAL_STATES)[number];
 
-/** The kinds made here, and the ones a device may submit (5.10's table). */
-export const PROPOSAL_KINDS = ["device.revoke", "line.create", "device.lines"] as const;
+/** The kinds made here (device.approve comes with the device code flow). */
+export const PROPOSAL_KINDS = [
+  "device.revoke",
+  "line.create",
+  "device.lines",
+  "join_key.issue",
+  "passkey.add",
+  "passkey.remove",
+] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
-const DEVICE_KINDS: readonly string[] = ["device.revoke", "line.create", "device.lines"];
-/** Kinds 5.10 lets a device submit that are not made here yet. */
-const LATER_DEVICE_KINDS: readonly string[] = ["join_key.issue"];
+/** The kinds a device may submit (5.10's table); passkeys are added and removed on the web only. */
+const DEVICE_KINDS: readonly string[] = [
+  "device.revoke",
+  "line.create",
+  "device.lines",
+  "join_key.issue",
+];
+
+/** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
+export const JOIN_KEY_DEFAULT_S = 3600;
+export const JOIN_KEY_MIN_S = 60;
+export const JOIN_KEY_MAX_S = 24 * 3600;
+/** The longest device name (bytes of UTF-8), as device_authorization takes it. */
+const DEVICE_NAME_MAX_BYTES = 64;
+
+/** A passkey being added, as the content holds it (5.10: id, key, AAGUID, BE and BS). */
+export interface PasskeyAddParams {
+  credential_id: string;
+  /** The COSE public key, base64url. */
+  public_key: string;
+  alg: number;
+  aaguid: string;
+  backup_eligible: boolean;
+  backup_state: boolean;
+  transports: string[];
+}
 
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
   | { kind: "device.revoke"; params: { device: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
-  | { kind: "device.lines"; params: { device: string; lines: string[] } };
+  | { kind: "device.lines"; params: { device: string; lines: string[] } }
+  | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
+  | { kind: "passkey.add"; params: PasskeyAddParams }
+  | { kind: "passkey.remove"; params: { credential_id: string } };
 
 /** The parameters as the content holds them: a target device's name as it was then (5.10). */
 export type ProposalParams =
   | { kind: "device.revoke"; params: { device: string; device_name: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
-  | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } };
+  | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
+  | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
+  | { kind: "passkey.add"; params: PasskeyAddParams }
+  | { kind: "passkey.remove"; params: { credential_id: string } };
 
 /** Who made a proposal: from the web, `device` and `device_name` are null (5.10). */
 export interface Initiator {
@@ -115,9 +154,12 @@ export interface Decision {
   reason?: string;
 }
 
-/** The outcome of a person's confirmation. */
+/**
+ * The outcome of a person's confirmation. `join_key` is a join key just issued: shown on the
+ * result page once, never kept in the clear nor sent anywhere else (5.10).
+ */
 export type Confirmation =
-  | { ok: true }
+  | { ok: true; join_key?: string }
   | { ok: false; state: "failed"; reason: string; message: string }
   | { ok: false; state: "not_pending" };
 
@@ -192,8 +234,10 @@ export class Proposals {
     p: ProposalRequest,
     initiator: { user: string; device: string | null },
     notAfter = Number.POSITIVE_INFINITY,
+    /** A proposal id reserved before (passkey.add's registration challenge is bound to it). */
+    reservedId?: string,
   ): { proposal_id: string; confirm_url: string } {
-    return this.insert(this.prepare(p, initiator, notAfter), null);
+    return this.insert(this.prepare(p, initiator, notAfter, reservedId), null);
   }
 
   /**
@@ -264,9 +308,6 @@ export class Proposals {
       throw new ControlError("bad_request", "the proposal's jti is missing or malformed");
     }
     if (typeof kind !== "string" || !DEVICE_KINDS.includes(kind)) {
-      if (typeof kind === "string" && LATER_DEVICE_KINDS.includes(kind)) {
-        throw new ControlError("bad_request", `${kind} is not taken by this cloud yet`);
-      }
       throw new ControlError("not_allowed", "a device may not submit this kind of proposal");
     }
     const standing = this.o.db
@@ -370,6 +411,7 @@ export class Proposals {
     const voided: string[] = [];
     let initiator: string | null = null;
     let failure: ControlError | null = null;
+    let secret: string | undefined;
     try {
       this.o.control.inTransaction((ops) => {
         const r = this.o.db
@@ -391,7 +433,7 @@ export class Proposals {
           // Under a savepoint: a failure undoes the operation alone, and the proposal is
           // recorded as failed in this same transaction (5.10).
           ops.attempt(() => {
-            this.perform(content, ops);
+            secret = this.perform(proposalId, content, ops, now);
             if (content.kind === "device.revoke") {
               // Its pending proposals are cancelled with the revocation, in this transaction.
               voided.push(...this.voidPending(content.params.device, now));
@@ -419,7 +461,7 @@ export class Proposals {
     }
     if (initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
     for (const v of voided) this.announceVoided(v);
-    return { ok: true };
+    return secret === undefined ? { ok: true } : { ok: true, join_key: secret };
   }
 
   /** A person's refusal on the page; false when it is not pending (or not theirs) any more. */
@@ -468,6 +510,7 @@ export class Proposals {
     p: ProposalRequest,
     by: { user: string; device: string | null },
     notAfter: number,
+    reservedId?: string,
   ): {
     id: string;
     kind: string;
@@ -476,6 +519,9 @@ export class Proposals {
     now: number;
     expires: number;
   } {
+    if (by.device !== null && !DEVICE_KINDS.includes(p.kind)) {
+      throw new ControlError("not_allowed", "a device may not make this kind of proposal");
+    }
     const params = this.checkParams(p, by.user);
     // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to.
     const initiator: Initiator = {
@@ -485,7 +531,7 @@ export class Proposals {
     };
     const now = this.now();
     const expires = Math.min(now + PROPOSAL_MS, notAfter);
-    const id = randomBytes(16).toString("base64url");
+    const id = reservedId ?? randomBytes(16).toString("base64url");
     let content: string;
     try {
       content = canonicalize({
@@ -557,17 +603,82 @@ export class Proposals {
     return { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
   }
 
-  private perform(content: ProposalContent, ops: ConfirmedOps): void {
+  /**
+   * Performs a confirmed proposal inside the confirmation's transaction (and its savepoint), from
+   * its content alone. Returns a join key just issued. What it finds no longer holds (the last
+   * passkey, a credential recorded meanwhile) throws ControlError: the proposal fails.
+   */
+  private perform(
+    proposalId: string,
+    content: ProposalContent,
+    ops: ConfirmedOps,
+    now: number,
+  ): string | undefined {
+    const user = content.initiator.user;
     switch (content.kind) {
       case "device.revoke":
         ops.revokeDevice(content.params.device);
-        return;
+        return undefined;
       case "line.create":
-        ops.createLine(content.initiator.user, content.params);
-        return;
+        ops.createLine(user, content.params);
+        return undefined;
       case "device.lines":
         ops.setDeviceLines(content.params.device, content.params.lines);
-        return;
+        return undefined;
+      case "join_key.issue": {
+        // At least 256 random bits (5.10), kept by its hash only; the key itself goes back to
+        // the confirming page alone.
+        const key = `bjk_${randomBytes(32).toString("base64url")}`;
+        this.o.db
+          .prepare(
+            `INSERT INTO join_keys (key_hash, user_id, device_name, proposal_id, created, expires)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            sha256(key).toString("base64url"),
+            user,
+            content.params.device_name,
+            proposalId,
+            now,
+            now + content.params.expires_in * 1000,
+          );
+        return key;
+      }
+      case "passkey.add": {
+        const p = content.params;
+        const store = new PasskeyStore(this.o.db, this.now);
+        // Unique in the deployment, checked again here: of two adding the same credential, one.
+        const added = store.add({
+          credentialId: p.credential_id,
+          userId: user,
+          publicKey: Buffer.from(p.public_key, "base64url"),
+          alg: p.alg,
+          signCount: 0,
+          aaguid: p.aaguid,
+          backupEligible: p.backup_eligible,
+          backupState: p.backup_state,
+          transports: p.transports,
+        });
+        if (!added) throw new ControlError("not_allowed", "this passkey is recorded already");
+        store.notify(user, { event: "passkey.added" });
+        return undefined;
+      }
+      case "passkey.remove": {
+        const store = new PasskeyStore(this.o.db, this.now);
+        // Not the last one, checked in this transaction: of two removals that would leave none,
+        // one fails.
+        if (store.count(user) < 2) {
+          throw new ControlError("not_allowed", "the last passkey cannot be removed");
+        }
+        const removed = this.o.db
+          .prepare("DELETE FROM passkeys WHERE credential_id = ? AND user_id = ?")
+          .run(content.params.credential_id, user);
+        if (Number(removed.changes) !== 1) {
+          throw new ControlError("not_found", "no such passkey of this user");
+        }
+        store.notify(user, { event: "passkey.removed" });
+        return undefined;
+      }
     }
   }
 
@@ -670,6 +781,87 @@ export class Proposals {
           }
         }
         return { device: given["device"] as string, device_name: name, lines: wanted };
+      }
+      case "join_key.issue": {
+        only(["device_name", "expires_in"]);
+        const { expires_in } = given;
+        // The name is compared when the key is redeemed, not only shown: kept as it will be
+        // compared (trimmed, from the web or a device alike), and refused when it has characters
+        // the page would not show as they are.
+        const raw = given["device_name"];
+        const device_name = typeof raw === "string" ? raw.trim() : raw;
+        if (
+          device_name !== null &&
+          (typeof device_name !== "string" ||
+            device_name === "" ||
+            hasUnsafe(device_name) ||
+            Buffer.byteLength(device_name) > DEVICE_NAME_MAX_BYTES)
+        ) {
+          throw new ControlError(
+            "bad_request",
+            "params.device_name is null or a device name of at most 64 bytes, every character visible",
+          );
+        }
+        if (
+          typeof expires_in !== "number" ||
+          !Number.isSafeInteger(expires_in) ||
+          expires_in < JOIN_KEY_MIN_S ||
+          expires_in > JOIN_KEY_MAX_S
+        ) {
+          throw new ControlError(
+            "bad_request",
+            `params.expires_in is whole seconds, ${JOIN_KEY_MIN_S} to ${JOIN_KEY_MAX_S}`,
+          );
+        }
+        return { device_name, expires_in };
+      }
+      case "passkey.add": {
+        const keys = [
+          "credential_id",
+          "public_key",
+          "alg",
+          "aaguid",
+          "backup_eligible",
+          "backup_state",
+          "transports",
+        ];
+        only(keys);
+        const g = given as Record<string, unknown>;
+        const b64 = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{1,1400}$/.test(v);
+        if (
+          !b64(g["credential_id"]) ||
+          !b64(g["public_key"]) ||
+          !(PASSKEY_ALGS as readonly number[]).includes(g["alg"] as number) ||
+          typeof g["aaguid"] !== "string" ||
+          typeof g["backup_eligible"] !== "boolean" ||
+          typeof g["backup_state"] !== "boolean" ||
+          !Array.isArray(g["transports"]) ||
+          (g["transports"] as unknown[]).some((x) => typeof x !== "string")
+        ) {
+          throw new ControlError("bad_request", "params are not a registered passkey's");
+        }
+        const store = new PasskeyStore(this.o.db, this.now);
+        // Another is added with an existing one; the first is first trust, not a proposal.
+        if (store.count(user) === 0) {
+          throw new ControlError("not_allowed", "the first passkey is not added by a proposal");
+        }
+        if (store.get(g["credential_id"] as string) !== null) {
+          throw new ControlError("not_allowed", "this passkey is recorded already");
+        }
+        return given as unknown as PasskeyAddParams;
+      }
+      case "passkey.remove": {
+        only(["credential_id"]);
+        const id = given["credential_id"];
+        const store = new PasskeyStore(this.o.db, this.now);
+        const p = typeof id === "string" ? store.get(id) : null;
+        if (p === null || p.userId !== user) {
+          throw new ControlError("not_found", "no such passkey of this user");
+        }
+        if (store.count(user) < 2) {
+          throw new ControlError("not_allowed", "the last passkey cannot be removed");
+        }
+        return { credential_id: id as string };
       }
       default:
         throw new ControlError("bad_request", "unknown proposal kind");

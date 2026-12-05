@@ -92,9 +92,12 @@ export async function assert(
     return { ok: false, reason: "not one of this user's passkeys", regressed: false };
   }
   const checked = await verifyAssertion(rp, response, challenge, stored, bound.userId);
-  const regressed =
-    (!checked.ok && checked.regressed) ||
-    (checked.ok && !store.used(stored.credentialId, checked.signCount));
+  const recorded = checked.ok && store.used(stored.credentialId, checked.signCount);
+  // Removed while this assertion was being checked: refused, and nothing went back.
+  if (checked.ok && !recorded && store.get(stored.credentialId) === null) {
+    return { ok: false, reason: "this passkey was removed meanwhile", regressed: false };
+  }
+  const regressed = (!checked.ok && checked.regressed) || (checked.ok && !recorded);
   if (regressed) {
     store.notify(bound.userId, { event: "passkey.counter_regressed" });
     return { ok: false, reason: "the sign count went back", regressed: true };

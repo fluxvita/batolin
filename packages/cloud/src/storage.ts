@@ -301,6 +301,24 @@ const PROPOSALS = `
   CREATE INDEX proposals_pending ON proposals (state, expires);
 `;
 
+/**
+ * Join keys (5.1, 5.10): a one-time key a person issues for an unattended device, by its hash
+ * only; it registers one device as `user_id`'s, bound to `device_name` when one is given, until
+ * `expires`; `used` records when it was taken (once).
+ */
+const JOIN_KEYS = `
+  CREATE TABLE join_keys (
+    key_hash    TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES users (id),
+    device_name TEXT,
+    proposal_id TEXT NOT NULL,
+    created     INTEGER NOT NULL,
+    expires     INTEGER NOT NULL,
+    used        INTEGER
+  ) STRICT;
+  CREATE INDEX join_keys_by_expiry ON join_keys (expires);
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -309,6 +327,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   PASSKEY_RESETS,
   DEVICE_TOKENS,
   PROPOSALS,
+  JOIN_KEYS,
 ];
 
 /**

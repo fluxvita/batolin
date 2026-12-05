@@ -62,9 +62,17 @@
       box.remove();
       out.textContent = text;
     };
+    // A join key comes back in the answer once: shown here, kept nowhere (no storage, no URL).
+    const showKey = (key) => {
+      done("Confirmed. Your join key, shown this once; copy it now:");
+      const code = document.createElement("code");
+      code.id = "join-key";
+      code.textContent = key;
+      out.after(code);
+    };
     document.getElementById("confirm-proposal")?.addEventListener("click", () => {
       confirm(id)
-        .then(() => done("Confirmed. It is done."))
+        .then((j) => (j.join_key ? showKey(j.join_key) : done("Confirmed. It is done.")))
         .catch((err) => {
           out.textContent = `Not confirmed: ${err.message}`;
         });
