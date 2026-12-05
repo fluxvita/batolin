@@ -1506,7 +1506,7 @@ sequenceDiagram
 |---|---|
 | `origin` | 云端的地址，必须是 `https://`；WebAuthn 的依赖方标识、`aud`、`htu` 都按它。 |
 | `providers` | 身份提供方的列表，每项 `{id, kind, issuer, client_id, client_secret_env, org_claim}`：`kind` 是 `oidc`、`github`、`feishu` 之一；`issuer` 必须是 `https://`（回环地址例外），GitHub 固定为 `https://github.com`，飞书固定为 `https://open.feishu.cn`；客户端密钥不写进文件，`client_secret_env` 是放它的环境变量名，启动时取不到就不启动；`org_claim` 只用于 `oidc`，是表示组织的声明名。 |
-| `admission` | 准入名单，每项是 `{provider, account}`、`{provider, org}`（GitHub 的组织数字 ID、OIDC 的 `org_claim` 的值）、`{provider, tenant}`（飞书的 `tenant_key`）或 `{email, provider?}`（不写 `provider` 时匹配任何提供方，但只在那个提供方声明邮箱已验证时）。没有这个键时任何能登录的人都能用，启动时警告；写成 `[]` 时谁都登不上，同样警告。 |
+| `admission` | 准入名单，每项是 `{provider, account}`、`{provider, org}`（GitHub 的组织数字 ID、OIDC 的 `org_claim` 的值）、`{provider, tenant}`（飞书的 `tenant_key`）或 `{email, provider?}`（不写 `provider` 时匹配任何提供方，但只在那个提供方声明邮箱已验证时；飞书的邮箱由管理员导入、不声明已验证，所以飞书的用户不能靠邮箱条目准入，只能按账号或企业）。没有这个键时任何能登录的人都能用，启动时警告；写成 `[]` 时谁都登不上，同样警告。 |
 
 - 账号标识：OIDC 是（`iss`，`sub`）；GitHub 是用户的数字 ID；飞书是 `tenant_key:open_id`。
 - 名单改动立即生效：云端每次检查名单时看配置文件有没有变，变了就重读。新内容不合格时，名单按「谁都不在」处理（名单是边界，出错时关上），并大声记进日志，不沿用旧的名单。
