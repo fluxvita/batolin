@@ -89,10 +89,18 @@ export class AdmissionList {
    * written for the provider as it is now must not match a subject at another issuer.
    */
   admits(identity: Identity): boolean {
+    return this.snapshot()(identity);
+  }
+
+  /** admits() over the list as it is now, the file read once for many identities. */
+  snapshot(): (identity: Identity) => boolean {
     this.refresh();
-    if (this.broken !== null) return false;
-    if (this.providers.get(identity.provider)?.issuer !== identity.issuer) return false;
-    return admitted(this.list, identity);
+    const broken = this.broken !== null;
+    const list = this.list;
+    return (identity) =>
+      !broken &&
+      this.providers.get(identity.provider)?.issuer === identity.issuer &&
+      admitted(list, identity);
   }
 
   private refresh(): void {

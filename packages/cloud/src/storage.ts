@@ -251,12 +251,38 @@ const PASSKEY_RESETS = `
   ) STRICT;
 `;
 
+/**
+ * Devices' tokens (5.10): access tokens, opaque and kept by their hash, bound to the device's
+ * key (the record holds its thumbprint, cnf.jkt); the replay table of DPoP proofs and renewal
+ * assertions, by (device thumbprint, jti); when each device last renewed (the offline limit).
+ */
+const DEVICE_TOKENS = `
+  CREATE TABLE access_tokens (
+    token_hash TEXT PRIMARY KEY,
+    device     TEXT NOT NULL REFERENCES devices (id),
+    jkt        TEXT NOT NULL,
+    issued     INTEGER NOT NULL,
+    expires    INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX access_tokens_by_device ON access_tokens (device);
+  CREATE INDEX access_tokens_by_expiry ON access_tokens (expires);
+  CREATE TABLE dpop_jti (
+    jkt     TEXT NOT NULL,
+    jti     TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    PRIMARY KEY (jkt, jti)
+  ) STRICT;
+  CREATE INDEX dpop_jti_by_expiry ON dpop_jti (expires);
+  ALTER TABLE devices ADD COLUMN last_renewed INTEGER;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
   WEB_LOGIN,
   PASSKEYS,
   PASSKEY_RESETS,
+  DEVICE_TOKENS,
 ];
 
 /**
