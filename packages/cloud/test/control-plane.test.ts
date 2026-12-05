@@ -1,0 +1,491 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import { ControlError } from "../src/control/errors.ts";
+import { ControlPlane, type DeviceEvent } from "../src/control/plane.ts";
+import { openStores } from "../src/storage.ts";
+
+// The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
+// in, names and their holder numbers, revoking a device, and what the relay reads (0009).
+
+/** A control plane on a fresh control.db: alice with devices a1, a2; bob with b1. */
+function rig(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "bl-control-"));
+  let stores = openStores(dir);
+  t.after(() => {
+    stores.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const events: [string, DeviceEvent][] = [];
+  const logs: string[] = [];
+  /** Devices whose delivery throws (a connection layer that fails). */
+  const failing = new Set<string>();
+  let clock = 0;
+  const make = (db: DatabaseSync) =>
+    new ControlPlane({
+      db,
+      toDevice: (d, e) => {
+        if (failing.has(d)) throw new Error(`no connection to ${d}`);
+        events.push([d, e]);
+      },
+      // Each time asked, a second later.
+      now: () => ++clock * 1000,
+      log: (line) => logs.push(line),
+    });
+  let cp = make(stores.control);
+  cp.addUser("alice");
+  cp.addUser("bob");
+  cp.addDevice({ id: "a1", user: "alice", name: "laptop" });
+  cp.addDevice({ id: "a2", user: "alice", name: "desktop" });
+  cp.addDevice({ id: "b1", user: "bob", name: "bobs" });
+  return {
+    get cp() {
+      return cp;
+    },
+    db: () => stores.control,
+    events,
+    logs,
+    failing,
+    /** Closes and opens control.db again, as a restart of the cloud would. */
+    reopen() {
+      stores.close();
+      stores = openStores(dir);
+      cp = make(stores.control);
+    },
+  };
+}
+
+const A1 = { device: "a1", user: "alice" };
+const A2 = { device: "a2", user: "alice" };
+const B1 = { device: "b1", user: "bob" };
+
+/** `line` owned by alice, a1 and a2 taking part. */
+function team(r: ReturnType<typeof rig>, rules: object = { version: 1 }, line = "team") {
+  r.cp.createLine("alice", { name: line, rules: JSON.stringify(rules) });
+  r.cp.setDeviceLines("a1", [line]);
+  r.cp.setDeviceLines("a2", [line]);
+}
+
+const code = (f: () => unknown): string => {
+  try {
+    f();
+  } catch (err) {
+    assert.ok(err instanceof ControlError, String(err));
+    return err.code;
+  }
+  assert.fail("no error");
+};
+
+const version = (r: ReturnType<typeof rig>, line = "team") => r.cp.snapshot(line)?.version;
+
+describe("names and their holders (5.0, 5.10 name.register)", () => {
+  // Fails if registering does not give holder 1, a retry from the same device changes the
+  // holder or the version, or a name registered again after it went does not count on (also on
+  // another device).
+  it("a retry keeps the holder; after a name goes, the next counts on", (t) => {
+    const r = rig(t);
+    team(r);
+    const v0 = version(r);
+    assert.deepEqual(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }), {
+      holder: 1,
+    });
+    const v1 = version(r);
+    assert.notEqual(v1, v0);
+    assert.deepEqual(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }), {
+      holder: 1,
+    });
+    assert.equal(version(r), v1, "a retry changes nothing");
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }).holder, 2);
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" }).holder, 3);
+  });
+
+  // Fails if a name another device holds is taken, or the holding device is named to another
+  // user (only the same user is told which device, 5.0); a seat and a source share one name.
+  it("taken: the device named only to the same user", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    try {
+      r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" });
+      assert.fail("taken");
+    } catch (err) {
+      assert.ok(err instanceof ControlError);
+      assert.equal(err.code, "name_taken");
+      assert.equal(err.extra["device"], "laptop");
+    }
+    // bob's device on the line (a collaborator, as 6.1 will allow): not told whose.
+    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    try {
+      r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "dev" });
+      assert.fail("taken");
+    } catch (err) {
+      assert.ok(err instanceof ControlError);
+      assert.equal(err.code, "name_taken");
+      assert.equal("device" in err.extra, false);
+    }
+    // The same name as another kind on the holding device (a source, as a later step may
+    // register): taken, not given back as if it were the seat.
+    r.db()
+      .prepare(
+        "INSERT INTO names (line, name, kind, device, holder, registered) VALUES ('team', 'feed', 'source', 'a1', 1, 'x')",
+      )
+      .run();
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "feed" })),
+      "name_taken",
+    );
+  });
+
+  // Fails if a name the rules do not list is registered, a source is registered (a line's first
+  // rules name none, 5.10), or a malformed request is not bad_request.
+  it("the rules decide; sources not yet", (t) => {
+    const r = rig(t);
+    team(r, { version: 1, names: ["orch", { prefix: "dev-" }] });
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "x" })),
+      "not_allowed",
+    );
+    assert.equal(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev-1" }).holder, 1);
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "source", name: "orch" })),
+      "not_allowed",
+    );
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "No" })),
+      "bad_request",
+    );
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "other" as "seat", name: "orch" })),
+      "bad_request",
+    );
+  });
+
+  // Fails if a line the device does not take part in, or one that does not exist, answers
+  // anything but not_joined (whether it exists is not told).
+  it("not_joined: not taking part, or no such line", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.createLine("alice", { name: "other", rules: '{"version": 1}' });
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "other", kind: "seat", name: "dev" })),
+      "not_joined",
+    );
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "nowhere", kind: "seat", name: "dev" })),
+      "not_joined",
+    );
+    assert.equal(
+      code(() => r.cp.nameUnregister(A1, { line: "nowhere", kind: "seat", name: "dev" })),
+      "not_joined",
+    );
+  });
+
+  // Fails if a device unregisters a name it does not hold (another's, none, another kind), or
+  // a name's subscriptions outlive it.
+  it("unregister: only the device's own; its subscriptions go", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.equal(
+      code(() => r.cp.nameUnregister(A2, { line: "team", kind: "seat", name: "dev" })),
+      "not_owner",
+    );
+    assert.equal(
+      code(() => r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "nobody" })),
+      "not_owner",
+    );
+    assert.equal(
+      code(() => r.cp.nameUnregister(A1, { line: "team", kind: "source", name: "dev" })),
+      "not_owner",
+    );
+    r.db()
+      .prepare(
+        "INSERT INTO subscriptions (line, seat, pattern, fallback, created) VALUES ('team', 'dev', 't.a.>', 0, 'x')",
+      )
+      .run();
+    assert.equal(r.cp.snapshot("team")?.subscriptions.length, 1);
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(r.cp.snapshot("team")?.subscriptions, []);
+    assert.deepEqual(r.cp.snapshot("team")?.names, []);
+  });
+
+  // Fails if a change to a line's names is not told to the relay (its version; the names
+  // released) and to the line's devices (sync.changed with the new version).
+  it("told: the relay and the line's devices", (t) => {
+    const r = rig(t);
+    team(r);
+    const changes: [string, number][] = [];
+    const released: [string, string[]][] = [];
+    // Told after the change is committed: what a listener reads is what was written.
+    const inTransaction: boolean[] = [];
+    r.cp.onChange((l, v) => {
+      inTransaction.push(r.db().isTransaction);
+      changes.push([l, r.cp.snapshot(l)?.version === v ? v : -1]);
+    });
+    r.cp.onReleased((l, n) => {
+      inTransaction.push(r.db().isTransaction);
+      released.push([l, n]);
+    });
+    r.events.length = 0;
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    const v = version(r) as number;
+    assert.deepEqual(changes, [["team", v]]);
+    assert.deepEqual(r.events, [
+      ["a1", { event: "sync.changed", line: "team", version: v }],
+      ["a2", { event: "sync.changed", line: "team", version: v }],
+    ]);
+    r.events.length = 0;
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.deepEqual(released, [["team", ["dev"]]]);
+    assert.equal(version(r), v + 1, "unregistering changes the version");
+    assert.deepEqual(changes, [
+      ["team", v],
+      ["team", v + 1],
+    ]);
+    assert.deepEqual(r.events, [
+      ["a1", { event: "sync.changed", line: "team", version: v + 1 }],
+      ["a2", { event: "sync.changed", line: "team", version: v + 1 }],
+    ]);
+    assert.deepEqual(inTransaction, [false, false, false], "told after COMMIT");
+  });
+
+  // Fails if a listener or a delivery that throws keeps the rest from being told, or fails the
+  // caller for a change already committed (a retry would change nothing and tell no one).
+  it("one that throws: the rest are told; the caller is not failed", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.createLine("alice", { name: "side", rules: '{"version": 1}' });
+    r.cp.setDeviceLines("a1", ["team", "side"]);
+    r.cp.setDeviceLines("a2", ["team", "side"]);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "x" });
+    r.cp.nameRegister(A1, { line: "side", kind: "seat", name: "y" });
+    const released: [string, string[]][] = [];
+    const changes: string[] = [];
+    r.cp.onReleased(() => {
+      throw new Error("relay boom");
+    });
+    r.cp.onReleased((l, n) => released.push([l, n]));
+    r.cp.onChange(() => {
+      throw new Error("change boom");
+    });
+    r.cp.onChange((l) => changes.push(l));
+    r.failing.add("a2");
+    r.events.length = 0;
+    r.cp.setDeviceLines("a1", []);
+    assert.deepEqual(released, [
+      ["side", ["y"]],
+      ["team", ["x"]],
+    ]);
+    assert.deepEqual(changes, ["side", "team"]);
+    assert.deepEqual(r.events, [["a1", { event: "lines.changed", lines: [] }]]);
+    r.failing.clear();
+    r.failing.add("a1");
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "z" });
+    assert.deepEqual(r.events.at(-1), [
+      "a2",
+      { event: "sync.changed", line: "team", version: version(r) },
+    ]);
+    r.cp.setDeviceLines("a1", ["team"]);
+    assert.ok(r.logs.some((l) => l.includes("lines.changed to a1")));
+    assert.ok(r.logs.some((l) => l.includes("relay boom")));
+    assert.ok(r.logs.some((l) => l.includes("change boom")));
+    assert.ok(r.logs.some((l) => l.includes("no connection to a2")));
+  });
+
+  // Fails if a change that fails part-way leaves any of it written.
+  it("a change that fails part-way writes nothing", (t) => {
+    const r = rig(t);
+    team(r);
+    // The version's update (the last write of a registration) fails.
+    r.db().exec(
+      "CREATE TRIGGER fail_bump BEFORE UPDATE ON lines BEGIN SELECT RAISE(ABORT, 'disk boom'); END",
+    );
+    assert.throws(
+      () => r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }),
+      /disk boom/,
+    );
+    assert.equal(r.db().isTransaction, false);
+    r.db().exec("DROP TRIGGER fail_bump");
+    assert.deepEqual(r.cp.snapshot("team")?.names, []);
+    assert.equal(r.db().prepare("SELECT count(*) AS n FROM name_holders").get()?.["n"], 0);
+    assert.equal(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }).holder, 1);
+  });
+});
+
+describe("lines (5.0, 5.10 line.create, device.lines)", () => {
+  // Fails if a line's first rules may give more than the default (5.10: only version, names,
+  // limits, and seats with match, publish.deny, subscribe.deny, limits), invalid rules are
+  // taken, the default line is created, or a name in use is told whose.
+  it("created: first rules only tighten; default and a name in use refused", (t) => {
+    const r = rig(t);
+    const create = (name: string, rules: object | string) =>
+      code(() =>
+        r.cp.createLine("alice", {
+          name,
+          rules: typeof rules === "string" ? rules : JSON.stringify(rules),
+        }),
+      );
+    for (const extra of [
+      { sources: { gh: { publish: ["t.gh.>"] } } },
+      { star: { hub: "orch" } },
+      { subscriptions: [{ seat: "a", subject: "t.a.b" }] },
+      { seats: [{ match: ["a"], publish: { allow: ["t.>"] } }] },
+      { seats: [{ match: ["a"], subscribe: { allow: ["t.>"] } }] },
+      { seats: [{ match: ["a"], caps: { "t.a.>": "passive" } }] },
+    ]) {
+      assert.equal(create("l", { version: 1, ...extra }), "not_allowed", JSON.stringify(extra));
+    }
+    // Keys 4.15 reserves, which validation refuses in this version whatever they hold.
+    for (const extra of [{ manage: [] }, { grants: [] }, { devices: {} }]) {
+      assert.equal(create("l", { version: 1, ...extra }), "bad_request", JSON.stringify(extra));
+    }
+    assert.equal(r.cp.snapshot("l"), null, "none of them created it");
+    assert.equal(create("l", "{nope"), "bad_request");
+    assert.equal(create("default", { version: 1 }), "not_allowed");
+    r.cp.createLine("alice", {
+      name: "l",
+      rules: JSON.stringify({
+        version: 1,
+        names: ["a"],
+        limits: { seat_hour: 5 },
+        seats: [
+          { match: ["a"], publish: { deny: ["t.x.>"] }, subscribe: { deny: [] }, limits: {} },
+        ],
+      }),
+    });
+    assert.equal(r.cp.snapshot("l")?.version, 1);
+    try {
+      r.cp.createLine("bob", { name: "l", rules: '{"version": 1}' });
+      assert.fail("taken");
+    } catch (err) {
+      assert.ok(err instanceof ControlError);
+      assert.equal(err.code, "line_taken");
+      assert.ok(!err.message.includes("alice"), err.message);
+    }
+  });
+
+  // Fails if a device takes part in a line its user does not own, or leaving a line leaves its
+  // names there (with their subscriptions), the relay and the remaining devices untold, or the
+  // device itself not told its lines.
+  it("a device's lines: only its user's; leaving one releases its names", (t) => {
+    const r = rig(t);
+    team(r);
+    assert.equal(
+      code(() => r.cp.setDeviceLines("b1", ["team"])),
+      "not_allowed",
+    );
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "ops" });
+    const released: [string, string[]][] = [];
+    r.cp.onReleased((l, n) => released.push([l, n]));
+    const before = version(r) as number;
+    r.events.length = 0;
+    r.cp.setDeviceLines("a1", []);
+    assert.deepEqual(released, [["team", ["dev", "ops"]]]);
+    assert.deepEqual(r.cp.snapshot("team")?.names, []);
+    assert.equal(version(r), before + 1);
+    assert.deepEqual(r.cp.devicesOf("team"), ["a2"]);
+    assert.deepEqual(r.events, [
+      ["a2", { event: "sync.changed", line: "team", version: before + 1 }],
+      ["a1", { event: "lines.changed", lines: [] }],
+    ]);
+    assert.equal(
+      code(() => r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" })),
+      "not_joined",
+    );
+    r.events.length = 0;
+    r.cp.setDeviceLines("a2", ["team"]);
+    assert.deepEqual(r.events, [], "the same lines: nothing to tell");
+  });
+});
+
+describe("users and devices", () => {
+  // Fails if a device recorded for one user is taken as another's, a revoked one is recorded
+  // again, or recording the same one again for its user fails.
+  it("a device stays its user's; a revoked one is not recorded again", (t) => {
+    const r = rig(t);
+    r.cp.addDevice({ id: "a1", user: "alice", name: "laptop" });
+    assert.equal(
+      code(() => r.cp.addDevice({ id: "a1", user: "bob", name: "laptop" })),
+      "not_allowed",
+    );
+    const owner = r.db().prepare("SELECT user FROM devices WHERE id = 'a1'").get();
+    assert.equal(owner?.["user"], "alice");
+    r.cp.revokeDevice("a2");
+    assert.equal(
+      code(() => r.cp.addDevice({ id: "a2", user: "alice", name: "desktop" })),
+      "not_allowed",
+    );
+    assert.equal(
+      code(() => r.cp.createLine("carol", { name: "l", rules: '{"version": 1}' })),
+      "not_found",
+    );
+  });
+});
+
+describe("a revoked device (5.10 设备被吊销之后)", () => {
+  // Fails if a revoked device keeps its names on any line, takes part in a line, is not marked
+  // revoked, or the next holder of its names does not count on.
+  it("its names released everywhere; the next holder counts on", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.createLine("alice", { name: "side", rules: '{"version": 1}' });
+    r.cp.setDeviceLines("a1", ["team", "side"]);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameRegister(A1, { line: "side", kind: "seat", name: "ops" });
+    // A name on a line it no longer takes part in (none should be left; released all the same).
+    r.cp.createLine("alice", { name: "old", rules: '{"version": 1}' });
+    r.db()
+      .prepare(
+        "INSERT INTO names (line, name, kind, device, holder, registered) VALUES ('old', 'gone', 'seat', 'a1', 1, 'x')",
+      )
+      .run();
+    const released: [string, string[]][] = [];
+    r.cp.onReleased((l, n) => released.push([l, n]));
+    r.cp.revokeDevice("a1");
+    assert.deepEqual(released.sort(), [
+      ["old", ["gone"]],
+      ["side", ["ops"]],
+      ["team", ["dev"]],
+    ]);
+    assert.deepEqual(r.cp.linesOf("a1"), []);
+    assert.deepEqual(r.cp.devicesOf("team"), ["a2"]);
+    const revoked = r.db().prepare("SELECT revoked_at FROM devices WHERE id = 'a1'").get() as {
+      revoked_at: string | null;
+    };
+    assert.notEqual(revoked.revoked_at, null);
+    r.cp.revokeDevice("a1");
+    const again = r.db().prepare("SELECT revoked_at FROM devices WHERE id = 'a1'").get();
+    assert.equal(again?.["revoked_at"], revoked.revoked_at, "revoked once: the first time kept");
+    assert.equal(r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" }).holder, 2);
+    assert.equal(
+      code(() => r.cp.setDeviceLines("a1", ["team"])),
+      "not_allowed",
+      "not again",
+    );
+  });
+});
+
+describe("kept by control.db", () => {
+  // Fails if a restart loses names, holder counters, rules or versions.
+  it("names, holders, rules and versions after a restart", (t) => {
+    const r = rig(t);
+    team(r, { version: 1, names: ["dev"] });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    const before = r.cp.snapshot("team");
+    r.reopen();
+    assert.deepEqual(r.cp.snapshot("team"), before);
+    assert.equal(before?.names[0]?.holder, 2);
+    assert.deepEqual(before?.rules.names, [{ exact: "dev" }]);
+    assert.equal(before?.rules_text, JSON.stringify({ version: 1, names: ["dev"] }));
+    r.cp.nameUnregister(A1, { line: "team", kind: "seat", name: "dev" });
+    assert.equal(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" }).holder, 3);
+  });
+});

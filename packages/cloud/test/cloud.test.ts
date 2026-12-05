@@ -24,6 +24,7 @@ import { testHooks } from "@batolin/local/src/home.ts";
 import { StoreError, sqliteFaults } from "@batolin/local/src/sqlite.ts";
 import { ADDR_FILE, type Cloud, CloudStartError, HEALTH_PATH, startCloud } from "../src/cloud.ts";
 import type { CloudConfig } from "../src/config.ts";
+import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS } from "../src/storage.ts";
 
 const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
@@ -86,10 +87,13 @@ test("starts, answers the health check, and holds two databases set up as the lo
       port: cloud.port,
       token: (health.body as { token: string }).token,
     });
-    for (const db of [cloud.stores.control, cloud.stores.relay]) {
+    for (const [db, migrations] of [
+      [cloud.stores.control, CONTROL_MIGRATIONS],
+      [cloud.stores.relay, RELAY_MIGRATIONS],
+    ] as const) {
       assert.equal(pragma(db, "journal_mode"), "wal");
       assert.equal(pragma(db, "synchronous"), 2);
-      assert.equal(pragma(db, "user_version"), 1);
+      assert.equal(pragma(db, "user_version"), migrations.length);
     }
     for (const f of ["control.db", "relay.db", "cloud.pid"]) {
       assert.ok(existsSync(join(cloud.dataDir, f)), f);
@@ -136,18 +140,24 @@ test("a second cloud process on the same data directory is refused", async (t) =
 // Fails if a database written by a newer version is opened (and possibly damaged) instead of
 // refused, or if the refusal leaves the lock held.
 test("a database newer than this code is refused, and nothing is left held", async (t) => {
-  for (const name of ["control.db", "relay.db"]) {
+  for (const [name, migrations] of [
+    ["control.db", CONTROL_MIGRATIONS],
+    ["relay.db", RELAY_MIGRATIONS],
+  ] as const) {
     const config = sandbox(t);
     const first = await startCloud(config, quiet);
     await first.close();
+    const newer = migrations.length + 1;
     const db = new DatabaseSync(join(first.dataDir, name));
-    db.exec("PRAGMA user_version = 2");
+    db.exec(`PRAGMA user_version = ${newer}`);
     db.close();
     await assert.rejects(startCloud(config, quiet), (err: unknown) => {
       return (
         err instanceof StoreError &&
         err.message.includes(name) &&
-        /schema version 2, newer than this batolin knows \(1\)/.test(err.message)
+        err.message.includes(
+          `schema version ${newer}, newer than this batolin knows (${migrations.length})`,
+        )
       );
     });
     assert.ok(!existsSync(join(first.dataDir, "cloud.pid")), `${name}: the lock is released`);
