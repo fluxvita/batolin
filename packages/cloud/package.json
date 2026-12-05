@@ -16,6 +16,7 @@
   "dependencies": {
     "@batolin/local": "workspace:*",
     "@batolin/protocol": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
     "jose": "6.2.19",
     "oauth4webapi": "3.8.9"
   }

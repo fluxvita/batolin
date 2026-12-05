@@ -169,6 +169,52 @@ const RELAY_QUEUES = `
 `;
 
 /**
+ * Passkeys (5.1, 5.10): each credential with its public key (COSE), algorithm, sign count, and
+ * what the authenticator reported of itself (AAGUID, whether it can be and is backed up); a
+ * credential id is unique across the deployment. WebAuthn challenges, single use, bound to a user
+ * and a web session (and, for adding a passkey, a reserved proposal id). Notices for all of a
+ * user's devices (5.10 `passkey.added` and the like), with how far each device has had them.
+ */
+const PASSKEYS = `
+  CREATE TABLE passkeys (
+    credential_id   TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users (id),
+    public_key      BLOB NOT NULL,
+    alg             INTEGER NOT NULL,
+    sign_count      INTEGER NOT NULL,
+    aaguid          TEXT NOT NULL,
+    backup_eligible INTEGER NOT NULL,
+    backup_state    INTEGER NOT NULL,
+    transports      TEXT NOT NULL,
+    created         INTEGER NOT NULL,
+    last_used       INTEGER
+  ) STRICT;
+  CREATE INDEX passkeys_by_user ON passkeys (user_id);
+  CREATE TABLE webauthn_challenges (
+    challenge_hash   TEXT PRIMARY KEY,
+    purpose          TEXT NOT NULL,
+    user_id          TEXT NOT NULL REFERENCES users (id),
+    web_session_hash TEXT NOT NULL,
+    proposal_id      TEXT,
+    nonce            TEXT NOT NULL,
+    created          INTEGER NOT NULL,
+    expires          INTEGER NOT NULL,
+    used             INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE user_notices (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    event   TEXT NOT NULL,
+    at      INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX user_notices_by_user ON user_notices (user_id, id);
+  CREATE TABLE device_notice_cursors (
+    device       TEXT PRIMARY KEY REFERENCES devices (id),
+    delivered_to INTEGER NOT NULL
+  ) STRICT;
+`;
+
+/**
  * What an item was pushed as (5.10): an item pushed once is pushed again as it was, not checked
  * again, so it is marked with the line version it was pushed at (null: never pushed); kept
  * across restarts. And the record of each msg.send's reply, by message id (it holds refusals
@@ -189,7 +235,7 @@ const RELAY_PUSHED = `
   CREATE INDEX sends_by_time ON sends (accepted_at);
 `;
 
-export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN];
+export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN, PASSKEYS];
 export const RELAY_MIGRATIONS: readonly string[] = [CREATED, RELAY_QUEUES, RELAY_PUSHED];
 
 export interface CloudStores {
