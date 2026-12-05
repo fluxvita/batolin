@@ -1430,10 +1430,16 @@ describe("the push path (4.14 deliver)", () => {
           ...(hostState === null ? {} : { host_state: hostState }),
         },
       });
-    /** The deliver events that arrive within a moment. */
-    const delivers = async () => {
-      await new Promise((r) => setTimeout(r, 100));
+    /**
+     * The deliver events: waits for the `expected` ones however long they take (a large batch
+     * under load can take well over a moment), then takes what else arrives within a moment.
+     */
+    const delivers = async (expected = 0) => {
       const out: Record<string, unknown>[] = [];
+      for (let i = 0; i < expected; i++) {
+        out.push(await a.conn.next((f) => f["event"] === "deliver", 20_000));
+      }
+      await new Promise((r) => setTimeout(r, 100));
       while (a.conn.pendingFrames() > 0) {
         const f = await a.conn.next();
         if (f["event"] === "deliver") out.push(f);
@@ -1453,7 +1459,7 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(await s.delivers(), [], "starting: nothing pushed");
     assert.equal(delivery(s, id)?.stage, "queued");
     ok(await s.report("busy"));
-    const [d] = await s.delivers();
+    const [d] = await s.delivers(1);
     assert.deepEqual(d?.["ids"], [id]);
     assert.equal(d?.["mode"], "now");
     assert.equal(d?.["session_id"], "s1");
@@ -1475,7 +1481,7 @@ describe("the push path (4.14 deliver)", () => {
     ok(await s.report("idle", "idle"));
     const held = await s.send("held", "passive");
     const waking = await s.send("waking", "now");
-    const first = await s.delivers();
+    const first = await s.delivers(1);
     assert.deepEqual(first[0]?.["ids"], [waking], "take empty: passive held");
     assert.equal(delivery(s, held)?.stage, "queued");
     // The hook reports it takes passive ones.
@@ -1487,7 +1493,7 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(await s.delivers(), [], "busy: passive waits");
     assert.equal(delivery(s, passive)?.stage, "queued");
     const busyNow = await s.send("in between", "now");
-    const busyBatches = await s.delivers();
+    const busyBatches = await s.delivers(1);
     assert.deepEqual(busyBatches[0]?.["ids"], [busyNow], "busy: passive does not go along");
     assert.equal(delivery(s, passive)?.stage, "queued");
     ok(await s.report("idle", "idle"));
@@ -1495,7 +1501,7 @@ describe("the push path (4.14 deliver)", () => {
     s.store.identities.updateCapabilities(seq, { take: ["passive"] });
     assert.deepEqual(await s.delivers(), [], "idle with only passive: nothing wakes it");
     const now = await s.send("now", "now");
-    const batches = await s.delivers();
+    const batches = await s.delivers(1);
     assert.equal(batches.length, 1);
     assert.deepEqual(new Set(batches[0]?.["ids"] as string[]), new Set([now, held, passive]));
     await until(() => delivery(s, passive)?.stage === "handed");
@@ -1533,12 +1539,12 @@ describe("the push path (4.14 deliver)", () => {
     const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
     s.store.identities.updateCapabilities(seq, { take: ["passive"] });
     await s.send("first", "now");
-    assert.equal((await s.delivers()).length, 1);
+    assert.equal((await s.delivers(1)).length, 1);
     await new Promise((r) => setTimeout(r, 5));
     ok(await s.report("idle", "idle"));
     const passive = await s.send("along", "passive");
     const m2 = await s.send("second", "turn");
-    const [d] = await s.delivers();
+    const [d] = await s.delivers(1);
     assert.deepEqual(new Set(d?.["ids"] as string[]), new Set([m2, passive]));
     const row = () =>
       raw(s.store)
@@ -1556,9 +1562,9 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("idle", "idle"));
     await s.send("first", "now");
-    assert.equal((await s.delivers()).length, 1);
+    assert.equal((await s.delivers(1)).length, 1);
     const second = await s.send("second", "turn");
-    assert.equal((await s.delivers()).length, 1);
+    assert.equal((await s.delivers(1)).length, 1);
     await until(() => delivery(s, second)?.stage === "handed");
     const row = raw(s.store)
       .prepare("SELECT handed_busy FROM deliveries WHERE message_id = ?")
@@ -1571,7 +1577,7 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t, {}, { push: ["now", "turn"], confirms: true });
     ok(await s.report("idle", "idle"));
     const id = await s.send("x", "now");
-    await s.delivers();
+    await s.delivers(1);
     await until(() => delivery(s, id)?.stage === "handed");
     assert.equal(delivery(s, id)?.awaitsAck, true);
     return { s, id };
@@ -1649,7 +1655,7 @@ describe("the push path (4.14 deliver)", () => {
     for (let i = 0; i < 10; i++) {
       ok(await s.report("busy"));
       await s.send(`n${i}`, "now");
-      assert.equal((await s.delivers()).length, 1, `push ${i}`);
+      assert.equal((await s.delivers(1)).length, 1, `push ${i}`);
       ok(await s.report("idle", "idle"));
     }
     // Those turns had no hook in them: take expired (4.14); the hook reports it again.
@@ -1686,7 +1692,7 @@ describe("the push path (4.14 deliver)", () => {
     const woke = ok(await pal.request("msg.publish", { subject: "seat.dev", body: "wake" }))[
       "id"
     ] as string;
-    const [batch] = await s.delivers();
+    const [batch] = await s.delivers(1);
     assert.deepEqual(new Set(batch?.["ids"] as string[]), new Set([woke, past, quiet]));
     await until(() => delivery(s, past)?.stage === "handed");
     assert.equal(delivery(s, past)?.modeUsed, "passive");
@@ -1772,14 +1778,14 @@ describe("the push path (4.14 deliver)", () => {
     const ids: string[] = [];
     for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
       ids.push(await s.send(`n${i}`, "now"));
-      assert.equal((await s.delivers()).length, 1, `batch ${i}`);
+      assert.equal((await s.delivers(1)).length, 1, `batch ${i}`);
     }
     const held = await s.send("held", "now");
     assert.deepEqual(await s.delivers(), [], "eight not finished: no ninth");
     assert.equal(delivery(s, held)?.stage, "queued");
     // The turn ends: the eight are finished (pushed into a running turn, now; 4.14 "结束").
     ok(await s.report("idle", "idle"));
-    const [next] = await s.delivers();
+    const [next] = await s.delivers(1);
     assert.deepEqual(next?.["ids"], [held]);
   });
 
@@ -1790,7 +1796,7 @@ describe("the push path (4.14 deliver)", () => {
     const ids: string[] = [];
     for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
       ids.push(await s.send(`n${i}`, "now"));
-      assert.equal((await s.delivers()).length, 1, `batch ${i}`);
+      assert.equal((await s.delivers(1)).length, 1, `batch ${i}`);
     }
     const held = await s.send("held", "now");
     assert.deepEqual(await s.delivers(), []);
@@ -1803,7 +1809,7 @@ describe("the push path (4.14 deliver)", () => {
         instance: s.instance,
       }),
     );
-    const [next] = await s.delivers();
+    const [next] = await s.delivers(1);
     assert.deepEqual(next?.["ids"], [held]);
   });
 
@@ -1818,7 +1824,7 @@ describe("the push path (4.14 deliver)", () => {
     const passive: string[] = [];
     for (let i = 0; i < 5; i++) passive.push(await s.send(`${big}${i}`, "passive"));
     await s.send("wake up", "turn");
-    const batches = await s.delivers();
+    const batches = await s.delivers(1);
     assert.equal(batches.length, 1, "one batch: the one that wakes");
     const left = passive.filter((id) => delivery(s, id)?.stage === "queued");
     assert.ok(left.length > 0, "some did not fit and wait");
@@ -1830,11 +1836,11 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("idle", "idle"));
     await s.send("first");
-    await s.delivers();
+    await s.delivers(1);
     ok(await s.report("busy"));
     ok(await s.report("idle", "idle"));
     await s.send("second");
-    await s.delivers();
+    await s.delivers(1);
     ok(await s.report("waiting"));
     await new Promise((r) => setTimeout(r, 50));
     assert.deepEqual(s.store.identities.seat("default", "dev")?.instance?.capabilities.push, [
@@ -1859,7 +1865,7 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("idle", "idle"));
     await s.send("x");
-    await s.delivers();
+    await s.delivers(1);
     ok(await s.report("waiting"));
     await until(
       () => s.store.identities.seat("default", "dev")?.instance?.capabilities.push.length === 0,
@@ -1916,7 +1922,7 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("idle", "idle"));
     await s.send("x");
-    await s.delivers();
+    await s.delivers(1);
     ok(await s.report("waiting"));
     await until(() => pushOf(s)?.length === 0);
     s.a.conn.close();
