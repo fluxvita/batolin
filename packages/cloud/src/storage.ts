@@ -116,8 +116,60 @@ const WEB_LOGIN = `
   ) STRICT;
 `;
 
+/**
+ * The relay's queues (5.10 "中继队列"): one per device, its items numbered by the device's
+ * sequence; what a recipient seat holds in them (for the queue limits and for clearing a
+ * released name); and the dedup records of accepted messages and of rejections.
+ */
+const RELAY_QUEUES = `
+  CREATE TABLE relay_devices (
+    device  TEXT PRIMARY KEY,
+    max_seq INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE items (
+    device        TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('deliver', 'expired', 'rejected')),
+    line          TEXT NOT NULL,
+    message_id    TEXT NOT NULL,
+    sender_device TEXT,
+    accepted_at   TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    payload       TEXT NOT NULL,
+    PRIMARY KEY (device, seq)
+  ) STRICT;
+  CREATE INDEX items_by_expiry ON items (expires_at);
+  CREATE TABLE item_seats (
+    device TEXT NOT NULL,
+    seq    INTEGER NOT NULL,
+    line   TEXT NOT NULL,
+    seat   TEXT NOT NULL,
+    holder INTEGER NOT NULL,
+    sender TEXT NOT NULL,
+    bytes  INTEGER NOT NULL,
+    PRIMARY KEY (device, seq, seat),
+    FOREIGN KEY (device, seq) REFERENCES items (device, seq) ON DELETE CASCADE
+  ) STRICT;
+  CREATE INDEX item_seats_by_seat ON item_seats (line, seat);
+  CREATE TABLE accepted (
+    sender_device TEXT NOT NULL,
+    id            TEXT NOT NULL UNIQUE,
+    line          TEXT NOT NULL,
+    result        TEXT NOT NULL,
+    accepted_at   TEXT NOT NULL,
+    PRIMARY KEY (sender_device, id)
+  ) STRICT;
+  CREATE INDEX accepted_by_time ON accepted (accepted_at);
+  CREATE TABLE rejects (
+    message_id TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    at         TEXT NOT NULL,
+    PRIMARY KEY (message_id, seat)
+  ) STRICT;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN];
-export const RELAY_MIGRATIONS: readonly string[] = [CREATED];
+export const RELAY_MIGRATIONS: readonly string[] = [CREATED, RELAY_QUEUES];
 
 export interface CloudStores {
   control: DatabaseSync;

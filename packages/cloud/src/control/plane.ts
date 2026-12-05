@@ -118,6 +118,8 @@ export interface ControlView {
   snapshot(line: string): LineSnapshot | null;
   /** The devices taking part in the line (a revoked one takes part in none). */
   devicesOf(line: string): string[];
+  /** A device's user and whether it is revoked, or null if there is no such device. */
+  deviceInfo(device: string): { user: string; revoked: boolean } | null;
   /** A line's version changed (rules, names, subscriptions, retention). */
   onChange(listener: (line: string, version: number) => void): () => void;
   /**
@@ -643,6 +645,13 @@ export class ControlPlane implements ControlView {
         .prepare("SELECT device FROM device_lines WHERE line = ? ORDER BY device")
         .all(line) as { device: string }[]
     ).map((r) => r.device);
+  }
+
+  deviceInfo(device: string): { user: string; revoked: boolean } | null {
+    const d = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(device) as
+      | { user: string; revoked_at: string | null }
+      | undefined;
+    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null };
   }
 
   onChange(listener: (line: string, version: number) => void): () => void {

@@ -7,8 +7,7 @@
 // synchronous and nothing awaits), so two publishes cannot both pass the same queue check.
 
 import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { LIMITS } from "@batolin/protocol/limits.ts";
-import { isCanonicalUlid } from "@batolin/protocol/names.ts";
+import { messageFields } from "@batolin/protocol/message.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -24,7 +23,7 @@ import {
   type Rules,
   route,
 } from "@batolin/protocol/rules.ts";
-import { isPattern, isSubject, matches, parseSubject } from "@batolin/protocol/subjects.ts";
+import { isPattern, matches, parseSubject } from "@batolin/protocol/subjects.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
@@ -48,12 +47,6 @@ export const QUEUE_LIMITED_BY = {
   senderBytes: "sender_queue_bytes",
 } as const;
 export type QueueLimitedBy = (typeof QUEUE_LIMITED_BY)[keyof typeof QUEUE_LIMITED_BY];
-
-/** At most this many refs, each at most this many UTF-8 bytes (4.14). */
-const MAX_REFS = 32;
-const MAX_REF_BYTES = 1024;
-/** `author` and `dedup_key`: at most this many UTF-8 bytes (4.14). */
-const MAX_SHORT_BYTES = 256;
 
 const ENCODER = new TextEncoder();
 const bytes = (text: string) => ENCODER.encode(text).length;
@@ -139,50 +132,16 @@ export class Messages {
     if (caller.kind !== "seat" && caller.kind !== "source") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
-    const p = ctx.request.frame;
-    const subject = p["subject"];
-    if (typeof subject !== "string" || !isSubject(subject)) {
-      throw bad("subject must be a subject of one of the four forms of 4.3");
-    }
-    if (subject.startsWith("$sys.")) throw bad("only the local process publishes to $sys");
-    const body = p["body"];
-    if (typeof body !== "string") throw bad("body must be a string");
-    const deliver = p["deliver"] ?? "now";
-    if (!MODES.includes(deliver as DeliveryMode))
-      throw bad("deliver must be now, turn, passive or hold");
-    const replyTo = p["reply_to"] ?? null;
-    if (replyTo !== null && !isCanonicalUlid(replyTo)) {
-      throw bad("reply_to must be a message id (a ULID in canonical form) or null");
-    }
-    const refs = p["refs"] ?? [];
-    if (
-      !Array.isArray(refs) ||
-      refs.length > MAX_REFS ||
-      !refs.every((r) => typeof r === "string" && bytes(r) <= MAX_REF_BYTES)
-    ) {
-      throw bad(`refs must be at most ${MAX_REFS} strings of at most ${MAX_REF_BYTES} bytes`);
-    }
-    const dedupKey = p["dedup_key"];
-    const author = p["author"];
-    if (caller.kind === "seat") {
-      if (dedupKey !== undefined || author !== undefined) {
-        throw bad("dedup_key and author are for sources");
-      }
-    } else {
-      if (typeof dedupKey !== "string" || dedupKey === "" || bytes(dedupKey) > MAX_SHORT_BYTES) {
-        throw bad(`a source's dedup_key is required: a string of 1 to ${MAX_SHORT_BYTES} bytes`);
-      }
-      if (author !== undefined && (typeof author !== "string" || bytes(author) > MAX_SHORT_BYTES)) {
-        throw bad(`author must be a string of at most ${MAX_SHORT_BYTES} bytes`);
-      }
-    }
+    const {
+      subject,
+      body,
+      deliver,
+      reply_to: replyTo,
+      refs,
+      dedup_key: dedupKey,
+      author,
+    } = messageFields(ctx.request.frame, caller.kind);
     const size = bytes(body);
-    if (size > LIMITS.body) {
-      throw new ProtocolError(
-        "body_too_large",
-        `the body is ${size} bytes; at most ${LIMITS.body}`,
-      );
-    }
 
     const line = caller.line;
     const rules = this.rulesOf(line);
