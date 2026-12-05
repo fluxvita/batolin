@@ -8,8 +8,8 @@
 // or a token's: an unknown key adds nothing to the replay table. The table also holds renewal
 // assertions' jtis, under their own prefix.
 
-import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { accessTokenHash, canonicalUrl } from "@batolin/protocol/dpop.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 
 /** How far a proof's iat may be from the cloud's clock (5.10: 60 s). */
@@ -17,28 +17,8 @@ export const DPOP_SKEW_S = 60;
 /** How long a jti is remembered at least (5.10: 120 s). */
 export const REPLAY_KEEP_MS = 120_000;
 
-/**
- * An address in the canonical form 5.10 compares htu by: no query or fragment, scheme and host
- * lower case, the default port left out. Null when it is not an https, http, wss or ws address,
- * or carries a user name or password.
- */
-export function canonicalUrl(value: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol)) return null;
-  if (url.username !== "" || url.password !== "") return null;
-  // URL already lower-cases scheme and host and drops a default port.
-  return `${url.protocol}//${url.host}${url.pathname}`;
-}
-
-/** The ath of a token: base64url(SHA-256(token)). */
-export function accessTokenHash(token: string): string {
-  return createHash("sha256").update(token).digest("base64url");
-}
+// The canonical htu and ath are @batolin/protocol's, shared with the device's side.
+export { accessTokenHash, canonicalUrl };
 
 export interface Expected {
   /** The request's method, upper case. */
