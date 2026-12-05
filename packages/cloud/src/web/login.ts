@@ -187,7 +187,9 @@ export class Login {
         nonce: flow.nonce,
       });
     } catch (err) {
-      this.o.log(`login ${provider.id}: ${err instanceof LoginError ? err.message : String(err)}`);
+      // Messages may quote what a provider sent: no line breaks into the log.
+      const message = err instanceof LoginError ? err.message : String(err);
+      this.o.log(`login ${provider.id}: ${stripUnsafe(message)}`);
       send(
         res,
         400,

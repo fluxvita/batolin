@@ -17,6 +17,13 @@ import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { securityHeaders } from "./web/http.ts";
 import { Login } from "./web/login.ts";
+import {
+  type Endpoints,
+  FEISHU,
+  FeishuProvider,
+  GITHUB,
+  GitHubProvider,
+} from "./web/oauth-plain.ts";
 import { OidcProvider } from "./web/oidc.ts";
 import { Pages } from "./web/pages.ts";
 import type { IdentityProvider } from "./web/providers.ts";
@@ -60,6 +67,8 @@ export interface CloudOptions {
   secrets?: ReadonlyMap<string, string>;
   /** Tests only: how long a request to an identity provider may take (default 10 s). */
   providerTimeoutMs?: number;
+  /** Tests only: GitHub's or Feishu's endpoints by provider id, in place of the real ones. */
+  endpoints?: ReadonlyMap<string, Endpoints>;
 }
 
 /**
@@ -95,7 +104,13 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   let providers: IdentityProvider[];
   try {
     providers = config.providers.map((p) =>
-      identityProvider(p, options.secrets?.get(p.id), options.providerTimeoutMs),
+      identityProvider(
+        p,
+        options.secrets?.get(p.id),
+        options.providerTimeoutMs,
+        options.endpoints?.get(p.id),
+        log,
+      ),
     );
   } catch (err) {
     stores.close();
@@ -160,15 +175,23 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   };
 }
 
-/** The adapter of a configured provider (5.1); GitHub and Feishu are not available yet. */
+/** The adapter of a configured provider (5.1). */
 function identityProvider(
   p: ProviderConfig,
   secret: string | undefined,
   timeoutMs: number | undefined,
+  endpoints: Endpoints | undefined,
+  log: (line: string) => void,
 ): IdentityProvider {
   if (secret === undefined) throw new CloudStartError(`provider ${p.id}: no client secret given`);
-  if (p.kind === "oidc") return new OidcProvider(p, secret, timeoutMs);
-  throw new CloudStartError(`provider ${p.id}: the ${p.kind} provider is not available yet`);
+  switch (p.kind) {
+    case "oidc":
+      return new OidcProvider(p, secret, timeoutMs);
+    case "github":
+      return new GitHubProvider(p, secret, endpoints ?? GITHUB, timeoutMs, log);
+    case "feishu":
+      return new FeishuProvider(p, secret, endpoints ?? FEISHU, timeoutMs, log);
+  }
 }
 
 async function handle(
