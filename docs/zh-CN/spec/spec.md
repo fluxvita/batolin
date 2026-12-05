@@ -652,7 +652,7 @@ flowchart LR
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
   - 入网密钥只能从标准输入给：`--join-key -`，去掉行尾的换行。直接把值写在参数里是用法错误：它会留在 shell 的历史和进程列表里。
-  - 等连上默认最多 60 秒，`--timeout <秒>` 可以改。超时回退出码 `3`，并说明 `cloud.json` 已经写好、本机进程会接着连。`cloud.state` 变成 `revoked`、`not_admitted`、`reregister_required` 时立即失败（退出码 `1`），带上原因；变成 `replaced` 时提示用 `batolin device connect`。本机进程没在跑时照常拉起。
+  - 等连上默认最多 60 秒，`--timeout <秒>` 可以改，`0` 表示一直等（和 `batolin wait` 一样）。超时回退出码 `3`，并说明 `cloud.json` 已经写好、本机进程会接着连。`cloud.state` 变成 `revoked`、`not_admitted`、`reregister_required` 时立即失败（退出码 `1`），带上原因；变成 `replaced` 时提示用 `batolin device connect`。本机进程没在跑时照常拉起。
   - 轮询设备码的过程中被中断（Ctrl-C）时直接退出，什么都不写；云端的待批记录自己过期。
   - 文字输出给出用户码、确认地址、核对码，并写明要在网页上核对这串核对码。`--json` 时先输出一行 `{state: "pending", user_code, verification_uri, verification_uri_complete, check_code, expires_in}`（用入网密钥时没有这一行），成功时再输出 `{state: "connected", origin, device_id, device_name}`；失败时照下面的错误输出。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
