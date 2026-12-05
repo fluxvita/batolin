@@ -639,6 +639,7 @@ flowchart LR
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
@@ -835,8 +836,9 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason` | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, declared_hosts, session_only_env, paused_accounts, resident_processes}`：`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, declared_hosts, session_only_env, paused_accounts, resident_processes, cloud}`：`cloud` 是 `{state, origin, device_id}`，`state` 是 `none`（没有 `cloud.json`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10），`none` 时另两项为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
+| `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
 | `stream.close` | 任何 | `stream` | — | |
 
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
@@ -1126,6 +1128,8 @@ flowchart LR
 
 - 依赖宿主的几项要等适配器接入时才能校验：`kind` 有没有对应的适配器；`adapters.<宿主>.env` 是否只用了适配器 `account_env` 里的变量；`permission_mode` 是否在适配器声明的 `permission_modes` 里；`env`、`env_pass` 有没有碰适配器 `session_only_env` 里的变量（碰了，实例里命令行带出的会话提示就是伪造的；带进子会话标记，实例还会从宿主的会话列表里消失，4.11）。拼实例的环境时，这些变量一律不取。不合格的，这种宿主的声明和设置不采用（它的席位标为 `failed` 并写明原因），别的宿主自己的声明和设置不受连累，名字照旧保留为事先声明的。会话变量按本机进程记下的全部来查（4.11），所以一个宿主的适配器声明过的会话变量，另一个宿主的席位在 `env`、`env_pass` 里写了同样算错。
 - Claude Code 实测过 `priority: later` 的宿主版本表（4.11）不在这里：适配器自带一份，`batolin doctor --probe` 实测通过的版本记在数据目录里另一个由 batolin 自己写的文件中（`claude-code-later.json`，4.11），人不需要编辑它。
+
+**云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …}`。由 `batolin device join` 在拿到令牌之后写，batolin 自己写、人不需要编辑；只有属主能读写，按 4.2 打开，写到临时文件再改名。本机进程按文件的标识缓存读取（和本机配置一样），文件一出现就去连云端。访问令牌不落盘：本机进程每次启动和每次到期前用设备私钥签的断言续期（5.10），所以磁盘上除了私钥没有别的凭据。`batolin device reset-key` 换掉密钥时一并删掉这个文件。数据目录里的文件会话也能改，这是护栏（8.1 前提 1）。
 
 **保留的键名与版本**
 
