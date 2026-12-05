@@ -948,7 +948,7 @@ flowchart LR
 | `not_found` | 按 `id` 找的消息不存在或已经过了保留期 |
 | `taken` | 名字已经有活着的实例，或这种宿主已经有适配器在线 |
 | `queue_full` | 收件席位的未送达队列满了（4.10） |
-| `limit_reached` | 本机进程的某项数量上限到了：启动器的并发实例数或单位时间启动次数（4.8），挂起的 `hello` 数（见上面「调用方」）。`message` 说明是哪一项 |
+| `limit_reached` | 本机进程的某项数量上限到了：启动器的并发实例数或单位时间启动次数（4.8），挂起的 `hello` 数（见上面「调用方」）；在设备与云端之间是一条连接上在途的 `msg.send` 超过了 `inflight_sends`（5.10）。`message` 说明是哪一项 |
 | `timeout` | `seat.wait` 超时 |
 | `delivery_failed` | `seat.wait` 等的那条消息停在送入失败 |
 | `delivery_unconfirmed` | `seat.wait` 等的那条消息被标为未确认 |
@@ -1549,7 +1549,7 @@ sequenceDiagram
 - 设备主动连 `wss://<云端>/v1/device`，握手请求带 `Authorization: DPoP <访问令牌>` 和 `DPoP: <证明>`（`htm` 是 `GET`，`htu` 是这个地址，按上面「令牌」里的规范形式，带访问令牌的 `ath`）。证明的公钥指纹必须等于令牌的 `cnf.jkt`。令牌无效、过期、设备已吊销、用户不在准入名单里，回 HTTP 401，带 `WWW-Authenticate: DPoP error="…"`，响应体是 `{"batolin_error": …, "server_time": …}`（`token_expired`、`revoked`、`reregister_required`、`not_admitted`、`bad_credential` 之一），不升级。
 - 每条 WebSocket 文本消息是一帧，一个 JSON 对象，UTF-8，结尾的换行可有可无。请求、回复的形状和本机协议一样（4.14：`op`、`id`、`ok`、`error`，`hello` 的回复字段在顶层）；这条连接上的事件（`auth_expiring`、`msg.deliver`、`sync.changed` 等）属于整条连接，不带 `stream`，只有 `status.follow` 开的流带。帧与正文的上限和本机协议相同，云端可以在 `hello` 的 `limits` 里给出更小的正文上限。二进制消息、超过上限的帧，云端回 `frame_too_large` 并断开。
 - 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced` 等），再以 WebSocket 关闭码 `1008` 关闭。
-- 第一帧是 `hello`：`{"op":"hello","v":1,"device":{"version":"…"},"queue":{"id":"…","seq":…}|null}`，`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64）；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
+- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。`hello`：`{"op":"hello","v":1,"device":{"version":"…"},"queue":{"id":"…","seq":…}|null}`，`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
 - 访问令牌到期前 5 分钟，云端发 `{"event":"auth_expiring"}`；设备续期后发 `auth.renew`，参数 `access_token` 和一个新的 DPoP 证明（`htm` 为 `GET`，`htu` 和握手相同，带新令牌的 `ath`，`jti` 进同一张防重放表）。新令牌的 `cnf.jkt` 和 `sub` 必须等于这条连接认定的设备，否则回 `bad_credential` 并断开。到期时还没换上的，云端以 `token_expired` 结束连接。
 - 心跳：云端每 30 秒发一次 WebSocket 的 ping，连续两次没有 pong 就认为断了。设备超过 75 秒没收到 ping，或者一个请求 30 秒没有回复，也认为断了，立即重连（合上盖子再打开时，连接可能看着还在，实际早就不通了）。设备醒来或网络变化时立即重连，并把退避复位。断开之后云端那边的宽限期（初值 60 秒）和 `unknown` 见 5.5。设备断线后按退避重连（初值 1 秒，每次加倍，上限 5 分钟，加随机抖动）。
 - 同一台设备同一时刻只有一条连接：新连接的 `hello` 被接受时，旧连接以 `replaced` 结束，旧连接上还没处理的帧丢掉，中继在途的下行回到新 `hello` 带的位置。被 `replaced` 的设备不自动重连，`batolin doctor` 报告，人执行 `batolin device connect` 或者本机进程下次启动时再连；本机进程自己已经放弃了的旧连接上收到的 `replaced` 忽略（例如醒来时已经开了新连接、旧的还没断）。拿到私钥的一方可以反复把真设备挤下去、收下并确认它的下行（8.2 被盗的设备）；所以 `replaced` 每次都记下，短时间里反复发生时云端在这个用户所有设备的命令行里提示，并显示在网页上。同一个数据目录被复制到另一台机器（5.1 不允许）时也会这样来回挤。这些都只是提示，是护栏。
@@ -1583,7 +1583,7 @@ sequenceDiagram
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
 | `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位 |
-| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限，满了按 4.14 的 `lost` 处理。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
+| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
 | `msg.send` | `envelope` | 见下面「中继队列」 |
 | `msg.ack` | `queue`：`{id, seq}` | —。见下面「中继队列」 |
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
