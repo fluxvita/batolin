@@ -1585,7 +1585,7 @@ sequenceDiagram
 | `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed` |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
-| `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；不合格回 `bad_request` |
+| `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；`instance` 里的持有代号必须是云端记的这个席位当前的持有代号；不合格回 `bad_request` |
 | `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。一条连接上同时开着的 `status.follow` 最多 64 条（初值），再开回 `limit_reached`。这些是流量控制。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
 | `msg.send` | `envelope` | 见下面「中继队列」 |
 | `msg.ack` | `queue`：`{id, seq}` | —。见下面「中继队列」 |
