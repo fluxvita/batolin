@@ -26,8 +26,8 @@ async function main(): Promise<void> {
     }
     const config = parseConfig(text, file);
     // Each provider's client secret, from its environment variable; a missing one refuses.
-    providerSecrets(config, process.env);
-    cloud = await startCloud(config, { configFile: file });
+    const secrets = providerSecrets(config, process.env);
+    cloud = await startCloud(config, { configFile: file, secrets });
   } catch (err) {
     process.stderr.write(`batolin-cloud: refusing to start: ${(err as Error).message}\n`);
     process.exitCode = 1;

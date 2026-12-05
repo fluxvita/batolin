@@ -48,6 +48,7 @@ async function rig(t: T, admission: unknown, logs: string[] = []) {
   const cloud = await startCloud(parseConfig(readFileSync(file, "utf8"), file), {
     configFile: file,
     log: (l) => logs.push(l),
+    secrets: new Map([["corp", "fake-secret"]]),
   });
   t.after(() => cloud.close());
   const accounts = new Accounts(cloud.stores.control);

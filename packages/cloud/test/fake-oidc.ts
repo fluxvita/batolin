@@ -66,6 +66,12 @@ export class FakeOidc {
     email_verified: true,
   };
   fault: Fault = "none";
+  /** An issuer to give in discovery and ID tokens other than the real one (a trailing slash). */
+  issuerOverride: string | null = null;
+  /** The discovery endpoint takes the connection and never answers. */
+  hangDiscovery = false;
+  /** Seconds from now the next ID tokens expire at, when set (e.g. -30). */
+  expOffsetS: number | null = null;
   /** The authorization requests received (their query), newest last. */
   readonly authorizeRequests: URLSearchParams[] = [];
   /** The token requests received (their form), newest last. */
@@ -112,8 +118,9 @@ export class FakeOidc {
     };
     switch (url.pathname) {
       case "/.well-known/openid-configuration":
+        if (this.hangDiscovery) return;
         return json(200, {
-          issuer: this.issuer,
+          issuer: this.issuerOverride ?? this.issuer,
           authorization_endpoint: `${this.issuer}/authorize`,
           token_endpoint: `${this.issuer}/token`,
           userinfo_endpoint: `${this.issuer}/userinfo`,
@@ -225,10 +232,11 @@ export class FakeOidc {
     const f = this.fault;
     const payload: Record<string, unknown> = {
       ...this.claimsOf(p.user),
-      iss: f === "wrong_iss" ? "https://other.example" : this.issuer,
+      iss: f === "wrong_iss" ? "https://other.example" : (this.issuerOverride ?? this.issuer),
       aud: f === "wrong_aud" ? "someone-else" : p.clientId,
       iat: now - (f === "expired" ? 7200 : 0),
-      exp: f === "expired" ? now - 3600 : now + 300,
+      exp:
+        this.expOffsetS !== null ? now + this.expOffsetS : f === "expired" ? now - 3600 : now + 300,
     };
     if (p.nonce !== null) payload["nonce"] = f === "wrong_nonce" ? "not-the-nonce" : p.nonce;
     const key = this.keys[0] as Key;

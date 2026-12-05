@@ -12,11 +12,14 @@ import { readOwnFile, replaceOwnFile, sweepReplaceTemps } from "@batolin/local/s
 import { prepareHome } from "@batolin/local/src/home.ts";
 import { acquirePidLock, releasePidLock } from "@batolin/local/src/local/lock.ts";
 import { AdmissionList, admissionWarning } from "./admission.ts";
-import type { CloudConfig } from "./config.ts";
+import type { CloudConfig, ProviderConfig } from "./config.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { securityHeaders } from "./web/http.ts";
+import { Login } from "./web/login.ts";
+import { OidcProvider } from "./web/oidc.ts";
 import { Pages } from "./web/pages.ts";
+import type { IdentityProvider } from "./web/providers.ts";
 
 /** The health check's path. */
 export const HEALTH_PATH = "/healthz";
@@ -53,6 +56,10 @@ export interface CloudOptions {
   configFile?: string;
   /** The clock (tests). */
   now?: () => number;
+  /** Each provider's client secret by provider id (config.ts providerSecrets). */
+  secrets?: ReadonlyMap<string, string>;
+  /** Tests only: how long a request to an identity provider may take (default 10 s). */
+  providerTimeoutMs?: number;
 }
 
 /**
@@ -82,13 +89,32 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   }
   const warning = admissionWarning(config);
   if (warning !== null) log(`warning: ${warning}`);
-  const pages = new Pages({
+  const accounts = new Accounts(stores.control, options.now);
+  const admission = new AdmissionList(config, options.configFile ?? null, log);
+  const pages = new Pages({ origin: config.origin, accounts, admission, log });
+  let providers: IdentityProvider[];
+  try {
+    providers = config.providers.map((p) =>
+      identityProvider(p, options.secrets?.get(p.id), options.providerTimeoutMs),
+    );
+  } catch (err) {
+    stores.close();
+    releasePidLock(lockPath);
+    throw err;
+  }
+  const login = new Login({
     origin: config.origin,
-    accounts: new Accounts(stores.control, options.now),
-    admission: new AdmissionList(config, options.configFile ?? null, log),
+    db: stores.control,
+    providers,
+    accounts,
+    admission,
+    sessionCookie: (userId) => pages.sessionCookie(userId),
     log,
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
-  const server = createServer((req, res) => handle(req, res, token, pages));
+  const server = createServer((req, res) => {
+    void handle(req, res, token, pages, login);
+  });
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -134,7 +160,24 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   };
 }
 
-function handle(req: IncomingMessage, res: ServerResponse, token: string, pages: Pages): void {
+/** The adapter of a configured provider (5.1); GitHub and Feishu are not available yet. */
+function identityProvider(
+  p: ProviderConfig,
+  secret: string | undefined,
+  timeoutMs: number | undefined,
+): IdentityProvider {
+  if (secret === undefined) throw new CloudStartError(`provider ${p.id}: no client secret given`);
+  if (p.kind === "oidc") return new OidcProvider(p, secret, timeoutMs);
+  throw new CloudStartError(`provider ${p.id}: the ${p.kind} provider is not available yet`);
+}
+
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  token: string,
+  pages: Pages,
+  login: Login,
+): Promise<void> {
   let path: string;
   try {
     path = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -149,6 +192,7 @@ function handle(req: IncomingMessage, res: ServerResponse, token: string, pages:
   }
   try {
     if (pages.handle(req, res)) return;
+    if (await login.handle(req, res)) return;
   } catch (err) {
     // A database that failed, say: this request fails, the process goes on.
     if (!res.headersSent) reply(res, 500, { error: "internal" });
