@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { openDatabase } from "@batolin/local/src/sqlite.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
+import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 import { Accounts, sessionHash } from "../src/web/accounts.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { RESET_CODE_MS, resetPasskeys } from "../src/web/passkey-reset.ts";
@@ -493,4 +495,30 @@ test("a first passkey only with the passkey-add challenge of a reserved proposal
   });
   assert.equal((await post(r.cloud, "/passkeys/register", { response }, session)).status, 400);
   assert.equal(r.store.count(id), 0);
+});
+
+// Fails if the running cloud keeps anything of a user's web sessions or passkeys in memory: a
+// reset made on another connection to control.db (as the administrator's command, another
+// process, makes it) must be seen on the very next request.
+test("a reset on another connection is seen by the running cloud at once", async (t) => {
+  const r = await rig(t);
+  const id = r.user("u-1");
+  const old = r.accounts.createSession(id);
+  const a = new FakeAuthenticator();
+  const o = await begin(r.cloud, old);
+  await post(r.cloud, "/passkeys/register", { response: answer(a, o.body) }, old);
+  assert.match((await get(r.cloud, "/", old)).body, /Logged in/);
+  assert.doesNotMatch((await get(r.cloud, "/passkeys", old)).body, /name="reset_code"/);
+  const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
+    migrations: CONTROL_MIGRATIONS,
+  });
+  try {
+    resetPasskeys(other, id, r.clock);
+  } finally {
+    other.close();
+  }
+  assert.doesNotMatch((await get(r.cloud, "/", old)).body, /Logged in/, "the session is void");
+  r.advance(1);
+  const fresh = r.accounts.createSession(id);
+  assert.match((await get(r.cloud, "/passkeys", fresh)).body, /name="reset_code"/, "none left");
 });

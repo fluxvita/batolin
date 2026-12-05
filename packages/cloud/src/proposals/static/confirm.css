@@ -1,0 +1,21 @@
+/* batolin: the confirmation page. What the initiator gave is shown as data, in a box apart. */
+.proposal-data {
+  border: 2px solid #888;
+  padding: 0.5em 1em;
+  margin: 1.5em 0;
+  background: #f4f4f4;
+}
+.proposal-data pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* An invisible character, written as its escape: never the same as that text written literally. */
+.proposal-data .esc {
+  color: #a00;
+  background: #fee;
+  border: 1px dotted #a00;
+  font-style: italic;
+}
+#proposal-actions {
+  margin-top: 2em;
+}

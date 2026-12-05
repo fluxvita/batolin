@@ -77,6 +77,25 @@ export class FakeDevice {
       .sign(signer.privateKey);
   }
 
+  /**
+   * A proposal submission (proposal.submit): `payload` signed by this device's key, the public key
+   * in the header (or `jwk`, a key given in its place), typ batolin-proposal+jwt (or `typ`, or
+   * none for null).
+   */
+  async submission(
+    payload: Record<string, unknown>,
+    o: { jwk?: JWK; typ?: string | null } = {},
+  ): Promise<string> {
+    const typ = o.typ === undefined ? "batolin-proposal+jwt" : o.typ;
+    return new SignJWT(payload)
+      .setProtectedHeader({
+        alg: "ES256",
+        jwk: o.jwk ?? this.jwk,
+        ...(typ === null ? {} : { typ }),
+      })
+      .sign(this.privateKey);
+  }
+
   /** A renewal assertion (jwt-bearer). */
   async assertion(o: {
     aud: string | string[];

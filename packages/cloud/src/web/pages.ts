@@ -101,7 +101,7 @@ export class Pages {
 }
 
 /** Which account is logged in, shown prominently (5.10), as data. */
-function loggedIn(a: Account): string {
+export function loggedIn(a: Account): string {
   const email =
     a.email === null ? "" : ` · ${shown(a.email)}${a.emailVerified ? "" : " (unverified)"}`;
   return (

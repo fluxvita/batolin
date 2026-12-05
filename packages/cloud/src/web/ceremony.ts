@@ -69,7 +69,8 @@ export async function assert(
   response: unknown,
   bound: Bound,
 ): Promise<
-  { ok: true; passkey: StoredPasskey } | { ok: false; reason: string; regressed: boolean }
+  | { ok: true; passkey: StoredPasskey; challenge: string; nonce: string }
+  | { ok: false; reason: string; regressed: boolean }
 > {
   const challenge = clientChallenge(response);
   const taken =
@@ -99,5 +100,6 @@ export async function assert(
     return { ok: false, reason: "the sign count went back", regressed: true };
   }
   if (!checked.ok) return checked;
-  return { ok: true, passkey: stored };
+  // The challenge checked, and the nonce it was made with (a confirmation's binds the content).
+  return { ok: true, passkey: stored, challenge, nonce: taken.nonce };
 }

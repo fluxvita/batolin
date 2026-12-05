@@ -13,8 +13,11 @@ import { prepareHome } from "@batolin/local/src/home.ts";
 import { acquirePidLock, releasePidLock } from "@batolin/local/src/local/lock.ts";
 import { AdmissionList, admissionWarning } from "./admission.ts";
 import type { CloudConfig, ProviderConfig } from "./config.ts";
+import { ControlPlane } from "./control/plane.ts";
 import { DeviceAuth } from "./device/auth.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
+import { ConfirmPages } from "./proposals/confirm-pages.ts";
+import { Proposals } from "./proposals/proposals.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { securityHeaders } from "./web/http.ts";
@@ -60,6 +63,10 @@ export interface Cloud {
   stores: CloudStores;
   /** Devices' tokens and authentication: what the device connection's handshake uses. */
   deviceAuth: DeviceAuth;
+  /** The control plane: lines, names, devices' lines; what a confirmed proposal performs. */
+  control: ControlPlane;
+  /** Proposals: devices submit them (proposal.submit, proposal.get, proposal.decided). */
+  proposals: Proposals;
   close(): Promise<void>;
 }
 
@@ -110,10 +117,11 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   const accounts = new Accounts(stores.control, options.now);
   const admission = new AdmissionList(config, options.configFile ?? null, log);
   const pages = new Pages({ origin: config.origin, accounts, admission, log });
+  const passkeyStore = new PasskeyStore(stores.control, options.now);
   const passkeys = new PasskeyPages({
     origin: config.origin,
     db: stores.control,
-    store: new PasskeyStore(stores.control, options.now),
+    store: passkeyStore,
     pages,
     admission,
     log,
@@ -127,6 +135,26 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const tokens = new TokenEndpoint(deviceAuth, options.now);
+  // Events to devices are the connection layer's to deliver; it is not here yet.
+  const control = new ControlPlane({
+    db: stores.control,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const proposals = new Proposals({
+    db: stores.control,
+    origin: config.origin,
+    control,
+    log,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const confirmPages = new ConfirmPages({
+    origin: config.origin,
+    proposals,
+    store: passkeyStore,
+    pages,
+    log,
+  });
   let providers: IdentityProvider[];
   try {
     providers = config.providers.map((p) =>
@@ -154,7 +182,13 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const server = createServer((req, res) => {
-    void handle(req, res, token, pages, login, passkeys, tokens);
+    void handle(req, res, token, [
+      (q, r) => pages.handle(q, r),
+      (q, r) => login.handle(q, r),
+      (q, r) => passkeys.handle(q, r),
+      (q, r) => confirmPages.handle(q, r),
+      (q, r, path) => tokens.handle(q, r, path),
+    ]);
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -182,12 +216,14 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     throw err;
   }
   log(`listening on http://${hostForUrl(config.host)}:${port}, data directory ${checked.path}`);
-  // Devices whose user left the admission list end their connections (5.10), soon after an edit.
+  // Devices whose user left the admission list end their connections (5.10), soon after an edit;
+  // proposals past their time are recorded as expired and their devices told, old ones go.
   const sweeping = setInterval(() => {
     try {
       deviceAuth.sweep();
+      proposals.sweep();
     } catch (err) {
-      log(`admission sweep: ${String(err)}`);
+      log(`sweep: ${String(err)}`);
     }
   }, ADMISSION_SWEEP_MS);
   sweeping.unref();
@@ -197,8 +233,11 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     port,
     stores,
     deviceAuth,
+    control,
+    proposals,
     close() {
       clearInterval(sweeping);
+      proposals.close();
       closing ??= new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
@@ -235,10 +274,11 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   token: string,
-  pages: Pages,
-  login: Login,
-  passkeys: PasskeyPages,
-  tokens: TokenEndpoint,
+  routes: ((
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+  ) => boolean | Promise<boolean>)[],
 ): Promise<void> {
   let path: string;
   try {
@@ -253,10 +293,7 @@ async function handle(
     return;
   }
   try {
-    if (pages.handle(req, res)) return;
-    if (await login.handle(req, res)) return;
-    if (await passkeys.handle(req, res)) return;
-    if (await tokens.handle(req, res, path)) return;
+    for (const route of routes) if (await route(req, res, path)) return;
   } catch (err) {
     // A database that failed, say: this request fails, the process goes on.
     if (!res.headersSent) reply(res, 500, { error: "internal" });

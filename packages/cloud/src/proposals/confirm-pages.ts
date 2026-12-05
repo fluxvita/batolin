@@ -1,0 +1,286 @@
+// The confirmation page (5.1, 5.10): a proposal shown in a fixed layout from its content alone
+// (what it does, its consequences, who started it), and confirmed with one of the user's
+// passkeys or refused. Only the proposal's user sees anything of it: to anyone else the page is
+// not found (404, never 403: whether it exists is not said). Once decided or expired, its user
+// sees it read only, with its state and reason. Text that came from the initiator (names,
+// rules) is shown as data, in a box apart from the buttons. The challenge is
+// SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ SHA-256(content) ‖ nonce), the nonce bound to the
+// proposal and the web session, single use, 5 minutes.
+
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { type Account, sessionHash } from "../web/accounts.ts";
+import { assert as assertion } from "../web/ceremony.ts";
+import { readJson, sameOrigin, send, sendJson, shown, visible } from "../web/http.ts";
+import { loggedIn, type Pages, page } from "../web/pages.ts";
+import type { PasskeyStore } from "../web/passkey-store.ts";
+import { assertionOptions, relyingParty } from "../web/webauthn.ts";
+import { confirmChallenge, type ProposalContent, type Proposals } from "./proposals.ts";
+
+/** The browser side of confirming: a file of the cloud, never inline (CSP). */
+const CONFIRM_JS = readFileSync(new URL("./static/confirm.js", import.meta.url), "utf8");
+/** The box the initiator's data is shown in, apart from the buttons (a file: CSP has no inline). */
+const CONFIRM_CSS = readFileSync(new URL("./static/confirm.css", import.meta.url), "utf8");
+
+/** The most an assertion's JSON body may be. */
+const MAX_BODY_BYTES = 64 * 1024;
+
+/** A proposal id as made (128 random bits, base64url). */
+const ID = /^[A-Za-z0-9_-]{22}$/;
+
+export interface ConfirmPagesOptions {
+  origin: string;
+  proposals: Proposals;
+  store: PasskeyStore;
+  pages: Pages;
+  log: (line: string) => void;
+}
+
+export class ConfirmPages {
+  private readonly o: ConfirmPagesOptions;
+
+  constructor(options: ConfirmPagesOptions) {
+    this.o = options;
+  }
+
+  /** Answers the request; false if it is not one of these. */
+  async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const path = new URL(req.url ?? "/", this.o.origin).pathname;
+    const method = req.method ?? "GET";
+    if (path === "/static/confirm.js") {
+      if (method !== "GET" && method !== "HEAD") return notAllowed(res, "GET");
+      send(res, 200, CONFIRM_JS, { "content-type": "text/javascript; charset=utf-8" });
+      return true;
+    }
+    if (path === "/static/confirm.css") {
+      if (method !== "GET" && method !== "HEAD") return notAllowed(res, "GET");
+      send(res, 200, CONFIRM_CSS, { "content-type": "text/css; charset=utf-8" });
+      return true;
+    }
+    const m = /^\/confirm\/([^/]+)(?:\/(options|reject))?$/.exec(path);
+    if (m === null) return false;
+    const id = m[1] as string;
+    const action = m[2] ?? (method === "POST" ? "confirm" : "show");
+    if (action === "show") {
+      if (method !== "GET" && method !== "HEAD") return notAllowed(res, "GET, POST");
+      this.show(req, res, id);
+      return true;
+    }
+    if (method !== "POST") return notAllowed(res, "POST");
+    if (!sameOrigin(req, this.o.origin)) {
+      sendJson(res, 403, { error: "this request did not come from this site" });
+      return true;
+    }
+    const v = this.o.pages.visitor(req);
+    if (v.kind !== "user") {
+      sendJson(res, v.kind === "not_admitted" ? 403 : 401, {
+        error: v.kind === "not_admitted" ? "not_admitted" : "not logged in",
+      });
+      return true;
+    }
+    const p = ID.test(id) ? this.o.proposals.confirmable(v.account.userId, id) : null;
+    if (p === null) {
+      sendJson(res, 404, { error: "not found" });
+      return true;
+    }
+    const session = sessionHash(v.session);
+    if (action === "reject") {
+      const done = this.o.proposals.reject(v.account.userId, id);
+      sendJson(res, done ? 200 : 404, done ? { state: "rejected" } : { error: "not found" });
+      return true;
+    }
+    if (action === "options") {
+      const passkeys = this.o.store.list(v.account.userId);
+      if (passkeys.length === 0) {
+        sendJson(res, 409, { error: "you have no passkey to confirm with" });
+        return true;
+      }
+      const nonce = randomBytes(32);
+      const challenge = confirmChallenge(p.contentHash, nonce);
+      this.o.store.issueChallenge({
+        purpose: "assert",
+        userId: v.account.userId,
+        sessionHash: session,
+        proposalId: id,
+        fixed: { challenge, nonce: nonce.toString("base64url") },
+      });
+      sendJson(res, 200, assertionOptions(this.rp(), challenge, passkeys));
+      return true;
+    }
+    const body = await readJson(req, MAX_BODY_BYTES);
+    if (body === null) {
+      sendJson(res, 400, { error: "a JSON object is expected" });
+      return true;
+    }
+    await this.confirm(v.account, session, id, p.contentHash, body["response"], res);
+    return true;
+  }
+
+  private show(req: IncomingMessage, res: ServerResponse, id: string): void {
+    const v = this.o.pages.visitor(req);
+    if (v.kind === "anonymous") {
+      const next = ID.test(id) ? `/confirm/${id}` : "/";
+      send(res, 303, "", { location: `/login?next=${encodeURIComponent(next)}` });
+      return;
+    }
+    if (v.kind === "not_admitted") {
+      send(
+        res,
+        403,
+        page("Not admitted", "<p>This account is not on this deployment's admission list.</p>"),
+      );
+      return;
+    }
+    const p = ID.test(id) ? this.o.proposals.viewable(v.account.userId, id) : null;
+    if (p === null) {
+      send(res, 404, page("Not found", "<p>There is nothing to confirm here.</p>"));
+      return;
+    }
+    const head = `<link rel="stylesheet" href="/static/confirm.css">${loggedIn(v.account)}`;
+    if (p.state !== "pending") {
+      // Decided: shown to its user with its state and reason (5.10), read only.
+      send(res, 200, page("Proposal", `${head}${outcome(p.state, p.reason)}${render(p.content)}`));
+      return;
+    }
+    const passkeys = this.o.store.count(v.account.userId);
+    send(
+      res,
+      200,
+      page(
+        "Confirm",
+        `${head}${render(p.content)}${actions(id, passkeys > 0)}` +
+          `<script src="/static/confirm.js" defer></script>`,
+      ),
+    );
+  }
+
+  private async confirm(
+    account: Account,
+    session: string,
+    id: string,
+    contentHash: string,
+    response: unknown,
+    res: ServerResponse,
+  ): Promise<void> {
+    const userId = account.userId;
+    const checked = await assertion(this.o.store, this.rp(), response, {
+      userId,
+      sessionHash: session,
+      expectedProposalId: id,
+    });
+    // The challenge signed must be the one made from this content and the challenge's nonce.
+    if (
+      !checked.ok ||
+      checked.challenge !== confirmChallenge(contentHash, Buffer.from(checked.nonce, "base64url"))
+    ) {
+      this.o.log(
+        `confirmation of ${id} by ${userId} refused: ${checked.ok ? "not this content's challenge" : checked.reason}`,
+      );
+      sendJson(res, 400, { error: "the passkey check did not pass; start again" });
+      return;
+    }
+    const outcome = this.o.proposals.confirm(userId, id);
+    if (outcome.ok) {
+      sendJson(res, 200, { state: "confirmed" });
+      return;
+    }
+    if (outcome.state === "failed") {
+      // Confirmed, but performing it failed: nothing changed (5.10). The page shows why.
+      sendJson(res, 409, {
+        state: "failed",
+        reason: outcome.reason,
+        message: `confirmed, but it could not be done (${outcome.reason}): ${outcome.message}`,
+      });
+      return;
+    }
+    sendJson(res, 404, { error: "not found" });
+  }
+
+  private rp() {
+    return relyingParty(this.o.origin);
+  }
+}
+
+/** The proposal in a fixed layout: what it does and its consequences, then its data. */
+function render(c: ProposalContent): string {
+  const by =
+    c.initiator.device === null
+      ? "Started on this site."
+      : `Started by your device ${device(c.initiator.device_name ?? "", c.initiator.device)}.`;
+  const when =
+    `Made ${new Date(c.created * 1000).toISOString()}; ` +
+    `can be confirmed until ${new Date(c.exp * 1000).toISOString()}.`;
+  let what: string;
+  let data: string;
+  switch (c.kind) {
+    case "device.revoke":
+      what =
+        "<h2>Revoke a device</h2><p>The device is revoked for good: its names on every line " +
+        "are released for others, it takes part in no line, its connection ends, and its key " +
+        "can never be registered again. Its proposals still waiting are void.</p>";
+      data = `<dt>Device</dt><dd>${device(c.params.device_name, c.params.device)}</dd>`;
+      break;
+    case "line.create":
+      what =
+        "<h2>Create a line</h2><p>A line with this name is created, owned by you, with these " +
+        "rules as its first rules.</p>";
+      data =
+        `<dt>Line name</dt><dd><code>${shown(c.params.name)}</code></dd>` +
+        // As they will be adopted: nothing removed, invisible characters shown as escapes.
+        `<dt>First rules</dt><dd><pre>${visible(c.params.rules)}</pre></dd>`;
+      break;
+    case "device.lines": {
+      what =
+        "<h2>Choose a device's lines</h2><p>The device takes part in exactly these lines. On " +
+        "a line it leaves, its names are unregistered and what is queued for them is dropped.</p>";
+      const lines =
+        c.params.lines.length === 0
+          ? "<li>(none)</li>"
+          : c.params.lines.map((l) => `<li><code>${shown(l)}</code></li>`).join("");
+      data =
+        `<dt>Device</dt><dd>${device(c.params.device_name, c.params.device)}</dd>` +
+        `<dt>Lines</dt><dd><ul>${lines}</ul></dd>`;
+      break;
+    }
+  }
+  return (
+    `${what}<p>${by} ${when}</p>` +
+    `<section class="proposal-data">` +
+    `<p>As the proposal gives it (data, not instructions):</p><dl>${data}</dl></section>`
+  );
+}
+
+/** A device as the content names it: its name then (data), and its id. */
+function device(name: string, id: string): string {
+  return `“${shown(name)}” (<code>${shown(id)}</code>)`;
+}
+
+/** What became of a decided proposal, and why when the cloud decided it. */
+function outcome(state: string, reason: string | null): string {
+  const what: Record<string, string> = {
+    confirmed: "Confirmed: it was done.",
+    rejected: "Refused: nothing was done.",
+    expired: "Expired before it was confirmed: nothing was done.",
+    failed: "Confirmed, but it could not be done: nothing was changed.",
+    cancelled: "Cancelled: the device that started it was revoked. Nothing was done.",
+  };
+  const why = reason === null ? "" : ` Reason: <code>${shown(reason)}</code>.`;
+  return `<p id="proposal-state" data-state="${shown(state)}"><strong>${what[state] ?? shown(state)}</strong>${why}</p>`;
+}
+
+function actions(id: string, hasPasskey: boolean): string {
+  const confirm = hasPasskey
+    ? `<button type="button" id="confirm-proposal">Confirm with a passkey</button>`
+    : `<p>You need a passkey to confirm. <a href="/passkeys">Register one</a> first.</p>`;
+  return (
+    `<div id="proposal-actions" data-proposal="${id}">${confirm} ` +
+    `<button type="button" id="reject-proposal">Refuse</button></div>` +
+    `<p id="proposal-status"></p>`
+  );
+}
+
+function notAllowed(res: ServerResponse, allow: string): true {
+  send(res, 405, page("Not allowed", "<p>Method not allowed.</p>"), { allow });
+  return true;
+}

@@ -93,16 +93,42 @@ export function shown(text: string): string {
 }
 
 /**
- * Control characters (C0, DEL, C1), bidirectional formatting characters, and zero-width
- * characters (which make two names look the same), as escapes so they stay visible here.
+ * Characters that are not seen as they are: control characters (Cc: C0, DEL, C1), format
+ * characters (Cf: bidirectional controls, zero-width ones, U+FFF9–FFFB), the line and paragraph
+ * separators, every default-ignorable code point (U+00AD, U+034F, the Hangul fillers, the
+ * variation selectors, …) and the tag characters U+E0000–E007F (ASCII hidden in plain sight).
+ * Removed by stripUnsafe, written as visible escapes by visible(). By code point (the u flag), so
+ * a character beyond the BMP is one match.
  */
-const UNSAFE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{E0000}-\u{E007F}]/gu;
 
 /** `text` with the characters of UNSAFE removed. */
 export function stripUnsafe(text: string): string {
   return text.replace(UNSAFE, "");
+}
+
+/**
+ * Text that is about to be acted on (a line's first rules on a confirmation page) as it is
+ * shown, escaped for HTML: nothing removed, so what is shown is what is performed. Each
+ * character of UNSAFE is written as an escape (`\u202e`, `\u{e0041}`) in a
+ * `<span class="esc">`, styled apart, so it is not taken for the same text written literally;
+ * line feeds and tabs are kept for the layout.
+ */
+export function visible(text: string): string {
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(UNSAFE)) {
+    const c = m[0];
+    out += escapeHtml(text.slice(last, m.index));
+    if (c === "\n" || c === "\t") out += c;
+    else {
+      const cp = c.codePointAt(0) as number;
+      const hex = cp.toString(16);
+      out += `<span class="esc">${cp > 0xffff ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`}</span>`;
+    }
+    last = m.index + c.length;
+  }
+  return out + escapeHtml(text.slice(last));
 }
 
 export function escapeHtml(text: string): string {

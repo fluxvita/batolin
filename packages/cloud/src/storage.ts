@@ -276,6 +276,31 @@ const DEVICE_TOKENS = `
   ALTER TABLE devices ADD COLUMN last_renewed INTEGER;
 `;
 
+/**
+ * Proposals (5.1, 5.10): each operation a person confirms. `content` is the proposal object's
+ * RFC 8785 form, fixed at creation; the page and the execution use only it. `user_id` is who
+ * may confirm it; `initiator_device` the device that submitted it (null from the web).
+ * `reason` is set for `failed` (the error performing it met) and `cancelled` (initiator_revoked).
+ */
+const PROPOSALS = `
+  CREATE TABLE proposals (
+    id               TEXT PRIMARY KEY,
+    kind             TEXT NOT NULL,
+    content          TEXT NOT NULL,
+    user_id          TEXT NOT NULL REFERENCES users (id),
+    initiator_device TEXT REFERENCES devices (id),
+    created          INTEGER NOT NULL,
+    expires          INTEGER NOT NULL,
+    state            TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (state IN
+                       ('pending', 'confirmed', 'rejected', 'expired', 'failed', 'cancelled')),
+    reason           TEXT,
+    decided          INTEGER
+  ) STRICT;
+  CREATE INDEX proposals_by_device ON proposals (initiator_device, state);
+  CREATE INDEX proposals_pending ON proposals (state, expires);
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -283,6 +308,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   PASSKEYS,
   PASSKEY_RESETS,
   DEVICE_TOKENS,
+  PROPOSALS,
 ];
 
 /**

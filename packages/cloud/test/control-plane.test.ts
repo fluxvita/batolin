@@ -877,3 +877,91 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     assert.deepEqual(r.cp.statusGet(A2, { line: "team", seat: "dev" }), unknown());
   });
 });
+
+describe("confirmed operations in a caller's transaction (inTransaction)", () => {
+  // Fails if what the operations announce (events to devices, the relay's listeners, revocation
+  // listeners) goes out when the transaction is rolled back, or before it commits; or if a
+  // failure under attempt() keeps what it did or announces it.
+  it("announced only after the commit; nothing when rolled back", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" });
+    r.cp.createLine("alice", { name: "other", rules: JSON.stringify({ version: 1 }) });
+    const heard: string[] = [];
+    r.cp.onChange((line) => heard.push(`change:${line}`));
+    r.cp.onReleased((line) => heard.push(`released:${line}`));
+    r.cp.onRevoked((device) => heard.push(`revoked:${device}`));
+    r.events.length = 0;
+    // Rolled back as a whole: nothing changed, nothing heard.
+    assert.throws(
+      () =>
+        r.cp.inTransaction((ops) => {
+          ops.setDeviceLines("a2", ["other"]);
+          ops.revokeDevice("a1");
+          throw new ControlError("not_allowed", "the caller changed its mind");
+        }),
+      ControlError,
+    );
+    // Lengths, not deepEqual with []: that would narrow the arrays' types for what follows.
+    assert.equal(heard.length, 0, heard.join(", "));
+    assert.equal(r.events.length, 0);
+    assert.deepEqual(r.cp.linesOf("a2"), ["team"]);
+    const a1 = r.db().prepare("SELECT revoked_at FROM devices WHERE id = 'a1'").get() as {
+      revoked_at: string | null;
+    };
+    assert.equal(a1.revoked_at, null);
+    // Under attempt(): its part undone and silent, the rest of the transaction goes on.
+    let during: string[] = [];
+    r.cp.inTransaction((ops) => {
+      assert.throws(() =>
+        ops.attempt(() => {
+          ops.setDeviceLines("a2", ["other"]);
+          throw new ControlError("not_allowed", "this part fails");
+        }),
+      );
+      ops.revokeDevice("a1");
+      during = [...heard];
+    });
+    assert.deepEqual(during, [], "nothing heard before the commit");
+    assert.deepEqual(r.cp.linesOf("a2"), ["team"], "the attempt undone");
+    assert.deepEqual(heard, ["revoked:a1"], "only what committed is heard");
+    assert.ok(!r.events.some(([d, e]) => d === "a2" && e.event === "lines.changed"));
+    // A committed change is announced.
+    r.cp.inTransaction((ops) => ops.setDeviceLines("a2", ["other"]));
+    assert.ok(heard.includes("released:team") && heard.includes("change:team"));
+    assert.ok(r.events.some(([d, e]) => d === "a2" && e.event === "lines.changed"));
+  });
+
+  // Fails if, when SQLite has rolled the whole transaction back itself (a full disk), the
+  // savepoint's undo throws "no such savepoint" over the error that caused it.
+  it("attempt(): the original error when the transaction is already gone", (t) => {
+    const r = rig(t);
+    assert.throws(
+      () =>
+        r.cp.inTransaction((ops) =>
+          ops.attempt(() => {
+            r.db().exec("ROLLBACK"); // as SQLite does on SQLITE_FULL or an I/O error
+            throw new Error("database or disk is full");
+          }),
+        ),
+      /database or disk is full/,
+    );
+    assert.equal(r.db().isTransaction, false);
+  });
+
+  // Fails if a public method called inside a caller's transaction rolls back the caller's work
+  // instead of refusing to nest.
+  it("never nested: the caller's transaction is left alone", (t) => {
+    const r = rig(t);
+    r.cp.inTransaction(() => {
+      r.db().prepare("INSERT INTO users (id, created) VALUES ('carol', 'x')").run();
+      assert.throws(
+        () => r.cp.createLine("alice", { name: "nested", rules: JSON.stringify({ version: 1 }) }),
+        /cannot be nested/,
+      );
+      assert.ok(r.db().isTransaction, "still in the caller's transaction");
+    });
+    assert.ok(r.db().prepare("SELECT 1 FROM users WHERE id = 'carol'").get(), "committed");
+    assert.equal(r.db().prepare("SELECT 1 FROM lines WHERE name = 'nested'").get(), undefined);
+  });
+});

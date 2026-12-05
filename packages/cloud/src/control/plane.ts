@@ -21,6 +21,21 @@ import {
 } from "@batolin/protocol/rules.ts";
 import { ControlError } from "./errors.ts";
 
+/**
+ * The operations a confirmed proposal performs, inside ControlPlane.inTransaction: each only
+ * works on the database there; what it announces waits for the commit.
+ */
+export interface ConfirmedOps {
+  createLine(user: string, line: { name: string; rules: string }): void;
+  setDeviceLines(device: string, lines: string[]): void;
+  revokeDevice(device: string): void;
+  /**
+   * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
+   * nothing), the transaction goes on, and the error is thrown on.
+   */
+  attempt<T>(fn: () => T): T;
+}
+
 /** A device as the connection layer identified it. */
 export interface Caller {
   device: string;
@@ -239,6 +254,11 @@ export class ControlPlane implements ControlView {
   }
 
   // ---- what a confirmed proposal does ----
+  //
+  // Each operation has an inner part that only works on the database inside the caller's
+  // transaction and returns what to announce once it is committed (events to devices, the
+  // relay, listeners), and a public method that runs it in a transaction of its own. A
+  // confirmation runs its state change and the operation in one transaction (inTransaction).
 
   /**
    * `line.create`, confirmed (5.0, 5.10): a line named `name`, owned by `user`, with `rules` as
@@ -246,38 +266,7 @@ export class ControlPlane implements ControlView {
    * the deployment; `default` is every device's own and cannot be created here.
    */
   createLine(user: string, line: { name: string; rules: string }): void {
-    if (!isName(line.name)) throw new ControlError("bad_request", "the line name is not a name");
-    if (line.name === DEFAULT_LINE) {
-      throw new ControlError("not_allowed", "the default line is every device's own");
-    }
-    const validated = validateRules(line.rules, line.name, `${line.name}.json`);
-    if (validated.rules === null) {
-      throw new ControlError("bad_request", "the rules are not valid (4.15)", {
-        problems: validated.problems,
-      });
-    }
-    const beyond = firstRulesBeyond(line.rules);
-    if (beyond !== null) {
-      throw new ControlError(
-        "not_allowed",
-        `a line's first rules may only tighten: ${beyond} is not allowed yet (5.10)`,
-      );
-    }
-    const ts = this.ts();
-    this.tx(() => {
-      if (this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(user) === undefined) {
-        throw new ControlError("not_found", `no user ${user}`);
-      }
-      const taken = this.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(line.name);
-      // In use: whose is not said (5.10).
-      if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
-      this.db
-        .prepare("INSERT INTO lines (name, owner, version, created) VALUES (?, ?, 1, ?)")
-        .run(line.name, user, ts);
-      this.db
-        .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
-        .run(line.name, line.rules, ts);
-    });
+    this.inTransaction((ops) => ops.createLine(user, line));
   }
 
   /**
@@ -286,39 +275,7 @@ export class ControlPlane implements ControlView {
    * unregistered (5.0): their subscriptions go, and the relay is told.
    */
   setDeviceLines(device: string, lines: string[]): void {
-    const wanted = [...new Set(lines)];
-    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
-    let before: string[] = [];
-    let after: string[] = [];
-    this.tx(() => {
-      const d = this.device(device);
-      // A revoked device takes part in nothing again (its pending proposals are void, 5.10).
-      if (d.revoked) throw new ControlError("not_allowed", `the device ${d.name} is revoked`);
-      for (const line of wanted) {
-        const owner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
-          | { owner: string }
-          | undefined;
-        if (owner === undefined || owner.owner !== d.user) {
-          throw new ControlError("not_allowed", `the device's user does not own the line ${line}`);
-        }
-      }
-      before = this.linesOf(device);
-      const left = before.filter((l) => !wanted.includes(l));
-      this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
-      const put = this.db.prepare("INSERT INTO device_lines (device, line) VALUES (?, ?)");
-      for (const line of wanted) put.run(device, line);
-      for (const line of left) {
-        const names = this.releaseNames(line, device);
-        if (names.length > 0) released.push({ line, names, version: this.bump(line) });
-      }
-      after = this.linesOf(device);
-    });
-    for (const r of released) this.changed(r.line, r.version, r.names);
-    this.endFollowsOf(device, after, "not_joined");
-    // Told when they changed (5.10), not on every confirmation.
-    if (after.join("\n") !== before.join("\n")) {
-      this.deliver(device, { event: "lines.changed", lines: after });
-    }
+    this.inTransaction((ops) => ops.setDeviceLines(device, lines));
   }
 
   /**
@@ -327,28 +284,120 @@ export class ControlPlane implements ControlView {
    * line. Refusing it afterwards (renewal, a new registration) is authentication's.
    */
   revokeDevice(device: string): void {
-    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
-    this.tx(() => {
-      this.device(device);
-      // Every line it holds a name on, whether or not it still takes part in it.
-      const held = this.db
-        .prepare("SELECT DISTINCT line FROM names WHERE device = ? ORDER BY line")
-        .all(device) as { line: string }[];
-      for (const { line } of held) {
-        const names = this.releaseNames(line, device);
-        released.push({ line, names, version: this.bump(line) });
-      }
-      this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
-      // Revoked once: a second revocation keeps the first time.
-      this.db
-        .prepare("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-        .run(this.ts(), device);
-    });
-    for (const r of released) this.changed(r.line, r.version, r.names);
-    this.endFollowsOf(device, [], "revoked");
-    for (const l of [...this.revokeListeners]) {
-      this.guard(`a revoked listener (${device})`, () => l(device));
+    this.inTransaction((ops) => ops.revokeDevice(device));
+  }
+
+  /**
+   * Runs `fn` in one transaction (BEGIN IMMEDIATE) with the confirmed proposals' operations at
+   * hand, for a caller whose own writes must commit or roll back with them (a proposal's state
+   * change). What the operations announce is announced only after the commit; a throw rolls
+   * everything back and announces nothing.
+   */
+  inTransaction<T>(fn: (ops: ConfirmedOps) => T): T {
+    const after: (() => void)[] = [];
+    const ops: ConfirmedOps = {
+      createLine: (user, line) => after.push(this.createLineIn(user, line)),
+      setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
+      revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
+      attempt: (fn) => {
+        const mark = after.length;
+        this.db.exec("SAVEPOINT attempt");
+        try {
+          const out = fn();
+          this.db.exec("RELEASE attempt");
+          return out;
+        } catch (err) {
+          // SQLite rolls back the whole transaction itself on some errors (SQLITE_FULL, IOERR):
+          // there is no savepoint left then, and the original error is the one to throw.
+          if (this.db.isTransaction) {
+            this.db.exec("ROLLBACK TO attempt");
+            this.db.exec("RELEASE attempt");
+          }
+          after.length = mark;
+          throw err;
+        }
+      },
+    };
+    const out = this.tx(() => fn(ops));
+    for (const announce of after) announce();
+    return out;
+  }
+
+  private createLineIn(user: string, line: { name: string; rules: string }): () => void {
+    checkNewLine(line);
+    const ts = this.ts();
+    if (this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(user) === undefined) {
+      throw new ControlError("not_found", `no user ${user}`);
     }
+    const taken = this.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(line.name);
+    // In use: whose is not said (5.10).
+    if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
+    this.db
+      .prepare("INSERT INTO lines (name, owner, version, created) VALUES (?, ?, 1, ?)")
+      .run(line.name, user, ts);
+    this.db
+      .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
+      .run(line.name, line.rules, ts);
+    return () => {};
+  }
+
+  private setDeviceLinesIn(device: string, lines: string[]): () => void {
+    const wanted = [...new Set(lines)];
+    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
+    const d = this.device(device);
+    // A revoked device takes part in nothing again (its pending proposals are void, 5.10).
+    if (d.revoked) throw new ControlError("not_allowed", `the device ${d.name} is revoked`);
+    for (const line of wanted) {
+      const owner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+        | { owner: string }
+        | undefined;
+      if (owner === undefined || owner.owner !== d.user) {
+        throw new ControlError("not_allowed", `the device's user does not own the line ${line}`);
+      }
+    }
+    const before = this.linesOf(device);
+    const left = before.filter((l) => !wanted.includes(l));
+    this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
+    const put = this.db.prepare("INSERT INTO device_lines (device, line) VALUES (?, ?)");
+    for (const line of wanted) put.run(device, line);
+    for (const line of left) {
+      const names = this.releaseNames(line, device);
+      if (names.length > 0) released.push({ line, names, version: this.bump(line) });
+    }
+    const after = this.linesOf(device);
+    return () => {
+      for (const r of released) this.changed(r.line, r.version, r.names);
+      this.endFollowsOf(device, after, "not_joined");
+      // Told when they changed (5.10), not on every confirmation.
+      if (after.join("\n") !== before.join("\n")) {
+        this.deliver(device, { event: "lines.changed", lines: after });
+      }
+    };
+  }
+
+  private revokeDeviceIn(device: string): () => void {
+    const released: { line: string; names: ReleasedName[]; version: number }[] = [];
+    this.device(device);
+    // Every line it holds a name on, whether or not it still takes part in it.
+    const held = this.db
+      .prepare("SELECT DISTINCT line FROM names WHERE device = ? ORDER BY line")
+      .all(device) as { line: string }[];
+    for (const { line } of held) {
+      const names = this.releaseNames(line, device);
+      released.push({ line, names, version: this.bump(line) });
+    }
+    this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
+    // Revoked once: a second revocation keeps the first time.
+    this.db
+      .prepare("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(this.ts(), device);
+    return () => {
+      for (const r of released) this.changed(r.line, r.version, r.names);
+      this.endFollowsOf(device, [], "revoked");
+      for (const l of [...this.revokeListeners]) {
+        this.guard(`a revoked listener (${device})`, () => l(device));
+      }
+    };
   }
 
   /**
@@ -898,11 +947,14 @@ export class ControlPlane implements ControlView {
     }
   }
 
-  private tx(fn: () => void): void {
+  private tx<T>(fn: () => T): T {
+    // Never inside a caller's transaction: rolling back here would undo theirs.
+    if (this.db.isTransaction) throw new Error("a control plane transaction cannot be nested");
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      fn();
+      const out = fn();
       this.db.exec("COMMIT");
+      return out;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
@@ -911,6 +963,31 @@ export class ControlPlane implements ControlView {
 
   private ts(): string {
     return new Date(this.now()).toISOString();
+  }
+}
+
+/**
+ * Whether `line` may be created as far as it alone goes (5.0, 5.10 `line.create`): a name, not
+ * `default`, rules valid by 4.15 with only the keys that tighten. Throws ControlError
+ * (bad_request, not_allowed); whether the name is free is the database's to say.
+ */
+export function checkNewLine(line: { name: string; rules: string }): void {
+  if (!isName(line.name)) throw new ControlError("bad_request", "the line name is not a name");
+  if (line.name === DEFAULT_LINE) {
+    throw new ControlError("not_allowed", "the default line is every device's own");
+  }
+  const validated = validateRules(line.rules, line.name, `${line.name}.json`);
+  if (validated.rules === null) {
+    throw new ControlError("bad_request", "the rules are not valid (4.15)", {
+      problems: validated.problems,
+    });
+  }
+  const beyond = firstRulesBeyond(line.rules);
+  if (beyond !== null) {
+    throw new ControlError(
+      "not_allowed",
+      `a line's first rules may only tighten: ${beyond} is not allowed yet (5.10)`,
+    );
   }
 }
 

@@ -1,0 +1,706 @@
+// Proposals (5.1, 5.10): every operation a person must confirm. A proposal's content is the
+// object {v, proposal_id, kind, params, initiator, created, exp, origin} in its RFC 8785 form,
+// fixed when it is made; the confirmation page renders only it, and the execution uses only
+// it. It has no effect until confirmed with a passkey, and expires soon.
+//
+// Its state goes from pending once (5.10): to confirmed (confirmed and performed), rejected (the
+// person refused), expired, failed (confirmed, but performing it failed: all rolled back, the
+// reason the error's code) or cancelled (its initiating device revoked: initiator_revoked). Each
+// change is a single conditional UPDATE (WHERE state = 'pending'), and a confirmation changes
+// the state and performs the operation in one transaction (ControlPlane.inTransaction), so it is
+// performed at most once and only together with the change. A proposal whose initiating device
+// is revoked can no longer be confirmed from the moment the revocation commits (the UPDATE's
+// condition), and is then recorded as cancelled.
+//
+// Devices submit proposals over the control channel (proposal.submit): a JWS of type
+// batolin-proposal+jwt signed by the connection's device key. A device has at most 10 pending at
+// once, and decided proposals are kept 30 days: guardrails that bound what a session injected on
+// the device can pile up, not boundaries. Checks on the parameters at submission are guardrails
+// for the person's attention; the ones that hold are those made again when the operation is
+// performed.
+
+import { createHash, randomBytes } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { isName } from "@batolin/protocol/names.ts";
+import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
+import { ControlError } from "../control/errors.ts";
+import { type ConfirmedOps, checkNewLine } from "../control/plane.ts";
+import { rememberJti } from "../device/dpop.ts";
+import { canonicalize, JcsError } from "./jcs.ts";
+
+/** How long a proposal may be confirmed for, from when it is made (5.10: initial value 15 min). */
+export const PROPOSAL_MS = 15 * 60 * 1000;
+/** The longest a device's submission may be valid for (5.10: exp no later than iat + 15 min). */
+export const SUBMISSION_MAX_S = 15 * 60;
+/** How far ahead of the cloud's clock a submission's iat may be. */
+const SUBMISSION_SKEW_S = 60;
+/** The largest submission taken (a line's first rules fit easily). */
+const MAX_SUBMISSION_BYTES = 64 * 1024;
+/** The JWS type a submission must declare (5.10), so no other JWT the device signs is one. */
+export const SUBMISSION_TYP = "batolin-proposal+jwt";
+/**
+ * How many proposals a device may have pending at once (5.10: initial value 10). A guardrail:
+ * a session injected on the device can still fill it, and send links for people to confirm;
+ * the limit only bounds that.
+ */
+export const PENDING_PER_DEVICE = 10;
+/**
+ * How long a decided proposal is kept (5.10: initial value 30 days). A guardrail on storage,
+ * as above.
+ */
+export const DECIDED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const PROPOSAL_STATES = [
+  "pending",
+  "confirmed",
+  "rejected",
+  "expired",
+  "failed",
+  "cancelled",
+] as const;
+export type ProposalState = (typeof PROPOSAL_STATES)[number];
+
+/** The kinds made here, and the ones a device may submit (5.10's table). */
+export const PROPOSAL_KINDS = ["device.revoke", "line.create", "device.lines"] as const;
+export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
+const DEVICE_KINDS: readonly string[] = ["device.revoke", "line.create", "device.lines"];
+/** Kinds 5.10 lets a device submit that are not made here yet. */
+const LATER_DEVICE_KINDS: readonly string[] = ["join_key.issue"];
+
+/** A proposal as asked for: the parameters the initiator gives. */
+export type ProposalRequest =
+  | { kind: "device.revoke"; params: { device: string } }
+  | { kind: "line.create"; params: { name: string; rules: string } }
+  | { kind: "device.lines"; params: { device: string; lines: string[] } };
+
+/** The parameters as the content holds them: a target device's name as it was then (5.10). */
+export type ProposalParams =
+  | { kind: "device.revoke"; params: { device: string; device_name: string } }
+  | { kind: "line.create"; params: { name: string; rules: string } }
+  | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } };
+
+/** Who made a proposal: from the web, `device` and `device_name` are null (5.10). */
+export interface Initiator {
+  user: string;
+  device: string | null;
+  /** The device's name when the proposal was made. */
+  device_name: string | null;
+}
+
+/** The proposal object (5.10), as its content holds it. */
+export type ProposalContent = {
+  v: 1;
+  proposal_id: string;
+  initiator: Initiator;
+  created: number;
+  exp: number;
+  origin: string;
+} & ProposalParams;
+
+export interface StoredProposal {
+  id: string;
+  content: ProposalContent;
+  /** base64url SHA-256 of the content's UTF-8 bytes. */
+  contentHash: string;
+  userId: string;
+  initiatorDevice: string | null;
+  expires: number;
+  state: ProposalState;
+  reason: string | null;
+}
+
+/** A proposal's state as a device is told it: `reason` only for failed and cancelled. */
+export interface Decision {
+  state: ProposalState;
+  reason?: string;
+}
+
+/** The outcome of a person's confirmation. */
+export type Confirmation =
+  | { ok: true }
+  | { ok: false; state: "failed"; reason: string; message: string }
+  | { ok: false; state: "not_pending" };
+
+/** What carries out a confirmed proposal: the control plane. */
+export interface ProposalExecutor {
+  inTransaction<T>(fn: (ops: ConfirmedOps) => T): T;
+  onRevoked(listener: (device: string) => void): () => void;
+}
+
+export interface ProposalsOptions {
+  db: DatabaseSync;
+  /** The configured origin: the content's `origin`, submissions' `aud`, the page's address. */
+  origin: string;
+  control: ProposalExecutor;
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+type DecidedListener = (device: string, proposalId: string, decision: Decision) => void;
+
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest();
+
+/**
+ * The challenge a confirmation is made with (5.10):
+ * `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ SHA-256(content) ‖ nonce)`, base64url.
+ */
+export function confirmChallenge(contentHash: string, nonce: Uint8Array): string {
+  return sha256(
+    Buffer.concat([
+      Buffer.from("batolin-confirm-v1"),
+      Buffer.from([0]),
+      Buffer.from(contentHash, "base64url"),
+      nonce,
+    ]),
+  ).toString("base64url");
+}
+
+/** Cut short a transaction whose proposal turned out not to be pending. */
+class NotPending extends Error {}
+
+export class Proposals {
+  private readonly o: ProposalsOptions;
+  private readonly now: () => number;
+  private readonly log: (line: string) => void;
+  private readonly listeners = new Set<DecidedListener>();
+  private readonly stopRevoked: () => void;
+
+  constructor(options: ProposalsOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+    this.log = options.log ?? (() => {});
+    // Recorded once the revocation is committed; confirming was refused from that moment on.
+    this.stopRevoked = options.control.onRevoked((device) => this.voidFor(device));
+  }
+
+  close(): void {
+    this.stopRevoked();
+  }
+
+  /** The confirmation page's address. */
+  confirmUrl(proposalId: string): string {
+    return `${this.o.origin}/confirm/${proposalId}`;
+  }
+
+  /**
+   * Makes a proposal: its parameters checked, its content fixed. It can be confirmed for 15
+   * minutes from now, or until `notAfter` (Unix milliseconds) if that is earlier: a device's
+   * submission's own exp (5.10). Throws ControlError (bad_request, not_allowed, not_found,
+   * line_taken).
+   */
+  create(
+    p: ProposalRequest,
+    initiator: { user: string; device: string | null },
+    notAfter = Number.POSITIVE_INFINITY,
+  ): { proposal_id: string; confirm_url: string } {
+    return this.insert(this.prepare(p, initiator, notAfter), null);
+  }
+
+  /**
+   * proposal.submit (5.10): `jws` signed by the connection's device key (ES256, the key in its
+   * header; its thumbprint must be `device`), payload {kind, params, aud, iat, exp, jti}. Throws
+   * ControlError: bad_credential (the signature or the key), bad_request (the payload, a jti
+   * used before), not_allowed (a kind a device may not submit, parameters it may not ask for),
+   * not_found, line_taken.
+   */
+  async submitProposal(
+    device: string,
+    jws: unknown,
+  ): Promise<{ proposal_id: string; confirm_url: string }> {
+    if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
+      throw new ControlError("bad_request", "proposal is not a JWS of at most 64 KiB");
+    }
+    const now = this.now();
+    let payload: Record<string, unknown>;
+    let jwk: JWK;
+    let typ: unknown;
+    try {
+      const verified = await jwtVerify(jws, EmbeddedJWK, {
+        algorithms: ["ES256"],
+        typ: SUBMISSION_TYP,
+        currentDate: new Date(now),
+      });
+      payload = verified.payload as Record<string, unknown>;
+      jwk = verified.protectedHeader.jwk as JWK;
+      typ = verified.protectedHeader.typ;
+    } catch (err) {
+      const { code, claim } = err as { code?: string; claim?: string };
+      // A claim jose checks itself (exp, nbf) is the payload's; anything else, the header's typ
+      // among it, is the signature's (5.10: bad_credential).
+      if (
+        code === "ERR_JWT_EXPIRED" ||
+        (code === "ERR_JWT_CLAIM_VALIDATION_FAILED" && claim !== "typ")
+      ) {
+        throw new ControlError("bad_request", `the proposal's claims: ${(err as Error).message}`);
+      }
+      throw new ControlError("bad_credential", "the proposal's signature does not verify");
+    }
+    // jose compares typ loosely (any case, an application/ prefix); 5.10 says exactly this one.
+    if (typ !== SUBMISSION_TYP) {
+      throw new ControlError("bad_credential", "the proposal's typ is not batolin-proposal+jwt");
+    }
+    if (
+      jwk.kty !== "EC" ||
+      jwk.crv !== "P-256" ||
+      (await calculateJwkThumbprint(jwk, "sha256")) !== device
+    ) {
+      throw new ControlError("bad_credential", "the proposal is not signed by this device's key");
+    }
+    const { kind, params, aud, iat, exp, jti } = payload;
+    if (aud !== this.o.origin) {
+      throw new ControlError("bad_request", "the proposal's aud is not this cloud's address");
+    }
+    if (
+      typeof iat !== "number" ||
+      typeof exp !== "number" ||
+      !Number.isSafeInteger(iat) ||
+      !Number.isSafeInteger(exp) ||
+      exp - iat > SUBMISSION_MAX_S ||
+      iat > Math.floor(now / 1000) + SUBMISSION_SKEW_S
+    ) {
+      throw new ControlError("bad_request", "the proposal's iat and exp are not valid");
+    }
+    if (typeof jti !== "string" || jti.length < 16 || jti.length > 256) {
+      throw new ControlError("bad_request", "the proposal's jti is missing or malformed");
+    }
+    if (typeof kind !== "string" || !DEVICE_KINDS.includes(kind)) {
+      if (typeof kind === "string" && LATER_DEVICE_KINDS.includes(kind)) {
+        throw new ControlError("bad_request", `${kind} is not taken by this cloud yet`);
+      }
+      throw new ControlError("not_allowed", "a device may not submit this kind of proposal");
+    }
+    const standing = this.o.db
+      .prepare("SELECT user, revoked_at FROM devices WHERE id = ?")
+      .get(device) as { user: string; revoked_at: string | null } | undefined;
+    if (standing === undefined || standing.revoked_at !== null) {
+      throw new ControlError("bad_credential", "this device may not submit proposals");
+    }
+    // Confirmable no longer than the submission itself is valid (5.10). Made (checked and
+    // canonical) before its jti is spent: a submission refused for its content may come again.
+    const prepared = this.prepare(
+      { kind, params } as ProposalRequest,
+      { user: standing.user, device },
+      exp * 1000,
+    );
+    return this.insert(prepared, { jti, until: Math.max(exp * 1000, now + 1000) });
+  }
+
+  /**
+   * proposal.get (5.10): the state of a proposal the device submitted, with the reason when it
+   * failed or was cancelled; not_found otherwise.
+   */
+  proposalState(device: string, proposalId: unknown): Decision {
+    const r =
+      typeof proposalId === "string"
+        ? (this.o.db
+            .prepare(
+              "SELECT state, reason, expires FROM proposals WHERE id = ? AND initiator_device = ?",
+            )
+            .get(proposalId, device) as
+            | { state: ProposalState; reason: string | null; expires: number }
+            | undefined)
+        : undefined;
+    if (r === undefined) throw new ControlError("not_found", "no such proposal of this device");
+    if (r.state === "pending" && r.expires <= this.now()) return { state: "expired" };
+    return decision(r.state, r.reason);
+  }
+
+  /** Called with each decided proposal a device submitted (proposal.decided goes to it alone). */
+  onDecided(listener: DecidedListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** The proposal, whatever its state; null when there is none. */
+  get(proposalId: string): StoredProposal | null {
+    const r = this.o.db.prepare("SELECT * FROM proposals WHERE id = ?").get(proposalId) as
+      | Record<string, unknown>
+      | undefined;
+    if (r === undefined) return null;
+    return {
+      id: r["id"] as string,
+      content: JSON.parse(r["content"] as string) as ProposalContent,
+      // From the content itself, so what is confirmed is what is shown and performed.
+      contentHash: sha256(r["content"] as string).toString("base64url"),
+      userId: r["user_id"] as string,
+      initiatorDevice: (r["initiator_device"] as string | null) ?? null,
+      expires: r["expires"] as number,
+      state: r["state"] as ProposalState,
+      reason: (r["reason"] as string | null) ?? null,
+    };
+  }
+
+  /**
+   * The proposal if `userId` may act on it now (the page's options, confirm and refuse): theirs,
+   * pending, not expired, its initiating device not revoked. Null otherwise. What the page shows
+   * is viewable()'s.
+   */
+  confirmable(userId: string, proposalId: string): StoredProposal | null {
+    const p = this.get(proposalId);
+    if (p === null || p.userId !== userId || p.state !== "pending") return null;
+    if (p.expires <= this.now()) return null;
+    if (p.initiatorDevice !== null && this.revoked(p.initiatorDevice)) return null;
+    return p;
+  }
+
+  /**
+   * The proposal as its user may see it whatever its state (the page shows a decided one with
+   * its state and reason, 5.10), the state as it stands now: past its time it reads expired, its
+   * device revoked it reads cancelled. Null for anyone else.
+   */
+  viewable(userId: string, proposalId: string): StoredProposal | null {
+    const p = this.get(proposalId);
+    if (p === null || p.userId !== userId) return null;
+    if (p.state !== "pending") return p;
+    if (p.initiatorDevice !== null && this.revoked(p.initiatorDevice)) {
+      return { ...p, state: "cancelled", reason: "initiator_revoked" };
+    }
+    if (p.expires <= this.now()) return { ...p, state: "expired" };
+    return p;
+  }
+
+  /**
+   * Confirms the proposal (its passkey assertion already checked) and performs it, in one
+   * transaction. Performing it can still fail (the line name taken since, the device's user no
+   * longer owning a line): all is rolled back, and the proposal is failed with the error's code
+   * as its reason.
+   */
+  confirm(userId: string, proposalId: string): Confirmation {
+    const now = this.now();
+    const voided: string[] = [];
+    let initiator: string | null = null;
+    let failure: ControlError | null = null;
+    try {
+      this.o.control.inTransaction((ops) => {
+        const r = this.o.db
+          .prepare(
+            `UPDATE proposals SET state = 'confirmed', decided = ?1
+             WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
+               AND (initiator_device IS NULL OR EXISTS (
+                 SELECT 1 FROM devices d
+                 WHERE d.id = proposals.initiator_device AND d.revoked_at IS NULL))
+             RETURNING content, initiator_device`,
+          )
+          .get(now, proposalId, userId) as
+          | { content: string; initiator_device: string | null }
+          | undefined;
+        if (r === undefined) throw new NotPending();
+        initiator = r.initiator_device;
+        const content = JSON.parse(r.content) as ProposalContent;
+        try {
+          // Under a savepoint: a failure undoes the operation alone, and the proposal is
+          // recorded as failed in this same transaction (5.10).
+          ops.attempt(() => {
+            this.perform(content, ops);
+            if (content.kind === "device.revoke") {
+              // Its pending proposals are cancelled with the revocation, in this transaction.
+              voided.push(...this.voidPending(content.params.device, now));
+            }
+          });
+        } catch (err) {
+          if (!(err instanceof ControlError)) throw err;
+          failure = err;
+          this.o.db
+            .prepare("UPDATE proposals SET state = 'failed', reason = ? WHERE id = ?")
+            .run(err.code, proposalId);
+        }
+      });
+    } catch (err) {
+      if (err instanceof NotPending) return { ok: false, state: "not_pending" };
+      throw err;
+    }
+    const failed = failure as ControlError | null;
+    if (failed !== null) {
+      if (initiator !== null) {
+        this.decided(initiator, proposalId, { state: "failed", reason: failed.code });
+      }
+      this.log(`proposal ${proposalId} confirmed but failed: ${failed.code}: ${failed.message}`);
+      return { ok: false, state: "failed", reason: failed.code, message: failed.message };
+    }
+    if (initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
+    for (const v of voided) this.announceVoided(v);
+    return { ok: true };
+  }
+
+  /** A person's refusal on the page; false when it is not pending (or not theirs) any more. */
+  reject(userId: string, proposalId: string): boolean {
+    const r = this.o.db
+      .prepare(
+        `UPDATE proposals SET state = 'rejected', decided = ?1
+         WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
+         RETURNING initiator_device`,
+      )
+      .get(this.now(), proposalId, userId) as { initiator_device: string | null } | undefined;
+    if (r === undefined) return false;
+    if (r.initiator_device !== null) {
+      this.decided(r.initiator_device, proposalId, { state: "rejected" });
+    }
+    return true;
+  }
+
+  /**
+   * Records pending proposals past their time as expired, and tells their devices; removes
+   * decided proposals kept 30 days (a guardrail on storage, 5.10).
+   */
+  sweep(): void {
+    const now = this.now();
+    this.o.db
+      .prepare("DELETE FROM proposals WHERE state != 'pending' AND decided <= ?")
+      .run(now - DECIDED_KEEP_MS);
+    const rows = this.o.db
+      .prepare(
+        `UPDATE proposals SET state = 'expired', decided = ?1
+         WHERE state = 'pending' AND expires <= ?1 RETURNING id, initiator_device`,
+      )
+      .all(now) as { id: string; initiator_device: string | null }[];
+    for (const r of rows) {
+      if (r.initiator_device !== null) this.decided(r.initiator_device, r.id, { state: "expired" });
+    }
+  }
+
+  // ---- inside ----
+
+  /**
+   * A proposal checked and in its canonical form, not yet recorded. Text that is not valid
+   * Unicode (a lone surrogate in the rules, say) cannot be canonical: bad_request.
+   */
+  private prepare(
+    p: ProposalRequest,
+    by: { user: string; device: string | null },
+    notAfter: number,
+  ): {
+    id: string;
+    kind: string;
+    content: string;
+    initiator: Initiator;
+    now: number;
+    expires: number;
+  } {
+    const params = this.checkParams(p, by.user);
+    // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to.
+    const initiator: Initiator = {
+      user: by.user,
+      device: by.device,
+      device_name: by.device === null ? null : this.deviceName(by.device),
+    };
+    const now = this.now();
+    const expires = Math.min(now + PROPOSAL_MS, notAfter);
+    const id = randomBytes(16).toString("base64url");
+    let content: string;
+    try {
+      content = canonicalize({
+        v: 1,
+        proposal_id: id,
+        kind: p.kind,
+        params,
+        initiator,
+        created: Math.floor(now / 1000),
+        exp: Math.floor(expires / 1000),
+        origin: this.o.origin,
+      });
+    } catch (err) {
+      if (err instanceof JcsError) {
+        throw new ControlError(
+          "bad_request",
+          `the proposal is not valid JSON text: ${err.message}`,
+        );
+      }
+      throw err;
+    }
+    return { id, kind: p.kind, content, initiator, now, expires };
+  }
+
+  /**
+   * Records a prepared proposal. A device's: at most PENDING_PER_DEVICE pending (limit_reached),
+   * counted in the same transaction as the insert so concurrent submissions cannot pass it, and
+   * its submission's jti spent there too (only when it is taken).
+   */
+  private insert(
+    p: ReturnType<Proposals["prepare"]>,
+    submission: { jti: string; until: number } | null,
+  ): { proposal_id: string; confirm_url: string } {
+    const db = this.o.db;
+    const device = p.initiator.device;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (device !== null) {
+        const pending = db
+          .prepare(
+            `SELECT count(*) AS n FROM proposals
+             WHERE initiator_device = ? AND state = 'pending' AND expires > ?`,
+          )
+          .get(device, p.now) as { n: number };
+        if (pending.n >= PENDING_PER_DEVICE) {
+          throw new ControlError(
+            "limit_reached",
+            `a device may have ${PENDING_PER_DEVICE} proposals waiting at once`,
+          );
+        }
+      }
+      // Kept until it expires (5.10), so the same submission is not taken twice.
+      if (
+        submission !== null &&
+        device !== null &&
+        !rememberJti(db, device, `proposal:${submission.jti}`, submission.until)
+      ) {
+        throw new ControlError("bad_request", "this proposal was submitted already");
+      }
+      db.prepare(
+        `INSERT INTO proposals (id, kind, content, user_id, initiator_device, created, expires)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(p.id, p.kind, p.content, p.initiator.user, device, p.now, p.expires);
+      db.exec("COMMIT");
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
+    return { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
+  }
+
+  private perform(content: ProposalContent, ops: ConfirmedOps): void {
+    switch (content.kind) {
+      case "device.revoke":
+        ops.revokeDevice(content.params.device);
+        return;
+      case "line.create":
+        ops.createLine(content.initiator.user, content.params);
+        return;
+      case "device.lines":
+        ops.setDeviceLines(content.params.device, content.params.lines);
+        return;
+    }
+  }
+
+  /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */
+  private voidPending(device: string, now: number): string[] {
+    return (
+      this.o.db
+        .prepare(
+          `UPDATE proposals SET state = 'cancelled', reason = 'initiator_revoked', decided = ?
+           WHERE initiator_device = ? AND state = 'pending' RETURNING id`,
+        )
+        .all(now, device) as { id: string }[]
+    ).map((r) => r.id);
+  }
+
+  /** A revocation committed elsewhere: its device's pending proposals are recorded as void. */
+  private voidFor(device: string): void {
+    for (const id of this.voidPending(device, this.now())) this.announceVoided(id);
+  }
+
+  private announceVoided(proposalId: string): void {
+    const p = this.get(proposalId);
+    if (p?.initiatorDevice) {
+      this.decided(p.initiatorDevice, proposalId, {
+        state: "cancelled",
+        reason: "initiator_revoked",
+      });
+    }
+  }
+
+  private decided(device: string, proposalId: string, d: Decision): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l(device, proposalId, d);
+      } catch (err) {
+        this.log(`a proposal.decided listener failed: ${String(err)}`);
+      }
+    }
+  }
+
+  private revoked(device: string): boolean {
+    const r = this.o.db.prepare("SELECT revoked_at FROM devices WHERE id = ?").get(device) as
+      | { revoked_at: string | null }
+      | undefined;
+    return r === undefined || r.revoked_at !== null;
+  }
+
+  /**
+   * The parameters, checked for the kind and the initiating user: exactly the keys 5.10 lists,
+   * of their types; a device that is the user's and not revoked; a line name free and first
+   * rules that only tighten; lines the user owns. Returns them as the content holds them.
+   */
+  private checkParams(p: ProposalRequest, user: string): ProposalParams["params"] {
+    const params = p.params as unknown;
+    if (typeof params !== "object" || params === null || Array.isArray(params)) {
+      throw new ControlError("bad_request", "params is not an object");
+    }
+    const given = params as Record<string, unknown>;
+    const only = (keys: string[]) => {
+      const extra = Object.keys(given).filter((k) => !keys.includes(k));
+      if (extra.length > 0) throw new ControlError("bad_request", `unknown params: ${extra}`);
+      for (const k of keys) {
+        if (!(k in given)) throw new ControlError("bad_request", `params.${k} is missing`);
+      }
+    };
+    switch (p.kind) {
+      case "device.revoke": {
+        only(["device"]);
+        const name = this.usersDevice(given["device"], user);
+        return { device: given["device"] as string, device_name: name };
+      }
+      case "line.create": {
+        only(["name", "rules"]);
+        const { name, rules } = given;
+        if (typeof name !== "string" || typeof rules !== "string") {
+          throw new ControlError("bad_request", "params.name and params.rules are strings");
+        }
+        checkNewLine({ name, rules });
+        if (this.o.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(name) !== undefined) {
+          // In use: whose is not said (5.10).
+          throw new ControlError("line_taken", "the line name is in use");
+        }
+        return { name, rules };
+      }
+      case "device.lines": {
+        only(["device", "lines"]);
+        const name = this.usersDevice(given["device"], user);
+        const lines = given["lines"];
+        if (!Array.isArray(lines) || lines.some((l) => typeof l !== "string" || !isName(l))) {
+          throw new ControlError("bad_request", "params.lines is a list of line names");
+        }
+        const wanted = [...new Set(lines as string[])].sort();
+        for (const line of wanted) {
+          const r = this.o.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+            | { owner: string }
+            | undefined;
+          // Collaborators come with 6.1; until then a line the user owns.
+          if (r === undefined || r.owner !== user) {
+            throw new ControlError("not_allowed", `the user does not own the line ${line}`);
+          }
+        }
+        return { device: given["device"] as string, device_name: name, lines: wanted };
+      }
+      default:
+        throw new ControlError("bad_request", "unknown proposal kind");
+    }
+  }
+
+  /** The device, the user's and not revoked: its name now. */
+  private usersDevice(device: unknown, user: string): string {
+    if (typeof device !== "string") throw new ControlError("bad_request", "params.device");
+    const r = this.o.db
+      .prepare("SELECT user, name, revoked_at FROM devices WHERE id = ?")
+      .get(device) as { user: string; name: string; revoked_at: string | null } | undefined;
+    if (r === undefined || r.user !== user) {
+      throw new ControlError("not_found", "no such device of this user");
+    }
+    if (r.revoked_at !== null) throw new ControlError("not_allowed", "the device is revoked");
+    return r.name;
+  }
+
+  private deviceName(device: string): string {
+    const r = this.o.db.prepare("SELECT name FROM devices WHERE id = ?").get(device) as
+      | { name: string }
+      | undefined;
+    if (r === undefined) throw new ControlError("not_found", "no such device");
+    return r.name;
+  }
+}
+
+/** A state as told: the reason only with failed and cancelled (5.10). */
+function decision(state: ProposalState, reason: string | null): Decision {
+  return (state === "failed" || state === "cancelled") && reason !== null
+    ? { state, reason }
+    : { state };
+}
