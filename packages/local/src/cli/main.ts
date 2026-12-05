@@ -18,6 +18,7 @@ import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { capSet } from "./commands/cap.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
+import { deviceJoin } from "./commands/device-join.ts";
 import { doctor } from "./commands/doctor.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { lineLs } from "./commands/line.ts";
@@ -39,6 +40,7 @@ import { subAdd, subLs, subRm } from "./commands/sub.ts";
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
   capSet,
+  deviceJoin,
   deviceShow,
   deviceConnect,
   doctor,
