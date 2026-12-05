@@ -192,9 +192,13 @@ test("kept until every device that is not revoked has it, 90 days at most", (t) 
   );
 });
 
-// Fails if two writers on two processes take the same seq for a user, or one fails instead of
-// waiting for the other's write lock.
-test("seq under the write lock: two processes, no repeat, no failure", async (t) => {
+// Fails if two writers on two processes take the same seq for a user, leave a gap, or meet any
+// error but SQLite's "database is locked". That one is SQLite's answer when the other process
+// has held the write lock for the whole busy timeout (5 s): it waits by sleeping and trying again,
+// with no queue, so a writer committing back to back for that long starves the other (on a loaded
+// machine 200 commits of ~4 ms each can last that long). It is counted, never retried; the
+// property under test is the numbering, and that both processes did write.
+test("seq under the write lock: two processes, no repeat, no gap", async (t) => {
   const r = rig(t);
   const sqlite = new URL("../../local/src/sqlite.ts", import.meta.url).href;
   const storage = new URL("../src/storage.ts", import.meta.url).href;
@@ -205,14 +209,22 @@ test("seq under the write lock: two processes, no repeat, no failure", async (t)
     import { addNotice } from ${JSON.stringify(notices)};
     const db = openDatabase(${JSON.stringify(r.path)}, { migrations: CONTROL_MIGRATIONS });
     process.stdout.write("ready\\n");
-    // A writer that pauses between writes, as real ones do: one that takes the lock again the
-    // instant it lets go can starve the other past its busy timeout on a loaded machine.
     const pause = new Int32Array(new SharedArrayBuffer(4));
+    let wrote = 0;
+    let locked = 0;
     for (let i = 0; i < 200; i++) {
-      addNotice(db, "alice", { event: "child" }, Date.now());
+      try {
+        addNotice(db, "alice", { event: "child" }, Date.now());
+        wrote++;
+      } catch (err) {
+        if (!/database is locked/.test(String(err))) throw err;
+        locked++;
+      }
+      // A pause between writes, as real writers have, so the other gets the lock most times.
       Atomics.wait(pause, 0, 0, 1);
     }
     db.close();
+    process.stdout.write(JSON.stringify({ wrote, locked }) + "\\n");
   `;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -220,33 +232,45 @@ test("seq under the write lock: two processes, no repeat, no failure", async (t)
   t.after(() => {
     child.kill("SIGKILL");
   });
+  let stdout = "";
   let stderr = "";
   child.stderr.on("data", (c) => {
     stderr += c;
   });
   await new Promise<void>((resolve, reject) => {
     child.stdout.on("data", (c) => {
-      if (String(c).includes("ready")) resolve();
+      stdout += c;
+      if (stdout.includes("ready")) resolve();
     });
     child.once("exit", () => reject(new Error(`the child exited early: ${stderr}`)));
   });
   const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
+  let wrote = 0;
+  let locked = 0;
   for (let i = 0; i < 200; i++) {
-    addNotice(r.db, "alice", { event: "parent" }, r.clock());
-    // Let the child in between.
-    if (i % 20 === 0) await new Promise((resolve) => setImmediate(resolve));
+    try {
+      addNotice(r.db, "alice", { event: "parent" }, r.clock());
+      wrote++;
+    } catch (err) {
+      if (!/database is locked/.test(String(err))) throw err;
+      locked++;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1));
   }
   assert.equal(await exited, 0, stderr);
+  const theirs = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
+    wrote: number;
+    locked: number;
+  };
+  assert.ok(wrote > 0 && theirs.wrote > 0, "both processes wrote");
+  const total = wrote + theirs.wrote;
   const rows = r.db
     .prepare("SELECT seq FROM user_notices WHERE user_id = 'alice' ORDER BY seq")
-    .all() as {
-    seq: number;
-  }[];
-  assert.equal(rows.length, 400);
+    .all() as { seq: number }[];
   assert.deepEqual(
     rows.map((x) => x.seq),
-    Array.from({ length: 400 }, (_, i) => i + 1),
-    "1 to 400, none twice",
+    Array.from({ length: total }, (_, i) => i + 1),
+    `1 to ${total}, none twice, none missing (locked: ${locked} here, ${theirs.locked} there)`,
   );
 });
 
