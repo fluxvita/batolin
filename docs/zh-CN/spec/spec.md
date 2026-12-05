@@ -1567,6 +1567,10 @@ sequenceDiagram
 
 云端只在内存里记席位的状态，不持久化：云端重启后所有席位都是 `unknown`，等持有设备重连后按上面第 6 步重报，和 5.5 设备失联时一样。
 
+- 登记了而还没报过、或者云端重启之后的席位，状态对象是 `{line, seat, state: "unknown", since: null, instance: null, waiting_for: null, capabilities: null}`。持有设备失联（5.5 的宽限期过了）时，`state` 变成 `unknown`，`since` 是失联的时刻，其余字段清成 `null`。没登记的名字 `status.get` 回 `not_found`。
+- 席位被释放（注销、持有设备退出这条 line、持有设备被吊销）时，云端删掉它的状态；跟随它的 `status.follow` 先收到一次 `unknown`，再以 `released` 为原因结束（4.14 的 `end`）。
+- 跟随方的设备自己退出这条 line 时，它在这条 line 上的流以 `not_joined` 为原因结束；被吊销时整条连接以 `revoked` 结束。
+
 **控制通道**
 
 请求都在这条连接上。带 `line` 的请求要求设备参加了这条 line，否则回 `not_joined`（line 不存在也回这个，不泄露它存不存在）；并按规则检查（三处检查里云端的那一处，5.3）。设备看得到的范围按用户算（5.8、6.2）：一条 line 上别的用户的席位和来源，设备看不到它们的名字和状态，除非所有者放开（6.2）。
