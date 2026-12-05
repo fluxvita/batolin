@@ -1478,7 +1478,7 @@ sequenceDiagram
 
 - 设备第一次需要时生成一对 P-256 密钥（JWS 的 `ES256`），私钥以 JWK 存在 `<数据目录>/device-key.json`，只有属主能读写，按 4.2 打开，写到临时文件再改名。已经有了就不覆盖；文件格式或权限不对时不用它、也不自动重新生成（重新生成等于换了一台设备），`batolin doctor` 报告。要换密钥（例如怀疑泄露，8.2）用 `batolin device reset-key`：它先用旧密钥交一份吊销这台设备的提案（`device.revoke`）并打印确认地址，等人确认之后才删掉旧密钥、生成新的；之后用新密钥重新登记。确认之前旧密钥和旧记录照常有效，命令不继续，除非带 `--force`，那时大声警告旧设备还没吊销。顺序是先吊销旧的，再登记新的：旧记录占着的名字在吊销时才释放（见下面「设备被吊销之后」）。
 - 私钥明文存放，同一个操作系统用户之下是护栏，不是边界（8.1 前提 1）。
-- 设备的标识是公钥的 JWK 指纹（RFC 7638，SHA-256，base64url），控制面登记时记下。被吊销过的指纹不能再登记。`device_authorization` 遇到一个已经登记的指纹：这台设备离线超过上限（`reregister_required`）而批准的是同一个用户时，复活原来的记录，名字、参加的 line、中继队列都保留；其余情形（设备还有效、或者批准的是别的用户）一律拒绝，不转移归属。
+- 设备的标识是公钥的 JWK 指纹（RFC 7638，SHA-256，base64url），控制面登记时记下。被吊销过的指纹不能再登记。`device_authorization` 遇到一个已经登记的指纹：这台设备离线超过上限（`reregister_required`）而批准的是同一个用户时，复活原来的记录，名字、参加的 line、中继队列都保留；这台设备从没拿到过访问令牌（例如批准晚了、设备轮询到时码已经过期，或者令牌的回复丢了、命令行在确认和轮询之间崩溃）而批准的是同一个用户时，同样再走一遍批准，覆盖原来的记录；其余情形（设备拿到过令牌而且还有效、或者批准的是别的用户）一律拒绝，不转移归属。
 - 核对码：指纹那 32 字节用 Crockford base32 编码后的前 10 个字符，分成两组 5 个显示（例如 `Q3XW9-KTA4M`）。设备的命令行和批准页上都显示它，人比对两边一致才批准。比对靠人，是护栏。
 
 **令牌**
@@ -1490,7 +1490,7 @@ sequenceDiagram
 | `POST /oauth/device_authorization` | 设备码流程的第一步（RFC 8628）。参数：`client_id`（固定为 `batolin`）、`device_jwk`（设备公钥）、`device_name`（给人看的名字，最长 64 字节）。请求带 DPoP 证明，证明的公钥必须就是 `device_jwk`：没有私钥的人建不出显示别人核对码的待批记录。回 `device_code`、`user_code`、`verification_uri`、`verification_uri_complete`、`expires_in`（初值 600 秒）、`interval`（初值 5 秒）。 |
 | `POST /oauth/token` | 换令牌。三种 `grant_type`：设备码（`urn:ietf:params:oauth:grant-type:device_code`）；入网密钥（`urn:batolin:params:oauth:grant-type:join_key`，参数 `join_key`、`device_jwk`、`device_name`）；续期（`urn:ietf:params:oauth:grant-type:jwt-bearer`，参数 `assertion`：设备私钥签的 JWT，`iss`、`sub` 都是设备标识，`aud` 是这个端点，有效期不超过 60 秒，`jti` 只能用一次）。每次请求都带 DPoP 证明，证明的公钥必须就是这台设备的公钥。 |
 
-- `user_code` 是 8 个字符，取自 `BCDFGHJKLMNPQRSTVWXZ`，显示成 `XXXX-XXXX`，比对时忽略大小写和连字符。人在 `verification_uri` 上输入它，或者打开 `verification_uri_complete`：那个地址只预填码，用 `GET` 打开它不创建、不确认任何东西。输错用户码按用户、按网页会话、按来源地址分别计数，任何一项达到 5 次（初值）就锁定 15 分钟；`device_authorization` 按来源地址限速（初值每分钟 10 次）。这些是护栏。
+- `user_code` 是 8 个字符，取自 `BCDFGHJKLMNPQRSTVWXZ`，显示成 `XXXX-XXXX`，比对时忽略大小写和连字符。人在 `verification_uri` 上输入它，或者打开 `verification_uri_complete`：那个地址只预填码，用 `GET` 打开它不创建、不确认任何东西。输错用户码按用户、按网页会话、按来源地址分别计数，任何一项达到 5 次（初值）就锁定 15 分钟；`device_authorization` 按来源地址限速（初值每分钟 10 次），超出回 HTTP 429，带 `Retry-After`，响应体 `{"error": "temporarily_unavailable", "batolin_error": "limit_reached"}`（`slow_down` 只用于令牌端点，RFC 8628）。这些是护栏。
 - 换到的是访问令牌（`token_type` 为 `DPoP`），有效期初值 1 小时，不发刷新令牌：续期用设备私钥签的断言。控制面在续期时检查：设备没被吊销；设备的用户仍在准入名单里（不在时回 `not_admitted`）；离上次续期没超过离线上限（初值 90 天，5.1），超过了回 `reregister_required`，设备要重新走设备码流程。续期成功后，这台设备之前发出的访问令牌一并作废（已经用旧令牌认定的连接不受影响，到期前用 `auth.renew` 换上新的）；同一台设备每分钟最多续期 10 次（初值），超出回 `slow_down`，这是流量控制。回复里带 `device_id`（设备标识）和 `server_time`。`server_time` 在 5.10 里各处都是 Unix 毫秒的整数（`hello` 的回复、令牌端点和握手被拒的回复）。
 - DPoP 证明：`htm`、`htu` 对得上这次请求（`htu` 是不带查询串和片段的地址，scheme 和主机小写，省掉默认端口）；`iat` 和云端的时间差超过 60 秒拒绝，拒绝的回复里同样带 `server_time`（并有 HTTP `Date` 头），设备据此发现自己的时钟偏了，`batolin doctor` 报告。防重放表按（设备指纹，`jti`）记，至少保留 120 秒，证明和续期断言共用这张表。
 - 入网密钥（5.1）至少 256 位随机，只能用一次，有效期初值 1 小时，签发时可以绑定一个设备名。它**只显示在确认结果的网页上**，不经控制通道返回、也不进任何事件：否则用户任一设备上被注入的会话就能拿到它。云端只存它的哈希，比对用常数时间，兑换时原子地消耗。用它登记的设备归属签发它的用户，没有当面核对核对码，是护栏；登记之后给这个用户的其他设备推「某时用入网密钥登记了设备 X」（见下面 `device.added`）。
