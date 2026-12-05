@@ -1,0 +1,132 @@
+// The small set of web pages the cloud serves to people (5.1, 5.10 "人那一侧"): cookies, the
+// Origin check on requests that change state, the headers every page carries, and showing text
+// that comes from someone else as data.
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+/** The web session's cookie (5.10): `__Host-`, so only this host sets it, over https, at `/`. */
+export const SESSION_COOKIE = "__Host-batolin-session";
+/** The cookie a login sets before going to the provider; `state` is bound to it (5.10). */
+export const LOGIN_COOKIE = "__Host-batolin-login";
+
+export interface CookieOptions {
+  /** Seconds; 0 removes the cookie. */
+  maxAge: number;
+}
+
+/**
+ * A `Set-Cookie` value as 5.10 asks: HttpOnly, Secure, SameSite=Lax, Path=/ and no Domain (the
+ * `__Host-` prefix requires the last three). `value` is base64url, so nothing needs escaping.
+ */
+export function setCookie(name: string, value: string, options: CookieOptions): string {
+  if (!name.startsWith("__Host-")) throw new Error(`cookie ${name} must have the __Host- prefix`);
+  if (!/^[A-Za-z0-9_-]*$/.test(value)) throw new Error("a cookie value must be base64url");
+  return `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(options.maxAge))}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+/**
+ * The value of cookie `name` in the request, or null. A request carrying it twice gets null:
+ * which of two it would be is not something to guess.
+ */
+export function cookieOf(req: IncomingMessage, name: string): string | null {
+  const header = req.headers.cookie;
+  if (header === undefined) return null;
+  let found: string | null = null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    if (found !== null) return null;
+    found = part.slice(eq + 1).trim();
+  }
+  return found !== null && /^[A-Za-z0-9_-]+$/.test(found) ? found : null;
+}
+
+/**
+ * Whether a request that changes state comes from the cloud's own pages: its Origin header is
+ * exactly the configured origin (5.10). A request without one is refused.
+ */
+export function sameOrigin(req: IncomingMessage, origin: string): boolean {
+  return req.headers.origin === origin;
+}
+
+/** Headers every page and answer carries. */
+export function securityHeaders(): Record<string, string> {
+  return {
+    "cache-control": "no-store",
+    // No script; forms and links only to this origin; never in a frame.
+    "content-security-policy":
+      "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    // A login callback's address carries the authorization code: never sent on.
+    "referrer-policy": "no-referrer",
+    "cross-origin-opener-policy": "same-origin",
+    "strict-transport-security": "max-age=31536000",
+  };
+}
+
+/** Sends a page (or an empty answer) with the security headers and any extra ones. */
+export function send(
+  res: ServerResponse,
+  status: number,
+  body: string,
+  headers: Record<string, string | string[]> = {},
+): void {
+  res.writeHead(status, {
+    ...securityHeaders(),
+    "content-type": "text/html; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+    ...headers,
+  });
+  res.end(body);
+}
+
+/**
+ * Text from someone else (a device name, a line name, a provider's display name) as it is shown:
+ * control characters and characters that change the direction of writing removed (5.10), then
+ * escaped for HTML.
+ */
+export function shown(text: string): string {
+  return escapeHtml(stripUnsafe(text));
+}
+
+/**
+ * Control characters (C0, DEL, C1), bidirectional formatting characters, and zero-width
+ * characters (which make two names look the same), as escapes so they stay visible here.
+ */
+const UNSAFE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: removing them is the point
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/** `text` with the characters of UNSAFE removed. */
+export function stripUnsafe(text: string): string {
+  return text.replace(UNSAFE, "");
+}
+
+export function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/**
+ * Where to go after a login: a path on this origin only (`/…`, not `//…` or `/\\…`, which
+ * browsers take for another host), else `/`.
+ */
+export function localPath(value: string | null): string {
+  if (
+    value === null ||
+    !value.startsWith("/") ||
+    value.startsWith("//") ||
+    value.startsWith("/\\")
+  ) {
+    return "/";
+  }
+  // Only printable ASCII: it goes into a Location header as it is.
+  if (!/^[!-~]+$/.test(value) || value.includes("\\")) return "/";
+  return value;
+}

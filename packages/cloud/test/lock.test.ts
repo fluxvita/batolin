@@ -22,7 +22,14 @@ const quiet = { log: () => {} };
 async function prepared(t: T): Promise<CloudConfig & { dir: string }> {
   const parent = mkdtempSync(join(tmpdir(), "bl-cloud-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
-  const config = { dataDir: join(parent, "data"), host: "127.0.0.1", port: 0 };
+  const config = {
+    dataDir: join(parent, "data"),
+    host: "127.0.0.1",
+    port: 0,
+    origin: "https://batolin.example.com",
+    providers: [],
+    admission: null,
+  };
   const first = await startCloud(config, quiet);
   await first.close();
   return { ...config, dir: first.dataDir };

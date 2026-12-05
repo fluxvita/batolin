@@ -75,7 +75,48 @@ const CONTROL_PLANE = `
   ) STRICT;
 `;
 
-export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE];
+/**
+ * People's side (5.1, 5.10): each user's identity at its provider (one per user, never merged;
+ * the organisations it reported at the last login), web sessions (only the cookie's hash is
+ * kept), and logins in progress (`state` bound to a cookie, single use). `sessions_valid_after`
+ * voids a user's web sessions created before it (a passkey reset).
+ */
+const WEB_LOGIN = `
+  CREATE TABLE user_identities (
+    user_id        TEXT PRIMARY KEY REFERENCES users (id),
+    issuer         TEXT NOT NULL,
+    subject        TEXT NOT NULL,
+    provider       TEXT NOT NULL,
+    display_name   TEXT,
+    email          TEXT,
+    email_verified INTEGER NOT NULL,
+    orgs           TEXT NOT NULL,
+    last_login     INTEGER NOT NULL,
+    UNIQUE (issuer, subject)
+  ) STRICT;
+  ALTER TABLE users ADD COLUMN sessions_valid_after INTEGER;
+  CREATE TABLE web_sessions (
+    id_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX web_sessions_by_user ON web_sessions (user_id);
+  CREATE TABLE login_flows (
+    state_hash    TEXT PRIMARY KEY,
+    binding_hash  TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    pkce_verifier TEXT NOT NULL,
+    nonce         TEXT,
+    return_to     TEXT NOT NULL,
+    created       INTEGER NOT NULL,
+    expires       INTEGER NOT NULL,
+    used          INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+`;
+
+export const CONTROL_MIGRATIONS: readonly string[] = [CREATED, CONTROL_PLANE, WEB_LOGIN];
 export const RELAY_MIGRATIONS: readonly string[] = [CREATED];
 
 export interface CloudStores {

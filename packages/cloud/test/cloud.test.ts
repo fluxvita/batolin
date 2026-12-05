@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,7 +32,14 @@ const MAIN = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 function sandbox(t: { after: (fn: () => void) => void }): CloudConfig {
   const parent = mkdtempSync(join(tmpdir(), "bl-cloud-"));
   t.after(() => rmSync(parent, { recursive: true, force: true }));
-  return { dataDir: join(parent, "data"), host: "127.0.0.1", port: 0 };
+  return {
+    dataDir: join(parent, "data"),
+    host: "127.0.0.1",
+    port: 0,
+    origin: "https://batolin.example.com",
+    providers: [],
+    admission: null,
+  };
 }
 
 const quiet = { log: () => {} };
@@ -79,7 +86,10 @@ test("starts, answers the health check, and holds two databases set up as the lo
     assert.equal(health.status, 200);
     assert.deepEqual(Object.keys(health.body as object).sort(), ["ok", "pid", "token"]);
     assert.equal((health.body as { pid: number }).pid, process.pid);
-    assert.deepEqual(await get(cloud, "/"), { status: 404, body: { error: "not_found" } });
+    assert.deepEqual(await get(cloud, "/nothing-here"), {
+      status: 404,
+      body: { error: "not_found" },
+    });
     const addr = JSON.parse(readFileSync(join(cloud.dataDir, ADDR_FILE), "utf8"));
     assert.deepEqual(addr, {
       pid: process.pid,
@@ -109,6 +119,33 @@ test("starts, answers the health check, and holds two databases set up as the lo
   await again.close();
 });
 
+// Fails if a request line that is not an address makes the process throw (and exit) instead of
+// answering 400, or a JSON answer lacks the headers every answer carries.
+test("a malformed request is answered 400; the process goes on", async (t) => {
+  const config = sandbox(t);
+  const cloud = await startCloud(config, quiet);
+  try {
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = connect(cloud.port, "127.0.0.1", () => {
+        socket.write("GET http://[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+      });
+      let data = "";
+      socket.on("data", (c) => {
+        data += c;
+      });
+      socket.on("end", () => resolve(data));
+      socket.on("error", reject);
+    });
+    assert.match(answer, /^HTTP\/1\.1 400/);
+    const res = await fetch(`http://127.0.0.1:${cloud.port}/nothing-here`);
+    assert.equal(res.status, 404, "still serving");
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.match(res.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  } finally {
+    await cloud.close();
+  }
+});
+
 // Fails if a second cloud process on the same data directory is not refused, or if it touches
 // anything (the first one keeps serving).
 test("a second cloud process on the same data directory is refused", async (t) => {
@@ -126,6 +163,8 @@ test("a second cloud process on the same data directory is refused", async (t) =
         version: 1,
         data_dir: config.dataDir,
         listen: { host: "127.0.0.1", port: 0 },
+        origin: "https://batolin.example.com",
+        providers: [],
       }),
     );
     const second = runMain(t, file);
@@ -259,6 +298,8 @@ test("the command line: starts from its configuration file and stops on SIGTERM"
       version: 1,
       data_dir: config.dataDir,
       listen: { host: "127.0.0.1", port: 0 },
+      origin: "https://batolin.example.com",
+      providers: [],
     }),
   );
   const run = runMain(t, file);

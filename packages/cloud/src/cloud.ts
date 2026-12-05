@@ -11,8 +11,12 @@ import { join } from "node:path";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps } from "@batolin/local/src/files.ts";
 import { prepareHome } from "@batolin/local/src/home.ts";
 import { acquirePidLock, releasePidLock } from "@batolin/local/src/local/lock.ts";
+import { AdmissionList, admissionWarning } from "./admission.ts";
 import type { CloudConfig } from "./config.ts";
 import { type CloudStores, openStores } from "./storage.ts";
+import { Accounts } from "./web/accounts.ts";
+import { securityHeaders } from "./web/http.ts";
+import { Pages } from "./web/pages.ts";
 
 /** The health check's path. */
 export const HEALTH_PATH = "/healthz";
@@ -42,6 +46,13 @@ export interface Cloud {
 
 export interface CloudOptions {
   log?: (line: string) => void;
+  /**
+   * The configuration file `config` was read from: its admission list is looked at again on
+   * every check, so an edit takes effect at once (5.10). Without it the list stays as given.
+   */
+  configFile?: string;
+  /** The clock (tests). */
+  now?: () => number;
 }
 
 /**
@@ -69,7 +80,15 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     releasePidLock(lockPath);
     throw err;
   }
-  const server = createServer((req, res) => handle(req, res, token));
+  const warning = admissionWarning(config);
+  if (warning !== null) log(`warning: ${warning}`);
+  const pages = new Pages({
+    origin: config.origin,
+    accounts: new Accounts(stores.control, options.now),
+    admission: new AdmissionList(config, options.configFile ?? null, log),
+    log,
+  });
+  const server = createServer((req, res) => handle(req, res, token, pages));
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -115,10 +134,26 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   };
 }
 
-function handle(req: IncomingMessage, res: ServerResponse, token: string): void {
-  const path = new URL(req.url ?? "/", "http://localhost").pathname;
+function handle(req: IncomingMessage, res: ServerResponse, token: string, pages: Pages): void {
+  let path: string;
+  try {
+    path = new URL(req.url ?? "/", "http://localhost").pathname;
+  } catch {
+    // A request line that is not an address (GET http://[ HTTP/1.1): refused, never thrown.
+    reply(res, 400, { error: "bad_request" });
+    return;
+  }
   if (req.method === "GET" && path === HEALTH_PATH) {
     reply(res, 200, { ok: true, pid: process.pid, token });
+    return;
+  }
+  try {
+    if (pages.handle(req, res)) return;
+  } catch (err) {
+    // A database that failed, say: this request fails, the process goes on.
+    if (!res.headersSent) reply(res, 500, { error: "internal" });
+    else res.destroy();
+    process.stderr.write(`batolin-cloud: ${req.method} ${path}: ${String(err)}\n`);
     return;
   }
   reply(res, 404, { error: "not_found" });
@@ -127,9 +162,9 @@ function handle(req: IncomingMessage, res: ServerResponse, token: string): void 
 function reply(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
+    ...securityHeaders(),
     "content-type": "application/json",
     "content-length": Buffer.byteLength(text),
-    "cache-control": "no-store",
   });
   res.end(text);
 }

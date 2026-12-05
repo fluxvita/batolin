@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Cloud, startCloud } from "./cloud.ts";
-import { parseConfig } from "./config.ts";
+import { parseConfig, providerSecrets } from "./config.ts";
 
 const USAGE = "usage: batolin-cloud --config <path>";
 
@@ -24,7 +24,10 @@ async function main(): Promise<void> {
     } catch (err) {
       throw new Error(`cannot read ${file}: ${(err as NodeJS.ErrnoException).code ?? err}`);
     }
-    cloud = await startCloud(parseConfig(text, file));
+    const config = parseConfig(text, file);
+    // Each provider's client secret, from its environment variable; a missing one refuses.
+    providerSecrets(config, process.env);
+    cloud = await startCloud(config, { configFile: file });
   } catch (err) {
     process.stderr.write(`batolin-cloud: refusing to start: ${(err as Error).message}\n`);
     process.exitCode = 1;
