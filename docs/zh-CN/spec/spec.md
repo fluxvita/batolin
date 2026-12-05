@@ -836,7 +836,7 @@ flowchart LR
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
-| `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）或 `invalid`（4.15） | 4.13 |
+| `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）、`invalid`（4.15）或 `pending`（联网的 line 还没从云端拉到规则，按无效处理，5.0） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
 | `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的。另有必填的 `listed`：这一次成功列出的环境（`host_env` 的数组）；某个环境这次没列出来（例如宿主的命令超时），就不放进 `listed`，其余环境照常报 | — | 4.2 |
 | `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
@@ -1250,7 +1250,7 @@ flowchart LR
 - **离线时登记**：一个新名字的临时登记（`seat.register`）要控制面判它在 line 里唯一，离线时直接拒绝，回 `offline`，不排队：排队的话，这个名字离线期间收发的消息在被拒之后收不回来。本机配置里事先声明、控制面还没登记过的席位，连上之前不启动、不收消息（`launcher` 为 `not_registered`），连上后自动登记。已经登记过的席位和来源照缓存继续工作。
 - **哪些 line 联网**：line 的名字在一个部署里唯一，由建它的用户所有（6.1）。设备只把它的用户选了参加的 line 联网（5.1，要人确认）；其余的 line 照旧只在本机，规则以本机的规则文件为准。默认 line `default` 是每台设备自己的，不能在控制面里建，永远只在本机。
 - **建 line**：建 line 的提案里带这条 line 的第一份规则，确认后成为控制面里的权威版本；之后再改按 5.1「改规则」。
-- **第一次参加一条 line**：设备上本来就有同名的本机 line 时，本机的规则文件不上报、不再对它生效（规则改动要人确认，不能由设备自动上传）；本机配置里声明的席位和来源按上面「离线时登记」登记；本机的订阅作为订阅请求提交，被拒的给席位发系统通知；`batolin doctor` 指出本机规则文件与控制面规则的差异。
+- **第一次参加一条 line**：设备上本来就有同名的本机 line 时，本机的规则文件不上报、不再对它生效（规则改动要人确认，不能由设备自动上传）；本机配置里声明的席位和来源按上面「离线时登记」登记；本机的订阅作为订阅请求提交，被拒的给席位发系统通知；`batolin doctor` 指出本机规则文件与控制面规则的差异。设备参加了一条 line、还没从云端拉到它的规则时（刚参加、`sync.pull` 还没完成或失败了），这条 line 按规则无效处理（4.15），一切检查都拒绝，不退回本机的规则文件，也不按「不写时」的默认放行。
 - 发到 Thread 的消息由中继决定投给谁（5.3），即使订阅者就在本机。
 - 运行记录里的信封部分上报给控制面（5.8）。
 - 管理席位可以请求别的设备从它的模板生成席位（5.9）。这是唯一一处由设备之外触发本机启动的地方。
