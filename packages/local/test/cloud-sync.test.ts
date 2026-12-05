@@ -1,0 +1,602 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { ConnectionLost } from "../src/cloud/connection.ts";
+import {
+  CloudSync,
+  MAX_PULLING,
+  MAX_PULLS_FOR_CHANGES,
+  MAX_RESTARTS,
+  RETRY_FIRST_MS,
+  type SyncPort,
+} from "../src/cloud/sync.ts";
+import { Store } from "../src/local/store/store.ts";
+import { removeTree } from "./helpers.ts";
+
+// The cache of the cloud's lines (5.0, 5.5, 5.10): hello's lines, lines.changed, sync.changed,
+// paged sync.pull, snapshot_changed, not_joined, rules that cannot be read, ensureVersion.
+
+function open(t: TestContext): Store {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "blsync-")));
+  t.after(() => removeTree(dir));
+  const store = Store.open(join(dir, "local.db"));
+  t.after(() => store.close());
+  return store;
+}
+
+/** A name as the cloud gives it. */
+const nm = (name: string) => ({ kind: "seat" as const, name, device: "dev-1", holder: 1 });
+
+const RULES = { version: 1, seats: [{ match: [{ prefix: "w-" }], publish: { deny: ["t.x.>"] } }] };
+
+/** The cloud's side of sync.pull: a snapshot per line, as answer() gives, pages of `pageSize`. */
+class FakeCloud implements SyncPort {
+  pulls: Record<string, unknown>[] = [];
+  /** By line: version, rules, names, subscriptions. */
+  lines = new Map<
+    string,
+    { version: number; rules: unknown; names: unknown[]; subscriptions: unknown[] }
+  >();
+  pageSize = 100;
+  /** Errors to answer the next pulls with, in order. */
+  errors: string[] = [];
+  /** Called on each pull before answering (to change things meanwhile). */
+  during: (n: number) => void = () => {};
+
+  async request(op: string, params: Record<string, unknown> = {}) {
+    assert.equal(op, "sync.pull");
+    this.pulls.push(params);
+    // A sync looping on pulls fails the test instead of hanging it.
+    if (this.pulls.length > 200) throw new Error("looping");
+    this.during(this.pulls.length);
+    const error = this.errors.shift();
+    if (error !== undefined) return { id: "x", ok: false, error: { code: error, message: error } };
+    const [line] = params["lines"] as [string];
+    const l = this.lines.get(line);
+    if (l === undefined) return { id: "x", ok: false, error: { code: "not_joined", message: "" } };
+    const items = [
+      ...l.names.map((n) => ({ names: n })),
+      ...l.subscriptions.map((s) => ({ subscriptions: s })),
+    ];
+    const start = typeof params["next"] === "string" ? Number(params["next"]) : 0;
+    const slice = items.slice(start, start + this.pageSize);
+    const part: Record<string, unknown> = {
+      line,
+      version: l.version,
+      ...(start === 0 ? { retention_days: 14, rules: l.rules } : {}),
+      names: slice.flatMap((i) => ("names" in i ? [i.names] : [])),
+      subscriptions: slice.flatMap((i) => ("subscriptions" in i ? [i.subscriptions] : [])),
+    };
+    const more = start + this.pageSize < items.length;
+    return {
+      id: "x",
+      ok: true,
+      result: { snapshots: [part], ...(more ? { next: String(start + this.pageSize) } : {}) },
+    };
+  }
+}
+
+/** Timers that fire only when advanced (retries of refused lines). */
+function manualTimers() {
+  let now = 0;
+  let next = 1;
+  const due = new Map<number, { at: number; fn: () => void }>();
+  return {
+    timers: {
+      setTimeout(fn: () => void, ms: number) {
+        const id = next++;
+        due.set(id, { at: now + ms, fn });
+        return id;
+      },
+      clearTimeout(h: unknown) {
+        due.delete(h as number);
+      },
+    },
+    advance(ms: number) {
+      now += ms;
+      for (const [id, d] of [...due.entries()].sort((a, b) => a[1].at - b[1].at)) {
+        if (d.at > now) continue;
+        due.delete(id);
+        d.fn();
+      }
+    },
+    pending: () => due.size,
+  };
+}
+
+function rig(t: TestContext) {
+  const store = open(t);
+  const logs: string[] = [];
+  const clock = manualTimers();
+  const sync = new CloudSync({
+    lines: store.cloudLines,
+    log: (l) => logs.push(l),
+    timers: clock.timers,
+  });
+  const cloud = new FakeCloud();
+  return { store, sync, cloud, logs, cache: store.cloudLines, clock };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
+
+describe("hello", () => {
+  // Fails if hello's lines are not the ones taken part in, or each is not pulled whole and
+  // cached with its rules, names and subscriptions; or default is taken.
+  it("its lines taken part in, each pulled and cached; default ignored", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", {
+      version: 3,
+      rules: RULES,
+      names: [nm("a")],
+      subscriptions: [],
+    });
+    r.cloud.lines.set("dev", { version: 1, rules: { version: 1 }, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops", "dev", "default", "Bad Name"] });
+    assert.deepEqual(r.cache.joined(), ["dev", "ops"]);
+    const ops = r.cache.get("ops");
+    assert.equal(ops?.version, 3);
+    assert.equal(ops?.retentionDays, 14);
+    assert.deepEqual(JSON.parse(ops?.goodRulesText ?? "null"), RULES);
+    assert.deepEqual(ops?.names, [nm("a")]);
+    assert.equal(ops?.rulesProblem, null);
+    assert.equal(
+      r.logs.filter((l) => /names line default, which is only ever local/.test(l)).length,
+      1,
+    );
+    assert.equal(r.logs.filter((l) => /Bad Name, not a line name/.test(l)).length, 1);
+    assert.ok(
+      !r.cloud.pulls.some((p) => (p["lines"] as string[]).includes("default")),
+      "never pulled",
+    );
+    // A later hello without ops forgets it.
+    await r.sync.connected(r.cloud, { lines: ["dev"] });
+    assert.deepEqual(r.cache.joined(), ["dev"]);
+  });
+
+  // Fails if pages are not put together in order (rules from the first only), or the snapshot
+  // is written before the last page.
+  it("paged: the parts put together in order", async (t) => {
+    const r = rig(t);
+    const names = Array.from({ length: 7 }, (_, i) => nm(`n${i}`));
+    const subscriptions = [{ seat: "a", subject: "t.x", fallback: false }];
+    r.cloud.lines.set("ops", { version: 2, rules: RULES, names, subscriptions });
+    r.cloud.pageSize = 3;
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cloud.pulls.length, 3);
+    assert.deepEqual(r.cloud.pulls[1], { lines: ["ops"], next: "3" });
+    const ops = r.cache.get("ops");
+    assert.deepEqual(ops?.names, names);
+    assert.deepEqual(ops?.subscriptions, subscriptions);
+  });
+
+  // Fails if snapshot_changed does not start the pull again from the first page, or not_joined
+  // does not forget the line.
+  it("snapshot_changed: again from the first page; not_joined: forgotten", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.errors = ["snapshot_changed"];
+    await r.sync.connected(r.cloud, { lines: ["ops", "zz-gone"] });
+    assert.deepEqual(r.cloud.pulls[1], { lines: ["ops"] }, "from the first page");
+    assert.equal(r.cache.get("ops")?.version, 2);
+    assert.deepEqual(r.cache.joined(), ["ops"], "gone: not_joined, forgotten");
+  });
+
+  // Fails if pages of two versions are put together into one snapshot, or another line's part
+  // in a page is taken as this line's.
+  it("parts of two versions: not cached; another line's part: left out", async (t) => {
+    const r = rig(t);
+    const names = Array.from({ length: 4 }, (_, i) => nm(`n${i}`));
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names, subscriptions: [] });
+    r.cloud.pageSize = 2;
+    r.cloud.during = (n) => {
+      if (n === 2) r.cloud.lines.set("ops", { version: 2, rules: RULES, names, subscriptions: [] });
+    };
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.get("ops")?.version, null, "two versions: not cached");
+    assert.match(r.logs.join("\n"), /two versions/);
+
+    const mixed = rig(t);
+    mixed.cloud.lines.set("ops", {
+      version: 1,
+      rules: RULES,
+      names: [nm("a")],
+      subscriptions: [],
+    });
+    const plain = mixed.cloud.request.bind(mixed.cloud);
+    mixed.cloud.request = async (op, params) => {
+      const reply = await plain(op, params);
+      const result = reply["result"] as Record<string, unknown[]> | undefined;
+      result?.["snapshots"]?.push({
+        line: "other",
+        version: 9,
+        names: [nm("x")],
+        subscriptions: [],
+      });
+      return reply;
+    };
+    await mixed.sync.connected(mixed.cloud, { lines: ["ops"] });
+    assert.deepEqual(mixed.cache.get("ops")?.names, [nm("a")]);
+  });
+
+  // Fails if rules that cannot be read replace the last good ones, or the reason is not kept.
+  it("rules that cannot be read: the last good ones stay", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.cloud.lines.set("ops", { version: 2, rules: { version: 99 }, names: [], subscriptions: [] });
+    await r.sync.pull("ops");
+    const ops = r.cache.get("ops");
+    assert.equal(ops?.version, 2);
+    assert.deepEqual(JSON.parse(ops?.rulesText ?? "null"), { version: 99 });
+    assert.deepEqual(JSON.parse(ops?.goodRulesText ?? "null"), RULES);
+    assert.equal(ops?.goodVersion, 1);
+    assert.match(ops?.rulesProblem ?? "", /version/);
+    assert.match(r.logs.join("\n"), /cannot be read/);
+  });
+});
+
+describe("events", () => {
+  // Fails if sync.changed pulls for the version cached, or does not pull for another.
+  it("sync.changed: pulled only for another version", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.sync.event({ event: "sync.changed", line: "ops", version: 1 }), true);
+    await settle();
+    assert.equal(r.cloud.pulls.length, 1, "the same version: not pulled");
+    r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+    r.sync.event({ event: "sync.changed", line: "ops", version: 2 });
+    await settle();
+    assert.equal(r.cloud.pulls.length, 2);
+    assert.equal(r.cache.get("ops")?.version, 2);
+    r.sync.event({ event: "sync.changed", line: "other", version: 9 });
+    await settle();
+    assert.equal(r.cloud.pulls.length, 2, "a line not taken part in: nothing");
+  });
+
+  // Fails if a sync.changed seen during a pull, naming another version than the snapshot's,
+  // does not pull once more; or one that never matches pulls without end.
+  it("a change during a pull: pulled again; bounded", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.during = (n) => {
+      if (n === 1) {
+        r.sync.event({ event: "sync.changed", line: "ops", version: 2 });
+        r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+      }
+    };
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    await settle();
+    assert.equal(r.cache.get("ops")?.version, 2);
+    const before = r.cloud.pulls.length;
+    r.cloud.during = () => r.sync.event({ event: "sync.changed", line: "ops", version: 77 });
+    await r.sync.pull("ops");
+    await settle();
+    assert.ok(
+      r.cloud.pulls.length - before <= MAX_PULLS_FOR_CHANGES + 1,
+      `${r.cloud.pulls.length}`,
+    );
+    assert.match(r.logs.join("\n"), /keeps changing/);
+  });
+
+  // Fails if lines.changed does not pull the lines new to the list and forget the others.
+  it("lines.changed: new ones pulled, the others forgotten", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.lines.set("dev", { version: 5, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.sync.event({ event: "lines.changed", lines: ["dev"] }), true);
+    await settle();
+    assert.deepEqual(r.cache.joined(), ["dev"]);
+    assert.equal(r.cache.get("dev")?.version, 5);
+    assert.equal(r.sync.event({ event: "msg.deliver" }), false, "not the sync's");
+  });
+
+  // Fails if ensureVersion pulls when the version is cached, or more than once for a version.
+  it("ensureVersion: pulled when it differs, once per version", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    await r.sync.ensureVersion("ops", 1);
+    assert.equal(r.cloud.pulls.length, 1);
+    // The cloud is at 2 when the message says 3: pulled once for 3, not again.
+    r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.ensureVersion("ops", 3);
+    await r.sync.ensureVersion("ops", 3);
+    assert.equal(r.cloud.pulls.length, 2);
+    assert.equal(r.cache.get("ops")?.version, 2);
+  });
+
+  // Fails if two asks for the same line while one pull is going make two pulls at once instead
+  // of one more after.
+  it("one pull per line at a time; asked meanwhile, once more after", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    let inFlight = 0;
+    let most = 0;
+    const plain = r.cloud.request.bind(r.cloud);
+    r.cloud.request = async (op, params) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await settle();
+      inFlight--;
+      return plain(op, params);
+    };
+    const before = r.cloud.pulls.length;
+    // Asked again once the first pull's request is out: one more pull after it, not two.
+    const first = r.sync.pull("ops");
+    await new Promise((x) => setImmediate(x));
+    await Promise.all([first, r.sync.pull("ops"), r.sync.pull("ops")]);
+    assert.equal(most, 1);
+    assert.equal(r.cloud.pulls.length - before, 2);
+  });
+
+  // Fails if a line the cloud refuses to give (an error of its own) stops the other lines, or a
+  // connection gone mid-way does not stop the rest (the next hello pulls everything again).
+  it("one line refused: the others pulled; the connection gone: the rest left", async (t) => {
+    const r = rig(t);
+    for (const l of ["a", "b"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    r.cloud.errors = ["internal"];
+    await r.sync.connected(r.cloud, { lines: ["a", "b"] });
+    assert.equal(r.cache.get("a")?.version, null, "a refused");
+    assert.equal(r.cache.get("b")?.version, 1, "b still pulled");
+    const gone = rig(t);
+    for (const l of ["a", "b"]) {
+      gone.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    let calls = 0;
+    const plain = gone.cloud.request.bind(gone.cloud);
+    gone.cloud.request = async (op, params) => {
+      if (++calls === 1) throw new ConnectionLost("the connection went");
+      return plain(op, params);
+    };
+    await gone.sync.connected(gone.cloud, { lines: ["a", "b"] });
+    assert.equal(calls, 1, "b not tried on a connection gone");
+  });
+
+  // Fails if nothing is said when pulling without a connection, or a pull after disconnected()
+  // is made.
+  it("disconnected: no pulls", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.disconnected();
+    await assert.rejects(r.sync.pull("ops"), /not connected/);
+  });
+});
+
+describe("review: what the cloud gives is checked, nothing loops, nothing is lost", () => {
+  // 1. Fails if a sync.changed from before a pull still counts after it (an extra pull, and a
+  // false "keeps changing").
+  it("only what is said during a pull counts", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    // During the first pull the cloud moves to 2 and says so: the pull gets 2, all is well.
+    r.cloud.during = (n) => {
+      if (n !== 1) return;
+      r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+      r.sync.event({ event: "sync.changed", line: "ops", version: 2 });
+    };
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.get("ops")?.version, 2);
+    const before = r.cloud.pulls.length;
+    r.cloud.lines.set("ops", { version: 3, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.ensureVersion("ops", 3);
+    assert.equal(r.cloud.pulls.length - before, 1);
+    assert.doesNotMatch(r.logs.join("\n"), /keeps changing/);
+  });
+
+  // M4. Fails if a sync.changed naming an older version than the cache (v3 with v5 cached) is
+  // not pulled (versions are compared only for equality).
+  it("a version other than the cached one, older too, is pulled", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 5, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.event({ event: "sync.changed", line: "ops", version: 3 });
+    await settle();
+    assert.equal(r.cloud.pulls.length, 2);
+  });
+
+  // 2, 5. Fails if what the cloud gives is cached unchecked (retention, version, names,
+  // subscriptions), or a bad line stops the others.
+  it("a bad snapshot: not cached, the other lines still pulled", async (t) => {
+    const bads: [string, Record<string, unknown>][] = [
+      ["retention 1.5", { retention_days: 1.5 }],
+      ["retention -1", { retention_days: -1 }],
+      ["no version", { version: undefined }],
+      ["a version that is an object", { version: { v: 1 } }],
+      ["names not names", { names: [42, "x", null] }],
+      ["an empty name record", { names: [{}] }],
+      ["a subscription not one", { subscriptions: [{ seat: "a" }] }],
+      ["no rules in the first page", { rules: undefined }],
+    ];
+    for (const [what, over] of bads) {
+      const r = rig(t);
+      r.cloud.lines.set("bad", { version: 1, rules: RULES, names: [], subscriptions: [] });
+      r.cloud.lines.set("good", { version: 1, rules: RULES, names: [], subscriptions: [] });
+      const plain = r.cloud.request.bind(r.cloud);
+      r.cloud.request = async (op, params) => {
+        const reply = await plain(op, params);
+        const result = reply["result"] as { snapshots: Record<string, unknown>[] } | undefined;
+        const part = result?.snapshots[0];
+        if (part?.["line"] === "bad") {
+          for (const [k, v] of Object.entries(over)) {
+            if (v === undefined) delete part[k];
+            else part[k] = v;
+          }
+        }
+        return reply;
+      };
+      await r.sync.connected(r.cloud, { lines: ["bad", "good"] });
+      assert.equal(r.cache.get("bad")?.pulledAt, null, what);
+      assert.ok(
+        r.logs.some((l) => /bad_reply|sync.pull of bad:/.test(l)),
+        `${what}: a bad reply`,
+      );
+      assert.equal(r.cache.get("good")?.version, 1, `${what}: the others pulled`);
+    }
+  });
+
+  // 3. Fails if a `lines` that is not a list empties the cache.
+  it("lines not a list: the cache left as it is", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    await r.sync.connected(r.cloud, { lines: "ops" });
+    r.sync.event({ event: "lines.changed", lines: null });
+    assert.deepEqual(r.cache.joined(), ["ops"]);
+    assert.match(r.logs.join("\n"), /not a list/);
+  });
+
+  // 4. Fails if snapshot_changed without end, or a page named again, loops.
+  it("snapshot_changed without end, or a page named twice: given up", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.errors = Array.from({ length: 50 }, () => "snapshot_changed");
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cloud.pulls.length, MAX_RESTARTS + 1);
+    assert.equal(r.cache.get("ops")?.pulledAt, null);
+
+    const loop = rig(t);
+    loop.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    loop.cloud.request = async () => ({
+      id: "x",
+      ok: true,
+      result: { snapshots: [], next: "same" },
+    });
+    await loop.sync.connected(loop.cloud, { lines: ["ops"] });
+    assert.ok(loop.logs.some((l) => /a page named twice/.test(l)));
+  });
+
+  // 6. Fails if a pull from before a line was left and joined again forgets it (not_joined
+  // answered to the old pull).
+  it("left and joined again during a pull: kept, pulled again", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    let answered = false;
+    const plain = r.cloud.request.bind(r.cloud);
+    r.cloud.request = async (op, params) => {
+      if (!answered) {
+        answered = true;
+        r.sync.event({ event: "lines.changed", lines: [] });
+        r.sync.event({ event: "lines.changed", lines: ["ops"] });
+        return { id: "x", ok: false, error: { code: "not_joined", message: "" } };
+      }
+      return plain(op, params);
+    };
+    await r.sync.pull("ops");
+    await settle();
+    assert.deepEqual(r.cache.joined(), ["ops"]);
+    assert.equal(r.cache.get("ops")?.version, 1);
+  });
+
+  // Fails if more than MAX_PULLING lines are pulled at once.
+  it(`at most ${MAX_PULLING} lines at once`, async (t) => {
+    const r = rig(t);
+    const lines = Array.from({ length: 9 }, (_, i) => `l${i}`);
+    for (const l of lines)
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    let inFlight = 0;
+    let most = 0;
+    const plain = r.cloud.request.bind(r.cloud);
+    r.cloud.request = async (op, params) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await settle();
+      inFlight--;
+      return plain(op, params);
+    };
+    await r.sync.connected(r.cloud, { lines: [] });
+    r.sync.event({ event: "lines.changed", lines });
+    for (let i = 0; i < 20; i++) await settle();
+    assert.equal(r.cache.joined().filter((l) => r.cache.get(l)?.version === 1).length, 9);
+    assert.equal(most, MAX_PULLING);
+  });
+
+  // Fails if a line refused (limit_reached, internal) waits for the next event or hello rather
+  // than being tried again, backing off.
+  it("a refused line is tried again, backing off", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.errors = ["limit_reached", "internal"];
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.get("ops")?.pulledAt, null);
+    r.clock.advance(RETRY_FIRST_MS);
+    await settle();
+    assert.equal(r.cache.get("ops")?.pulledAt, null, "refused again");
+    r.clock.advance(RETRY_FIRST_MS);
+    await settle();
+    assert.equal(r.cache.get("ops")?.pulledAt, null, "not before 2 s the second time");
+    r.clock.advance(RETRY_FIRST_MS);
+    await settle();
+    assert.equal(r.cache.get("ops")?.version, 1);
+    // A retry pending when the connection goes is cancelled.
+    r.cloud.errors = ["internal"];
+    r.sync.event({ event: "sync.changed", line: "ops", version: 99 });
+    await settle();
+    assert.equal(r.clock.pending(), 1);
+    r.sync.disconnected();
+    assert.equal(r.clock.pending(), 0);
+  });
+
+  // Fails if an error of the store (not of the connection) stops the other lines.
+  it("a store error on one line: the others still pulled", async (t) => {
+    const r = rig(t);
+    for (const l of ["a", "b"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    const put = r.cache.put.bind(r.cache);
+    r.cache.put = (snapshot) => {
+      if (snapshot.line === "a") throw new Error("disk full");
+      return put(snapshot);
+    };
+    await r.sync.connected(r.cloud, { lines: ["a", "b"] });
+    assert.equal(r.cache.get("b")?.version, 1);
+    assert.match(r.logs.join("\n"), /disk full/);
+  });
+
+  // M9. Fails if the pulls of an older connection go on after a new hello.
+  it("a new hello: the older connection's pulls stop", async (t) => {
+    const r = rig(t);
+    for (const l of ["a", "b", "c"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    const second = new FakeCloud();
+    second.lines = r.cloud.lines;
+    let first = true;
+    const plain = r.cloud.request.bind(r.cloud);
+    r.cloud.request = async (op, params) => {
+      if (first) {
+        first = false;
+        void r.sync.connected(second, { lines: ["a", "b", "c"] });
+        await settle();
+      }
+      return plain(op, params);
+    };
+    await r.sync.connected(r.cloud, { lines: ["a", "b", "c"] });
+    assert.equal(r.cloud.pulls.length, 1, "the first connection stopped after its first pull");
+  });
+
+  // Fails if the cache of another cloud or device survives a claim, or the same one does not.
+  it("claim: another cloud's cache forgotten; clear: all forgotten", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    r.sync.claim("https://a.example", "dev-1");
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.claim("https://a.example", "dev-1");
+    assert.deepEqual(r.cache.joined(), ["ops"], "the same: kept");
+    r.sync.claim("https://b.example", "dev-1");
+    assert.deepEqual(r.cache.joined(), [], "another cloud: forgotten");
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.clear();
+    assert.deepEqual(r.cache.joined(), []);
+  });
+});

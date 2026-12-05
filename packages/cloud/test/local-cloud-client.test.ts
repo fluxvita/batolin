@@ -14,9 +14,11 @@ import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
 import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
+import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
 import { dial } from "@batolin/local/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@batolin/local/src/device-key.ts";
+import { Store } from "@batolin/local/src/local/store/store.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { verifyProof } from "../src/device/dpop.ts";
@@ -329,4 +331,50 @@ test("auth_expiring: renewed, auth.renew taken by the real cloud", async (t) => 
   assert.equal(conn.state, "connected", logs.join("\n"));
   assert.deepEqual(states, ["connecting", "connected"]);
   assert.doesNotMatch(logs.join("\n"), /auth.renew refused|token_expired/);
+});
+
+// Fails if the local side does not take the lines hello names, pull each whole into its store,
+// and pull again when the cloud says a line changed (here: a name registered).
+test("the cache of the cloud's lines: pulled at hello, again on sync.changed", async (t) => {
+  const r = await rig(t);
+  const rules = {
+    version: 1,
+    seats: [{ match: [{ prefix: "w-" }], publish: { deny: ["t.x.>"] } }],
+  };
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify(rules) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const store = Store.open(join(home, "local.db"));
+  t.after(() => store.close());
+  const sync = new CloudSync({ lines: store.cloudLines, log: () => {} });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    sync,
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  link.start();
+  await until(() => store.cloudLines.get("ops")?.version != null);
+  const first = store.cloudLines.get("ops");
+  assert.deepEqual(store.cloudLines.joined(), ["ops"]);
+  assert.deepEqual(JSON.parse(first?.goodRulesText ?? "null"), rules);
+  assert.deepEqual(first?.names, []);
+  r.cloud.control.nameRegister(
+    { device: r.key.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "w-1" },
+  );
+  await until(() => (store.cloudLines.get("ops")?.names.length ?? 0) === 1);
+  assert.notEqual(store.cloudLines.get("ops")?.version, first?.version);
 });

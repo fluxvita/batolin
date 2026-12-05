@@ -1,0 +1,489 @@
+// Keeping the cache of the cloud's lines (5.0, 5.5, 5.10 sync.pull, sync.changed,
+// lines.changed): which lines this device takes part in, and a whole snapshot of each, replaced
+// whole every time (5.5: pulling everything is the only way).
+//
+// - On hello: the lines taken part in are hello's `lines`; every one of them is pulled.
+// - lines.changed: the list is replaced; lines new to it are pulled, the others forgotten.
+// - sync.changed: the line is pulled unless its cached version is the one named (versions are
+//   compared only for equality). The last version named while a pull was going is compared
+//   with the snapshot's once it is done, and a different one pulls again (5.10).
+// - ensureVersion(line, version): before a message with that line_version is checked (5.10
+//   "中继队列"), the line is pulled if its version differs, at most once per version.
+// - A pull goes page by page (`next`), the line's parts put together in order (retention_days
+//   and rules only in its first); snapshot_changed starts it again from the first page, a few
+//   times at most; not_joined forgets the line (unless it was joined again meanwhile). The
+//   snapshot is checked at this boundary (its version, retention, names, subscriptions, sizes)
+//   and written in one statement once whole.
+// - Rules that cannot be read (a version this implementation does not read, 4.15) are kept as
+//   sent but not adopted: the last ones that could be read stay in effect, and the reason is
+//   logged.
+// - `default` is never a line on the cloud (5.0: it is each device's own, only ever local):
+//   named by the cloud, it is ignored and logged. A `lines` that is not a list is a bad reply:
+//   logged, the cache left as it is.
+// - A line the cloud refuses to give (limit_reached, internal, a bad reply) is tried again,
+//   backing off, while the connection lasts; a lost connection stops everything until the next
+//   hello, which pulls everything again.
+//
+// One pull per line at a time (asked again meanwhile, it pulls once more after), and at most
+// MAX_PULLING lines at a time.
+
+import { isName } from "@batolin/protocol/names.ts";
+import { validateRules } from "@batolin/protocol/rules.ts";
+import type { CachedName, CachedSubscription, CloudLines } from "../local/store/cloud-lines.ts";
+import { ConnectionLost } from "./connection.ts";
+
+/** What the sync needs of the connection (CloudConnection.request). */
+export interface SyncPort {
+  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+/** A sync.changed naming versions that never match the snapshot stops pulling after this. */
+export const MAX_PULLS_FOR_CHANGES = 3;
+/** snapshot_changed starts a pull again at most this many times. */
+export const MAX_RESTARTS = 5;
+/** The most pages one line's snapshot may take. */
+export const MAX_PAGES = 1000;
+/** The most names, and the most subscriptions, one line's snapshot may hold. */
+export const MAX_ITEMS = 100_000;
+/** The largest rules document taken (bytes of JSON). */
+export const MAX_RULES_BYTES = 1024 * 1024;
+/** The most lines pulled at the same time; the others wait their turn. */
+export const MAX_PULLING = 4;
+/** A refused line is tried again from this, doubling, up to the most. */
+export const RETRY_FIRST_MS = 1_000;
+export const RETRY_MAX_MS = 60_000;
+
+export interface SyncTimers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const REAL_TIMERS: SyncTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+  clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
+};
+
+export interface SyncOptions {
+  lines: CloudLines;
+  log(line: string): void;
+  timers?: SyncTimers;
+}
+
+/**
+ * A line the cloud would not give, or gave in a form not taken: a code of the cloud's, or
+ * bad_reply.
+ */
+export class PullRefused extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Something from the cloud, short enough for a log line. */
+function show(value: unknown): string {
+  const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
+export class CloudSync {
+  private readonly o: SyncOptions;
+  private readonly timers: SyncTimers;
+  private port: SyncPort | null = null;
+  /** Moves on with every connection and disconnection: work of an older one stops. */
+  private epoch = 0;
+  private readonly pulling = new Map<string, Promise<void>>();
+  private readonly again = new Set<string>();
+  /** The last version a sync.changed named during the line's current pull. */
+  private readonly changed = new Map<string, string>();
+  /** The version ensureVersion last pulled for, by line. */
+  private readonly ensured = new Map<string, string>();
+  /** Moves on each time a line is joined: a pull from before does not forget it. */
+  private readonly joinings = new Map<string, number>();
+  private slots = MAX_PULLING;
+  private readonly waiting: (() => void)[] = [];
+  private readonly retries = new Map<string, { timer: unknown; delay: number }>();
+
+  constructor(o: SyncOptions) {
+    this.o = o;
+    this.timers = o.timers ?? REAL_TIMERS;
+  }
+
+  /** A connection past hello: the lines it names are the ones taken part in; all are pulled. */
+  async connected(port: SyncPort, hello: Record<string, unknown>): Promise<void> {
+    this.newEpoch();
+    const epoch = this.epoch;
+    this.port = port;
+    const lines = this.lineNames(hello["lines"], "hello");
+    if (lines === null) return;
+    this.join(lines);
+    for (const line of this.o.lines.joined()) {
+      if (this.epoch !== epoch) return;
+      try {
+        await this.pull(line);
+      } catch (err) {
+        if (this.failed(line, err, epoch)) return;
+      }
+    }
+  }
+
+  /** The connection is gone: nothing is pulled until the next hello. */
+  disconnected(): void {
+    this.newEpoch();
+    this.port = null;
+  }
+
+  /** Forgets every line and their snapshots (cloud.json gone). */
+  clear(): void {
+    this.newEpoch();
+    this.o.lines.clear();
+    this.joinings.clear();
+  }
+
+  /**
+   * The cache is for this cloud and device from now on: what it held for another (cloud.json
+   * naming another cloud or device, also across restarts) is forgotten.
+   */
+  claim(origin: string, deviceId: string): void {
+    if (this.o.lines.claim(origin, deviceId)) {
+      this.newEpoch();
+      this.joinings.clear();
+    }
+  }
+
+  /** An event of the connection: true if it was the sync's (lines.changed, sync.changed). */
+  event(f: Record<string, unknown>): boolean {
+    if (f["event"] === "lines.changed") {
+      const lines = this.lineNames(f["lines"], "lines.changed");
+      if (lines === null) return true;
+      for (const line of this.join(lines)) this.background(line);
+      return true;
+    }
+    if (f["event"] === "sync.changed") {
+      const line = f["line"];
+      if (typeof line !== "string" || !this.o.lines.isJoined(line)) return true;
+      const version = JSON.stringify(f["version"]);
+      // A pull going compares its snapshot with this version once done (and pulls again).
+      if (this.pulling.has(line)) {
+        this.changed.set(line, version);
+        return true;
+      }
+      const cached = this.o.lines.get(line);
+      if (cached?.version !== null && JSON.stringify(cached?.version) === version) return true;
+      this.background(line);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Makes sure `line`'s cache is at `version` before a message checked by it (5.10: at most one
+   * pull per version). Resolves when done, also when the pull could not be made (the cache as
+   * it is is then what checks).
+   */
+  async ensureVersion(line: string, version: unknown): Promise<void> {
+    const v = JSON.stringify(version);
+    const cached = this.o.lines.get(line);
+    if (cached === null) return;
+    if (cached.version !== null && JSON.stringify(cached.version) === v) return;
+    if (this.ensured.get(line) === v) return;
+    this.ensured.set(line, v);
+    try {
+      await this.pull(line);
+    } catch (err) {
+      this.o.log(
+        `cloud: pulling ${line} for version ${show(version)} failed: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /** Pulls `line`; if a pull of it is going, once more after that one. */
+  pull(line: string): Promise<void> {
+    const running = this.pulling.get(line);
+    if (running !== undefined) {
+      this.again.add(line);
+      return running;
+    }
+    // Marked as pulling before anything is sent: an event the request leads to (synchronously,
+    // or before its answer) finds the pull going and does not start another.
+    let started!: () => void;
+    const gate = new Promise<void>((r) => {
+      started = r;
+    });
+    const done = (async () => {
+      await gate;
+      try {
+        do {
+          this.again.delete(line);
+          await this.pullFollowingChanges(line);
+        } while (this.again.has(line));
+      } finally {
+        // At once, not a microtask later: an event right after finds no pull going.
+        this.pulling.delete(line);
+      }
+    })();
+    this.pulling.set(line, done);
+    started();
+    return done;
+  }
+
+  private newEpoch(): void {
+    this.epoch++;
+    this.changed.clear();
+    this.ensured.clear();
+    for (const r of this.retries.values()) this.timers.clearTimeout(r.timer);
+    this.retries.clear();
+  }
+
+  /** Sets the lines taken part in; the ones new to it (joined now) are returned. */
+  private join(lines: string[]): string[] {
+    const { added, removed } = this.o.lines.setJoined(lines);
+    for (const line of removed) {
+      this.changed.delete(line);
+      this.ensured.delete(line);
+      const r = this.retries.get(line);
+      if (r !== undefined) this.timers.clearTimeout(r.timer);
+      this.retries.delete(line);
+    }
+    for (const line of added) this.joinings.set(line, (this.joinings.get(line) ?? 0) + 1);
+    return added;
+  }
+
+  private background(line: string): void {
+    const epoch = this.epoch;
+    this.pull(line).then(
+      () => this.retries.delete(line),
+      (err: unknown) => {
+        this.failed(line, err, epoch);
+      },
+    );
+  }
+
+  /**
+   * A pull of `line` failed: logged; a line the cloud refused is tried again later (backing
+   * off) on this connection. True when the connection is gone (stop pulling the rest).
+   */
+  private failed(line: string, err: unknown, epoch: number): boolean {
+    this.o.log(`cloud: pulling ${line} failed: ${(err as Error).message}`);
+    // Only a connection gone stops the rest; a refusal, a bad reply or a store error is this
+    // line's alone, tried again later.
+    if (err instanceof ConnectionLost || this.epoch !== epoch) return true;
+    const before = this.retries.get(line);
+    const delay = before === undefined ? RETRY_FIRST_MS : Math.min(before.delay * 2, RETRY_MAX_MS);
+    if (before !== undefined) this.timers.clearTimeout(before.timer);
+    const timer = this.timers.setTimeout(() => {
+      if (this.epoch === epoch && this.o.lines.isJoined(line)) this.background(line);
+    }, delay);
+    this.retries.set(line, { timer, delay });
+    return false;
+  }
+
+  /** One pull, again while a sync.changed seen during it names another version (bounded). */
+  private async pullFollowingChanges(line: string): Promise<void> {
+    for (let i = 0; i < MAX_PULLS_FOR_CHANGES; i++) {
+      // 5.10: only what is said while this pull goes counts.
+      this.changed.delete(line);
+      const version = await this.pullOnce(line);
+      if (version === null) return;
+      const seen = this.changed.get(line);
+      if (seen === undefined || seen === version) return;
+    }
+    this.o.log(`cloud: ${line} keeps changing; pulled ${MAX_PULLS_FOR_CHANGES} times`);
+  }
+
+  /** A turn among the lines pulled at the same time. */
+  private async slot(): Promise<() => void> {
+    if (this.slots > 0) this.slots--;
+    else await new Promise<void>((r) => this.waiting.push(r));
+    return () => {
+      const next = this.waiting.shift();
+      if (next !== undefined) next();
+      else this.slots++;
+    };
+  }
+
+  /** Pulls `line` whole and caches it; its version (JSON), or null if it was forgotten. */
+  private async pullOnce(line: string): Promise<string | null> {
+    const release = await this.slot();
+    try {
+      const epoch = this.epoch;
+      const joining = this.joinings.get(line);
+      for (let restarts = 0; ; restarts++) {
+        const port = this.port;
+        if (port === null || this.epoch !== epoch) throw new ConnectionLost("not connected");
+        const parts = await this.pages(port, line);
+        if (parts === "restart") {
+          if (restarts >= MAX_RESTARTS) {
+            throw new PullRefused("snapshot_changed", `${line} kept changing while paged`);
+          }
+          continue;
+        }
+        if (parts === "not_joined") {
+          // Joined again since this pull began: that joining's pull decides, not this one.
+          if (this.joinings.get(line) !== joining) {
+            this.again.add(line);
+            return null;
+          }
+          this.o.lines.remove(line);
+          this.o.log(`cloud: ${line} is not taken part in any more`);
+          return null;
+        }
+        if (this.joinings.get(line) !== joining) {
+          this.again.add(line);
+          return null;
+        }
+        return this.store(line, parts);
+      }
+    } finally {
+      release();
+    }
+  }
+
+  /** The parts of `line`'s snapshot, page by page. */
+  private async pages(
+    port: SyncPort,
+    line: string,
+  ): Promise<Record<string, unknown>[] | "restart" | "not_joined"> {
+    const parts: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    let next: string | undefined;
+    for (let page = 0; ; page++) {
+      if (page >= MAX_PAGES)
+        throw new PullRefused("bad_reply", `${line} takes over ${MAX_PAGES} pages`);
+      const reply = await port.request("sync.pull", {
+        lines: [line],
+        ...(next === undefined ? {} : { next }),
+      });
+      if (reply["ok"] !== true) {
+        const error = (reply["error"] ?? {}) as Record<string, unknown>;
+        const code = typeof error["code"] === "string" ? error["code"] : "unknown";
+        if (code === "snapshot_changed") return "restart";
+        if (code === "not_joined") return "not_joined";
+        throw new PullRefused(code, `sync.pull of ${line}: ${show(code)}`);
+      }
+      const result = (reply["result"] ?? {}) as Record<string, unknown>;
+      const snapshots = Array.isArray(result["snapshots"]) ? result["snapshots"] : [];
+      for (const s of snapshots) {
+        if (
+          s !== null &&
+          typeof s === "object" &&
+          (s as Record<string, unknown>)["line"] === line
+        ) {
+          parts.push(s as Record<string, unknown>);
+        }
+      }
+      if (typeof result["next"] !== "string") return parts;
+      next = result["next"];
+      if (seen.has(next)) throw new PullRefused("bad_reply", `${line}: a page named twice`);
+      seen.add(next);
+    }
+  }
+
+  /** Checks a line's parts, puts them together and caches them; the version (JSON). */
+  private store(line: string, parts: Record<string, unknown>[]): string {
+    const bad = (why: string) => new PullRefused("bad_reply", `sync.pull of ${line}: ${why}`);
+    const first = parts[0];
+    if (first === undefined || !("rules" in first)) throw bad("no snapshot with its rules");
+    const v = first["version"];
+    if (!((typeof v === "number" && Number.isFinite(v)) || typeof v === "string")) {
+      throw bad("no version, or not a number or string");
+    }
+    const version = JSON.stringify(v);
+    const retention = first["retention_days"];
+    if (typeof retention !== "number" || !Number.isSafeInteger(retention) || retention < 0) {
+      throw bad(`retention_days ${show(retention)} is not a whole number of days`);
+    }
+    const names: CachedName[] = [];
+    const subscriptions: CachedSubscription[] = [];
+    for (const p of parts) {
+      if (JSON.stringify(p["version"]) !== version) throw bad("parts of two versions");
+      for (const n of Array.isArray(p["names"]) ? p["names"] : []) names.push(checkName(n, bad));
+      for (const s of Array.isArray(p["subscriptions"]) ? p["subscriptions"] : []) {
+        subscriptions.push(checkSubscription(s, bad));
+      }
+      if (names.length > MAX_ITEMS || subscriptions.length > MAX_ITEMS) {
+        throw bad(`over ${MAX_ITEMS} names or subscriptions`);
+      }
+    }
+    const rulesText = JSON.stringify(first["rules"]) ?? "null";
+    if (Buffer.byteLength(rulesText) > MAX_RULES_BYTES) throw bad("rules too large");
+    const checked = validateRules(rulesText, line, `cloud:${line}`);
+    const error = checked.problems.find((p) => p.severity === "error");
+    const rulesProblem =
+      checked.rules === null ? `${error?.path || "/"}: ${error?.message ?? "not valid"}` : null;
+    if (rulesProblem !== null) {
+      this.o.log(
+        `cloud: the rules of ${line} cannot be read, the last good ones stay: ${show(rulesProblem)}`,
+      );
+    }
+    // Rules that cannot be read leave the last good ones in effect alongside this version's
+    // names and subscriptions: on purpose, they are the cloud's current ones whatever the rules.
+    this.o.lines.put({
+      line,
+      version: v,
+      retention_days: retention,
+      rulesText,
+      rulesProblem,
+      names,
+      subscriptions,
+    });
+    return version;
+  }
+
+  /** The line names in `value`, `default` and non-names left out (logged); null if not a list. */
+  private lineNames(value: unknown, where: string): string[] | null {
+    if (!Array.isArray(value)) {
+      this.o.log(`cloud: ${where} gives lines that are not a list (${show(value)}); ignored`);
+      return null;
+    }
+    const out: string[] = [];
+    for (const l of value) {
+      if (l === "default") {
+        this.o.log(`cloud: ${where} names line default, which is only ever local (5.0); ignored`);
+      } else if (!isName(l)) {
+        this.o.log(`cloud: ${where} names ${show(l)}, not a line name; ignored`);
+      } else {
+        out.push(l);
+      }
+    }
+    return out;
+  }
+}
+
+/** A name from the cloud (5.10 sync.pull `names`): exactly {kind, name, device, holder}. */
+function checkName(value: unknown, bad: (why: string) => Error): CachedName {
+  const o = value as Record<string, unknown> | null;
+  if (
+    o === null ||
+    typeof o !== "object" ||
+    (o["kind"] !== "seat" && o["kind"] !== "source") ||
+    !isName(o["name"]) ||
+    typeof o["device"] !== "string" ||
+    o["device"] === "" ||
+    o["device"].length > 256 ||
+    typeof o["holder"] !== "number" ||
+    !Number.isSafeInteger(o["holder"]) ||
+    o["holder"] < 0
+  ) {
+    throw bad(`a name that is not {kind, name, device, holder}: ${show(value)}`);
+  }
+  return { kind: o["kind"], name: o["name"], device: o["device"], holder: o["holder"] };
+}
+
+/** A subscription from the cloud (5.10 sync.pull `subscriptions`): {seat, subject, fallback}. */
+function checkSubscription(value: unknown, bad: (why: string) => Error): CachedSubscription {
+  const o = value as Record<string, unknown> | null;
+  if (
+    o === null ||
+    typeof o !== "object" ||
+    !isName(o["seat"]) ||
+    typeof o["subject"] !== "string" ||
+    o["subject"] === "" ||
+    Buffer.byteLength(o["subject"]) > 1024 ||
+    typeof o["fallback"] !== "boolean"
+  ) {
+    throw bad(`a subscription that is not {seat, subject, fallback}: ${show(value)}`);
+  }
+  return { seat: o["seat"], subject: o["subject"], fallback: o["fallback"] };
+}

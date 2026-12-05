@@ -1,0 +1,206 @@
+// The store's cache of the cloud's lines (migration CLOUD_LINES; 5.0, 5.5, 5.10 sync.pull):
+// which lines this device takes part in, and the snapshot of each it last pulled. The cloud's
+// copy is the authority; this one is what the device works by while it cannot reach the cloud.
+
+import type { DatabaseSync } from "node:sqlite";
+
+/** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
+export interface CachedName {
+  kind: "seat" | "source";
+  name: string;
+  device: string;
+  holder: number;
+}
+/** A subscription (5.10 sync.pull `subscriptions`), as checked when pulled. */
+export interface CachedSubscription {
+  seat: string;
+  subject: string;
+  fallback: boolean;
+}
+
+/** A line's snapshot as pulled whole (its pages put together). */
+export interface PulledSnapshot {
+  line: string;
+  /** The cloud's version, compared only for equality. */
+  version: unknown;
+  retention_days: number;
+  /** The rules as text (the 4.15 document the cloud sent, as JSON). */
+  rulesText: string;
+  /** Whether those rules can be read (null), or why not: they are then not adopted (4.15). */
+  rulesProblem: string | null;
+  names: CachedName[];
+  subscriptions: CachedSubscription[];
+}
+
+/** A line taken part in, with what was last pulled of it (null fields: not pulled yet). */
+export interface CachedLine {
+  line: string;
+  version: unknown | null;
+  retentionDays: number | null;
+  /** The latest rules the cloud sent. */
+  rulesText: string | null;
+  /** The latest rules that could be read, and their version: what is in effect. */
+  goodRulesText: string | null;
+  goodVersion: unknown | null;
+  /** Why the latest rules could not be read; null when they could. */
+  rulesProblem: string | null;
+  names: CachedName[];
+  subscriptions: CachedSubscription[];
+  /** When it was last pulled (Unix ms), or null. */
+  pulledAt: number | null;
+}
+
+interface Row {
+  line: string;
+  version: string | null;
+  retention_days: number | null;
+  rules_text: string | null;
+  good_rules_text: string | null;
+  good_version: string | null;
+  rules_problem: string | null;
+  names: string;
+  subscriptions: string;
+  pulled_at: number | null;
+}
+
+export class CloudLines {
+  private readonly db: DatabaseSync;
+  private readonly now: () => number;
+
+  constructor(db: DatabaseSync, now: () => number) {
+    this.db = db;
+    this.now = now;
+  }
+
+  /** The lines taken part in, sorted. */
+  joined(): string[] {
+    const rows = this.db.prepare("SELECT line FROM cloud_lines ORDER BY line").all() as {
+      line: string;
+    }[];
+    return rows.map((r) => r.line);
+  }
+
+  /** Whether `line` is taken part in. */
+  isJoined(line: string): boolean {
+    return this.db.prepare("SELECT 1 FROM cloud_lines WHERE line = ?").get(line) !== undefined;
+  }
+
+  /**
+   * Sets the lines taken part in (hello's `lines`, lines.changed): the others' rows go, new ones
+   * get an empty row. Returns the lines added and removed.
+   */
+  setJoined(lines: readonly string[]): { added: string[]; removed: string[] } {
+    const before = new Set(this.joined());
+    const after = new Set(lines);
+    const added = [...after].filter((l) => !before.has(l)).sort();
+    const removed = [...before].filter((l) => !after.has(l)).sort();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
+      for (const l of removed) del.run(l);
+      const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
+      for (const l of added) ins.run(l);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return { added, removed };
+  }
+
+  /** Forgets every line, and whose cache it was. */
+  clear(): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec("DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner;");
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * Makes the cache this cloud's and device's: if it was another's, everything in it is
+   * forgotten first. True when something was forgotten.
+   */
+  claim(origin: string, deviceId: string): boolean {
+    const owner = this.db
+      .prepare("SELECT origin, device_id FROM cloud_cache_owner WHERE id = 1")
+      .get() as { origin: string; device_id: string } | undefined;
+    if (owner?.origin === origin && owner.device_id === deviceId) return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.exec("DELETE FROM cloud_lines");
+      this.db
+        .prepare(
+          `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id`,
+        )
+        .run(origin, deviceId);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return owner !== undefined;
+  }
+
+  /** Forgets `line` (not taken part in any more). */
+  remove(line: string): void {
+    this.db.prepare("DELETE FROM cloud_lines WHERE line = ?").run(line);
+  }
+
+  /** What is cached of `line`, or null when it is not taken part in. */
+  get(line: string): CachedLine | null {
+    const r = this.db.prepare("SELECT * FROM cloud_lines WHERE line = ?").get(line) as
+      | Row
+      | undefined;
+    if (r === undefined) return null;
+    return {
+      line: r.line,
+      version: r.version === null ? null : JSON.parse(r.version),
+      retentionDays: r.retention_days,
+      rulesText: r.rules_text,
+      goodRulesText: r.good_rules_text,
+      goodVersion: r.good_version === null ? null : JSON.parse(r.good_version),
+      rulesProblem: r.rules_problem,
+      names: JSON.parse(r.names) as CachedName[],
+      subscriptions: JSON.parse(r.subscriptions) as CachedSubscription[],
+      pulledAt: r.pulled_at,
+    };
+  }
+
+  /**
+   * Replaces the snapshot of `s.line` with what was pulled, in one statement. Rules that cannot
+   * be read leave the last ones that could in effect (4.15). Ignored (false) when the line is
+   * not taken part in any more.
+   */
+  put(s: PulledSnapshot): boolean {
+    const version = JSON.stringify(s.version);
+    const good = s.rulesProblem === null;
+    const result = this.db
+      .prepare(
+        `UPDATE cloud_lines SET version = ?, retention_days = ?, rules_text = ?,
+           good_rules_text = CASE WHEN ? THEN ? ELSE good_rules_text END,
+           good_version = CASE WHEN ? THEN ? ELSE good_version END,
+           rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?
+         WHERE line = ?`,
+      )
+      .run(
+        version,
+        s.retention_days,
+        s.rulesText,
+        good ? 1 : 0,
+        s.rulesText,
+        good ? 1 : 0,
+        version,
+        s.rulesProblem,
+        JSON.stringify(s.names),
+        JSON.stringify(s.subscriptions),
+        this.now(),
+        s.line,
+      );
+    return Number(result.changes) > 0;
+  }
+}

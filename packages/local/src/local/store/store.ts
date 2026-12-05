@@ -2,6 +2,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
+import { CloudLines } from "./cloud-lines.ts";
 import { Identities } from "./identities.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
@@ -95,6 +96,8 @@ export class Store {
   readonly messaging: Messaging;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
+  /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
+  readonly cloudLines: CloudLines;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -118,6 +121,7 @@ export class Store {
     this.launcher = new LauncherRecords(db);
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
+    this.cloudLines = new CloudLines(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {

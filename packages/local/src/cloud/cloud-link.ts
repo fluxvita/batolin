@@ -26,6 +26,7 @@ import {
   type ConnectionTimers,
   REAL_TIMERS,
 } from "./connection.ts";
+import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
 import { type DialOptions, dial } from "./websocket.ts";
 
@@ -59,6 +60,8 @@ export interface LinkParams {
   file: CloudFile;
   version: string;
   log(line: string): void;
+  /** Keeps the cache of the cloud's lines from hello and the events (sync.ts). */
+  sync?: CloudSync;
 }
 
 export interface CloudLinkOptions {
@@ -74,6 +77,8 @@ export interface CloudLinkOptions {
   /** The machine's addresses as one string; a change is a network change. */
   addresses?: () => string;
   makeLink?: (p: LinkParams) => Link;
+  /** Given each connection's hello and events (the cache of the cloud's lines). */
+  sync?: CloudSync;
 }
 
 /**
@@ -91,20 +96,31 @@ export function realLink(
     ...(reach === undefined ? {} : { fetch: reach.fetch }),
   });
   const connect = reach?.connect;
-  return new CloudConnection({
+  const sync = p.sync;
+  const conn: CloudConnection = new CloudConnection({
     key: p.key,
     address,
     version: p.version,
     renew: () => tokens.renew(),
     dial,
     ...(connect === undefined ? {} : { connect }),
-    // The relay queue's position, sync and events come with the steps that use them.
+    // The relay queue's position comes with the step that keeps it.
     queue: () => null,
-    onHello: () => {},
-    onEvent: () => {},
-    onState: (state) => p.log(`cloud: ${state}`),
+    onHello: (reply) => {
+      sync
+        ?.connected(conn, reply)
+        .catch((err: Error) => p.log(`cloud: sync failed: ${err.message}`));
+    },
+    onEvent: (f) => {
+      sync?.event(f);
+    },
+    onState: (state) => {
+      if (state !== "connected") sync?.disconnected();
+      p.log(`cloud: ${state}`);
+    },
     log: p.log,
   });
+  return conn;
 }
 
 /** The machine's non-internal addresses; "" when they cannot be read (a restricted sandbox). */
@@ -242,12 +258,20 @@ export class CloudLink {
     }
     cur?.link.stop();
     this.current = null;
-    if (wanted === null) return false;
+    if (wanted === null) {
+      // cloud.json gone: what was cached of that cloud's lines goes too. (Refused for now is not
+      // gone: a chmod may mend it.)
+      if (this.lastRead === "absent") this.o.sync?.clear();
+      return false;
+    }
+    // The cache is this cloud's and device's from now on (another's is forgotten).
+    this.o.sync?.claim(wanted.file.origin, wanted.file.device_id);
     const link = (this.o.makeLink ?? realLink)({
       key: wanted.key,
       file: wanted.file,
       version: this.o.version,
       log: this.o.log,
+      ...(this.o.sync === undefined ? {} : { sync: this.o.sync }),
     });
     this.current = { file: wanted.file, link };
     this.o.log(`cloud: joined to ${wanted.file.origin} as ${wanted.file.device_id}; connecting`);

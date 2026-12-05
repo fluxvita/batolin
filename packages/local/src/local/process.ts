@@ -2,6 +2,7 @@ import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from 
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { CloudLink } from "../cloud/cloud-link.ts";
+import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -806,7 +807,9 @@ export function localParts(
   });
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, shared);
   adapters.setLauncher(launcher);
-  const cloud = new CloudLink({ home: paths.home, version: VERSION, log });
+  // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events.
+  const sync = new CloudSync({ lines: store.cloudLines, log });
+  const cloud = new CloudLink({ home: paths.home, version: VERSION, log, sync });
   return { ...fileParts(stores), launcher, adapters, cloud, ...shared };
 }
 

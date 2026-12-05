@@ -322,6 +322,32 @@ const INSTANCE_HOST_ERROR = `
   ALTER TABLE instances ADD COLUMN host_error TEXT;
 `;
 
+// The lines this device takes part in on the cloud and the snapshot of each it last pulled
+// (5.0, 5.5, 5.10 sync.pull): a row per line taken part in, its snapshot fields null until the
+// first pull. `version` is the cloud's, kept as JSON text (compared only for equality).
+// `rules_text` is the latest rules the cloud sent; `good_rules_text` the latest that could be
+// read (a version this implementation does not read is not adopted, 4.15), with its version.
+const CLOUD_LINES = `
+  CREATE TABLE cloud_lines (
+    line            TEXT PRIMARY KEY,
+    version         TEXT,
+    retention_days  INTEGER,
+    rules_text      TEXT,
+    good_rules_text TEXT,
+    good_version    TEXT,
+    rules_problem   TEXT,
+    names           TEXT NOT NULL DEFAULT '[]',
+    subscriptions   TEXT NOT NULL DEFAULT '[]',
+    pulled_at       INTEGER
+  ) STRICT;
+  -- Whose cache it is: the cloud and the device cloud.json named when it was kept.
+  CREATE TABLE cloud_cache_owner (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    origin    TEXT NOT NULL,
+    device_id TEXT NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -451,6 +477,7 @@ export const MIGRATIONS: readonly string[] = [
   WAKES,
   MESSAGE_SIG,
   INSTANCE_HOST_ERROR,
+  CLOUD_LINES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

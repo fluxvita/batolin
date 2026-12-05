@@ -430,3 +430,38 @@ describe("the cloud link", () => {
     assert.ok(readFileSync(join(r.sb.home, CLOUD_FILE), "utf8").includes(FILE.origin));
   });
 });
+
+// Fails if cloud.json going does not forget the cache of the cloud's lines, or a cloud.json
+// (again or another) is connected to without making the cache that cloud's and device's.
+it("cloud.json gone: the cache cleared; a cloud.json: the cache claimed for it", (t) => {
+  const sb = new Sandbox(t);
+  const c = clock();
+  const calls: string[] = [];
+  const sync = {
+    clear: () => calls.push("clear"),
+    claim: (origin: string, device: string) => calls.push(`claim ${origin} ${device}`),
+  };
+  const link = new CloudLink({
+    home: sb.home,
+    version: "0.0.0-test",
+    log: () => {},
+    now: c.now,
+    timers: c.timers,
+    addresses: () => "",
+    makeLink: (p) => new FakeLink(p),
+    sync: sync as never,
+  });
+  t.after(() => link.stop());
+  link.start();
+  assert.deepEqual(calls, ["clear"], "no cloud.json at start: whatever was cached goes");
+  const id = deviceKey(sb.home).thumbprint;
+  writeCloudFile(sb.home, { ...FILE, device_id: id });
+  c.advance(CHECK_MS);
+  assert.deepEqual(calls.at(-1), `claim ${FILE.origin} ${id}`);
+  chmodSync(join(sb.home, CLOUD_FILE), 0o644);
+  c.advance(CHECK_MS);
+  assert.notEqual(calls.at(-1), "clear", "refused is not gone");
+  unlinkSync(join(sb.home, CLOUD_FILE));
+  c.advance(CHECK_MS);
+  assert.equal(calls.at(-1), "clear");
+});
