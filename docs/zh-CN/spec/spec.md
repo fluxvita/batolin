@@ -1573,7 +1573,7 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, retention_days, rules, names, subscriptions}`。`retention_days` 是这条 line 在中继的保留期限；`rules` 是 4.15 格式的规则；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`subscriptions` 是订阅表里这个用户看得到的部分。一帧装不下时按帧的上限分页，带 `next`；`next` 固定了快照的版本，翻页期间版本变了，云端回 `snapshot_changed`，设备从头重拉。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
+| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, retention_days, rules, names, subscriptions}`。`retention_days` 是这条 line 在中继的保留期限；`rules` 是 4.15 格式的规则；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`subscriptions` 是订阅表里这个用户看得到的部分。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
 | `sync.ready` | — | —。见上面「重连之后的顺序」 |
 | `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed` |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
