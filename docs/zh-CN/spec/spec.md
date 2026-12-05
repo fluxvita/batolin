@@ -1522,7 +1522,7 @@ sequenceDiagram
 - 通行密钥用 WebAuthn，依赖方标识是云端的域名。
   - 登记：WebAuthn 的 `user.id` 是用户在云端的随机标识，不是个人信息；要求用户验证（`userVerification: required`）；核对 `clientDataJSON.type` 是 `webauthn.create`、挑战和 `origin` 精确匹配、`rpIdHash`、UP 和 UV 标志都在；只接受 `ES256` 和 `RS256` 的公钥；凭据的标识在整个部署里唯一；用 `excludeCredentials` 避免同一把登记两次。按认证器的型号限制（5.1）靠 attestation 里的 AAGUID：没有验证 attestation 时它是自报的，这项限制是护栏。页面显示这把通行密钥会不会同步（BE、BS 标志）：同步到同一台电脑上的正是 5.1「不是边界」的情形。
   - 验证：`clientDataJSON.type` 是 `webauthn.get`；挑战、`origin` 精确匹配；`rpIdHash` 是依赖方标识的哈希；UP、UV 标志都在；签名对得上登记时的公钥；签名计数为 0 表示认证器不支持计数，不比较，不为 0 而倒退了拒绝这次确认，并通知这个用户的所有设备（`passkey.counter_regressed`）。
-- **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device}`（在网页上发起的，`device` 为 `null`），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。`exp` 是 `created` 加 15 分钟（初值），网页上发起的和设备交的一样；设备交的提案另取它 JWS 里的 `exp` 和这个两者较早的；`device.approve` 取它那个设备码的过期时刻（`expires_in`）。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
+- **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device, device_name}`（在网页上发起的，`device`、`device_name` 为 `null`；`device_name` 是创建提案那一刻这台设备的名字），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。`exp` 是 `created` 加 15 分钟（初值），网页上发起的和设备交的一样；设备交的提案另取它 JWS 里的 `exp` 和这个两者较早的；`device.approve` 取它那个设备码的过期时刻（`expires_in`）。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
 - **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次；变成 `confirmed` 和执行在同一个事务里。人也可以在确认页上拒绝，提案变成 `rejected`。
 - 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，它还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`。确认页显示状态和原因。
 - 提案种类，每一种只能从写明的地方发起：
@@ -1530,10 +1530,10 @@ sequenceDiagram
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
 |---|---|---|---|
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
-| `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识 |
+| `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | 绑定的设备名（可选）、有效期 |
 | `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
-| `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识、它参加的 line 的完整列表 |
+| `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥、AAGUID、BE 和 BS 标志 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
 
@@ -1543,8 +1543,9 @@ sequenceDiagram
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
 - **首次信任**（5.1）：还没有通行密钥的用户第一次登录时，在同一个流程里先登记第一把通行密钥，再用它确认 `device.approve`。登记第一把时，提交那一刻这个用户的通行密钥数必须是 0，否则失败（两个并发的流程只有一个成功）。这时还没有已登记的设备，没人收得到通知；页面列出这个用户已有的通行密钥和登记时间，正当的用户回来时据此发现。之后再登记的（`passkey.add`），给这个用户的所有设备推通知。
 - **通行密钥全丢了**（5.1）：管理命令按（身份提供方，账号标识）认用户，删掉这个用户全部的通行密钥（攻击者加的那把也一起没了），打印一个重置码，至少 128 位，云端只存哈希，绑定这个用户，只能用一次，初值 1 小时过期，输错 5 次（初值）作废。重置后登记第一把通行密钥要身份提供方登录加这个码，不需要待批的设备码。重置时给这个用户的所有设备推 `passkey.reset`；重置后登记的那一把同样推 `passkey.added`，攻击者赢了这个窗口时，设备看得到。
-- 设备交的提案（`proposal.submit`）由设备私钥签名（JWS，`ES256`），签名的密钥必须是这条连接认定的设备的密钥，否则回 `bad_credential`；载荷是 `{kind, params, aud, iat, exp, jti}`：`aud` 是云端的地址，`exp` 不晚于 `iat` 加 15 分钟，`jti` 只能用一次、记到 `exp` 为止，免得同一把密钥登记在两个部署时提案被拿到另一边重放。只有在网页上确认之后才生效。命令行把确认页的地址给人，人去浏览器里确认；设备经 `proposal.get` 或事件得知结果，结果里不带入网密钥这类秘密。
+- 设备交的提案（`proposal.submit`）由设备私钥签名（JWS，`ES256`，头部的 `typ` 必须是 `batolin-proposal+jwt`，免得这台设备签的别的 JWT 被当成提案），签名的密钥必须是这条连接认定的设备的密钥，否则回 `bad_credential`；载荷是 `{kind, params, aud, iat, exp, jti}`：`aud` 是云端的地址，`exp` 不晚于 `iat` 加 15 分钟，`jti` 只能用一次、记到 `exp` 为止，免得同一把密钥登记在两个部署时提案被拿到另一边重放。只有在网页上确认之后才生效。命令行把确认页的地址给人，人去浏览器里确认；设备经 `proposal.get` 或事件得知结果，结果里不带入网密钥这类秘密。
 - 吊销一台设备时，它交的还在 `pending` 的提案一并作废。
+- 一台设备同一时刻处于 `pending` 的提案最多 10 份（初值），再交回 `limit_reached`；已经有结果（`confirmed`、`rejected`、`expired`、`failed`、`cancelled`）的提案保留 30 天（初值）后删掉。这些是护栏：设备上被注入的会话可以撑大存储、往人那边塞确认链接，上限只是让它有界。
 
 **连接**
 
