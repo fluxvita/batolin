@@ -1529,7 +1529,7 @@ sequenceDiagram
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
 |---|---|---|---|
-| `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
+| `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | 绑定的设备名（可选）、有效期 |
 | `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
