@@ -9,6 +9,7 @@ import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import { checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { hostFacts } from "./adapter-declarations.ts";
+import type { BuiltinState } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
@@ -30,6 +31,8 @@ export interface LocalStatus {
   session_only_env: { host: string; name: string; builtin: boolean }[];
   /** The hosts' resident processes and the variables they carry beyond the base ones (4.11). */
   resident_processes: ResidentProcess[];
+  /** The adapters that come with batolin, one per host (4.13, 4.14). */
+  builtin_adapters: BuiltinState[];
   /**
    * This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state; and the
    * remote seats whose $sys.seat is not followed for the cap (5.10, !237).

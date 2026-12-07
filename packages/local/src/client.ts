@@ -128,6 +128,12 @@ export interface ConnectOptions {
   /** Sent as `adapter` (with `client.kind: "adapter"`). */
   adapter?: AdapterDeclaration;
   /**
+   * A connection already made, used instead of looking up the endpoint (the builtin adapter's,
+   * inherited from the local process that started it, 4.13). `home`, `env` and `autospawn` are
+   * not used then.
+   */
+  socket?: Socket;
+  /**
    * Cancels connect, including waiting for a local process to start and for the hello reply:
    * the socket is destroyed and connect rejects with AbortedError.
    */
@@ -178,7 +184,7 @@ export class Client {
   static async connect(options: ConnectOptions): Promise<Client> {
     const signal = options.signal;
     if (signal?.aborted) throw new AbortedError("connect", signal.reason);
-    const socket = await openEndpoint(options, signal);
+    const socket = options.socket ?? (await openEndpoint(options, signal));
     if (signal?.aborted) {
       socket.destroy();
       throw new AbortedError("connect", signal.reason);

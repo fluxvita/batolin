@@ -65,6 +65,39 @@ export interface CloudCheck {
   message: string;
 }
 
+/** local.status's builtin_adapters (4.14), as doctor reads them. */
+interface BuiltinAdapterStatus {
+  host: string;
+  state: string;
+  pid: number | null;
+  last_exit: number | string | null;
+  next_start_at: string | null;
+}
+
+/**
+ * The builtin adapters (4.13): one in backoff or unavailable is an error when seats of its host
+ * are declared, else a warning; with the way to use an external adapter instead.
+ */
+export function builtinChecks(
+  builtins: readonly BuiltinAdapterStatus[],
+  declaredHosts: readonly string[],
+): CloudCheck[] {
+  const found: CloudCheck[] = [];
+  for (const b of builtins) {
+    if (b.state !== "backoff" && b.state !== "unavailable") continue;
+    const severity = declaredHosts.includes(b.host) ? "error" : "warning";
+    const why =
+      b.state === "unavailable"
+        ? "its host's command is not on PATH"
+        : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+    found.push({
+      severity,
+      message: `the built-in ${b.host} adapter is not running: ${why}; to use an external adapter instead, set adapters.${b.host}.builtin to false in config.json`,
+    });
+  }
+  return found;
+}
+
 /** The cloud checks of 4.13 on local.status's cloud. */
 export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
   if (c === undefined || c.state === "none") return [];
@@ -164,10 +197,11 @@ export const doctor: Command = {
     // reports what it has.
     const local = (await client.request("local.status")) as Omit<
       LocalStatus,
-      "declared_hosts" | "session_only_env" | "resident_processes"
+      "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
     > &
       Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
         adapters?: OnlineAdapter[];
+        builtin_adapters?: BuiltinAdapterStatus[];
       };
     const rules = (await client.request("rules.check")) as CheckResult;
     const adapters = local.adapters ?? [];
@@ -270,8 +304,19 @@ export const doctor: Command = {
     }
 
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
+    const builtins = local.builtin_adapters ?? [];
+    const builtinFound = builtinChecks(builtins, local.declared_hosts ?? []);
+
     const device = deviceKeyIn(ctx.env);
-    ctx.emit({ local, rules, warnings, cloud: cloudFound, device_key: deviceKeyJson(device) }, () =>
+    const json = {
+      local,
+      rules,
+      warnings,
+      cloud: cloudFound,
+      builtin_adapters: builtinFound,
+      device_key: deviceKeyJson(device),
+    };
+    ctx.emit(json, () =>
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
@@ -282,6 +327,10 @@ export const doctor: Command = {
         ...formatProblems(rules)
           .split("\n")
           .map((l) => `  ${l}`),
+        ...builtins.map(
+          (b) => `built-in adapter: ${b.host} ${b.state}${b.pid === null ? "" : ` (pid ${b.pid})`}`,
+        ),
+        ...builtinFound.map((f) => `  ${f.severity}: ${f.message}`),
         `adapters: ${adapters.length === 0 ? "none online" : `${adapters.length} online`}`,
         ...adapters.map(
           (a) =>
@@ -291,7 +340,11 @@ export const doctor: Command = {
         ...notes.map((n) => `note: ${n}`),
       ].join("\n"),
     );
-    if (device.kind === "unusable" || cloudFound.some((f) => f.severity === "error")) {
+    if (
+      device.kind === "unusable" ||
+      cloudFound.some((f) => f.severity === "error") ||
+      builtinFound.some((f) => f.severity === "error")
+    ) {
       return EXIT.problems;
     }
     return checkExit(rules);

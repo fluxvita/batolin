@@ -1,8 +1,9 @@
-// The real Host: host commands through execFile (no shell), each with a timeout, at most a few at a
-// time. Claude Code commands start a full node process; letting dozens run at once (a scan per
-// configuration directory, several launches and stops) would slow every one of them.
+// The real Host: host commands run like execFile (no shell; exec.ts, which never hands on the
+// builtin adapter's connection on fd 3), each with a timeout, at most a few at a time. Claude
+// Code commands start a full node process; letting dozens run at once (a scan per configuration
+// directory, several launches and stops) would slow every one of them.
 
-import { execFile } from "node:child_process";
+import { execNoInherit } from "./exec.ts";
 import { writeInbox } from "./inbox.ts";
 import type { HostCommand } from "./launch.ts";
 import type { Host, RawOutput } from "./link.ts";
@@ -48,7 +49,7 @@ export interface ExecHostOptions {
 /** Runs one command; resolves stdout followed by stderr. */
 export function execCommand(command: HostCommand, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
+    execNoInherit(
       command.exe,
       command.args,
       { cwd: command.cwd, env: command.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
@@ -70,7 +71,7 @@ export function execCommand(command: HostCommand, timeoutMs: number): Promise<st
  */
 export function execRaw(command: HostCommand, timeoutMs: number): Promise<RawOutput> {
   return new Promise((resolve) => {
-    execFile(
+    execNoInherit(
       command.exe,
       command.args,
       { cwd: command.cwd, env: command.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },

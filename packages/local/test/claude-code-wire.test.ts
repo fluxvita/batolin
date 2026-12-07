@@ -101,7 +101,8 @@ test("the adapter connects without autospawning and is identified as the adapter
 });
 
 test("the adapter never starts the local process", async (t) => {
-  const sb = new Sandbox(t);
+  // No config.json: the directory must stay empty.
+  const sb = new Sandbox(t, { config: false });
   await assert.rejects(connectAdapter(hello(), { home: sb.home }), LocalUnavailable);
   assert.equal(sb.localPidOrNull(), null);
   assert.deepEqual(readdirSync(sb.home), [], "nothing created in the data directory");
@@ -251,7 +252,8 @@ test("the hook's exchange: an error reply is a reply; a refused hello rejects", 
 });
 
 test("the hook's exchange never starts the local process and gives up at the deadline", async (t) => {
-  const sb = new Sandbox(t);
+  // No config.json: the directory must stay empty.
+  const sb = new Sandbox(t, { config: false });
   await assert.rejects(
     clientExchange({ home: sb.home })(plan({ CLAUDE_CODE_SESSION_ID: SESSION }), 2000),
     LocalUnavailable,

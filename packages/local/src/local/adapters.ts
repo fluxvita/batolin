@@ -52,7 +52,6 @@ type NotedSameName = SameName & { host: string };
 export interface OnlineAdapter {
   host: string;
   version: string | null;
-  builtin: boolean;
   online_since: string;
   scan: HostEnv[];
   /** The scan environments its last adapter.sessions could not list (4.14). */
@@ -206,8 +205,6 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return [...this.attached.entries()].map(([host, a]) => ({
       host,
       version: this.versions.get(host) ?? null,
-      // No adapter is started by the local process yet.
-      builtin: false,
       online_since: new Date(a.since).toISOString(),
       scan: JSON.parse(a.scan) as HostEnv[],
       unlisted: (JSON.parse(a.scan) as HostEnv[]).filter((e) =>

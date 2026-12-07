@@ -310,7 +310,8 @@ describe("the local process refuses an unsafe data directory", () => {
   // check, or exits without saying why.
   for (const [label, prepare, reason] of cases) {
     it(`refuses ${label} and creates nothing`, async (t) => {
-      const sb = new Sandbox(t);
+      // No config.json: the directory must stay empty.
+      const sb = new Sandbox(t, { config: false });
       prepare(sb.home);
       const run = sb.spawn(LOCAL_MAIN);
       const timer = setTimeout(() => run.child.kill("SIGKILL"), 5000); // a process that started

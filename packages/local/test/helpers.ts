@@ -1,6 +1,16 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection, createServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
@@ -8,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
+import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
@@ -42,8 +53,28 @@ const ORIGINAL_CWD = process.cwd();
 export const TEST_HOME = realpathSync(mkdtempSync(join(tmpdir(), "bl-home-")));
 process.env["HOME"] = TEST_HOME;
 
+// ---- Never the user's real host sessions -------------------------------------------------
+//
+// A local process started for real (by a test, or by a client autospawning it) starts the
+// Claude Code adapter that comes with batolin (4.13), which lists and claims the host's sessions.
+// Two layers keep it off the user's own: every Sandbox writes a config.json with that adapter
+// off (builtin false) unless a test asks for none; and this process and every child it starts
+// run with HOME the throwaway one above, which is what the adapter's host commands use for the
+// default account (they carry only the base variables), and with an empty Claude configuration
+// directory for anything else that reads it. An adapter started anyway lists nothing of the
+// user's.
+
+/** The Claude configuration directory for the tests: empty, inside TEST_HOME. */
+export const TEST_CLAUDE_CONFIG_DIR = join(TEST_HOME, ".claude-config");
+mkdirSync(TEST_CLAUDE_CONFIG_DIR, { mode: 0o700 });
+process.env["CLAUDE_CONFIG_DIR"] = TEST_CLAUDE_CONFIG_DIR;
+
+/** The config.json a Sandbox starts with: the adapter that comes with batolin off. */
+export const SANDBOX_CONFIG = { version: 1, adapters: { "claude-code": { builtin: false } } };
+
 after(() => {
-  for (const pid of localPidsWhere((home) => home.startsWith(`${TEST_HOME}${sep}`))) {
+  const underTest = (home: string) => home.startsWith(`${TEST_HOME}${sep}`);
+  for (const pid of [...localPidsWhere(underTest), ...adapterPidsWhere(underTest)]) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {
@@ -98,12 +129,22 @@ export class Sandbox {
   readonly paths: Paths;
   private readonly children = new Set<ChildProcess>();
 
-  constructor(t: TestContext) {
+  /**
+   * `config: false` leaves the data directory without config.json (a test of that case); a
+   * local process started in it then starts the adapter that comes with batolin, which only the
+   * empty Claude configuration directory keeps off the user's sessions.
+   */
+  constructor(t: TestContext, options: { config?: boolean } = {}) {
     // Keep the path short: unix socket paths are capped at ~104 bytes on macOS.
     this.home = realpathSync(mkdtempSync(join(tmpdir(), "bl-")));
     assertNotRealHome(this.home);
     this.paths = pathsFor(this.home);
     t.after(() => this.cleanup());
+    if (options.config !== false && !existsSync(join(this.home, "config.json"))) {
+      writeFileSync(join(this.home, "config.json"), `${JSON.stringify(SANDBOX_CONFIG)}\n`, {
+        mode: 0o600,
+      });
+    }
   }
 
   env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -169,7 +210,7 @@ export class Sandbox {
 
   cleanup(): void {
     for (const child of this.children) child.kill("SIGKILL");
-    for (const pid of localPids(this.home)) {
+    for (const pid of [...localPids(this.home), ...adapterPidsWhere((h) => h === this.home)]) {
       try {
         process.kill(pid, "SIGKILL");
       } catch {
@@ -189,7 +230,8 @@ export function removeTree(path: string): void {
       // Gone already, or nothing to drop.
     }
   }
-  rmSync(path, { recursive: true, force: true });
+  // Retried: a process just stopped (an adapter's host command) may still be writing in it.
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 /**
@@ -272,6 +314,11 @@ export class RawConn {
     socket.on("error", () => {});
   }
 
+  /** A connection made elsewhere (one end of socketPair). */
+  static wrap(socket: Socket): RawConn {
+    return new RawConn(socket);
+  }
+
   /** `allowHalfOpen` keeps this side open after the local process ends its side. */
   static open(path: string, allowHalfOpen = false): Promise<RawConn> {
     return new Promise((resolve, reject) => {
@@ -343,6 +390,27 @@ export class RawConn {
   }
 }
 
+/**
+ * Two connected unix sockets (what a `pipe` in a child's stdio is), made through a listener in
+ * a throwaway directory removed with the test: the builtin adapter's inherited connection.
+ */
+export async function socketPair(t: TestContext): Promise<[Socket, Socket]> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-p-")));
+  t.after(() => removeTree(dir));
+  const server = createServer();
+  await new Promise<void>((r) => server.listen(join(dir, "s"), r));
+  const accepted = new Promise<Socket>((r) => server.once("connection", r));
+  const near = createConnection(join(dir, "s"));
+  await new Promise<void>((r, j) => near.once("connect", r).once("error", j));
+  const far = await accepted;
+  server.close();
+  t.after(() => {
+    near.destroy();
+    far.destroy();
+  });
+  return [far, near];
+}
+
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -404,9 +472,19 @@ export function localPids(home: string): number[] {
 
 /** PIDs of local processes whose BATOLIN_HOME satisfies `match`. */
 function localPidsWhere(match: (home: string) => boolean): number[] {
+  return pidsWhere(LOCAL_MAIN, match);
+}
+
+/** PIDs of Claude Code adapters (the builtin one included) whose BATOLIN_HOME satisfies `match`. */
+export function adapterPidsWhere(match: (home: string) => boolean): number[] {
+  return pidsWhere(CLAUDE_CODE_MAIN, match);
+}
+
+/** PIDs of processes running `script` whose BATOLIN_HOME satisfies `match`. */
+function pidsWhere(script: string, match: (home: string) => boolean): number[] {
   const candidates = ps(["-A", "-ww", "-o", "pid=,command="])
     .split("\n")
-    .filter((l) => l.includes(LOCAL_MAIN))
+    .filter((l) => l.includes(script))
     .map((l) => Number.parseInt(l.trim(), 10))
     .filter((pid) => Number.isInteger(pid) && pid > 0);
   const prefix = `${HOME_ENV}=`;

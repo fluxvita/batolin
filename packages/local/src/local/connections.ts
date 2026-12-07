@@ -355,9 +355,14 @@ export class Connections {
    * the requests
    * in flight are answered (for at most `timeoutMs`); every stream gets `end` with `reason`
    * shutdown; then each connection is ended once its replies are written (for at most
-   * `timeoutMs`). The socket stays bound until close().
+   * `timeoutMs`). The socket stays bound until close(). `afterStreams` runs once the streams
+   * have ended and before any connection is ended (4.13: the builtin adapters are stopped
+   * there, while their connections are still up).
    */
-  async shutdown(timeoutMs = SHUTDOWN_WAIT_MS): Promise<void> {
+  async shutdown(
+    timeoutMs = SHUTDOWN_WAIT_MS,
+    afterStreams: () => Promise<void> = async () => {},
+  ): Promise<void> {
     // Connections keep being read: each new request gets an error reply with its own id
     // (onFrame), rather than waiting unanswered until its connection ends.
     this.refuse();
@@ -368,6 +373,7 @@ export class Connections {
     for (const conn of this.conns) {
       for (const stream of [...conn.streams.values()]) stream.end("shutdown");
     }
+    await afterStreams();
     const ended = [...this.conns].map(
       (conn) =>
         new Promise<void>((resolve) => {
@@ -401,12 +407,20 @@ export class Connections {
     }
   }
 
+  /**
+   * Serves a connection made elsewhere (the builtin adapter's inherited one, 4.13) as if it had
+   * come in on the endpoint. Null while stopping (it is ended then).
+   */
+  adopt(socket: Socket): Conn | null {
+    return this.accept(socket);
+  }
+
   // TODO: no cap on the number of connections yet; needed before release.
-  private accept(socket: Socket): void {
+  private accept(socket: Socket): Conn | null {
     if (this.closing) {
       socket.on("error", () => {});
       socket.end(encodeFrame(errorReply(null, STOPPING)));
-      return;
+      return null;
     }
     const conn: Conn = {
       id: this.nextConnId++,
@@ -466,6 +480,7 @@ export class Connections {
       for (const stream of [...conn.streams.values()]) stream.close();
       this.handlers.closed?.(conn);
     });
+    return conn;
   }
 
   /**

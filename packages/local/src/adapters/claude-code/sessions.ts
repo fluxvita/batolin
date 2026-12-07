@@ -3,7 +3,7 @@
 // `cwd`, `kind`, `name`, `sessionId`, `startedAt` and `status`; background sessions add the short
 // `id` and `state`; a session waiting for approval adds `waitingFor`.
 
-import { execFile } from "node:child_process";
+import { execNoInherit } from "./exec.ts";
 import type { AdapterSession } from "./types.ts";
 import { parseHostVersion } from "./version.ts";
 
@@ -83,7 +83,7 @@ export interface HostCommandOptions {
 /** Runs a host command and returns its standard output; rejects with stderr on failure. */
 export function runHost(args: string[], options: HostCommandOptions): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
+    execNoInherit(
       options.exe,
       args,
       { env: options.env, timeout: options.timeoutMs ?? 15_000, maxBuffer: 16 * 1024 * 1024 },

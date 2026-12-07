@@ -1,0 +1,411 @@
+// The adapters that come with batolin, started by the local process (specification 4.13
+// "端点", "自带适配器的拉起"; 4.15 `adapters.<host>.builtin`):
+//
+// - When: after the local process starts and each time the local configuration is adopted
+//   (reconcile), for every host whose builtin is true (the default, also when no version was
+//   ever adopted), whether or not seats of that host are declared. Not while the host's command
+//   is missing from PATH (`unavailable`, looked at again at each reconcile, 4.8's 60 s).
+// - Exited: started again after a backoff, 1 s doubling up to 60 s, back to 1 s after a run of
+//   60 s; no limit on the number of tries.
+// - Which connection is it: the one the child inherits on fd 3 (a pair of unix sockets made
+//   when it is started), served by the local process as if it had come in on the endpoint. An
+//   adapter connection that came in on the endpoint is never the builtin one, whatever pid its
+//   hello gives. A guardrail (8.1 premise 1).
+// - builtin true → false: SIGTERM (it finishes the launch or deliver at hand), SIGKILL after
+//   10 s. false → true: an external adapter still connected stays; the builtin one is started
+//   once it is gone.
+// - local stop: the streams are ended first (the caller's), then SIGTERM, SIGKILL after 10 s.
+// - Its output goes to `<data directory>/adapter-<host>.log`, rotated past 1 MiB.
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import type { Socket } from "node:net";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LocalLog } from "../log.ts";
+
+/** The hosts whose adapter comes with batolin (4.11: Claude Code only in the first version). */
+export const BUILTIN_HOSTS = ["claude-code"] as const;
+
+/** The command each builtin host needs on PATH. */
+const HOST_COMMANDS: Record<string, string> = { "claude-code": "claude" };
+
+/** The Claude Code adapter's entry point next to this module (main.ts from source, else .js). */
+export const CLAUDE_CODE_MAIN = fileURLToPath(
+  new URL(
+    `../adapters/claude-code/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`,
+    import.meta.url,
+  ),
+);
+
+/** How long to wait before starting an adapter again, by consecutive failures. */
+export interface Backoff {
+  initialMs: number;
+  factor: number;
+  maxMs: number;
+  /** A run at least this long counts as stable: the next exit starts from initialMs again. */
+  stableMs: number;
+}
+
+/** 4.13 "自带适配器的拉起": 1 s, doubling, up to 60 s; a 60 s run resets it. */
+export const BUILTIN_BACKOFF: Backoff = {
+  initialMs: 1_000,
+  factor: 2,
+  maxMs: 60_000,
+  stableMs: 60_000,
+};
+/** How long a stopping adapter has after SIGTERM before SIGKILL (4.13). */
+export const BUILTIN_STOP_GRACE_MS = 10_000;
+/** Where a builtin adapter's output goes, in the data directory (4.13). */
+export const builtinLogName = (host: string) => `adapter-${host}.log`;
+
+/** A started adapter process, as the supervisor sees it. */
+export interface BuiltinChild {
+  readonly pid: number | undefined;
+  /** The local process's end of the connection the child inherits on fd 3. */
+  readonly connection: Socket | null;
+  kill(signal: NodeJS.Signals): boolean;
+  /** Called once, when the process has exited (or could not be started). */
+  onExit(fn: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+}
+
+/** local.status `builtin_adapters` (4.14). */
+export interface BuiltinState {
+  host: string;
+  state:
+    | "running"
+    | "starting"
+    | "backoff"
+    | "unavailable"
+    | "disabled"
+    | "stopping"
+    | "waiting_external";
+  pid: number | null;
+  /**
+   * The last run's exit code, the signal that ended it, or `spawn_failed` when it could not be
+   * started; null before the first exit.
+   */
+  last_exit: number | string | null;
+  /** When it is started again, while in backoff. */
+  next_start_at: string | null;
+}
+
+export interface BuiltinOptions {
+  hosts: readonly string[];
+  /** `adapters.<host>.builtin` of the adopted local configuration (default true). */
+  enabled: (host: string) => boolean;
+  /** Whether the host's command is on PATH. */
+  available: (host: string) => boolean;
+  /** Whether an adapter other than the builtin one is connected for `host`. */
+  externalConnected: (host: string) => boolean;
+  start: (host: string) => BuiltinChild;
+  /** Serves the child's inherited connection, known as the builtin adapter of `host`. */
+  adopt: (host: string, connection: Socket) => void;
+  backoff: Backoff;
+  /** How long a stopping adapter has after SIGTERM before SIGKILL. */
+  stopGraceMs: number;
+  timers: {
+    set(fn: () => void, ms: number): unknown;
+    clear(handle: unknown): void;
+  };
+  now: () => number;
+  log: (line: string) => void;
+}
+
+interface Slot {
+  child: BuiltinChild | null;
+  startedAt: number;
+  connected: boolean;
+  stopping: boolean;
+  failures: number;
+  timer: unknown;
+  nextAt: number | null;
+  lastExit: number | string | null;
+  unavailable: boolean;
+  /** Resolves when the running child has exited. */
+  exited: Promise<void> | null;
+}
+
+export class BuiltinAdapters {
+  private readonly o: BuiltinOptions;
+  private readonly slots = new Map<string, Slot>();
+  /** Hosts whose builtin false was logged: once per change, not at every check. */
+  private readonly toldDisabled = new Set<string>();
+  private began = false;
+  private stopped = false;
+
+  constructor(o: BuiltinOptions) {
+    this.o = o;
+  }
+
+  /** Starts what should run: called when the local process has started. */
+  start(): void {
+    this.began = true;
+    this.reconcile();
+  }
+
+  /**
+   * Compares what should run with what runs (the local configuration adopted again, the
+   * periodic check, an external adapter gone): starts, or stops one whose builtin is now false.
+   */
+  reconcile(): void {
+    if (!this.began || this.stopped) return;
+    for (const host of this.o.hosts) {
+      const s = this.slot(host);
+      if (!this.o.enabled(host)) {
+        if (!this.toldDisabled.has(host)) {
+          this.toldDisabled.add(host);
+          this.o.log(`adapter ${host}: builtin is false; an external adapter connects instead`);
+        }
+        if (s.timer !== null) {
+          this.o.timers.clear(s.timer);
+          s.timer = null;
+          s.nextAt = null;
+        }
+        if (s.child !== null && !s.stopping) void this.stopChild(host);
+        continue;
+      }
+      this.toldDisabled.delete(host);
+      if (s.child !== null || s.timer !== null) continue;
+      this.run(host);
+    }
+  }
+
+  /** The adapter started here said hello (`running`), or its connection is gone. */
+  connected(host: string, on: boolean): void {
+    const s = this.slots.get(host);
+    if (s !== undefined) s.connected = on;
+  }
+
+  /**
+   * Whether an adapter connection for `host` other than the started one is refused `taken`:
+   * while builtin is true, also while the builtin one is in backoff or unavailable (4.13).
+   */
+  manages(host: string): boolean {
+    return this.o.hosts.includes(host) && this.o.enabled(host);
+  }
+
+  states(): BuiltinState[] {
+    return this.o.hosts.map((host) => {
+      const s = this.slots.get(host);
+      let state: BuiltinState["state"];
+      if (s?.child) state = s.stopping ? "stopping" : s.connected ? "running" : "starting";
+      else if (!this.o.enabled(host)) state = "disabled";
+      else if (s?.unavailable) state = "unavailable";
+      // builtin became true while an external adapter is connected: started once it goes.
+      else if ((s?.nextAt ?? null) === null && this.o.externalConnected(host)) {
+        state = "waiting_external";
+      } else state = "backoff";
+      return {
+        host,
+        state,
+        pid: s?.child?.pid ?? null,
+        last_exit: s?.lastExit ?? null,
+        next_start_at:
+          s?.nextAt === null || s?.nextAt === undefined ? null : new Date(s.nextAt).toISOString(),
+      };
+    });
+  }
+
+  /** Nothing is started from now on (the local process is stopping, 4.13). */
+  quiesce(): void {
+    this.stopped = true;
+    for (const s of this.slots.values()) {
+      if (s.timer !== null) this.o.timers.clear(s.timer);
+      s.timer = null;
+      s.nextAt = null;
+    }
+  }
+
+  /**
+   * local stop (4.13, after the streams have ended): SIGTERM to every adapter started here,
+   * SIGKILL after stopGraceMs. Nothing is started again. Resolves once they have exited.
+   */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    const waits: Promise<void>[] = [];
+    for (const [host, s] of this.slots) {
+      if (s.timer !== null) this.o.timers.clear(s.timer);
+      s.timer = null;
+      s.nextAt = null;
+      waits.push(this.stopChild(host));
+    }
+    await Promise.all(waits);
+  }
+
+  /** SIGTERM to the child of `host`, SIGKILL after the grace period; resolves when it exited. */
+  private stopChild(host: string): Promise<void> {
+    const s = this.slot(host);
+    const child = s.child;
+    const exited = s.exited;
+    if (child === null || exited === null) return Promise.resolve();
+    if (!s.stopping) {
+      s.stopping = true;
+      child.kill("SIGTERM");
+      const kill = this.o.timers.set(() => {
+        if (s.child !== child) return;
+        this.o.log(`adapter ${host}: still running ${this.o.stopGraceMs / 1000} s after SIGTERM`);
+        child.kill("SIGKILL");
+      }, this.o.stopGraceMs);
+      void exited.then(() => this.o.timers.clear(kill));
+    }
+    return exited;
+  }
+
+  private slot(host: string): Slot {
+    let s = this.slots.get(host);
+    if (s === undefined) {
+      s = {
+        child: null,
+        startedAt: 0,
+        connected: false,
+        stopping: false,
+        failures: 0,
+        timer: null,
+        nextAt: null,
+        lastExit: null,
+        unavailable: false,
+        exited: null,
+      };
+      this.slots.set(host, s);
+    }
+    return s;
+  }
+
+  /** Starts the adapter of `host` now, unless something says not to. */
+  private run(host: string): void {
+    const s = this.slot(host);
+    s.timer = null;
+    s.nextAt = null;
+    if (this.stopped || !this.o.enabled(host)) return;
+    // false → true: an external adapter still connected stays; started once it is gone.
+    if (this.o.externalConnected(host)) return;
+    if (!this.o.available(host)) {
+      if (!s.unavailable) {
+        this.o.log(`adapter ${host}: ${HOST_COMMANDS[host] ?? host} is not on PATH; not started`);
+      }
+      s.unavailable = true;
+      return;
+    }
+    s.unavailable = false;
+    let child: BuiltinChild;
+    try {
+      child = this.o.start(host);
+    } catch (error) {
+      this.exitedRun(host, "spawn_failed", `not started: ${(error as Error).message}`, false);
+      return;
+    }
+    let done: () => void = () => {};
+    s.exited = new Promise((r) => {
+      done = r;
+    });
+    s.child = child;
+    s.connected = false;
+    s.stopping = false;
+    s.startedAt = this.o.now();
+    this.o.log(`adapter ${host}: started (pid ${child.pid ?? "?"})`);
+    if (child.connection !== null) this.o.adopt(host, child.connection);
+    child.onExit((code, signal) => {
+      if (s.child !== child) return;
+      const stopped = s.stopping;
+      s.child = null;
+      s.connected = false;
+      s.stopping = false;
+      s.exited = null;
+      done();
+      if (this.o.now() - s.startedAt >= this.o.backoff.stableMs) s.failures = 0;
+      const how = signal !== null ? `signal ${signal}` : `code ${code ?? "?"}`;
+      this.exitedRun(host, signal ?? code ?? "spawn_failed", how, stopped);
+    });
+  }
+
+  private exitedRun(host: string, exit: number | string, how: string, stopped: boolean): void {
+    const s = this.slot(host);
+    s.lastExit = exit;
+    if (this.stopped || !this.o.enabled(host)) {
+      this.o.log(`adapter ${host}: exited (${how})`);
+      return;
+    }
+    if (stopped) {
+      // Stopped because builtin became false, which is true again by now: started at once.
+      this.o.log(`adapter ${host}: exited (${how}); builtin is true again, starting it`);
+      this.run(host);
+      return;
+    }
+    const b = this.o.backoff;
+    const wait = Math.min(b.maxMs, b.initialMs * b.factor ** s.failures);
+    s.failures++;
+    s.nextAt = this.o.now() + wait;
+    this.o.log(`adapter ${host}: exited (${how}); started again in ${Math.round(wait / 1000)} s`);
+    s.timer = this.o.timers.set(() => this.run(host), wait);
+  }
+}
+
+/** Whether `command` is an executable file in one of `path`'s directories. */
+export function onPath(command: string, path: string | undefined): boolean {
+  for (const dir of (path ?? "").split(delimiter)) {
+    if (dir === "") continue;
+    const file = join(dir, command);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return true;
+    } catch {
+      // Not there, or not executable.
+    }
+  }
+  return false;
+}
+
+/** Whether the command a builtin host needs is on `path`. */
+export function hostAvailable(host: string, path: string | undefined): boolean {
+  const command = HOST_COMMANDS[host];
+  return command !== undefined && onPath(command, path);
+}
+
+/**
+ * Starts the adapter of `host` as a child of the local process: the same node, the entry point
+ * of this installation by absolute path, the local process's environment (cleaned of the
+ * session's variables when the local process was started, 4.11) plus BATOLIN_HOME, and
+ * `--builtin=<this pid>`, with a pipe (a pair of unix sockets) on fd 3: the adapter's only
+ * connection to this process, served through `adopt`. The pid is passed rather than read by the
+ * adapter at its start: a
+ * local process that died before the adapter got that far would otherwise go unnoticed (the
+ * adapter would take launchd for its parent). Its output is written to `logPath`, rotated past
+ * 1 MiB like the local process's own log.
+ */
+export function spawnBuiltin(
+  host: string,
+  o: { home: string; logPath: string; env: NodeJS.ProcessEnv },
+): BuiltinChild {
+  if (host !== "claude-code") throw new Error(`no adapter comes with batolin for ${host}`);
+  const log = new LocalLog(o.logPath);
+  // fd 3: a pipe, which is a pair of unix sockets: the adapter's connection to this process.
+  const child: ChildProcess = spawn(
+    process.execPath,
+    [CLAUDE_CODE_MAIN, `--builtin=${process.pid}`],
+    { stdio: ["ignore", "pipe", "pipe", "pipe"], env: { ...o.env, BATOLIN_HOME: o.home } },
+  );
+  const connection = (child.stdio[3] as Socket | null | undefined) ?? null;
+  const write = (chunk: Buffer) => log.writeRaw(chunk.toString("utf8"));
+  child.stdout?.on("data", write);
+  child.stderr?.on("data", write);
+  let exited = false;
+  const fns: ((code: number | null, signal: NodeJS.Signals | null) => void)[] = [];
+  const fire = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (exited) return;
+    exited = true;
+    for (const fn of fns) fn(code, signal);
+  };
+  child.on("exit", fire);
+  child.on("error", (error) => {
+    log.writeRaw(`${new Date().toISOString()} could not start the adapter: ${error.message}\n`);
+    fire(null, null);
+  });
+  return {
+    pid: child.pid,
+    connection,
+    kill: (signal) => child.kill(signal),
+    onExit: (fn) => fns.push(fn),
+  };
+}

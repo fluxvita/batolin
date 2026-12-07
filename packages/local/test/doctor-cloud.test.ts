@@ -374,3 +374,34 @@ describe("batolin doctor: the cloud", () => {
     );
   });
 });
+
+describe("batolin doctor: the builtin adapters", () => {
+  // Fails if a builtin adapter in backoff with seats of its host declared does not make doctor
+  // exit with problems (4.13: an error), or one without declared seats does (a warning), or
+  // the text does not show it.
+  it("backoff with declared seats exits with problems; without, it does not", async (t) => {
+    const builtin = {
+      host: "claude-code",
+      state: "backoff",
+      pid: null,
+      last_exit: 1,
+      next_start_at: "2026-12-07T12:00:00.000Z",
+    };
+    const run = async (declared: string[]) => {
+      const c = context(t, {
+        "local.status": { ...BASE, declared_hosts: declared, builtin_adapters: [builtin] },
+        "rules.check": { ok: true, problems: [] },
+        "line.list": [],
+        "status.get": [],
+      });
+      return { code: await doctor.run(c.ctx, { values: {}, positionals: [] }), ...c };
+    };
+    const declared = await run(["claude-code"]);
+    assert.equal(declared.code, EXIT.problems);
+    assert.match(declared.texts[0] ?? "", /built-in adapter: claude-code backoff/);
+    assert.match(declared.texts[0] ?? "", /error: the built-in claude-code adapter is not running/);
+    const none = await run([]);
+    assert.equal(none.code, EXIT.ok);
+    assert.match(none.texts[0] ?? "", /warning: the built-in claude-code adapter is not running/);
+  });
+});

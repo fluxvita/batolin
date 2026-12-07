@@ -6,6 +6,7 @@
 // (hook/run.ts).
 
 import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import type { Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { Client, RequestError as ClientRequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps, UnsafeFileError } from "../../files.ts";
@@ -24,12 +25,19 @@ import {
 export interface Endpoint {
   home?: string;
   env?: NodeJS.ProcessEnv;
+  /** A connection already made (the builtin adapter's, inherited on fd 3, 4.13). */
+  socket?: Socket;
 }
 
-function endpointOptions(endpoint: Endpoint): { home?: string; env?: NodeJS.ProcessEnv } {
-  const out: { home?: string; env?: NodeJS.ProcessEnv } = {};
+function endpointOptions(endpoint: Endpoint): {
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  socket?: Socket;
+} {
+  const out: { home?: string; env?: NodeJS.ProcessEnv; socket?: Socket } = {};
   if (endpoint.home !== undefined) out.home = endpoint.home;
   if (endpoint.env !== undefined) out.env = endpoint.env;
+  if (endpoint.socket !== undefined) out.socket = endpoint.socket;
   return out;
 }
 

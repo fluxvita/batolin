@@ -1,4 +1,6 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
+import type { Socket } from "node:net";
+import { join } from "node:path";
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
@@ -30,6 +32,16 @@ import { VERSION } from "../version.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import { adminHandlers } from "./admin.ts";
+import {
+  BUILTIN_BACKOFF,
+  BUILTIN_HOSTS,
+  BUILTIN_STOP_GRACE_MS,
+  BuiltinAdapters,
+  type BuiltinOptions,
+  builtinLogName,
+  hostAvailable,
+  spawnBuiltin,
+} from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { proposalHandlers } from "./cloud-proposals.ts";
@@ -104,6 +116,8 @@ export class LocalProcess {
   private stopping: Promise<void> | null = null;
   private startedAt: string | null = null;
   private isStopped = false;
+  /** The adapters that come with batolin, started and stopped with this process (4.13). */
+  private readonly builtin: BuiltinAdapters | null;
   /** The socket this process bound: only that one is removed when it stops. */
   private socketIdentity: { dev: bigint; ino: bigint } | null = null;
 
@@ -124,6 +138,7 @@ export class LocalProcess {
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
+    this.builtin = extra.builtin ?? null;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -160,6 +175,7 @@ export class LocalProcess {
       identities: store?.identities ?? null,
       ...(cloudNames === undefined ? {} : { cloudNames }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
+      ...(this.builtin === null ? {} : { builtin: this.builtin }),
       snapshots,
       policy: extra.policy ?? DEFAULT_POLICY,
       configInvalid: extra.configInvalid ?? (() => false),
@@ -488,12 +504,13 @@ export class LocalProcess {
                 // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
                 remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
               },
+              builtin_adapters: this.builtin?.states() ?? [],
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
                 return {
                   host: a.host,
                   version: a.version,
-                  builtin: a.builtin,
+                  builtin: this.callers.isBuiltinAdapter(a.host),
                   online_since: a.online_since,
                   host_process: d?.host_process ?? null,
                   default_capabilities: d?.default_capabilities ?? null,
@@ -607,6 +624,17 @@ export class LocalProcess {
     }
   }
 
+  /** Serves the connection the builtin adapter of `host` inherited (4.13). */
+  adoptBuiltin(host: string, connection: Socket): void {
+    const conn = this.net.adopt(connection);
+    if (conn !== null) this.callers.markBuiltin(conn, host);
+  }
+
+  /** Whether an adapter other than the builtin one is connected for `host` (4.13). */
+  externalAdapter(host: string): boolean {
+    return this.callers.externalAdapter(host);
+  }
+
   /** What each connection holds (diagnostics, tests). */
   connectionStats(): ConnectionStats[] {
     return this.net.stats();
@@ -656,6 +684,7 @@ export class LocalProcess {
     this.cleanup?.start();
     this.recorded?.start();
     this.cloud?.start();
+    this.builtin?.start();
   }
 
   /**
@@ -671,7 +700,13 @@ export class LocalProcess {
         // Takes waiting at idle answer now (empty), so they do not hold the shutdown up; what
         // is written meanwhile is still handed over.
         this.delivery?.endWaits();
-        await this.net.shutdown();
+        // 4.13: nothing builtin is started from here on; the streams end, then the builtin
+        // adapters are stopped (SIGTERM, SIGKILL after 10 s) while their connections are still
+        // up, then the connections and the endpoint close and the store is written.
+        this.builtin?.quiesce();
+        await this.net.shutdown(undefined, async () => {
+          await this.builtin?.stop();
+        });
         this.stop();
         this.resolveStopped();
       })();
@@ -703,6 +738,8 @@ export class LocalProcess {
   stop(): void {
     if (this.isStopped) return;
     this.isStopped = true;
+    // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
+    void this.builtin?.stop();
     this.cloud?.stop();
     this.launcher?.stop();
     this.cleanup?.stop();
@@ -770,6 +807,8 @@ export interface Registry {
   launcher: Launcher;
   /** The cloud (cloud.json, 5.10): started with the local process, stopped with it. */
   cloud: CloudLink;
+  /** The adapters that come with batolin (4.13); none unless given (runLocalProcess does). */
+  builtin: BuiltinAdapters;
   /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
@@ -1320,12 +1359,16 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   // 4.11: the session-only variables adapters declared in earlier runs leave this process's own
   // environment too (the command line that started it cleared only the built-in list).
   clearSessionOnly(store, process.env);
-  const local = new LocalProcess(
-    paths,
-    log,
-    localParts(paths, store, (l) => log.write(l)),
-    store,
-  );
+  const parts = localParts(paths, store, (l) => log.write(l));
+  let local: LocalProcess | null = null;
+  const builtin = builtinAdapters(paths.home, parts.config, log, {
+    externalConnected: (host) => (local === null ? false : local.externalAdapter(host)),
+    adopt: (host, connection) => local?.adoptBuiltin(host, connection),
+  });
+  // Each plan follows the local configuration being adopted and the periodic check (4.8): the
+  // builtin adapters are compared then too (4.13).
+  parts.planned.on(() => builtin.reconcile());
+  local = new LocalProcess(paths, log, { ...parts, builtin }, store);
   try {
     await local.start(checked);
   } catch (err) {
@@ -1335,6 +1378,32 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   return local;
+}
+
+/**
+ * The adapters that come with batolin, by `adapters.<host>.builtin` of the local configuration
+ * (4.15, default true; read each time), their output in the data directory.
+ */
+function builtinAdapters(
+  home: string,
+  config: ConfigStore,
+  log: LocalLog,
+  late: Pick<BuiltinOptions, "externalConnected" | "adopt">,
+): BuiltinAdapters {
+  return new BuiltinAdapters({
+    hosts: BUILTIN_HOSTS,
+    // The adopted configuration; none ever adopted: the default, true (4.13).
+    enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
+    available: (host) => hostAvailable(host, process.env["PATH"]),
+    ...late,
+    start: (host) =>
+      spawnBuiltin(host, { home, logPath: join(home, builtinLogName(host)), env: process.env }),
+    backoff: BUILTIN_BACKOFF,
+    stopGraceMs: BUILTIN_STOP_GRACE_MS,
+    timers: { set: (fn, ms) => setTimeout(fn, ms).unref(), clear: (h) => clearTimeout(h as never) },
+    now: Date.now,
+    log: (line) => log.write(line),
+  });
 }
 
 /** Status's seats on other devices (5.10), on the cloud link. */

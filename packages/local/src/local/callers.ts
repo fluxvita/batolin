@@ -135,6 +135,17 @@ export interface CallersOptions {
   assign?: (line: string, seat: string, instance: InstanceRecord) => void;
   /** Marks unconfirmed what the seat was handed since `since` and has not finished (4.14). */
   markUnconfirmed?: (line: string, seat: string, since: string) => void;
+  /**
+   * The adapters that come with batolin (4.13 "端点"): for a host it manages (builtin not
+   * false), an adapter connection other than the one it started is refused `taken`.
+   */
+  builtin?: {
+    manages(host: string): boolean;
+    /** The adapter started for `host` connected, or its connection is gone. */
+    connected(host: string, on: boolean): void;
+    /** Another adapter's connection for a host is gone: the builtin one may start now. */
+    reconcile(): void;
+  };
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -157,6 +168,28 @@ export class Callers {
 
   private locks(): NameLocks {
     return this.o.cloudNames?.locks ?? this.ownLocks;
+  }
+
+  /** The connections of the adapters started by this local process (4.13). */
+  private readonly builtinConns = new Set<Conn>();
+  /** The connections inherited by the adapters started here, by host, before their hello. */
+  private readonly inherited = new WeakMap<Conn, string>();
+
+  /** `conn` is the one the builtin adapter of `host` inherited (4.13): its hello is that one. */
+  markBuiltin(conn: Conn, host: string): void {
+    this.inherited.set(conn, host);
+  }
+
+  /** Whether an adapter other than the builtin one is connected for `host`. */
+  externalAdapter(host: string): boolean {
+    const conn = this.adapters.get(host);
+    return conn !== undefined && !this.builtinConns.has(conn);
+  }
+
+  /** Whether the adapter connected for `host` is the one that comes with batolin (4.14). */
+  isBuiltinAdapter(host: string): boolean {
+    const conn = this.adapters.get(host);
+    return conn !== undefined && this.builtinConns.has(conn);
   }
 
   constructor(options: CallersOptions) {
@@ -212,6 +245,9 @@ export class Callers {
     this.identities.delete(conn);
     if (identity?.caller.kind === "adapter" && this.adapters.get(identity.caller.host) === conn) {
       this.adapters.delete(identity.caller.host);
+      if (this.builtinConns.delete(conn)) this.o.builtin?.connected(identity.caller.host, false);
+      // An external adapter gone: the builtin one starts if builtin became true meanwhile.
+      else this.o.builtin?.reconcile();
     }
   }
 
@@ -220,18 +256,38 @@ export class Callers {
     if (hello.client.kind === "adapter") {
       // parseHello already refused an adapter with a credential (4.14: bad_request).
       const host = hello.adapter?.host as string;
-      const where = await this.locate(hello, line);
-      if (where.session !== null) {
-        throw new ProtocolError(
-          "not_allowed",
-          "a command inside a host session cannot connect as an adapter",
-        );
+      // 4.13: the adapter this local process started is the connection it inherited, never one
+      // that came in on the endpoint, whatever pid that hello gives (a guardrail, 8.1 premise 1).
+      // Its ancestors include this local process, which a client inside a host session may have
+      // autospawned (setsid keeps the parent): it is not walked up for a session.
+      const builtin = this.o.builtin;
+      const ours = this.inherited.get(conn) === host;
+      if (!ours) {
+        const where = await this.locate(hello, line);
+        if (where.session !== null) {
+          throw new ProtocolError(
+            "not_allowed",
+            "a command inside a host session cannot connect as an adapter",
+          );
+        }
+        // While builtin is true for the host, another adapter is refused, also while the
+        // builtin one is in backoff or unavailable.
+        if (builtin?.manages(host)) {
+          throw new ProtocolError(
+            "taken",
+            `the adapter for ${host} comes with batolin and is started by the local process; set adapters.${host}.builtin to false in config.json to connect another`,
+          );
+        }
       }
       // Checked and taken in one step after the last await: two hellos cannot both pass.
       if (this.adapters.has(host)) {
         throw new ProtocolError("taken", `an adapter for ${host} is already connected`);
       }
       this.adapters.set(host, conn);
+      if (ours) {
+        this.builtinConns.add(conn);
+        builtin?.connected(host, true);
+      }
       return { caller: { kind: "adapter", host } };
     }
     if (hello.credential !== undefined) return this.byCredential(hello, hello.credential, conn);
@@ -1008,7 +1064,7 @@ export class Callers {
     }
   }
 
-  /** A seat whose current instance an adapter claimed (the adapter interface fills HostSessions). */
+  /** A seat whose current instance an adapter claimed (adapters fill HostSessions). */
   private adapterManaged(seat: SeatRecord): boolean {
     const i = seat.instance;
     if (i === null || i.ended !== null || i.hostPid === null) return false;

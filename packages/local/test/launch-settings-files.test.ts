@@ -17,7 +17,7 @@ describe("removing the sessions' settings files (4.11)", () => {
   it("the sweep removes only settings files of sessions not live", (t) => {
     const sb = new Sandbox(t);
     const home = sb.home;
-    const outside = new Sandbox(t).home;
+    const outside = new Sandbox(t, { config: false }).home;
     writeFileSync(join(home, "launch-live.json"), "{}");
     writeFileSync(join(home, "launch-dead.json"), "{}");
     writeFileSync(join(home, "config.json"), "{}");

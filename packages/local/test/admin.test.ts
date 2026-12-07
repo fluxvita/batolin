@@ -109,6 +109,7 @@ describe("local.status (4.14)", () => {
         started_at: undefined,
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
+        builtin_adapters: [],
         declared_hosts: [],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",

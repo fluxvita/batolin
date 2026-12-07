@@ -71,6 +71,12 @@ export interface AdapterOptions {
   version: string;
   pid: number;
   /**
+   * The adapter that comes with batolin, started by the local process (4.13): its one
+   * connection is inherited, so once it ends (the local process gone, or a refusal such as
+   * `taken`) the adapter stops instead of connecting again.
+   */
+  builtin?: boolean;
+  /**
    * The versions `batolin doctor --probe` added to the `later` table (4.11), read again each time
    * the adapter decides whether `turn` can be offered, so a probe takes effect without a restart.
    */
@@ -190,6 +196,7 @@ export class ClaudeCodeAdapter {
   constructor(options: AdapterOptions) {
     this.o = {
       laterVersions: () => [],
+      builtin: false,
       scanIntervalMs: 2_000,
       fullReportMs: 30_000,
       launchBudgetMs: 50_000,
@@ -270,6 +277,16 @@ export class ClaudeCodeAdapter {
         await this.session();
       } catch (error) {
         this.o.log(`connection: ${(error as Error).message}`);
+        if (this.o.builtin === true && error instanceof RequestError && error.code === "taken") {
+          this.o.log("refused taken: the adapter started by the local process stops");
+          this.stop();
+          break;
+        }
+      }
+      if (this.o.builtin === true && !this.stopped) {
+        this.o.log("the connection inherited from the local process is gone; stopping");
+        this.stop();
+        break;
       }
       if (this.stopped) break;
       // A connection that stayed up for a while resets the backoff.
