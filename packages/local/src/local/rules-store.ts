@@ -23,6 +23,7 @@ import {
 } from "@batolin/protocol/rules.ts";
 import type { Actor, Verdict } from "@batolin/protocol/subjects.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
+import type { CloudLineRules } from "./store/cloud-lines.ts";
 
 // ---- the record of adopted files ----
 
@@ -103,8 +104,12 @@ export function memoryAdoption(initial: Iterable<string> = []): AdoptionRecord {
 
 /** The state of a line's rules (4.14 `line.list` `rules`). */
 export interface RulesState {
-  /** ok: adopted (or no file, never adopted); stale: broken, the last valid version in use; invalid: none usable. */
-  state: "ok" | "stale" | "invalid";
+  /**
+   * ok: adopted (or no file, never adopted); stale: broken, the last valid version in use;
+   * invalid: none usable; pending: a line on the cloud whose rules are not pulled yet (treated
+   * as invalid, 5.0).
+   */
+  state: "ok" | "stale" | "invalid" | "pending";
   /** RFC 3339: when the version in use was adopted (ok, stale), or when it became invalid. */
   since: string | null;
 }
@@ -168,6 +173,17 @@ interface Entry extends RulesView {
   /** The configuration file's identity when this was computed. */
   configKey: string;
   lastGood: { rules: Rules; since: string; key: string; mtime: bigint | null } | null;
+  /** Judged as a draft (its line is on the cloud): never recorded as adopted, no events. */
+  draft: boolean;
+}
+
+/** What the rules store needs of the cache of the cloud's lines (CloudLines). */
+export interface CloudRules {
+  isJoined(line: string): boolean;
+  /** The rules part of a line's cache (no names or subscriptions), or null. */
+  rulesOf(line: string): CloudLineRules | null;
+  /** Moves on with every change of the cache: unchanged, nothing is read again. */
+  revision(): number;
 }
 
 export interface RulesStoreOptions {
@@ -180,6 +196,8 @@ export interface RulesStoreOptions {
   config?: ConfigPeer;
   /** Called when a rules file's adoption state changes (the run log's `files`). */
   onState?: (event: FilesEvent) => void;
+  /** The cache of the cloud's lines (5.0): the lines taken part in go by its rules. */
+  cloud?: CloudRules;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -196,6 +214,9 @@ export class RulesStore {
   private readonly log: (line: string) => void;
   private readonly cache = new Map<string, Entry>();
   private readonly peeks = new Map<string, RulesPeek>();
+  private readonly cloud: CloudRules | null;
+  /** The cloud lines' views, with the cache state they were judged at. */
+  private readonly cloudViews = new Map<string, { key: string; view: RulesView }>();
   /** False while the files present at startup are judged: a conflict then costs the rules file. */
   private started = false;
 
@@ -207,6 +228,7 @@ export class RulesStore {
     this.onState = options.onState ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
+    this.cloud = options.cloud ?? null;
     // At startup every rules file present is judged, and adopted if valid.
     this.scan();
     this.started = true;
@@ -256,8 +278,94 @@ export class RulesStore {
    */
   view(line: string): RulesView {
     if (!isName(line)) return this.badLine(line);
+    // 5.0: a line taken part in on the cloud goes by the cloud's rules, cached; its rules file,
+    // if any, is only a draft (4.13).
+    if (this.cloud?.isJoined(line)) return this.cloudView(line);
+    return this.fileView(line);
+  }
+
+  /** The rules of `line` as its rules file gives them (4.15). */
+  private fileView(line: string): RulesView {
     this.scan(line);
     return this.refresh(line);
+  }
+
+  /**
+   * The rules of a line taken part in on the cloud, from the cache (5.0, 5.10): ok with the
+   * cloud's rules; stale when the latest ones cannot be read (4.15: the last good ones stay);
+   * invalid when none ever could; pending until they are first pulled (5.0, !198: treated as
+   * invalid, never the rules file, never the defaults). Judged again only when the cache or
+   * the seats change.
+   */
+  private cloudView(line: string): RulesView {
+    // Unchanged cache, unchanged view: nothing read (every message checks the rules a few
+    // times). The cloud's rules are judged alone (EMPTY_DIRECTORY): a seat declared here must
+    // not make them invalid; what may register is the control plane's to say (5.0).
+    const key = String(this.cloud?.revision() ?? 0);
+    const memo = this.cloudViews.get(line);
+    if (memo !== undefined && memo.key === key) return memo.view;
+    const cached = this.cloud?.rulesOf(line) ?? null;
+    const file = `cloud:${line}`;
+    const directory = EMPTY_DIRECTORY;
+    const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
+    // 4.15: invalid since when it became invalid, kept while it stays so (pulls in between too).
+    const invalidSince =
+      memo?.view.state === "invalid" ? memo.view.since : this.now().toISOString();
+    let view: RulesView;
+    if (cached === null || cached.pulledAt === null) {
+      view = {
+        file,
+        state: "pending",
+        since: null,
+        rules: null,
+        problems: [
+          {
+            file,
+            severity: "error",
+            path: "",
+            message: `the rules of line ${line} are not pulled from the cloud yet: everything on it is refused until they are`,
+          },
+        ],
+      };
+    } else if (cached.goodRulesText === null) {
+      view = {
+        file,
+        state: "invalid",
+        since: invalidSince,
+        rules: null,
+        problems: [
+          {
+            file,
+            severity: "error",
+            path: "",
+            message: `the cloud's rules of line ${line} cannot be read: ${cached.rulesProblem ?? "unknown"}`,
+          },
+        ],
+      };
+    } else {
+      const checked = validateRules(cached.goodRulesText, line, file, directory);
+      const problems = [...checked.problems];
+      if (cached.rulesProblem !== null) {
+        problems.push({
+          file,
+          severity: "warning",
+          path: "",
+          message: `the cloud's latest rules cannot be read (${cached.rulesProblem}); the version adopted at ${iso(cached.goodAt)} is still in use`,
+        });
+      }
+      view = {
+        file,
+        state: checked.rules === null ? "invalid" : cached.rulesProblem === null ? "ok" : "stale",
+        since: checked.rules === null ? invalidSince : iso(cached.goodAt ?? cached.pulledAt),
+        rules: checked.rules,
+        problems,
+      };
+    }
+    if (memo !== undefined && memo.view.state !== view.state) {
+      this.log(`rules ${file}: ${memo.view.state} → ${view.state}`);
+    }
+    this.cloudViews.set(line, { key, view });
+    return view;
   }
 
   /** Not a line name: nothing is read, cached or recorded. */
@@ -305,10 +413,13 @@ export class RulesStore {
     const configKey = peer?.key ?? "";
     const revision = this.directory().revision;
     const cached = this.cache.get(line);
+    // 5.0: the rules file of a line on the cloud is a draft: checked, never adopted.
+    const draft = this.cloud?.isJoined(line) ?? false;
     // Judged again when its file or the configuration's file changes. When only the registered
     // seats change, an adopted version stays adopted; shelved and invalid ones are judged again.
     if (
       cached &&
+      cached.draft === draft &&
       cached.key === fp.key &&
       cached.configKey === configKey &&
       (cached.state === "ok" || cached.revision === revision)
@@ -324,11 +435,12 @@ export class RulesStore {
       peer,
       dirProblem,
       cached?.lastGood ?? null,
+      draft,
     );
-    if (cached && cached.state !== entry.state) {
+    if (!draft && cached && cached.state !== entry.state) {
       this.log(`rules ${file}: ${cached.state} → ${entry.state}`);
     }
-    const reason = filesReason(cached, entry);
+    const reason = draft ? null : filesReason(cached?.draft ? null : cached, entry);
     if (reason !== null) this.onState({ file, line, reason });
     this.cache.set(line, entry);
     return entry;
@@ -343,6 +455,7 @@ export class RulesStore {
     peer: ReturnType<ConfigPeer["peek"]> | null,
     dirProblem: string | null,
     lastGood: Entry["lastGood"],
+    draft: boolean,
   ): Entry {
     const now = this.now().toISOString();
     const base = {
@@ -353,12 +466,13 @@ export class RulesStore {
       configKey,
       conflict: false,
       retired: false,
+      draft,
     };
     const adopted = (rules: Rules, problems: Problem[]): Entry => {
       // The same version judged again keeps the time it was adopted.
       const since = lastGood !== null && lastGood.key === fp.key ? lastGood.since : now;
       try {
-        this.adoption.markAdopted(file);
+        if (!draft) this.adoption.markAdopted(file);
       } catch (error) {
         this.log(`cannot record that ${file} was adopted: ${(error as Error).message}`);
       }
@@ -437,6 +551,7 @@ export class RulesStore {
         peer,
         null,
         lastGood,
+        draft,
       );
     }
     const directory = this.directory();
@@ -483,6 +598,15 @@ export class RulesStore {
    */
   peekSources(line: string): RulesPeek {
     if (!isName(line)) return { sources: null, mtime: null, key: "" };
+    // 5.0: a line on the cloud goes by the cloud's rules here too, never by its draft.
+    if (this.cloud?.isJoined(line)) {
+      const v = this.cloudView(line);
+      return {
+        sources: new Set(v.rules?.sources.keys() ?? []),
+        mtime: null,
+        key: `cloud:${this.cloud.revision()}`,
+      };
+    }
     const file = this.fileOf(line);
     const dirProblem = this.dirProblem();
     const fp =
@@ -573,7 +697,8 @@ export class RulesStore {
       });
     }
     for (const line of this.lines()) {
-      const v = this.view(line);
+      // The rules file as written: for a line on the cloud, a draft (4.13).
+      const v = this.fileView(line);
       problems.push(...v.problems);
       if (v.state === "stale") {
         problems.push({
@@ -596,6 +721,7 @@ export class RulesStore {
 
   private refusal(v: RulesView): string {
     const first = v.problems.find((p) => p.severity === "error");
+    if (v.file.startsWith("cloud:")) return first?.message ?? `${v.file} is not usable`;
     const where = first ? ` (${first.path || "/"}: ${first.message})` : "";
     return `the rules file ${v.file} is invalid${where}`;
   }

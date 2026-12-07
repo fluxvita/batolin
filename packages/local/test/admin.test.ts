@@ -433,6 +433,22 @@ describe("rules.explain (4.14)", () => {
     const broken = result(await onOps.request("rules.explain", { seat: "dev" }))["text"] as string;
     assert.match(broken, /line ops have no valid version/);
   });
+
+  // Fails if a line on the cloud whose rules are not usable is explained by pointing at rules
+  // check (which checks only the files) instead of saying the cloud's state and why.
+  it("a line on the cloud not pulled yet: its state and why", async (t) => {
+    const { sb, local } = await serve(t);
+    local.store?.cloudLines.setJoined(["ops"]);
+    const onOps = await sb.raw();
+    t.after(() => onOps.close());
+    await onOps.hello({ line: "ops" });
+    const text = result(await onOps.request("rules.explain", { seat: "dev" }))["text"] as string;
+    assert.match(
+      text,
+      /^The cloud's rules of line ops are pending: .*not pulled from the cloud yet/,
+    );
+    assert.doesNotMatch(text, /rules check/);
+  });
 });
 
 describe("rules.forget (4.14, 4.15)", () => {

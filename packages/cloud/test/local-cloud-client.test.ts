@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { generateKeyPairSync, type JsonWebKey } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +18,7 @@ import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
 import { dial } from "@batolin/local/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@batolin/local/src/device-key.ts";
+import { memoryAdoption, RulesStore } from "@batolin/local/src/local/rules-store.ts";
 import { Store } from "@batolin/local/src/local/store/store.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
@@ -368,6 +369,12 @@ test("the cache of the cloud's lines: pulled at hello, again on sync.changed", a
   link.start();
   await until(() => store.cloudLines.get("ops")?.version != null);
   const first = store.cloudLines.get("ops");
+  // The local rules go by the cloud's for the line taken part in (5.0).
+  mkdirSync(join(home, "rules"), { mode: 0o700 });
+  const localRules = new RulesStore({ home, adoption: memoryAdoption(), cloud: store.cloudLines });
+  assert.equal(localRules.state("ops").state, "ok");
+  assert.equal(localRules.publish("ops", { kind: "seat", name: "w-1" }, "t.x.y").ok, false);
+  assert.equal(localRules.publish("ops", { kind: "seat", name: "w-1" }, "t.y.z").ok, true);
   assert.deepEqual(store.cloudLines.joined(), ["ops"]);
   assert.deepEqual(JSON.parse(first?.goodRulesText ?? "null"), rules);
   assert.deepEqual(first?.names, []);

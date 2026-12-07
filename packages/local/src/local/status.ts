@@ -19,6 +19,7 @@ import type { Caller } from "@batolin/protocol/wire.ts";
 import type { LauncherView } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
+import type { RulesState } from "./rules-store.ts";
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
@@ -108,7 +109,7 @@ export interface StatusOptions {
   /** The lines the local configuration declares seats on. */
   declaredLines?: () => string[];
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
-  rulesState?: (line: string) => { state: "ok" | "stale" | "invalid"; since: string | null };
+  rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
   sameName?: (
     line: string,

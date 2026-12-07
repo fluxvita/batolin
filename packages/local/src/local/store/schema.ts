@@ -348,6 +348,11 @@ const CLOUD_LINES = `
   ) STRICT;
 `;
 
+// When the rules in effect on a cloud line were adopted (line.list's rules.since, 4.14).
+const CLOUD_LINES_GOOD_AT = `
+  ALTER TABLE cloud_lines ADD COLUMN good_at INTEGER;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -478,6 +483,7 @@ export const MIGRATIONS: readonly string[] = [
   MESSAGE_SIG,
   INSTANCE_HOST_ERROR,
   CLOUD_LINES,
+  CLOUD_LINES_GOOD_AT,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

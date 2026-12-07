@@ -638,6 +638,8 @@ export function openFileStores(
     now,
     log,
     onState,
+    // 5.0: the lines taken part in on the cloud go by its rules (the cache CloudSync keeps).
+    cloud: store.cloudLines,
   });
   config.connectRules(rules);
   return { config, rules };

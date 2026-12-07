@@ -16,7 +16,10 @@ interface LineSummary {
   rules: { state: string; since: string | null };
 }
 
-/** `ok`, `invalid`, or `stale since <time>` (the time of the version in use, 4.15). */
+/**
+ * `ok`, `invalid`, `pending` (a line on the cloud whose rules are not pulled yet, 5.0), or
+ * `stale since <time>` (the time of the version in use, 4.15).
+ */
 function rulesText(rules: LineSummary["rules"]): string {
   return rules.state === "stale" && rules.since !== null
     ? `stale since ${rules.since}`

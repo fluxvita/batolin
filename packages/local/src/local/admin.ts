@@ -150,6 +150,13 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
         }
         const line = lineOf(caller);
         const view = rules().view(line);
+        if (view.rules === null && view.file.startsWith("cloud:")) {
+          // A line on the cloud: rules.check checks only the files (drafts), so say it here.
+          const why = view.problems.find((p) => p.severity === "error")?.message ?? view.state;
+          return {
+            text: `The cloud's rules of line ${line} are ${view.state}: ${why}. No seat may publish, subscribe or register by name there until they can be used.`,
+          };
+        }
         if (view.rules === null) {
           return {
             text: `The rules of line ${line} have no valid version: no seat may publish, subscribe or register by name there; see batolin rules check.`,

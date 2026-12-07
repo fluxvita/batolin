@@ -32,6 +32,14 @@ export interface PulledSnapshot {
   subscriptions: CachedSubscription[];
 }
 
+/** The rules part of a cached line (what the rules store reads, without names). */
+export interface CloudLineRules {
+  goodRulesText: string | null;
+  goodAt: number | null;
+  rulesProblem: string | null;
+  pulledAt: number | null;
+}
+
 /** A line taken part in, with what was last pulled of it (null fields: not pulled yet). */
 export interface CachedLine {
   line: string;
@@ -42,6 +50,8 @@ export interface CachedLine {
   /** The latest rules that could be read, and their version: what is in effect. */
   goodRulesText: string | null;
   goodVersion: unknown | null;
+  /** When the rules in effect were adopted (Unix ms): first pulled with that text. */
+  goodAt: number | null;
   /** Why the latest rules could not be read; null when they could. */
   rulesProblem: string | null;
   names: CachedName[];
@@ -57,6 +67,7 @@ interface Row {
   rules_text: string | null;
   good_rules_text: string | null;
   good_version: string | null;
+  good_at: number | null;
   rules_problem: string | null;
   names: string;
   subscriptions: string;
@@ -66,10 +77,47 @@ interface Row {
 export class CloudLines {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
+  /** Moves on with every write: readers keep what they derived while it stands. */
+  private rev = 0;
+  /** The lines taken part in, as last read (null: read again). */
+  private joinedSet: Set<string> | null = null;
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+  }
+
+  /** A number that changes whenever anything cached changes (only this store writes it). */
+  revision(): number {
+    return this.rev;
+  }
+
+  private changed(): void {
+    this.rev++;
+    this.joinedSet = null;
+  }
+
+  /** The rules part of `line`'s cache, read alone (no names, no subscriptions); or null. */
+  rulesOf(line: string): CloudLineRules | null {
+    const r = this.db
+      .prepare(
+        "SELECT good_rules_text, good_at, rules_problem, pulled_at FROM cloud_lines WHERE line = ?",
+      )
+      .get(line) as
+      | {
+          good_rules_text: string | null;
+          good_at: number | null;
+          rules_problem: string | null;
+          pulled_at: number | null;
+        }
+      | undefined;
+    if (r === undefined) return null;
+    return {
+      goodRulesText: r.good_rules_text,
+      goodAt: r.good_at,
+      rulesProblem: r.rules_problem,
+      pulledAt: r.pulled_at,
+    };
   }
 
   /** The lines taken part in, sorted. */
@@ -82,7 +130,8 @@ export class CloudLines {
 
   /** Whether `line` is taken part in. */
   isJoined(line: string): boolean {
-    return this.db.prepare("SELECT 1 FROM cloud_lines WHERE line = ?").get(line) !== undefined;
+    if (this.joinedSet === null) this.joinedSet = new Set(this.joined());
+    return this.joinedSet.has(line);
   }
 
   /**
@@ -101,6 +150,7 @@ export class CloudLines {
       const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
+      this.changed();
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -114,6 +164,7 @@ export class CloudLines {
     try {
       this.db.exec("DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner;");
       this.db.exec("COMMIT");
+      this.changed();
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -139,6 +190,7 @@ export class CloudLines {
         )
         .run(origin, deviceId);
       this.db.exec("COMMIT");
+      this.changed();
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -149,6 +201,7 @@ export class CloudLines {
   /** Forgets `line` (not taken part in any more). */
   remove(line: string): void {
     this.db.prepare("DELETE FROM cloud_lines WHERE line = ?").run(line);
+    this.changed();
   }
 
   /** What is cached of `line`, or null when it is not taken part in. */
@@ -164,6 +217,7 @@ export class CloudLines {
       rulesText: r.rules_text,
       goodRulesText: r.good_rules_text,
       goodVersion: r.good_version === null ? null : JSON.parse(r.good_version),
+      goodAt: r.good_at,
       rulesProblem: r.rules_problem,
       names: JSON.parse(r.names) as CachedName[],
       subscriptions: JSON.parse(r.subscriptions) as CachedSubscription[],
@@ -182,6 +236,9 @@ export class CloudLines {
     const result = this.db
       .prepare(
         `UPDATE cloud_lines SET version = ?, retention_days = ?, rules_text = ?,
+           good_at = CASE WHEN ? AND (good_at IS NULL OR good_rules_text IS NULL
+                                      OR good_rules_text != ?)
+                          THEN ? ELSE good_at END,
            good_rules_text = CASE WHEN ? THEN ? ELSE good_rules_text END,
            good_version = CASE WHEN ? THEN ? ELSE good_version END,
            rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?
@@ -193,6 +250,9 @@ export class CloudLines {
         s.rulesText,
         good ? 1 : 0,
         s.rulesText,
+        this.now(),
+        good ? 1 : 0,
+        s.rulesText,
         good ? 1 : 0,
         version,
         s.rulesProblem,
@@ -201,6 +261,7 @@ export class CloudLines {
         this.now(),
         s.line,
       );
+    this.changed();
     return Number(result.changes) > 0;
   }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext, test } from "node:test";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import {
   CloudSync,
@@ -599,4 +599,31 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
     r.sync.clear();
     assert.deepEqual(r.cache.joined(), []);
   });
+});
+
+// Fails if the time the rules in effect were adopted moves when only the version does (a name
+// registered), or stays when the rules change, or moves for rules that cannot be read.
+test("goodAt: when the rules in effect were first pulled", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "blsync-")));
+  t.after(() => removeTree(dir));
+  let clock = 1_000;
+  const store = Store.open(join(dir, "local.db"), { now: () => clock });
+  t.after(() => store.close());
+  const sync = new CloudSync({ lines: store.cloudLines, log: () => {} });
+  const cloud = new FakeCloud();
+  cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+  await sync.connected(cloud, { lines: ["ops"] });
+  assert.equal(store.cloudLines.get("ops")?.goodAt, 1_000);
+  clock = 2_000;
+  cloud.lines.set("ops", { version: 2, rules: RULES, names: [nm("w-1")], subscriptions: [] });
+  await sync.pull("ops");
+  assert.equal(store.cloudLines.get("ops")?.goodAt, 1_000, "the same rules: unchanged");
+  clock = 3_000;
+  cloud.lines.set("ops", { version: 3, rules: { version: 99 }, names: [], subscriptions: [] });
+  await sync.pull("ops");
+  assert.equal(store.cloudLines.get("ops")?.goodAt, 1_000, "unreadable: unchanged");
+  clock = 4_000;
+  cloud.lines.set("ops", { version: 4, rules: { version: 1 }, names: [], subscriptions: [] });
+  await sync.pull("ops");
+  assert.equal(store.cloudLines.get("ops")?.goodAt, 4_000, "new rules: adopted now");
 });
