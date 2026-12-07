@@ -300,6 +300,21 @@ export class Identities {
   }
 
   /**
+   * Forgets a registered seat (seat.unregister, 4.14): its live instance ended, its record
+   * gone, so the name can be registered again. Its credentials are revoked by the caller first
+   * (revokeSeatCredentials). False when there was no such seat.
+   */
+  removeSeat(line: string, name: string): boolean {
+    const seat = this.seat(line, name);
+    if (seat === null) return false;
+    if (seat.instance !== null && seat.instance.ended === null) this.endInstance(seat.instance.seq);
+    this.db.prepare("DELETE FROM seats WHERE line = ? AND name = ?").run(line, name);
+    this.rev++;
+    this.changed(line, name);
+    return true;
+  }
+
+  /**
    * An instance exited (4.8, 4.14 adapter.exited): it is ended; the seat keeps its name and its
    * queue, and has no live instance until the next one.
    */

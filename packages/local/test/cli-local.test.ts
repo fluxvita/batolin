@@ -70,6 +70,7 @@ describe("batolin help", () => {
       "rules explain",
       "rules forget",
       "seat register",
+      "seat unregister",
       "device connect",
     ]) {
       assert.match(r.stdout, new RegExp(`^  ${name} `, "m"), name);
@@ -253,6 +254,27 @@ describe("batolin seat register", () => {
     assert.match(r.stderr, /shown only this once/);
     const json = JSON.parse((await run(["seat", "register", "qa", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json).sort(), ["credential", "instance", "seat"]);
+  });
+});
+
+describe("batolin seat unregister", () => {
+  // Fails if the seat is not unregistered (the name free again), the text or --json is wrong,
+  // or an unknown seat and a missing argument are not the errors and exits of 4.13.
+  it("unregisters a registered seat; unknown: exit 1; no seat: exit 2", async (t) => {
+    const { env } = await serve(t);
+    assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok);
+    const r = await run(["seat", "unregister", "ops"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.equal(r.stdout, "unregistered seat ops\n");
+    assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
+    assert.deepEqual(
+      JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout),
+      {},
+    );
+    const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
+    assert.equal(unknown.code, EXIT.error);
+    assert.equal(JSON.parse(unknown.stdout).error.code, "not_found");
+    assert.equal((await run(["seat", "unregister"], env)).code, EXIT.usage);
   });
 });
 

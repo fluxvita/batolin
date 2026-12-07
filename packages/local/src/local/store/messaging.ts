@@ -277,6 +277,29 @@ export class Messaging {
     return rows.map((r) => ({ ...toDelivery(r), subject: r["subject"] as string }));
   }
 
+  /**
+   * What an unregistered seat leaves (seat.unregister, 4.14), inside the caller's transaction:
+   * its subscriptions (the dynamic ones; a static one is the rules', 4.15) and caps go, and its
+   * unfinished deliveries (queued, held, handed, unconfirmed, failed) are removed and returned.
+   */
+  forgetSeat(line: string, seat: string): (Delivery & { subject: string })[] {
+    this.db
+      .prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ? AND static = 0")
+      .run(line, seat);
+    this.db.prepare("DELETE FROM caps WHERE line = ? AND seat = ?").run(line, seat);
+    const rows = (
+      this.db
+        .prepare(
+          `SELECT d.*, m.subject FROM deliveries d JOIN messages m ON m.id = d.message_id
+           WHERE d.line = ? AND d.seat = ? AND d.stage IN ('queued', 'handed', 'unconfirmed', 'failed')
+           ORDER BY d.message_id`,
+        )
+        .all(line, seat) as Record<string, string | number>[]
+    ).map((r) => ({ ...toDelivery(r), subject: r["subject"] as string }));
+    this.dropDeliveries(rows);
+    return rows;
+  }
+
   /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
   dropDeliveries(rows: readonly { messageId: string; seat: string }[]): void {
     const del = this.db.prepare("DELETE FROM deliveries WHERE message_id = ? AND seat = ?");

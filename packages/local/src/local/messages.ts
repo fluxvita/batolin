@@ -32,7 +32,7 @@ import type { RequestContext } from "./connections.ts";
 import { type Notice, notice } from "./format.ts";
 import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
-import type { NewDelivery, Sender } from "./store/messaging.ts";
+import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
@@ -200,9 +200,7 @@ export class Messages {
     this.sync(line);
     const publisher = caller.kind === "seat" ? caller.name : null;
     const recipients =
-      inbox !== null
-        ? [inbox]
-        : route(rules, subject, store.messaging.subscriptions(line), publisher);
+      inbox !== null ? [inbox] : route(rules, subject, this.liveSubscriptions(line), publisher);
     const sender: Sender = `${caller.kind}:${caller.name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
@@ -288,6 +286,15 @@ export class Messages {
     );
     const limitedBy = wakes(offered) ? (this.o.usage?.limitedBy(line, seat, sender) ?? null) : null;
     return { mode: limitedBy === null ? offered : "passive", limited_by: limitedBy };
+  }
+
+  /**
+   * The line's subscriptions of seats that exist (registered or declared): a static one names
+   * a seat that may not, or no longer (unregistered), and then counts for no one (4.14, 4.15),
+   * neither delivering nor keeping a fallback from taking the message.
+   */
+  private liveSubscriptions(line: string): StoredSubscription[] {
+    return this.o.store.messaging.subscriptions(line).filter((s) => this.seatExists(line, s.seat));
   }
 
   private seatExists(line: string, seat: string): boolean {
@@ -397,7 +404,7 @@ export class Messages {
     const may = mayAskExists(rules, caller.name, pattern);
     if (!may.ok) throw new ProtocolError("not_allowed", may.reason);
     this.sync(caller.line);
-    return { exists: exists(rules, pattern, this.o.store.messaging.subscriptions(caller.line)) };
+    return { exists: exists(rules, pattern, this.liveSubscriptions(caller.line)) };
   }
 
   /**
@@ -506,12 +513,9 @@ export class Messages {
     if (rules === null) return;
     this.sync(n.line);
     const subject = `$sys.seat.${n.seat}`;
-    const recipients = route(
-      rules,
-      subject,
-      this.o.store.messaging.subscriptions(n.line),
-      null,
-    ).filter((s) => to === undefined || to.includes(s));
+    const recipients = route(rules, subject, this.liveSubscriptions(n.line), null).filter(
+      (s) => to === undefined || to.includes(s),
+    );
     if (recipients.length === 0) return;
     const one: Notice = {
       kind: "seat_state",

@@ -157,6 +157,26 @@ export class LocalProcess {
       markUnconfirmed: (line, seat, since) =>
         store?.messaging.markUnconfirmed({ line, seat, since }),
       release: (sessionId) => this.launcher?.release(sessionId),
+      // seat.unregister (4.14): what the seat leaves in the store goes, each unfinished message
+      // with an `expired` run log entry whose reason is unregistered.
+      // Inside the transaction that removes the seat's record (transaction, below).
+      seatUnregistered: (line, name) => {
+        if (store === null) return;
+        const ts = new Date().toISOString();
+        for (const d of store.messaging.forgetSeat(line, name)) {
+          store.appendEvent({
+            ts,
+            type: "expired",
+            line,
+            seat: name,
+            subject: d.subject,
+            message_id: d.messageId,
+            reason: "unregistered",
+          });
+        }
+        this.status?.touch("seat", line, name);
+      },
+      ...(store === null ? {} : { transaction: <T>(fn: () => T): T => store.transaction(fn) }),
     });
     this.messages =
       store === null

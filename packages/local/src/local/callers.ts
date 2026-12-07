@@ -94,7 +94,15 @@ const IDENTIFY_ATTEMPTS = 3;
 export interface CallersOptions {
   identities: Identities | null;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
-  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "locks">;
+  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "unregister" | "locks">;
+  /**
+   * After a seat is unregistered here (seat.unregister): what it leaves in the store goes (its
+   * subscriptions, caps and unfinished messages, each with an `expired` run log entry). Called
+   * inside `transaction`, with the seat's record removed in it.
+   */
+  seatUnregistered?: (line: string, name: string) => void;
+  /** Runs `fn` in one store transaction (store.transaction); without one, it just runs it. */
+  transaction?: <T>(fn: () => T) => T;
   hostSessions: HostSessions;
   snapshots: ProcessSnapshots;
   policy: NamePolicy;
@@ -557,6 +565,7 @@ export class Callers {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["seat.register", (ctx) => this.registerSeat(ctx)],
+      ["seat.unregister", (ctx) => this.unregisterSeat(ctx)],
       ["seat.rebind", (ctx) => this.rebindSeat(ctx)],
       ["source.register", (ctx) => this.registerSource(ctx)],
     ];
@@ -587,6 +596,69 @@ export class Callers {
     // One registration of a name at a time (seat.register, seat.unregister, the declared
     // seats): the next waits, then is judged afresh. The cloud's answer can take up to 30 s.
     return this.locks().run(line, name, () => this.registerSeatNow(ctx, line, name, capabilities));
+  }
+
+  /**
+   * `seat.unregister` (4.14, as of !208, !217): an operator unregisters any registered seat on its
+   * line, a seat only itself; a declared seat is not_allowed (remove it from config.json). On a
+   * line on the cloud the control plane unregisters the name first (offline: refused, nothing
+   * done here, 5.0). Then its credentials are revoked and their connections get caller_changed
+   * (a session a person opened becomes an unclaimed one), its instance ends, the record goes and
+   * the name is free; what it leaves in the store goes too (seatUnregistered), in the same
+   * transaction as its record, so a seat registered again by the name inherits nothing. One at
+   * a time with seat.register of the same name.
+   */
+  private async unregisterSeat(ctx: RequestContext): Promise<unknown> {
+    const { caller } = ctx;
+    const name = ctx.request.frame["seat"];
+    if (!isName(name)) throw new ProtocolError("bad_request", "seat must be a seat name");
+    if (caller.kind === "seat") {
+      if (caller.name !== name) {
+        throw new ProtocolError("not_allowed", "a seat can unregister only itself");
+      }
+    } else if (caller.kind !== "operator") {
+      throw new ProtocolError(
+        "not_allowed",
+        "only an operator or the seat itself can unregister it",
+      );
+    }
+    const line = caller.line;
+    // Under the name's lock, shared with seat.register and the declared seats.
+    return this.locks().run(line, name, async () => {
+      const identities = this.requireIdentities();
+      const check = () => {
+        if (this.o.policy.isDeclared(line, name)) {
+          throw new ProtocolError(
+            "not_allowed",
+            `${name} is declared in the local configuration; remove it from config.json`,
+          );
+        }
+        const seat = identities.seat(line, name);
+        if (seat === null) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
+        return seat;
+      };
+      check();
+      const cloud = this.o.cloudNames;
+      if (cloud?.isJoined(line) && cloud.holds(line, "seat", name)) {
+        await cloud.unregister(line, "seat", name);
+        // The cloud has released the name: it goes here too, whatever changed meanwhile (a
+        // declaration added since names it again, and is registered on the next look). Only a
+        // seat already gone is nothing more to do.
+        if (identities.seat(line, name) === null) return {};
+      }
+      // Revoked first (its own transaction): should what follows fail, the seat is still there
+      // to unregister again, and no one is using it meanwhile.
+      const revoked = identities.revokeSeatCredentials(line, name);
+      const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
+      transaction(() => {
+        identities.removeSeat(line, name);
+        this.o.seatUnregistered?.(line, name);
+      });
+      this.retireCredentials(revoked);
+      // Every connection identified as the seat, by credential, pid or hint.
+      this.retireSeat(line, name, "");
+      return {};
+    });
   }
 
   /** Whether the caller may take the seat now (4.14), and the session it is recorded with. */
