@@ -41,6 +41,36 @@ export function joinBatches(batches: readonly Batch[]): string {
   return batches.map((b) => (b.text.endsWith("\n") ? b.text : `${b.text}\n`)).join("\n");
 }
 
+/** The names a hint may carry: fixed syntax only (4.13, as 4.6). */
+const NAME = /^[a-z0-9_-]{1,64}$/;
+
+/**
+ * The line given to a session at its start (4.13 "会话怎么知道 batolin"): which seat on which
+ * line it is, or that it is none yet, and where the guide is. Only names of a fixed syntax are
+ * put in; a caller that cannot be read gives the pointer to the guide alone.
+ */
+export function sessionHint(caller: unknown): string {
+  const guide = "For how to use batolin, run: batolin guide";
+  const c = (typeof caller === "object" && caller !== null ? caller : {}) as Record<
+    string,
+    unknown
+  >;
+  const line = typeof c["line"] === "string" && NAME.test(c["line"]) ? c["line"] : null;
+  const name = typeof c["name"] === "string" && NAME.test(c["name"]) ? c["name"] : null;
+  if (c["kind"] === "seat" && line !== null && name !== null) {
+    return `batolin: this session is seat ${name} on line ${line}. ${guide}`;
+  }
+  if (c["kind"] === "unclaimed") return `batolin: this session is not a batolin seat yet. ${guide}`;
+  return `batolin: ${guide}`;
+}
+
+/** The hook's standard output for SessionStart: the hint as context for the session. */
+export function renderSessionContext(hint: string): string {
+  return `${JSON.stringify({
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${hint}\n` },
+  })}\n`;
+}
+
 /**
  * The hook's standard output for UserPromptSubmit, or "" when there is nothing to bring in.
  */

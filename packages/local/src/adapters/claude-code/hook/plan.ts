@@ -113,8 +113,10 @@ export function planHook(ctx: PlanContext): HookPlan | null {
   switch (ctx.event) {
     case "SessionStart":
       // Only a session declared through environment variables registers itself. An instance
-      // batolin started is identified by its credential; a session claimed by name, by the adapter.
-      if (identity.kind !== "declared") return null;
+      // batolin started is identified by its credential; a session claimed by name, by the
+      // adapter. Each still connects: the hello says which seat it is, for the session's hint
+      // (4.13 "会话怎么知道 batolin").
+      if (identity.kind !== "declared") return { hello, requests: [] };
       return { hello, requests: [{ op: "seat.register", name: identity.seat }] };
     case "UserPromptSubmit": {
       const observed: { turn: "start"; permission_mode?: string } = { turn: "start" };

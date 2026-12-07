@@ -3,7 +3,8 @@
 //
 // Rules (specification 4.11; the experience carried over from agentline, decision 0002):
 // - Any failure is silent and never affects the session: runHook never throws, prints nothing but
-//   the context text, and the command always exits 0.
+//   the context text, and the command always exits 0. At SessionStart a failure still gives the
+//   line pointing at batolin guide, without a seat name (4.13).
 // - The time budget is counted from process start, so node's own start-up is included.
 // - The hook never starts the local process. 4.14 lets a client start it when it cannot connect;
 //   the hook is the exception. Every session with the hook installed runs it on every turn, and
@@ -12,7 +13,13 @@
 
 import { VERSION } from "../../../version.ts";
 import { type InputStream, isHookEvent, parseHookInput, readHookInput } from "./input.ts";
-import { batchesOf, renderPromptContext, TAKE_MAX_BYTES } from "./output.ts";
+import {
+  batchesOf,
+  renderPromptContext,
+  renderSessionContext,
+  sessionHint,
+  TAKE_MAX_BYTES,
+} from "./output.ts";
 import { type HookPlan, hookIdentity, planHook } from "./plan.ts";
 
 /**
@@ -28,9 +35,13 @@ export type Reply = { ok: true; result: unknown } | { ok: false; code: string };
 /**
  * Sends the plan's hello and requests over one connection and returns the replies, or rejects.
  * It must not start the local process, and must give up by `deadline` (ms of budget left).
- * A refused hello (for example `bad_credential`) rejects.
+ * A refused hello (for example `bad_credential`) rejects. `caller` is the caller as the hello
+ * identified it (the session-start hint names it).
  */
-export type Exchange = (plan: HookPlan, deadlineMs: number) => Promise<Reply[]>;
+export type Exchange = (
+  plan: HookPlan,
+  deadlineMs: number,
+) => Promise<Reply[] & { caller?: unknown }>;
 
 export interface HookDeps {
   event: string;
@@ -46,6 +57,15 @@ export interface HookDeps {
 
 /** Runs the hook for one event and returns what to print on standard output (often ""). */
 export async function runHook(deps: HookDeps): Promise<string> {
+  // 4.13 "会话怎么知道 batolin": every session start gets the line pointing at the guide, also
+  // when the local process cannot be reached (then without a seat name; it is never started).
+  if (deps.event === "SessionStart") {
+    try {
+      return await sessionStart(deps);
+    } catch {
+      return renderSessionContext(sessionHint(undefined));
+    }
+  }
   try {
     if (!isHookEvent(deps.event)) return "";
     const identity = hookIdentity(deps.env);
@@ -75,4 +95,39 @@ export async function runHook(deps: HookDeps): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * SessionStart: the line naming the seat the hello identified (or the one a declared session
+ * just registered), or that the session is none yet. A session the hook speaks for no one in
+ * (no declaration, no session marker: a person's own hook) is told it is not a seat yet,
+ * without connecting. Throws when the local process cannot be reached in time; the caller then
+ * gives the line without a seat name.
+ */
+async function sessionStart(deps: HookDeps): Promise<string> {
+  const identity = hookIdentity(deps.env);
+  if (identity.kind === "none") return renderSessionContext(sessionHint({ kind: "unclaimed" }));
+  const left = (): number => HOOK_BUDGET_MS - deps.elapsedMs();
+  const input = parseHookInput(await readHookInput(deps.stdin, left()));
+  if (input === null) throw new Error("no hook input");
+  const plan = planHook({
+    event: "SessionStart",
+    input,
+    identity,
+    env: deps.env,
+    pid: deps.pid,
+    observedAt: deps.startedAt,
+    maxTakeBytes: TAKE_MAX_BYTES,
+    version: VERSION,
+  });
+  if (plan === null || left() <= 0) throw new Error("no time left");
+  const replies = await deps.exchange(plan, left());
+  // A declared session just registered itself: its hello was still unclaimed.
+  const registered = plan.requests.findIndex((r) => r.op === "seat.register");
+  const caller = replies.caller as { line?: unknown } | undefined;
+  const seat =
+    registered >= 0 && replies[registered]?.ok === true && identity.kind === "declared"
+      ? { kind: "seat", line: caller?.line, name: identity.seat }
+      : replies.caller;
+  return renderSessionContext(sessionHint(seat));
 }

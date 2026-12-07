@@ -17,7 +17,7 @@ import { ok, world } from "./world.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 
-type Event = "UserPromptSubmit" | "Stop" | "StopFailure";
+type Event = "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure";
 
 function input(event: Event, session: string): Record<string, unknown> {
   const common = {
@@ -28,6 +28,7 @@ function input(event: Event, session: string): Record<string, unknown> {
     hook_event_name: event,
   };
   if (event === "UserPromptSubmit") return { ...common, prompt: "Go on." };
+  if (event === "SessionStart") return { ...common, source: "startup" };
   // A turn an API error ended (§12.1): an error class, the last message, no task list.
   if (event === "StopFailure") {
     return { ...common, error: "server_error", last_assistant_message: "API Error: refused" };
@@ -76,6 +77,17 @@ async function instance(t: TestContext) {
 }
 
 describe("the hook against a real local process", () => {
+  // Fails if the session-start hint does not name the seat the local process identified the
+  // instance as (4.13 "会话怎么知道 batolin").
+  it("SessionStart: the instance's seat and line, and batolin guide", async (t) => {
+    const { w, env } = await instance(t);
+    const out = await hook("SessionStart", env, w.sb.home);
+    assert.equal(
+      JSON.parse(out).hookSpecificOutput.additionalContext,
+      "batolin: this session is seat dev on line default. For how to use batolin, run: batolin guide\n",
+    );
+  });
+
   // Fails if the hook's take at turn start does not bring the queued messages into the turn as
   // 4.6 wraps them, takes them more than once, or brings in what was not taken.
   it("UserPromptSubmit: the queued messages come in as the turn's context, once", async (t) => {

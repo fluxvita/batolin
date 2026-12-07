@@ -214,10 +214,15 @@ test("the hook's exchange sends hello and the requests in order over one connect
   }).start(identity(sb.home));
   const env = { CLAUDE_CODE_SESSION_ID: SESSION };
   const replies = await clientExchange({ home: sb.home })(plan(env), 2000);
-  assert.deepEqual(replies, [
-    { ok: true, result: {} }, // the local process replies {} for a handler that returns null
-    { ok: true, result: { batches: [batch], next: null } },
-  ]);
+  // The caller as the hello identified it comes along (the session-start hint names it).
+  assert.equal((replies.caller as { kind?: string }).kind, "unclaimed");
+  assert.deepEqual(
+    [...replies],
+    [
+      { ok: true, result: {} }, // the local process replies {} for a handler that returns null
+      { ok: true, result: { batches: [batch], next: null } },
+    ],
+  );
   assert.deepEqual(
     seen.map((s) => s.op),
     ["seat.report", "inbox.take"],

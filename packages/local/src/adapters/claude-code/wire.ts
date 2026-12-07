@@ -130,7 +130,7 @@ export function clientExchange(endpoint: Endpoint = {}): Exchange {
           replies.push({ ok: false, code: error.code });
         }
       }
-      return replies;
+      return Object.assign(replies, { caller: client.caller });
     } catch (error) {
       throw signal.aborted ? signal.reason : error;
     } finally {

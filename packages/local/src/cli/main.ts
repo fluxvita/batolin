@@ -21,6 +21,7 @@ import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
+import { guide } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { lineLs } from "./commands/line.ts";
 import { localStatus, localStop } from "./commands/local.ts";
@@ -48,6 +49,7 @@ export const COMMANDS: readonly Command[] = [
   deviceShow,
   deviceConnect,
   doctor,
+  guide,
   hookClaudeCode,
   lineLs,
   localStatus,
