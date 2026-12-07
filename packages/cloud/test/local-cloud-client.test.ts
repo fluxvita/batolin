@@ -15,6 +15,7 @@ import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
 import { DeclaredSeats } from "@batolin/local/src/cloud/declared.ts";
 import { CloudNames } from "@batolin/local/src/cloud/names.ts";
+import { makeNoticeKeeper } from "@batolin/local/src/cloud/notices.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
@@ -25,6 +26,7 @@ import { Store } from "@batolin/local/src/local/store/store.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { verifyProof } from "../src/device/dpop.ts";
+import { addNotice } from "../src/device/notices.ts";
 import { Accounts } from "../src/web/accounts.ts";
 
 const ORIGIN = "https://batolin.example.com";
@@ -514,4 +516,78 @@ test("declared seats: registered at hello, unregistered once removed", async (t)
   declared = [];
   await seats.reconcile();
   assert.deepEqual(onCloud(), [`temp@${r.key.thumbprint}`]);
+});
+
+// Fails if the cloud's notices do not reach the device's side and back with the real cloud: one
+// recorded while the device was away comes in hello, one recorded while it is connected comes
+// pushed; each kept once and in the run log (notice); notice.ack moving the cloud's cursor, so
+// that the next hello brings nothing again.
+test("notices: in hello and pushed, kept, recorded, acknowledged on the cloud", async (t) => {
+  const r = await rig(t);
+  const db = r.cloud.stores.control;
+  addNotice(db, r.user, { event: "passkey.added" }, Date.now());
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const store = Store.open(join(home, "local.db"));
+  t.after(() => store.close());
+  const sync = new CloudSync({ lines: store.cloudLines, log: () => {} });
+  let link: CloudLink | null = null;
+  // As the local process makes it (localParts).
+  const notices = makeNoticeKeeper(
+    store,
+    () => link,
+    () => {},
+  );
+  link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    cache: sync,
+    handlers: [sync, notices],
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  const l = link;
+  t.after(() => l.stop());
+  l.start();
+  const cursor = () =>
+    (
+      db
+        .prepare("SELECT delivered_to FROM device_notice_cursors WHERE device = ?")
+        .get(r.key.thumbprint) as { delivered_to: number } | undefined
+    )?.delivered_to ?? 0;
+  await until(() => cursor() === 1);
+  // Recorded while connected: pushed.
+  addNotice(
+    db,
+    r.user,
+    { event: "device.added", device_name: "ci-box", method: "join_key" },
+    Date.now(),
+  );
+  await until(() => cursor() === 2);
+  assert.deepEqual(
+    store.cloudNotices.unshown(r.key.thumbprint).map((n) => [n.seq, n.event, n.device_name]),
+    [
+      [1, "passkey.added", null],
+      [2, "device.added", "ci-box"],
+    ],
+  );
+  assert.deepEqual(
+    store
+      .events()
+      .filter((e) => e.type === "notice")
+      .map((e) => [e.action, e.device ?? null, e.reason ?? null]),
+    [
+      ["passkey.added", null, null],
+      ["device.added", "ci-box", "join_key"],
+    ],
+  );
 });

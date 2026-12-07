@@ -38,6 +38,7 @@ import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
+import { noticesText } from "./notices.ts";
 
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
@@ -163,6 +164,8 @@ export async function main(
         ...(line === undefined ? {} : { line }),
       });
       clients.push(client);
+      // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
+      if (client.cloudNotices.length > 0) io.stderr.write(noticesText(client.cloudNotices));
       return client;
     },
     emit(result, text) {

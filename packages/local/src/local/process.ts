@@ -1,9 +1,10 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
-import { CloudLink } from "../cloud/cloud-link.ts";
+import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
+import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -341,6 +342,12 @@ export class LocalProcess {
             this.status?.touch(caller.kind, caller.line, caller.name);
           return caller;
         },
+        // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
+        // a session's does not, so that they are left for the person. A guardrail.
+        helloExtra: (caller) =>
+          caller.kind !== "operator" || store === null
+            ? null
+            : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
         closed: (conn) => {
           // An adapter going away: its seats' reported states are void (4.14).
           if (conn.caller?.kind === "adapter") {
@@ -833,6 +840,8 @@ export function localParts(
   log: (line: string) => void,
   /** The launcher's adapter side, in place of the adapters' (tests). */
   port?: AdapterPort,
+  /** The cloud link's connections, in place of real ones (tests). */
+  makeLink?: CloudLinkOptions["makeLink"],
 ): Pick<
   Registry,
   | "rules"
@@ -885,6 +894,9 @@ export function localParts(
     // A new hello: seats that failed are tried again.
     afterPull: () => declaredSeats?.afterHello() ?? Promise.resolve(),
   });
+  // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
+  // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
+  const notices = makeNoticeKeeper(store, () => cloud, log);
   const cloud = new CloudLink({
     home: paths.home,
     version: VERSION,
@@ -892,9 +904,10 @@ export function localParts(
     // The cache keeps itself from each connection's hello and events; further handlers
     // (notices, messages, status) hang on the same list.
     cache: sync,
-    handlers: [sync],
+    handlers: [sync, notices],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => void declaredSeats?.reconcile(),
+    ...(makeLink === undefined ? {} : { makeLink }),
   });
   const cloudNames = new CloudNames({
     lines: store.cloudLines,

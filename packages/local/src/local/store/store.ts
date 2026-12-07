@@ -3,6 +3,7 @@ import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
+import { CloudNotices } from "./cloud-notices.ts";
 import { Identities } from "./identities.ts";
 import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
@@ -53,7 +54,7 @@ export interface StoredMessage {
 export interface RunEvent {
   ts: string;
   type: string;
-  /** Absent on device-wide events (4.14): the local configuration's `files`, the launcher limits. */
+  /** Absent on device-wide events (4.14): the local configuration's `files`, launcher limits. */
   line?: string;
   seat?: string;
   subject?: string;
@@ -102,6 +103,8 @@ export class Store {
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
   readonly cloudLines: CloudLines;
+  /** The cloud's notices to this user's devices, kept once each (5.10). */
+  readonly cloudNotices: CloudNotices;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -126,6 +129,7 @@ export class Store {
     this.messaging = new Messaging(db, now);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
+    this.cloudNotices = new CloudNotices(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {

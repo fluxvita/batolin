@@ -55,12 +55,15 @@ export function checkCode(thumbprint: string): string {
  * A device name as the cloud takes it: trimmed, not empty, at most 64 bytes, no character that
  * is not seen as it is. The reason when it is not one.
  */
+/** Characters not seen as they are (a device name may have none; text is shown without). */
+export const UNSEEN = "\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
+
 export function deviceNameProblem(name: string): string | null {
   if (name === "") return "the device name is empty";
   if (Buffer.byteLength(name) > DEVICE_NAME_MAX_BYTES) {
     return `the device name is over ${DEVICE_NAME_MAX_BYTES} bytes`;
   }
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(name)) {
+  if (new RegExp(`[${UNSEEN}]`, "u").test(name)) {
     return "the device name has characters that are not seen as they are";
   }
   return null;

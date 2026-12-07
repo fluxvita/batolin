@@ -308,7 +308,7 @@ const WAKES = `
   ALTER TABLE deliveries ADD COLUMN limited_logged INTEGER NOT NULL DEFAULT 0;
 `;
 
-/** The device signature of a message (4.14 `sig`, 5.6): kept as received; null on the local layer. */
+/** A message's device signature (4.14 `sig`, 5.6): kept as received; null on the local layer. */
 const MESSAGE_SIG = `
   ALTER TABLE messages ADD COLUMN sig TEXT;
 `;
@@ -369,6 +369,28 @@ const CLOUD_DECLARED = `
 const EVENTS_DEVICE = `
   ALTER TABLE events ADD COLUMN device TEXT;
   ALTER TABLE events ADD COLUMN action TEXT;
+`;
+
+// The notices the cloud pushes to all of a user's devices (5.10 "给这个用户的所有设备推…的通知"):
+// kept per device (the cloud numbers them per user, and a device that joins again starts its
+// cursor afresh), so that each is recorded once (by seq), acknowledged as the contiguous
+// highest, and shown once on the command line. `acked` is the seq last acknowledged.
+const CLOUD_NOTICES = `
+  CREATE TABLE cloud_notices (
+    device_id   TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    event       TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    device_name TEXT,
+    method      TEXT,
+    received_at INTEGER NOT NULL,
+    shown_at    INTEGER,
+    PRIMARY KEY (device_id, seq)
+  ) STRICT;
+  CREATE TABLE cloud_notice_cursor (
+    device_id TEXT PRIMARY KEY,
+    acked     INTEGER NOT NULL
+  ) STRICT;
 `;
 
 export const MIGRATIONS: readonly string[] = [
@@ -504,6 +526,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_LINES_GOOD_AT,
   CLOUD_DECLARED,
   EVENTS_DEVICE,
+  CLOUD_NOTICES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
+import { main } from "../src/cli/main.ts";
+import { noticesText } from "../src/cli/notices.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { CloudHandler, CloudLink, Link, LinkParams } from "../src/cloud/cloud-link.ts";
+import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { HOME_ENV } from "../src/home.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import { Connections, type Handlers } from "../src/local/connections.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { Notice } from "../src/local/store/cloud-notices.ts";
+import { Store } from "../src/local/store/store.ts";
+import { LocalLog } from "../src/log.ts";
+import { identity, inProcessWithStore, RawConn, Sandbox, until } from "./helpers.ts";
+import { world } from "./world.ts";
+
+// The cloud's notices shown to the person (4.14 hello `cloud_notices`, 5.10): in an operator's
+// hello reply, marked shown once written; not in a session's; written by the command line on
+// standard error, also with --json.
+
+const DEVICE = "A".repeat(43);
+const ORIGIN = "https://cloud.example.test";
+
+const n = (seq: number, event: string, extra: Record<string, unknown> = {}) =>
+  parseNotice({ event, seq, at: 1_765_000_000 + seq, ...extra }) as Notice;
+
+/** A stand-in for the local process's cloud link: joined as DEVICE, nothing more. */
+function link(device: string | null = DEVICE): CloudLink {
+  return {
+    start() {},
+    stop() {},
+    deviceId: () => device,
+    status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
+    connect: () => "not_joined",
+    request: async () => {
+      throw new Error("not in these tests");
+    },
+  } as unknown as CloudLink;
+}
+
+/** The process table: this process with no host session above it (the CLI is an operator). */
+function table(): ProcessSnapshots {
+  const uid = process.geteuid?.() ?? 0;
+  const text = `${process.pid} 1 ${uid} Wed Dec  2 11:03:10 2026 node node`;
+  return new ProcessSnapshots({ read: async () => text });
+}
+
+async function joined(t: TestContext) {
+  const w = await world(t, { version: 1 }, { cloud: link(), snapshots: table() });
+  w.store.cloudNotices.keep(DEVICE, n(1, "passkey.added"));
+  w.store.cloudNotices.keep(
+    DEVICE,
+    n(2, "device.added", { device_name: "ci-box", method: "join_key" }),
+  );
+  return w;
+}
+
+describe("cloud_notices in hello", () => {
+  // Fails if a session's hello reply carries the notices or marks them shown (they are the
+  // person's), an operator's does not carry them as 4.14 gives them, they are not marked shown
+  // once written, or they come again.
+  it("an operator's, once; not a session's", async (t) => {
+    const w = await joined(t);
+    w.store.identities.newInstance("default", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+    const seat = await w.sb.raw();
+    t.after(() => seat.close());
+    const seatReply = await seat.helloReply({ credential });
+    assert.equal(seatReply["ok"], true);
+    assert.equal("cloud_notices" in seatReply, false, "not a session's");
+    assert.equal(w.store.cloudNotices.unshown(DEVICE).length, 2, "nor marked");
+
+    const op = await w.sb.raw();
+    t.after(() => op.close());
+    const reply = await op.helloReply({});
+    assert.deepEqual((reply["caller"] as Record<string, unknown>)["kind"], "operator");
+    assert.deepEqual(reply["cloud_notices"], [
+      { action: "passkey.added", at: 1_765_000_001, device: null, reason: null },
+      { action: "device.added", at: 1_765_000_002, device: "ci-box", reason: "join_key" },
+    ]);
+    await until(() => w.store.cloudNotices.unshown(DEVICE).length === 0, 5_000);
+    const again = await w.sb.raw();
+    t.after(() => again.close());
+    assert.equal("cloud_notices" in (await again.helloReply({})), false, "shown once");
+  });
+
+  // Fails if the command line does not write them prominently to standard error, or puts
+  // them in --json's standard output.
+  it("the command line: on standard error, also with --json", async (t) => {
+    const w = await joined(t);
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const out: string[] = [];
+    const err: string[] = [];
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const code = await main(["--json", "local", "status"], {
+      env: { [HOME_ENV]: w.sb.home },
+      stdin: Readable.from([]),
+      stdout,
+      stderr,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(code, 0);
+    JSON.parse(out.join(""));
+    const text = err.join("");
+    assert.match(text, /notices from the cloud/);
+    assert.match(text, /a passkey was registered on your account/);
+    assert.match(text, /device “ci-box” was registered on your account \(with a join key\)/);
+  });
+});
+
+describe("helloNotices and noticesText", () => {
+  // Fails if notices are marked shown when the reply could not be written, given with no
+  // device, or given when there are none.
+  it("marked only once written", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "bl-shown-"));
+    const store = Store.open(join(dir, "local.db"));
+    t.after(() => {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const notices = store.cloudNotices;
+    assert.equal(helloNotices(notices, DEVICE), null, "none");
+    notices.keep(DEVICE, n(1, "passkey.reset"));
+    assert.equal(helloNotices(notices, null), null, "no device");
+    const failed = helloNotices(notices, DEVICE);
+    failed?.written(false);
+    assert.equal(notices.unshown(DEVICE).length, 1);
+    helloNotices(notices, DEVICE)?.written(true);
+    assert.equal(notices.unshown(DEVICE).length, 0);
+  });
+
+  // Fails if what the local process sends can put control characters or escapes on the
+  // terminal, or an action the command line does not know is dropped.
+  it("nothing a terminal acts on; unknown actions still shown", () => {
+    const text = noticesText([
+      { action: "device.added", at: 1, device: "x\u001b[2J\ny", reason: "join_key" },
+      { action: "passkey.\u202eadded", at: "soon" },
+      { action: "passkey.counter_regressed", at: 2 },
+    ]);
+    const unsafe = [...text].filter((c) => {
+      const code = c.codePointAt(0) ?? 0;
+      return (code < 0x20 && c !== "\n") || code === 0x7f || code === 0x202e;
+    });
+    assert.deepEqual(unsafe, []);
+    assert.equal(text.trimEnd().split("\n").length, 5, "one line each, and two around");
+    assert.match(text, /cloud notice passkey\.\?added/);
+    assert.match(text, /signature counter went back/);
+    // Not seen as it is, though not a control or format character (as device names).
+    assert.match(noticesText([{ action: "device.added", at: 1, device: "a\u115fb" }]), /“a\?b”/);
+    assert.match(text, /1970-01-01T00:00:01\.000Z/);
+  });
+
+  // Fails if a time a Date cannot show breaks the command line (the notices are marked shown
+  // already then, and would be lost).
+  it("a time that cannot be shown: ?", () => {
+    const text = noticesText([{ action: "passkey.added", at: 1e14 }]);
+    assert.match(text, /batolin: !! \?: a passkey was registered/);
+  });
+});
+
+describe("helloExtra and the wiring", () => {
+  // Fails if a hello extra can replace the base fields of the hello reply (ok, caller, v,
+  // limits), or is not carried.
+  it("the base fields stay", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "bl-hx-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const net = new Connections(new LocalLog(join(dir, "log")), {
+      identify: () => ({ kind: "operator", line: "default" }),
+      helloExtra: () => ({ fields: { ok: false, caller: "x", v: 9, limits: null, extra: 1 } }),
+      requests: new Map(),
+      streams: new Map(),
+    } as Handlers);
+    await net.listen(join(dir, "s.sock"));
+    t.after(() => net.close());
+    const raw = await RawConn.open(join(dir, "s.sock"));
+    t.after(() => raw.close());
+    const reply = await raw.helloReply({});
+    assert.equal(reply["ok"], true);
+    assert.deepEqual(reply["caller"], { kind: "operator", line: "default" });
+    assert.equal(reply["v"], PROTOCOL_VERSION);
+    assert.equal(typeof reply["limits"], "object");
+    assert.equal(reply["extra"], 1);
+  });
+
+  // Fails if the local process as localParts makes it does not hang the notice keeper on its
+  // cloud link, or does not record a notice in the run log, or does not acknowledge it there.
+  it("localParts: on the cloud link, recorded, acknowledged", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+      mode: 0o600,
+    });
+    const key = deviceKey(sb.home);
+    writeCloudFile(sb.home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
+    let handlers: readonly CloudHandler[] | null = null;
+    const acks: unknown[] = [];
+    const makeLink = (p: LinkParams): Link => {
+      handlers = p.handlers ?? [];
+      return {
+        state: "connected",
+        start() {},
+        stop() {},
+        wake() {},
+        connectNow() {},
+        request: async (op: string, params: Record<string, unknown> = {}) => {
+          acks.push([op, params]);
+          return { id: "1", ok: true, result: {} };
+        },
+        skew: () => null,
+      } as unknown as Link;
+    };
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...localParts(sb.paths, store, () => {}, undefined, makeLink),
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    await until(() => handlers !== null, 10_000);
+    const port = { request: async () => ({ ok: true }) };
+    for (const h of handlers as unknown as CloudHandler[]) {
+      await h.hello?.(
+        { v: 1, lines: [], notices: [{ event: "passkey.reset", seq: 1, at: 1 }] },
+        port,
+      );
+    }
+    const store = local.store as Store;
+    await until(() => acks.length > 0, 10_000);
+    assert.deepEqual(acks, [["notice.ack", { seq: 1 }]]);
+    assert.deepEqual(
+      store
+        .events()
+        .filter((e) => e.type === "notice")
+        .map((e) => e.action),
+      ["passkey.reset"],
+    );
+  });
+});

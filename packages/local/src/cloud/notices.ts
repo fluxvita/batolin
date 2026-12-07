@@ -1,0 +1,249 @@
+// The notices the cloud pushes to all of a user's devices (5.10): a passkey added, removed or
+// reset, a passkey whose signature counter went back, a device added. They come in hello's
+// `notices` (those not acknowledged yet) and as events. Each is checked, kept once by its seq
+// (the store), and acknowledged with notice.ack as the highest seq kept with none missing below
+// it; a gap (a notice the cloud did not give) waits for the next hello, which gives again what
+// was not acknowledged, and is logged once. A notice that does not check out is logged; if its
+// seq can be read, a placeholder is kept under it (shown already, not in the run log), so that it
+// does not hold back the ones after it; if not even its seq can be read, it is only logged.
+//
+// Two operators' command lines saying hello at once may both show the same notices: shown twice
+// at worst, never lost. A notice swept after the 90 days the cloud keeps it, given again with the
+// same seq, is taken for a new one; the cloud no longer gives it by then.
+//
+// Guardrails, not boundaries: a session injected on this device can suppress what the command
+// line shows (it can run the command line, or change the data directory).
+
+import type { CloudNotices, Notice, NoticeEvent } from "../local/store/cloud-notices.ts";
+import type { RunEvent, Store } from "../local/store/store.ts";
+import { deviceNameProblem } from "./join.ts";
+
+/** The latest `at` a Date can show (seconds). */
+const MAX_AT_S = 8.64e12;
+
+export const NOTICE_EVENTS: readonly NoticeEvent[] = [
+  "passkey.added",
+  "device.added",
+  "passkey.reset",
+  "passkey.removed",
+  "passkey.counter_regressed",
+];
+
+/** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
+export function parseNotice(f: Record<string, unknown>): Notice | string {
+  const event = f["event"];
+  if (typeof event !== "string" || !(NOTICE_EVENTS as readonly string[]).includes(event)) {
+    return "not a notice event";
+  }
+  const seq = f["seq"];
+  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
+    return `${event}: seq must be a positive integer`;
+  }
+  const at = f["at"];
+  // Unix seconds, within the range a Date can show (8.64e15 ms).
+  if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0 || at > MAX_AT_S) {
+    return `${event} ${seq}: at must be Unix seconds`;
+  }
+  if (event !== "device.added") {
+    return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
+  }
+  const name = f["device_name"];
+  if (typeof name !== "string" || deviceNameProblem(name) !== null) {
+    return `${event} ${seq}: device_name is not a device name`;
+  }
+  const method = f["method"];
+  if (method !== "device_code" && method !== "join_key") {
+    return `${event} ${seq}: method must be device_code or join_key`;
+  }
+  return { seq, event: "device.added", at, device_name: name, method };
+}
+
+export interface NoticeKeeperOptions {
+  notices: CloudNotices;
+  /** The device the connection is for (cloud.json's device_id), or null. */
+  deviceId(): string | null;
+  /**
+   * Sends notice.ack on the control channel: resolves with the reply frame, rejects (offline)
+   * when there is no answer.
+   */
+  ack(seq: number): Promise<Record<string, unknown>>;
+  log(line: string): void;
+  /** Told of each notice kept for the first time (for the run log). */
+  kept?(deviceId: string, n: Notice): void;
+}
+
+export class NoticeKeeper {
+  private readonly o: NoticeKeeperOptions;
+  /** The ack in flight: one at a time, in order. */
+  private acking: Promise<void> = Promise.resolve();
+  /** The gaps logged already (device:seq), each once. */
+  private readonly gapsLogged = new Set<string>();
+
+  constructor(o: NoticeKeeperOptions) {
+    this.o = o;
+  }
+
+  /** hello's reply: the notices not acknowledged yet. */
+  hello(reply: Record<string, unknown>): void {
+    // Kept as long as the cloud keeps them (90 days).
+    this.o.notices.sweep();
+    const list = reply["notices"];
+    if (list === undefined) return;
+    if (!Array.isArray(list)) {
+      this.o.log("cloud: hello's notices is not an array");
+      return;
+    }
+    for (const item of list) {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        this.o.log("cloud: an item of hello's notices is not an object");
+        continue;
+      }
+      this.take(item as Record<string, unknown>);
+    }
+    this.ackAfter();
+  }
+
+  /** An event of the connection: true if it was a notice (taken, or refused and logged). */
+  event(f: Record<string, unknown>): boolean {
+    if (!(NOTICE_EVENTS as readonly unknown[]).includes(f["event"])) return false;
+    this.take(f);
+    this.ackAfter();
+    return true;
+  }
+
+  /** The acks sent so far settled (tests). */
+  settled(): Promise<void> {
+    return this.acking;
+  }
+
+  private take(f: Record<string, unknown>): void {
+    const n = parseNotice(f);
+    const device = this.o.deviceId();
+    if (typeof n === "string") {
+      this.o.log(`cloud: a notice refused: ${n}`);
+      // Its seq readable: a placeholder, so that the ones after it are acknowledged.
+      const seq = f["seq"];
+      if (device !== null && typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) {
+        this.o.notices.keepPlaceholder(device, seq);
+      }
+      return;
+    }
+    if (device === null) return;
+    if (!this.o.notices.keep(device, n)) return;
+    try {
+      this.o.kept?.(device, n);
+    } catch (err) {
+      this.o.log(`cloud: notice ${n.seq} kept, not recorded: ${(err as Error).message}`);
+    }
+  }
+
+  private ackAfter(): void {
+    this.acking = this.acking
+      .then(() => this.ackNow())
+      .catch((err: Error) => this.o.log(`cloud: notice.ack: ${err.message}`));
+  }
+
+  /** Acknowledges the contiguous highest, if it is new; offline waits for the next hello. */
+  private async ackNow(): Promise<void> {
+    const device = this.o.deviceId();
+    if (device === null) return;
+    const seq = this.o.notices.contiguous(device);
+    const gap = this.o.notices.gapAfter(device, seq ?? this.o.notices.acked(device));
+    if (gap !== null && !this.gapsLogged.has(`${device}:${gap}`)) {
+      this.gapsLogged.add(`${device}:${gap}`);
+      this.o.log(`cloud: notice ${gap} has not come; those after it wait for it`);
+    }
+    if (seq === null) return;
+    try {
+      const reply = await this.o.ack(seq);
+      if (reply["ok"] === true) {
+        this.o.notices.setAcked(device, seq);
+      } else {
+        const error = (reply["error"] ?? {}) as Record<string, unknown>;
+        this.o.log(`cloud: notice.ack ${seq} refused: ${String(error["code"] ?? "?")}`);
+      }
+    } catch (err) {
+      // Offline (or the connection went): the next hello gives them again.
+      this.o.log(`cloud: notice.ack ${seq}: ${(err as Error).message}`);
+    }
+  }
+}
+
+/** A notice as the run log records it (4.14 `notice`): action, device and reason. */
+export function noticeRunEvent(n: Notice, ts: string): RunEvent {
+  return {
+    ts,
+    type: "notice",
+    action: n.event,
+    ...(n.device_name === null ? {} : { device: n.device_name }),
+    ...(n.method === null ? {} : { reason: n.method }),
+  };
+}
+
+/** A notice as hello's `cloud_notices` gives it to an operator (4.14). */
+export interface HelloNotice {
+  action: string;
+  /** When it happened on the cloud, Unix seconds. */
+  at: number;
+  device: string | null;
+  reason: string | null;
+}
+
+/**
+ * hello's `cloud_notices` for an operator: the notices of `deviceId` not shown yet, marked shown
+ * once the reply is written (4.14). Null when there are none.
+ */
+export function helloNotices(
+  notices: CloudNotices,
+  deviceId: string | null,
+): { fields: { cloud_notices: HelloNotice[] }; written(ok: boolean): void } | null {
+  if (deviceId === null) return null;
+  const unshown = notices.unshown(deviceId);
+  if (unshown.length === 0) return null;
+  return {
+    fields: {
+      cloud_notices: unshown.map((n) => ({
+        action: n.event,
+        at: n.at,
+        device: n.device_name,
+        reason: n.method,
+      })),
+    },
+    written: (ok) => {
+      if (ok)
+        notices.markShown(
+          deviceId,
+          unshown.map((n) => n.seq),
+        );
+    },
+  };
+}
+
+/** The control channel as notices need it (the cloud link's). */
+export interface NoticeLink {
+  deviceId(): string | null;
+  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+/**
+ * The notice keeper as the local process runs it: the store's notices, notice.ack on `link`
+ * (asked for when needed: the link may be made after), and each notice kept recorded in the run
+ * log (notice).
+ */
+export function makeNoticeKeeper(
+  store: Store,
+  link: () => NoticeLink | null,
+  log: (line: string) => void,
+): NoticeKeeper {
+  return new NoticeKeeper({
+    notices: store.cloudNotices,
+    deviceId: () => link()?.deviceId() ?? null,
+    ack: (seq) => {
+      const l = link();
+      if (l === null) return Promise.reject(new Error("no cloud link"));
+      return l.request("notice.ack", { seq });
+    },
+    log,
+    kept: (_device, n) => store.appendEvent(noticeRunEvent(n, new Date().toISOString())),
+  });
+}

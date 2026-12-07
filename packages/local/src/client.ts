@@ -92,7 +92,7 @@ export interface OpenStream {
   id: string;
   /** The result of the reply that opened it. */
   result: unknown;
-  /** Resolves when the stream ends: `end` from the local process, closed here, or connection lost. */
+  /** When the stream ends: `end` from the local process, closed here, or connection lost. */
   ended: Promise<{ reason: string }>;
   /** Closes the stream (stream.close); resolves once the local process has confirmed. */
   close(): Promise<void>;
@@ -152,13 +152,22 @@ export class Client {
   readonly limits: Limits;
   /** The protocol version in use. */
   readonly version: number;
+  /** The cloud's notices hello brought (an operator's, 4.14 `cloud_notices`), as they came. */
+  readonly cloudNotices: readonly Record<string, unknown>[];
   private readonly conn: Connection;
 
-  private constructor(conn: Connection, caller: Caller, limits: Limits, version: number) {
+  private constructor(
+    conn: Connection,
+    caller: Caller,
+    limits: Limits,
+    version: number,
+    cloudNotices: readonly Record<string, unknown>[],
+  ) {
     this.conn = conn;
     this.caller = caller;
     this.limits = limits;
     this.version = version;
+    this.cloudNotices = cloudNotices;
   }
 
   /**
@@ -203,7 +212,12 @@ export class Client {
       throw new LocalUnavailable("the local process sent a malformed hello reply");
     }
     conn.frameLimit = limits.frame;
-    return new Client(conn, caller as Caller, limits, reply["v"]);
+    const notices = Array.isArray(reply["cloud_notices"])
+      ? (reply["cloud_notices"] as unknown[]).filter(
+          (n): n is Record<string, unknown> => n !== null && typeof n === "object",
+        )
+      : [];
+    return new Client(conn, caller as Caller, limits, reply["v"], notices);
   }
 
   /** Sends a request; resolves with its `result`. */
@@ -601,8 +615,9 @@ interface Spawned {
 /**
  * Starts the local process without the calling session's variables, detached from the
  * caller's process tree: `detached: true` makes Node call setsid(), so it leads a new session
- * and process group and is not taken for part of the calling session (specification 4.14). Its stderr is
- * read until the socket answers, so a refusal to start reaches the caller with its reason.
+ * and process group and is not taken for part of the calling session (specification 4.14). Its
+ * stderr is read until the socket answers, so a refusal to start reaches the caller with its
+ * reason.
  */
 function startDetached(home: string): Spawned {
   const env = withoutSessionVariables({ ...process.env, [HOME_ENV]: home });

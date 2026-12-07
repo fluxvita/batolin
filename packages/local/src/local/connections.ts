@@ -108,6 +108,14 @@ export interface Handlers {
    * empty-handed, rather than serve the old caller (inbox.take, seat.wait).
    */
   retiring?(conn: Conn): void;
+  /**
+   * Fields the hello reply carries for this caller beyond its base ones (4.14 `cloud_notices`),
+   * and what to do once the reply is written (true) or could not be (false). Null for none.
+   */
+  helloExtra?(
+    caller: Caller,
+    conn: Conn,
+  ): { fields: Record<string, unknown>; written?(ok: boolean): void } | null;
   requests: ReadonlyMap<string, RequestHandler>;
   streams: ReadonlyMap<string, StreamHandler>;
 }
@@ -550,7 +558,13 @@ export class Connections {
       }
       conn.hello = hello;
       conn.caller = caller;
-      this.send(conn, helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }));
+      const extra = this.handlers.helloExtra?.(caller, conn) ?? null;
+      // The base fields last: an extra never replaces them.
+      this.send(
+        conn,
+        { ...extra?.fields, ...helloReply(PROTOCOL_VERSION, caller, { ...LIMITS }) },
+        extra?.written,
+      );
     } catch (err) {
       conn.backlog = null;
       this.fail(conn, null, this.asProtocolError(err, "hello"));
