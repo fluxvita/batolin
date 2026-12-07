@@ -157,6 +157,25 @@ export class StatusReporter {
     await this.settled();
   }
 
+  /**
+   * The cache of `line` changed (pulled): its seats now held here that this connection has not
+   * reported yet are reported once. A seat registered while connected changes state before the
+   * cache has its name (the control plane answers, then the seat is made here, then the pull
+   * comes), so that change was not reported; nor is a name moved to this device.
+   */
+  async lineChanged(line: string): Promise<void> {
+    if (!this.isReady || this.current === null) return;
+    for (const held of seatsHeldHere(this.o.lines, this.o.deviceId())) {
+      if (held.line !== line) continue;
+      const key = keyOf(line, held.seat);
+      if (this.reported.has(key)) continue;
+      const told = this.changes.get(key) ?? 0;
+      const s = await this.current(line, held.seat);
+      // A change told meanwhile was reported, or is on its way: this object may be older.
+      if (s !== null && (this.changes.get(key) ?? 0) === told) this.enqueue(s);
+    }
+  }
+
   /** The connection is gone: nothing is reported until it is ready again. */
   disconnected(): void {
     this.isReady = false;

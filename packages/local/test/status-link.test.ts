@@ -507,3 +507,122 @@ describe("seats on other devices", () => {
     );
   });
 });
+
+describe("StatusReporter: a seat first held here after a pull", () => {
+  /** A reporter over a cache whose names the test changes, and the line listener's call. */
+  function moving(
+    names: { kind: "seat" | "source"; name: string; device: string; holder: number }[],
+  ) {
+    const lines: OwnedLines = {
+      joined: () => ["ops", "dev"],
+      get: (line) => (line === "ops" ? { names } : line === "dev" ? { names: [] } : null),
+    };
+    const sent: StatusReport[] = [];
+    const reads: string[] = [];
+    let current = async (line: string, s: string): Promise<SeatStatus | null> => seat(line, s);
+    const r = new StatusReporter({
+      lines,
+      deviceId: () => ME,
+      current: (line, s) => {
+        reads.push(s);
+        return current(line, s);
+      },
+      send: async (report) => {
+        sent.push(report);
+        return { ok: true, result: {} };
+      },
+      log: () => {},
+    });
+    return {
+      r,
+      sent,
+      reads,
+      names,
+      setCurrent: (fn: typeof current) => {
+        current = fn;
+      },
+    };
+  }
+
+  // Fails if a seat registered while connected (its change told before the cache has its
+  // name) is not reported once the pull brings the name, is reported again on a later pull, or
+  // anything is reported for another line or before the connection is ready.
+  it("registered while connected: reported once the cache has its name", async () => {
+    const m = moving([]);
+    await m.r.lineChanged("ops");
+    assert.equal(m.sent.length, 0, "not ready: nothing");
+    await m.r.ready();
+    m.r.changed(seat("ops", "w-9", { state: "stopped" }));
+    await m.r.settled();
+    assert.equal(m.sent.length, 0, "the cache does not have it yet");
+    m.names.push(name("w-9", ME));
+    await m.r.lineChanged("dev");
+    await m.r.settled();
+    assert.equal(m.sent.length, 0, "another line's pull");
+    assert.deepEqual(m.reads, [], "nothing even read for it");
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.deepEqual(
+      m.sent.map((s) => [s.seat, s.line]),
+      [["w-9", "ops"]],
+    );
+    const read = m.reads.length;
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.equal(m.sent.length, 1, "reported already on this connection");
+    assert.equal(m.reads.length, read, "not even read again");
+    m.r.state("offline");
+    m.names.push(name("w-8", ME));
+    const before = m.reads.length;
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.equal(m.sent.length, 1, "not while not ready");
+    assert.equal(m.reads.length, before, "nor read");
+  });
+
+  // Fails if a name moved to this device (another holder before) is not reported once the
+  // cache shows it held here, or is while the cache still says another device's.
+  it("a name moved to this device: reported once the cache shows it here", async () => {
+    const m = moving([name("w-2", OTHER)]);
+    await m.r.ready();
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.equal(m.sent.length, 0, "another device's");
+    m.names.splice(0, 1, { ...name("w-2", ME), holder: 4 });
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.deepEqual(
+      m.sent.map((s) => s.seat),
+      ["w-2"],
+    );
+  });
+
+  // Fails if the object read for a pull overwrites a change told while it was read (the
+  // change is newer), or a seat with no state object is reported.
+  it("a change told meanwhile wins; no object, nothing", async () => {
+    const m = moving([]);
+    await m.r.ready();
+    m.names.push(name("w-9", ME));
+    m.setCurrent(async () => null);
+    await m.r.lineChanged("ops");
+    await m.r.settled();
+    assert.equal(m.sent.length, 0, "no state object: nothing");
+    let release: (() => void) | null = null;
+    m.setCurrent(
+      (line, s) =>
+        new Promise((res) => {
+          release = () => res(seat(line, s, { state: "idle" }));
+        }),
+    );
+    const pulled = m.r.lineChanged("ops");
+    await new Promise((res) => setImmediate(res));
+    m.r.changed(seat("ops", "w-9", { state: "blocked" }));
+    (release as unknown as () => void)();
+    await pulled;
+    await m.r.settled();
+    assert.deepEqual(
+      m.sent.map((s) => s.state),
+      ["blocked"],
+    );
+  });
+});

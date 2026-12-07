@@ -1116,6 +1116,12 @@ export function localParts(
     send: (report) => cloud.request("status.report", { ...report }),
     log,
   });
+  // A pull landing: seats it shows held here for the first time are reported then.
+  store.cloudLines.onLineChanged((line) => {
+    statusReporter.lineChanged(line).catch((err: Error) => {
+      log(`cloud: status.report after a pull: ${err.message}`);
+    });
+  });
   // The messages accepted for the relay (5.3 "本机待发出"): sent at once while connected, and
   // all again at step 6 (the first ready hook, before the states are reported). The ready hooks
   // run once sync.ready is sent, which comes with the relay's messages being taken (MR4b).

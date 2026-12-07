@@ -167,3 +167,75 @@ it("the reporter failing: followers and waiters as before", async (t) => {
   const met = await waiting;
   assert.equal(met["ok"], true, `the waiter heard: ${JSON.stringify(met)}`);
 });
+
+// Fails if localParts does not hang the reporter on the cache's pulls: a seat made here while
+// connected, before the cache has its name (as seat.register does: the control plane answers,
+// the seat is made, the pull comes after), is never reported to the cloud.
+it("localParts: a seat first held here after a pull is reported then", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+    mode: 0o600,
+  });
+  const me = deviceKey(sb.home).thumbprint;
+  writeCloudFile(sb.home, { origin: ORIGIN, device_id: me, device_name: "box" });
+  const reports: Record<string, unknown>[] = [];
+  let linked = false;
+  const makeLink = (): Link => {
+    linked = true;
+    return {
+      state: "connected",
+      start() {},
+      stop() {},
+      wake() {},
+      connectNow() {},
+      request: async (op: string, params: Record<string, unknown> = {}) => {
+        if (op === "status.report") reports.push(params);
+        // The control plane takes the name (5.0); the cache learns it at the next pull.
+        if (op === "name.register") return { id: "1", ok: true, result: { holder: 1 } };
+        return { id: "1", ok: true, result: {} };
+      },
+      skew: () => null,
+    } as unknown as Link;
+  };
+  let parts: ReturnType<typeof localParts> | null = null;
+  const local = inProcessWithStore(t, sb, (store) => {
+    parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
+    return {
+      ...parts,
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    };
+  });
+  await local.start(identity(sb.home));
+  await until(() => linked, 10_000);
+  const store = local.store as Store;
+  const pulled = (names: { kind: "seat"; name: string; device: string; holder: number }[]) =>
+    store.cloudLines.put({
+      line: "ops",
+      version: names.length + 1,
+      retention_days: 30,
+      rulesText: JSON.stringify({ version: 1 }),
+      rulesProblem: null,
+      names,
+      subscriptions: [],
+    });
+  store.cloudLines.setJoined(["ops"]);
+  pulled([]);
+  const reporter = (parts as unknown as ReturnType<typeof localParts>).statusReporter;
+  await reporter.ready();
+  assert.equal(reports.length, 0, "no seat held here yet");
+  // seat.register: the control plane answers, the seat is made here, its change told before
+  // the cache has the name, so not reported.
+  const op = await sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply({ line: "ops" }))["ok"], true);
+  const reg = await op.request("seat.register", { name: "w-1" });
+  assert.equal(reg["ok"], true, JSON.stringify(reg));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(reports.length, 0, "not held here by the cache yet");
+  // The pull brings the name: reported then.
+  pulled([{ kind: "seat", name: "w-1", device: me, holder: 1 }]);
+  await until(() => reports.length === 1, 10_000);
+  assert.deepEqual([reports[0]?.["line"], reports[0]?.["seat"]], ["ops", "w-1"]);
+});
