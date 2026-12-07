@@ -251,13 +251,16 @@ describe("batolin rules explain / rules forget", () => {
 });
 
 describe("batolin seat register", () => {
-  // Fails if the credential is not shown (once, with the reminder on stderr), or --json is not
-  // seat.register's result.
+  // Fails if the credential is not shown (once, with the reminder on stderr), the line pointing
+  // at `batolin guide` is missing (4.13), or --json is not seat.register's result.
   it("registers a seat and shows its credential once", async (t) => {
     const { env } = await serve(t);
     const r = await run(["seat", "register", "ops"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.match(r.stdout, /^seat: ops\ninstance: 1\.\d+\ncredential: bt1\.\S+\n$/);
+    assert.match(
+      r.stdout,
+      /^seat: ops\ninstance: 1\.\d+\ncredential: bt1\.\S+\nsee `batolin guide` for how seat ops works with batolin\n$/,
+    );
     assert.match(r.stderr, /shown only this once/);
     const json = JSON.parse((await run(["seat", "register", "qa", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json).sort(), ["credential", "instance", "seat"]);

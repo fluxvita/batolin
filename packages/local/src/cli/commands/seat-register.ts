@@ -20,6 +20,9 @@ export const seatRegister: Command = {
         `seat: ${r.seat}`,
         `instance: ${r.instance}`,
         ...(r.credential ? [`credential: ${r.credential}`] : []),
+        // 4.13 "会话怎么知道 batolin": one fixed line pointing at the guide, with only the seat's
+        // name put in (4.6); --json stays seat.register's result as it is.
+        `see \`batolin guide\` for how seat ${r.seat} works with batolin`,
       ].join("\n"),
     );
     if (r.credential) {
