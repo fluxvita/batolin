@@ -105,12 +105,40 @@ interface Globals {
   rest: string[];
 }
 
+/**
+ * The reader of standard output went away (EPIPE: `batolin log | head` once head has its lines),
+ * or standard output failed otherwise: the command is stopped through its signal.
+ */
+export class OutputClosed extends Error {
+  readonly code: string;
+  constructor(error: NodeJS.ErrnoException) {
+    super(`cannot write the output: ${error.message}`, { cause: error });
+    this.code = error.code ?? "";
+  }
+}
+
+/**
+ * Stops the command when standard output fails, and keeps a write error from ever being thrown
+ * (an unhandled stream error ends the process with a stack trace). The listeners stay after
+ * main returns: the error of a write main made can come after it. An error on standard error
+ * is ignored: there is nowhere left to say anything.
+ */
+function watchOutput(io: Io): AbortSignal {
+  const closed = new AbortController();
+  io.stdout.on("error", (e: NodeJS.ErrnoException) => {
+    if (!closed.signal.aborted) closed.abort(new OutputClosed(e));
+  });
+  io.stderr.on("error", () => {});
+  return closed.signal;
+}
+
 /** Runs the command line `argv` (without the program name); resolves with the exit code. */
 export async function main(
   argv: readonly string[],
   io: Io,
   commands: readonly Command[] = COMMANDS,
 ): Promise<number> {
+  const outputClosed = watchOutput(io);
   const out = (text: string) => io.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
   const err = (text: string) => io.stderr.write(`${text}\n`);
   let globals: Globals;
@@ -147,7 +175,8 @@ export async function main(
   }
 
   const clients: Client[] = [];
-  const signal = io.signal ?? new AbortController().signal;
+  // Interrupted (SIGINT, SIGTERM), or standard output gone: a long command (--follow) ends.
+  const signal = AbortSignal.any([io.signal ?? new AbortController().signal, outputClosed]);
   const ctx: CommandContext = {
     env: io.env,
     stdin: io.stdin,
@@ -195,15 +224,34 @@ export async function main(
     } catch (e) {
       throw new UsageError((e as Error).message);
     }
-    return (await command.run(ctx, args)) ?? EXIT.ok;
+    const code = (await command.run(ctx, args)) ?? EXIT.ok;
+    // Ended by its output failing (a --follow stops through its signal and returns): a reader
+    // gone keeps the command's own code; another write error is reported.
+    if (command.quiet !== true && outputClosed.aborted) {
+      const closed = outputClosed.reason as OutputClosed;
+      if (closed.code !== "EPIPE") return closedExit(closed, io);
+    }
+    return code;
   } catch (e) {
     // A quiet command (the hook) ends silently with exit 0, even on a command line it does not
     // understand.
     if (command.quiet === true) return EXIT.ok;
+    if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
     return report(e, command, globals.json, io);
   } finally {
     for (const c of clients) c.close();
   }
+}
+
+/**
+ * The exit code of a command its failing output stopped. EPIPE: 0, the reader chose to stop
+ * reading (as `head` does) and nothing failed here; a session branching on 4.13's codes sees no
+ * error that is not one. Any other write error (a full disk): 1, said on standard error.
+ */
+function closedExit(closed: OutputClosed, io: Io): number {
+  if (closed.code === "EPIPE") return EXIT.ok;
+  io.stderr.write(`batolin: ${closed.message}\n`);
+  return EXIT.error;
 }
 
 /** Maps an error to its message and exit code (4.13). */
