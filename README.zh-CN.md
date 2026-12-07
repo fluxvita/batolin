@@ -19,6 +19,35 @@ batolin 不调用模型，也不决定谁做什么；它给调度方（一个担
 - 第一版范围：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
+## 从 checkout 安装
+
+需要 Node.js 24 或更新的版本，以及 pnpm（版本写在 `package.json` 里）。
+
+```sh
+pnpm install
+pnpm cli:install          # 写入 ~/.local/bin/batolin；要放别处用 --bin-dir <目录>
+```
+
+装出来的 `batolin` 是一个小脚本，用你安装时的那个 Node.js 跑这个 checkout 里的命令行。在终端里和在 Claude Code 会话里都能用。这个目录不在你的 `PATH` 上时，安装会告诉你在 shell 配置里加哪一行；它不会自己改你的配置。
+
+**升级：**
+
+```sh
+git pull
+pnpm install
+pnpm cli:install          # 再跑一次；换了 Node.js 版本之后必须重跑
+batolin local stop        # 正在跑的本机进程停下之前，用的还是旧代码
+```
+
+**卸载：**
+
+```sh
+batolin local stop
+pnpm cli:uninstall        # 只删 cli:install 写的那个 batolin；--bin-dir 同上
+```
+
+数据目录（`~/.batolin`）原样保留。为什么这样做：[`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md)。
+
 ## 参与
 
 见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。安全问题见 [`SECURITY.md`](SECURITY.md)。

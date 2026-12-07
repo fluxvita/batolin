@@ -8,11 +8,13 @@
     "node": ">=24"
   },
   "scripts": {
-    "typecheck": "pnpm -r run typecheck",
+    "typecheck": "pnpm -r run typecheck && tsc -p scripts",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "pnpm -r run test",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "test": "pnpm -r run test && node --test --test-concurrency=4 --test-timeout=30000 --test-force-exit 'scripts/**/*.test.ts'",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "cli:install": "node scripts/cli-install.ts",
+    "cli:uninstall": "node scripts/cli-uninstall.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
