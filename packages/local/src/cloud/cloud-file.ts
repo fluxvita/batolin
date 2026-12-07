@@ -5,7 +5,7 @@
 // file then renamed. A session can change files in the data directory too: a guardrail (8.1,
 // premise 1). No token is kept here or anywhere on disk.
 
-import { closeSync, constants, fstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { openOwnFile, replaceOwnFile } from "../files.ts";
 import { CloudAddressError, cloudAddress } from "./address.ts";
@@ -101,4 +101,17 @@ export function writeCloudFile(home: string, file: CloudFile): void {
   const problem = parseCloudFile(text);
   if (typeof problem === "string") throw new Error(`not a valid cloud.json: ${problem}`);
   replaceOwnFile(home, CLOUD_FILE, text);
+}
+
+/**
+ * Removes cloud.json from the checked data directory `home`, if it is there: for `batolin device
+ * reset-key` (4.15). The local process sees it gone and stops connecting. Whatever is at the name
+ * (a link included) is removed, never followed.
+ */
+export function removeCloudFile(home: string): void {
+  try {
+    unlinkSync(join(home, CLOUD_FILE));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
 }

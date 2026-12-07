@@ -1,8 +1,8 @@
 // The device key (5.1): the key pair a device is known by once it joins, a P-256 key (ES256 in
 // JWS). Its private part is kept in the data directory as a JWK, `device-key.json`, mode 0600,
-// opened as 4.2 says (files.ts). It is made the first time it is needed and never replaced: a
-// new key is a new device. A file that is not as it should be (its mode, its links, its
-// contents) is refused, not made again; `batolin doctor` reports it.
+// opened as 4.2 says (files.ts). It is made the first time it is needed and replaced only by
+// `batolin device reset-key` (5.10): a new key is a new device. A file that is not as it should
+// be (its mode, its links, its contents) is refused, not made again; `batolin doctor` reports it.
 //
 // Kept in clear: within one operating system user that is a guardrail, not a boundary (8.1,
 // premise 1); anything running as the user can read it.
@@ -19,7 +19,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { openOwnFile } from "./files.ts";
+import { openOwnFile, replaceOwnFile } from "./files.ts";
 import { UnsafeHomeError } from "./home.ts";
 
 /** The device key's file in the data directory. */
@@ -97,16 +97,7 @@ export function deviceKey(home: string): DeviceKey {
   const state = readDeviceKey(home);
   if (state.kind === "present") return state.key;
   if (state.kind === "unusable") throw new DeviceKeyError(state.reason);
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const made = privateKey.export({ format: "jwk" }) as JsonWebKey;
-  const jwk: DeviceJwk = {
-    kty: "EC",
-    crv: "P-256",
-    x: made.x as string,
-    y: made.y as string,
-    d: made.d as string,
-  };
-  createOnce(home, DEVICE_KEY_FILE, `${JSON.stringify(jwk)}\n`);
+  createOnce(home, DEVICE_KEY_FILE, `${JSON.stringify(newJwk())}\n`);
   const after = readDeviceKey(home);
   if (after.kind !== "present") {
     throw new DeviceKeyError(
@@ -114,6 +105,31 @@ export function deviceKey(home: string): DeviceKey {
     );
   }
   return after.key;
+}
+
+/**
+ * Replaces the device key in the checked data directory `home` with a new one, whatever was
+ * there (a key, a refused file, nothing): `batolin device reset-key` (5.10), once the old device
+ * is revoked or was never joined. Atomic (replaceOwnFile): a reader sees the old key or the new,
+ * never a mix. Returns the new key, read back.
+ */
+export function replaceDeviceKey(home: string): DeviceKey {
+  const jwk = newJwk();
+  replaceOwnFile(home, DEVICE_KEY_FILE, `${JSON.stringify(jwk)}\n`);
+  const after = readDeviceKey(home);
+  if (after.kind !== "present" || after.key.jwk.d !== jwk.d) {
+    throw new DeviceKeyError(
+      after.kind === "unusable" ? after.reason : `${DEVICE_KEY_FILE} does not hold the new key`,
+    );
+  }
+  return after.key;
+}
+
+/** A new P-256 private key, as kept. */
+function newJwk(): DeviceJwk {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const made = privateKey.export({ format: "jwk" }) as JsonWebKey;
+  return { kty: "EC", crv: "P-256", x: made.x as string, y: made.y as string, d: made.d as string };
 }
 
 /**
