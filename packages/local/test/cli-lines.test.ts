@@ -135,7 +135,8 @@ describe("batolin seat rebind", () => {
     assert.match(unknown.stderr, /^batolin: not_found: /);
   });
 
-  // Fails if a seat (a session) may rebind (4.13: operators only), or a usage mistake is not exit 2.
+  // Fails if a seat (a session) may rebind (4.13: operators only), or a usage mistake is not exit
+  // 2.
   it("a seat is refused; usage mistakes are exit 2", async (t) => {
     const { w, env } = await rebindWorld(t);
     const credential = w.store.identities.issueCredential("seat", "default", "bot").credential;

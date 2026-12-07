@@ -29,7 +29,8 @@ import {
 } from "./helpers.ts";
 
 describe("local process and client", () => {
-  // Fails if a client does not start the local process, or the directory / socket are not owner-only.
+  // Fails if a client does not start the local process, or the directory / socket are not
+  // owner-only.
   it("the first client starts the local process; 0700 directory, 0600 socket", async (t) => {
     const sb = new Sandbox(t);
     const reply = await sb.hello();

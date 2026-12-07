@@ -90,7 +90,9 @@ export function clearSessionOnly(
   return removed;
 }
 
-/** A copy of `env` without the calling session's host variables and batolin integration variables. */
+/**
+ * A copy of `env` without the calling session's host variables and batolin integration variables.
+ */
 export function withoutSessionVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
   for (const name of INHERITED_SESSION_VARIABLES) delete out[name];

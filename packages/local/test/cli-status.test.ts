@@ -42,7 +42,10 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   return { code, stdout: r.stdout(), stderr: r.stderr() };
 }
 
-/** Seat bot (connected, reporting its own state) and source gh (connected), as an operator sees them. */
+/**
+ * Seat bot (connected, reporting its own state) and source gh (connected), as an operator sees
+ * them.
+ */
 async function setup(t: TestContext) {
   const w = await world(t, { version: 1, sources: GH });
   const bot = await w.seat("bot");

@@ -40,7 +40,9 @@ function parseTable(raw: string): LaterEntry[] | null {
   return out;
 }
 
-/** The entries in the data directory `home`'s table; none when it cannot be read or is malformed. */
+/**
+ * The entries in the data directory `home`'s table; none when it cannot be read or is malformed.
+ */
 export function readLaterEntries(home: string): LaterEntry[] {
   try {
     const raw = readOwnFile(join(checkHome(home).path, LATER_TABLE));

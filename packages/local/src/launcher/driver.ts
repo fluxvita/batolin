@@ -353,7 +353,9 @@ export class Launcher implements AdapterListener {
     this.poke();
   }
 
-  /** `batolin seat start`: resumes automatic starts; a start a person asked for is not a restart. */
+  /**
+   * `batolin seat start`: resumes automatic starts; a start a person asked for is not a restart.
+   */
   resumeSeat(line: string, seat: string): void {
     // Only the launch this seat start brings about is one a person asked for (4.10): the plan
     // runs here, at once, and the mark goes after it unless the seat now waits for its adapter.

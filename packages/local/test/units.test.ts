@@ -7,7 +7,8 @@ import { ulid } from "../src/ulid.ts";
 import { assertNotRoot, ps } from "./helpers.ts";
 
 describe("units", () => {
-  // Fails if ids generated in the same millisecond, or after a clock step back, do not sort in order.
+  // Fails if ids generated in the same millisecond, or after a clock step back, do not sort in
+  // order.
   it("ulid is monotonic", () => {
     const t = Date.now();
     const ids = [ulid(t), ulid(t), ulid(t), ulid(t - 1000), ulid(t + 1)];

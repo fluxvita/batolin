@@ -30,7 +30,9 @@ export type DeliveryMode = "now" | "turn" | "passive" | "hold";
 export const MODES: readonly DeliveryMode[] = ["now", "turn", "passive", "hold"];
 
 export interface Lists {
-  /** Null when this entry has no `allow` (the default then applies, if no matched entry has one). */
+  /**
+   * Null when this entry has no `allow` (the default then applies, if no matched entry has one).
+   */
   allow: string[] | null;
   deny: string[];
 }
@@ -99,7 +101,9 @@ export interface Problem {
 export interface SeatDirectory {
   /** "invalid": the local configuration is invalid; nothing it declares can be relied on. */
   state: "ok" | "invalid";
-  /** Changes whenever the declared or registered seats change, so shelved rules are judged again. */
+  /**
+   * Changes whenever the declared or registered seats change, so shelved rules are judged again.
+   */
   revision: number;
   isDeclared(line: string, name: string): boolean;
   /** A seat that registered (4.1) and still exists. */
@@ -305,7 +309,9 @@ const LIMIT_KEYS: readonly LimitName[] = [
 /** The first segment of a pattern, literally. */
 const firstSegment = (pattern: string): string => pattern.split(".")[0] as string;
 
-/** A Thread pattern a source may publish to: starts with `t.` and can match at least three segments. */
+/**
+ * A Thread pattern a source may publish to: starts with `t.` and can match at least three segments.
+ */
 function sourcePatternOk(pattern: string): boolean {
   const segs = pattern.split(".");
   if (segs[0] !== "t") return false;
@@ -609,7 +615,9 @@ function entriesFor(rules: Rules, seat: string): SeatRule[] {
   return rules.seats.filter((r) => nameMatches(r.match, seat));
 }
 
-/** A seat's effective lists: the union over its matched entries; the default allow if none has one. */
+/**
+ * A seat's effective lists: the union over its matched entries; the default allow if none has one.
+ */
 export function listsFor(
   rules: Rules,
   seat: string,
@@ -736,7 +744,9 @@ export function route(
   return [...seats];
 }
 
-/** Whether `source` may ask `sub.exists` about `pattern`: one of its publish entries contains it. */
+/**
+ * Whether `source` may ask `sub.exists` about `pattern`: one of its publish entries contains it.
+ */
 export function mayAskExists(rules: Rules, source: string, pattern: string): Verdict {
   const list = rules.sources.get(source);
   if (list === undefined) return deny(`the source ${source} is not listed in the rules`);
@@ -766,7 +776,10 @@ function lessIntrusive(a: DeliveryMode, b: DeliveryMode): DeliveryMode {
   return MODES.indexOf(a) >= MODES.indexOf(b) ? a : b;
 }
 
-/** The origin's default ceiling (4.6 item 3): `session` to `seat.` is `now`; everything else `passive`. */
+/**
+ * The origin's default ceiling (4.6 item 3): `session` to `seat.` is `now`; everything else
+ * `passive`.
+ */
 export function originDefault(
   origin: "session" | "external" | "system",
   subject: string,
@@ -833,7 +846,9 @@ export function limitsFor(rules: Rules, seat: string): Record<LimitName, number>
   return out;
 }
 
-/** Whether `name` may be taken by temporary registration or claim, as far as the names list says. */
+/**
+ * Whether `name` may be taken by temporary registration or claim, as far as the names list says.
+ */
 export function nameListed(rules: Rules, name: string): boolean {
   return rules.names === null || nameMatches(rules.names, name);
 }

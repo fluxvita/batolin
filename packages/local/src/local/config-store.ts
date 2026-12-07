@@ -91,7 +91,10 @@ export class ConfigStore implements ConfigPeer {
   private peeked: Peek | null = null;
   private declaredRevision = 0;
   private declaredSignature = "";
-  /** False while the file present at startup is judged, before the rules and without the cross-file check. */
+  /**
+   * False while the file present at startup is judged, before the rules and without the cross-file
+   * check.
+   */
   private started = false;
 
   constructor(options: ConfigStoreOptions) {

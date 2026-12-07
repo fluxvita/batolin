@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { statfsSync, statSync } from "node:fs";
 
 // The filesystem holding the data directory must decide permissions by the file's real owner
-// (specification 4.2). Node's statfs gives neither the macOS filesystem name nor its mount
-// flags (f_fstypename, MNT_IGNORE_OWNERSHIP), and getattrlist needs a native module, so macOS
-// reads /sbin/mount; Linux uses the statfs type number. Ones that do not (an external macOS volume with "ignore ownership", FAT
-// and its kin, network filesystems) are refused. See decision 0002, "peer identification".
+// (specification 4.2). Node's statfs gives neither the macOS filesystem name nor its mount flags
+// (f_fstypename, MNT_IGNORE_OWNERSHIP), and getattrlist needs a native module, so macOS reads
+// /sbin/mount; Linux uses the statfs type number. Ones that do not (an external macOS volume with
+// "ignore ownership", FAT and its kin, network filesystems) are refused. See decision 0002, "peer
+// identification".
 
 export interface MountEntry {
   device: string;

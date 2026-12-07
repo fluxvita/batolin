@@ -3,15 +3,32 @@
 // and the local configuration implement it. Until then DEFAULT_POLICY applies: what 4.5
 // says holds when nothing is written.
 
-/** What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say about names. */
+/**
+ * What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say about
+ * names.
+ */
 export interface NamePolicy {
-  /** 4.1 / 4.15 `names`: may `name` be taken on `line` by temporary registration or by an adapter claim? No `names` key → true; `[]` → false for everything; declared seats → always true (exempt). Prefixes `{"prefix": …}` are matched here. */
+  /**
+   * 4.1 / 4.15 `names`: may `name` be taken on `line` by temporary registration or by an adapter
+   * claim? No `names` key → true; `[]` → false for everything; declared seats → always true
+   * (exempt). Prefixes `{"prefix": …}` are matched here.
+   */
   nameAllowed(line: string, name: string): boolean;
-  /** 4.15 config.json `seats[]` (line + name): is this a declared seat? Declared seats do not go through registration (seat.register → not_allowed), and sessions cannot take them (4.2). */
+  /**
+   * 4.15 config.json `seats[]` (line + name): is this a declared seat? Declared seats do not go
+   * through registration (seat.register → not_allowed), and sessions cannot take them (4.2).
+   */
   isDeclared(line: string, name: string): boolean;
-  /** 4.2 / 4.15 `manage[].seat`: does this name have admin rights? Sessions cannot take it, and adapters do not claim it by naming convention. v1: always false (a file with `manage` is not used at all). */
+  /**
+   * 4.2 / 4.15 `manage[].seat`: does this name have admin rights? Sessions cannot take it, and
+   * adapters do not claim it by naming convention. v1: always false (a file with `manage` is not
+   * used at all).
+   */
   hasAdmin(line: string, name: string): boolean;
-  /** 4.1 / 4.15 `sources`: is `name` a source of `line`? Decides whether source.register may hand out a credential. No rules file → false (a source not written down can't publish anything). */
+  /**
+   * 4.1 / 4.15 `sources`: is `name` a source of `line`? Decides whether source.register may hand
+   * out a credential. No rules file → false (a source not written down can't publish anything).
+   */
   sourceListed(line: string, name: string): boolean;
 }
 
