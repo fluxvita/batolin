@@ -119,6 +119,8 @@ export interface StatusOptions {
   openCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
+  /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
+  changed?: (object: StatusObject) => void;
   now?: () => number;
 }
 
@@ -283,6 +285,11 @@ export class Status {
       if (followed !== k.followed) {
         k.followed = followed;
         for (const f of [...k.followers]) f(object);
+        try {
+          this.o.changed?.(object);
+        } catch {
+          // The reporter's failure does not hold back the notices and waiters.
+        }
       }
     }
     if (object !== null && "instance" in object) {
@@ -535,6 +542,13 @@ export class Status {
       if (object !== null) out.push(object);
     }
     return out;
+  }
+
+  /** A seat's current state object (the status reporter's), or null when it has none here. */
+  async currentSeat(line: string, seat: string): Promise<SeatStatus | null> {
+    if (!this.seatNames(line).includes(seat)) return null;
+    const object = await this.current(this.knownOf("seat", line, seat));
+    return object !== null && "instance" in object ? object : null;
   }
 
   /** The current object, computed in turn with the seat's other computations. */

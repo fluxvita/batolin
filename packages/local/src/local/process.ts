@@ -5,6 +5,7 @@ import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
+import { StatusReporter } from "../cloud/status-link.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -52,7 +53,7 @@ import {
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
-import { Status } from "./status.ts";
+import { Status, type StatusObject } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
@@ -253,6 +254,10 @@ export class LocalProcess {
                     extra.rules?.state(line) ?? { state: "ok" as const, since: null },
                 }),
             notify: (n) => messages?.sendSeatState(n),
+            // 5.10 status.report: this device's seats on lines on the cloud.
+            ...(extra.statusReporter === undefined
+              ? {}
+              : { changed: (o: StatusObject) => extra.statusReporter?.changed(o) }),
             ...(this.adapters === null
               ? {}
               : {
@@ -262,6 +267,10 @@ export class LocalProcess {
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
     const status = this.status;
+    // The status reporter's state objects are this process's (5.10 status.report).
+    if (status !== null) {
+      extra.statusReporter?.useStatus((line, seat) => status.currentSeat(line, seat));
+    }
     if (status !== null && messages !== null && store !== null) {
       messages.seatStates = {
         seats: (line) => status.seatNames(line),
@@ -637,6 +646,8 @@ export interface Registry {
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
   declaredSeats: DeclaredSeats;
+  /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
+  statusReporter: StatusReporter;
 }
 
 /** Something that happened, for whoever listens. */
@@ -860,6 +871,7 @@ export function localParts(
   | "cloud"
   | "cloudNames"
   | "declaredSeats"
+  | "statusReporter"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -897,6 +909,16 @@ export function localParts(
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
   const notices = makeNoticeKeeper(store, () => cloud, log);
+  // This device's seat states (5.10 status.report): each change while ready, and every seat
+  // held here once after sync.ready (step 6, a ready hook). The state objects come from the
+  // local process's Status, made later (useStatus).
+  const statusReporter = new StatusReporter({
+    lines: store.cloudLines,
+    deviceId: () => cloud.deviceId(),
+    send: (report) => cloud.request("status.report", { ...report }),
+    log,
+  });
+  sync.onReady(() => statusReporter.ready());
   const cloud = new CloudLink({
     home: paths.home,
     version: VERSION,
@@ -904,7 +926,7 @@ export function localParts(
     // The cache keeps itself from each connection's hello and events; further handlers
     // (notices, messages, status) hang on the same list.
     cache: sync,
-    handlers: [sync, notices],
+    handlers: [sync, notices, { state: (s) => statusReporter.state(s) }],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => void declaredSeats?.reconcile(),
     ...(makeLink === undefined ? {} : { makeLink }),
@@ -943,6 +965,7 @@ export function localParts(
     cloud,
     cloudNames,
     declaredSeats: ds,
+    statusReporter,
     ...shared,
   };
 }

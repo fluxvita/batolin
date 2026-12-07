@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { it } from "node:test";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { CloudHandler, Link, LinkParams } from "../src/cloud/cloud-link.ts";
+import type { StatusReporter } from "../src/cloud/status-link.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { world } from "./world.ts";
+
+// The status reporter as the local process wires it (localParts and the Status of LocalProcess,
+// 5.10 status.report): step 6 (a ready hook, called here as sync.ready would) reports the seats
+// held here from the local process's state objects, and a change of one is reported after it.
+
+const ORIGIN = "https://cloud.example.test";
+
+// Fails if the local process does not hand its state objects to the reporter (step 6 reports
+// nothing), or a seat's change is not told to it (no report after the first), or a report does
+// not go on the cloud link with 5.10's fields.
+it("localParts: step 6 and a change reported on the cloud link", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+    mode: 0o600,
+  });
+  const me = deviceKey(sb.home).thumbprint;
+  writeCloudFile(sb.home, { origin: ORIGIN, device_id: me, device_name: "box" });
+  const reports: Record<string, unknown>[] = [];
+  let linked = false;
+  let handlers: readonly CloudHandler[] = [];
+  const makeLink = (p: LinkParams): Link => {
+    linked = true;
+    handlers = p.handlers ?? [];
+    return {
+      state: "connected",
+      start() {},
+      stop() {},
+      wake() {},
+      connectNow() {},
+      request: async (op: string, params: Record<string, unknown> = {}) => {
+        if (op === "status.report") reports.push(params);
+        return { id: "1", ok: true, result: {} };
+      },
+      skew: () => null,
+    } as unknown as Link;
+  };
+  let parts: ReturnType<typeof localParts> | null = null;
+  const local = inProcessWithStore(t, sb, (store) => {
+    parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
+    return {
+      ...parts,
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    };
+  });
+  await local.start(identity(sb.home));
+  await until(() => linked, 10_000);
+  const store = local.store as Store;
+  // ops on the cloud, its seat w-1 held here.
+  store.cloudLines.setJoined(["ops"]);
+  store.cloudLines.put({
+    line: "ops",
+    version: 1,
+    retention_days: 30,
+    rulesText: JSON.stringify({ version: 1 }),
+    rulesProblem: null,
+    names: [{ kind: "seat", name: "w-1", device: me, holder: 1 }],
+    subscriptions: [],
+  });
+  store.identities.newInstance("ops", "w-1", "operator", DEFAULT_SEAT_CAPABILITIES, {
+    host: null,
+    sessionId: null,
+    hostPid: null,
+    hostStart: null,
+  });
+  const reporter = (parts as unknown as ReturnType<typeof localParts>).statusReporter;
+  await reporter.ready();
+  assert.equal(reports.length, 1, "step 6: the seat held here");
+  assert.deepEqual(Object.keys(reports[0] ?? {}).sort(), [
+    "capabilities",
+    "instance",
+    "line",
+    "seat",
+    "since",
+    "state",
+    "waiting_for",
+  ]);
+  assert.deepEqual([reports[0]?.["line"], reports[0]?.["seat"]], ["ops", "w-1"]);
+  const before = reports[0]?.["state"];
+  // The seat connects: its state changes, and that is reported.
+  const { credential } = store.identities.issueCredential("seat", "ops", "w-1");
+  const conn = await sb.raw();
+  t.after(() => conn.close());
+  assert.equal((await conn.helloReply({ credential, line: "ops" }))["ok"], true);
+  await until(() => reports.length >= 2, 10_000);
+  assert.notEqual(reports.at(-1)?.["state"], before);
+  // The connection leaves connected (the link's handlers hear it): nothing more is reported.
+  for (const h of handlers) h.state?.("offline");
+  const sent = reports.length;
+  conn.close();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(reports.length, sent, "not reported while not ready");
+});
+
+// Fails if the status reporter failing (its changed throwing) holds back the local followers
+// and waiters of a seat.
+it("the reporter failing: followers and waiters as before", async (t) => {
+  const failing = {
+    changed() {
+      throw new Error("the reporter broke");
+    },
+    useStatus() {},
+  } as unknown as StatusReporter;
+  const w = await world(t, { version: 1 }, { statusReporter: failing });
+  const op = await w.sb.raw();
+  t.after(() => op.close());
+  await op.hello();
+  w.store.identities.newInstance("default", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, {
+    host: null,
+    sessionId: null,
+    hostPid: null,
+    hostStart: null,
+  });
+  const opened = await op.request("status.follow", { seats: ["dev"] });
+  assert.equal(opened["ok"], true, JSON.stringify(opened));
+  const first = await op.next((f) => f["stream"] === opened["id"] && f["event"] === "state");
+  const before = (first["status"] as Record<string, unknown>)["state"];
+  const waiting = op.request("seat.wait", { seat: "dev", until: ["working"] });
+  // The seat connects (a seat without a host session lives while it has a connection).
+  const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+  const seatConn = await w.sb.raw();
+  t.after(() => seatConn.close());
+  assert.equal((await seatConn.helloReply({ credential }))["ok"], true);
+  // It reports its own state (4.14 seat.report): working.
+  const reported = await seatConn.request("seat.report", { seq: Date.now(), state: "working" });
+  assert.equal(reported["ok"], true, JSON.stringify(reported));
+  const next = await op.next(
+    (f) =>
+      f["stream"] === opened["id"] &&
+      f["event"] === "state" &&
+      (f["status"] as Record<string, unknown>)["state"] === "working",
+  );
+  assert.notEqual(
+    (next["status"] as Record<string, unknown>)["state"],
+    before,
+    "the follower heard",
+  );
+  const met = await waiting;
+  assert.equal(met["ok"], true, `the waiter heard: ${JSON.stringify(met)}`);
+});
