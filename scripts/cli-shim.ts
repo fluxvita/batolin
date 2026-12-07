@@ -66,6 +66,10 @@ export function renderShim(node: string, main: string, repo: string): string {
     `  echo "batolin: the checkout this command was installed from is gone ($main); "${shQuote("install it again from the checkout")} >&2`,
     `  exit ${SHIM_GONE}`,
     "fi",
+    // The shim's own path, for a hook to name the command a session should use (4.13 as of
+    // !268): exec leaves no trace of it otherwise. Made absolute when called by a relative path.
+    'case "$0" in /*) BATOLIN_ENTRY="$0" ;; *) BATOLIN_ENTRY="$(pwd)/$0" ;; esac',
+    "export BATOLIN_ENTRY",
     'exec "$node" "$main" "$@"',
     "",
   ].join("\n");

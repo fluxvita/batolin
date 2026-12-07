@@ -146,6 +146,35 @@ test("the shim: arguments as given; paths quoted", (t) => {
   assert.deepEqual(JSON.parse(r.stdout), args);
 });
 
+// Fails if what the shim runs does not see the shim's own absolute path in BATOLIN_ENTRY (4.13
+// as of !268: a hook names it as the command a session should use), however the shim was
+// called: by its absolute path, by its name on PATH, by a relative path; or a BATOLIN_ENTRY
+// the caller had is passed on instead.
+test("the shim: BATOLIN_ENTRY is its own absolute path", (t) => {
+  const s = sandbox(t);
+  const dir = join(s.home, "a dir's place");
+  mkdirSync(dir);
+  const main = join(dir, "main.ts");
+  writeFileSync(main, "console.log(process.env.BATOLIN_ENTRY);\n");
+  const bin = join(s.home, "bin");
+  mkdirSync(bin);
+  const shim = join(bin, "batolin");
+  writeFileSync(shim, renderShim(process.execPath, main, dir), { mode: 0o755 });
+  const entry = (command: string, cwd: string, inherited = true) => {
+    const r = spawnSync(command, [], {
+      encoding: "utf8",
+      cwd,
+      env: { PATH: s.path(bin), ...(inherited ? { BATOLIN_ENTRY: "/somewhere/else" } : {}) },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  assert.equal(entry(shim, s.home), shim, "by its absolute path");
+  assert.equal(entry("batolin", s.home), shim, "by its name on PATH");
+  assert.equal(entry("batolin", s.home, false), shim, "exported, not only set");
+  assert.equal(entry("./batolin", bin), `${bin}/./batolin`, "by a relative path: made absolute");
+});
+
 // Fails if the shim, its Node.js or its checkout gone, does not say which and how to fix it
 // (and exit with its own status), or runs anything.
 test("the shim: its Node.js or its checkout gone, said", (t) => {
