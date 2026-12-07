@@ -489,20 +489,15 @@ export class States {
   }
 
   /**
-   * What an adapter's report says of a host error (4.11, 4.16). A background session the host
-   * lists idle with state blocked and no waitingFor ended its turn on a host error (§12.1):
-   * unknown, unless the hook said which. A newer busy report (a new turn) clears it; so does
+   * What an adapter's report says of a host error (4.11 as of !268, 4.16): only that it is
+   * over. A host error is known from the hook alone (StopFailure): a background session the
+   * host lists idle with state blocked and no waitingFor may have ended on one (§12.1), but a
+   * session taken for a seat lists the same after a normal turn (M1 walkthrough), so that is
+   * synthesized as any idle is. A newer busy report (a new turn) clears a host error; so does
    * the host waiting on a person (permission, question: the new reason replaces the old).
    */
-  private hostErrorFromAdapter(t: Tracked, seq: number, waitingFor: string | null): void {
+  private hostErrorFromAdapter(t: Tracked, seq: number, _waitingFor: string | null): void {
     const a = t.adapter as AdapterReport;
-    if (a.hostStatus === "idle" && a.hostState === "blocked" && waitingFor === null) {
-      // Not when the hook has since said a new turn started: this report is from before it.
-      if (t.hostError === null && (t.lastTurnStart === null || seq > t.lastTurnStart)) {
-        this.setHostError(t, { at: seq, error: "unknown" });
-      }
-      return;
-    }
     if (t.hostError === null || seq <= t.hostError.at) return;
     if (a.hostStatus === "waiting" || a.hostStatus === "busy") this.setHostError(t, null);
   }

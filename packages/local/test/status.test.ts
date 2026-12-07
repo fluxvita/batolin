@@ -658,6 +658,41 @@ describe("the launcher's account (4.8, 4.14)", () => {
       ],
     );
   });
+
+  // Fails if a seat the launcher holds failed because the host was not trusted is not failed
+  // (4.14 host_untrusted: the seat is marked failed), to followers and in its notice.
+  it("host_untrusted: failed", async (t) => {
+    const { status, set, sent } = await withLauncher(t);
+    const seen: Record<string, unknown>[] = [];
+    const handler = status.streams()[0]?.[1];
+    await handler?.open(
+      {
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "f", op: "status.follow", frame: { seats: ["bot"] } },
+      } as unknown as RequestContext,
+      {
+        closed: false,
+        emit: (_e: string, f: Record<string, unknown>) =>
+          seen.push(f["status"] as Record<string, unknown>),
+        onClose: () => {},
+        onLost: () => {},
+      } as unknown as Stream,
+    );
+    status.launcherPlanned();
+    set({ code: "host_untrusted", cwd: "/home/alice/projects/app" });
+    status.launcherPlanned();
+    await until(() => seen.length === 2);
+    assert.equal(seen[1]?.["state"], "failed");
+    assert.deepEqual(seen[1]?.["launcher"], {
+      code: "host_untrusted",
+      cwd: "/home/alice/projects/app",
+    });
+    assert.deepEqual(
+      sent.map((n) => [n.state, n.launcher?.code]),
+      [["failed", "host_untrusted"]],
+    );
+  });
 });
 
 describe("turn_started_at (4.14 结束)", () => {

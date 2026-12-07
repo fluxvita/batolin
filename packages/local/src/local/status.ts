@@ -49,6 +49,7 @@ const FAILED_CODES: ReadonlySet<string> = new Set([
   "too_many_restarts",
   "requires_missing",
   "host_settings_invalid",
+  "host_untrusted",
 ]);
 
 /** A seat's state object (4.14 "状态对象"). */

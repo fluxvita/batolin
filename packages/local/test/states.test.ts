@@ -879,18 +879,22 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     assert.equal(u.state(), "blocked");
   });
 
-  // Fails if the background session's combination (idle, state blocked, no waitingFor; §12.1)
-  // is synthesized idle, or if a blocked state with something waited for is taken for it.
-  it("a background session idle with state blocked and nothing waited for: blocked", async (t) => {
+  // Fails if the background session's combination (idle, state blocked, no waitingFor) is taken
+  // for a host error: a session taken for a seat lists it after a normal turn (4.11 as of
+  // !268, M1 walkthrough), so it is synthesized idle; only the hook's error makes it blocked.
+  it("a background session idle with state blocked and nothing waited for: idle", async (t) => {
     const s = await setup(t);
     s.fromAdapter("busy", { host_state: "working" });
     s.fromAdapter("idle", { host_state: "blocked" });
-    assert.equal(s.state(), "blocked");
-    assert.equal(view(s)?.hostError, true);
+    assert.equal(s.state(), "idle");
+    assert.equal(view(s)?.hostError, false);
     assert.equal(s.states.isIdle("default", "dev"), true);
-    const asking = await setup(t);
-    asking.fromAdapter("idle", { host_state: "blocked" }, { waiting_for: "input needed" });
-    assert.equal(asking.state(), "idle", "waiting for something: not the error combination");
+    // With the hook's error, the same report is blocked.
+    const e = await setup(t);
+    e.fromHook({ turn: "end", background_tasks: 0, error: "transient" });
+    e.fromAdapter("idle", { host_state: "blocked" });
+    assert.equal(e.state(), "blocked");
+    assert.equal(view(e)?.hostError, true);
   });
 
   // Fails if the error is not cleared by a new turn (the hook's turn start, a newer busy), or is
@@ -907,6 +911,7 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromAdapter("idle");
     assert.equal(s.state(), "idle", "a normal turn end after it");
     const b = await setup(t);
+    b.fromHook({ turn: "end", background_tasks: 0, error: "transient" });
     b.fromAdapter("idle", { host_state: "blocked" });
     assert.equal(b.state(), "blocked");
     b.fromAdapter("idle", { host_state: "idle" });
@@ -1009,13 +1014,15 @@ describe("a turn a host error ended: the order of reports (4.11, 4.16)", () => {
   const flagged = (s: Awaited<ReturnType<typeof setup>>) =>
     s.states.view("default", "dev")?.hostError === true;
 
-  // Fails if, after a background session stopped on a host error, the hook's turn start (newer
-  // than the adapter's last report, which says idle + blocked until its next poll) lets the seat
-  // pass through idle: a wait for idle would return as the new turn starts.
+  // Fails if, after a background session stopped on a host error (the hook's StopFailure), the
+  // hook's turn start (newer than the adapter's last report, which says idle + blocked until
+  // its next poll) lets the seat pass through idle: a wait for idle would return as the new
+  // turn starts.
   it("the hook's turn start after the error: working at once, never idle in between", async (t) => {
     const s = await setup(t);
     const o = ordered(s);
     o.adapterAt(5000, "busy", { host_state: "working" });
+    o.hookAt(5005, { turn: "end", background_tasks: 0, error: "transient" });
     o.adapterAt(5010, "idle", { host_state: "blocked" });
     assert.equal(s.state(), "blocked");
     o.hookAt(5020, { turn: "start" });
