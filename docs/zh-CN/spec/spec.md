@@ -836,8 +836,8 @@ flowchart LR
 | `cap.set` | S | `subject`（可以是 `seat.<自己>`，也可以带通配）；`deliver`，`null` 表示取消 | — | 4.6 |
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
 | `status.get` | S、U、O | 可选 `seat` | 状态对象的数组。不带 `seat` 时只列这台设备上的席位和来源；联网的 line 上别的设备上的席位要点名问（经云端，5.10），离线时回 `offline` | 4.7 |
-| `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}` | 4.7 |
-| `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开 | 4.7 |
+| `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}`。`seats` 里有别的设备上的席位时（5.10），其中任何一个的远端流结束（`released`、`not_joined`、`offline`），整条流以同样的原因结束，本机的席位也一起停；要接着跟随其余的，重新开一条 | 4.7 |
+| `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开。等的是别的设备上的席位时，那个席位被释放回 `not_found`，离线回 `offline` | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | —，见下面「改绑」 | 4.2 |
 | `seat.unregister` | O；S 只能注销自己 | `seat` | —，见下面「注销」 | 4.1、5.0 |
