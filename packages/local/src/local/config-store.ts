@@ -196,10 +196,12 @@ export class ConfigStore implements ConfigPeer {
     const entry = this.compute(fp, stamp, cached?.lastGood ?? null);
     if (cached && cached.state !== entry.state)
       this.log(`${FILE}: ${cached.state} → ${entry.state}`);
-    const reason = filesReason(cached, entry);
-    if (reason !== null) this.onState({ file: FILE, reason });
+    // Kept before the listener hears of it: it plans again at once, and that reads this view,
+    // which must find the new version adopted rather than adopt (and record) it a second time.
     this.entry = entry;
     this.updateDeclared(entry);
+    const reason = filesReason(cached, entry);
+    if (reason !== null) this.onState({ file: FILE, reason });
     return entry;
   }
 
