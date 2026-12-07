@@ -18,6 +18,12 @@ export const ERROR_CODES = [
   "delivery_failed",
   "delivery_unconfirmed",
   "internal",
+  // 5.0, 5.10: what the cloud must decide while it cannot be reached; a declared seat the
+  // control plane has not registered yet.
+  "offline",
+  "not_registered",
+  // 4.14: the name is another device's on a line on the cloud (with `device` for the same user).
+  "name_taken",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

@@ -1,0 +1,330 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ConnectionLost } from "../src/cloud/connection.ts";
+import { CloudNames } from "../src/cloud/names.ts";
+import { localParts } from "../src/local/process.ts";
+import { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+
+// Names on the lines taken part in on the cloud (5.0, 5.10 name.register): which this device
+// holds (by the cache, and answers not yet pulled), and registering one; seat.register and
+// source.register on such a line.
+
+const ME = "A".repeat(43);
+const OTHER = "B".repeat(43);
+
+function open(t: TestContext): Store {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "blnames-")));
+  t.after(() => removeTree(dir));
+  const store = Store.open(join(dir, "local.db"));
+  t.after(() => store.close());
+  return store;
+}
+
+/** A pulled snapshot of `line` with these names. */
+function pulled(store: Store, line: string, version: number, names: [string, string][]) {
+  store.cloudLines.put({
+    line,
+    version,
+    retention_days: 14,
+    rulesText: JSON.stringify({ version: 1 }),
+    rulesProblem: null,
+    names: names.map(([name, device]) => ({ kind: "seat", name, device, holder: 1 })),
+    subscriptions: [],
+  });
+}
+
+function rig(t: TestContext, answer: (params: Record<string, unknown>) => unknown) {
+  const store = open(t);
+  store.cloudLines.setJoined(["ops"]);
+  const sent: Record<string, unknown>[] = [];
+  const names = new CloudNames({
+    lines: store.cloudLines,
+    deviceId: () => ME,
+    request: async (op, params) => {
+      assert.equal(op, "name.register");
+      sent.push(params);
+      const a = answer(params);
+      if (a instanceof Error) throw a;
+      return a as Record<string, unknown>;
+    },
+  });
+  return { store, names, sent };
+}
+
+describe("which names this device holds", () => {
+  // Fails if holding is not read from the cache's names of this device (another device's, or
+  // another kind, counted), or an answer not yet pulled is not counted until the next pull.
+  it("by the cache; an answer counted until the line is pulled again", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 1 } }));
+    pulled(r.store, "ops", 1, [
+      ["mine", ME],
+      ["theirs", OTHER],
+    ]);
+    assert.equal(r.names.holds("ops", "seat", "mine"), true);
+    assert.equal(r.names.holds("ops", "seat", "theirs"), false);
+    assert.equal(r.names.holds("ops", "source", "mine"), false);
+    assert.equal(r.names.holds("dev", "seat", "mine"), false, "a line not taken part in");
+    await r.names.register("ops", "seat", "new");
+    assert.equal(r.names.holds("ops", "seat", "new"), true, "answered, not pulled yet");
+    pulled(r.store, "ops", 2, [["mine", ME]]);
+    assert.equal(r.names.holds("ops", "seat", "new"), false, "the pull is what holds now");
+  });
+});
+
+describe("registering", () => {
+  // Fails if the cloud's device name reaches a message unclean (control or bidi characters,
+  // any length), or the cloud's own code is lost when folded into internal.
+  it("the device named cleanly; the cloud's code kept", async (t) => {
+    const r = rig(t, () => ({
+      ok: false,
+      error: { code: "name_taken", message: "", device: `de\u0007sk\u202e${"x".repeat(100)}` },
+    }));
+    await assert.rejects(r.names.register("ops", "seat", "w-1"), (err: ProtocolError) => {
+      assert.equal(err.extra["device"], `desk${"x".repeat(60)}`);
+      assert.ok(!err.message.includes("\u0007") && !err.message.includes("\u202e"));
+      return true;
+    });
+    const j = rig(t, () => ({ ok: false, error: { code: "not_joined", message: "" } }));
+    await assert.rejects(j.names.register("ops", "seat", "w-1"), (err: ProtocolError) => {
+      assert.equal(err.code, "internal");
+      assert.equal(err.extra["cloud_code"], "not_joined");
+      return true;
+    });
+  });
+
+  // Fails if an answer kept for one device counts for another (cloud.json naming another).
+  it("an answer is this device's alone", async (t) => {
+    const store = open(t);
+    store.cloudLines.setJoined(["ops"]);
+    let device = ME;
+    const names = new CloudNames({
+      lines: store.cloudLines,
+      deviceId: () => device,
+      request: async () => ({ id: "1", ok: true, result: { holder: 1 } }),
+    });
+    await names.register("ops", "seat", "w-1");
+    assert.equal(names.holds("ops", "seat", "w-1"), true);
+    device = OTHER;
+    assert.equal(names.holds("ops", "seat", "w-1"), false);
+  });
+
+  // Fails if name.register is not sent as 5.10 says, or its holder not returned.
+  it("sent with line, kind and name; the holder returned", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 3 } }));
+    assert.equal(await r.names.register("ops", "seat", "w-1"), 3);
+    assert.deepEqual(r.sent, [{ line: "ops", kind: "seat", name: "w-1" }]);
+  });
+
+  // Fails if any answer is turned into another code than 5.0 and 4.14 call for.
+  it("offline, name_taken (the device named for the same user), not_allowed, internal", async (t) => {
+    const cases: [string, unknown, string, RegExp | null, unknown][] = [
+      ["no connection", new ConnectionLost("gone"), "offline", /needs the cloud/, undefined],
+      [
+        "taken, same user",
+        { ok: false, error: { code: "name_taken", message: "", device: "desk" } },
+        "name_taken",
+        /by your device desk/,
+        "desk",
+      ],
+      [
+        "taken, another user",
+        { ok: false, error: { code: "name_taken", message: "" } },
+        "name_taken",
+        /is taken on line ops$/,
+        undefined,
+      ],
+      [
+        "not allowed",
+        { ok: false, error: { code: "not_allowed", message: "no" } },
+        "not_allowed",
+        /no/,
+        undefined,
+      ],
+      [
+        "not joined",
+        { ok: false, error: { code: "not_joined", message: "" } },
+        "internal",
+        /not_joined/,
+        undefined,
+      ],
+      ["no holder", { ok: true, result: {} }, "internal", /no holder/, undefined],
+    ];
+    for (const [what, answer, code, message, device] of cases) {
+      const r = rig(t, () => answer);
+      await assert.rejects(r.names.register("ops", "seat", "w-1"), (err: unknown) => {
+        assert.ok(err instanceof ProtocolError, what);
+        assert.equal(err.code, code, what);
+        if (message !== null) assert.match(err.message, message, what);
+        assert.equal(err.extra["device"], device, what);
+        return true;
+      });
+      assert.equal(r.names.holds("ops", "seat", "w-1"), false, `${what}: not held`);
+    }
+  });
+});
+
+// Fails if offline from the connection loses whether the request was sent.
+it("offline keeps whether name.register went out", async (t) => {
+  const r = rig(t, () => new ProtocolError("offline", "no reply in time", { sent: true }));
+  await assert.rejects(r.names.register("ops", "seat", "w-1"), (err: ProtocolError) => {
+    assert.equal(err.code, "offline");
+    assert.equal(err.extra["sent"], true);
+    return true;
+  });
+});
+
+describe("seat.register and source.register on a line on the cloud", () => {
+  /**
+   * A local process with line ops taken part in, its rules pulled (`rules`, the defaults by
+   * default). With `request`, names go to it as this device (ME); without, there is no
+   * cloud.json: not connected.
+   */
+  async function serve(
+    t: TestContext,
+    o: {
+      request?: (op: string, p: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      rules?: unknown;
+      names?: [string, string][];
+    } = {},
+  ) {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    let store!: Store;
+    const local = inProcessWithStore(t, sb, (s) => {
+      store = s;
+      const parts = localParts(sb.paths, s, () => {});
+      const request = o.request;
+      if (request === undefined) return parts;
+      return {
+        ...parts,
+        cloudNames: new CloudNames({ lines: s.cloudLines, deviceId: () => ME, request }),
+      };
+    });
+    await local.start(identity(sb.home));
+    store.cloudLines.setJoined(["ops"]);
+    store.cloudLines.put({
+      line: "ops",
+      version: 1,
+      retention_days: 14,
+      rulesText: JSON.stringify(o.rules ?? { version: 1 }),
+      rulesProblem: null,
+      names: (o.names ?? []).map(([name, device]) => ({ kind: "seat", name, device, holder: 1 })),
+      subscriptions: [],
+    });
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    await conn.hello({ line: "ops" });
+    const plain = await sb.raw();
+    t.after(() => plain.close());
+    await plain.hello();
+    return { conn, plain, sb };
+  }
+  const code = (r: Record<string, unknown>) =>
+    (r["error"] as Record<string, unknown> | undefined)?.["code"];
+
+  // Fails if a new seat on a line on the cloud is registered here without the control plane
+  // (offline must refuse, not queue), or a line not on the cloud stops registering locally.
+  it("seat.register offline: offline; another line: as before", async (t) => {
+    const { conn, plain } = await serve(t);
+    assert.equal(code(await conn.request("seat.register", { name: "w-1" })), "offline");
+    assert.equal((await plain.request("seat.register", { name: "w-1" }))["ok"], true);
+  });
+
+  // Fails if a source registers on a line on the cloud (5.10: name.register of kind source is
+  // not_allowed until `devices` is defined), even one its cached rules list.
+  it("source.register: not_allowed, the source listed or not", async (t) => {
+    const { conn } = await serve(t, {
+      rules: { version: 1, sources: { gh: { publish: ["t.gh.>"] } } },
+    });
+    const r = await conn.request("source.register", { name: "gh" });
+    assert.equal(code(r), "not_allowed");
+    assert.match(
+      String((r["error"] as Record<string, unknown>)["message"]),
+      /line ops is on the cloud/,
+    );
+  });
+
+  // Fails if a name this device already holds is refused offline (5.0: what is registered
+  // goes on by the cache), or the cloud is asked about it.
+  it("a name already this device's: registered offline, the cloud not asked", async (t) => {
+    let asked = 0;
+    const { conn } = await serve(t, {
+      names: [["w-1", ME]],
+      request: async () => {
+        asked++;
+        throw new ProtocolError("offline", "not connected", { sent: false });
+      },
+    });
+    assert.equal((await conn.request("seat.register", { name: "w-1" }))["ok"], true);
+    assert.equal(asked, 0);
+    assert.equal(code(await conn.request("seat.register", { name: "w-2" })), "offline");
+    assert.equal(asked, 1);
+  });
+
+  // Fails if what changed while the cloud answered is not judged again: here config.json comes
+  // to declare the name (a declared seat is not registered by seat.register, 4.14).
+  it("judged again after the cloud's answer", async (t) => {
+    let home = "";
+    const { conn, sb } = await serve(t, {
+      request: async () => {
+        writeFileSync(
+          join(home, "config.json"),
+          JSON.stringify({
+            version: 1,
+            seats: [
+              {
+                line: "ops",
+                name: "w-1",
+                kind: "claude-code",
+                run: "always",
+                start: { argv: ["claude"], cwd: "/srv" },
+              },
+            ],
+          }),
+          { mode: 0o600 },
+        );
+        return { id: "1", ok: true, result: { holder: 1 } };
+      },
+    });
+    home = sb.home;
+    const r = await conn.request("seat.register", { name: "w-1" });
+    assert.equal(code(r), "not_allowed");
+    assert.match(String((r["error"] as Record<string, unknown>)["message"]), /declared/);
+  });
+
+  // Fails if two seat.register of one name run at once (both judged before the cloud answered,
+  // both told they succeeded): the second waits, then is judged afresh, and the cloud is not
+  // asked again for a name it has just given this device.
+  it("one name at a time: the second waits for the first", async (t) => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let asked = 0;
+    const { conn } = await serve(t, {
+      request: async () => {
+        asked++;
+        await held;
+        return { id: "1", ok: true, result: { holder: 1 } };
+      },
+    });
+    const first = conn.request("seat.register", { name: "w-1" });
+    const second = conn.request("seat.register", { name: "w-1" });
+    let secondDone = false;
+    void second.then(() => {
+      secondDone = true;
+    });
+    for (let i = 0; i < 20; i++) await new Promise((x) => setImmediate(x));
+    assert.equal(asked, 1);
+    assert.equal(secondDone, false, "waiting for the first");
+    release();
+    assert.equal((await first)["ok"], true);
+    await second;
+    assert.equal(asked, 1, "held now: not asked again");
+  });
+});

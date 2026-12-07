@@ -2,6 +2,7 @@ import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from 
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { CloudLink } from "../cloud/cloud-link.ts";
+import { CloudNames } from "../cloud/names.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -126,8 +127,20 @@ export class LocalProcess {
     const snapshots = extra.snapshots ?? new ProcessSnapshots();
     this.snapshots = snapshots;
     this.envReader = extra.envReader ?? platformEnvReader();
+    const cloud = this.cloud;
     this.callers = new Callers({
       identities: store?.identities ?? null,
+      ...(extra.cloudNames !== undefined
+        ? { cloudNames: extra.cloudNames }
+        : cloud === null || store === null
+          ? {}
+          : {
+              cloudNames: new CloudNames({
+                lines: store.cloudLines,
+                deviceId: () => cloud.deviceId(),
+                request: (op, params) => cloud.request(op, params),
+              }),
+            }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       snapshots,
       policy: extra.policy ?? DEFAULT_POLICY,
@@ -572,6 +585,8 @@ export interface Registry {
   launcher: Launcher;
   /** The cloud (cloud.json, 5.10): started with the local process, stopped with it. */
   cloud: CloudLink;
+  /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
+  cloudNames: CloudNames;
 }
 
 /** Something that happened, for whoever listens. */

@@ -12,6 +12,7 @@
 import { lstatSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
 import {
   DEVICE_KEY_FILE,
   type DeviceKey,
@@ -22,6 +23,7 @@ import { cloudAddress } from "./address.ts";
 import { CLOUD_FILE, type CloudFile, type CloudFileState, readCloudFile } from "./cloud-file.ts";
 import {
   CloudConnection,
+  ConnectionLost,
   type ConnectionState,
   type ConnectionTimers,
   REAL_TIMERS,
@@ -53,6 +55,8 @@ export interface Link {
   wake(): void;
   /** device.connect: again at once, also out of the stopped states. */
   connectNow(): void;
+  /** A request on the connection (CloudConnection.request): ConnectionLost when not connected. */
+  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 export interface LinkParams {
@@ -181,6 +185,41 @@ export class CloudLink {
     this.current?.link.stop();
     this.current = null;
     this.identity = undefined;
+  }
+
+  /**
+   * A request to the cloud on the current connection, for the local process's requests that
+   * the cloud decides (names, subscriptions, proposals): resolves with the reply frame (`{id,
+   * ok, result}` or `{id, ok, error}`, 4.14). Without an answer it rejects with ProtocolError
+   * `offline` (5.10 "离线时"), whose `sent` says whether the request went out: false when
+   * there is no connection (no cloud.json, or not past hello), true when the reply did not
+   * come in time or the connection went after it was sent (the cloud may have carried it out).
+   */
+  async request(
+    op: string,
+    params: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    if (this.current === null) {
+      throw new ProtocolError("offline", "this device has not joined a cloud", { sent: false });
+    }
+    try {
+      return await this.current.link.request(op, params);
+    } catch (err) {
+      if (!(err instanceof ConnectionLost)) throw err;
+      const sent = err.why !== "not_connected";
+      const message =
+        err.why === "not_connected"
+          ? "the cloud cannot be reached now"
+          : err.why === "no_reply"
+            ? `the cloud did not answer ${op} in time; it may have been carried out`
+            : `the connection went before the cloud answered ${op}; it may have been carried out`;
+      throw new ProtocolError("offline", message, { sent });
+    }
+  }
+
+  /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
+  deviceId(): string | null {
+    return this.current?.file.device_id ?? null;
   }
 
   status(): CloudStatus {

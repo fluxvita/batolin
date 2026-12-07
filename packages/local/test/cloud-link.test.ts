@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import type { ProtocolError } from "@batolin/protocol/errors.ts";
 import {
   CLOUD_FILE,
   type CloudFile,
@@ -27,6 +28,7 @@ import {
   WAKE_GAP_MS,
 } from "../src/cloud/cloud-link.ts";
 import type { ConnectionState } from "../src/cloud/connection.ts";
+import { ConnectionLost } from "../src/cloud/connection.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
@@ -164,6 +166,10 @@ class FakeLink implements Link {
   }
   connectNow() {
     this.connects++;
+  }
+  answer: () => Promise<Record<string, unknown>> = async () => ({ id: "1", ok: true });
+  request(): Promise<Record<string, unknown>> {
+    return this.answer();
   }
 }
 
@@ -464,4 +470,51 @@ it("cloud.json gone: the cache cleared; a cloud.json: the cache claimed for it",
   unlinkSync(join(sb.home, CLOUD_FILE));
   c.advance(CHECK_MS);
   assert.equal(calls.at(-1), "clear");
+});
+
+// Fails if request() does not say offline when there is no answer, or does not say whether
+// the request went out (none, not connected: not sent; no reply, the connection gone: sent).
+it("request(): the reply; offline with whether it was sent", async (t) => {
+  const sb = new Sandbox(t);
+  const c = clock();
+  const links: FakeLink[] = [];
+  const link = new CloudLink({
+    home: sb.home,
+    version: "0.0.0-test",
+    log: () => {},
+    now: c.now,
+    timers: c.timers,
+    addresses: () => "",
+    makeLink: (p) => {
+      const l = new FakeLink(p);
+      links.push(l);
+      return l;
+    },
+  });
+  t.after(() => link.stop());
+  link.start();
+  await assert.rejects(link.request("name.register"), { code: "offline", extra: { sent: false } });
+  writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
+  c.advance(CHECK_MS);
+  const l = links[0] as FakeLink;
+  assert.deepEqual(await link.request("x"), { id: "1", ok: true });
+  for (const [why, sent, message] of [
+    ["not_connected", false, /cannot be reached/],
+    ["no_reply", true, /did not answer x in time/],
+    ["gone", true, /connection went before/],
+  ] as const) {
+    l.answer = async () => {
+      throw new ConnectionLost("lost", why);
+    };
+    await assert.rejects(link.request("x"), (err: ProtocolError) => {
+      assert.equal(err.code, "offline", why);
+      assert.equal(err.extra["sent"], sent, why);
+      assert.match(err.message, message);
+      return true;
+    });
+  }
+  l.answer = async () => {
+    throw new TypeError("something else");
+  };
+  await assert.rejects(link.request("x"), TypeError);
 });

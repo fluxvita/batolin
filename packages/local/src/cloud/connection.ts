@@ -103,7 +103,17 @@ export interface ConnectionOptions {
 }
 
 /** A request failed without a reply: the connection went, or the reply took too long. */
-export class ConnectionLost extends Error {}
+export class ConnectionLost extends Error {
+  /**
+   * Why: not connected (nothing was sent); no reply in time, or the connection went, after it
+   * was sent (the cloud may or may not have carried it out).
+   */
+  readonly why: "not_connected" | "no_reply" | "gone";
+  constructor(message: string, why: ConnectionLost["why"] = "gone") {
+    super(message);
+    this.why = why;
+  }
+}
 
 interface Pending {
   resolve(frame: Record<string, unknown>): void;
@@ -197,7 +207,7 @@ export class CloudConnection {
   request(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     const link = this.link;
     if (link === null || !link.helloDone || link.socket === null) {
-      return Promise.reject(new ConnectionLost("not connected"));
+      return Promise.reject(new ConnectionLost("not connected", "not_connected"));
     }
     return this.send(link, op, params);
   }
@@ -212,12 +222,12 @@ export class CloudConnection {
     return new Promise((resolve, reject) => {
       const timer = this.timers.setTimeout(() => {
         this.pending.delete(id);
-        reject(new ConnectionLost(`no reply to ${op} in ${REQUEST_TIMEOUT_MS} ms`));
+        reject(new ConnectionLost(`no reply to ${op} in ${REQUEST_TIMEOUT_MS} ms`, "no_reply"));
         this.lost(link, `no reply to ${op} in time`);
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, { resolve, reject, timer });
       if (!(link.socket as Socket).send(JSON.stringify({ ...params, op, id }))) {
-        this.settle(id, null, new ConnectionLost("the connection is closing"));
+        this.settle(id, null, new ConnectionLost("the connection is closing", "not_connected"));
       }
     });
   }

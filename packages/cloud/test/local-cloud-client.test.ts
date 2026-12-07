@@ -13,6 +13,7 @@ import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
 import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
 import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
+import { CloudNames } from "@batolin/local/src/cloud/names.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
@@ -384,4 +385,67 @@ test("the cache of the cloud's lines: pulled at hello, again on sync.changed", a
   );
   await until(() => (store.cloudLines.get("ops")?.names.length ?? 0) === 1);
   assert.notEqual(store.cloudLines.get("ops")?.version, first?.version);
+});
+
+// Fails if registering a name on a line on the cloud does not go through the real control
+// plane: the holder returned and the name held; another device's name refused as taken with
+// that device named (the same user); offline when the connection is gone.
+test("names: registered with the real control plane; taken; offline", async (t) => {
+  const r = await rig(t);
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  const other = makeKey();
+  r.cloud.stores.control
+    .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+    .run(other.thumbprint, r.user, "desk", new Date().toISOString());
+  r.cloud.control.setDeviceLines(other.thumbprint, ["ops"]);
+  r.cloud.control.nameRegister(
+    { device: other.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "w-2" },
+  );
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const store = Store.open(join(home, "local.db"));
+  t.after(() => store.close());
+  const sync = new CloudSync({ lines: store.cloudLines, log: () => {} });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    sync,
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  const names = new CloudNames({
+    lines: store.cloudLines,
+    deviceId: () => link.deviceId(),
+    request: (op, params) => link.request(op, params),
+  });
+  link.start();
+  await until(() => store.cloudLines.get("ops")?.version != null);
+  const holder = await names.register("ops", "seat", "w-1");
+  assert.ok(Number.isSafeInteger(holder));
+  assert.equal(names.holds("ops", "seat", "w-1"), true);
+  await assert.rejects(
+    names.register("ops", "seat", "w-2"),
+    (err: Error & { code?: string; extra?: Record<string, unknown> }) => {
+      assert.equal(err.code, "name_taken");
+      assert.equal(err.extra?.["device"], "desk");
+      return true;
+    },
+  );
+  // The cloud says the line changed; the pull brings w-1 as this device's.
+  await until(() => store.cloudLines.get("ops")?.names.some((n) => n.name === "w-1") ?? false);
+  assert.equal(names.holds("ops", "seat", "w-1"), true);
+  link.stop();
+  await assert.rejects(names.register("ops", "seat", "w-3"), { code: "offline" });
 });

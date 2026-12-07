@@ -5,7 +5,7 @@ import { cloudAddress } from "../src/cloud/address.ts";
 import {
   BACKOFF_MAX_MS,
   CloudConnection,
-  ConnectionLost,
+  type ConnectionLost,
   type ConnectionState,
   PING_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
@@ -457,14 +457,19 @@ describe("liveness and requests", () => {
     const r = rig();
     r.conn.start();
     await flush();
-    await within(assert.rejects(r.conn.request("sync.pull"), ConnectionLost));
+    await within(
+      assert.rejects(
+        r.conn.request("sync.pull"),
+        (e) => (e as ConnectionLost).why === "not_connected",
+      ),
+    );
     const s = await r.up();
     const pull = r.conn.request("sync.pull", { lines: ["ops"] });
     assert.deepEqual(s.last("sync.pull"), { lines: ["ops"], op: "sync.pull", id: "1" });
     s.reply("sync.pull", { snapshots: [] });
     assert.deepEqual(await pull, { id: "1", ok: true, result: { snapshots: [] } });
     const stuck = r.conn.request("sync.ready");
-    const rejected = assert.rejects(stuck, ConnectionLost);
+    const rejected = assert.rejects(stuck, (e) => (e as ConnectionLost).why === "no_reply");
     r.c.advance(REQUEST_TIMEOUT_MS);
     await rejected;
     await flush();
@@ -506,7 +511,7 @@ describe("liveness and requests", () => {
     const s = await r.up();
     const pending = r.conn.request("sync.pull");
     s.drop();
-    await within(assert.rejects(pending, ConnectionLost));
+    await within(assert.rejects(pending, (e) => (e as ConnectionLost).why === "gone"));
   });
 
   // Fails if auth_expiring does not renew and hand the new token over with auth.renew and a

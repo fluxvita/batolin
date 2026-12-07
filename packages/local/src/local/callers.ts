@@ -1,6 +1,7 @@
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
+import type { CloudNames } from "../cloud/names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
   type AdapterDeclaration,
@@ -92,6 +93,8 @@ const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
   identities: Identities | null;
+  /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
+  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register">;
   hostSessions: HostSessions;
   snapshots: ProcessSnapshots;
   policy: NamePolicy;
@@ -140,6 +143,9 @@ export class Callers {
   private readonly adapters = new Map<string, Conn>();
   private readonly euid: number;
   private readonly now: () => number;
+
+  /** seat.register in flight, by line and name: the next waits (registerSeat). */
+  private readonly registering = new Map<string, Promise<void>>();
 
   constructor(options: CallersOptions) {
     this.o = options;
@@ -574,6 +580,38 @@ export class Callers {
         ? DEFAULT_SEAT_CAPABILITIES
         : parseCapabilities(frame["capabilities"], "capabilities");
     const line = caller.line;
+    // One seat.register of a name at a time: the second waits for the first, then is judged
+    // afresh (the first may have taken it). The cloud's answer can take up to 30 s.
+    const key = `${line}\0${name}`;
+    for (
+      let going = this.registering.get(key);
+      going !== undefined;
+      going = this.registering.get(key)
+    ) {
+      await going;
+    }
+    let finished!: () => void;
+    this.registering.set(
+      key,
+      new Promise<void>((r) => {
+        finished = r;
+      }),
+    );
+    try {
+      return await this.registerSeatNow(ctx, line, name, capabilities);
+    } finally {
+      this.registering.delete(key);
+      finished();
+    }
+  }
+
+  /** Whether the caller may take the seat now (4.14), and the session it is recorded with. */
+  private async admitSeat(
+    ctx: RequestContext,
+    line: string,
+    name: string,
+  ): Promise<{ existing: SeatRecord | null; session: RecordedSession }> {
+    const { caller } = ctx;
     if (caller.kind === "unclaimed" && this.o.configInvalid?.() === true) {
       throw new ProtocolError(
         "not_allowed",
@@ -608,6 +646,31 @@ export class Callers {
           "this session cannot be recognised later: register from a session that sends its session marker (session_hint)",
         );
       }
+    }
+    return { existing, session };
+  }
+
+  private async registerSeatNow(
+    ctx: RequestContext,
+    line: string,
+    name: string,
+    capabilities: Capabilities,
+  ): Promise<unknown> {
+    const { caller } = ctx;
+    const identities = this.requireIdentities();
+    let { session } = await this.admitSeat(ctx, line, name);
+    // 5.0: a new name on a line taken part in on the cloud needs the control plane to judge it
+    // the line's only one (offline: refused, not queued); a name this device already holds
+    // goes on by the cache, offline too. The cloud's holder is not used yet: instance ids keep
+    // holder 1 in this version (5.4). If a step below fails after the cloud registered the
+    // name, the name stays this device's there with no seat here: registering again is
+    // idempotent on the cloud, so a retry gets the seat.
+    const cloud = this.o.cloudNames;
+    if (cloud?.isJoined(line) && !cloud.holds(line, "seat", name)) {
+      await cloud.register(line, "seat", name);
+      // Judged again: while the cloud answered, the seat may have been taken here, the caller
+      // gone, or config.json changed.
+      ({ session } = await this.admitSeat(ctx, line, name));
     }
     // 4.14: a session its host's adapter lists (and no seat claimed) is that adapter's from now
     // on: push and confirms its defaults, take when the hook reports (what the session sent is
@@ -830,6 +893,14 @@ export class Callers {
     const name = ctx.request.frame["name"];
     if (!isName(name))
       throw new ProtocolError("bad_request", "name must be a name: [a-z0-9_-]+, at most 64 bytes");
+    // 5.10: until the rules' `devices` is defined, name.register of kind source is not_allowed
+    // on a line on the cloud, so no source registers there.
+    if (this.o.cloudNames?.isJoined(caller.line)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `line ${caller.line} is on the cloud, whose rules list no sources yet`,
+      );
+    }
     if (!this.o.policy.sourceListed(caller.line, name)) {
       throw new ProtocolError(
         "not_allowed",

@@ -1,0 +1,151 @@
+// Names on the lines this device takes part in (5.0, 5.10 name.register): which this device
+// holds, and registering one with the control plane.
+//
+// Which names this device holds goes by the cache of the cloud's lines (sync.pull's names whose
+// device is this one): the control plane's copy is the authority, and no other is kept. Between
+// a name.register answered and the next pull bringing the name, the answer is kept in memory;
+// a pull showing the line again replaces it. (A restart in that gap, offline, loses it: a seat
+// registered for the moment keeps working by its local record; a declared seat waits for the
+// next connection.)
+//
+// Registering needs the control plane to judge that the name is unique on the line: offline, it
+// is refused with `offline`, not queued (5.0 "离线时登记"). A name already this device's is
+// answered with its holder, unchanged (5.10). Taken by another device, it is refused with
+// `name_taken` (4.14), naming the device when it is the same user's (5.0). Not allowed by the
+// rules, it is refused with `not_allowed`.
+
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import type { CloudLines } from "../local/store/cloud-lines.ts";
+import { ConnectionLost } from "./connection.ts";
+
+export type NameKind = "seat" | "source";
+
+export interface CloudNamesOptions {
+  lines: CloudLines;
+  /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
+  deviceId(): string | null;
+  /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
+  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+export class CloudNames {
+  private readonly o: CloudNamesOptions;
+  /**
+   * Answers to name.register since the line was last pulled, by device and line, with that
+   * pull: another device (cloud.json naming another) does not inherit them.
+   */
+  private readonly answered = new Map<string, { revision: string; names: Set<string> }>();
+
+  constructor(o: CloudNamesOptions) {
+    this.o = o;
+  }
+
+  /** Whether `line` is one this device takes part in on the cloud. */
+  isJoined(line: string): boolean {
+    return this.o.lines.isJoined(line);
+  }
+
+  /** Whether this device holds `name` (of `kind`) on `line`, as far as it knows. */
+  holds(line: string, kind: NameKind, name: string): boolean {
+    const device = this.o.deviceId();
+    if (device === null) return false;
+    const cached = this.o.lines.get(line);
+    if (cached === null) return false;
+    if (cached.names.some((n) => n.kind === kind && n.name === name && n.device === device)) {
+      return true;
+    }
+    const a = this.answered.get(`${device}\0${line}`);
+    return (
+      a !== undefined && a.revision === this.pulledRevision(line) && a.names.has(`${kind}:${name}`)
+    );
+  }
+
+  /**
+   * Registers `name` with the control plane (5.10 name.register); its holder. Throws
+   * ProtocolError: offline (not connected), name_taken (another device's), not_allowed (the
+   * rules), internal (anything else the cloud answers).
+   */
+  async register(line: string, kind: NameKind, name: string): Promise<number> {
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.o.request("name.register", { line, kind, name });
+    } catch (err) {
+      // CloudLink.request says offline (sent or not); a raw ConnectionLost likewise.
+      if (
+        err instanceof ConnectionLost ||
+        (err instanceof ProtocolError && err.code === "offline")
+      ) {
+        throw new ProtocolError(
+          "offline",
+          `registering ${name} on line ${line} needs the cloud: ${err.message}`,
+          err instanceof ProtocolError ? err.extra : {},
+        );
+      }
+      throw err;
+    }
+    if (reply["ok"] === true) {
+      const result = (reply["result"] ?? {}) as Record<string, unknown>;
+      const holder = result["holder"];
+      if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder < 0) {
+        throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
+      }
+      this.remember(line, kind, name);
+      return holder;
+    }
+    const error = (reply["error"] ?? {}) as Record<string, unknown>;
+    const code = typeof error["code"] === "string" ? error["code"] : "internal";
+    const message = typeof error["message"] === "string" ? error["message"] : code;
+    if (code === "name_taken") {
+      // 4.14 name_taken; 5.0: the device is named only when it is the same user's (the cloud
+      // gives it then).
+      const device = typeof error["device"] === "string" ? deviceName(error["device"]) : null;
+      throw new ProtocolError(
+        "name_taken",
+        device === null
+          ? `${name} is taken on line ${line}`
+          : `${name} is taken on line ${line} by your device ${device}`,
+        device === null ? {} : { device },
+      );
+    }
+    if (code === "not_allowed") throw new ProtocolError("not_allowed", message);
+    // 4.14 has no code for the cloud's own (not_joined, …): internal, with the cloud's code.
+    throw new ProtocolError("internal", `the cloud refused name.register: ${code}: ${message}`, {
+      cloud_code: code,
+    });
+  }
+
+  /** What was last pulled of `line` (when, which version): changes when it is pulled again. */
+  private pulledRevision(line: string): string {
+    const c = this.o.lines.get(line);
+    return `${c?.pulledAt ?? "none"}:${JSON.stringify(c?.version ?? null)}`;
+  }
+
+  private remember(line: string, kind: NameKind, name: string): void {
+    const revision = this.pulledRevision(line);
+    const key = `${this.o.deviceId()}\0${line}`;
+    const a = this.answered.get(key);
+    if (a === undefined || a.revision !== revision) {
+      this.answered.set(key, { revision, names: new Set([`${kind}:${name}`]) });
+    } else {
+      a.names.add(`${kind}:${name}`);
+    }
+  }
+}
+
+/**
+ * A device name from the cloud, for a message and an error field: control and bidirectional
+ * characters removed, at most 64 characters (5.10: a device name is at most 64 bytes).
+ */
+function deviceName(value: string): string {
+  const unwanted = (c: number) =>
+    c <= 0x1f ||
+    (c >= 0x7f && c <= 0x9f) ||
+    c === 0x200e ||
+    c === 0x200f ||
+    (c >= 0x202a && c <= 0x202e) ||
+    (c >= 0x2066 && c <= 0x2069);
+  return [...value]
+    .filter((ch) => !unwanted(ch.codePointAt(0) ?? 0))
+    .slice(0, 64)
+    .join("");
+}

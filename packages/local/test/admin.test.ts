@@ -154,6 +154,7 @@ describe("device.connect (4.14)", () => {
       start: () => {},
       stop: () => {},
       wake: () => {},
+      request: async () => ({}),
       connectNow: () => {
         reconnects++;
       },
