@@ -767,7 +767,7 @@ flowchart LR
 | 字段 | 格式 |
 |---|---|
 | `id` | ULID。 |
-| `from` | `{"kind":"seat","name":…,"instance":…}`、`{"kind":"source","name":…}` 或 `{"kind":"system"}`。实例标识写成 `<持有代号>.<本机序号>`（5.4），只有本机层时持有代号恒为 `1`。 |
+| `from` | `{"kind":"seat","name":…,"instance":…}`、`{"kind":"source","name":…}` 或 `{"kind":"system"}`。实例标识写成 `<持有代号>.<本机序号>`（5.4）。只在本机的 line 上持有代号恒为 `1`；联网的 line 上用控制面记的这个名字当前的持有代号（`name.register` 回的 `holder`，5.10），本机看到的和别的设备看到的是同一个标识；名字重新登记、持有代号往上加之后，新实例用新的。 |
 | `deliver` | `now`、`turn`、`passive`、`hold` 之一，不写时是 `now`。 |
 | `reply_to` | 被回复的消息的 `id`（ULID，不是的回 `bad_request`），或 `null`。 |
 | `refs` | 字符串的数组：消息的 `id`，或外部对象的引用（例如网址）。最多 32 项，每项最长 1 KiB。 |
@@ -787,6 +787,7 @@ flowchart LR
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
+- 别的设备上的席位（联网的 line，5.10），状态对象里只有云端给的几项有值：`line`、`seat`、`state`、`since`、`instance`、`waiting_for`、`capabilities`；其余字段照样出现，都是 `null`（数组字段为空数组），客户端按同一个形状解析。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。
 - `usage` 是这个席位或来源的余量：席位给 `seat_hour`、`line_day`、`queue_messages`、`queue_bytes`；来源给 `line_external_day`、`line_day`。按发送方的那几档（`sender_seat_hour`、按发送方分摊的队列）不放，太多。`left` 是剩多少；`resets_at` 是下一份额度回来的时刻（窗口里最早被扣的那次加上窗口长度），额度满着时为 `null`；队列两档按条数和字节算，不按时间回补，`resets_at` 总是 `null`。`usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`；以及只出现在 `limited_by` 里的 `sender_queue_messages`、`sender_queue_bytes`（这个发送方在收件队列里已经占了一半，4.10）。
 - `launcher` 是启动器对这个席位为什么没在跑、为什么 `failed`、为什么暂时不起的说明（4.8、4.14 的「启动」要求「写明原因」的地方），没有时为 `null`。形状是 `{"code": …, …参数}`，`code` 取下表之一；收到不认识的 `code` 按 `unknown` 处理。时间是 RFC 3339 字符串，时长是毫秒。
@@ -834,7 +835,7 @@ flowchart LR
 | `sub.list` | S、U、O | 可选 `seat` | `[{seat, subject, fallback, static}]` | 4.4 |
 | `cap.set` | S | `subject`（可以是 `seat.<自己>`，也可以带通配）；`deliver`，`null` 表示取消 | — | 4.6 |
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
-| `status.get` | S、U、O | 可选 `seat` | 状态对象的数组 | 4.7 |
+| `status.get` | S、U、O | 可选 `seat` | 状态对象的数组。不带 `seat` 时只列这台设备上的席位和来源；联网的 line 上别的设备上的席位要点名问（经云端，5.10），离线时回 `offline` | 4.7 |
 | `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}` | 4.7 |
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开 | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
