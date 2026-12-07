@@ -554,7 +554,7 @@ stateDiagram-v2
 - batolin 启动实例时给进程几个环境变量：标志位、line、席位名、本机协议的地址、实例凭据（变量名见 4.14）。标志位只表示「由 batolin 启动」：没有它、也没有席位名时 harness 什么都不做；人手动打开的会话只带 line 和席位名，照样被认领（4.2）。
 - 必做：连接本机协议之前做 4.2 的核对（或经 batolin 命令行连接）；登记、等消息（或接受推送）、发消息。
 - 建议做：上报状态；上报自己的会话 ID（用于续接）；退出时注销。
-- 上报带一个序号，取上报方观察到这个状态的时刻（Unix 毫秒）；同一个实例可以有几个上报方（例如从外面连的适配器和 hook），本机进程按（实例，上报方的种类）只采信序号最大的，不同种类的上报方报的内容合在一起用（4.14）；明显超前于当前时间的值被截断到当前时间。
+- 上报带一个序号，取上报方观察到这个状态的时刻（Unix 毫秒）；同一个实例可以有几个上报方（例如从外面连的适配器和 hook），本机进程按（实例，上报方的种类）只采信序号最大的（序号相同时采信后到的：同一毫秒里观察到两次变化时，后一次不丢），不同种类的上报方报的内容合在一起用（4.14）；明显超前于当前时间的值被截断到当前时间。
 - 上报不得拖慢 harness：后台发、短超时、失败就忽略、只发最新状态。
 - 同样的操作都有命令行形式。
 
@@ -655,6 +655,11 @@ flowchart LR
   - 等连上默认最多 60 秒，`--timeout <秒>` 可以改，`0` 表示一直等（和 `batolin wait` 一样）。超时回退出码 `3`，并说明 `cloud.json` 已经写好、本机进程会接着连。`cloud.state` 变成 `revoked`、`not_admitted`、`reregister_required` 时立即失败（退出码 `1`），带上原因；变成 `replaced` 时提示用 `batolin device connect`。本机进程没在跑时照常拉起。
   - 轮询设备码的过程中被中断（Ctrl-C）时直接退出，什么都不写；云端的待批记录自己过期。
   - 文字输出给出用户码、确认地址、核对码，并写明要在网页上核对这串核对码。`--json` 时先输出一行 `{state: "pending", user_code, verification_uri, verification_uri_complete, check_code, expires_in}`（用入网密钥时没有这一行），成功时再输出 `{state: "connected", origin, device_id, device_name}`；失败时照下面的错误输出。
+- **`batolin device reset-key`**：
+  - 登记过云端的（有 `cloud.json`），先经 `cloud.propose` 交一份吊销这台设备的提案（`device.revoke`），打印确认地址（`--json` 时输出 `{state: "pending", proposal_id, confirm_url}`），用 `cloud.proposal` 轮询到它有结果。默认一直等（提案本身 15 分钟就过期），`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断（Ctrl-C）时退出码 `130`。这几种情形都什么都不改，旧密钥照常有效。
+  - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
+  - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
+  - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
@@ -846,6 +851,8 @@ flowchart LR
 | `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, declared_hosts, session_only_env, paused_accounts, resident_processes, cloud}`：`cloud` 是 `{state, origin, device_id}`，`state` 是 `none`（没有 `cloud.json`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10），`none` 时另两项为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
+| `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `stream.close` | 任何 | `stream` | — | |
 
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
@@ -895,7 +902,7 @@ flowchart LR
 
 **状态上报**
 
-- 上报方按（实例，种类）区分：适配器是一种，席位自己的连接（hook、harness、命令行）是另一种。序号是上报方观察到的时刻，跨连接也能比较；同一种上报方只采信序号更大的，不同种类的上报合在一起用。
+- 上报方按（实例，种类）区分：适配器是一种，席位自己的连接（hook、harness、命令行）是另一种。序号是上报方观察到的时刻，跨连接也能比较；同一种上报方只采信序号不比已有的小的（相同时采信后到的），不同种类的上报合在一起用。
 - 没有宿主会话的席位（自己接入的 harness）报 `state`，即它自己判断的状态。
 - 由适配器负责的实例，状态由本机进程按 4.11 从原始观察合成，不接受 `state`。适配器报 `observed: {host_status, host_state, waiting}`（宿主会话列表里的原值，后台会话才有 `host_state`；`waiting` 是归好类的「在等什么」，4.16；宿主没给出状态时两者都可以不带，按没给出状态处理，合成为 `unknown`）；席位自己的连接只能报 `observed: {background_tasks, turn, permission_mode, error, host_error, retry_at}`（还在跑的后台任务数、`start` 或 `end`、hook 收到的权限模式；`turn` 为 `end` 时，一轮因宿主出错结束的另带 `error`、`host_error`，宿主给出了恢复时刻的再带 `retry_at`，Unix 毫秒整数，不是整数或不晚于当前时间的按没给算，见 4.16），不能报 `push` 能力。会话自己的命令行也是席位自己的连接，同样受这条限制（护栏）。
 - 席位是否处于跳过确认的模式（4.11）由本机进程判断：看声明的 `start`、hook 报的 `permission_mode`、第一次推送后是否按 4.11 的三个条件变成 `blocked`。认定之后由本机进程把 `push` 降掉。
