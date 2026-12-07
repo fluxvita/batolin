@@ -1,0 +1,325 @@
+// `batolin hook print` and `batolin hook install` (4.13 `batolin hook`), through main in-process
+// against a local process run in-process. Every test uses a temporary HOME and configuration
+// directory: nothing here reads or writes the real ~/.claude.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
+import { HOOK_EVENTS, hookSettings } from "../src/adapters/claude-code/launch.ts";
+import { EXIT } from "../src/cli/command.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import { localParts } from "../src/local/process.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
+
+/** The command line's entry point, as the hooks run it. */
+const CLI_MAIN = fileURLToPath(
+  new URL(`../src/cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
+);
+const ARGV = hookCommand([process.execPath, CLI_MAIN]);
+const WANTED = hookSettings(ARGV);
+
+async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolean; text: string }) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const out: string[] = [];
+  const err: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  let stdin: Readable = Readable.from([]);
+  if (input !== undefined) {
+    const s = new PassThrough();
+    (s as unknown as { isTTY: boolean }).isTTY = input.tty;
+    s.end(input.text);
+    stdin = s;
+  }
+  const code = await main(argv, { env, stdin, stdout, stderr }, COMMANDS);
+  await new Promise((r) => setImmediate(r));
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/**
+ * A local process, and a temporary HOME with a configuration directory in it (`~/.claude`
+ * there). The environment names both, so the default directory is never the real one.
+ */
+async function serve(t: TestContext) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hookhome-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, ".claude");
+  mkdirSync(dir);
+  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home };
+  return { sb, home, dir, file: join(dir, "settings.json"), env };
+}
+
+const backups = (dir: string) =>
+  readdirSync(dir).filter((n) => n.startsWith("settings.json.batolin-backup-"));
+
+describe("batolin hook print", () => {
+  // Fails if the printed settings are not the instances' hooks (hookSettings) for this command
+  // line by absolute path, --json is not the same object, or another host is not a usage error.
+  it("the instances' hooks, by absolute argv; another host: usage", async (t) => {
+    const { env } = await serve(t);
+    const r = await run(["hook", "print"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { hooks: WANTED });
+    for (const event of HOOK_EVENTS) {
+      assert.ok(r.stdout.includes(`${process.execPath}`), "the Node.js by absolute path");
+      assert.ok(r.stdout.includes(`hook claude-code ${event}`));
+    }
+    const json = await run(["hook", "print", "--host", "claude-code", "--json"], env);
+    assert.deepEqual(JSON.parse(json.stdout), { hooks: WANTED });
+    assert.equal((await run(["hook", "print", "--host", "other"], env)).code, EXIT.usage);
+  });
+});
+
+describe("batolin hook install", () => {
+  // Fails if a missing settings.json is not created with the hooks alone (0600, no backup), or
+  // the default directory is not ~/.claude under HOME.
+  it("no settings file yet: created with the hooks, in ~/.claude", async (t) => {
+    const s = await serve(t);
+    const r = await run(["hook", "install", "--yes"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, new RegExp(`create ${s.file}:`));
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: WANTED });
+    assert.equal(statSync(s.file).mode & 0o777, 0o600);
+    assert.deepEqual(backups(s.dir), []);
+  });
+
+  // Fails if anything else in the file is changed or reordered (other keys, a person's own hooks
+  // in the same events, matcher groups), the file's mode is not kept, the backup is not the file
+  // as it was, or a second install writes or backs up anything.
+  it("an existing file: everything else kept; backed up; again, unchanged", async (t) => {
+    const s = await serve(t);
+    const mine = {
+      model: "opus",
+      hooks: {
+        Stop: [{ hooks: [{ type: "command", command: "say done", timeout: 5 }] }],
+        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "check-bash" }] }],
+      },
+      permissions: { allow: ["Bash(ls:*)"] },
+    };
+    const before = `${JSON.stringify(mine, null, 4)}\n`;
+    // Group-writable: a mode the umask would narrow, so keeping it is seen.
+    writeFileSync(s.file, before);
+    chmodSync(s.file, 0o664);
+    const r = await run(["hook", "install", "--yes", "--json"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.state, "installed");
+    assert.equal(readFileSync(result.backup, "utf8"), before, "the backup is the file as it was");
+    assert.deepEqual(backups(s.dir), [result.backup.slice(s.dir.length + 1)]);
+    const after = JSON.parse(readFileSync(s.file, "utf8"));
+    assert.deepEqual(Object.keys(after), ["model", "hooks", "permissions"]);
+    assert.deepEqual(Object.keys(after.hooks), [
+      "Stop",
+      "PreToolUse",
+      "SessionStart",
+      "UserPromptSubmit",
+      "StopFailure",
+    ]);
+    assert.deepEqual(after.hooks.Stop, [mine.hooks.Stop[0], ...(WANTED["Stop"] ?? [])]);
+    assert.deepEqual(after.hooks.PreToolUse, mine.hooks.PreToolUse);
+    assert.deepEqual(after.permissions, mine.permissions);
+    assert.equal(statSync(s.file).mode & 0o777, 0o664, "its mode kept");
+    const written = readFileSync(s.file, "utf8");
+    const again = await run(["hook", "install", "--yes", "--json"], s.env);
+    assert.equal(again.code, EXIT.ok);
+    assert.equal(JSON.parse(again.stdout).state, "unchanged");
+    assert.equal(readFileSync(s.file, "utf8"), written);
+    assert.equal(backups(s.dir).length, 1, "no second backup");
+    const text = await run(["hook", "install", "--yes"], s.env);
+    assert.match(text.stdout, /already in/);
+  });
+
+  // Fails if batolin's hook from another installation (another Node.js or checkout) is added to
+  // instead of replaced where it is, or an event missing from an older install is not added.
+  it("batolin's hooks of another installation: replaced in place; a missing event added", async (t) => {
+    const s = await serve(t);
+    const old = (event: string) => `/old/node /old/cli/main.js hook claude-code ${event}`;
+    const want = (event: string) => WANTED[event]?.[0]?.hooks[0];
+    writeFileSync(
+      s.file,
+      JSON.stringify({
+        hooks: {
+          SessionStart: [
+            { hooks: [{ type: "command", command: old("SessionStart"), timeout: 10 }] },
+          ],
+          UserPromptSubmit: [
+            {
+              hooks: [
+                { type: "command", command: "mine" },
+                { type: "command", command: old("UserPromptSubmit"), timeout: 5 },
+              ],
+            },
+          ],
+          // This installation's command with another timeout: replaced too.
+          Stop: [{ hooks: [{ type: "command", command: want("Stop")?.command, timeout: 30 }] }],
+        },
+      }),
+    );
+    const r = await run(["hook", "install", "--yes"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stdout, /replace SessionStart: \/old\/node/);
+    assert.match(r.stdout, /add StopFailure: /);
+    const after = JSON.parse(readFileSync(s.file, "utf8"));
+    assert.deepEqual(after.hooks.SessionStart, [{ hooks: [want("SessionStart")] }]);
+    assert.deepEqual(after.hooks.UserPromptSubmit, [
+      { hooks: [{ type: "command", command: "mine" }, want("UserPromptSubmit")] },
+    ]);
+    assert.deepEqual(after.hooks.Stop, [{ hooks: [want("Stop")] }]);
+    assert.deepEqual(after.hooks.StopFailure, WANTED["StopFailure"]);
+  });
+
+  // Fails if a settings.json that is a symbolic link is written through or replaced (the link
+  // would become a plain file), or the refusal does not point at hook print.
+  it("a symbolic link: refused, the link and its target as they were", async (t) => {
+    const s = await serve(t);
+    const target = join(s.home, "dotfiles-settings.json");
+    writeFileSync(target, '{"model": "opus"}\n');
+    symlinkSync(target, s.file);
+    const r = await run(["hook", "install", "--yes"], s.env);
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /symbolic link.*batolin hook print/);
+    assert.ok(lstatSync(s.file).isSymbolicLink());
+    assert.equal(readFileSync(target, "utf8"), '{"model": "opus"}\n');
+    assert.deepEqual(backups(s.dir), []);
+  });
+
+  // Fails if a file that is not JSON, not an object, or whose hooks are not shaped as the
+  // host's are is changed or backed up.
+  it("a file it cannot read safely: refused, untouched", async (t) => {
+    const s = await serve(t);
+    for (const text of [
+      "{ not json",
+      "[]",
+      '{"hooks": []}',
+      '{"hooks": {"Stop": {}}}',
+      '{"hooks": {"Stop": [{"command": "x"}]}}',
+    ]) {
+      writeFileSync(s.file, text);
+      const r = await run(["hook", "install", "--yes"], s.env);
+      assert.equal(r.code, EXIT.error, text);
+      assert.match(r.stderr, /is left as it is/);
+      assert.equal(readFileSync(s.file, "utf8"), text);
+    }
+    assert.deepEqual(backups(s.dir), []);
+    // Not a file at all.
+    rmSync(s.file);
+    mkdirSync(s.file);
+    const dir = await run(["hook", "install", "--yes"], s.env);
+    assert.equal(dir.code, EXIT.error);
+    assert.match(dir.stderr, /is left as it is: it is not a regular file/);
+  });
+
+  // Fails if, without --yes, the change is not shown first, a run outside a terminal writes, a
+  // no at the prompt writes, or a yes does not.
+  it("without --yes: shown first; outside a terminal, usage; no, nothing; yes, written", async (t) => {
+    const s = await serve(t);
+    const piped = await run(["hook", "install"], s.env, { tty: false, text: "y\n" });
+    assert.equal(piped.code, EXIT.usage);
+    assert.match(piped.stdout, /add SessionStart: /, "the change shown first");
+    assert.match(piped.stderr, /needs --yes when not run in a terminal/);
+    assert.equal(existsSync(s.file), false);
+    const no = await run(["hook", "install"], s.env, { tty: true, text: "n\n" });
+    assert.equal(no.code, EXIT.ok);
+    assert.match(no.stderr, /\[y\/N\]/);
+    assert.match(no.stdout, /nothing written/);
+    assert.equal(existsSync(s.file), false);
+    const yes = await run(["hook", "install"], s.env, { tty: true, text: "yes\n" });
+    assert.equal(yes.code, EXIT.ok, yes.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: WANTED });
+  });
+
+  // Fails if a session (a caller other than an operator) can install, or anything is written
+  // when it tries.
+  it("a session: not_allowed, nothing written", async (t) => {
+    const s = await serve(t);
+    const reg = await run(["seat", "register", "dev", "--json"], s.env);
+    const credential = JSON.parse(reg.stdout).credential as string;
+    const r = await run(["hook", "install", "--yes"], { ...s.env, BATOLIN_CREDENTIAL: credential });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_allowed/);
+    assert.equal(existsSync(s.file), false);
+  });
+
+  // Fails if CLAUDE_CONFIG_DIR in the command's environment is not the default directory, or
+  // --config-dir is not taken over it, or a directory that is not there is not refused.
+  it("which directory: --config-dir, else CLAUDE_CONFIG_DIR, else ~/.claude; none there, refused", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-work");
+    mkdirSync(work);
+    const viaEnv = await run(["hook", "install", "--yes"], { ...s.env, CLAUDE_CONFIG_DIR: work });
+    assert.equal(viaEnv.code, EXIT.ok, viaEnv.stderr);
+    assert.ok(existsSync(join(work, "settings.json")));
+    assert.equal(existsSync(s.file), false);
+    const given = join(s.home, "given");
+    mkdirSync(given);
+    const viaFlag = await run(["hook", "install", "--yes", "--config-dir", given], {
+      ...s.env,
+      CLAUDE_CONFIG_DIR: work,
+    });
+    assert.equal(viaFlag.code, EXIT.ok, viaFlag.stderr);
+    assert.ok(existsSync(join(given, "settings.json")));
+    const missing = await run(
+      ["hook", "install", "--yes", "--config-dir", join(s.home, "nowhere")],
+      s.env,
+    );
+    assert.equal(missing.code, EXIT.error);
+    assert.match(missing.stderr, /there is no directory/);
+    assert.equal(existsSync(join(s.home, "nowhere")), false);
+  });
+
+  // Fails if a file changed while the person was asked (the host writing its settings) is
+  // overwritten: the change since it was read would be lost.
+  it("the file changed while asking: refused, the newer file kept", async (t) => {
+    const s = await serve(t);
+    writeFileSync(s.file, '{"model": "opus"}\n');
+    const stdin = new PassThrough();
+    (stdin as unknown as { isTTY: boolean }).isTTY = true;
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const err: string[] = [];
+    stderr.on("data", (d: Buffer) => {
+      err.push(d.toString());
+      // At the prompt: the host writes the file, then the person says yes.
+      if (err.join("").includes("[y/N]")) {
+        writeFileSync(s.file, '{"model": "sonnet"}\n');
+        stdin.end("y\n");
+      }
+    });
+    stdout.resume();
+    const code = await main(["hook", "install"], { env: s.env, stdin, stdout, stderr }, COMMANDS);
+    assert.equal(code, EXIT.error);
+    assert.match(err.join(""), /changed while this ran/);
+    assert.equal(readFileSync(s.file, "utf8"), '{"model": "sonnet"}\n');
+    assert.deepEqual(
+      readdirSync(s.dir).filter((n) => n.includes(".tmp")),
+      [],
+      "no temporary file left",
+    );
+    assert.deepEqual(backups(s.dir), [], "nothing backed up");
+  });
+});

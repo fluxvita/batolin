@@ -589,3 +589,74 @@ test("hookCommand plugs into sessionSettings", () => {
   );
   assert.throws(() => hookCommand([]));
 });
+
+// Fails if the instances' settings file changes by a single byte now that its hooks come from
+// hookSettings (shared with `batolin hook print` and `hook install`): the text before that
+// change, for an argv needing quotes, an environment and session variables to clear.
+test("sessionSettings: the same bytes as before hookSettings was shared", () => {
+  const before = [
+    "{",
+    '  "hooks": {',
+    '    "SessionStart": [',
+    "      {",
+    '        "hooks": [',
+    "          {",
+    '            "type": "command",',
+    "            \"command\": \"'/opt/node v26/bin/node' '/srv/it'\\\\''s/batolin/cli/main.ts' hook claude-code SessionStart\",",
+    '            "timeout": 10',
+    "          }",
+    "        ]",
+    "      }",
+    "    ],",
+    '    "UserPromptSubmit": [',
+    "      {",
+    '        "hooks": [',
+    "          {",
+    '            "type": "command",',
+    "            \"command\": \"'/opt/node v26/bin/node' '/srv/it'\\\\''s/batolin/cli/main.ts' hook claude-code UserPromptSubmit\",",
+    '            "timeout": 10',
+    "          }",
+    "        ]",
+    "      }",
+    "    ],",
+    '    "Stop": [',
+    "      {",
+    '        "hooks": [',
+    "          {",
+    '            "type": "command",',
+    "            \"command\": \"'/opt/node v26/bin/node' '/srv/it'\\\\''s/batolin/cli/main.ts' hook claude-code Stop\",",
+    '            "timeout": 10',
+    "          }",
+    "        ]",
+    "      }",
+    "    ],",
+    '    "StopFailure": [',
+    "      {",
+    '        "hooks": [',
+    "          {",
+    '            "type": "command",',
+    "            \"command\": \"'/opt/node v26/bin/node' '/srv/it'\\\\''s/batolin/cli/main.ts' hook claude-code StopFailure\",",
+    '            "timeout": 10',
+    "          }",
+    "        ]",
+    "      }",
+    "    ]",
+    "  },",
+    '  "env": {',
+    '    "CLAUDECODE": "",',
+    '    "CLAUDE_CODE_ENTRYPOINT": "",',
+    '    "BATOLIN_CREDENTIAL": "bt1.x",',
+    '    "CLAUDE_CONFIG_DIR": "/c"',
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+  assert.equal(
+    sessionSettings(
+      ["/opt/node v26/bin/node", "/srv/it's/batolin/cli/main.ts", "hook", "claude-code"],
+      { BATOLIN_CREDENTIAL: "bt1.x", CLAUDE_CONFIG_DIR: "/c" },
+      ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
+    ),
+    before,
+  );
+});

@@ -36,6 +36,46 @@ export function shellQuote(arg: string): string {
   return `'${arg.replaceAll("'", `'\\''`)}'`;
 }
 
+/** One hook entry of a settings file: a group with the one command, as the host takes it. */
+export interface HookGroup {
+  hooks: { type: "command"; command: string; timeout: number }[];
+}
+
+/** The hook command for `event`: `hookCommand` quoted for the shell the host runs it through. */
+export function hookEventCommand(hookCommand: readonly string[], event: string): string {
+  if (hookCommand.length === 0) throw new Error("the hook command is empty");
+  return `${hookCommand.map(shellQuote).join(" ")} ${event}`;
+}
+
+/** How long the host lets a hook run, in seconds. */
+export const HOOK_TIMEOUT_SECONDS = 10;
+
+/**
+ * The `hooks` of a settings file: one group per event of HOOK_EVENTS, running `hookCommand` with
+ * the event name appended. The one source of both the instances' settings files and what
+ * `batolin hook print` and `hook install` give a person's own sessions (4.13).
+ */
+export function hookSettings(
+  hookCommand: readonly string[],
+  timeoutSeconds = HOOK_TIMEOUT_SECONDS,
+): Record<string, HookGroup[]> {
+  const hooks: Record<string, HookGroup[]> = {};
+  for (const event of HOOK_EVENTS) {
+    hooks[event] = [
+      {
+        hooks: [
+          {
+            type: "command",
+            command: hookEventCommand(hookCommand, event),
+            timeout: timeoutSeconds,
+          },
+        ],
+      },
+    ];
+  }
+  return hooks;
+}
+
 /**
  * The content of a session's settings file: the hooks, and the instance's environment (4.11).
  * `hookCommand` is the argv of the hook program; the event name is appended as its last argument.
@@ -49,16 +89,9 @@ export function sessionSettings(
   hookCommand: readonly string[],
   env: Readonly<Record<string, string>> = {},
   cleared: readonly string[] = [],
-  timeoutSeconds = 10,
+  timeoutSeconds = HOOK_TIMEOUT_SECONDS,
 ): string {
-  if (hookCommand.length === 0) throw new Error("the hook command is empty");
-  const base = hookCommand.map(shellQuote).join(" ");
-  const hooks: Record<string, unknown> = {};
-  for (const event of HOOK_EVENTS) {
-    hooks[event] = [
-      { hooks: [{ type: "command", command: `${base} ${event}`, timeout: timeoutSeconds }] },
-    ];
-  }
+  const hooks = hookSettings(hookCommand, timeoutSeconds);
   const sessionEnv: Record<string, string> = Object.create(null);
   for (const name of cleared) sessionEnv[name] = "";
   for (const [name, value] of Object.entries(env)) sessionEnv[name] = value;
