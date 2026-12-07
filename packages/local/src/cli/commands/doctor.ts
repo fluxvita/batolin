@@ -6,7 +6,17 @@
 // names, and the variables the hosts' resident processes carry beyond the base ones (4.11). Only
 // the account_env of the adapters online is known (local.status lists no other), so an offline
 // adapter's account variables are not checked. `doctor --probe` is not here.
+//
+// The cloud (4.13 "batolin doctor 的云端检查", 5.10), from local.status's cloud, rules.check and
+// the seats' state objects: cloud.json or the device key unusable, revoked and
+// reregister_required are errors; replaced and not_admitted warnings; a clock more than 30 s
+// from the cloud's a warning, more than 60 s an error (the cloud takes proofs within 60 s). The
+// rules files of lines on the cloud that differ from the cloud's come in rules.check; a declared
+// seat that could not be registered, with its last_error, from its state object (asked of the
+// lines with seats: line.list does not say which lines are on the cloud). What the cloud gives
+// (a problem, a last_error) is shown without characters that are not seen as they are, and cut.
 
+import { UNSEEN } from "../../cloud/join.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -26,9 +36,85 @@ interface OnlineAdapter {
 
 /** A warning: it does not change the exit code (4.13: only errors do). */
 interface Warning {
-  kind: "no_adapter" | "unlisted" | "account_env_cleared" | "resident_env";
+  kind: "no_adapter" | "unlisted" | "account_env_cleared" | "resident_env" | "not_registered";
+  /** The host kind, or for not_registered the line. */
   host: string;
   message: string;
+}
+
+/** local.status's cloud (4.14), as doctor reads it. */
+interface CloudStatus {
+  state: string;
+  origin: string | null;
+  device_id: string | null;
+  problem?: string | null;
+  skew_ms?: number | null;
+}
+
+/** A finding of the cloud checks: an error changes the exit code (5), a warning does not. */
+export interface CloudCheck {
+  severity: "error" | "warning";
+  message: string;
+}
+
+/** The cloud checks of 4.13 on local.status's cloud. */
+export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
+  if (c === undefined || c.state === "none") return [];
+  const out: CloudCheck[] = [];
+  const at = c.origin ?? "the cloud";
+  const problem = c.problem == null ? null : shown(c.problem);
+  if (c.state === "unusable" || problem !== null) {
+    out.push({
+      severity: "error",
+      message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
+    });
+  }
+  if (c.state === "revoked") {
+    out.push({
+      severity: "error",
+      message: `this device is revoked on ${at}: batolin device reset-key, then batolin device join ${at}`,
+    });
+  } else if (c.state === "reregister_required") {
+    out.push({
+      severity: "error",
+      message: `this device was offline longer than ${at} allows: join again with batolin device join ${at}`,
+    });
+  } else if (c.state === "replaced") {
+    out.push({
+      severity: "warning",
+      message: "another connection replaced this device's: batolin device connect",
+    });
+  } else if (c.state === "not_admitted") {
+    out.push({
+      severity: "warning",
+      message: `your account is not on ${at}'s admission list: suspended until it is again`,
+    });
+  }
+  const skew = c.skew_ms ?? null;
+  if (skew !== null && Math.abs(skew) > 30_000) {
+    const s = Math.round(Math.abs(skew) / 1000);
+    out.push({
+      severity: Math.abs(skew) > 60_000 ? "error" : "warning",
+      message: `this machine's clock is ${s} s ${skew > 0 ? "behind" : "ahead of"} ${at}'s (the cloud takes proofs within 60 s)`,
+    });
+  }
+  return out;
+}
+
+/** The longest text from the cloud doctor shows. */
+const SHOWN_MAX = 200;
+
+/** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
+function shown(text: string): string {
+  const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
+  return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
+}
+
+/** A state object's launcher account, as doctor reads it (4.14). */
+interface SeatObject {
+  line: string;
+  seat: string;
+  launcher?: { code?: string; last_error?: string | null } | null;
 }
 
 /**
@@ -141,13 +227,35 @@ export const doctor: Command = {
       });
     }
 
+    // The cloud (4.13): the connection's state, the device's clock, and the declared seats on
+    // lines on the cloud that could not be registered (each line's state objects).
+    const cloud = (local as { cloud?: CloudStatus }).cloud;
+    const cloudFound = cloudChecks(cloud);
+    if (cloud !== undefined && cloud.state !== "none") {
+      const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+      for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+        const there = await ctx.connect({ line });
+        for (const o of (await there.request("status.get")) as SeatObject[]) {
+          const l = o.launcher;
+          if (l?.code !== "not_registered" || l.last_error == null) continue;
+          warnings.push({
+            kind: "not_registered",
+            host: line,
+            message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
+          });
+        }
+      }
+    }
+
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
     const device = deviceKeyIn(ctx.env);
-    ctx.emit({ local, rules, warnings, device_key: deviceKeyJson(device) }, () =>
+    ctx.emit({ local, rules, warnings, cloud: cloudFound, device_key: deviceKeyJson(device) }, () =>
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
         deviceKeyText(device),
+        `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
+        ...cloudFound.map((f) => `  ${f.severity}: ${f.message}`),
         `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
         ...formatProblems(rules)
           .split("\n")
@@ -161,6 +269,9 @@ export const doctor: Command = {
         ...notes.map((n) => `note: ${n}`),
       ].join("\n"),
     );
-    return device.kind === "unusable" ? EXIT.problems : checkExit(rules);
+    if (device.kind === "unusable" || cloudFound.some((f) => f.severity === "error")) {
+      return EXIT.problems;
+    }
+    return checkExit(rules);
   },
 };

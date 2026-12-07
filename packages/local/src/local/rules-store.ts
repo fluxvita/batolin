@@ -5,7 +5,7 @@
 // (rules.ts in @batolin/protocol) it answers the questions the rest of the local process asks,
 // including the NamePolicy the callers ask (policy.ts).
 
-import { lstatSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseJson } from "@batolin/protocol/json-strict.ts";
 import { isName } from "@batolin/protocol/names.ts";
@@ -149,7 +149,7 @@ export interface ConfigPeer {
   peek(): { isDeclared(line: string, name: string): boolean; mtime: bigint | null; key: string };
 }
 
-/** A rules file as it is on disk now, judged without adopting it (for the configuration's checks). */
+/** A rules file as it is on disk now, judged without adopting it (the configuration's checks). */
 export interface RulesPeek {
   /** Its sources: the valid current version's, else the version in effect's; null if none. */
   sources: ReadonlySet<string> | null;
@@ -243,7 +243,7 @@ export class RulesStore {
     return `${RULES_DIR}/${line}.json`;
   }
 
-  /** The file's identity (changes with any edit, replacement, permission or link change) and mtime. */
+  /** The file's identity (changed by any edit, replacement, permission or link change), mtime. */
   private fingerprint(path: string): { key: string; mtime: bigint | null } {
     try {
       const st = lstatSync(path, { bigint: true });
@@ -725,8 +725,39 @@ export class RulesStore {
           message: `no valid version: line ${line} refuses publishing, subscribing, registering, claiming and source credentials`,
         });
       }
+      const drift = this.cloudDrift(line, v);
+      if (drift !== null) problems.push(drift);
     }
     return { ok: !problems.some((p) => p.severity === "error"), problems };
+  }
+
+  /**
+   * On a line taken part in on the cloud, how its rules file (a draft, 4.13) differs from the
+   * cloud's rules in effect (5.0: doctor points it out): a warning naming the top-level keys that
+   * differ. Null when the line is not on the cloud, there is no rules file, either cannot be
+   * read (or the draft does not check out), or they are the same.
+   */
+  private cloudDrift(line: string, draft: RulesView): Problem | null {
+    // A draft that does not check out reports its own errors; the last good one it keeps is no
+    // longer what is on disk.
+    if (!this.cloud?.isJoined(line) || draft.rules === null || draft.state !== "ok") return null;
+    if (!existsSync(join(this.home, draft.file))) return null;
+    const text = this.cloud.rulesOf(line)?.goodRulesText ?? null;
+    if (text === null) return null;
+    const cloud = validateRules(text, line, `cloud:${line}`, EMPTY_DIRECTORY).rules;
+    if (cloud === null) return null;
+    const a = draft.rules as unknown as Record<string, unknown>;
+    const b = cloud as unknown as Record<string, unknown>;
+    const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])]
+      .filter((k) => canonical(a[k]) !== canonical(b[k]))
+      .sort();
+    if (keys.length === 0) return null;
+    return {
+      file: draft.file,
+      severity: "warning",
+      path: "",
+      message: `differs from the cloud's rules of line ${line} in ${keys.join(", ")}: the cloud's are in effect; this file is only a draft`,
+    };
   }
 
   private refusal(v: RulesView): string {
@@ -816,4 +847,15 @@ export function filesReason(
   }
   if (before && before.state === after.state && before.conflict === after.conflict) return null;
   return after.conflict ? "conflict" : (after.state as "stale" | "invalid");
+}
+
+/** JSON with object keys in order (a Map as an object): equal values give equal text. */
+function canonical(value: unknown): string | undefined {
+  return JSON.stringify(value, (_k, v: unknown) => {
+    const o = v instanceof Map ? Object.fromEntries([...v]) : v;
+    if (o === null || typeof o !== "object" || Array.isArray(o)) return o;
+    const entries = Object.entries(o as Record<string, unknown>);
+    entries.sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+    return Object.fromEntries(entries);
+  });
 }

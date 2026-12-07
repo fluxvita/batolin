@@ -1,0 +1,344 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import { EXIT } from "../src/cli/command.ts";
+import { cloudChecks, doctor } from "../src/cli/commands/doctor.ts";
+import { main } from "../src/cli/main.ts";
+import type { Client } from "../src/client.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { memoryAdoption, RulesStore } from "../src/local/rules-store.ts";
+import type { CachedLine } from "../src/local/store/cloud-lines.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+
+// batolin doctor's cloud checks (4.13 as !218, !220 give them): local.status's cloud and its
+// levels, the rules files of lines on the cloud that differ from the cloud's (rules.check), and
+// declared seats not registered, with their last_error.
+
+const ORIGIN = "https://cloud.example.test";
+const status = (state: string, extra: Record<string, unknown> = {}) => ({
+  state,
+  origin: ORIGIN,
+  device_id: "A".repeat(43),
+  problem: null,
+  skew_ms: null,
+  ...extra,
+});
+
+describe("cloudChecks", () => {
+  // Fails if a state's level is not 4.13's (unusable, revoked, reregister_required errors;
+  // replaced, not_admitted warnings; the others nothing), or the hint is missing.
+  it("each state's level and hint", () => {
+    const level = (s: Record<string, unknown>) =>
+      cloudChecks(s as never).map((c) => [c.severity, c.message]);
+    assert.deepEqual(cloudChecks(undefined), []);
+    assert.deepEqual(level({ state: "none", origin: null, device_id: null }), []);
+    for (const s of ["connected", "connecting", "offline"]) assert.deepEqual(level(status(s)), []);
+    const [unusable] = level(status("unusable", { problem: "device-key.json has mode 644" }));
+    assert.equal(unusable?.[0], "error");
+    assert.match(String(unusable?.[1]), /mode 644/);
+    // A problem reported with another state (an older local process) is an error too.
+    assert.equal(
+      level(status("offline", { problem: "cloud.json: not valid JSON" }))[0]?.[0],
+      "error",
+    );
+    for (const [s, sev, hint] of [
+      ["revoked", "error", /batolin device reset-key/],
+      ["reregister_required", "error", /batolin device join https:\/\/cloud\.example\.test/],
+      ["replaced", "warning", /batolin device connect/],
+      ["not_admitted", "warning", /admission list/],
+    ] as const) {
+      const found = level(status(s));
+      assert.equal(found.length, 1, s);
+      assert.equal(found[0]?.[0], sev, s);
+      assert.match(String(found[0]?.[1]), hint, s);
+    }
+  });
+
+  // Fails if the clock's limits are not 30 s (a warning) and 60 s (an error), either way.
+  it("the clock: over 30 s a warning, over 60 s an error, ahead or behind", () => {
+    const of = (skew: number) => cloudChecks(status("connected", { skew_ms: skew }) as never);
+    assert.deepEqual(of(30_000), []);
+    assert.deepEqual(of(-30_000), []);
+    assert.equal(of(30_001)[0]?.severity, "warning");
+    assert.match(of(30_001)[0]?.message ?? "", /30 s behind/);
+    assert.equal(of(-45_000)[0]?.severity, "warning");
+    assert.match(of(-45_000)[0]?.message ?? "", /45 s ahead of/);
+    assert.equal(of(60_000)[0]?.severity, "warning");
+    assert.equal(of(60_001)[0]?.severity, "error");
+    assert.equal(of(-90_000)[0]?.severity, "error");
+  });
+});
+
+/** A cache of the cloud's lines (as rules-store-cloud.test.ts makes it). */
+function cache(lines: Record<string, Partial<CachedLine>>) {
+  const get = (line: string): CachedLine | null =>
+    line in lines
+      ? {
+          line,
+          version: null,
+          retentionDays: null,
+          rulesText: null,
+          goodRulesText: null,
+          goodVersion: null,
+          goodAt: null,
+          rulesProblem: null,
+          names: [],
+          subscriptions: [],
+          pulledAt: 1,
+          ...lines[line],
+        }
+      : null;
+  let rev = 0;
+  return { isJoined: (l: string) => l in lines, get, rulesOf: get, revision: () => ++rev };
+}
+
+function rulesHome(t: TestContext): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bldc-")));
+  t.after(() => removeTree(dir));
+  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  return dir;
+}
+
+const CLOUD = { version: 1, seats: [{ match: [{ prefix: "w-" }], publish: { deny: ["t.x.>"] } }] };
+
+describe("rules.check: a draft that differs from the cloud's rules", () => {
+  // Fails if a rules file of a line on the cloud that differs from the cloud's rules is not a
+  // warning naming the keys that differ (and only those), or one that is the same, a line not on
+  // the cloud, a line with no rules file, or cloud rules not pulled get one.
+  it("a warning naming the keys; none when the same, off the cloud, or with no file", (t) => {
+    const dir = rulesHome(t);
+    const write = (line: string, doc: unknown) =>
+      writeFileSync(join(dir, "rules", `${line}.json`), JSON.stringify(doc), { mode: 0o600 });
+    write("ops", { version: 1, limits: { seat_hour: 10 } });
+    write("same", CLOUD);
+    write("local", { version: 1, limits: { seat_hour: 10 } });
+    const s = new RulesStore({
+      home: dir,
+      adoption: memoryAdoption(),
+      cloud: cache({
+        ops: { goodRulesText: JSON.stringify(CLOUD) },
+        same: { goodRulesText: JSON.stringify(CLOUD) },
+        nofile: { goodRulesText: JSON.stringify(CLOUD) },
+        unpulled: { goodRulesText: null, pulledAt: null },
+      }),
+    });
+    write("unpulled", { version: 1 });
+    const drift = s
+      .check()
+      .problems.filter((p) => /differs from the cloud's rules/.test(p.message));
+    assert.deepEqual(
+      drift.map((p) => [p.file, p.severity, p.message.match(/ in ([^:]+):/)?.[1]]),
+      [["rules/ops.json", "warning", "limits, seats"]],
+    );
+  });
+
+  // Fails if a change of sources (a source's publishing rights) is not seen, added, removed or
+  // changed; if the order of keys or the whitespace makes a difference; or if a draft that does
+  // not check out is compared (by the last good one it keeps).
+  it("sources added, removed, changed; order and whitespace not a difference; a broken draft", (t) => {
+    const dir = rulesHome(t);
+    const write = (line: string, text: string) =>
+      writeFileSync(join(dir, "rules", `${line}.json`), text, { mode: 0o600 });
+    const gh = (subject: string) => ({ version: 1, sources: { gh: { publish: [subject] } } });
+    write("changed", JSON.stringify(gh("t.a.>")));
+    write("added", JSON.stringify({ version: 1 }));
+    write("removed", JSON.stringify(gh("t.b.>")));
+    write("reordered", `{\n  "seats": ${JSON.stringify(CLOUD.seats, null, 4)},\n  "version": 1\n}`);
+    write("broken", JSON.stringify(CLOUD));
+    // The same sources in another order (a Map keeps the order it was written in).
+    const two = (first: string, second: string) => ({
+      version: 1,
+      sources: { [first]: { publish: [`t.${first}.>`] }, [second]: { publish: [`t.${second}.>`] } },
+    });
+    write("sourceorder", JSON.stringify(two("ci", "gh")));
+    const s = new RulesStore({
+      home: dir,
+      adoption: memoryAdoption(),
+      cloud: cache({
+        changed: { goodRulesText: JSON.stringify(gh("t.b.>")) },
+        added: { goodRulesText: JSON.stringify(gh("t.b.>")) },
+        removed: { goodRulesText: JSON.stringify({ version: 1 }) },
+        reordered: { goodRulesText: JSON.stringify(CLOUD) },
+        broken: { goodRulesText: JSON.stringify({ version: 1 }) },
+        sourceorder: { goodRulesText: JSON.stringify(two("gh", "ci")) },
+      }),
+    });
+    const drift = () =>
+      s
+        .check()
+        .problems.filter((p) => /differs from the cloud's rules/.test(p.message))
+        .map((p) => [p.file, p.message.match(/ in ([^:]+):/)?.[1]]);
+    // Broken after it was good: its own errors, no difference against what it kept.
+    assert.deepEqual(drift(), [
+      ["rules/added.json", "sources"],
+      ["rules/broken.json", "seats"],
+      ["rules/changed.json", "sources"],
+      ["rules/removed.json", "sources"],
+    ]);
+    write("broken", "{ not json");
+    const after = drift();
+    assert.deepEqual(after, [
+      ["rules/added.json", "sources"],
+      ["rules/changed.json", "sources"],
+      ["rules/removed.json", "sources"],
+    ]);
+    assert.ok(
+      s.check().problems.some((p) => p.file === "rules/broken.json" && p.severity === "error"),
+    );
+  });
+});
+
+/** A context whose local process answers these requests (stand-in). */
+function context(t: TestContext, answers: Record<string, unknown>) {
+  const sb = new Sandbox(t);
+  const out: Record<string, unknown>[] = [];
+  const texts: string[] = [];
+  const lines: (string | undefined)[] = [];
+  const ctx: CommandContext = {
+    env: { BATOLIN_HOME: sb.home },
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    signal: new AbortController().signal,
+    json: false,
+    connect: async (o: { line?: string } = {}) => {
+      lines.push(o.line);
+      return {
+        request: async (op: string) => {
+          const a = answers[op];
+          return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
+        },
+      } as unknown as Client;
+    },
+    emit: (result, text) => {
+      out.push(result as Record<string, unknown>);
+      texts.push(text());
+    },
+    readStdin: async () => "",
+  };
+  return { ctx, out, texts, lines };
+}
+
+const BASE = {
+  pid: 1,
+  version: "0",
+  protocols: [1],
+  data_dir: "/x",
+  started_at: "2026-12-07T00:00:00Z",
+  adapters: [],
+};
+
+describe("batolin doctor: the cloud", () => {
+  // Fails if a declared seat not registered on the cloud is not a warning with its last_error
+  // (each line's state objects, asked as that line), one with no last_error or registered is,
+  // a cloud error does not exit 5, or a warning does.
+  it("declared seats not registered; the exit code", async (t) => {
+    const seats = (line?: string) =>
+      line === "ops"
+        ? [
+            { line, seat: "w-1", launcher: { code: "not_registered", last_error: "name_taken" } },
+            {
+              line,
+              seat: "w-4",
+              launcher: { code: "not_registered", last_error: `x\u001b[2J\ny${"z".repeat(300)}` },
+            },
+            { line, seat: "w-2", launcher: { code: "not_registered", last_error: null } },
+            { line, seat: "w-3", launcher: null },
+          ]
+        : [];
+    const run = async (cloud: Record<string, unknown>) => {
+      const c = context(t, {
+        "local.status": { ...BASE, cloud },
+        "rules.check": { ok: true, problems: [] },
+        "line.list": [
+          { line: "default", seats: 1 },
+          { line: "ops", seats: 3 },
+          { line: "empty", seats: 0 },
+        ],
+        "status.get": seats,
+      });
+      return { code: await doctor.run(c.ctx, { values: {}, positionals: [] }), ...c };
+    };
+    const ok = await run(status("replaced"));
+    assert.equal(ok.code, EXIT.ok, "a warning does not change the exit code");
+    assert.deepEqual(ok.lines, [undefined, "default", "ops"], "not the line with no seats");
+    assert.ok(Array.isArray(ok.out[0]?.["cloud"]), "--json has cloud");
+    const warns = ((ok.out[0]?.["warnings"] ?? []) as { kind: string; message: string }[]).filter(
+      (w) => w.kind === "not_registered",
+    );
+    assert.equal(warns.length, 2);
+    assert.match(warns[0]?.message ?? "", /w-1 on line ops .*name_taken/);
+    // What the cloud gave, shown without escapes or line breaks, and cut.
+    const odd = warns[1]?.message ?? "";
+    assert.equal(
+      [...odd].some((c) => (c.codePointAt(0) ?? 0) < 0x20),
+      false,
+    );
+    assert.match(odd, /x\?\[2J\?y/);
+    assert.ok(odd.endsWith("…") && odd.length < 300, "cut");
+    assert.match(ok.texts[0] ?? "", /cloud: replaced \(https:\/\/cloud\.example\.test\)/);
+    assert.match(ok.texts[0] ?? "", /warning: another connection replaced/);
+    const bad = await run(status("revoked"));
+    assert.equal(bad.code, EXIT.problems);
+    // A problem shown without escapes.
+    const prob = await run(status("unusable", { problem: "bad\u001b]0;title\u0007" }));
+    assert.match(prob.texts[0] ?? "", /cannot be used: bad\?\]0;title\?/);
+    // An older local process (no cloud in local.status): not taken for not joined.
+    const old = context(t, {
+      "local.status": BASE,
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [],
+      "status.get": [],
+    });
+    assert.equal(await doctor.run(old.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    assert.match(old.texts[0] ?? "", /cloud: unknown \(local process too old\)/);
+    // Not joined: no cloud line asked.
+    const none = await run({ state: "none", origin: null, device_id: null });
+    assert.equal(none.code, EXIT.ok);
+    assert.deepEqual(none.lines, [undefined]);
+  });
+
+  // Fails if a real local process with a cloud.json it cannot use does not make doctor say so
+  // with the reason and exit 5 (local.status's cloud as the cloud link gives it, !220).
+  it("the real local process: an unusable cloud.json is an error", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+      mode: 0o600,
+    });
+    writeFileSync(join(sb.home, "cloud.json"), "{}", { mode: 0o600 });
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...localParts(sb.paths, store, () => {}),
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    const stdout = new PassThrough();
+    const out: string[] = [];
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    let code = 0;
+    let text = "";
+    // The cloud link looks at cloud.json on its own clock: until it has, it is "none".
+    for (let i = 0; i < 100; i++) {
+      out.length = 0;
+      code = await main(["doctor"], {
+        env: { BATOLIN_HOME: sb.home },
+        stdin: Readable.from([]),
+        stdout,
+        stderr: new PassThrough(),
+      });
+      await new Promise((r) => setImmediate(r));
+      text = out.join("");
+      if (/cloud: unusable/.test(text)) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.match(text, /cloud: unusable/);
+    assert.match(text, /error: cloud\.json or the device key cannot be used: .+/);
+    assert.equal(code, EXIT.problems);
+  });
+});
