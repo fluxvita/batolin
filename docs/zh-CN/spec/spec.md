@@ -878,14 +878,15 @@ flowchart LR
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
-- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice` 之一。
+- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
   - `registration`：联网的 line 上，连上后自动登记事先声明的席位、或者注销配置里已经删掉的事先声明席位失败了（5.10「重连之后的顺序」第 3 步）；`action` 是 `register` 或 `unregister`。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
   - `notice`：收到了云端给用户所有设备的通知（5.10，例如 `passkey.added`）。`action` 是通知的事件名；`device` 是通知里的设备名（有的话）；`reason` 是通知里的方式（例如 `device.added` 的 `method`）。
-  - `reason` 在其他事件里是给人看的说明；在这五种事件里是上面列举的值，不认识的值按 `unknown` 处理。
+  - `subscription`：联网的 line 上，重连后提交的订阅改动被控制面拒绝了（5.10「重连之后的顺序」第 4 步）。`action` 是 `add` 或 `remove`，`subject` 是订阅写法，`reason` 是云端回的错误码；同时给席位发 `subscription_rejected` 的系统通知（4.6）。
+  - `reason` 在其他事件里是给人看的说明；在这六种事件里是上面列举的值，不认识的值按 `unknown` 处理。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
 
 **能力**
