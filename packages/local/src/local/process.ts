@@ -145,9 +145,14 @@ export class LocalProcess {
             request: (op, params) => cloud.request(op, params),
           }));
     if (store !== null && cloudNames !== undefined) {
-      // 4.14 `from` (as of !227): a new instance on a line on the cloud carries the control
-      // plane's holder of its name; 1 on a line only here (or a name not this device's there).
-      store.identities.holderOf = (line, name) => cloudNames.holderOf(line, "seat", name) ?? 1;
+      // 4.14 `from` (as of !227, !234): a new instance on a line on the cloud carries the
+      // control plane's holder of its name; none (no instance) for a name not this device's
+      // there; 1 on a line only here.
+      store.identities.holderOf = (line, name) =>
+        cloudNames.isJoined(line) ? cloudNames.holderOf(line, "seat", name) : 1;
+      // A live instance whose holder is no longer the control plane's ends (4.14 as of !234):
+      // looked at whenever the cache of a line changes (a pull landing, a line joined).
+      store.cloudLines.onLineChanged((line) => this.endStaleHolders(line, cloudNames));
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -526,6 +531,54 @@ export class LocalProcess {
       return;
     }
     tryUnlink(SOCKET_NAME);
+  }
+
+  /**
+   * Live instances on `line` whose holder is not the control plane's current one for their name
+   * (the device revoked and registered again, 4.14 as of !234) end: what they were handed and did
+   * not finish becomes unconfirmed, their connections get caller_changed (a session a person
+   * opened becomes an unclaimed one), and one batolin started is detached: stopped at its next
+   * idle, at most STALE_STOP_MAX_MS later busy or not (as of !245; until then the cloud refuses
+   * its reports and sends), its seat waiting to resume the session. The next one is made with the
+   * current holder. A name the cache does not show as this device's (not pulled yet, just
+   * joined) is left alone.
+   */
+  private endStaleHolders(line: string, cloudNames: Pick<CloudNames, "isJoined" | "holderOf">) {
+    try {
+      this.endStaleHoldersNow(line, cloudNames);
+    } catch (err) {
+      // Told by the cache, which swallows what a listener throws: logged here at least.
+      this.log.write(`cloud: ending instances of stale holders on ${line} failed: ${String(err)}`);
+    }
+  }
+
+  private endStaleHoldersNow(
+    line: string,
+    cloudNames: Pick<CloudNames, "isJoined" | "holderOf">,
+  ): void {
+    const store = this.store;
+    if (store === null || !cloudNames.isJoined(line)) return;
+    for (const seat of store.identities.seatsOf(line)) {
+      const instance = store.identities.seat(line, seat)?.instance ?? null;
+      if (instance === null || instance.ended !== null) continue;
+      const current = cloudNames.holderOf(line, "seat", seat);
+      if (current === null || current === instance.holder) continue;
+      store.appendEvent({
+        ts: new Date().toISOString(),
+        type: "state",
+        line,
+        seat,
+        reason:
+          `instance ${instance.instance} ended: its holder ${instance.holder} is not the ` +
+          `control plane's ${current}`,
+      });
+      if (store.identities.launched(instance.seq)) {
+        this.launcher?.detachStale(line, seat, instance.instance);
+      }
+      store.messaging.markUnconfirmed({ line, seat });
+      store.identities.endInstance(instance.seq);
+      this.callers.instanceReplaced(line, seat, "");
+    }
   }
 
   /** What each connection holds (diagnostics, tests). */

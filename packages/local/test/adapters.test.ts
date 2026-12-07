@@ -3,6 +3,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { Link } from "../src/cloud/cloud-link.ts";
+import { deviceKey } from "../src/device-key.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import { Adapters } from "../src/local/adapters.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
@@ -38,8 +41,31 @@ const DECLARATION = testDeclaration("claude-code", {
 });
 
 /** A local process over `config` (config.json), as the local process wires it. */
-async function serve(t: TestContext, config: Record<string, unknown> = { version: 1 }) {
+async function serve(
+  t: TestContext,
+  config: Record<string, unknown> = { version: 1 },
+  /** Joined to a cloud (cloud.json, this device's key) whose connection answers ok. */
+  cloud = false,
+) {
   const sb = new Sandbox(t);
+  const device = cloud ? deviceKey(sb.home).thumbprint : null;
+  if (device !== null) {
+    writeCloudFile(sb.home, {
+      origin: "https://batolin.example.com",
+      device_id: device,
+      device_name: "box",
+    });
+  }
+  const makeLink = (): Link =>
+    ({
+      state: "connected",
+      start() {},
+      stop() {},
+      wake() {},
+      connectNow() {},
+      request: async () => ({ id: "1", ok: true, result: {} }),
+      skew: () => null,
+    }) as unknown as Link;
   mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
   writeFileSync(
@@ -49,7 +75,9 @@ async function serve(t: TestContext, config: Record<string, unknown> = { version
       mode: 0o600,
     },
   );
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  const local = inProcessWithStore(t, sb, (store) =>
+    localParts(sb.paths, store, () => {}, undefined, cloud ? makeLink : undefined),
+  );
   await local.start(identity(sb.home));
   const store = local.store as Store;
   const conns: RawConn[] = [];
@@ -69,10 +97,11 @@ async function serve(t: TestContext, config: Record<string, unknown> = { version
     const attached = await conn.request("adapter.attach");
     assert.equal(attached["ok"], true, JSON.stringify(attached));
     const stream = attached["id"];
-    const event = (name: string) => conn.next((f) => f["stream"] === stream && f["event"] === name);
+    const event = (name: string, ms?: number) =>
+      conn.next((f) => f["stream"] === stream && f["event"] === name, ms);
     return { conn, stream, event };
   };
-  return { sb, local, store, open, adapter };
+  return { sb, local, store, open, adapter, device };
 }
 
 const DEV = {
@@ -187,6 +216,114 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       )["instance"],
       instance?.instance,
     );
+  });
+
+  // Fails if a launch's started makes an instance for a name not registered on the cloud yet
+  // (4.14 as of !234: the holder is fixed when made), or anything is written then; or, once it
+  // is, the instance does not carry the holder.
+  it("started for a name not registered on the cloud: not_registered, nothing made", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    let holder: number | null = null;
+    s.store.identities.holderOf = () => holder;
+    const report = {
+      launch: launch["launch"],
+      session_id: "s1",
+      pid: 4242,
+      capabilities: { push: ["now"], confirms: false },
+    };
+    assert.equal(code(await a.conn.request("adapter.started", report)), "not_registered");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance ?? null, null);
+    holder = 3;
+    assert.match(String(ok(await a.conn.request("adapter.started", report))["instance"]), /^3\./);
+  });
+
+  // Fails if an adapter's claim makes an instance for a name not registered on the cloud yet:
+  // the session stays unclaimed (claimed at a later scan, once it is).
+  it("a claim for a name not registered on the cloud: not_registered, unclaimed", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    let holder: number | null = null;
+    s.store.identities.holderOf = () => holder;
+    const claim = {
+      line: "default",
+      seat: "pal",
+      session_id: "s9",
+      pid: 4949,
+      host_env: { [ACCOUNT]: "/acct" },
+      capabilities: { push: ["now"], confirms: false },
+    };
+    assert.equal(code(await a.conn.request("adapter.claim", claim)), "not_registered");
+    assert.equal(s.store.identities.seat("default", "pal"), null);
+    holder = 2;
+    assert.match(String(ok(await a.conn.request("adapter.claim", claim))["instance"]), /^2\./);
+  });
+
+  // Fails if an instance batolin started on a line on the cloud is kept once its holder is no
+  // longer the control plane's (4.14 as of !234, !245): ended, detached, with a state entry
+  // naming both holders, once only; the seat waits for it (stopping_previous), then resumes it.
+  it("a started instance whose holder is stale: ended and detached", async (t) => {
+    const s = await serve(t, { version: 1, seats: [{ ...DEV, line: "ops" }] }, true);
+    const put = (holder: number) =>
+      s.store.cloudLines.put({
+        line: "ops",
+        version: holder,
+        retention_days: 14,
+        rulesText: JSON.stringify({ version: 1 }),
+        rulesProblem: null,
+        names: [{ kind: "seat", name: "dev", device: s.device as string, holder }],
+        subscriptions: [],
+      });
+    s.store.cloudLines.setJoined(["ops"]);
+    put(1);
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const started = ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    assert.match(String(started["instance"]), /^1\./);
+    put(2);
+    assert.notEqual(s.store.identities.seat("ops", "dev")?.instance?.ended, null);
+    const launcher = s.local.launcher;
+    assert.ok(launcher);
+    assert.deepEqual(
+      launcher.detached("claude-code").map((d) => d.instance),
+      [started["instance"]],
+    );
+    const ended = () =>
+      s.store
+        .events()
+        .filter((e) => e.type === "state" && e.seat === "dev" && /holder/.test(e.reason ?? ""));
+    assert.equal(ended().length, 1);
+    assert.match(ended()[0]?.reason ?? "", /holder 1 is not the control plane's 2/);
+    // The same snapshot again, or another pull: ended once only.
+    put(2);
+    assert.equal(ended().length, 1, "once");
+    // Not started while its previous session runs (4.14 as of !245): stopping_previous.
+    launcher.poke();
+    await assert.rejects(a.event("launch", 1000), /timed out/);
+    assert.deepEqual(launcher.reason("ops", "dev"), { code: "stopping_previous" });
+    // Once it has exited, the same session is resumed.
+    ok(
+      await a.conn.request("adapter.exited", {
+        line: "ops",
+        seat: "dev",
+        instance: started["instance"],
+      }),
+    );
+    launcher.poke();
+    const again = await a.event("launch");
+    assert.equal(again["seat"], "dev");
+    assert.equal(again["resume"], "s1", JSON.stringify(again));
   });
 
   /** A declared seat dev started through the adapter: its instance. */
@@ -958,6 +1095,20 @@ describe("seat.rebind by session id (4.2, 4.14)", () => {
       });
     return { ...s, a, old, list, op, listIdleWorking, listIdleNoState };
   }
+
+  // Fails if a rebind makes an instance for a name not registered on the cloud (4.14 as of
+  // !234), or changes anything then (the old instance kept, its credential still good).
+  it("a name not registered on the cloud: not_registered, nothing changed", async (t) => {
+    const s = await twoSessions(t);
+    s.store.identities.holderOf = () => null;
+    assert.equal(
+      code(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" })),
+      "not_registered",
+    );
+    const now = s.store.identities.seat("default", "dev")?.instance;
+    assert.equal(now?.instance, s.old);
+    assert.equal(now?.ended, null);
+  });
 
   // Fails if a session no adapter listed can be named, or one that is another seat's current
   // instance can be given to a second seat.

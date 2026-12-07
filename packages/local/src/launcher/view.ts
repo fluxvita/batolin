@@ -20,6 +20,7 @@ export type LauncherView =
         | "paused"
         | "waiting_for_message"
         | "start_changed"
+        | "stopping_previous"
         | "not_declared"
         | "stop_when_idle"
         | "not_ours";

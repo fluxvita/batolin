@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { MAX_HELD, MAX_HELD_PER_LAUNCH } from "../src/local/callers.ts";
+import { DEFAULT_SEAT_CAPABILITIES, MAX_HELD, MAX_HELD_PER_LAUNCH } from "../src/local/callers.ts";
 import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
 import { ProcessSnapshots, type ProcessTable } from "../src/local/proctree.ts";
+import { NoHolder } from "../src/local/store/identities.ts";
 import { LAUNCH_MIGRATION, MIGRATIONS } from "../src/local/store/schema.ts";
 import { Store } from "../src/local/store/store.ts";
 import {
@@ -59,6 +60,24 @@ describe("launch credentials (identities)", () => {
     assert.equal(seat?.instance?.sessionId, "s1");
     assert.equal(seat?.instance?.hostPid, 4242);
     assert.notEqual(ids.verifyCredential(credential as string), null);
+  });
+
+  // Fails if an instance is made for a name with no holder (not registered on the cloud, 4.14
+  // as of !234), or anything is written then.
+  it("no holder: no instance, nothing written", (t) => {
+    const ids = fresh(t).identities;
+    ids.holderOf = () => null;
+    assert.throws(
+      () =>
+        ids.newInstance("ops", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, {
+          host: null,
+          sessionId: null,
+          hostPid: null,
+          hostStart: null,
+        }),
+      NoHolder,
+    );
+    assert.equal(ids.seat("ops", "dev"), null);
   });
 
   // Fails if an instance's name does not carry the holder it was made with (4.14 from, as of

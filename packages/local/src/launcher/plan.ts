@@ -116,6 +116,8 @@ export interface SeatInput {
   history: History;
   /** on_message: a pending message that can wake it (4.8: by 4.6 items 1–3 and 5). */
   wake: boolean;
+  /** Its previous instance (ours), ended for a stale holder, still runs: not started yet. */
+  stoppingPrevious?: boolean;
 }
 
 export interface Limits {
@@ -195,6 +197,11 @@ export type Reason =
   | { code: "limit_starts_per_hour"; max: number; next_at: number }
   /** Its declared start changed; it takes effect at the next start. */
   | { code: "start_changed" }
+  /**
+   * Its previous instance was ended for a stale holder; waiting for its session to stop, to
+   * resume it (4.14 `from` as of !245). Not a restart: no backoff.
+   */
+  | { code: "stopping_previous" }
   /** No longer declared; stopped once idle. */
   | { code: "not_declared" }
   /** No longer declared, waiting for it to be idle before stopping it. */
@@ -368,6 +375,11 @@ export function plan(input: PlanInput): Plan {
   for (const seat of input.seats) {
     if (seat.current !== null || seat.spec === null) continue;
     if (seat.control.failed !== null) continue;
+    // Waiting for the previous session to stop, to resume it (4.14 as of !245): not a restart.
+    if (seat.stoppingPrevious === true) {
+      report(seat, { code: "stopping_previous" });
+      continue;
+    }
     const w = wanted(seat);
     if (!w.want) {
       if (w.waiting) report(seat, w.waiting);

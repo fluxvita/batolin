@@ -60,6 +60,11 @@ export interface LaunchRow {
   stoppedByUs: boolean;
   /** Its instance is no longer its seat's (seat rebind): stopped once idle. */
   detached: boolean;
+  /**
+   * Its instance was ended for a stale holder (4.14 `from` as of !245), when: stopped at its next
+   * idle, or once its wait is up; its seat is not started meanwhile. Null otherwise.
+   */
+  staleSince: number | null;
   exitedAt: number | null;
 }
 
@@ -82,6 +87,7 @@ function toLaunch(r: Row): LaunchRow {
     sessionId: r["session_id"] as string | null,
     stoppedByUs: r["stopped_by_us"] === 1,
     detached: r["detached"] === 1,
+    staleSince: (r["stale_since"] as number | null) ?? null,
     exitedAt: r["exited_at"] as number | null,
   };
 }
@@ -263,6 +269,13 @@ export class LauncherRecords {
 
   markDetached(id: string): void {
     this.db.prepare("UPDATE launcher_launches SET detached = 1 WHERE launch = ?").run(id);
+  }
+
+  /** Detached for a stale holder, at `at` (4.14 `from` as of !245). */
+  markStale(id: string, at: number): void {
+    this.db
+      .prepare("UPDATE launcher_launches SET detached = 1, stale_since = ? WHERE launch = ?")
+      .run(at, id);
   }
 
   markExited(id: string, at: number): void {

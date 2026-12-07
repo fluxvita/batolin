@@ -501,6 +501,7 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
       ["a version that is an object", { version: { v: 1 } }],
       ["names not names", { names: [42, "x", null] }],
       ["an empty name record", { names: [{}] }],
+      ["a holder of 0", { names: [{ kind: "seat", name: "a", device: "d", holder: 0 }] }],
       ["a subscription not one", { subscriptions: [{ seat: "a" }] }],
       [
         "a subscription without static",

@@ -292,7 +292,20 @@ describe("seat.unregister on a line on the cloud", () => {
   // was joined) makes the cloud be asked, instead of being unregistered here alone.
   it("a seat not held on the cloud: here alone", async (t) => {
     const { w, sent } = await joined(t, () => ({ id: "1", ok: true }));
+    // Registered here before the line was joined (no instance is made after, 4.14 as of !234).
+    const cached = w.store.cloudLines.get("default");
+    w.store.cloudLines.setJoined([]);
     await w.seat("local-only");
+    w.store.cloudLines.setJoined(["default"]);
+    w.store.cloudLines.put({
+      line: "default",
+      version: 1,
+      retention_days: 14,
+      rulesText: JSON.stringify({ version: 1 }),
+      rulesProblem: null,
+      names: cached?.names ?? [],
+      subscriptions: [],
+    });
     const op = await w.open();
     ok(await op.request("seat.unregister", { seat: "local-only" }));
     assert.deepEqual(sent, []);

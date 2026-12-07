@@ -14,6 +14,7 @@ import {
   type LaunchEvent,
   Launcher,
   type LauncherOptions,
+  STALE_STOP_MAX_MS,
   type Timers,
 } from "../src/launcher/driver.ts";
 import { BACKOFF } from "../src/launcher/plan.ts";
@@ -984,4 +985,46 @@ test("seat start offline, then seat stop: no mark is left for a later start", (t
   l.poke();
   assert.equal(w.adapters.launches.length, 3);
   assert.deepEqual(charged, ["default/dev", "default/dev"], "the restart counts");
+});
+
+// Fails if an instance of ours ended for a stale holder (4.14 `from` as of !245) is not waited
+// for (the seat shows stopping_previous, no launch, no backoff), is not stopped at its next idle
+// or, busy, once STALE_STOP_MAX_MS is up; or, once it has exited, the seat is not resumed in the
+// same session.
+test("a stale holder's instance: waited for, stopped (idle, or after 10 min), then resumed", (t) => {
+  for (const busy of [false, true]) {
+    const w = world(t, ONE);
+    const l = w.launcher();
+    startLast(w, l, "s-1");
+    const instance = (w.store.launcher.active()[0] as { instance: string }).instance;
+    let state: "idle" | "busy" = "busy";
+    (w.adapters as unknown as { sessionState: () => string }).sessionState = () => state;
+    l.detachStale("default", "dev", instance);
+    assert.deepEqual(l.reason("default", "dev"), { code: "stopping_previous" });
+    assert.equal(w.adapters.launches.length, 1, "not started meanwhile");
+    assert.deepEqual(w.adapters.stops, [], "busy: not stopped yet");
+    if (busy) {
+      w.clock.advance(STALE_STOP_MAX_MS - 1000);
+      assert.deepEqual(w.adapters.stops, [], "still busy, its wait not up");
+      w.clock.advance(1000);
+    } else {
+      state = "idle";
+      l.poke();
+    }
+    // (Read afresh: the assertions above narrowed its type to empty.)
+    const stops: InstanceRef[] = w.adapters.stops;
+    assert.deepEqual(
+      stops.map((s) => s.instance),
+      [instance],
+      busy ? "busy, its wait up: stopped" : "idle: stopped",
+    );
+    assert.deepEqual(l.reason("default", "dev"), { code: "stopping_previous" });
+    l.exited({ line: "default", seat: "dev", instance });
+    assert.equal(w.adapters.launches.length, 2);
+    assert.equal(w.adapters.last().resume, "s-1", "resumed in the same session");
+    assert.ok(
+      !w.events().some((e) => e.type === "degraded" || /backoff/.test(e.reason ?? "")),
+      "no backoff for the wait",
+    );
+  }
 });

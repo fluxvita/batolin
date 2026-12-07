@@ -24,6 +24,9 @@ import {
 } from "./plan.ts";
 import { type LauncherView, launcherView } from "./view.ts";
 
+/** An instance ended for a stale holder is stopped by then at the latest, busy or not (4.14). */
+export const STALE_STOP_MAX_MS = 10 * 60_000;
+
 // ---- the adapter interface (the local process's side of the adapters implements it) ----
 
 /** 4.14's `launch` event, without the stream: `start.env` is assembled (4.11). */
@@ -512,11 +515,20 @@ export class Launcher implements AdapterListener {
     const declared = new Map<string, DeclaredSeat>();
     for (const s of config.seats) declared.set(seatKey(s.line, s.name), s);
     const active = new Map<string, LaunchRow>();
+    /** Seats whose previous instance (ours) was ended for a stale holder and still runs. */
+    const stale = new Set<string>();
+    /** The earliest such instance's wait to be up (it is stopped then, busy or not). */
+    let staleUntil: number | null = null;
     for (const l of this.o.records.active()) {
       if (l.stoppedByUs && l.result === "started") this.requestStop(l);
       // No longer its seat's instance: stopped once idle, and not the seat's current one.
       if (l.detached) {
         this.retireDetached(l);
+        if (l.staleSince !== null && l.result === "started") {
+          stale.add(seatKey(l.line, l.seat));
+          const up = l.staleSince + STALE_STOP_MAX_MS;
+          staleUntil = staleUntil === null ? up : Math.min(staleUntil, up);
+        }
         continue;
       }
       active.set(seatKey(l.line, l.seat), l);
@@ -544,6 +556,8 @@ export class Launcher implements AdapterListener {
           restarts: this.o.records.restarts(line, name, now),
         },
         wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
+        // Its previous session (ended for a stale holder) still runs: waited for, then resumed.
+        stoppingPrevious: l === null && stale.has(key),
       });
     }
 
@@ -592,7 +606,10 @@ export class Launcher implements AdapterListener {
       instances: instances < config.launcher.max_instances,
       starts: this.o.records.startsSince(now).length < config.launcher.starts_per_hour,
     });
-    this.schedule(now, p.next_at, config.launcher.recheck_seconds * 1000);
+    // A stale holder's wait to be up, if still ahead (one up is stopped above, at each plan).
+    const due = staleUntil !== null && staleUntil > now ? staleUntil : null;
+    const nextAt = p.next_at === null ? due : due === null ? p.next_at : Math.min(p.next_at, due);
+    this.schedule(now, nextAt, config.launcher.recheck_seconds * 1000);
   }
 
   private currentOf(line: string, seat: string, l: LaunchRow | null): Current | null {
@@ -685,6 +702,18 @@ export class Launcher implements AdapterListener {
     this.poke();
   }
 
+  /**
+   * An instance of ours ended for a stale holder (4.14 `from` as of !245): stopped at its next
+   * idle, or once STALE_STOP_MAX_MS is up; its seat waits for it (stopping_previous), then
+   * resumes the session.
+   */
+  detachStale(line: string, seat: string, instance: string): void {
+    const l = this.o.records.running(line, seat, instance);
+    if (l === null) return;
+    this.o.records.markStale(l.launch, this.o.now());
+    this.poke();
+  }
+
   /** The instances of this host kind detached from their seats that still run. */
   detached(kind: string): InstanceRef[] {
     return this.o.records
@@ -713,11 +742,15 @@ export class Launcher implements AdapterListener {
     }
   }
 
-  /** A detached instance: stopped once its session is idle; exited once it is gone. */
+  /**
+   * A detached instance: stopped once its session is idle (one ended for a stale holder also once
+   * STALE_STOP_MAX_MS is up, busy or not, 4.14 as of !245); exited once it is gone.
+   */
   private retireDetached(l: LaunchRow): void {
     if (l.result !== "started" || l.instance === null || l.sessionId === null) return;
     const state = this.o.adapters.sessionState?.(l.kind, l.sessionId) ?? "unknown";
-    if (state === "idle") this.requestStop(l);
+    const up = l.staleSince !== null && this.o.now() >= l.staleSince + STALE_STOP_MAX_MS;
+    if (state === "idle" || (up && state !== "gone")) this.requestStop(l);
     else if (state === "gone") this.exited({ line: l.line, seat: l.seat, instance: l.instance });
   }
 

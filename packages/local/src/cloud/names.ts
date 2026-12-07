@@ -137,7 +137,7 @@ export class CloudNames {
     if (reply["ok"] === true) {
       const result = (reply["result"] ?? {}) as Record<string, unknown>;
       const holder = result["holder"];
-      if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder < 0) {
+      if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder < 1) {
         throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
       }
       this.note(this.answered, line, `${kind}:${name}`);

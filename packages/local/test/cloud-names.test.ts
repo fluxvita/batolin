@@ -8,7 +8,7 @@ import { ConnectionLost } from "../src/cloud/connection.ts";
 import { CloudNames } from "../src/cloud/names.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox, until } from "./helpers.ts";
 
 // Names on the lines taken part in on the cloud (5.0, 5.10 name.register): which this device
 // holds (by the cache, and answers not yet pulled), and registering one; seat.register and
@@ -186,6 +186,9 @@ describe("registering", () => {
     const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 3 } }));
     assert.equal(await r.names.register("ops", "seat", "w-1"), 3);
     assert.deepEqual(r.sent, [{ line: "ops", kind: "seat", name: "w-1" }]);
+    // Holders count from 1 (5.0): 0 is no holder.
+    const zero = rig(t, () => ({ id: "1", ok: true, result: { holder: 0 } }));
+    await assert.rejects(zero.names.register("ops", "seat", "w-1"), { code: "internal" });
   });
 
   // Fails if any answer is turned into another code than 5.0 and 4.14 call for.
@@ -363,7 +366,7 @@ describe("seat.register and source.register on a line on the cloud", () => {
     const plain = await sb.raw();
     t.after(() => plain.close());
     await plain.hello();
-    return { conn, plain, sb, names: names as CloudNames | null };
+    return { conn, plain, sb, store, names: names as CloudNames | null };
   }
   const code = (r: Record<string, unknown>) =>
     (r["error"] as Record<string, unknown> | undefined)?.["code"];
@@ -448,6 +451,94 @@ describe("seat.register and source.register on a line on the cloud", () => {
     await (names as CloudNames).register("ops", "seat", "w-1");
     await conn.request("seat.register", { name: "w-1" });
     assert.match((await instanceIn()) ?? "", /^2\./);
+  });
+
+  // Fails if, on a line on the cloud, a seat whose name this device does not hold there gets an
+  // instance (seat.register past the cloud, a credential's next instance): 4.14 as of !234.
+  it("no instance for a name not held on the cloud", async (t) => {
+    const { conn, store, names, sb } = await serve(t, {
+      names: [["w-1", ME, 1]],
+      request: async () => ({ id: "1", ok: true, result: { holder: 1 } }),
+    });
+    const r = await conn.request("seat.register", { name: "w-1" });
+    const credential = (r["result"] as { credential: string }).credential;
+    // Its connection closes: no host session, the instance exits; the next hello with the
+    // credential starts it over, while the name is this device's.
+    const seat = await sb.raw();
+    assert.equal((await seat.helloReply({ credential }))["ok"], true);
+    seat.close();
+    await until(() => store.identities.seat("ops", "w-1")?.instance?.ended != null);
+    await (names as CloudNames).unregister("ops", "seat", "w-1");
+    const again = await sb.raw();
+    t.after(() => again.close());
+    assert.equal(code(await again.helloReply({ credential })), "not_registered");
+    assert.notEqual(store.identities.seat("ops", "w-1")?.instance?.ended, null, "none made");
+  });
+
+  // Fails if seat.register makes an instance when the name turns out not to be this device's
+  // on the cloud (released meanwhile): not_registered, no seat written.
+  it("seat.register, the name not held after all: not_registered, nothing written", async (t) => {
+    const { conn, store } = await serve(t, {
+      request: async () => ({ id: "1", ok: true, result: { holder: 1 } }),
+    });
+    store.identities.holderOf = () => null;
+    const r = await conn.request("seat.register", { name: "w-9" });
+    assert.equal(code(r), "not_registered");
+    assert.equal(store.identities.seat("ops", "w-9"), null);
+  });
+
+  // Fails if a live instance whose holder is no longer the control plane's (registered again,
+  // 4.14 as of !234) is kept, or one is ended for a name the cache does not show (not pulled).
+  it("a live instance with a stale holder ends; the cache not showing the name: kept", async (t) => {
+    const { conn, store, sb } = await serve(t, {
+      names: [
+        ["w-1", ME, 1],
+        ["w-2", ME, 1],
+      ],
+      request: async () => ({ id: "1", ok: true, result: { holder: 1 } }),
+    });
+    const r = await conn.request("seat.register", { name: "w-1" });
+    assert.equal(r["ok"], true, JSON.stringify(r));
+    const credential = (r["result"] as { credential: string }).credential;
+    const seat = await sb.raw();
+    t.after(() => seat.close());
+    assert.equal((await seat.helloReply({ credential }))["ok"], true);
+    // A message handed to it, not finished: unconfirmed once the instance ends.
+    const r2 = await conn.request("seat.register", { name: "w-2" });
+    const w2 = await sb.raw();
+    t.after(() => w2.close());
+    await w2.helloReply({ credential: (r2["result"] as { credential: string }).credential });
+    const sent = await w2.request("msg.publish", { subject: "seat.w-1", body: "hi" });
+    const id = (sent["result"] as { id: string }).id;
+    store.messaging.setStage(id, "w-1", "handed");
+    const instance = () => store.identities.seat("ops", "w-1")?.instance;
+    assert.match(instance()?.instance ?? "", /^1\./);
+    const put = (names: { name: string; holder: number }[]) =>
+      store.cloudLines.put({
+        line: "ops",
+        version: 2,
+        retention_days: 14,
+        rulesText: JSON.stringify({ version: 1 }),
+        rulesProblem: null,
+        names: names.map((n) => ({ kind: "seat", device: ME, ...n })),
+        subscriptions: [],
+      });
+    put([]);
+    assert.equal(instance()?.ended, null, "not shown: left alone");
+    put([{ name: "w-1", holder: 1 }]);
+    assert.equal(instance()?.ended, null, "the same holder");
+    put([
+      { name: "w-1", holder: 2 },
+      { name: "w-2", holder: 1 },
+    ]);
+    assert.notEqual(instance()?.ended, null, "ended");
+    assert.equal(code(await seat.next((f) => f["id"] === null, 3000)), "caller_changed");
+    assert.equal(store.messaging.delivery(id, "w-1")?.stage, "unconfirmed");
+    const ended = store
+      .events()
+      .filter((e) => e.type === "state" && e.seat === "w-1" && /holder/.test(e.reason ?? ""));
+    assert.equal(ended.length, 1, "once");
+    assert.match(ended[0]?.reason ?? "", /holder 1 is not the control plane's 2/);
   });
 
   // Fails if a name this device already holds is refused offline (5.0: what is registered

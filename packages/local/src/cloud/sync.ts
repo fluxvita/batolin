@@ -596,7 +596,7 @@ function checkName(value: unknown, bad: (why: string) => Error): CachedName {
     o["device"].length > 256 ||
     typeof o["holder"] !== "number" ||
     !Number.isSafeInteger(o["holder"]) ||
-    o["holder"] < 0
+    o["holder"] < 1
   ) {
     throw bad(`a name that is not {kind, name, device, holder}: ${show(value)}`);
   }

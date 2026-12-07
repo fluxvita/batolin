@@ -21,7 +21,7 @@ import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
 import type { NamePolicy } from "./policy.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
-import type { InstanceRecord } from "./store/identities.ts";
+import type { Identities, InstanceRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 
 /** An instance's account environment (4.14 "账号环境"). */
@@ -539,6 +539,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     ) {
       return { instance: current.instance };
     }
+    // 4.14 as of !234: on a line on the cloud, not before the name is registered there; the
+    // session stays unclaimed, claimed at a scan after it is.
+    notRegistered(identities, line, seat);
     // A launch of batolin's whose instance came up after all: its credential is bound to this
     // session (4.14), whatever the rules or the configuration say now (a seat with management
     // rights is batolin's to start; an instance on record is claimed while config.json is
@@ -623,6 +626,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (record === null) throw new ProtocolError("not_found", `no launch ${launch}`);
     this.checkKind(launch, host);
     const fresh = record.state !== "started";
+    // A new instance only for a name registered there (4.14 as of !234): this launch fails.
+    if (fresh) notRegistered(this.o.store.identities, record.line, record.seat);
     let bound: { instance: string };
     const started = () =>
       launcher.started({
@@ -858,4 +863,17 @@ function positive(value: unknown, field: string): number {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/**
+ * On a line on the cloud, a name this device does not hold there gets no instance (4.14
+ * `from` as of !234): not_registered, before anything is done.
+ */
+function notRegistered(identities: Identities, line: string, seat: string): void {
+  if (identities.holderOf(line, seat) === null) {
+    throw new ProtocolError(
+      "not_registered",
+      `${seat} is not registered on line ${line}, which is on the cloud; it has no instance yet`,
+    );
+  }
 }

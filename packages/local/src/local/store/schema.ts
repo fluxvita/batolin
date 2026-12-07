@@ -413,6 +413,12 @@ const INSTANCE_HOLDER = `
   ALTER TABLE instances ADD COLUMN holder INTEGER NOT NULL DEFAULT 1;
 `;
 
+// When a launch's instance was ended for a stale holder (4.14 `from` as of !245): it is stopped
+// at its next idle, or once STALE_STOP_MAX_MS has passed, and its seat waits for it.
+const LAUNCH_STALE = `
+  ALTER TABLE launcher_launches ADD COLUMN stale_since INTEGER;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -549,6 +555,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_NOTICES,
   CLOUD_SUB_QUEUE,
   INSTANCE_HOLDER,
+  LAUNCH_STALE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -579,3 +586,6 @@ export const DELIVERY_INDEX = MIGRATIONS.indexOf(DELIVERY);
 
 /** The index of TURN_BOUNDARIES in MIGRATIONS (tests build the store before it). */
 export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);
+
+/** The index of INSTANCE_HOLDER in MIGRATIONS (tests build the store before it). */
+export const INSTANCE_HOLDER_INDEX = MIGRATIONS.indexOf(INSTANCE_HOLDER);

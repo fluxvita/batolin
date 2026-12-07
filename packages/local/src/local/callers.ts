@@ -307,6 +307,19 @@ export class Callers {
   }
 
   /**
+   * On a line on the cloud, a name this device does not hold there gets no instance (4.14
+   * `from` as of !234): not_registered, before anything is done.
+   */
+  private noInstanceUnregistered(line: string, name: string): void {
+    if (this.o.identities?.holderOf(line, name) === null) {
+      throw new ProtocolError(
+        "not_registered",
+        `${name} is not registered on line ${line}, which is on the cloud; it has no instance`,
+      );
+    }
+  }
+
+  /**
    * A seat with no host session whose instance exited (its last connection closed, 4.14): the
    * hello that passed every check is its next instance. Read again: nothing may have changed
    * since, but it is cheap to be sure.
@@ -318,6 +331,8 @@ export class Callers {
     const seat = identities.seat(c.line, c.name);
     const instance = seat?.instance ?? null;
     if (seat === null || instance === null || !startsOver(instance)) return;
+    // 4.14 as of !234: on a line on the cloud, not before the name is registered there.
+    this.noInstanceUnregistered(c.line, c.name);
     // What it was registered with, not what the instance before reported or lost (4.14).
     const next = identities.newInstance(
       c.line,
@@ -717,8 +732,8 @@ export class Callers {
     let { session } = await this.admitSeat(ctx, line, name);
     // 5.0: a new name on a line taken part in on the cloud needs the control plane to judge it
     // the line's only one (offline: refused, not queued); a name this device already holds
-    // goes on by the cache, offline too. The cloud's holder is not used yet: instance ids keep
-    // holder 1 in this version (5.4). If a step below fails after the cloud registered the
+    // goes on by the cache, offline too. The new instance carries the cloud's holder (4.14
+    // `from` as of !227, !234). If a step below fails after the cloud registered the
     // name, the name stays this device's there with no seat here: registering again is
     // idempotent on the cloud, so a retry gets the seat.
     const cloud = this.o.cloudNames;
@@ -745,6 +760,7 @@ export class Callers {
         hostStart: session.hostStart,
       };
     }
+    this.noInstanceUnregistered(line, name);
     // What the seat's earlier instance was handed and did not finish becomes unconfirmed.
     this.o.beforeNewInstance?.(line, name);
     const instance = identities.newInstance(
@@ -905,6 +921,7 @@ export class Callers {
     ) {
       return {};
     }
+    this.noInstanceUnregistered(line, name);
     // An instance batolin started is no longer the seat's: the launcher stops it once idle.
     const detached =
       current !== null && current.ended === null && identities.launched(current.seq)

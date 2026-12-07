@@ -17,6 +17,7 @@ import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   EVENTS_FILE_AND_OPTIONAL_LINE_INDEX,
+  INSTANCE_HOLDER_INDEX,
   MIGRATIONS,
   TURN_STARTED_BACKFILL_INDEX,
 } from "../src/local/store/schema.ts";
@@ -136,6 +137,29 @@ describe("store: opening", () => {
       },
       { ts: "2026-12-02T00:00:00.000Z", type: "files", reason: "adopted", file: "config.json" },
     ]);
+  });
+
+  // Fails if an instance made before its holder was kept (INSTANCE_HOLDER) is not named with
+  // holder 1, as it was then.
+  it("migrates the holder: earlier instances are 1.n", (t) => {
+    const path = join(scratch(t), "local.db");
+    const raw = new DatabaseSync(path);
+    for (const m of MIGRATIONS.slice(0, INSTANCE_HOLDER_INDEX)) raw.exec(m);
+    raw.exec(`PRAGMA user_version = ${INSTANCE_HOLDER_INDEX}`);
+    const seq = Number(
+      raw
+        .prepare(
+          `INSERT INTO instances (line, seat, capabilities, created)
+           VALUES ('ops', 'dev', '{"push":[],"take":[],"confirms":false}', '2026-12-01T00:00:00.000Z')`,
+        )
+        .run().lastInsertRowid,
+    );
+    raw.close();
+    const store = Store.open(path);
+    t.after(() => store.close());
+    store.identities.holderOf = () => 7;
+    assert.equal(store.identities.instance(seq)?.instance, `1.${seq}`);
+    assert.equal(store.identities.instance(seq)?.holder, 1);
   });
 
   // Fails if a delivery finished before the turn start was recorded is left without one (its

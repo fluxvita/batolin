@@ -5,16 +5,25 @@ import { sameStart } from "../proctree.ts";
 
 // Seats, instances, sources and credentials in the local store (migration 2).
 
-/**
- * Instance numbers are `<holder>.<local sequence>` (4.14 `from` as of !227): the holder is 1 on a
- * line only here, the control plane's on a line on the cloud (Identities.holderOf).
- */
-
 /** Credentials look like `bt1.<id>.<secret>`: the id finds the record, the secret proves it. */
 const CREDENTIAL_PREFIX = "bt1";
 
+/**
+ * Instance numbers are `<holder>.<local sequence>` (4.14 `from` as of !227, !234): the holder is
+ * 1 on a line only here, the control plane's on a line on the cloud (Identities.holderOf).
+ */
 export function instanceName(seq: number, holder = 1): string {
   return `${holder}.${seq}`;
+}
+
+/**
+ * A seat on a line on the cloud whose name this device does not hold there (not registered,
+ * or not yet): no instance is made for it (4.14 `from` as of !234).
+ */
+export class NoHolder extends Error {
+  constructor(line: string, name: string) {
+    super(`${name} is not registered on line ${line}'s control plane for this device`);
+  }
 }
 
 /** The host session recorded for an instance of a seat a session registered (4.14). */
@@ -47,6 +56,8 @@ export interface InstanceRecord extends RecordedSession {
   hostError: { at: number; error: string } | null;
   /** When it began. */
   created: string;
+  /** The holder its name carries, fixed when it was made (4.14 `from`). */
+  holder: number;
 }
 
 export interface SeatRecord {
@@ -179,7 +190,7 @@ export class Identities {
    * for the name on a line on the cloud (5.10 name.register's), 1 otherwise. Set by the local
    * process; an instance keeps the holder it was made with.
    */
-  holderOf: (line: string, name: string) => number = () => 1;
+  holderOf: (line: string, name: string) => number | null = () => 1;
 
   private readonly listeners = new Set<(line: string, seat: string) => void>();
 
@@ -237,6 +248,7 @@ export class Identities {
     return {
       seq,
       instance: instanceName(seq, Number(r["holder"] ?? 1)),
+      holder: Number(r["holder"] ?? 1),
       host: r["host"] as string | null,
       sessionId: r["session_id"] as string | null,
       hostPid: r["host_pid"] as number | null,
@@ -471,6 +483,9 @@ export class Identities {
     session: RecordedSession,
   ): InstanceRecord {
     const ts = this.ts();
+    // 4.14 as of !234: on a line on the cloud, no instance before the name is registered there.
+    const holder = this.holderOf(line, name);
+    if (holder === null) throw new NoHolder(line, name);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db
@@ -501,7 +516,7 @@ export class Identities {
             JSON.stringify(capabilities),
             JSON.stringify({ push: capabilities.push, confirms: capabilities.confirms }),
             ts,
-            this.holderOf(line, name),
+            holder,
           ).lastInsertRowid,
       );
       this.db
