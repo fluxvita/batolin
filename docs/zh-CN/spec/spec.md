@@ -637,6 +637,7 @@ flowchart LR
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
+| 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
@@ -872,7 +873,7 @@ flowchart LR
   - 席位现在有活着的实例时照样换掉。旧凭据吊销，用它认定的连接收到 `caller_changed`。旧实例是 batolin 启动的，和从配置里删掉的席位一样，等它下一次空闲时停掉（4.8），不留下不归任何席位的实例；旧实例是人打开、被认领的，不去停它，它成为未认领的会话。
   - 改绑后不发新凭据，新实例按进程关系或会话 ID 认定（4.2）。写一条 `claimed` 运行记录，`reason` 为 `rebind`。
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
-- **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的订阅删掉；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
+- **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
