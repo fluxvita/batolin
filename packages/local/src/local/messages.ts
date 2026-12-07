@@ -25,6 +25,7 @@ import {
 } from "@batolin/protocol/rules.ts";
 import { isPattern, matches, parseSubject } from "@batolin/protocol/subjects.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
+import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
@@ -32,6 +33,9 @@ import type { RequestContext } from "./connections.ts";
 import { type Notice, notice } from "./format.ts";
 import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
+
+import type { SubChange } from "./store/cloud-lines.ts";
+
 import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
@@ -81,6 +85,11 @@ export interface MessagesOptions {
    * claimed it cannot send (not_registered).
    */
   notRegistered?: (line: string, seat: string) => boolean;
+  /**
+   * Subscriptions on lines on the cloud (5.0): the control plane's table, changed through it;
+   * the local table is for the other lines.
+   */
+  cloudSubs?: Pick<CloudSubs, "isJoined" | "table" | "change">;
   now?: () => number;
 }
 
@@ -294,7 +303,7 @@ export class Messages {
    * neither delivering nor keeping a fallback from taking the message.
    */
   private liveSubscriptions(line: string): StoredSubscription[] {
-    return this.o.store.messaging.subscriptions(line).filter((s) => this.seatExists(line, s.seat));
+    return this.subscriptionsOf(line).filter((s) => this.seatExists(line, s.seat));
   }
 
   private seatExists(line: string, seat: string): boolean {
@@ -319,7 +328,7 @@ export class Messages {
     if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     this.sync(line);
     const messaging = this.o.store.messaging;
-    const existing = messaging.subscription(line, seat.name, pattern);
+    const existing = this.subscriptionOf(line, seat.name, pattern);
     if (existing?.static === true) {
       if (existing.fallback !== fallback) {
         throw new ProtocolError(
@@ -337,7 +346,21 @@ export class Messages {
         throw new ProtocolError("not_allowed", `${name} is a source; it has no $sys.seat subject`);
       }
     }
-    messaging.putSubscription(line, seat.name, pattern, fallback);
+    const cloud = this.cloudOf(line);
+    // On a line on the cloud through the control plane (made, or queued while offline, 5.0).
+    let isStatic = false;
+    if (cloud !== null) {
+      const made = await cloud.change(line, {
+        action: "add",
+        seat: seat.name,
+        subject: pattern,
+        fallback,
+      });
+      // The cloud's rules may be newer than the cache: a static one is the rules' (4.15).
+      isStatic = made === "static";
+    } else {
+      messaging.putSubscription(line, seat.name, pattern, fallback);
+    }
     // 4.7: a subscriber of $sys.seat.<seat> first gets the current value. A pattern can match
     // a $sys subject only if it starts with that literal segment (4.3: * and > never match a $
     // segment). If the current values cannot be sent, a new subscription is taken back.
@@ -349,27 +372,54 @@ export class Messages {
           if (current !== null) this.sendSeatState(current, [seat.name]);
         }
       } catch (err) {
-        if (existing === null) messaging.removeSubscription(line, seat.name, pattern);
+        if (existing === null) {
+          if (cloud === null) messaging.removeSubscription(line, seat.name, pattern);
+          else {
+            await cloud
+              .change(line, {
+                action: "remove",
+                seat: seat.name,
+                subject: pattern,
+                fallback: false,
+              })
+              .catch(() => {});
+          }
+        }
         throw err;
       }
     }
-    return { seat: seat.name, subject: pattern, fallback, static: false };
+    return { seat: seat.name, subject: pattern, fallback, static: isStatic };
   }
 
   /** sub.remove (4.4): a static subscription is removed only by the rules file. */
-  private subRemove(ctx: RequestContext): unknown {
+  private async subRemove(ctx: RequestContext): Promise<unknown> {
     const seat = this.seatCaller(ctx.caller);
     const pattern = ctx.request.frame["subject"];
     if (typeof pattern !== "string") throw bad("subject must be a string");
     this.sync(seat.line);
-    const messaging = this.o.store.messaging;
-    if (messaging.subscription(seat.line, seat.name, pattern)?.static === true) {
+    if (this.subscriptionOf(seat.line, seat.name, pattern)?.static === true) {
       throw new ProtocolError(
         "not_allowed",
         `${pattern} is a static subscription of ${seat.name}; remove it from the rules file`,
       );
     }
-    messaging.removeSubscription(seat.line, seat.name, pattern);
+    const cloud = this.cloudOf(seat.line);
+    if (cloud !== null) {
+      // Queued (kept across restarts) and sent in a frame of the cloud's: what is not a pattern
+      // (at most 256 bytes, 4.3) is refused here, before it could block the queue (step 4).
+      if (!isPattern(pattern)) {
+        throw bad("subject must be a subject or a pattern");
+      }
+      const change: SubChange = {
+        action: "remove",
+        seat: seat.name,
+        subject: pattern,
+        fallback: false,
+      };
+      await cloud.change(seat.line, change);
+    } else {
+      this.o.store.messaging.removeSubscription(seat.line, seat.name, pattern);
+    }
     return null;
   }
 
@@ -385,8 +435,7 @@ export class Messages {
     const seat = ctx.request.frame["seat"];
     if (seat !== undefined && typeof seat !== "string") throw bad("seat must be a string");
     this.sync(caller.line);
-    return this.o.store.messaging
-      .subscriptions(caller.line)
+    return this.subscriptionsOf(caller.line)
       .filter((s) => seat === undefined || s.seat === seat)
       .map((s) => ({ seat: s.seat, subject: s.subject, fallback: s.fallback, static: s.static }));
   }
@@ -453,13 +502,18 @@ export class Messages {
     const noticed: string[] = [];
     // All of it or none: the static subscriptions, the deletions, the drops, their run log
     // entries and the notices commit together, and the line counts as synced only after.
+    // On a line on the cloud the subscriptions are the control plane's to keep in step (5.0);
+    // the queued messages are this device's.
+    const onCloud = this.cloudOf(line) !== null;
     store.transaction(() => {
-      messaging.replaceStatic(line, rules.subscriptions);
       const notices: Notice[] = [];
-      for (const s of messaging.subscriptions(line)) {
-        if (s.static || maySubscribeByRules(rules, s.seat, s.subject).ok) continue;
-        messaging.removeSubscription(line, s.seat, s.subject);
-        notices.push({ kind: "subscription_removed", seat: s.seat, pattern: s.subject });
+      if (!onCloud) {
+        messaging.replaceStatic(line, rules.subscriptions);
+        for (const s of messaging.subscriptions(line)) {
+          if (s.static || maySubscribeByRules(rules, s.seat, s.subject).ok) continue;
+          messaging.removeSubscription(line, s.seat, s.subject);
+          notices.push({ kind: "subscription_removed", seat: s.seat, pattern: s.subject });
+        }
       }
       const dropped = messaging
         .deliveriesIn(line, ["queued", "failed"])
@@ -573,7 +627,51 @@ export class Messages {
     };
   }
 
+  /**
+   * A subscription change queued while offline was refused by the control plane (5.10 step
+   * 4, as of !223, !225): a `subscription` run log entry, and a notice to the seat.
+   */
+  subscriptionRefused(line: string, change: SubChange, code: string): void {
+    // Only a code of fixed syntax goes in (4.6); anything else is unknown (4.14).
+    const reason = /^[a-z][a-z_]*$/.test(code) ? code : "unknown";
+    this.record({
+      ts: new Date(this.now()).toISOString(),
+      type: "subscription",
+      line,
+      seat: change.seat,
+      subject: change.subject,
+      action: change.action,
+      reason,
+    });
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, {
+      kind: "subscription_rejected",
+      seat: change.seat,
+      pattern: change.subject,
+      action: change.action,
+      code: reason,
+    });
+  }
+
   // ---- helpers ----
+
+  /** The control plane's subscriptions when `line` is on the cloud, else null. */
+  private cloudOf(line: string): Pick<CloudSubs, "table" | "change"> | null {
+    const cloud = this.o.cloudSubs;
+    return cloud?.isJoined(line) ? cloud : null;
+  }
+
+  /** The subscriptions `line` works by: the control plane's on a line on the cloud (5.0). */
+  private subscriptionsOf(line: string): StoredSubscription[] {
+    const cloud = this.cloudOf(line);
+    return cloud === null ? this.o.store.messaging.subscriptions(line) : cloud.table(line);
+  }
+
+  private subscriptionOf(line: string, seat: string, pattern: string): StoredSubscription | null {
+    const cloud = this.cloudOf(line);
+    if (cloud === null) return this.o.store.messaging.subscription(line, seat, pattern);
+    return cloud.table(line).find((s) => s.seat === seat && s.subject === pattern) ?? null;
+  }
 
   private rulesOf(line: string): Rules {
     const view = this.o.rules.rules(line);

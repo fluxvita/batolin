@@ -68,8 +68,16 @@ const REAL_TIMERS: SyncTimers = {
 export interface SyncOptions {
   lines: CloudLines;
   log(line: string): void;
-  /** After the pulls at each hello (5.10 step 3: names; MR4 adds what comes after). */
+  /** After the pulls at each hello (5.10 steps 3 and 4; MR4 adds what comes after). */
   afterPull?: () => Promise<void>;
+  /** Lines newly taken part in (hello's or lines.changed), before they are pulled. */
+  joined?: (lines: string[]) => void;
+  /**
+   * Lines joined while connected (lines.changed), once pulled: what hello's steps 3 and 4 do
+   * for them (their declared seats, the subscriptions queued for them), done now (5.0: while
+   * connected, at once).
+   */
+  afterJoin?: () => Promise<void>;
   /**
    * Step 5 (5.10 sync.ready), after afterPull: true when the cloud answered it. Without it
    * (until the relay's messages are taken, MR4), the ready hooks are not called.
@@ -114,6 +122,8 @@ export class CloudSync {
   private readonly waiting: (() => void)[] = [];
   private readonly retries = new Map<string, { timer: unknown; delay: number }>();
   private readonly readyHooks: ((port: SyncPort) => Promise<void>)[] = [];
+  /** A hello's pulls and afterPull are not done yet: they do a line joined meanwhile too. */
+  private helloSteps = false;
 
   constructor(o: SyncOptions) {
     this.o = o;
@@ -127,6 +137,24 @@ export class CloudSync {
     this.port = port;
     const lines = this.lineNames(hello["lines"], "hello");
     if (lines === null) return;
+    this.helloSteps = true;
+    try {
+      await this.helloPulls(epoch, lines);
+    } finally {
+      if (this.epoch === epoch) this.helloSteps = false;
+    }
+    if (this.epoch !== epoch || this.o.ready === undefined) return;
+    let readied = false;
+    try {
+      readied = await this.o.ready(port);
+    } catch (err) {
+      this.o.log(`cloud: sync.ready: ${(err as Error).message}`);
+    }
+    if (readied) await this.runReadyHooks(port, epoch);
+  }
+
+  /** Hello's lines pulled, then afterPull (steps 3 and 4). */
+  private async helloPulls(epoch: number, lines: string[]): Promise<void> {
     this.join(lines);
     for (const line of this.o.lines.joined()) {
       if (this.epoch !== epoch) return;
@@ -142,14 +170,6 @@ export class CloudSync {
     } catch (err) {
       this.o.log(`cloud: after the pulls: ${(err as Error).message}`);
     }
-    if (this.epoch !== epoch || this.o.ready === undefined) return;
-    let readied = false;
-    try {
-      readied = await this.o.ready(port);
-    } catch (err) {
-      this.o.log(`cloud: sync.ready: ${(err as Error).message}`);
-    }
-    if (readied) await this.runReadyHooks(port, epoch);
   }
 
   /**
@@ -230,7 +250,8 @@ export class CloudSync {
     if (f["event"] === "lines.changed") {
       const lines = this.lineNames(f["lines"], "lines.changed");
       if (lines === null) return true;
-      for (const line of this.join(lines)) this.background(line);
+      const added = this.join(lines);
+      if (added.length > 0) void this.pullJoined(added);
       return true;
     }
     if (f["event"] === "sync.changed") {
@@ -303,6 +324,7 @@ export class CloudSync {
 
   private newEpoch(): void {
     this.epoch++;
+    this.helloSteps = false;
     this.changed.clear();
     this.ensured.clear();
     for (const r of this.retries.values()) this.timers.clearTimeout(r.timer);
@@ -320,7 +342,38 @@ export class CloudSync {
       this.retries.delete(line);
     }
     for (const line of added) this.joinings.set(line, (this.joinings.get(line) ?? 0) + 1);
+    if (added.length > 0) {
+      try {
+        this.o.joined?.(added);
+      } catch (err) {
+        this.o.log(`cloud: after joining ${added.join(", ")}: ${(err as Error).message}`);
+      }
+    }
     return added;
+  }
+
+  /** Lines joined while connected: pulled, then afterJoin (unless the connection went). */
+  private async pullJoined(lines: string[]): Promise<void> {
+    const epoch = this.epoch;
+    await Promise.all(
+      lines.map((line) =>
+        this.pull(line).then(
+          () => {
+            this.retries.delete(line);
+          },
+          (err: unknown) => {
+            this.failed(line, err, epoch);
+          },
+        ),
+      ),
+    );
+    // The connection gone: the next hello does it. A hello's steps still to come: they do.
+    if (this.epoch !== epoch || this.port === null || this.helloSteps) return;
+    try {
+      await this.o.afterJoin?.();
+    } catch (err) {
+      this.o.log(`cloud: after joining: ${(err as Error).message}`);
+    }
   }
 
   private background(line: string): void {
@@ -385,6 +438,9 @@ export class CloudSync {
       for (let restarts = 0; ; restarts++) {
         const port = this.port;
         if (port === null || this.epoch !== epoch) throw new ConnectionLost("not connected");
+        // Numbered as it begins: what the cloud answered before is in this snapshot (5.10, the
+        // overlays of names and subscriptions answered but not yet pulled).
+        const began = this.o.lines.beginPull();
         const parts = await this.pages(port, line);
         if (parts === "restart") {
           if (restarts >= MAX_RESTARTS) {
@@ -406,7 +462,7 @@ export class CloudSync {
           this.again.add(line);
           return null;
         }
-        return this.store(line, parts);
+        return this.store(line, parts, began);
       }
     } finally {
       release();
@@ -454,7 +510,7 @@ export class CloudSync {
   }
 
   /** Checks a line's parts, puts them together and caches them; the version (JSON). */
-  private store(line: string, parts: Record<string, unknown>[]): string {
+  private store(line: string, parts: Record<string, unknown>[], began: number): string {
     const bad = (why: string) => new PullRefused("bad_reply", `sync.pull of ${line}: ${why}`);
     const first = parts[0];
     if (first === undefined || !("rules" in first)) throw bad("no snapshot with its rules");
@@ -492,15 +548,18 @@ export class CloudSync {
     }
     // Rules that cannot be read leave the last good ones in effect alongside this version's
     // names and subscriptions: on purpose, they are the cloud's current ones whatever the rules.
-    this.o.lines.put({
-      line,
-      version: v,
-      retention_days: retention,
-      rulesText,
-      rulesProblem,
-      names,
-      subscriptions,
-    });
+    this.o.lines.put(
+      {
+        line,
+        version: v,
+        retention_days: retention,
+        rulesText,
+        rulesProblem,
+        names,
+        subscriptions,
+      },
+      began,
+    );
     return version;
   }
 
@@ -544,7 +603,7 @@ function checkName(value: unknown, bad: (why: string) => Error): CachedName {
   return { kind: o["kind"], name: o["name"], device: o["device"], holder: o["holder"] };
 }
 
-/** A subscription from the cloud (5.10 sync.pull `subscriptions`): {seat, subject, fallback}. */
+/** A subscription from the cloud (5.10 sync.pull `subscriptions`, as of !223). */
 function checkSubscription(value: unknown, bad: (why: string) => Error): CachedSubscription {
   const o = value as Record<string, unknown> | null;
   if (
@@ -554,9 +613,15 @@ function checkSubscription(value: unknown, bad: (why: string) => Error): CachedS
     typeof o["subject"] !== "string" ||
     o["subject"] === "" ||
     Buffer.byteLength(o["subject"]) > 1024 ||
-    typeof o["fallback"] !== "boolean"
+    typeof o["fallback"] !== "boolean" ||
+    typeof o["static"] !== "boolean"
   ) {
-    throw bad(`a subscription that is not {seat, subject, fallback}: ${show(value)}`);
+    throw bad(`a subscription that is not {seat, subject, fallback, static}: ${show(value)}`);
   }
-  return { seat: o["seat"], subject: o["subject"], fallback: o["fallback"] };
+  return {
+    seat: o["seat"],
+    subject: o["subject"],
+    fallback: o["fallback"],
+    static: o["static"],
+  };
 }

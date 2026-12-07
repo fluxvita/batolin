@@ -59,6 +59,8 @@ export interface SubscriptionRecord {
   seat: string;
   subject: string;
   fallback: boolean;
+  /** From the rules' `subscriptions` (4.15), not sub.add (5.10 sync.pull as of !223). */
+  static: boolean;
 }
 
 /** A line as the relay reads it (decision 0009): everything with the version it is at. */
@@ -517,7 +519,7 @@ export class ControlPlane implements ControlView {
   subAdd(
     c: Caller,
     p: { line: string; seat: string; subject: string; fallback?: boolean },
-  ): { seat: string; subject: string; fallback: boolean; static: false } {
+  ): { seat: string; subject: string; fallback: boolean; static: boolean } {
     const fallback = p.fallback ?? false;
     if (typeof p.subject !== "string")
       throw new ControlError("bad_request", "subject must be a string");
@@ -525,11 +527,24 @@ export class ControlPlane implements ControlView {
       throw new ControlError("bad_request", "fallback must be a boolean");
     }
     let version: number | null = null;
+    let isStatic = false;
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
       const verdict = maySubscribeByRules(rules, p.seat, p.subject);
       if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
+      // A static subscription (4.15): the same is reported as static, another fallback refused.
+      const fixed = staticOf(rules, p.seat, p.subject);
+      if (fixed !== null) {
+        if (fixed.fallback !== fallback) {
+          throw new ControlError(
+            "not_allowed",
+            `${p.subject} is a static subscription of ${p.seat} with fallback ${fixed.fallback}; the rules change it`,
+          );
+        }
+        isStatic = true;
+        return;
+      }
       const had = this.db
         .prepare("SELECT fallback FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?")
         .get(p.line, p.seat, p.subject) as { fallback: number } | undefined;
@@ -543,7 +558,7 @@ export class ControlPlane implements ControlView {
       version = this.bump(p.line);
     });
     if (version !== null) this.changed(p.line, version, []);
-    return { seat: p.seat, subject: p.subject, fallback, static: false };
+    return { seat: p.seat, subject: p.subject, fallback, static: isStatic };
   }
 
   /** `sub.remove`: the seat (the caller device's) no longer subscribes; none to remove is fine. */
@@ -552,8 +567,14 @@ export class ControlPlane implements ControlView {
       throw new ControlError("bad_request", "subject must be a string");
     let version: number | null = null;
     this.tx(() => {
-      this.joinedRules(c, p.line);
+      const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
+      if (staticOf(rules, p.seat, p.subject) !== null) {
+        throw new ControlError(
+          "not_allowed",
+          `${p.subject} is a static subscription of ${p.seat}; the rules remove it`,
+        );
+      }
       const gone = this.db
         .prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?")
         .run(p.line, p.seat, p.subject);
@@ -710,18 +731,36 @@ export class ControlPlane implements ControlView {
         .prepare("SELECT kind, name, device, holder FROM names WHERE line = ? ORDER BY name")
         .all(line) as { kind: NameKind; name: string; device: string; holder: number }[]
     ).map((r) => ({ kind: r.kind, name: r.name, device: r.device, holder: Number(r.holder) }));
-    const subscriptions = (
+    const rules = this.rulesOf(line);
+    // The rules' static subscriptions, then sub.add's (one the rules also have is theirs, 4.15).
+    const statics: SubscriptionRecord[] = rules.rules.subscriptions.map((s) => ({
+      seat: s.seat,
+      subject: s.subject,
+      fallback: s.fallback,
+      static: true,
+    }));
+    const dynamic = (
       this.db
         .prepare(
           "SELECT seat, pattern, fallback FROM subscriptions WHERE line = ? ORDER BY seat, pattern",
         )
         .all(line) as { seat: string; pattern: string; fallback: number }[]
-    ).map((r) => ({ seat: r.seat, subject: r.pattern, fallback: r.fallback === 1 }));
+    )
+      .filter((r) => staticOf(rules.rules, r.seat, r.pattern) === null)
+      .map((r) => ({
+        seat: r.seat,
+        subject: r.pattern,
+        fallback: r.fallback === 1,
+        static: false,
+      }));
+    const subscriptions = [...statics, ...dynamic].sort((a, b) =>
+      a.seat === b.seat ? cmp(a.subject, b.subject) : cmp(a.seat, b.seat),
+    );
     return {
       line,
       version: Number(l.version),
       retention_days: Number(l.retention_days),
-      ...this.rulesOf(line),
+      ...rules,
       names,
       subscriptions,
     };
@@ -1161,4 +1200,14 @@ function decodeCursor(next: unknown): PullCursor {
   } catch {
     throw new ControlError("bad_request", "next is not one this cloud gave");
   }
+}
+
+/** The rules' static subscription of `seat` to `subject` (4.15), or null. */
+function staticOf(rules: Rules, seat: string, subject: string): { fallback: boolean } | null {
+  const s = rules.subscriptions.find((x) => x.seat === seat && x.subject === subject);
+  return s === undefined ? null : { fallback: s.fallback };
+}
+
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }

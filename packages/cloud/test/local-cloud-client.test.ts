@@ -17,6 +17,7 @@ import { DeclaredSeats } from "@batolin/local/src/cloud/declared.ts";
 import { CloudNames } from "@batolin/local/src/cloud/names.ts";
 import { makeNoticeKeeper } from "@batolin/local/src/cloud/notices.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
+import { CloudSubs } from "@batolin/local/src/cloud/subscriptions.ts";
 import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
 import { dial } from "@batolin/local/src/cloud/websocket.ts";
@@ -516,6 +517,82 @@ test("declared seats: registered at hello, unregistered once removed", async (t)
   declared = [];
   await seats.reconcile();
   assert.deepEqual(onCloud(), [`temp@${r.key.thumbprint}`]);
+});
+
+// Fails if, with the real control plane, a subscription change made offline is not queued and
+// sent after the next hello (step 4), one made while connected is not made at once and in the
+// table before any pull, or the rules' static subscription is not pulled marked static.
+test("subscriptions: queued offline and sent at hello; made at once online; static", async (t) => {
+  const r = await rig(t);
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  r.cloud.control.nameRegister(
+    { device: r.key.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "dev" },
+  );
+  // The rules changed (5.1) to subscribe dev to t.s.> statically.
+  r.cloud.stores.control
+    .prepare("UPDATE line_rules SET text = ? WHERE line = 'ops'")
+    .run(JSON.stringify({ version: 1, subscriptions: [{ seat: "dev", subject: "t.s.>" }] }));
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const store = Store.open(join(home, "local.db"));
+  t.after(() => store.close());
+  let subs: CloudSubs | null = null;
+  const sync = new CloudSync({
+    lines: store.cloudLines,
+    log: () => {},
+    afterPull: () => subs?.flush() ?? Promise.resolve(),
+  });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    cache: sync,
+    handlers: [sync],
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  subs = new CloudSubs({
+    lines: store.cloudLines,
+    deviceId: () => link.deviceId(),
+    request: (op, params) => link.request(op, params),
+    log: () => {},
+  });
+  const s = subs;
+  const onCloud = () =>
+    (r.cloud.control.snapshot("ops")?.subscriptions ?? []).map((x) => x.subject).sort();
+  link.start();
+  await until(() => store.cloudLines.get("ops")?.version != null);
+  assert.deepEqual(s.table("ops"), [
+    { seat: "dev", subject: "t.s.>", fallback: false, static: true },
+  ]);
+  link.stop();
+  const add = { action: "add" as const, seat: "dev", subject: "t.q.>", fallback: false };
+  assert.equal(await s.change("ops", add), "queued");
+  assert.ok(
+    s.table("ops").some((x) => x.subject === "t.q.>"),
+    "in the table while queued",
+  );
+  link.start();
+  await until(() => onCloud().includes("t.q.>"));
+  await until(() => store.cloudLines.queued().length === 0);
+  const online = { ...add, subject: "t.o.>" };
+  assert.equal(await s.change("ops", online), "done");
+  assert.ok(onCloud().includes("t.o.>"));
+  assert.ok(
+    s.table("ops").some((x) => x.subject === "t.o.>"),
+    "before any pull",
+  );
 });
 
 // Fails if the cloud's notices do not reach the device's side and back with the real cloud: one

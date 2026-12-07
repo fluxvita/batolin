@@ -39,6 +39,8 @@ export interface DeclaredSeatsOptions {
   registeredHere(line: string, name: string): boolean;
   /** Writes a run log event (store.appendEvent). */
   record(event: RunEvent): void;
+  /** A declared seat's name was unregistered on the cloud (its queued changes go). */
+  unregistered?(line: string, name: string): void;
   log(line: string): void;
   now?: () => number;
 }
@@ -184,6 +186,7 @@ export class DeclaredSeats {
         });
         this.o.lines.removeDeclared(line, name);
         if (!done) continue;
+        this.o.unregistered?.(line, name);
         this.failures.delete(key("unregister", line, name));
         this.o.log(`cloud: seat ${name} no longer declared, unregistered on line ${line}`);
       } catch (err) {

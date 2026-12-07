@@ -1,0 +1,282 @@
+// Subscriptions on the lines this device takes part in on the cloud (5.0, 5.10 sub.add,
+// sub.remove, "重连之后的顺序" step 4): the control plane's table is the authority.
+//
+// - The table a line works by is the cached snapshot's subscriptions, then the changes the
+//   cloud answered that no pull begun after the answer has brought yet (kept in memory, by
+//   device and line, as the names' answers are), then the changes queued while offline. (A
+//   restart before that pull loses an answered change from the table until the next pull:
+//   offline in that gap, delivering here by the cache misses it, as for names.)
+// - A change is sent at once when connected and nothing is queued for its line: what the cloud
+//   refuses is the caller's error. Offline (not connected, or no reply), it is queued and
+//   counts as made (5.10: subscription changes do not answer offline); so is one made while
+//   changes are still queued for its line, to keep their order.
+// - After each hello, once the names are done (step 3), the queue is sent in order (step 4);
+//   so it is for lines joined while connected, once pulled. A change the cloud refuses is
+//   taken off the queue and reported (onRefused: a `subscription` run log entry and a
+//   subscription_rejected notice to the seat); offline stops it until the next hello.
+// - A static subscription (from the rules, as the control plane marks it) is not changed by a
+//   queued or answered change: it is the rules'.
+
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import type {
+  CachedSubscription,
+  CloudLines,
+  QueuedSubChange,
+  SubChange,
+} from "../local/store/cloud-lines.ts";
+import type { Store } from "../local/store/store.ts";
+import { ConnectionLost } from "./connection.ts";
+
+export interface CloudSubsOptions {
+  lines: CloudLines;
+  /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
+  deviceId(): string | null;
+  /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
+  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  log(line: string): void;
+}
+
+/** What a change came to: made (the cloud saying it is a static one: "static"), or queued. */
+export type ChangeResult = "done" | "static" | "queued";
+
+export class CloudSubs {
+  private readonly o: CloudSubsOptions;
+  /**
+   * Changes the cloud answered, not yet pulled, in the order answered, by device and line,
+   * each with the last pull begun when it was answered (CloudLines.lastPullBegun).
+   */
+  private readonly answered = new Map<
+    string,
+    { change: SubChange; mark: number; static: boolean }[]
+  >();
+  private running: Promise<void> | null = null;
+  /** A queued change the cloud refused (step 4), with its code. */
+  onRefused: (line: string, change: SubChange, code: string) => void = () => {};
+
+  constructor(o: CloudSubsOptions) {
+    this.o = o;
+  }
+
+  /** Whether `line` is one this device takes part in on the cloud. */
+  isJoined(line: string): boolean {
+    return this.o.lines.isJoined(line);
+  }
+
+  /** The subscriptions `line` works by; empty when it is not taken part in. */
+  table(line: string): CachedSubscription[] {
+    const cached = this.o.lines.get(line);
+    if (cached === null) return [];
+    let table = cached.subscriptions;
+    for (const a of this.standing(line)) table = apply(table, a.change, a.static);
+    for (const q of this.o.lines.queued(line)) table = apply(table, q);
+    return table;
+  }
+
+  /** sub.add or sub.remove of a seat of this device on `line`, made or queued. */
+  async change(line: string, change: SubChange): Promise<ChangeResult> {
+    // Behind what is queued for the line: after it, in order.
+    if (this.o.lines.queued(line).length > 0) {
+      this.enqueue(line, change);
+      return "queued";
+    }
+    const reply = await this.send(line, change);
+    if (reply === "offline") {
+      this.enqueue(line, change);
+      return "queued";
+    }
+    if (reply.ok) {
+      this.note(line, change, reply.static);
+      return reply.static ? "static" : "done";
+    }
+    throw refusal(change, reply.code, reply.message);
+  }
+
+  /**
+   * Step 4 (5.10): sends the queued changes in order, until none is left (one queued
+   * meanwhile goes in the same run) or offline stops it; one run at a time (asked meanwhile,
+   * the run going is the answer). A change sent before whose reply never came (offline with
+   * `sent`) is sent again: the cloud may have made it already, and making it again comes to
+   * the same (sub.add and sub.remove set the subscription whole, 5.10).
+   */
+  flush(): Promise<void> {
+    if (this.running !== null) return this.running;
+    let started!: () => void;
+    const gate = new Promise<void>((r) => {
+      started = r;
+    });
+    const run = (async () => {
+      await gate;
+      try {
+        await this.flushOnce();
+      } finally {
+        this.running = null;
+      }
+    })();
+    this.running = run;
+    started();
+    return run;
+  }
+
+  /** A seat's name is no longer this device's on `line`: its changes are nothing to send. */
+  forgetSeat(line: string, seat: string): void {
+    this.o.lines.dequeueSeat(line, seat);
+    const list = this.answered.get(this.key(line));
+    if (list !== undefined) {
+      this.answered.set(
+        this.key(line),
+        list.filter((a) => a.change.seat !== seat),
+      );
+    }
+  }
+
+  /**
+   * Queues a change of a line still taken part in. One left meanwhile (while the cloud did not
+   * answer) is not queued: what was queued for the line went with it, this goes too.
+   */
+  private enqueue(line: string, change: SubChange): void {
+    if (this.o.lines.isJoined(line)) this.o.lines.enqueue(line, change);
+  }
+
+  private async flushOnce(): Promise<void> {
+    for (;;) {
+      const next: QueuedSubChange | undefined = this.o.lines.queued()[0];
+      if (next === undefined) return;
+      const reply = await this.send(next.line, next);
+      if (reply === "offline") return;
+      if (reply.ok) {
+        // Answered: over the cache until pulled, and off the queue (in that order, so the
+        // table never misses it).
+        this.note(next.line, next, reply.static);
+        this.o.lines.dequeue(next.seq);
+        continue;
+      }
+      this.o.lines.dequeue(next.seq);
+      this.o.log(
+        `cloud: queued sub.${next.action} of ${next.subject} for seat ${next.seat} on line ` +
+          `${next.line} refused: ${reply.code}`,
+      );
+      try {
+        const { action, seat, subject, fallback } = next;
+        this.onRefused(next.line, { action, seat, subject, fallback }, reply.code);
+      } catch (err) {
+        this.o.log(`cloud: reporting a refused subscription change failed: ${String(err)}`);
+      }
+    }
+  }
+
+  private async send(
+    line: string,
+    c: SubChange,
+  ): Promise<
+    "offline" | { ok: true; static: boolean } | { ok: false; code: string; message: string }
+  > {
+    const params: Record<string, unknown> = { line, seat: c.seat, subject: c.subject };
+    if (c.action === "add") params["fallback"] = c.fallback;
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.o.request(`sub.${c.action}`, params);
+    } catch (err) {
+      if (
+        err instanceof ConnectionLost ||
+        (err instanceof ProtocolError && err.code === "offline")
+      ) {
+        return "offline";
+      }
+      throw err;
+    }
+    if (reply["ok"] === true) {
+      // sub.add of one the rules have: the cloud says so (static: true, 4.15).
+      const result = (reply["result"] ?? {}) as Record<string, unknown>;
+      return { ok: true, static: c.action === "add" && result["static"] === true };
+    }
+    const error = (reply["error"] ?? {}) as Record<string, unknown>;
+    const code = typeof error["code"] === "string" ? error["code"] : "internal";
+    const message = typeof error["message"] === "string" ? error["message"] : code;
+    return { ok: false, code, message };
+  }
+
+  /** Answered changes of `line` that no pull begun since has brought. */
+  private standing(line: string): { change: SubChange; mark: number; static: boolean }[] {
+    const list = this.answered.get(this.key(line));
+    if (list === undefined) return [];
+    const kept = list.filter((a) => !this.o.lines.pulledSince(line, a.mark));
+    if (kept.length !== list.length) this.answered.set(this.key(line), kept);
+    return kept;
+  }
+
+  private note(line: string, change: SubChange, isStatic: boolean): void {
+    const list = this.standing(line);
+    list.push({
+      static: isStatic,
+      change: {
+        action: change.action,
+        seat: change.seat,
+        subject: change.subject,
+        fallback: change.fallback,
+      },
+      mark: this.o.lines.lastPullBegun(),
+    });
+    this.answered.set(this.key(line), list);
+  }
+
+  private key(line: string): string {
+    return `${this.o.deviceId()}\0${line}`;
+  }
+}
+
+/**
+ * The table with a change made: a static subscription stays as the rules have it; one the
+ * cloud answered as static (rules newer than the cache) goes in as static.
+ */
+function apply(table: CachedSubscription[], c: SubChange, isStatic = false): CachedSubscription[] {
+  const same = (s: CachedSubscription) => s.seat === c.seat && s.subject === c.subject;
+  if (table.some((s) => same(s) && s.static)) return table;
+  const out = table.filter((s) => !same(s));
+  if (c.action === "add") {
+    out.push({ seat: c.seat, subject: c.subject, fallback: c.fallback, static: isStatic });
+  }
+  return out;
+}
+
+/**
+ * The cloud's refusal of a change made at once, as the local protocol's error: not_allowed
+ * and bad_request as they are; not_owner (the seat is not this device's on the cloud) as
+ * not_allowed; anything else internal, with the cloud's code.
+ */
+function refusal(c: SubChange, code: string, message: string): ProtocolError {
+  if (code === "not_allowed" || code === "bad_request") return new ProtocolError(code, message);
+  if (code === "not_owner") {
+    return new ProtocolError(
+      "not_allowed",
+      `seat ${c.seat} is not this device's on the cloud: ${message}`,
+    );
+  }
+  return new ProtocolError("internal", `the cloud refused sub.${c.action}: ${code}: ${message}`, {
+    cloud_code: code,
+  });
+}
+
+/**
+ * Lines newly taken part in (5.0 "第一次参加一条 line"): their dynamic subscriptions here
+ * become requests to the control plane, queued (sent at step 4, or at once when joined while
+ * connected; a refused one reported to its seat), and the local table keeps none for them.
+ * Adopting a line again finds none: it is also done at each hello, for a line joined before a
+ * crash in between, or by an older version.
+ */
+export function adoptLocalSubscriptions(store: Store, lines: readonly string[]): void {
+  store.transaction(() => {
+    for (const line of lines) {
+      for (const s of store.messaging.subscriptions(line)) {
+        if (s.static) continue;
+        store.cloudLines.enqueue(line, {
+          action: "add",
+          seat: s.seat,
+          subject: s.subject,
+          fallback: s.fallback,
+        });
+      }
+      // The static ones stay: the rules file's, in effect again once the line is left (5.0).
+      store.messaging.clearDynamic(line);
+    }
+  });
+}

@@ -543,7 +543,7 @@ describe("subscriptions (5.10 sub.add, sub.remove)", () => {
     r.cp.subAdd(A1, { ...sub, fallback: true });
     assert.equal(version(r), v0 + 2, "a new fallback replaces the old");
     assert.deepEqual(r.cp.snapshot("team")?.subscriptions, [
-      { seat: "dev", subject: "t.a.>", fallback: true },
+      { seat: "dev", subject: "t.a.>", fallback: true, static: false },
     ]);
     assert.equal(
       code(() => r.cp.subRemove(A2, sub)),
@@ -557,6 +557,54 @@ describe("subscriptions (5.10 sub.add, sub.remove)", () => {
       code(() => r.cp.subAdd(A1, { ...sub, line: "nowhere" })),
       "not_joined",
     );
+  });
+});
+
+describe("static subscriptions (4.15, 5.10 sync.pull as of !223)", () => {
+  // Fails if the snapshot leaves out the rules' subscriptions, does not mark them static (or
+  // marks sub.add's so), lists one the rules and sub.add both have twice, or sub.add and
+  // sub.remove treat a static one as the local protocol does not (4.15).
+  it("given with static; sub.add reports it, another fallback and sub.remove refused", (t) => {
+    const r = rig(t);
+    team(r, { version: 1, names: ["dev"] });
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "t.b.>" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "t.z.>" });
+    // The rules changed (5.1) to subscribe dev to t.b.> and t.c.> statically.
+    const rules = {
+      version: 1,
+      names: ["dev"],
+      subscriptions: [
+        { seat: "dev", subject: "t.c.>" },
+        { seat: "dev", subject: "t.b.>", fallback: true },
+      ],
+    };
+    r.db().prepare("UPDATE line_rules SET text = ? WHERE line = 'team'").run(JSON.stringify(rules));
+    assert.deepEqual(r.cp.snapshot("team")?.subscriptions, [
+      { seat: "dev", subject: "t.b.>", fallback: true, static: true },
+      { seat: "dev", subject: "t.c.>", fallback: false, static: true },
+      { seat: "dev", subject: "t.z.>", fallback: false, static: false },
+    ]);
+    const sub = { line: "team", seat: "dev", subject: "t.c.>" };
+    const v0 = version(r);
+    assert.deepEqual(r.cp.subAdd(A1, sub), {
+      seat: "dev",
+      subject: "t.c.>",
+      fallback: false,
+      static: true,
+    });
+    assert.equal(version(r), v0, "nothing added");
+    assert.equal(
+      code(() => r.cp.subAdd(A1, { ...sub, fallback: true })),
+      "not_allowed",
+    );
+    assert.equal(
+      code(() => r.cp.subRemove(A1, sub)),
+      "not_allowed",
+    );
+    const pulled = r.cp.syncPull(A1, { lines: ["team"] });
+    const subs = (pulled.snapshots[0] as { subscriptions: unknown[] }).subscriptions;
+    assert.equal(subs.length, 3, "given to the device as they are");
   });
 });
 
@@ -586,7 +634,7 @@ describe("sync.pull (5.10)", () => {
           { kind: "seat", name: "dev", device: "a1", holder: 1 },
           { kind: "seat", name: "ops", device: "a2", holder: 1 },
         ],
-        subscriptions: [{ seat: "dev", subject: "t.a.>", fallback: false }],
+        subscriptions: [{ seat: "dev", subject: "t.a.>", fallback: false, static: false }],
       },
     ]);
     const bobs = r.cp.syncPull(B1).snapshots[0];

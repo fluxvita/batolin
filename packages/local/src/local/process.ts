@@ -6,6 +6,7 @@ import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { StatusReporter } from "../cloud/status-link.ts";
+import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -176,6 +177,8 @@ export class LocalProcess {
             reason: "unregistered",
           });
         }
+        // Its name gone on the cloud too: so are its subscriptions there, and what was queued.
+        extra.cloudSubs?.forgetSeat(line, name);
         this.status?.touch("seat", line, name);
       },
       ...(store === null ? {} : { transaction: <T>(fn: () => T): T => store.transaction(fn) }),
@@ -195,8 +198,14 @@ export class LocalProcess {
                     (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat) &&
                     (extra.declaredSeats as DeclaredSeats).notRegistered(line, seat),
                 }),
+            ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
           });
     const messages = this.messages;
+    // A subscription change queued while offline and refused at the next connection (step 4).
+    if (extra.cloudSubs !== undefined && messages !== null) {
+      extra.cloudSubs.onRefused = (line, change, code) =>
+        messages.subscriptionRefused(line, change, code);
+    }
     this.queries =
       store === null || messages === null
         ? null
@@ -646,6 +655,8 @@ export interface Registry {
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
   declaredSeats: DeclaredSeats;
+  /** Subscriptions on lines on the cloud, through the control plane (5.0, step 4). */
+  cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
 }
@@ -871,6 +882,7 @@ export function localParts(
   | "cloud"
   | "cloudNames"
   | "declaredSeats"
+  | "cloudSubs"
   | "statusReporter"
 > {
   let launcher: Launcher | null = null;
@@ -898,13 +910,45 @@ export function localParts(
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
-  // after the pulls at each hello, the declared seats are registered and unregistered (step 3).
+  // after the pulls at each hello, the declared seats are registered and unregistered (step
+  // 3), then the subscription changes queued while offline are sent (step 4).
   let declaredSeats: DeclaredSeats | null = null;
+  let cloudSubs: CloudSubs | null = null;
+  const step = (what: string, fn: () => void) => {
+    try {
+      fn();
+    } catch (err) {
+      log(`cloud: ${what}: ${String(err)}`);
+    }
+  };
+  const stepAsync = async (what: string, fn: () => Promise<void> | undefined) => {
+    try {
+      await fn();
+    } catch (err) {
+      log(`cloud: ${what}: ${String(err)}`);
+    }
+  };
   const sync = new CloudSync({
     lines: store.cloudLines,
     log,
     // A new hello: seats that failed are tried again.
-    afterPull: () => declaredSeats?.afterHello() ?? Promise.resolve(),
+    afterPull: async () => {
+      // Lines joined before a crash between joining and adopting, or by an older version,
+      // still have subscriptions here: adopted now (adopting again finds none).
+      step("adopting subscriptions", () =>
+        adoptLocalSubscriptions(store, store.cloudLines.joined()),
+      );
+      // Step 3, then step 4: a failure of one does not hold up the next (5.10).
+      await stepAsync("step 3", () => declaredSeats?.afterHello());
+      await stepAsync("step 4", () => cloudSubs?.flush());
+    },
+    afterJoin: async () => {
+      await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
+      await stepAsync("step 4 for lines joined", () => cloudSubs?.flush());
+    },
+    // 5.0 "第一次参加一条 line": the line's own subscriptions here become requests to the
+    // control plane (queued, sent at step 4); the local table keeps none for it.
+    joined: (lines) => adoptLocalSubscriptions(store, lines),
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
@@ -936,6 +980,13 @@ export function localParts(
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
   });
+  const subs = new CloudSubs({
+    lines: store.cloudLines,
+    deviceId: () => cloud.deviceId(),
+    request: (op, params) => cloud.request(op, params),
+    log,
+  });
+  cloudSubs = subs;
   declaredSeats = new DeclaredSeats({
     names: cloudNames,
     lines: store.cloudLines,
@@ -949,6 +1000,8 @@ export function localParts(
       return config === null ? null : config.seats.map((s) => ({ line: s.line, name: s.name }));
     },
     record: (event) => store.appendEvent(event),
+    // Its name gone on the cloud: so are its subscriptions there (5.0), and what was queued.
+    unregistered: (line, name) => subs.forgetSeat(line, name),
     log,
   });
   const ds = declaredSeats;
@@ -965,6 +1018,7 @@ export function localParts(
     cloud,
     cloudNames,
     declaredSeats: ds,
+    cloudSubs: subs,
     statusReporter,
     ...shared,
   };

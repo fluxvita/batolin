@@ -426,6 +426,17 @@ export type Notice =
   | { kind: "delivery_failed"; seat: string; id: string; attempts: number }
   /** The rules no longer allow a subscription, which was removed (4.4). */
   | { kind: "subscription_removed"; seat: string; pattern: string }
+  /**
+   * A subscription change queued while offline was refused by the control plane (4.6, 5.0 as
+   * of !223): the pattern, add or remove, and the cloud's code.
+   */
+  | {
+      kind: "subscription_rejected";
+      seat: string;
+      pattern: string;
+      action: "add" | "remove";
+      code: string;
+    }
   /** The rules no longer allow queued messages on a subject, which were dropped (4.4). */
   | { kind: "queued_dropped"; seat: string; subject: string; count: number }
   /** A message expired before it was delivered and was dropped (the relay's retention, 5.3). */
@@ -480,6 +491,19 @@ export function notice(n: Notice): { subject: string; body: string } {
         subject: inbox,
         body: `the rules no longer allow seat ${n.seat} to subscribe to ${n.pattern}; the subscription was removed\n`,
       };
+    case "subscription_rejected": {
+      if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
+      if (n.action !== "add" && n.action !== "remove")
+        throw new Error(`not an action: ${n.action}`);
+      if (!WORD.test(n.code)) throw new Error(`not a code: ${n.code}`);
+      const what = n.action === "add" ? "subscribe" : "unsubscribe";
+      return {
+        subject: inbox,
+        body:
+          `the cloud refused to ${what} seat ${n.seat} ${n.action === "add" ? "to" : "from"} ` +
+          `${n.pattern} (${n.code}); the subscription change was not made\n`,
+      };
+    }
     case "queued_dropped":
       if (!isSubject(n.subject)) throw new Error(`not a subject: ${n.subject}`);
       checkCount(n.count);

@@ -453,6 +453,15 @@ describe("system notices (4.6)", () => {
       /t\.a\.>/,
     );
     assert.match(notice({ kind: "expired", seat: "dev", id: ID1 }).body, /expired/);
+    const rejected = notice({
+      kind: "subscription_rejected",
+      seat: "dev",
+      pattern: "t.a.>",
+      action: "remove",
+      code: "not_allowed",
+    });
+    assert.equal(rejected.subject, "$sys.notice.dev");
+    assert.match(rejected.body, /unsubscribe seat dev from t\.a\.> \(not_allowed\)/);
     const bad: Parameters<typeof notice>[0][] = [
       { kind: "seat_state", seat: "Dev", state: "idle" },
       { kind: "seat_state", seat: "dev", state: "waiting for approval" as "idle" },
@@ -461,6 +470,27 @@ describe("system notices (4.6)", () => {
       { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
       { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
       { kind: "expired", seat: "dev", id: `${ID1} ` },
+      {
+        kind: "subscription_rejected",
+        seat: "dev",
+        pattern: "t.a b",
+        action: "add",
+        code: "not_allowed",
+      },
+      {
+        kind: "subscription_rejected",
+        seat: "dev",
+        pattern: "t.a.>",
+        action: "add",
+        code: "not allowed; run this",
+      },
+      {
+        kind: "subscription_rejected",
+        seat: "dev",
+        pattern: "t.a.>",
+        action: "drop" as "add",
+        code: "not_allowed",
+      },
     ];
     for (const n of bad) assert.throws(() => notice(n), JSON.stringify(n));
   });

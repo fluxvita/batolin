@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { CloudSubs } from "../src/cloud/subscriptions.ts";
+import type { CachedSubscription } from "../src/local/store/cloud-lines.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { code, GH, ok, world } from "./world.ts";
+
+// sub.add, sub.remove, sub.list and routing on a line on the cloud (5.0, 5.10): through the
+// control plane's table; a change refused at step 4 recorded and noticed (4.6, 4.14 as of !223,
+// !225).
+
+const ME = "A".repeat(43);
+
+/** A world whose default line is on the cloud, pulled with `subscriptions` and `rules`. */
+async function joined(
+  t: TestContext,
+  answer: (op: string, p: Record<string, unknown>) => Record<string, unknown>,
+  subscriptions: CachedSubscription[] = [],
+  rules: Record<string, unknown> = { version: 1, sources: GH },
+) {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  let store: Store | null = null;
+  const lines = new Proxy(
+    {},
+    {
+      get: (_o, prop) => {
+        const real = (store as Store).cloudLines as unknown as Record<string | symbol, unknown>;
+        const v = real[prop];
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(real) : v;
+      },
+    },
+  );
+  const subs = new CloudSubs({
+    lines: lines as never,
+    deviceId: () => ME,
+    request: async (op, params) => {
+      sent.push({ op, params });
+      return answer(op, params);
+    },
+    log: () => {},
+  });
+  const w = await world(t, rules, { cloudSubs: subs });
+  store = w.store;
+  w.store.cloudLines.setJoined(["default"]);
+  w.store.cloudLines.put({
+    line: "default",
+    version: 1,
+    retention_days: 14,
+    rulesText: JSON.stringify(rules),
+    rulesProblem: null,
+    names: [{ kind: "seat", name: "dev", device: ME, holder: 1 }],
+    subscriptions,
+  });
+  return { w, sent, subs };
+}
+
+const OK = { id: "1", ok: true };
+
+describe("subscriptions on a line on the cloud", () => {
+  // Fails if sub.add is not sent to the control plane (the local table used instead), the
+  // subscription is not listed and routed by at once, or sub.remove does not go the same way.
+  it("sub.add and sub.remove through the control plane; routed by at once", async (t) => {
+    const { w, sent } = await joined(t, () => OK);
+    const dev = await w.seat("dev");
+    const gh = await w.source("gh");
+    assert.deepEqual(ok(await dev.request("sub.add", { subject: "t.gh.>" })), {
+      seat: "dev",
+      subject: "t.gh.>",
+      fallback: false,
+      static: false,
+    });
+    assert.deepEqual(
+      sent.map((s) => s.op),
+      ["sub.add"],
+    );
+    assert.deepEqual(w.store.messaging.subscriptions("default"), [], "not the local table");
+    assert.deepEqual(ok(await dev.request("sub.list", {})), [
+      { seat: "dev", subject: "t.gh.>", fallback: false, static: false },
+    ]);
+    const r = ok(await gh.request("msg.publish", { subject: "t.gh.a", body: "x", dedup_key: "1" }));
+    assert.deepEqual(
+      (r["deliveries"] as { seat: string }[]).map((d) => d.seat),
+      ["dev"],
+    );
+    ok(await dev.request("sub.remove", { subject: "t.gh.>" }));
+    assert.deepEqual(
+      sent.map((s) => s.op),
+      ["sub.add", "sub.remove"],
+    );
+    assert.deepEqual(ok(await dev.request("sub.list", {})), []);
+  });
+
+  // Fails if a static subscription the control plane marks is not reported as static, can be
+  // removed, or added with another fallback, or the cloud is asked about it at all.
+  it("a static one (as the control plane marks it): kept as the rules have it", async (t) => {
+    const statics = [{ seat: "dev", subject: "t.gh.>", fallback: false, static: true }];
+    const { w, sent } = await joined(t, () => OK, statics);
+    const dev = await w.seat("dev");
+    assert.equal(ok(await dev.request("sub.add", { subject: "t.gh.>" }))["static"], true);
+    assert.equal(
+      code(await dev.request("sub.add", { subject: "t.gh.>", fallback: true })),
+      "not_allowed",
+    );
+    assert.equal(code(await dev.request("sub.remove", { subject: "t.gh.>" })), "not_allowed");
+    assert.deepEqual(sent, []);
+    assert.deepEqual(ok(await dev.request("sub.list", {})), statics);
+  });
+
+  // Fails if the cloud's refusal of a change made at once is not the caller's error.
+  it("refused by the cloud at once: the caller's error", async (t) => {
+    const { w } = await joined(t, () => ({ ok: false, error: { code: "not_owner", message: "" } }));
+    const dev = await w.seat("dev");
+    assert.equal(code(await dev.request("sub.add", { subject: "t.gh.>" })), "not_allowed");
+    assert.deepEqual(ok(await dev.request("sub.list", {})), []);
+  });
+
+  // Fails if a queued change refused at step 4 is not recorded as a `subscription` run log
+  // event (action, subject, the cloud's code) and noticed to the seat (subscription_rejected),
+  // or a code of no fixed syntax gets into either.
+  it("refused at step 4: a subscription event and a notice", async (t) => {
+    const { w, subs } = await joined(t, () => ({
+      ok: false,
+      error: { code: "not_allowed", message: "" },
+    }));
+    w.store.cloudLines.enqueue("default", {
+      action: "add",
+      seat: "dev",
+      subject: "t.gh.>",
+      fallback: false,
+    });
+    await subs.flush();
+    const events = w.store.events().filter((e) => e.type === "subscription");
+    assert.equal(events.length, 1);
+    assert.deepEqual(
+      {
+        seat: events[0]?.seat,
+        subject: events[0]?.subject,
+        action: events[0]?.action,
+        reason: events[0]?.reason,
+      },
+      { seat: "dev", subject: "t.gh.>", action: "add", reason: "not_allowed" },
+    );
+    const notices = w.store.messaging
+      .deliveriesIn("default", ["queued"])
+      .filter((d) => d.subject === "$sys.notice.dev");
+    assert.equal(notices.length, 1);
+    const body = w.store.getMessage(notices[0]?.messageId as string)?.body ?? "";
+    assert.match(body, /refused to subscribe seat dev to t\.gh\.> \(not_allowed\)/);
+    w.local.messages?.subscriptionRefused(
+      "default",
+      { action: "remove", seat: "dev", subject: "t.gh.>", fallback: false },
+      "Weird Code!",
+    );
+    assert.equal(w.store.events().filter((e) => e.type === "subscription")[1]?.reason, "unknown");
+  });
+
+  // Fails if a sub.remove whose subject is no pattern (or too long) is queued on a line on the
+  // cloud: kept across restarts, its frame too large for the cloud, it would stop step 4 at
+  // every connection.
+  it("sub.remove of what is no pattern: bad_request, nothing queued", async (t) => {
+    const { w, sent } = await joined(t, () => {
+      throw new ProtocolError("offline", "gone", { sent: false });
+    });
+    const dev = await w.seat("dev");
+    for (const subject of ["Not A Pattern", `t.${"x".repeat(1100)}`]) {
+      assert.equal(code(await dev.request("sub.remove", { subject })), "bad_request");
+    }
+    assert.deepEqual(w.store.cloudLines.queued(), []);
+    assert.deepEqual(sent, []);
+  });
+
+  // Fails if a sub.add the cloud answers as static is reported to the seat as dynamic.
+  it("sub.add the cloud answers as static: static", async (t) => {
+    const { w } = await joined(t, () => ({ id: "1", ok: true, result: { static: true } }));
+    const dev = await w.seat("dev");
+    assert.equal(ok(await dev.request("sub.add", { subject: "t.gh.>" }))["static"], true);
+  });
+
+  // Fails if the rules sync of a line on the cloud keeps the local table in step with the
+  // cloud's rules (static rows copied in, dynamic ones deleted): that table is not the line's.
+  it("the rules sync leaves the local table alone", async (t) => {
+    const rules = { version: 1, sources: GH, subscriptions: [{ seat: "dev", subject: "t.gh.>" }] };
+    const { w } = await joined(t, () => OK, [], rules);
+    w.store.messaging.putSubscription("default", "dev", "t.x.>", false);
+    const dev = await w.seat("dev");
+    ok(await dev.request("sub.list", {}));
+    assert.deepEqual(
+      w.store.messaging.subscriptions("default").map((x) => [x.subject, x.static]),
+      [["t.x.>", false]],
+    );
+  });
+
+  // Fails if seat.unregister leaves the seat's queued subscription changes to be sent for a
+  // name that is gone.
+  it("seat.unregister: its queued changes go", async (t) => {
+    const { w } = await joined(t, () => OK);
+    await w.seat("dev");
+    w.store.cloudLines.enqueue("default", {
+      action: "add",
+      seat: "dev",
+      subject: "t.gh.>",
+      fallback: false,
+    });
+    const op = await w.open();
+    ok(await op.request("seat.unregister", { seat: "dev" }));
+    assert.deepEqual(w.store.cloudLines.queued(), []);
+  });
+});

@@ -3,10 +3,11 @@
 //
 // Which names this device holds goes by the cache of the cloud's lines (sync.pull's names whose
 // device is this one): the control plane's copy is the authority, and no other is kept. Between
-// a name.register answered and the next pull bringing the name, the answer is kept in memory;
-// a pull showing the line again replaces it. (A restart in that gap, offline, loses it: a seat
-// registered for the moment keeps working by its local record; a declared seat waits for the
-// next connection.)
+// a name.register or name.unregister answered and a pull begun after the answer landing, the
+// answer is kept in memory over the cache; a pull begun before it that lands late does not
+// replace it (its snapshot may not show the change). (A restart in that gap, offline, loses
+// it: a seat registered for the moment keeps working by its local record; a declared seat
+// waits for the next connection.)
 //
 // Registering needs the control plane to judge that the name is unique on the line: offline, it
 // is refused with `offline`, not queued (5.0 "离线时登记"). A name already this device's is
@@ -59,12 +60,13 @@ export class CloudNames {
   readonly locks = new NameLocks();
   private readonly o: CloudNamesOptions;
   /**
-   * Answers to name.register since the line was last pulled, by device and line, with that
-   * pull: another device (cloud.json naming another) does not inherit them.
+   * Names registered (answered) not yet pulled, by device and line, each with the last pull
+   * begun when answered (CloudLines.lastPullBegun): another device (cloud.json naming another)
+   * does not inherit them.
    */
-  private readonly answered = new Map<string, { revision: string; names: Set<string> }>();
-  /** Names unregistered since the line was last pulled, likewise by device and line. */
-  private readonly released = new Map<string, { revision: string; names: Set<string> }>();
+  private readonly answered = new Map<string, Map<string, number>>();
+  /** Names unregistered not yet pulled, likewise. */
+  private readonly released = new Map<string, Map<string, number>>();
 
   constructor(o: CloudNamesOptions) {
     this.o = o;
@@ -81,22 +83,12 @@ export class CloudNames {
     if (device === null) return false;
     const cached = this.o.lines.get(line);
     if (cached === null) return false;
-    // Unregistered since the last pull: no longer this device's, whatever the cache still says.
-    const r = this.released.get(`${device}\0${line}`);
-    if (
-      r !== undefined &&
-      r.revision === this.pulledRevision(line) &&
-      r.names.has(`${kind}:${name}`)
-    ) {
-      return false;
-    }
+    // Unregistered and not pulled since: no longer this device's, whatever the cache says.
+    if (this.standing(this.released, device, line, `${kind}:${name}`)) return false;
     if (cached.names.some((n) => n.kind === kind && n.name === name && n.device === device)) {
       return true;
     }
-    const a = this.answered.get(`${device}\0${line}`);
-    return (
-      a !== undefined && a.revision === this.pulledRevision(line) && a.names.has(`${kind}:${name}`)
-    );
+    return this.standing(this.answered, device, line, `${kind}:${name}`);
   }
 
   /**
@@ -128,8 +120,8 @@ export class CloudNames {
       if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder < 0) {
         throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
       }
-      this.remember(line, kind, name);
-      this.released.get(`${this.o.deviceId()}\0${line}`)?.names.delete(`${kind}:${name}`);
+      this.note(this.answered, line, `${kind}:${name}`);
+      this.released.get(`${this.o.deviceId()}\0${line}`)?.delete(`${kind}:${name}`);
       return holder;
     }
     const error = (reply["error"] ?? {}) as Record<string, unknown>;
@@ -176,11 +168,11 @@ export class CloudNames {
       }
       throw err;
     }
-    this.answered.get(`${this.o.deviceId()}\0${line}`)?.names.delete(`${kind}:${name}`);
+    this.answered.get(`${this.o.deviceId()}\0${line}`)?.delete(`${kind}:${name}`);
     const error = (reply["error"] ?? {}) as Record<string, unknown>;
     const code = typeof error["code"] === "string" ? error["code"] : "internal";
     if (reply["ok"] === true || code === "not_owner") {
-      this.forget(line, kind, name);
+      this.note(this.released, line, `${kind}:${name}`);
       return;
     }
     const message = typeof error["message"] === "string" ? error["message"] : code;
@@ -189,33 +181,28 @@ export class CloudNames {
     });
   }
 
-  /** What was last pulled of `line` (when, which version): changes when it is pulled again. */
-  private pulledRevision(line: string): string {
-    const c = this.o.lines.get(line);
-    return `${c?.pulledAt ?? "none"}:${JSON.stringify(c?.version ?? null)}`;
+  /** Whether `key` stands in `overlay` for this device's `line`: no pull begun since landed. */
+  private standing(
+    overlay: Map<string, Map<string, number>>,
+    device: string,
+    line: string,
+    key: string,
+  ): boolean {
+    const mark = overlay.get(`${device}\0${line}`)?.get(key);
+    return mark !== undefined && !this.o.lines.pulledSince(line, mark);
   }
 
-  /** A name unregistered: not held until the next pull says otherwise. */
-  private forget(line: string, kind: NameKind, name: string): void {
-    const revision = this.pulledRevision(line);
-    const key = `${this.o.deviceId()}\0${line}`;
-    const r = this.released.get(key);
-    if (r === undefined || r.revision !== revision) {
-      this.released.set(key, { revision, names: new Set([`${kind}:${name}`]) });
-    } else {
-      r.names.add(`${kind}:${name}`);
+  /** Keeps an answer over the cache until a pull begun after it lands. */
+  private note(overlay: Map<string, Map<string, number>>, line: string, key: string): void {
+    const k = `${this.o.deviceId()}\0${line}`;
+    let m = overlay.get(k);
+    if (m === undefined) {
+      m = new Map();
+      overlay.set(k, m);
     }
-  }
-
-  private remember(line: string, kind: NameKind, name: string): void {
-    const revision = this.pulledRevision(line);
-    const key = `${this.o.deviceId()}\0${line}`;
-    const a = this.answered.get(key);
-    if (a === undefined || a.revision !== revision) {
-      this.answered.set(key, { revision, names: new Set([`${kind}:${name}`]) });
-    } else {
-      a.names.add(`${kind}:${name}`);
-    }
+    // Entries a later pull has shown go first, so the overlay does not grow without end.
+    for (const [n, mark] of m) if (this.o.lines.pulledSince(line, mark)) m.delete(n);
+    m.set(key, this.o.lines.lastPullBegun());
   }
 }
 

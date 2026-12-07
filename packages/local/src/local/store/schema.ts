@@ -393,6 +393,20 @@ const CLOUD_NOTICES = `
   ) STRICT;
 `;
 
+// Subscription changes made while the cloud could not be reached (5.0 "上行队列"), sent in order
+// after the next hello (5.10 "重连之后的顺序" step 4). Kept across restarts: a change answered to
+// the seat is not lost.
+const CLOUD_SUB_QUEUE = `
+  CREATE TABLE cloud_sub_queue (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    line     TEXT NOT NULL,
+    seat     TEXT NOT NULL,
+    subject  TEXT NOT NULL,
+    action   TEXT NOT NULL CHECK (action IN ('add', 'remove')),
+    fallback INTEGER NOT NULL CHECK (fallback IN (0, 1))
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -527,6 +541,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_DECLARED,
   EVENTS_DEVICE,
   CLOUD_NOTICES,
+  CLOUD_SUB_QUEUE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

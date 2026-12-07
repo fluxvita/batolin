@@ -16,6 +16,23 @@ export interface CachedSubscription {
   seat: string;
   subject: string;
   fallback: boolean;
+  /** From the rules (4.15), as the control plane says (as of !223). */
+  static: boolean;
+}
+
+/** A subscription change (sub.add, sub.remove) for the cloud, as queued (5.0). */
+export interface SubChange {
+  action: "add" | "remove";
+  seat: string;
+  subject: string;
+  /** sub.add's; false for a remove. */
+  fallback: boolean;
+}
+
+/** A queued change and where it is in the queue. */
+export interface QueuedSubChange extends SubChange {
+  seq: number;
+  line: string;
 }
 
 /** A line's snapshot as pulled whole (its pages put together). */
@@ -81,6 +98,10 @@ export class CloudLines {
   private rev = 0;
   /** The lines taken part in, as last read (null: read again). */
   private joinedSet: Set<string> | null = null;
+  /** Numbers the pulls in the order they begin (in memory: overlays do not outlive the process). */
+  private pulls = 0;
+  /** By line, the number of the pull whose snapshot is cached. */
+  private readonly landed = new Map<string, number>();
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -95,6 +116,28 @@ export class CloudLines {
   private changed(): void {
     this.rev++;
     this.joinedSet = null;
+  }
+
+  /**
+   * A pull begins: its number, greater than any before. Taken before its first request, so a
+   * change the cloud answered before it is in its snapshot.
+   */
+  beginPull(): number {
+    return ++this.pulls;
+  }
+
+  /** The number of the last pull begun: a change the cloud answers now is in later ones only. */
+  lastPullBegun(): number {
+    return this.pulls;
+  }
+
+  /**
+   * Whether `line`'s cached snapshot is from a pull begun after `mark` (lastPullBegun() when a
+   * change was answered): it then shows that change, or what replaced it, and an overlay kept
+   * for the change can go. A pull begun earlier that lands late does not count.
+   */
+  pulledSince(line: string, mark: number): boolean {
+    return (this.landed.get(line) ?? 0) > mark;
   }
 
   /** The rules part of `line`'s cache, read alone (no names, no subscriptions); or null. */
@@ -147,9 +190,12 @@ export class CloudLines {
     try {
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
       const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
+      const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?");
       for (const l of removed) {
         del.run(l);
         undeclare.run(l);
+        unqueue.run(l);
+        this.landed.delete(l);
       }
       const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
       for (const l of added) ins.run(l);
@@ -167,9 +213,11 @@ export class CloudLines {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.exec(
-        "DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;",
+        `DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;
+         DELETE FROM cloud_sub_queue;`,
       );
       this.db.exec("COMMIT");
+      this.landed.clear();
       this.changed();
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -188,7 +236,9 @@ export class CloudLines {
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM cloud_lines; DELETE FROM cloud_declared;");
+      this.db.exec(
+        "DELETE FROM cloud_lines; DELETE FROM cloud_declared; DELETE FROM cloud_sub_queue;",
+      );
       this.db
         .prepare(
           `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, ?, ?)
@@ -196,6 +246,7 @@ export class CloudLines {
         )
         .run(origin, deviceId);
       this.db.exec("COMMIT");
+      this.landed.clear();
       this.changed();
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -224,10 +275,70 @@ export class CloudLines {
     this.db.prepare("DELETE FROM cloud_declared WHERE line = ? AND name = ?").run(line, name);
   }
 
+  /** The queued subscription changes, of `line` or of every line, in the order made. */
+  queued(line?: string): QueuedSubChange[] {
+    const rows = (
+      line === undefined
+        ? this.db.prepare("SELECT * FROM cloud_sub_queue ORDER BY seq").all()
+        : this.db.prepare("SELECT * FROM cloud_sub_queue WHERE line = ? ORDER BY seq").all(line)
+    ) as {
+      seq: number;
+      line: string;
+      seat: string;
+      subject: string;
+      action: "add" | "remove";
+      fallback: number;
+    }[];
+    return rows.map((r) => ({
+      seq: Number(r.seq),
+      line: r.line,
+      action: r.action,
+      seat: r.seat,
+      subject: r.subject,
+      fallback: r.fallback === 1,
+    }));
+  }
+
+  /**
+   * Queues a change of a line taken part in; an earlier one queued for the same seat and
+   * subject goes (each change sets the subscription whole, so the last is all that counts).
+   */
+  enqueue(line: string, c: SubChange): void {
+    // Inside the caller's transaction when there is one (joining a line), else its own.
+    const own = !this.db.isTransaction;
+    if (own) this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ? AND subject = ?")
+        .run(line, c.seat, c.subject);
+      this.db
+        .prepare(
+          "INSERT INTO cloud_sub_queue (line, seat, subject, action, fallback) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(line, c.seat, c.subject, c.action, c.fallback ? 1 : 0);
+      if (own) this.db.exec("COMMIT");
+    } catch (err) {
+      if (own && this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** Takes a change off the queue (sent and answered). */
+  dequeue(seq: number): void {
+    this.db.prepare("DELETE FROM cloud_sub_queue WHERE seq = ?").run(seq);
+  }
+
+  /** Takes a seat's changes off the queue (its name is no longer this device's). */
+  dequeueSeat(line: string, seat: string): void {
+    this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ?").run(line, seat);
+  }
+
   /** Forgets `line` (not taken part in any more). */
   remove(line: string): void {
     this.db.prepare("DELETE FROM cloud_lines WHERE line = ?").run(line);
     this.db.prepare("DELETE FROM cloud_declared WHERE line = ?").run(line);
+    this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?").run(line);
+    this.landed.delete(line);
     this.changed();
   }
 
@@ -255,9 +366,10 @@ export class CloudLines {
   /**
    * Replaces the snapshot of `s.line` with what was pulled, in one statement. Rules that cannot
    * be read leave the last ones that could in effect (4.15). Ignored (false) when the line is
-   * not taken part in any more.
+   * not taken part in any more. `began` is the pull's number (beginPull()); a snapshot put
+   * without one counts as from a pull begun now.
    */
-  put(s: PulledSnapshot): boolean {
+  put(s: PulledSnapshot, began: number = this.beginPull()): boolean {
     const version = JSON.stringify(s.version);
     const good = s.rulesProblem === null;
     const result = this.db
@@ -288,7 +400,9 @@ export class CloudLines {
         this.now(),
         s.line,
       );
+    const done = Number(result.changes) > 0;
+    if (done) this.landed.set(s.line, began);
     this.changed();
-    return Number(result.changes) > 0;
+    return done;
   }
 }

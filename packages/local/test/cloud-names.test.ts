@@ -25,17 +25,22 @@ function open(t: TestContext): Store {
   return store;
 }
 
-/** A pulled snapshot of `line` with these names. */
-function pulled(store: Store, line: string, version: number, names: [string, string][]) {
-  store.cloudLines.put({
+/** A snapshot of `line` with these names. */
+function snapshot(line: string, version: number, names: [string, string][]) {
+  return {
     line,
     version,
     retention_days: 14,
     rulesText: JSON.stringify({ version: 1 }),
     rulesProblem: null,
-    names: names.map(([name, device]) => ({ kind: "seat", name, device, holder: 1 })),
+    names: names.map(([name, device]) => ({ kind: "seat" as const, name, device, holder: 1 })),
     subscriptions: [],
-  });
+  };
+}
+
+/** A pulled snapshot of `line` with these names (a pull begun now). */
+function pulled(store: Store, line: string, version: number, names: [string, string][]) {
+  store.cloudLines.put(snapshot(line, version, names));
 }
 
 function rig(t: TestContext, answer: (params: Record<string, unknown>) => unknown) {
@@ -72,6 +77,43 @@ describe("which names this device holds", () => {
     assert.equal(r.names.holds("ops", "seat", "new"), true, "answered, not pulled yet");
     pulled(r.store, "ops", 2, [["mine", ME]]);
     assert.equal(r.names.holds("ops", "seat", "new"), false, "the pull is what holds now");
+  });
+});
+
+describe("answers kept until a pull begun after them lands", () => {
+  // Fails if a pull begun before name.register was answered, landing after it, drops the
+  // answer (its snapshot may not show the name), or one begun after it does not.
+  it("registered: a late pull begun before does not drop it", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 1 } }));
+    pulled(r.store, "ops", 1, []);
+    const early = r.store.cloudLines.beginPull();
+    await r.names.register("ops", "seat", "new");
+    r.store.cloudLines.put(snapshot("ops", 2, []), early);
+    assert.equal(r.names.holds("ops", "seat", "new"), true, "the late pull does not show it yet");
+    pulled(r.store, "ops", 3, []);
+    assert.equal(r.names.holds("ops", "seat", "new"), false, "a pull begun after decides");
+  });
+
+  // Likewise for name.unregister: the name is not held while only an earlier pull shows it.
+  it("unregistered: a late pull begun before does not bring it back", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true }));
+    pulled(r.store, "ops", 1, [["w-1", ME]]);
+    const early = r.store.cloudLines.beginPull();
+    await r.names.unregister("ops", "seat", "w-1");
+    r.store.cloudLines.put(snapshot("ops", 2, [["w-1", ME]]), early);
+    assert.equal(r.names.holds("ops", "seat", "w-1"), false);
+    pulled(r.store, "ops", 3, [["w-1", ME]]);
+    assert.equal(r.names.holds("ops", "seat", "w-1"), true, "a pull begun after decides");
+  });
+
+  // Fails if a name unregistered and then registered again still counts as released.
+  it("unregistered, then registered again: held", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 2 } }));
+    pulled(r.store, "ops", 1, [["w-1", ME]]);
+    await r.names.unregister("ops", "seat", "w-1");
+    assert.equal(r.names.holds("ops", "seat", "w-1"), false);
+    await r.names.register("ops", "seat", "w-1");
+    assert.equal(r.names.holds("ops", "seat", "w-1"), true);
   });
 });
 

@@ -201,6 +201,25 @@ describe("msg.send: the recipients (5.3, 6.2)", () => {
   });
 });
 
+describe("msg.send: static subscriptions (4.15, 5.10 sync.pull as of !223)", () => {
+  // Fails if the relay does not route by the rules' static subscriptions (they are the line's
+  // subscriptions as much as sub.add's), or a static one keeps a fallback from taking it.
+  it("a Thread goes to a static subscriber", (t) => {
+    const r = rig(t);
+    r.control()
+      .prepare("UPDATE line_rules SET text = ? WHERE line = 'team'")
+      .run(JSON.stringify({ version: 1, subscriptions: [{ seat: "ops", subject: "t.s.>" }] }));
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev2" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev2", subject: "t.s.>", fallback: true });
+    const to = (device: string) => r.items(device).map((i) => (i as unknown as DeliverPayload).to);
+    assert.deepEqual(r.relay.send(A1, env({ id: ulid(NOW), subject: "t.s.x" })), {
+      accepted: true,
+    });
+    assert.deepEqual(to("a2"), [["ops"]]);
+    assert.deepEqual(to("a1"), [], "a normal (static) subscription matched: no fallback");
+  });
+});
+
 describe("msg.send: the queue limits (4.10, 5.10)", () => {
   // Fails if a seat's queue in the relay takes more than its count limit, a sender more than
   // half of it, or a Thread is refused while some recipient has room (or accepted when none

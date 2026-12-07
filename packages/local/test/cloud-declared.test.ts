@@ -65,16 +65,18 @@ function rig(t: TestContext, declared: { line: string; name: string }[] | null) 
   const config = { declared };
   const temp = new Set<string>();
   const clock = { now: 1_000_000 };
+  const unregistered: string[] = [];
   const seats = new DeclaredSeats({
     names: names as never,
     lines: store.cloudLines,
     declared: () => config.declared,
     registeredHere: (line, name) => temp.has(`${line}/${name}`),
     record: (e) => events.push(e),
+    unregistered: (line, name) => unregistered.push(`${line}/${name}`),
     log: () => {},
     now: () => clock.now,
   });
-  return { store, names, events, seats, config, temp, clock };
+  return { store, names, events, seats, config, temp, clock, unregistered };
 }
 
 describe("step 3: declared seats registered and unregistered", () => {
@@ -135,6 +137,7 @@ describe("step 3: declared seats registered and unregistered", () => {
     r.names.held.add("ops/temp");
     await r.seats.reconcile();
     assert.deepEqual(r.names.calls, ["unregister ops/gone", "unregister ops/uncached"]);
+    assert.deepEqual(r.unregistered, ["ops/gone", "ops/uncached"], "told (queued changes go)");
     assert.deepEqual(r.store.cloudLines.declared(), []);
     assert.equal(r.names.held.has("ops/temp"), true, "registered for the moment: left alone");
   });
@@ -227,6 +230,7 @@ describe("step 3: declared seats registered and unregistered", () => {
     r.temp.add("ops/w-1");
     await r.seats.reconcile();
     assert.deepEqual(r.names.calls, []);
+    assert.deepEqual(r.unregistered, [], "the name is that seat's: not told");
     assert.deepEqual(r.store.cloudLines.declared(), []);
   });
 

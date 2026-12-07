@@ -188,6 +188,9 @@ describe("seat.unregister on a line on the cloud", () => {
     const lines = {
       isJoined: (line: string) => store?.cloudLines.isJoined(line) ?? false,
       get: (line: string) => store?.cloudLines.get(line) ?? null,
+      lastPullBegun: () => store?.cloudLines.lastPullBegun() ?? 0,
+      pulledSince: (line: string, mark: number) =>
+        store?.cloudLines.pulledSince(line, mark) ?? false,
     };
     const names = new CloudNames({
       lines: lines as never,

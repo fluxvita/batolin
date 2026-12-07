@@ -146,6 +146,11 @@ export class Messaging {
     );
   }
 
+  /** Removes the line's dynamic subscriptions (it is on the cloud now, 5.0). */
+  clearDynamic(line: string): void {
+    this.db.prepare("DELETE FROM subscriptions WHERE line = ? AND static = 0").run(line);
+  }
+
   /**
    * Makes the line's static subscriptions exactly `statics` (4.15 `subscriptions`): new ones
    * added (a dynamic one with the same seat and pattern becomes static), changed ones updated,

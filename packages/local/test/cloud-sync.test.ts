@@ -163,7 +163,7 @@ describe("hello", () => {
   it("paged: the parts put together in order", async (t) => {
     const r = rig(t);
     const names = Array.from({ length: 7 }, (_, i) => nm(`n${i}`));
-    const subscriptions = [{ seat: "a", subject: "t.x", fallback: false }];
+    const subscriptions = [{ seat: "a", subject: "t.x", fallback: false, static: false }];
     r.cloud.lines.set("ops", { version: 2, rules: RULES, names, subscriptions });
     r.cloud.pageSize = 3;
     await r.sync.connected(r.cloud, { lines: ["ops"] });
@@ -184,6 +184,24 @@ describe("hello", () => {
     assert.deepEqual(r.cloud.pulls[1], { lines: ["ops"] }, "from the first page");
     assert.equal(r.cache.get("ops")?.version, 2);
     assert.deepEqual(r.cache.joined(), ["ops"], "gone: not_joined, forgotten");
+  });
+
+  // Fails if a snapshot is not numbered by when its pull began (an answer given after that is
+  // not in it, so what is kept for the answer must stand), or a pull begun later does not count.
+  it("a snapshot counts from when its pull began, not when it lands", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    let mark = -1;
+    r.cloud.during = (n) => {
+      // The cloud answers a change while this pull is on its way.
+      if (n === 1) mark = r.cache.lastPullBegun();
+    };
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.get("ops")?.version, 1);
+    assert.equal(r.cache.pulledSince("ops", mark), false, "begun before the answer");
+    r.cloud.during = () => {};
+    await r.sync.pull("ops");
+    assert.equal(r.cache.pulledSince("ops", mark), true, "begun after it");
   });
 
   // Fails if pages of two versions are put together into one snapshot, or another line's part
@@ -282,6 +300,74 @@ describe("events", () => {
       `${r.cloud.pulls.length}`,
     );
     assert.match(r.logs.join("\n"), /keeps changing/);
+  });
+
+  // Fails if lines newly joined (by hello or lines.changed) are not told, once each, before
+  // they are pulled; or a line already joined is told again.
+  it("lines newly joined: told before they are pulled", async (t) => {
+    const store = open(t);
+    const told: string[][] = [];
+    const sync = new CloudSync({
+      lines: store.cloudLines,
+      log: () => {},
+      joined: (lines) =>
+        told.push([
+          ...lines,
+          `pulled:${store.cloudLines.get(lines[0] as string)?.version ?? "no"}`,
+        ]),
+    });
+    const cloud = new FakeCloud();
+    cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    cloud.lines.set("dev", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await sync.connected(cloud, { lines: ["ops"] });
+    sync.event({ event: "lines.changed", lines: ["ops", "dev"] });
+    await settle();
+    await sync.connected(cloud, { lines: ["ops", "dev"] });
+    assert.deepEqual(told, [
+      ["ops", "pulled:no"],
+      ["dev", "pulled:no"],
+    ]);
+  });
+
+  // Fails if a line joined while connected does not get afterJoin once pulled; or gets it when
+  // the connection went during the pull (the next hello does its steps), or while a hello's
+  // pulls and afterPull are still to come (they do it).
+  it("afterJoin: once pulled; not when the connection went, nor during a hello's steps", async (t) => {
+    const store = open(t);
+    let afterJoins = 0;
+    let release: (() => void) | null = null;
+    const sync = new CloudSync({
+      lines: store.cloudLines,
+      log: () => {},
+      afterJoin: async () => {
+        afterJoins++;
+      },
+      afterPull: () =>
+        new Promise<void>((res) => {
+          release = res;
+        }),
+    });
+    const cloud = new FakeCloud();
+    for (const l of ["ops", "dev", "qa"]) {
+      cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    // During a hello's steps (afterPull not done yet): skipped.
+    const hello = sync.connected(cloud, { lines: [] });
+    await settle();
+    sync.event({ event: "lines.changed", lines: ["ops"] });
+    await settle();
+    assert.equal(afterJoins, 0, "the hello's afterPull does it");
+    (release as unknown as () => void)();
+    await hello;
+    // Connected, the hello's steps done: once the line is pulled.
+    sync.event({ event: "lines.changed", lines: ["ops", "dev"] });
+    await settle();
+    assert.equal(afterJoins, 1);
+    // The connection gone while the line is pulled: not called.
+    cloud.during = () => sync.disconnected();
+    sync.event({ event: "lines.changed", lines: ["ops", "dev", "qa"] });
+    await settle();
+    assert.equal(afterJoins, 1);
   });
 
   // Fails if lines.changed does not pull the lines new to the list and forget the others.
@@ -416,6 +502,10 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
       ["names not names", { names: [42, "x", null] }],
       ["an empty name record", { names: [{}] }],
       ["a subscription not one", { subscriptions: [{ seat: "a" }] }],
+      [
+        "a subscription without static",
+        { subscriptions: [{ seat: "a", subject: "t.x", fallback: false }] },
+      ],
       ["no rules in the first page", { rules: undefined }],
     ];
     for (const [what, over] of bads) {
