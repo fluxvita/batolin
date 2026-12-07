@@ -426,6 +426,23 @@ export class CloudLines {
     }));
   }
 
+  /**
+   * The relay took it: out of the outbox, and what was delivered here of it kept from `at` (it
+   * may come back for its retention from then), together.
+   */
+  outboxTaken(messageId: string, at: number): void {
+    const own = !this.db.isTransaction;
+    if (own) this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.outboxDone(messageId);
+      this.touchDelivered(messageId, null, at);
+      if (own) this.db.exec("COMMIT");
+    } catch (err) {
+      if (own && this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /** The relay answered for it (taken, or refused for good): out of the outbox. */
   outboxDone(messageId: string): void {
     this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?").run(messageId);
@@ -436,6 +453,107 @@ export class CloudLines {
     this.db
       .prepare("UPDATE cloud_outbox SET attempts = ?, next_at = ? WHERE message_id = ?")
       .run(attempts, nextAt, messageId);
+  }
+
+  // ---- what comes down from the relay (5.10 "中继队列" 下行) ----
+
+  /** A delivery made here (or refused, with its reason) for `messageId` to `seat`, or null. */
+  delivered(messageId: string, seat: string): { rejected: string | null } | null {
+    const r = this.db
+      .prepare("SELECT rejected FROM cloud_delivered WHERE message_id = ? AND seat = ?")
+      .get(messageId, seat) as { rejected: string | null } | undefined;
+    return r === undefined ? null : { rejected: r.rejected };
+  }
+
+  /** Records a delivery made here (rejected: refused, with that reason); in the caller's transaction. */
+  markDelivered(
+    messageId: string,
+    seat: string,
+    line: string,
+    at: number,
+    rejected: string | null = null,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO cloud_delivered (message_id, seat, line, at, rejected) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (message_id, seat) DO UPDATE SET rejected = excluded.rejected`,
+      )
+      .run(messageId, seat, line, at, rejected);
+  }
+
+  /**
+   * The record of a delivery (of every seat's, with no seat) seen again at `at`: kept from the
+   * later of then and when it was made, as long as the relay may still send it again.
+   */
+  touchDelivered(messageId: string, seat: string | null, at: number): void {
+    if (seat === null) {
+      this.db
+        .prepare("UPDATE cloud_delivered SET at = max(at, ?) WHERE message_id = ?")
+        .run(at, messageId);
+    } else {
+      this.db
+        .prepare("UPDATE cloud_delivered SET at = max(at, ?) WHERE message_id = ? AND seat = ?")
+        .run(at, messageId, seat);
+    }
+  }
+
+  /**
+   * How long a delivery's record is kept, for `line`: the longer of the dedup window and the
+   * line's retention (5.10), so a message the relay may still send again is known.
+   */
+  deliveredWindow(line: string, dedupMs: number): number {
+    const days = this.get(line)?.retentionDays ?? 14;
+    return Math.max(dedupMs, days * 24 * 60 * 60 * 1000);
+  }
+
+  /** Removes the records of deliveries past their window (deliveredWindow). */
+  pruneDelivered(now: number, dedupMs: number): number {
+    const lines = (
+      this.db.prepare("SELECT DISTINCT line FROM cloud_delivered").all() as { line: string }[]
+    ).map((r) => r.line);
+    let removed = 0;
+    const del = this.db.prepare("DELETE FROM cloud_delivered WHERE line = ? AND at < ?");
+    for (const line of lines) {
+      removed += Number(del.run(line, now - this.deliveredWindow(line, dedupMs)).changes);
+    }
+    removed += Number(
+      this.db
+        .prepare("DELETE FROM cloud_relay_notices WHERE at < ?")
+        .run(now - Math.max(dedupMs, 90 * 24 * 60 * 60 * 1000)).changes,
+    );
+    return removed;
+  }
+
+  /** The relay queue position made durable for `deviceId` (hello's queue), or null. */
+  cursor(deviceId: string): { id: string; seq: number } | null {
+    const r = this.db
+      .prepare("SELECT queue_id, seq FROM cloud_queue_cursor WHERE device_id = ?")
+      .get(deviceId) as { queue_id: string; seq: number } | undefined;
+    return r === undefined ? null : { id: r.queue_id, seq: Number(r.seq) };
+  }
+
+  /** Moves the cursor; in the caller's transaction, with what was made durable up to it. */
+  setCursor(deviceId: string, id: string, seq: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO cloud_queue_cursor (device_id, queue_id, seq) VALUES (?, ?, ?)
+         ON CONFLICT (device_id) DO UPDATE SET queue_id = excluded.queue_id, seq = excluded.seq`,
+      )
+      .run(deviceId, id, seq);
+  }
+
+  /**
+   * Notes that a relay notice (msg.expired, msg.rejected) for `messageId` and `seat` was told;
+   * false if it already was. In the caller's transaction.
+   */
+  noteRelayNotice(kind: string, messageId: string, seat: string, at: number): boolean {
+    const r = this.db
+      .prepare(
+        `INSERT INTO cloud_relay_notices (kind, message_id, seat, at) VALUES (?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(kind, messageId, seat, at);
+    return Number(r.changes) > 0;
   }
 
   /** Forgets `line` (not taken part in any more). */

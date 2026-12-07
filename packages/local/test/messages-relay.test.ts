@@ -190,6 +190,11 @@ describe("msg.publish on a line on the cloud", () => {
       [offline["id"]],
       "kept for the relay",
     );
+    assert.notEqual(
+      s.store.cloudLines.delivered(offline["id"] as string, "dev2"),
+      null,
+      "recorded by (id, seat): the relay sending it back does not deliver it again",
+    );
     // Every recipient here and full: queue_full (4.10); with one on another device too, it is
     // accepted for the relay, the full one reported limited.
     s.pull([{ seat: "dev2", subject: "t.a.>" }], { version: 1, limits: { queue_messages: 1 } });
@@ -284,14 +289,27 @@ describe("msg.publish on a line on the cloud", () => {
         ),
       "a reason of no fixed syntax is unknown",
     );
-    // Out for the relay, then the cache forgotten: told (not_joined).
+    // Out for the relay, then the cache forgotten (this device left the cloud): told so, not
+    // as a refusal; one delivered here too says so.
     s.link.state = "offline";
     const kept = ok(await dev.request("msg.publish", { subject: "seat.far", body: "y" }));
+    const thread = ok(await dev.request("msg.publish", { subject: "t.a.z", body: "z" }));
     s.store.cloudLines.clear();
-    await until(() => notices().length === 2, 10_000);
+    await until(() => notices().length === 3, 10_000);
     assert.match(
       notices()[1] ?? "",
-      new RegExp(`message ${kept["id"]} was refused \\(not_joined\\)`),
+      new RegExp(`message ${kept["id"]} was not sent: this device left the cloud`),
+    );
+    // A not_sent run log entry, left_cloud (4.14 as of !247): not a refusal by the relay.
+    const entry = s.store
+      .events()
+      .find((e) => e.message_id === kept["id"] && e.type !== "accepted");
+    assert.deepEqual([entry?.type, entry?.reason], ["not_sent", "left_cloud"]);
+    assert.match(
+      notices()[2] ?? "",
+      new RegExp(
+        `message ${thread["id"]} was delivered to the subscribers here, but not sent to other devices`,
+      ),
     );
   });
 

@@ -24,6 +24,7 @@ const ORIGIN = "https://batolin.example.com";
 /** A cloud with lines, answering sync.pull, name.register and sub.add / sub.remove. */
 function fakeCloud(device: () => string) {
   const ops: string[] = [];
+  let refuseReady = false;
   const names = new Map<string, { name: string; device: string; holder: number }[]>();
   const subs = new Map<string, { seat: string; subject: string; fallback: boolean }[]>();
   const lineOf = (line: string) => {
@@ -56,6 +57,9 @@ function fakeCloud(device: () => string) {
       names.get(line)?.push({ name: p["name"] as string, device: device(), holder: 1 });
       return { id: "1", ok: true, result: { holder: 1 } };
     }
+    if (op === "sync.ready" && refuseReady) {
+      return { id: "1", ok: false, error: { code: "internal", message: "no" } };
+    }
     if (op === "sub.add") {
       subs.get(line)?.push({
         seat: p["seat"] as string,
@@ -66,7 +70,15 @@ function fakeCloud(device: () => string) {
     }
     return { id: "1", ok: true, result: {} };
   };
-  return { ops, names, subs, request };
+  return {
+    ops,
+    names,
+    subs,
+    request,
+    refuseReady: (v: boolean) => {
+      refuseReady = v;
+    },
+  };
 }
 
 async function serve(
@@ -93,14 +105,20 @@ async function serve(
   writeCloudFile(sb.home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
   const cloud = fakeCloud(() => key.thumbprint);
   let handlers: readonly CloudHandler[] | null = null;
+  let params: LinkParams | null = null;
+  const reconnects: number[] = [];
   const makeLink = (p: LinkParams): Link => {
     handlers = p.handlers ?? [];
+    params = p;
     return {
       state: "connected",
       start() {},
       stop() {},
       wake() {},
       connectNow() {},
+      reconnectLater(_why: string, afterMs: number) {
+        reconnects.push(afterMs);
+      },
       request: cloud.request,
       skew: () => null,
     } as unknown as Link;
@@ -129,13 +147,17 @@ async function serve(
     hello,
     event: (f: Record<string, unknown>) => dispatchEvent(all(), f, () => {}),
     subs: (parts as unknown as ReturnType<typeof localParts>).cloudSubs,
+    device: key.thumbprint,
+    reconnects: () => reconnects,
+    /** The relay queue position the connection's hello carries. */
+    queue: () => (params as unknown as LinkParams).queue?.() ?? null,
   };
 }
 
 describe("after hello", () => {
   // Fails if the steps do not come in 5.10's order: the pulls, then the declared seats (step
-  // 3), then the subscription changes queued (step 4).
-  it("pulls, then names (step 3), then queued subscriptions (step 4)", async (t) => {
+  // 3), then the subscription changes queued (step 4), then sync.ready (step 5).
+  it("pulls, names (step 3), queued subscriptions (step 4), sync.ready (step 5)", async (t) => {
     const s = await serve(t, { declared: ["w-1"] });
     s.store.cloudLines.setJoined(["ops"]);
     s.store.cloudLines.enqueue("ops", {
@@ -145,10 +167,10 @@ describe("after hello", () => {
       fallback: false,
     });
     await s.hello(["ops"]);
-    await until(() => s.cloud.ops.some((o) => o.startsWith("sub.add")), 10_000);
+    await until(() => s.cloud.ops.some((o) => o.startsWith("sync.ready")), 10_000);
     assert.deepEqual(
-      s.cloud.ops.filter((o) => !o.startsWith("notice")),
-      ["sync.pull ops", "name.register ops", "sub.add ops t.a.>"],
+      s.cloud.ops.filter((o) => !o.startsWith("notice") && !o.startsWith("status.report")),
+      ["sync.pull ops", "name.register ops", "sub.add ops t.a.>", "sync.ready undefined"],
     );
   });
 
@@ -225,5 +247,36 @@ describe("a declared seat unregistered", () => {
     });
     await until(() => s.cloud.ops.includes("name.unregister ops"), 10_000);
     await until(() => s.store.cloudLines.queued().length === 0, 10_000);
+  });
+});
+
+describe("the relay queue position", () => {
+  // Fails if hello does not carry where the relay's queue was made durable to (5.10 hello
+  // queue), for this device.
+  it("hello carries the cursor made durable", async (t) => {
+    const s = await serve(t, {});
+    assert.equal(s.queue(), null, "none yet: from the start");
+    s.store.transaction(() => s.store.cloudLines.setCursor(s.device, "q7", 12));
+    assert.deepEqual(s.queue(), { id: "q7", seq: 12 });
+  });
+});
+
+describe("sync.ready refused", () => {
+  // Fails if a sync.ready the cloud refuses goes unheard (the ready hooks then never run on
+  // this connection): it is taken as the connection failing, made again later, later each
+  // time in a row (a cloud that never takes it is not looped on), and afresh once it is taken.
+  it("taken as the connection failing: made again later, later each time", async (t) => {
+    const s = await serve(t, {});
+    s.cloud.refuseReady(true);
+    await s.hello([]);
+    await s.hello([]);
+    await until(() => s.reconnects().length === 2, 10_000);
+    assert.deepEqual(s.reconnects(), [5_000, 10_000]);
+    s.cloud.refuseReady(false);
+    await s.hello([]);
+    s.cloud.refuseReady(true);
+    await s.hello([]);
+    await until(() => s.reconnects().length === 3, 10_000);
+    assert.equal(s.reconnects()[2], 5_000, "afresh after one taken");
   });
 });

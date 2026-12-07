@@ -34,7 +34,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export type OutboxOutcome =
   | { kind: "limited"; message: StoredMessage; seats: string[] }
   | { kind: "rejected"; message: StoredMessage; reason: string }
-  | { kind: "expired"; message: StoredMessage };
+  | { kind: "expired"; message: StoredMessage }
+  /** Taken out unsent: this device left the cloud (or the cache became another's). */
+  | { kind: "left"; message: StoredMessage };
 
 export interface OutboxTimers {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -47,7 +49,7 @@ const REAL_TIMERS: OutboxTimers = {
 };
 
 export interface CloudOutboxOptions {
-  lines: Pick<CloudLines, "outbox" | "outboxDone" | "outboxLater" | "get">;
+  lines: Pick<CloudLines, "outbox" | "outboxDone" | "outboxTaken" | "outboxLater" | "get">;
   /** The stored message (Store.getMessage). */
   message(id: string): StoredMessage | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
@@ -164,8 +166,11 @@ export class CloudOutbox {
         this.o.lines.outboxLater(item.messageId, attempts, this.now() + delay);
         continue;
       }
-      this.o.lines.outboxDone(item.messageId);
       const result = (reply["result"] ?? {}) as Record<string, unknown>;
+      if (result["accepted"] === false) this.o.lines.outboxDone(item.messageId);
+      // Taken by the relay now: out, and what was delivered here of it kept from now on, as
+      // long as the relay may send it back (one transaction).
+      else this.o.lines.outboxTaken(item.messageId, this.now());
       if (result["accepted"] === false) {
         const reason = typeof result["reason"] === "string" ? result["reason"] : "unknown";
         this.o.log(`cloud: the relay refused message ${item.messageId}: ${reason}`);

@@ -423,6 +423,8 @@ export class Store {
     const events = Number(this.stmt["pruneEvents"]?.run(eventsBefore).changes ?? 0);
     // The usage limits look back a day at most (4.10).
     const wakes = this.usage.prune(new Date(now - WAKES_KEPT_MS).toISOString());
+    // What came down from the relay: kept for the longer of the window and the retention.
+    this.cloudLines.pruneDelivered(now, dedupMs);
     return { dedup, ids, events, wakes };
   }
 

@@ -419,11 +419,30 @@ const RELAY_SEND_EXPIRY = `
   CREATE INDEX sends_by_expiry ON sends (expires_at);
 `;
 
+/**
+ * A source's messages by their dedup_key (4.6, 5.10 msg.send `duplicate`): another message from
+ * the same source with the same (line, subject, dedup_key) within the line's retention is a
+ * duplicate, kept as long as the first one's send record.
+ */
+const RELAY_SOURCE_DEDUP = `
+  CREATE TABLE source_dedup (
+    line       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    dedup_key  TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (line, source, subject, dedup_key)
+  ) STRICT;
+  CREATE INDEX source_dedup_by_expiry ON source_dedup (expires_at);
+`;
+
 export const RELAY_MIGRATIONS: readonly string[] = [
   CREATED,
   RELAY_QUEUES,
   RELAY_PUSHED,
   RELAY_SEND_EXPIRY,
+  RELAY_SOURCE_DEDUP,
 ];
 
 export interface CloudStores {

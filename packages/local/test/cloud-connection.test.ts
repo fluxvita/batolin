@@ -369,6 +369,32 @@ describe("refusals", () => {
   });
 });
 
+describe("reconnectLater", () => {
+  // Fails if something failing on the connection (a relay item, sync.ready) makes it again at
+  // once (connectNow) rather than after the given wait at the least; or a stopped connection is
+  // made again.
+  it("dropped, made again after the wait at the least; not when stopped", async () => {
+    const r = rig();
+    r.conn.start();
+    await r.up();
+    r.conn.reconnectLater("an item keeps failing", 30_000);
+    assert.equal(r.conn.state, "offline");
+    r.c.advance(29_000);
+    await flush();
+    assert.equal(r.dialled.length, 1, "not before the wait");
+    r.c.advance(BACKOFF_MAX_MS);
+    await r.up();
+    assert.equal(r.dialled.length, 2);
+    assert.equal(r.conn.state, "connected");
+    (r.sockets.at(-1) as FakeSocket).end("replaced");
+    await flush();
+    r.conn.reconnectLater("again", 1_000);
+    r.c.advance(BACKOFF_MAX_MS);
+    await flush();
+    assert.equal(r.conn.state, "replaced", "stopped: left alone");
+  });
+});
+
 describe("the cloud ends the connection", () => {
   // Fails if replaced reconnects by itself (waking up included), or connectNow() does not
   // connect again (5.10: only `batolin device connect` or the next start).

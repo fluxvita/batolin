@@ -302,12 +302,22 @@ export class Messages {
       const why = reports.map((r) => `${r.seat} (${r.limited_by})`).join(", ");
       throw new ProtocolError("queue_full", `every recipient's queue is full: ${why}`);
     }
-    // Out for the relay with it, all or nothing (5.3: kept here until the relay answers).
+    // Out for the relay with it, all or nothing (5.3: kept here until the relay answers); the
+    // deliveries made here recorded by (id, seat), so the relay sending it back to this device
+    // does not deliver them twice (5.10).
     const accepted = store.accept(
       message,
       deliveries,
       limited,
-      relayed ? () => store.cloudLines.outboxAdd(message.id, line, message.ts) : undefined,
+      relayed
+        ? () => {
+            store.cloudLines.outboxAdd(message.id, line, message.ts);
+            // Kept from now; moved on when the relay takes it (it may be much later).
+            const at = this.now();
+            for (const d of deliveries)
+              store.cloudLines.markDelivered(message.id, d.seat, line, at);
+          }
+        : undefined,
     );
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
@@ -757,6 +767,171 @@ export class Messages {
   }
 
   /**
+   * A message the relay delivers to seats of this device (5.10 msg.deliver, 5.3): each seat
+   * judged again here. A seat it was already delivered to (by (id, seat), however that was,
+   * within the longer of the dedup window and the line's retention) is skipped, or, refused
+   * before, refused again. Otherwise refused (5.3 as of !242) when this device does not hold the
+   * seat or has no such seat, or the rules here do not let it receive the subject or the sender
+   * send it (not_allowed); when the relay accepted it longer ago than that window (expired); or
+   * when its queue is full (queue_full, 4.10). The others are delivered, with their records, in one
+   * transaction with `also` (the queue cursor, when nothing is refused). Returns the refused,
+   * for msg.reject; the caller records them (markRefused) once the relay has them.
+   */
+  receiveRelayed(
+    message: StoredMessage,
+    to: readonly string[],
+    acceptedAt: number,
+    holds: (seat: string) => boolean,
+    /** In the transaction of what is delivered, with the seats refused (none: all done). */
+    also?: (refused: readonly { seat: string; reason: string }[]) => void,
+  ): { seat: string; reason: string }[] {
+    const store = this.o.store;
+    const line = message.line;
+    const refused: { seat: string; reason: string }[] = [];
+    const rules = this.o.rules.rules(line).rules;
+    const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
+    const sender: Sender =
+      message.from.kind === "system" ? "system" : `${message.from.kind}:${message.from.name}`;
+    const deliveries: NewDelivery[] = [];
+    const records: string[] = [];
+    if (rules !== null) this.sync(line);
+    for (const seat of new Set(to)) {
+      const before = store.cloudLines.delivered(message.id, seat);
+      if (before !== null) {
+        // Seen again: kept as long as the relay may still send it again (from this send).
+        store.cloudLines.touchDelivered(message.id, seat, Math.max(acceptedAt, this.now()));
+        if (before.rejected !== null) refused.push({ seat, reason: before.rejected });
+        continue;
+      }
+      // Delivered here before the records were kept (from a version without them).
+      if (store.messaging.delivery(message.id, seat) !== null) continue;
+      const reason = this.refusal(message, seat, acceptedAt, window, holds, rules, sender);
+      if (reason !== null) {
+        refused.push({ seat, reason });
+        continue;
+      }
+      const top = ceiling(rules as Rules, seat, message.subject, {
+        deliver: message.deliver as DeliveryMode,
+        origin: message.origin as "session" | "external",
+        capSet: store.messaging.caps(line, seat),
+      });
+      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
+      records.push(seat);
+    }
+    store.transaction(() => {
+      if (deliveries.length > 0) {
+        if (store.getMessage(message.id) === null) {
+          store.acceptInTransaction(message, deliveries);
+        } else {
+          store.messaging.insertDeliveries(message.id, line, deliveries);
+        }
+        for (const seat of records)
+          store.cloudLines.markDelivered(message.id, seat, line, acceptedAt);
+      }
+      also?.(refused);
+    });
+    if (deliveries.length > 0) this.onQueued(line, records);
+    return refused;
+  }
+
+  /** Refused deliveries the relay has been told of (msg.reject answered): recorded. */
+  markRefused(
+    message: { id: string; line: string },
+    refused: readonly { seat: string; reason: string }[],
+    acceptedAt: number,
+    also?: () => void,
+  ): void {
+    const store = this.o.store;
+    store.transaction(() => {
+      for (const r of refused) {
+        store.cloudLines.markDelivered(message.id, r.seat, message.line, acceptedAt, r.reason);
+      }
+      also?.();
+    });
+  }
+
+  /** Why `seat` here may not have `message` from the relay (5.3, 4.6, 4.10), or null. */
+  private refusal(
+    message: StoredMessage,
+    seat: string,
+    acceptedAt: number,
+    window: number,
+    holds: (seat: string) => boolean,
+    rules: Rules | null,
+    sender: Sender,
+  ): string | null {
+    if (!holds(seat)) return "not_allowed";
+    if (!this.seatExists(message.line, seat)) return "not_allowed";
+    // The rules here, as the device's own check (5.3): no rules (invalid, not pulled) refuse.
+    if (rules === null || !mayReceive(rules, seat, message.subject)) return "not_allowed";
+    if (!senderMay(rules, message)) return "not_allowed";
+    if (this.now() - acceptedAt > window) return "expired";
+    if (this.queueFull(message.line, seat, sender, rules) !== null) return "queue_full";
+    return null;
+  }
+
+  /**
+   * The relay says what became of a message this device sent (5.10 msg.expired, msg.rejected):
+   * a run log entry, and a notice to the sending seat (4.6 as of !233). `seats` are those not
+   * told before (the caller deduplicates by kind, id and seat). Written inside the caller's
+   * transaction (with what it notes as told and its cursor, so none is lost); the seats to
+   * wake are returned, for wake() after the commit.
+   */
+  relayReport(
+    kind: "expired" | "rejected",
+    messageId: string,
+    seats: readonly string[],
+    reason: string | null,
+  ): { line: string; seats: string[] } | null {
+    const m = this.o.store.getMessage(messageId);
+    const ts = new Date(this.now()).toISOString();
+    const named = seats.filter((s) => isName(s));
+    const code = reason !== null && /^[a-z][a-z_]*$/.test(reason) ? reason : "unknown";
+    // An expiry naming no seats: one entry, and a notice without them.
+    const entries = kind === "expired" && named.length === 0 ? [null] : named;
+    for (const seat of entries) {
+      this.o.store.appendEvent({
+        ts,
+        type: kind === "expired" ? "expired" : "rejected",
+        ...(m === null ? {} : { line: m.line, subject: m.subject, from: m.from }),
+        ...(seat === null ? {} : { seat }),
+        message_id: messageId,
+        reason:
+          kind === "expired"
+            ? "the relay's retention passed before it was delivered"
+            : `the receiving device refused it: ${code}`,
+      });
+    }
+    if (m === null || m.from.kind !== "seat") return null;
+    const sender = m.from.name;
+    if (kind === "expired") {
+      this.noticeInTransaction(m.line, {
+        kind: "expired",
+        seat: sender,
+        id: m.id,
+        ...(named.length === 0 ? {} : { seats: named }),
+      });
+    } else {
+      for (const recipient of named) {
+        this.noticeInTransaction(m.line, {
+          kind: "message_rejected",
+          seat: sender,
+          id: m.id,
+          reason: code,
+          recipient,
+        });
+      }
+      if (named.length === 0) return null;
+    }
+    return { line: m.line, seats: [sender] };
+  }
+
+  /** Seats given notices inside a transaction, once it is committed (relayReport). */
+  wake(line: string, seats: readonly string[]): void {
+    if (seats.length > 0) this.onQueued(line, seats);
+  }
+
+  /**
    * What became of a message the relay was to deliver (5.10 msg.send's answer, or its line's
    * retention past before it was sent): a run log entry, and a notice to the sender when it is
    * a seat (4.6 as of !233).
@@ -788,6 +963,22 @@ export class Messages {
           reason,
           ...(here ? { here } : {}),
         });
+      }
+      return;
+    }
+    if (o.kind === "left") {
+      // Not sent: the relay never saw it (4.14, 4.15 as of !247).
+      this.record({
+        ts,
+        type: "not_sent",
+        line: m.line,
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        reason: "left_cloud",
+      });
+      if (seat !== null) {
+        this.sendNotice(m.line, rules, { kind: "not_sent", seat, id: m.id, local: here });
       }
       return;
     }
@@ -888,6 +1079,13 @@ export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): 
  * longer allow are dropped): its subscribe lists still allow the subject and do not deny it.
  * Its own inbox and notices always pass.
  */
+/** Whether the rules here let the sender publish the message's subject (5.3 as of !242). */
+function senderMay(rules: Rules, message: StoredMessage): boolean {
+  const f = message.from;
+  if (f.kind === "system") return false;
+  return mayPublishByRules(rules, { kind: f.kind, name: f.name }, message.subject).ok;
+}
+
 function mayReceive(rules: Rules, seat: string, subject: string): boolean {
   // A seat's own inbox and notices pass both checks (4.3: they bypass the lists).
   return deliverable(rules, seat, subject) && maySubscribeByRules(rules, seat, subject).ok;

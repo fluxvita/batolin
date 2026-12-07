@@ -475,6 +475,14 @@ describe("system notices (4.6)", () => {
       notice({ kind: "expired", seat: "dev", id: ID1, seats: ["qa"] }).body,
       /dropped \(not delivered to qa\)/,
     );
+    assert.match(
+      notice({ kind: "not_sent", seat: "dev", id: ID1, local: false }).body,
+      /was not sent: this device left the cloud/,
+    );
+    assert.match(
+      notice({ kind: "not_sent", seat: "dev", id: ID1, local: true }).body,
+      /delivered to the subscribers here, but not sent to other devices/,
+    );
     const rejected = notice({
       kind: "subscription_rejected",
       seat: "dev",

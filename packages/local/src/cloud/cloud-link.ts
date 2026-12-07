@@ -62,6 +62,8 @@ export interface Link {
   wake(): void;
   /** device.connect: again at once, also out of the stopped states. */
   connectNow(): void;
+  /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
+  reconnectLater?(why: string, afterMs: number): void;
   /**
    * A request on the connection (CloudConnection.request): ConnectionLost when not connected.
    * `named` is told the request's id just before it is sent.
@@ -98,6 +100,8 @@ export interface LinkParams {
   log(line: string): void;
   /** Given each connection's hello, events and states, in order (CloudHandler). */
   handlers?: readonly CloudHandler[];
+  /** The relay queue position made durable, for hello's `queue` (5.10); null: from the start. */
+  queue?: () => { id: string; seq: number } | null;
 }
 
 export interface CloudLinkOptions {
@@ -122,6 +126,8 @@ export interface CloudLinkOptions {
   cache?: Pick<CloudSync, "clear" | "claim">;
   /** Called at each look while connected (the declared seats, reconciled when they change). */
   onConnectedLook?: () => void;
+  /** The relay queue position made durable for this device (hello's `queue`, 5.10). */
+  queue?: (deviceId: string) => { id: string; seq: number } | null;
 }
 
 /**
@@ -147,8 +153,8 @@ export function realLink(
     renew: () => tokens.renew(),
     dial,
     ...(connect === undefined ? {} : { connect }),
-    // The relay queue's position comes with the step that keeps it.
-    queue: () => null,
+    // Where the relay's queue was made durable to (5.10 hello `queue`).
+    queue: () => p.queue?.() ?? null,
     onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),
     onEvent: (f) => dispatchEvent(handlers, f, p.log),
     onState: (state) => {
@@ -366,6 +372,14 @@ export class CloudLink {
     };
   }
 
+  /**
+   * Something keeps failing on the connection (a relay item, sync.ready): it is made again
+   * after `afterMs` at the least, backing off, not at once.
+   */
+  reconnectLater(why: string, afterMs: number): void {
+    this.current?.link.reconnectLater?.(why, afterMs);
+  }
+
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null {
     return this.current?.file.device_id ?? null;
@@ -493,6 +507,11 @@ export class CloudLink {
       log: this.o.log,
       // The streams first: an event with a stream is never another handler's.
       handlers: [this.streams, ...(this.o.handlers ?? [])],
+      ...(this.o.queue === undefined
+        ? {}
+        : {
+            queue: () => this.o.queue?.(wanted.file.device_id) ?? null,
+          }),
     });
     this.current = { file: wanted.file, link };
     this.o.log(`cloud: joined to ${wanted.file.origin} as ${wanted.file.device_id}; connecting`);

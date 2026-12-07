@@ -11,7 +11,12 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { type MessageFields, messageFields } from "@batolin/protocol/message.ts";
+import {
+  instanceHolder,
+  isRfc3339,
+  type Envelope as ProtocolEnvelope,
+  parseEnvelope,
+} from "@batolin/protocol/message.ts";
 import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
 import {
   deliverable,
@@ -44,18 +49,11 @@ export type SendRefusal =
 
 /** A `msg.send` reply (5.10). A temporary failure is thrown instead (an `ok: false` reply). */
 export type SendResult =
-  | { accepted: true; limited?: string[] }
+  | { accepted: true; limited?: string[]; duplicate?: true }
   | { accepted: false; reason: SendRefusal; message?: string };
 
 /** The envelope as the relay passes it on: only the fields 4.14 defines (5.10). */
-export interface Envelope extends MessageFields {
-  id: string;
-  line: string;
-  ts: string;
-  from: { kind: "seat"; name: string; instance: string } | { kind: "source"; name: string };
-  origin: "session" | "external";
-  sig: string | null;
-}
+export type Envelope = ProtocolEnvelope;
 
 /** A `msg.deliver` item's payload: the envelope and the seats on that device it is for. */
 export interface DeliverPayload {
@@ -160,11 +158,6 @@ export const INFLIGHT = 256;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A line's retention when the line is no longer there to ask (5.3: 14 days). */
 const DEFAULT_RETENTION_DAYS = 14;
-/** An instance is `<holder>.<local sequence>` (4.14, 5.4). */
-const INSTANCE = /^([1-9]\d*)\.(\d+)$/;
-/** An RFC 3339 date and time. */
-const RFC3339 =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 const ENCODER = new TextEncoder();
 const byteSize = (value: unknown) => ENCODER.encode(JSON.stringify(value)).length;
@@ -232,13 +225,6 @@ export class Relay {
         return;
       }
       const at = this.now();
-      try {
-        const env = envelopeOf(p, id);
-        result = this.accept(c, env, at);
-      } catch (err) {
-        if (!(err instanceof Refused)) throw err;
-        result = refusal(err.reason, err.message);
-      }
       const line = typeof p["line"] === "string" ? p["line"] : "";
       // Kept for the line's retention as it is now (5.10), from the later of when the relay
       // took it and the time the device gave it, so that a retry within that is still known.
@@ -246,22 +232,50 @@ export class Relay {
         (isName(line) ? this.view.snapshot(line)?.retention_days : undefined) ??
         DEFAULT_RETENTION_DAYS;
       const ts = typeof p["ts"] === "string" && isRfc3339(p["ts"]) ? Date.parse(p["ts"]) : at;
+      const expires = iso(Math.max(at, ts) + days * DAY_MS);
+      try {
+        const env = envelopeOf(p);
+        result = this.accept(c, env, at);
+        if (result.accepted && result.duplicate !== true) this.noteSource(env, expires);
+      } catch (err) {
+        if (!(err instanceof Refused)) throw err;
+        result = refusal(err.reason, err.message);
+      }
       this.db
         .prepare(
           `INSERT INTO sends (sender_device, id, line, result, accepted_at, expires_at)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(
-          c.device,
-          id,
-          line,
-          JSON.stringify(result),
-          iso(at),
-          iso(Math.max(at, ts) + days * DAY_MS),
-        );
+        .run(c.device, id, line, JSON.stringify(result), iso(at), expires);
     });
     this.pumpTouched();
     return result;
+  }
+
+  /** The first message from the source with the envelope's dedup_key, still kept, or null. */
+  private sourceDuplicate(env: Envelope, at: number): string | null {
+    if (env.from.kind !== "source" || typeof env.dedup_key !== "string") return null;
+    const r = this.db
+      .prepare(
+        `SELECT message_id FROM source_dedup
+         WHERE line = ? AND source = ? AND subject = ? AND dedup_key = ? AND expires_at > ?`,
+      )
+      .get(env.line, env.from.name, env.subject, env.dedup_key, iso(at)) as
+      | { message_id: string }
+      | undefined;
+    return r?.message_id ?? null;
+  }
+
+  /** A source's message accepted: its dedup_key kept until `expires` (inside the transaction). */
+  private noteSource(env: Envelope, expires: string): void {
+    if (env.from.kind !== "source" || typeof env.dedup_key !== "string") return;
+    this.db
+      .prepare(
+        `INSERT INTO source_dedup (line, source, subject, dedup_key, message_id, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET message_id = excluded.message_id, expires_at = excluded.expires_at`,
+      )
+      .run(env.line, env.from.name, env.subject, env.dedup_key, env.id, expires);
   }
 
   /** The checks after the envelope's, and the queueing (inside the transaction). */
@@ -278,7 +292,7 @@ export class Relay {
       throw new Refused("not_owner", `${env.from.name} is not this device's ${env.from.kind}`);
     }
     if (env.from.kind === "seat") {
-      const holder = Number((INSTANCE.exec(env.from.instance) as RegExpExecArray)[1]);
+      const holder = instanceHolder(env.from.instance) as number;
       if (holder !== own.holder) {
         throw new Refused("stale_holder", `holder ${holder} is not the current ${own.holder}`);
       }
@@ -290,6 +304,9 @@ export class Relay {
     );
     if (!verdict.ok) throw new Refused("not_allowed", verdict.reason);
     const seats = this.recipients(c, snap, env);
+    // 4.6 (after the rules and the recipient's name, 4.15's order): a source's dedup_key seen
+    // within the retention is taken as accepted and goes nowhere again.
+    if (this.sourceDuplicate(env, at) !== null) return { accepted: true, duplicate: true };
     const bytes = byteSize(env);
     // The sender as the queue limits count it: this holder of the name, so that a later holder
     // does not start with an earlier one's share.
@@ -612,6 +629,7 @@ export class Relay {
         });
       }
       this.db.prepare("DELETE FROM sends WHERE expires_at <= ?").run(iso(at));
+      this.db.prepare("DELETE FROM source_dedup WHERE expires_at <= ?").run(iso(at));
       this.db.prepare("DELETE FROM rejects WHERE message_id NOT IN (SELECT id FROM sends)").run();
     });
     this.pumpTouched();
@@ -893,38 +911,9 @@ export class Relay {
  * 4.14 (`messageFields`), `sig`. Not `$sys.` subjects, not `system`, `origin` matching
  * `from.kind`. `redelivered` is the relay's own (5.4) and not taken; unknown keys are dropped.
  */
-function envelopeOf(p: Record<string, unknown>, id: string): Envelope {
-  const bad = (m: string) => new Refused("bad_request", m);
-  const line = p["line"];
-  if (!isName(line)) throw bad("line must be a name");
-  const ts = p["ts"];
-  if (typeof ts !== "string" || !isRfc3339(ts)) {
-    throw bad("ts must be an RFC 3339 time");
-  }
-  const f = p["from"];
-  if (typeof f !== "object" || f === null || Array.isArray(f)) throw bad("from must be an object");
-  const fr = f as Record<string, unknown>;
-  const kind = fr["kind"];
-  if (kind !== "seat" && kind !== "source") throw bad("from.kind must be seat or source");
-  const name = fr["name"];
-  if (!isName(name)) throw bad("from.name must be a name");
-  const origin = kind === "seat" ? "session" : "external";
-  if (p["origin"] !== origin) throw bad(`origin must be ${origin} for a ${kind}`);
-  let from: Envelope["from"];
-  if (kind === "seat") {
-    const instance = fr["instance"];
-    if (typeof instance !== "string" || !INSTANCE.test(instance)) {
-      throw bad("from.instance must be <holder>.<sequence>");
-    }
-    from = { kind, name, instance };
-  } else {
-    from = { kind, name };
-  }
-  const sig = p["sig"] ?? null;
-  if (sig !== null && typeof sig !== "string") throw bad("sig must be a string or null");
-  let fields: MessageFields;
+function envelopeOf(p: Record<string, unknown>): Envelope {
   try {
-    fields = messageFields(p, kind);
+    return parseEnvelope(p);
   } catch (err) {
     if (!(err instanceof ProtocolError)) throw err;
     throw new Refused(
@@ -932,23 +921,6 @@ function envelopeOf(p: Record<string, unknown>, id: string): Envelope {
       err.message,
     );
   }
-  return { id, line, ts, from, origin, ...fields, sig };
-}
-
-/** An RFC 3339 date and time whose date and time exist (no February 30th, no hour 24). */
-function isRfc3339(text: string): boolean {
-  const m = RFC3339.exec(text);
-  if (m === null) return false;
-  const [y, mo, d, h, mi, s] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number) as number[];
-  const t = new Date(Date.UTC(y as number, (mo as number) - 1, d, h, mi, s));
-  return (
-    t.getUTCFullYear() === y &&
-    t.getUTCMonth() === (mo as number) - 1 &&
-    t.getUTCDate() === d &&
-    t.getUTCHours() === h &&
-    t.getUTCMinutes() === mi &&
-    t.getUTCSeconds() === s
-  );
 }
 
 function refusal(reason: SendRefusal, message: string): SendResult {

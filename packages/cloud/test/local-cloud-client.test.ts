@@ -15,8 +15,10 @@ import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
 import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
 import { DeclaredSeats } from "@batolin/local/src/cloud/declared.ts";
+import { CloudInbox } from "@batolin/local/src/cloud/inbox.ts";
 import { CloudNames } from "@batolin/local/src/cloud/names.ts";
 import { makeNoticeKeeper } from "@batolin/local/src/cloud/notices.ts";
+import { CloudOutbox } from "@batolin/local/src/cloud/outbox.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { RemoteFollows } from "@batolin/local/src/cloud/remote-follow.ts";
 import { CloudSubs } from "@batolin/local/src/cloud/subscriptions.ts";
@@ -895,4 +897,182 @@ test("$sys.seat of a remote seat: the current value, then its change, to a seat 
   assert.equal((await report("idle"))["ok"], true);
   await until(() => notices().length === 2);
   assert.match(notices()[1] ?? "", /idle/, "then its change");
+});
+
+// Fails if, with the real cloud, a message one device puts out for the relay does not reach
+// the other device's inbox once it has sent sync.ready (and not before), or the relay keeps
+// the item once that device has made it durable and acknowledged it.
+test("a message up from one device, down to another after sync.ready, acknowledged", async (t) => {
+  const r = await rig(t);
+  const b = makeKey();
+  r.cloud.stores.control
+    .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+    .run(b.thumbprint, r.user, "desk", new Date().toISOString());
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  r.cloud.control.setDeviceLines(b.thumbprint, ["ops"]);
+  r.cloud.control.nameRegister(
+    { device: r.key.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "aseat" },
+  );
+  r.cloud.control.nameRegister(
+    { device: b.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "bseat" },
+  );
+  /** A device's home, store and link, with what hangs on it. */
+  const device = (
+    key: DeviceKey,
+    name: string,
+    handlers: (store: Store) => { sync: CloudSync; extra: unknown[] },
+  ) => {
+    const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    chmodSync(home, 0o700);
+    writeFileSync(join(home, "device-key.json"), `${JSON.stringify(key.jwk)}\n`, { mode: 0o600 });
+    writeCloudFile(home, { origin: ORIGIN, device_id: key.thumbprint, device_name: name });
+    const store = Store.open(join(home, "local.db"));
+    t.after(() => store.close());
+    const h = handlers(store);
+    let link: CloudLink | null = null;
+    link = new CloudLink({
+      home,
+      version: "0.0.0-test",
+      log: () => {},
+      checkMs: 50,
+      cache: h.sync,
+      handlers: [h.sync, ...(h.extra as never[])],
+      queue: (id) => store.cloudLines.cursor(id),
+      makeLink: (p) =>
+        realLink(p, {
+          connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+          fetch: (input, init) =>
+            fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+        }),
+    });
+    t.after(() => link?.stop());
+    return { store, link };
+  };
+  // Device B: its inbox, taking what comes down once sync.ready is sent.
+  const got: { id: string; to: readonly string[] }[] = [];
+  let ready = false;
+  let bLink: CloudLink | null = null;
+  const bDevice = device(b, "desk", (store) => {
+    const sync = new CloudSync({
+      lines: store.cloudLines,
+      log: () => {},
+      ready: async (port) => {
+        // The relay starts pushing as it takes sync.ready, before its reply comes.
+        ready = true;
+        return (await port.request("sync.ready", {}))["ok"] === true;
+      },
+    });
+    const inbox = new CloudInbox({
+      lines: store.cloudLines,
+      deviceId: () => b.thumbprint,
+      request: (op, params) => (bLink as CloudLink).request(op, params),
+      ensureVersion: (line, version) => sync.ensureVersion(line, version),
+      holds: () => true,
+      transaction: (fn) => store.transaction(fn),
+      reconnect: () => void bLink?.connect(),
+      log: () => {},
+    });
+    inbox.messages = {
+      receiveRelayed: (message, to, _at, _holds, also) => {
+        assert.ok(ready, "nothing comes down before sync.ready is sent");
+        got.push({ id: message.id, to });
+        store.transaction(() => also([]));
+        return [];
+      },
+      markRefused: () => {},
+      relayReport: () => null,
+      wake: () => {},
+    };
+    return { sync, extra: [inbox] };
+  });
+  bLink = bDevice.link;
+  // Device A: its outbox, the message accepted there.
+  let outbox: CloudOutbox | null = null;
+  const aDevice = device(r.key, "laptop", (store) => ({
+    sync: new CloudSync({ lines: store.cloudLines, log: () => {} }),
+    extra: [],
+  }));
+  outbox = new CloudOutbox({
+    lines: aDevice.store.cloudLines,
+    message: (id) => aDevice.store.getMessage(id),
+    request: (op, params) => aDevice.link.request(op, params),
+    connected: () => aDevice.link.status().state === "connected",
+    log: () => {},
+  });
+  // Connected first: claiming the cache for this cloud forgets what it held for another.
+  aDevice.link.start();
+  await until(() => aDevice.link.status().state === "connected");
+  const id = "01JGCR0SS000000000000000AA";
+  const ts = new Date().toISOString();
+  aDevice.store.accept(
+    {
+      id,
+      line: "ops",
+      ts,
+      subject: "seat.bseat",
+      from: { kind: "seat", name: "aseat", instance: "1.1" },
+      origin: "session",
+      deliver: "turn",
+      reply_to: null,
+      refs: [],
+      body: "hello b",
+      sig: null,
+    },
+    [],
+    [],
+    () => aDevice.store.cloudLines.outboxAdd(id, "ops", ts),
+  );
+  // Step 6 on A's connection (its ready hook): the outbox sends its backlog.
+  await outbox.ready();
+  assert.deepEqual(aDevice.store.cloudLines.outbox(), [], "accepted by the relay");
+  bDevice.link.start();
+  await until(() => got.length === 1);
+  assert.deepEqual(got[0], { id, to: ["bseat"] });
+  const left = () =>
+    Number(
+      (
+        r.cloud.stores.relay
+          .prepare("SELECT count(*) AS n FROM items WHERE device = ?")
+          .get(b.thumbprint) as {
+          n: number;
+        }
+      ).n,
+    );
+  await until(() => left() === 0);
+  const cursor = bDevice.store.cloudLines.cursor(b.thumbprint);
+  assert.notEqual(cursor, null, "the cursor made durable");
+  // B connects again: its hello carries the cursor, so the relay goes on in the same queue
+  // (a hello without it would get a new queue id).
+  bDevice.link.stop();
+  bDevice.link.start();
+  await until(() => bDevice.link.status().state === "connected");
+  const id2 = "01JGCR0SS000000000000000AB";
+  const ts2 = new Date().toISOString();
+  aDevice.store.accept(
+    {
+      id: id2,
+      line: "ops",
+      ts: ts2,
+      subject: "seat.bseat",
+      from: { kind: "seat", name: "aseat", instance: "1.1" },
+      origin: "session",
+      deliver: "turn",
+      reply_to: null,
+      refs: [],
+      body: "again",
+      sig: null,
+    },
+    [],
+    [],
+    () => aDevice.store.cloudLines.outboxAdd(id2, "ops", ts2),
+  );
+  await outbox.send();
+  await until(() => got.length === 2);
+  const after = bDevice.store.cloudLines.cursor(b.thumbprint);
+  assert.equal(after?.id, cursor?.id, "the same queue: hello carried the cursor");
+  assert.equal(after?.seq, (cursor?.seq ?? 0) + 1);
 });

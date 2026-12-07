@@ -147,6 +147,17 @@ describe("sent in order; what the relay answers", () => {
     assert.deepEqual(envelopeOf({ ...m, redelivered: true }), m);
   });
 
+  // Fails if what was delivered here of a message (a Thread while offline) is not kept from when
+  // the relay takes it: the relay may send it back for its retention from then.
+  it("accepted: the records of what was delivered here kept from now", async (t) => {
+    const r = rig(t, () => ACCEPTED);
+    const id = r.put(T0 - 10 * DAY);
+    r.store.cloudLines.markDelivered(id, "dev2", "ops", T0 - 10 * DAY);
+    await r.outbox.send();
+    r.store.cloudLines.pruneDelivered(T0 + 13 * DAY, DAY);
+    assert.notEqual(r.store.cloudLines.delivered(id, "dev2"), null);
+  });
+
   // Fails if a refusal for good is not taken out and told with its reason, or the limited
   // recipients of an accepted one are not told.
   it("refused for good: out, told; limited: told", async (t) => {

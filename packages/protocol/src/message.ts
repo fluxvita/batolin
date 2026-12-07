@@ -4,7 +4,7 @@
 
 import { ProtocolError } from "./errors.ts";
 import { LIMITS } from "./limits.ts";
-import { isCanonicalUlid } from "./names.ts";
+import { isCanonicalUlid, isName } from "./names.ts";
 import { type DeliveryMode, MODES } from "./rules.ts";
 import { isSubject } from "./subjects.ts";
 
@@ -87,4 +87,81 @@ export function messageFields(p: Record<string, unknown>, kind: "seat" | "source
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+// ---- the envelope between devices and the relay (5.10 msg.send, msg.deliver) ----
+
+/** A message's envelope as it goes through the relay: only the fields 4.14 defines. */
+export interface Envelope extends MessageFields {
+  id: string;
+  line: string;
+  ts: string;
+  from: { kind: "seat"; name: string; instance: string } | { kind: "source"; name: string };
+  origin: "session" | "external";
+  sig: string | null;
+}
+
+/** `<holder>.<local sequence>`, the holder from 1 (4.14 `from`). */
+const INSTANCE = /^([1-9]\d*)\.(\d+)$/;
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+/** The holder in an instance name, or null when it is not one. */
+export function instanceHolder(instance: string): number | null {
+  const m = INSTANCE.exec(instance);
+  return m === null ? null : Number(m[1]);
+}
+
+/**
+ * Checks an envelope (5.10: the relay's check of what a device sends, a boundary; a receiving
+ * device's again, a guardrail): the id a canonical ULID, the line a name, ts an RFC 3339 time,
+ * from a seat (with its instance) or a source, origin matching it (never system), sig a string
+ * or null, and the message's fields as a publisher of that kind gives them. Throws
+ * ProtocolError (bad_request, body_too_large).
+ */
+export function parseEnvelope(p: Record<string, unknown>): Envelope {
+  const id = p["id"];
+  if (!isCanonicalUlid(id)) throw bad("id must be a ULID in canonical form");
+  const line = p["line"];
+  if (!isName(line)) throw bad("line must be a name");
+  const ts = p["ts"];
+  if (typeof ts !== "string" || !isRfc3339(ts)) throw bad("ts must be an RFC 3339 time");
+  const f = p["from"];
+  if (typeof f !== "object" || f === null || Array.isArray(f)) throw bad("from must be an object");
+  const fr = f as Record<string, unknown>;
+  const kind = fr["kind"];
+  if (kind !== "seat" && kind !== "source") throw bad("from.kind must be seat or source");
+  const name = fr["name"];
+  if (!isName(name)) throw bad("from.name must be a name");
+  const origin = kind === "seat" ? "session" : "external";
+  if (p["origin"] !== origin) throw bad(`origin must be ${origin} for a ${kind}`);
+  let from: Envelope["from"];
+  if (kind === "seat") {
+    const instance = fr["instance"];
+    if (typeof instance !== "string" || instanceHolder(instance) === null) {
+      throw bad("from.instance must be <holder>.<sequence>");
+    }
+    from = { kind, name, instance };
+  } else {
+    from = { kind, name };
+  }
+  const sig = p["sig"] ?? null;
+  if (sig !== null && typeof sig !== "string") throw bad("sig must be a string or null");
+  return { id, line, ts, from, origin, ...messageFields(p, kind), sig };
+}
+
+/** An RFC 3339 date and time whose date and time exist (no February 30th, no hour 24). */
+export function isRfc3339(text: string): boolean {
+  const m = RFC3339.exec(text);
+  if (m === null) return false;
+  const [y, mo, d, h, mi, s] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(Number) as number[];
+  const t = new Date(Date.UTC(y as number, (mo as number) - 1, d, h, mi, s));
+  return (
+    t.getUTCFullYear() === y &&
+    t.getUTCMonth() === (mo as number) - 1 &&
+    t.getUTCDate() === d &&
+    t.getUTCHours() === h &&
+    t.getUTCMinutes() === mi &&
+    t.getUTCSeconds() === s
+  );
 }

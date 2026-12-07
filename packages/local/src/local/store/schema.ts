@@ -432,6 +432,39 @@ const CLOUD_OUTBOX = `
   CREATE INDEX cloud_outbox_by_ts ON cloud_outbox (ts, message_id);
 `;
 
+// What comes down from the relay (5.10 "中继队列" 下行):
+// - cloud_delivered: the deliveries made here for messages on lines on the cloud, by (id, seat),
+//   whether made from the relay or here (a Thread to the subscribers here while offline), and
+//   those refused (msg.reject sent again when the relay sends it again): a message the relay
+//   sends again (a queue realigned, a replay) is not delivered twice. `at` is when the relay
+//   accepted it (Unix ms); kept for the longer of the dedup window and the line's retention.
+// - cloud_queue_cursor: the relay queue position last made durable, by device (hello's queue).
+// - cloud_relay_notices: msg.expired and msg.rejected already told, by (kind, id, seat).
+const CLOUD_INBOX = `
+  CREATE TABLE cloud_delivered (
+    message_id TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    line       TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    rejected   TEXT,
+    PRIMARY KEY (message_id, seat)
+  ) STRICT;
+  CREATE INDEX cloud_delivered_by_line ON cloud_delivered (line, at);
+  CREATE TABLE cloud_queue_cursor (
+    device_id TEXT PRIMARY KEY,
+    queue_id  TEXT NOT NULL,
+    seq       INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE cloud_relay_notices (
+    kind       TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    seat       TEXT NOT NULL,
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (kind, message_id, seat)
+  ) STRICT;
+  CREATE INDEX cloud_relay_notices_by_at ON cloud_relay_notices (at);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -570,6 +603,7 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_HOLDER,
   LAUNCH_STALE,
   CLOUD_OUTBOX,
+  CLOUD_INBOX,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

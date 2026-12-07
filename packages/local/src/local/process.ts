@@ -3,6 +3,7 @@ import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
+import { CloudInbox } from "../cloud/inbox.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
@@ -231,11 +232,12 @@ export class LocalProcess {
       store.cloudLines.onOutboxDropped((ids) => {
         for (const id of ids) {
           const message = store.getMessage(id);
-          if (message !== null)
-            messages.relayOutcome({ kind: "rejected", message, reason: "not_joined" });
+          if (message !== null) messages.relayOutcome({ kind: "left", message });
         }
       });
     }
+    // What the relay sends down is delivered by Messages.
+    if (extra.inbox !== undefined && messages !== null) extra.inbox.messages = messages;
     // A subscription change queued while offline and refused at the next connection (step 4).
     if (extra.cloudSubs !== undefined && messages !== null) {
       extra.cloudSubs.onRefused = (line, change, code) =>
@@ -783,6 +785,8 @@ export interface Registry {
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
   /** The messages accepted here for the relay (5.3 "本机待发出"). */
   outbox: CloudOutbox;
+  /** What the relay sends down (5.10 msg.deliver, msg.expired, msg.rejected). */
+  inbox: CloudInbox;
 }
 
 /** Something that happened, for whoever listens. */
@@ -975,6 +979,10 @@ export function openLauncher(
   });
 }
 
+/** A refused sync.ready: connecting again after this at the least, doubling, up to the most. */
+const READY_RETRY_FIRST_MS = 5_000;
+const READY_RETRY_MAX_MS = 30 * 60_000;
+
 /**
  * What the local process is built from over its data directory: the file stores, what the
  * callers take from them, and the launcher, which plans again whenever config.json or a rules
@@ -1010,6 +1018,7 @@ export function localParts(
   | "remote"
   | "statusReporter"
   | "outbox"
+  | "inbox"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -1040,6 +1049,8 @@ export function localParts(
   // 3), then the subscription changes queued while offline are sent (step 4).
   let declaredSeats: DeclaredSeats | null = null;
   let cloudSubs: CloudSubs | null = null;
+  /** sync.ready refused this many times in a row. */
+  let readyRefusals = 0;
   const step = (what: string, fn: () => void) => {
     try {
       fn();
@@ -1068,6 +1079,23 @@ export function localParts(
       await stepAsync("step 3", () => declaredSeats?.afterHello());
       await stepAsync("step 4", () => cloudSubs?.flush());
     },
+    // Step 5 (5.10 sync.ready): the relay starts sending down; the ready hooks follow.
+    ready: async (port) => {
+      const reply = await port.request("sync.ready", {});
+      if (reply["ok"] === true) {
+        readyRefusals = 0;
+        return true;
+      }
+      // Taken as the connection failing: made again, so the steps start over; later each time
+      // in a row (a cloud that never takes it is not looped on).
+      const afterMs = Math.min(READY_RETRY_FIRST_MS * 2 ** readyRefusals, READY_RETRY_MAX_MS);
+      readyRefusals++;
+      log(
+        `cloud: sync.ready refused (${JSON.stringify(reply["error"] ?? null)}); connecting again`,
+      );
+      cloud.reconnectLater("sync.ready refused", afterMs);
+      return false;
+    },
     afterJoin: async () => {
       await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
       await stepAsync("step 4 for lines joined", () => cloudSubs?.flush());
@@ -1091,6 +1119,18 @@ export function localParts(
   // The messages accepted for the relay (5.3 "本机待发出"): sent at once while connected, and
   // all again at step 6 (the first ready hook, before the states are reported). The ready hooks
   // run once sync.ready is sent, which comes with the relay's messages being taken (MR4b).
+  // What the relay sends down (5.10): taken in order, made durable with the queue position,
+  // acknowledged. Messages is the local process's (set there).
+  const inbox = new CloudInbox({
+    lines: store.cloudLines,
+    deviceId: () => cloud.deviceId(),
+    request: (op, params) => cloud.request(op, params),
+    ensureVersion: (line, version) => sync.ensureVersion(line, version),
+    holds: (line, seat) => cloudNames.holds(line, "seat", seat),
+    transaction: (fn) => store.transaction(fn),
+    reconnect: (afterMs) => cloud.reconnectLater("a relay item keeps failing", afterMs),
+    log,
+  });
   const outbox = new CloudOutbox({
     lines: store.cloudLines,
     message: (id) => store.getMessage(id),
@@ -1112,9 +1152,12 @@ export function localParts(
       notices,
       { state: (s) => statusReporter.state(s) },
       { state: (s) => outbox.state(s) },
+      inbox,
     ],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => void declaredSeats?.reconcile(),
+    // Where the relay's queue was made durable to (hello's queue).
+    queue: (deviceId) => store.cloudLines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
   });
   const cloudNames = new CloudNames({
@@ -1185,6 +1228,7 @@ export function localParts(
     statusReporter,
     remote,
     outbox,
+    inbox,
     ...shared,
   };
 }

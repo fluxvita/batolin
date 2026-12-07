@@ -457,6 +457,11 @@ export type Notice =
       /** Delivered to the subscribers here already (a Thread while offline): only not beyond. */
       here?: boolean;
     }
+  /**
+   * Not sent to the relay: this device left the cloud (cloud.json gone, or naming another) while
+   * it waited (4.6 as of !247; `local`: it was delivered to the subscribers here).
+   */
+  | { kind: "not_sent"; seat: string; id: string; local: boolean }
   /** Some recipients' queues in the relay were full: they did not get it (4.6, 4.10). */
   | { kind: "limited"; seat: string; id: string; seats: string[] }
   /**
@@ -568,6 +573,15 @@ export function notice(n: Notice): { subject: string; body: string } {
         body: `message ${n.id} was refused${by} (${n.reason}); it will not be delivered${where}\n`,
       };
     }
+    case "not_sent":
+      checkId(n.id);
+      return {
+        subject: inbox,
+        body: n.local
+          ? `message ${n.id} was delivered to the subscribers here, but not sent to other ` +
+            "devices: this device left the cloud\n"
+          : `message ${n.id} was not sent: this device left the cloud\n`,
+      };
     case "limited":
       checkId(n.id);
       return {

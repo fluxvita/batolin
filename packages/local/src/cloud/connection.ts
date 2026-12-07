@@ -206,6 +206,19 @@ export class CloudConnection {
   }
 
   /**
+   * Something on this connection keeps failing (a relay item, sync.ready): it is dropped and
+   * made again after `afterMs` at the least, backing off as after any loss (not at once, as
+   * connectNow would). Unless stopped.
+   */
+  reconnectLater(why: string, afterMs: number): void {
+    if (!this.running || STOPPING.has(this.stateNow)) return;
+    this.log(`cloud: connecting again later: ${why}`);
+    this.drop(1000, why);
+    this.setState("offline");
+    this.retryLater(afterMs);
+  }
+
+  /**
    * A request on the connection; resolves with the reply frame (ok or not: `{id, ok, result}`
    * or `{id, ok, error}`, 4.14). Rejects with
    * ConnectionLost when there is no connection past hello, it goes, or no reply comes in time

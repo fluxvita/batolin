@@ -220,6 +220,40 @@ describe("msg.send: static subscriptions (4.15, 5.10 sync.pull as of !223)", () 
   });
 });
 
+describe("msg.send: a source's dedup_key (4.6, 5.10 duplicate)", () => {
+  // Fails if a source's message with a dedup_key seen within the retention (same line, source,
+  // subject) is queued again instead of answered duplicate; or one with another subject or key
+  // is taken for a duplicate; or a duplicate is judged before the sender's checks.
+  it("seen again: duplicate, nothing queued; another subject or key: accepted", (t) => {
+    const r = rig(t);
+    r.control()
+      .prepare("UPDATE line_rules SET text = ? WHERE line = 'team'")
+      .run(JSON.stringify({ version: 1, sources: { gh: { publish: ["t.gh.>"] } } }));
+    r.control()
+      .prepare(
+        "INSERT INTO names (line, name, kind, device, holder, registered) VALUES ('team', 'gh', 'source', 'a1', 1, 'x')",
+      )
+      .run();
+    r.cp.subAdd(A2, { line: "team", seat: "ops", subject: "t.gh.>" });
+    const src = { from: { kind: "source", name: "gh" }, origin: "external" };
+    const send = (over: Record<string, unknown>, c = A1) =>
+      r.relay.send(c, env({ id: ulid(NOW), ...src, ...over }));
+    const items = () => r.items("a2").length;
+    assert.deepEqual(send({ subject: "t.gh.a", dedup_key: "k1" }), { accepted: true });
+    assert.equal(items(), 1);
+    assert.deepEqual(send({ subject: "t.gh.a", dedup_key: "k1" }), {
+      accepted: true,
+      duplicate: true,
+    });
+    assert.equal(items(), 1, "not queued again");
+    assert.deepEqual(send({ subject: "t.gh.b", dedup_key: "k1" }), { accepted: true });
+    assert.deepEqual(send({ subject: "t.gh.a", dedup_key: "k2" }), { accepted: true });
+    assert.equal(items(), 3);
+    // Another device sending as gh: refused for the sender, not answered duplicate.
+    assert.equal(reason(send({ subject: "t.gh.a", dedup_key: "k1" }, A2)), "not_owner");
+  });
+});
+
 describe("msg.send: the queue limits (4.10, 5.10)", () => {
   // Fails if a seat's queue in the relay takes more than its count limit, a sender more than
   // half of it, or a Thread is refused while some recipient has room (or accepted when none

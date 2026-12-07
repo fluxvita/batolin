@@ -273,23 +273,29 @@ export class CloudSync {
 
   /**
    * Makes sure `line`'s cache is at `version` before a message checked by it (5.10: at most one
-   * pull per version). Resolves when done, also when the pull could not be made (the cache as
-   * it is is then what checks).
+   * pull per version, the message then judged by the new rules). True when the cache got there
+   * (or a pull for that version was made, the cloud having moved on since); false when the pull
+   * could not be made: the message waits.
    */
-  async ensureVersion(line: string, version: unknown): Promise<void> {
+  async ensureVersion(line: string, version: unknown): Promise<boolean> {
     const v = JSON.stringify(version);
     const cached = this.o.lines.get(line);
-    if (cached === null) return;
-    if (cached.version !== null && JSON.stringify(cached.version) === v) return;
-    if (this.ensured.get(line) === v) return;
-    this.ensured.set(line, v);
+    if (cached === null) return false;
+    if (cached.version !== null && JSON.stringify(cached.version) === v) return true;
+    // Pulled for this version already (it moved on since, or the cloud names another): the
+    // cache is as new as the cloud gives.
+    if (this.ensured.get(line) === v) return true;
     try {
       await this.pull(line);
     } catch (err) {
       this.o.log(
         `cloud: pulling ${line} for version ${show(version)} failed: ${(err as Error).message}`,
       );
+      return false;
     }
+    if (this.o.lines.get(line) === null) return false;
+    this.ensured.set(line, v);
+    return true;
   }
 
   /** Pulls `line`; if a pull of it is going, once more after that one. */

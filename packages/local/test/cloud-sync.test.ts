@@ -398,6 +398,20 @@ describe("events", () => {
     assert.equal(r.cache.get("ops")?.version, 2);
   });
 
+  // Fails if ensureVersion says the cache is there when the pull failed (the message would be
+  // judged by the old rules), or not when it is (cached, or pulled for that version).
+  it("ensureVersion: false when the pull fails; true once pulled", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(await r.sync.ensureVersion("ops", 1), true, "cached");
+    r.cloud.lines.set("ops", { version: 2, rules: RULES, names: [], subscriptions: [] });
+    r.cloud.errors = ["internal"];
+    assert.equal(await r.sync.ensureVersion("ops", 2), false, "the pull failed");
+    assert.equal(await r.sync.ensureVersion("ops", 2), true, "pulled now");
+    assert.equal(await r.sync.ensureVersion("nowhere", 1), false, "not taken part in");
+  });
+
   // Fails if two asks for the same line while one pull is going make two pulls at once instead
   // of one more after.
   it("one pull per line at a time; asked meanwhile, once more after", async (t) => {
