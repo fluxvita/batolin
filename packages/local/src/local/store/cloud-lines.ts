@@ -102,10 +102,32 @@ export class CloudLines {
   private pulls = 0;
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
+  private readonly listeners = new Set<(line: string) => void>();
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+  }
+
+  /**
+   * Calls `listener` with a line whose cache changed (pulled, joined, left, forgotten), after
+   * the change. Returns the function that removes it.
+   */
+  onLineChanged(listener: (line: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private tell(lines: Iterable<string>): void {
+    for (const line of lines) {
+      for (const l of this.listeners) {
+        try {
+          l(line);
+        } catch {
+          // A listener's failure is not the store's.
+        }
+      }
+    }
   }
 
   /** A number that changes whenever anything cached changes (only this store writes it). */
@@ -201,6 +223,7 @@ export class CloudLines {
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
       this.changed();
+      this.tell([...added, ...removed]);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -210,6 +233,7 @@ export class CloudLines {
 
   /** Forgets every line, and whose cache it was. */
   clear(): void {
+    const before = this.joined();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.exec(
@@ -219,6 +243,7 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
+      this.tell(before);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -234,6 +259,7 @@ export class CloudLines {
       .prepare("SELECT origin, device_id FROM cloud_cache_owner WHERE id = 1")
       .get() as { origin: string; device_id: string } | undefined;
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
+    const before = this.joined();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.exec(
@@ -248,6 +274,7 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
+      this.tell(before);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -340,6 +367,7 @@ export class CloudLines {
     this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?").run(line);
     this.landed.delete(line);
     this.changed();
+    this.tell([line]);
   }
 
   /** What is cached of `line`, or null when it is not taken part in. */
@@ -403,6 +431,7 @@ export class CloudLines {
     const done = Number(result.changes) > 0;
     if (done) this.landed.set(s.line, began);
     this.changed();
+    if (done) this.tell([s.line]);
     return done;
   }
 }

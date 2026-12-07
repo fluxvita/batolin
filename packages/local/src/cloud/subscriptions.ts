@@ -50,6 +50,8 @@ export class CloudSubs {
     { change: SubChange; mark: number; static: boolean }[]
   >();
   private running: Promise<void> | null = null;
+  /** The table of `line` may have changed (a change answered, queued, dropped, forgotten). */
+  onChanged: (line: string) => void = () => {};
   /** A queued change the cloud refused (step 4), with its code. */
   onRefused: (line: string, change: SubChange, code: string) => void = () => {};
 
@@ -120,6 +122,7 @@ export class CloudSubs {
   /** A seat's name is no longer this device's on `line`: its changes are nothing to send. */
   forgetSeat(line: string, seat: string): void {
     this.o.lines.dequeueSeat(line, seat);
+    this.changed(line);
     const list = this.answered.get(this.key(line));
     if (list !== undefined) {
       this.answered.set(
@@ -134,7 +137,17 @@ export class CloudSubs {
    * answer) is not queued: what was queued for the line went with it, this goes too.
    */
   private enqueue(line: string, change: SubChange): void {
-    if (this.o.lines.isJoined(line)) this.o.lines.enqueue(line, change);
+    if (!this.o.lines.isJoined(line)) return;
+    this.o.lines.enqueue(line, change);
+    this.changed(line);
+  }
+
+  private changed(line: string): void {
+    try {
+      this.onChanged(line);
+    } catch (err) {
+      this.o.log(`cloud: telling of a subscription change failed: ${String(err)}`);
+    }
   }
 
   private async flushOnce(): Promise<void> {
@@ -151,6 +164,7 @@ export class CloudSubs {
         continue;
       }
       this.o.lines.dequeue(next.seq);
+      this.changed(next.line);
       this.o.log(
         `cloud: queued sub.${next.action} of ${next.subject} for seat ${next.seat} on line ` +
           `${next.line} refused: ${reply.code}`,
@@ -217,6 +231,7 @@ export class CloudSubs {
       mark: this.o.lines.lastPullBegun(),
     });
     this.answered.set(this.key(line), list);
+    this.changed(line);
   }
 
   private key(line: string): string {

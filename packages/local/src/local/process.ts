@@ -210,6 +210,9 @@ export class LocalProcess {
     if (extra.cloudSubs !== undefined && messages !== null) {
       extra.cloudSubs.onRefused = (line, change, code) =>
         messages.subscriptionRefused(line, change, code);
+      // The control plane's table changed here (answered, queued, dropped) or by a pull.
+      extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
+      store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
     }
     this.queries =
       store === null || messages === null

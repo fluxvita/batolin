@@ -113,7 +113,17 @@ export class Messages {
     seats(line: string): string[];
     isSource(line: string, name: string): boolean;
     current(line: string, seat: string): Promise<SeatStateNotice | null>;
+    /** Seats on other devices on a line on the cloud (their `$sys.seat` too, 4.7, 5.10). */
+    remoteSeats?(line: string): string[];
+    /** A remote seat's current value, or null when it cannot be had now (offline, unknown). */
+    remoteCurrent?(line: string, seat: string): Promise<SeatStateNotice | null>;
   } | null = null;
+  /**
+   * The subscriptions a line works by may have changed: sub.add, sub.remove, the rules' static
+   * ones, and on a line on the cloud the control plane's table (answered, queued, pulled). Told
+   * after the change; does nothing by default.
+   */
+  onSubscriptionsChanged: (line: string) => void = () => {};
   /** The rules object each line was last brought in step with (static subscriptions, tightening). */
   private readonly synced = new Map<string, Rules>();
 
@@ -360,6 +370,7 @@ export class Messages {
       isStatic = made === "static";
     } else {
       messaging.putSubscription(line, seat.name, pattern, fallback);
+      this.subscriptionsChanged(line);
     }
     // 4.7: a subscriber of $sys.seat.<seat> first gets the current value. A pattern can match
     // a $sys subject only if it starts with that literal segment (4.3: * and > never match a $
@@ -384,8 +395,21 @@ export class Messages {
               })
               .catch(() => {});
           }
+          this.subscriptionsChanged(line);
         }
         throw err;
+      }
+      // Seats on other devices: their current value too, when it can be had; when it cannot
+      // (offline, not answered), none is given and the subscription stands.
+      for (const s of states.remoteSeats?.(line) ?? []) {
+        if (!matches(pattern, `$sys.seat.${s}`)) continue;
+        let current: SeatStateNotice | null = null;
+        try {
+          current = (await states.remoteCurrent?.(line, s)) ?? null;
+        } catch {
+          current = null;
+        }
+        if (current !== null) this.sendSeatState(current, [seat.name]);
       }
     }
     return { seat: seat.name, subject: pattern, fallback, static: isStatic };
@@ -418,7 +442,9 @@ export class Messages {
       };
       await cloud.change(seat.line, change);
     } else {
-      this.o.store.messaging.removeSubscription(seat.line, seat.name, pattern);
+      if (this.o.store.messaging.removeSubscription(seat.line, seat.name, pattern)) {
+        this.subscriptionsChanged(seat.line);
+      }
     }
     return null;
   }
@@ -544,6 +570,7 @@ export class Messages {
       }
     });
     this.synced.set(line, rules);
+    if (!onCloud) this.subscriptionsChanged(line);
     if (noticed.length > 0) this.onQueued(line, noticed);
   }
 
@@ -651,6 +678,15 @@ export class Messages {
       action: change.action,
       code: reason,
     });
+  }
+
+  /** Tells onSubscriptionsChanged; what it throws is not the caller's. */
+  subscriptionsChanged(line: string): void {
+    try {
+      this.onSubscriptionsChanged(line);
+    } catch {
+      // A listener's failure changes nothing here.
+    }
   }
 
   // ---- helpers ----
