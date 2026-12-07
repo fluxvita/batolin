@@ -40,14 +40,15 @@ import {
   sessionSettings,
   stillRunning,
 } from "./launch.ts";
-import type {
-  AdapterEvent,
-  AdapterHello,
-  AdapterLink,
-  Connect,
-  Host,
-  RawOutput,
-  WriteSettings,
+import {
+  type AdapterEvent,
+  type AdapterHello,
+  type AdapterLink,
+  type Connect,
+  type Host,
+  type RawOutput,
+  RequestError,
+  type WriteSettings,
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
@@ -169,6 +170,11 @@ export class ClaudeCodeAdapter {
    * again at every scan, and its refusal is logged only when it changes.
    */
   private readonly claimRefusals = new Map<string, string>();
+  /**
+   * Session runs (`session_id:pid`) whose instance the local process answered `not_found` for:
+   * dropped and claimed again, and logged once per run.
+   */
+  private readonly endedRuns = new Set<string>();
   /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
   private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
   private readonly deliveries = new Map<string, Promise<void>>();
@@ -537,6 +543,10 @@ export class ClaudeCodeAdapter {
       try {
         await this.reportStatus(ref, read.sessions, seq);
       } catch (error) {
+        if (error instanceof RequestError && error.code === "not_found") {
+          this.dropEnded(ref);
+          continue;
+        }
         this.o.log(`seat.report ${ref.seat}: ${(error as Error).message}`);
       }
     }
@@ -549,6 +559,22 @@ export class ClaudeCodeAdapter {
     for (const id of this.claimRefusals.keys()) {
       if (!listedNow.has(id)) this.claimRefusals.delete(id);
     }
+    const runsNow = new Set(read.sessions.map((x) => `${x.sessionId}:${x.pid}`));
+    for (const run of this.endedRuns) {
+      if (!runsNow.has(run)) this.endedRuns.delete(run);
+    }
+  }
+
+  /**
+   * The local process no longer has this instance (ended there, e.g. its holder changed): it is
+   * not this adapter's any more, and the session, still listed, is claimed again on the next scan.
+   */
+  private dropEnded(ref: InstanceRef): void {
+    this.owned.delete(key(ref));
+    const run = `${ref.session_id}:${ref.pid}`;
+    if (this.endedRuns.has(run)) return;
+    this.endedRuns.add(run);
+    this.o.log(`${ref.seat} ${ref.instance}: ended by the local process; claiming it again`);
   }
 
   /** Reports an exit once: only while this Owned is still the one held for its instance. */

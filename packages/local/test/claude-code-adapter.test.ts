@@ -522,6 +522,54 @@ test("a claim refused at every scan is logged once per session", async () => {
   }
 });
 
+// Fails if an instance the local process ended (seat.report answered not_found) stays owned (the
+// session is never claimed again), or another error drops it, or the drop is logged at every scan.
+test("an instance ended by the local process is dropped and claimed again", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    const given = ["1.4", "2.1"];
+    r.link.responders.set("adapter.claim", () => ({ instance: given.shift() ?? "x" }));
+    await r.adapter.scanOnce();
+    assert.equal(r.adapter.instances()[0]?.instance, "1.4");
+    // Another error keeps it: logged, not dropped.
+    r.link.responders.set("seat.report", () => {
+      throw new RequestError("internal");
+    });
+    host.sessions = [bg(S1, 88327, "default:dev", "busy", "working")];
+    await r.adapter.scanOnce();
+    assert.equal(r.adapter.instances()[0]?.instance, "1.4", "kept on another error");
+    // Ended there (e.g. its holder changed): dropped, and claimed again on the next scan.
+    let ended = true;
+    r.link.responders.set("seat.report", (params) => {
+      if (ended && params["instance"] === "1.4") throw new RequestError("not_found");
+      return null;
+    });
+    const claims = r.link.ops("adapter.claim").length;
+    await r.adapter.scanOnce();
+    assert.equal(r.adapter.instances().length, 0, "dropped");
+    await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.claim").length - claims, 1, "claimed again");
+    assert.deepEqual(r.adapter.instances(), [
+      { line: "default", seat: "dev", session_id: S1, pid: 88327, instance: "2.1" },
+    ]);
+    const drops = () => r.logs.filter((l) => l.includes("ended by the local process")).length;
+    assert.equal(drops(), 1);
+    // Ended again in the same run: dropped again, not logged again.
+    ended = false;
+    r.link.responders.set("seat.report", () => {
+      throw new RequestError("not_found");
+    });
+    host.sessions = [bg(S1, 88327, "default:dev", "idle", "done")];
+    await r.adapter.scanOnce();
+    assert.equal(r.adapter.instances().length, 0, "dropped again");
+    assert.equal(drops(), 1, "logged once per session run");
+  } finally {
+    await r.done();
+  }
+});
+
 test("a scan reports the full list with host_env, claims with host_env, retries taken", async () => {
   const host = new FakeHost();
   host.sessions = [bg(S1, 88327, "default:dev"), bg(S2, 70000, "notes")];
