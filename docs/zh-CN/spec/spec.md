@@ -801,7 +801,7 @@ flowchart LR
 | `limit_starts_per_hour` | 到了每小时启动次数上限（4.8） | `max`、`next_at` |
 | `start_changed` | `start` 改了，下次启动生效（4.8） | — |
 | `not_declared` | 席位不在本机配置里，启动器不管它 | — |
-| `not_registered` | 联网的 line 上事先声明的席位，控制面还没登记它（5.0），连上后自动登记 | `code`、`device`：上一次自动登记失败时的错误码（还没试过时为 `null`），`name_taken` 而占用者是同一个用户时带那台设备的名字 |
+| `not_registered` | 联网的 line 上事先声明的席位，控制面还没登记它（5.0），连上后自动登记 | `last_error`、`device`：上一次自动登记失败时的错误码（还没试过时为 `null`），`name_taken` 而占用者是同一个用户时带那台设备的名字 |
 | `stop_when_idle` | 席位已从配置里删掉，等它空闲时停（4.8） | — |
 | `not_ours` | 实例是人打开、被认领的，batolin 不停它、不换它（4.8） | — |
 | `host_settings_invalid` | 这种宿主的声明或设置没通过依赖宿主的检查，不采用（4.15），席位标为 `failed` | `kind` |
@@ -880,7 +880,7 @@ flowchart LR
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
   - `registration`：联网的 line 上，事先声明的席位连上后自动登记失败了（5.10「重连之后的顺序」第 3 步）。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
-  - `reason` 在其他事件里是给人看的说明；在这四种事件里是上面列举的值，不认识的值按 `unknown` 处理。
+  - `reason` 在其他事件里是给人看的说明；在这五种事件里是上面列举的值，不认识的值按 `unknown` 处理。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
 
 **能力**
@@ -1581,7 +1581,7 @@ sequenceDiagram
 
 **重连之后的顺序**
 
-设备每次连上都按这个顺序来，前一步做完再做下一步。第 3、4 步里单项的失败（某个名字回 `internal`、某个订阅改动回 `bad_request`）记进运行记录，有实例的相关席位收到系统通知，不挡后面的步骤；事先声明的席位登记失败时还没有实例，不发系统通知、以后也不补发，写一条 `registration` 运行记录，`launcher` 的 `not_registered` 带上错误码，`batolin doctor` 报出来；只有连接级的失败（断开、超时）才从头再来：
+设备每次连上都按这个顺序来，前一步做完再做下一步。第 3、4 步里单项的失败（某个名字回 `internal`、某个订阅改动回 `bad_request`）记进运行记录，有实例的相关席位收到系统通知，不挡后面的步骤；事先声明的席位登记失败时还没有实例，不发系统通知、以后也不补发，写一条 `registration` 运行记录，`launcher` 的 `not_registered` 带上错误码（`last_error`），`batolin doctor` 报出来；只有连接级的失败（断开、超时）才从头再来：
 
 1. `hello`。
 2. 对所有参加的 line 做 `sync.pull`。
