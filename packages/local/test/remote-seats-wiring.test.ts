@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { it, type TestContext } from "node:test";
+import type { CloudLink } from "../src/cloud/cloud-link.ts";
+import type { StreamHandlers } from "../src/cloud/streams.ts";
+import { world } from "./world.ts";
+
+// Seats on other devices through the local process (5.10; 4.14 as !227 gives it): status.get
+// named, not among a line's own; status.follow and seat.wait on the cloud's stream; seat.wait's
+// after refused; offline ending a follow.
+
+const ME = "A".repeat(43);
+const OTHER = "B".repeat(43);
+const ORIGIN = "https://cloud.example.test";
+const STATE = {
+  state: "working",
+  since: "2026-12-08T10:00:00.000Z",
+  instance: "2.1",
+  waiting_for: null,
+  capabilities: null,
+};
+
+/** A cloud link stand-in: joined as ME; status.get and status.follow answered by the test. */
+function link(deviceId: string | null = ME) {
+  const streams: { params: Record<string, unknown>; h: StreamHandlers; closed: boolean }[] = [];
+  const asked: unknown[] = [];
+  let gate: Promise<void> | null = null;
+  /** Opens of these seats wait until released. */
+  const held = new Map<string, Promise<void>>();
+  const fake = {
+    start() {},
+    stop() {},
+    deviceId: () => deviceId,
+    status: () => ({
+      state: "connected",
+      origin: ORIGIN,
+      device_id: ME,
+      problem: null,
+      skew_ms: null,
+    }),
+    connect: () => "not_joined",
+    request: async (op: string, params: Record<string, unknown>) => {
+      asked.push([op, params]);
+      return { id: "1", ok: true, result: STATE };
+    },
+    openStream: async (_op: string, params: Record<string, unknown>, h: StreamHandlers) => {
+      const s = { params, h, closed: false };
+      streams.push(s);
+      if (gate !== null) await gate;
+      const wait = held.get(String(params["seat"]));
+      if (wait !== undefined) await wait;
+      return {
+        close() {
+          s.closed = true;
+        },
+      };
+    },
+  };
+  /** Holds the next opens until the function returned is called. */
+  const hold = () => {
+    let release: () => void = () => {};
+    gate = new Promise((r) => {
+      release = r;
+    });
+    return () => {
+      gate = null;
+      release();
+    };
+  };
+  const holdSeat = (seat: string) => {
+    let release: () => void = () => {};
+    held.set(
+      seat,
+      new Promise((r) => {
+        release = r;
+      }),
+    );
+    return () => {
+      held.delete(seat);
+      release();
+    };
+  };
+  return { cloud: fake as unknown as CloudLink, streams, asked, hold, holdSeat };
+}
+
+async function setup(t: TestContext, deviceId: string | null = ME) {
+  const l = link(deviceId);
+  const w = await world(t, { version: 1 }, { cloud: l.cloud });
+  w.store.cloudLines.setJoined(["ops"]);
+  w.store.cloudLines.put({
+    line: "ops",
+    version: 1,
+    retention_days: 30,
+    rulesText: JSON.stringify({ version: 1 }),
+    rulesProblem: null,
+    names: [
+      { kind: "seat", name: "w-2", device: OTHER, holder: 2 },
+      { kind: "seat", name: "w-3", device: OTHER, holder: 1 },
+    ],
+    subscriptions: [],
+  });
+  // An operator on line ops (no pid: an operator, 4.14).
+  const op = await w.sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply({ line: "ops" }))["ok"], true);
+  return { ...l, w, op };
+}
+
+// Fails if a named remote seat is not asked of the cloud and given in 4.14's shape, or one
+// appears among the line's own when no seat is named (!227).
+it("status.get: named, asked of the cloud; not among the line's own", async (t) => {
+  const s = await setup(t);
+  const named = await s.op.request("status.get", { seat: "w-2" });
+  assert.equal(named["ok"], true, JSON.stringify(named));
+  const [o] = named["result"] as Record<string, unknown>[];
+  assert.deepEqual(
+    [o?.["seat"], o?.["state"], o?.["instance"], o?.["host"], o?.["usage"]],
+    ["w-2", "working", "2.1", null, []],
+  );
+  assert.deepEqual(s.asked, [["status.get", { line: "ops", seat: "w-2" }]]);
+  const all = await s.op.request("status.get", {});
+  assert.deepEqual(all["result"], [], "only this device's");
+});
+
+// Fails if status.follow of a remote seat does not go on the cloud's stream (states forwarded),
+// its end (offline) does not end the local stream with that reason, or seat.wait does not
+// resolve from the stream, or with after is not refused.
+it("status.follow and seat.wait on the cloud's stream; after refused", async (t) => {
+  const s = await setup(t);
+  const opened = await s.op.request("status.follow", { seats: ["w-2"] });
+  assert.equal(opened["ok"], true, JSON.stringify(opened));
+  const stream = opened["id"];
+  assert.deepEqual(s.streams[0]?.params, { line: "ops", seat: "w-2" });
+  s.streams[0]?.h.onEvent({ event: "state", status: { ...STATE, state: "idle" } });
+  const ev = await s.op.next((f) => f["stream"] === stream && f["event"] === "state");
+  assert.equal((ev["status"] as Record<string, unknown>)["state"], "idle");
+  s.streams[0]?.h.onEnd("offline");
+  const end = await s.op.next((f) => f["stream"] === stream && f["event"] === "end");
+  assert.equal(end["reason"], "offline");
+
+  const waiting = s.op.request("seat.wait", { seat: "w-2", until: ["blocked"] });
+  await new Promise((r) => setTimeout(r, 50));
+  const w = s.streams.at(-1);
+  w?.h.onEvent({ event: "state", status: STATE });
+  w?.h.onEvent({ event: "state", status: { ...STATE, state: "blocked", waiting_for: "approval" } });
+  const got = await waiting;
+  assert.equal(got["ok"], true, JSON.stringify(got));
+  assert.deepEqual(
+    [
+      (got["result"] as Record<string, unknown>)["state"],
+      (got["result"] as Record<string, unknown>)["waiting_for"],
+    ],
+    ["blocked", "approval"],
+  );
+  assert.equal(w?.closed, true, "the stream closed once met");
+  const after = await s.op.request("seat.wait", {
+    seat: "w-2",
+    until: ["idle"],
+    after: "01JDZ3K8Q2V7W5M9T4N6B1C0XA",
+  });
+  assert.equal((after["error"] as Record<string, unknown>)["code"], "not_allowed");
+});
+
+// Fails if a local follow closed while the cloud's stream was opening leaves that stream open
+// (a dead follower holding one of the 64), or a wait whose caller's connection closes does not
+// close it.
+it("closed while opening, or the waiter gone: the cloud's stream closed", async (t) => {
+  const s = await setup(t);
+  const release = s.hold();
+  s.op.write(`${JSON.stringify({ id: "f1", op: "status.follow", seats: ["w-2"] })}\n`);
+  for (let i = 0; i < 100 && s.streams.length === 0; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  s.op.close();
+  release();
+  for (let i = 0; i < 100 && !s.streams[0]?.closed; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.streams[0]?.closed, true, "the follow's stream");
+
+  const op2 = await s.w.sb.raw();
+  t.after(() => op2.close());
+  assert.equal((await op2.helloReply({ line: "ops" }))["ok"], true);
+  op2.write(`${JSON.stringify({ id: "w1", op: "seat.wait", seat: "w-2", until: ["idle"] })}\n`);
+  for (let i = 0; i < 100 && s.streams.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  op2.close();
+  for (let i = 0; i < 100 && !s.streams[1]?.closed; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.streams[1]?.closed, true, "the wait's stream");
+});
+
+// Fails if, not joined (no device id), a seat in the cache is taken for another device's and
+// asked of the cloud.
+it("no device id: no seat is another device's", async (t) => {
+  const s = await setup(t, null);
+  const r = await s.op.request("status.get", { seat: "w-2" });
+  assert.equal((r["error"] as Record<string, unknown> | undefined)?.["code"], "not_found");
+  assert.deepEqual(s.asked, [], "the cloud not asked");
+});
+
+// Fails if a remote seat's stream that opens after the local follow ended (another remote seat
+// of it ended first) is left open: its stop must run at once, or it holds one of the 64.
+it("one remote seat ends while another's stream opens: that one closed once open", async (t) => {
+  const s = await setup(t);
+  const release = s.holdSeat("w-3");
+  s.op.write(`${JSON.stringify({ id: "f2", op: "status.follow", seats: ["w-2", "w-3"] })}\n`);
+  for (let i = 0; i < 100 && s.streams.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.streams.length, 2);
+  // w-2's stream ends: the local follow ends with it, while w-3's is still opening.
+  s.streams[0]?.h.onEnd("released");
+  // Its reply waits for the opens: the end goes out after it.
+  release();
+  const end = await s.op.next((f) => f["stream"] === "f2" && f["event"] === "end");
+  assert.equal(end["reason"], "released");
+  for (let i = 0; i < 100 && !s.streams[1]?.closed; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.streams[1]?.closed, true, "w-3's stream closed once it opened");
+});

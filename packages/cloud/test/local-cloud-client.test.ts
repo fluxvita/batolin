@@ -17,6 +17,7 @@ import { DeclaredSeats } from "@batolin/local/src/cloud/declared.ts";
 import { CloudNames } from "@batolin/local/src/cloud/names.ts";
 import { makeNoticeKeeper } from "@batolin/local/src/cloud/notices.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
+import { RemoteFollows } from "@batolin/local/src/cloud/remote-follow.ts";
 import { CloudSubs } from "@batolin/local/src/cloud/subscriptions.ts";
 import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
@@ -50,7 +51,7 @@ function makeKey(): DeviceKey {
 }
 
 /** A cloud with one user and `key`'s device registered, and a TokenClient reaching it. */
-async function rig(t: T, now: () => number = Date.now) {
+async function rig(t: T, now: () => number = Date.now, opts: { graceMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bl-localclient-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "cloud.json");
@@ -77,6 +78,7 @@ async function rig(t: T, now: () => number = Date.now) {
     log: () => {},
     secrets: new Map([["corp", "s"]]),
     now,
+    ...opts,
   });
   t.after(() => cloud.close());
   const user = new Accounts(cloud.stores.control, now).login({
@@ -667,4 +669,112 @@ test("notices: in hello and pushed, kept, recorded, acknowledged on the cloud", 
       ["device.added", "ci-box", "join_key"],
     ],
   );
+});
+
+/**
+ * Two devices of the user on line ops: the rig's (this device, its cloud link and remote
+ * follows) and another one holding seat w-2 and reporting its state on its own connection.
+ */
+async function twoDevices(t: T, graceMs: number) {
+  const r = await rig(t, Date.now, { graceMs });
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  const other = makeKey();
+  r.cloud.stores.control
+    .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+    .run(other.thumbprint, r.user, "desk", new Date().toISOString());
+  r.cloud.control.setDeviceLines(other.thumbprint, ["ops"]);
+  const { holder } = r.cloud.control.nameRegister(
+    { device: other.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "w-2" },
+  );
+  const otherTokens = new TokenClient({
+    key: other,
+    address: ADDRESS,
+    fetch: (input, init) =>
+      fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+  });
+  const otherConn = new CloudConnection({
+    key: other,
+    address: ADDRESS,
+    version: "0.0.0-test",
+    renew: () => otherTokens.renew(),
+    dial,
+    connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+    queue: () => null,
+    onHello: () => {},
+    onEvent: () => {},
+    onState: () => {},
+    log: () => {},
+  });
+  t.after(() => otherConn.stop());
+  otherConn.start();
+  await until(() => otherConn.state === "connected");
+  const report = (state: string) =>
+    otherConn.request("status.report", {
+      line: "ops",
+      seat: "w-2",
+      state,
+      since: new Date().toISOString(),
+      instance: `${holder}.1`,
+      waiting_for: null,
+      capabilities: null,
+    });
+  assert.equal((await report("working"))["ok"], true);
+  // This device: its cloud link, and the follows of seats on other devices on it.
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  link.start();
+  await until(() => link.status().state === "connected");
+  const follows = new RemoteFollows({ link, log: () => {} });
+  const states: string[] = [];
+  const ends: string[] = [];
+  await follows.follow("ops", "w-2", {
+    state: (o) => states.push(o.state),
+    end: (reason) => ends.push(reason),
+  });
+  return { r, other, otherConn, report, states, ends };
+}
+
+// Fails if a seat on another device is not followed with the real cloud (its current state,
+// then its change), or its device's connection gone past the grace period (5.5) does not reach
+// the follower as unknown while the follow goes on.
+test("a remote seat followed: its change; its device gone past the grace period, unknown", async (t) => {
+  const d = await twoDevices(t, 200);
+  await until(() => d.states.includes("working"));
+  assert.equal((await d.report("idle"))["ok"], true);
+  await until(() => d.states.includes("idle"));
+  d.otherConn.stop();
+  await until(() => d.states.at(-1) === "unknown");
+  assert.deepEqual(d.ends, [], "the follow goes on");
+});
+
+// Fails if the seat released (unregistered) does not end the follow with released after a
+// last unknown (5.10).
+test("a remote seat followed: released, the follow ends with released", async (t) => {
+  const d = await twoDevices(t, 60_000);
+  await until(() => d.states.includes("working"));
+  d.r.cloud.control.nameUnregister(
+    { device: d.other.thumbprint, user: d.r.user },
+    { line: "ops", kind: "seat", name: "w-2" },
+  );
+  await until(() => d.ends.length > 0);
+  assert.deepEqual(d.ends, ["released"]);
+  assert.equal(d.states.at(-1), "unknown");
 });

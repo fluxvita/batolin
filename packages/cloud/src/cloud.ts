@@ -97,6 +97,8 @@ export interface CloudOptions {
   endpoints?: ReadonlyMap<string, Endpoints>;
   /** Tests only: how often the sweeps run (default ADMISSION_SWEEP_MS). */
   sweepMs?: number;
+  /** Tests only: how long a device may be gone before it is lost (default GRACE_MS, 5.5). */
+  graceMs?: number;
 }
 
 /**
@@ -241,6 +243,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     notices,
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
   });
   const server = createServer((req, res) => {
     void handle(req, res, token, [

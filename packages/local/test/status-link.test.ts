@@ -3,8 +3,11 @@ import { describe, it } from "node:test";
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import {
   cutBytes,
+  heldElsewhere,
   heldHere,
   type OwnedLines,
+  RemoteSeats,
+  remoteObject,
   type StatusReport,
   StatusReporter,
   seatsHeldHere,
@@ -28,7 +31,14 @@ const LINES: OwnedLines = {
   joined: () => ["ops", "dev"],
   get: (line) =>
     line === "ops"
-      ? { names: [name("w-1", ME), name("w-2", OTHER), name("gh", ME, "source")] }
+      ? {
+          names: [
+            name("w-1", ME),
+            name("w-2", OTHER),
+            name("gh", ME, "source"),
+            name("ci", OTHER, "source"),
+          ],
+        }
       : line === "dev"
         ? { names: [name("w-3", ME)] }
         : null,
@@ -372,5 +382,128 @@ describe("StatusReporter, after review", () => {
     await h.answer();
     await ready;
     assert.equal(h.sent.length, 1);
+  });
+});
+
+describe("seats on other devices", () => {
+  // Fails if a seat of this device, a source, or a name not in the cache counts as on another
+  // device.
+  it("heldElsewhere: the cache's seats of other devices", () => {
+    assert.equal(heldElsewhere(LINES, ME, "ops", "w-2"), true);
+    assert.equal(heldElsewhere(LINES, ME, "ops", "w-1"), false);
+    assert.equal(heldElsewhere(LINES, ME, "ops", "gh"), false);
+    assert.equal(heldElsewhere(LINES, ME, "ops", "ci"), false, "a source on another device");
+    assert.equal(heldElsewhere(LINES, ME, "ops", "nobody"), false);
+    assert.equal(heldElsewhere(LINES, ME, "none", "w-2"), false);
+    // Not joined (or the key not cloud.json's): none is taken for another device's.
+    assert.equal(heldElsewhere(LINES, null, "ops", "w-2"), false);
+    assert.equal(heldElsewhere(LINES, null, "ops", "w-1"), false);
+  });
+
+  // Fails if a remote seat's object is not a seat's shape with only 4.14's seven fields filled
+  // (!227), the rest null or empty, or an answer that is not a state is taken.
+  it("remoteObject: a seat's shape, seven fields filled", () => {
+    const o = remoteObject("ops", "w-2", {
+      state: "blocked",
+      since: "2026-12-07T10:00:00.000Z",
+      instance: "3.2",
+      waiting_for: "approval",
+      capabilities: { push: ["turn"], take: [], confirms: true },
+      host: "claude-code",
+    });
+    assert.ok(typeof o !== "string");
+    assert.deepEqual(Object.keys(o).sort(), Object.keys(seat("ops", "w-1")).sort(), "same shape");
+    assert.deepEqual(o, {
+      line: "ops",
+      seat: "w-2",
+      state: "blocked",
+      since: "2026-12-07T10:00:00.000Z",
+      instance: "3.2",
+      host: null,
+      session_id: null,
+      last_active: null,
+      capabilities: { push: ["turn"], take: [], confirms: true },
+      undelivered: null,
+      unconfirmed: null,
+      usage: [],
+      waiting_for: "approval",
+      same_name: [],
+      launcher: null,
+      open: null,
+    });
+    const unknown = remoteObject("ops", "w-2", {
+      state: "unknown",
+      since: null,
+      instance: null,
+      waiting_for: null,
+      capabilities: null,
+    });
+    assert.ok(typeof unknown !== "string" && unknown.since === null);
+    for (const bad of [
+      { state: "asleep", since: null, instance: null, waiting_for: null, capabilities: null },
+      { state: "idle", since: 5, instance: null, waiting_for: null, capabilities: null },
+      { state: "idle", since: null, instance: 3, waiting_for: null, capabilities: null },
+      { state: "idle", since: null, instance: null, waiting_for: [], capabilities: null },
+      { state: "idle", since: null, instance: null, waiting_for: null, capabilities: { push: 1 } },
+    ]) {
+      assert.equal(typeof remoteObject("ops", "w-2", bad), "string", JSON.stringify(bad));
+    }
+  });
+
+  // Fails if status.get of a remote seat is not asked of the cloud for that line and seat, the
+  // cloud's not_found is not passed on, a code 4.14 lacks is not internal with the cloud's code,
+  // offline is not offline, or an answer that is not a state is passed on.
+  it("RemoteSeats.get: asked of the cloud; its refusals; offline", async () => {
+    const asked: unknown[] = [];
+    const answers: (Error | Record<string, unknown>)[] = [];
+    const remote = new RemoteSeats({
+      lines: LINES,
+      deviceId: () => ME,
+      channel: {
+        request: async (op, params) => {
+          asked.push([op, params]);
+          const a = answers.shift();
+          if (a instanceof Error) throw a;
+          return a ?? {};
+        },
+      },
+    });
+    assert.equal(remote.isRemote("ops", "w-2"), true);
+    answers.push({
+      ok: true,
+      result: {
+        state: "idle",
+        since: null,
+        instance: "3.1",
+        waiting_for: null,
+        capabilities: null,
+      },
+    });
+    assert.equal((await remote.get("ops", "w-2")).state, "idle");
+    assert.deepEqual(asked, [["status.get", { line: "ops", seat: "w-2" }]]);
+    const refused = (code: string) => ({ ok: false, error: { code, message: `${code} here` } });
+    answers.push(refused("not_found"));
+    await assert.rejects(
+      remote.get("ops", "w-2"),
+      (e: unknown) => (e as ProtocolError).code === "not_found",
+    );
+    answers.push(refused("not_joined"));
+    await assert.rejects(
+      remote.get("ops", "w-2"),
+      (e: unknown) =>
+        (e as ProtocolError).code === "internal" &&
+        (e as ProtocolError).extra["cloud_code"] === "not_joined",
+    );
+    answers.push(new ProtocolError("offline", "cannot be reached now", { sent: false }));
+    await assert.rejects(
+      remote.get("ops", "w-2"),
+      (e: unknown) =>
+        (e as ProtocolError).code === "offline" && /on another device/.test((e as Error).message),
+    );
+    answers.push({ ok: true, result: { state: "nope" } });
+    await assert.rejects(
+      remote.get("ops", "w-2"),
+      (e: unknown) => (e as ProtocolError).code === "internal",
+    );
   });
 });

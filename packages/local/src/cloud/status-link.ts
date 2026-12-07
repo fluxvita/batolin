@@ -5,8 +5,10 @@
 // 256 bytes) and capabilities. Nothing is queued while offline: the report at the next step 6
 // carries the state then. The cloud keeps states in memory only (5.10), so this is all it has.
 
-import type { SeatStatus, StatusObject } from "../local/status.ts";
+import { isErrorCode, ProtocolError } from "@batolin/protocol/errors.ts";
+import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
+import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 
 /** The longest waiting_for the cloud takes (5.10 status.report). */
 export const REPORT_WAITING_FOR_BYTES = 256;
@@ -219,5 +221,133 @@ export class StatusReporter {
       this.o.log(`cloud: status.report ${s.seat} on ${s.line}: ${(err as Error).message}`);
     }
     return false;
+  }
+}
+
+// ---- seats on other devices (5.10 status.get, status.follow; 4.14 as !227 gives it) ----
+
+/** Whether `seat` on `line` is held by another device than `deviceId` (the cache's names). */
+export function heldElsewhere(
+  lines: OwnedLines,
+  deviceId: string | null,
+  line: string,
+  seat: string,
+): boolean {
+  // Not joined, or the key not cloud.json's: no seat can be told apart from this device's.
+  if (deviceId === null) return false;
+  return (lines.get(line)?.names ?? []).some(
+    (n) => n.kind === "seat" && n.name === seat && n.device !== deviceId,
+  );
+}
+
+/**
+ * A seat on another device as the local protocol gives it (4.14, !227): the shape of a seat's
+ * state object, with only line, seat, state, since, instance, waiting_for and capabilities
+ * filled in; the rest null, arrays empty. `since` is null while the cloud has had no report.
+ */
+export type RemoteSeatStatus = Omit<SeatStatus, "since" | "undelivered" | "unconfirmed"> & {
+  since: string | null;
+  undelivered: null;
+  unconfirmed: null;
+};
+
+/** The state object of a seat on another device from the cloud's answer, or why it is not one. */
+export function remoteObject(
+  line: string,
+  seat: string,
+  r: Record<string, unknown>,
+): RemoteSeatStatus | string {
+  const { state, since, instance, waiting_for: waitingFor, capabilities } = r;
+  if (typeof state !== "string" || !SEAT_STATES.has(state)) return "state is not a seat's state";
+  if (since !== null && typeof since !== "string") return "since must be a string or null";
+  if (instance !== null && typeof instance !== "string") return "instance must be a string or null";
+  if (waitingFor !== null && typeof waitingFor !== "string") {
+    return "waiting_for must be a string or null";
+  }
+  let caps: Capabilities | null = null;
+  if (capabilities !== null) {
+    try {
+      caps = parseCapabilities(capabilities, "capabilities");
+    } catch (err) {
+      return (err as Error).message;
+    }
+  }
+  return {
+    line,
+    seat,
+    state: state as SeatStatus["state"],
+    since,
+    instance,
+    host: null,
+    session_id: null,
+    last_active: null,
+    capabilities: caps,
+    undelivered: null,
+    unconfirmed: null,
+    usage: [],
+    waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
+    same_name: [],
+    launcher: null,
+    open: null,
+  };
+}
+
+/** The control channel, as far as seats on other devices need it (CloudLink.request). */
+export interface RemoteChannel {
+  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+export interface RemoteSeatsOptions {
+  lines: OwnedLines;
+  deviceId(): string | null;
+  channel: RemoteChannel;
+}
+
+/** Seats on other devices, for the local callers (status.get, seat.wait, status.follow). */
+export class RemoteSeats {
+  private readonly o: RemoteSeatsOptions;
+
+  constructor(o: RemoteSeatsOptions) {
+    this.o = o;
+  }
+
+  /** Whether `seat` on `line` is held by another device (the cache). */
+  isRemote(line: string, seat: string): boolean {
+    return heldElsewhere(this.o.lines, this.o.deviceId(), line, seat);
+  }
+
+  /**
+   * status.get of a seat on another device (5.10). Throws ProtocolError: offline when the cloud
+   * cannot be reached (5.10 "离线时"), not_found when the cloud knows none the user may see,
+   * internal for an answer that is not one.
+   */
+  async get(line: string, seat: string): Promise<RemoteSeatStatus> {
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.o.channel.request("status.get", { line, seat });
+    } catch (err) {
+      if (err instanceof ProtocolError && err.code === "offline") {
+        throw new ProtocolError(
+          "offline",
+          `${seat} is on another device, and the cloud cannot be reached: ${err.message}`,
+        );
+      }
+      throw err;
+    }
+    if (reply["ok"] !== true) {
+      const error = (reply["error"] ?? {}) as Record<string, unknown>;
+      const code = typeof error["code"] === "string" ? error["code"] : "internal";
+      const message = typeof error["message"] === "string" ? error["message"] : code;
+      if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
+      throw new ProtocolError("internal", `the cloud refused status.get: ${code}: ${message}`, {
+        cloud_code: code,
+      });
+    }
+    const result = (reply["result"] ?? {}) as Record<string, unknown>;
+    const object = remoteObject(line, seat, result);
+    if (typeof object === "string") {
+      throw new ProtocolError("internal", `the cloud's state of ${seat} is not one: ${object}`);
+    }
+    return object;
   }
 }

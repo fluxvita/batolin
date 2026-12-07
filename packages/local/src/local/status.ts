@@ -31,7 +31,7 @@ export const STATUS_HISTORY_MAX = 64;
 export const STATUS_HISTORY_MS = 60 * 60 * 1000;
 
 /** The states of 4.7, as `until` may name them. */
-const SEAT_STATES: ReadonlySet<string> = new Set([
+export const SEAT_STATES: ReadonlySet<string> = new Set([
   "starting",
   "idle",
   "working",
@@ -121,6 +121,24 @@ export interface StatusOptions {
   notify?: (n: SeatNotice) => void;
   /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
   changed?: (object: StatusObject) => void;
+  /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
+  remote?: {
+    isRemote(line: string, seat: string): boolean;
+    get(line: string, seat: string): Promise<unknown>;
+    /** Follows a remote seat (one cloud stream shared); what stops following. */
+    follow(
+      line: string,
+      seat: string,
+      listener: { state(object: unknown): void; end(reason: string): void },
+    ): Promise<() => void>;
+    wait(
+      line: string,
+      seat: string,
+      until: ReadonlySet<string>,
+      timeoutMs: number | undefined,
+      signal: AbortSignal,
+    ): Promise<unknown>;
+  };
   now?: () => number;
 }
 
@@ -529,6 +547,10 @@ export class Status {
   private async get(ctx: RequestContext): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
     const name = ctx.request.frame["seat"];
+    // A seat on another device, named (4.14, !227: not among a line's own).
+    if (isName(name) && this.o.remote?.isRemote(line, name)) {
+      return [await this.o.remote.get(line, name)];
+    }
     const targets =
       name === undefined
         ? [
@@ -572,7 +594,36 @@ export class Status {
     if (!Array.isArray(seats) || seats.length === 0) {
       throw bad("seats must be a non-empty array of seat or source names");
     }
-    const targets = [...new Set(seats)].map((s) => this.target(line, s));
+    const remote = this.o.remote;
+    const isRemote = (s: unknown) => isName(s) && remote?.isRemote(line, s) === true;
+    const targets = [...new Set(seats)]
+      .filter((s) => !isRemote(s))
+      .map((s) => this.target(line, s));
+    // Seats on other devices (5.10): the cloud's stream, its end this stream's end.
+    const stops: (() => void)[] = [];
+    stream.onClose(() => {
+      for (const stop of stops.splice(0)) stop();
+    });
+    for (const s of [...new Set(seats)].filter(isRemote) as string[]) {
+      // Closed meanwhile (its connection, or another remote seat's end): nothing more opened.
+      if (stream.closed) break;
+      try {
+        const stop = await (remote as NonNullable<typeof remote>).follow(line, s, {
+          state: (object) => {
+            if (!stream.closed) stream.emit("state", { status: object });
+          },
+          end: (reason) => {
+            if (!stream.closed) stream.end(reason);
+          },
+        });
+        // Closed while the cloud answered: its close handler has run, so stop here.
+        if (stream.closed) stop();
+        else stops.push(stop);
+      } catch (err) {
+        for (const stop of stops.splice(0)) stop();
+        throw err;
+      }
+    }
     const emit = (object: StatusObject) => stream.emit("state", { status: object });
     const sendAll = async () => {
       for (const k of targets) {
@@ -598,6 +649,16 @@ export class Status {
   private async wait(ctx: RequestContext): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
     const p = ctx.request.frame;
+    // A seat on another device: after needs its delivery history, which is not reported (5.10).
+    if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"]) && p["after"] !== undefined) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${p["seat"]} is on another device: seat.wait with after is not available for it`,
+      );
+    }
+    if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"])) {
+      return this.waitRemote(ctx, line, p["seat"]);
+    }
     const k = this.target(line, p["seat"]);
     const allowed = k.kind === "source" ? SOURCE_STATES : SEAT_STATES;
     const until = p["until"];
@@ -672,6 +733,46 @@ export class Status {
       }
       check();
     });
+  }
+
+  /** seat.wait without after on a seat on another device (5.10): by the cloud's stream. */
+  private async waitRemote(ctx: RequestContext, line: string, seat: string): Promise<unknown> {
+    const p = ctx.request.frame;
+    const until = p["until"];
+    if (
+      !Array.isArray(until) ||
+      until.length === 0 ||
+      !until.every((s) => typeof s === "string" && SEAT_STATES.has(s))
+    ) {
+      throw bad(`until must be a non-empty array of ${[...SEAT_STATES].join(", ")}`);
+    }
+    const timeout = p["timeout_ms"];
+    if (
+      timeout !== undefined &&
+      (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 0)
+    ) {
+      throw bad("timeout_ms must be a non-negative integer");
+    }
+    // The caller's connection closing (or changing caller) ends the wait, as for a local seat.
+    const aborted = new AbortController();
+    const cancel = () =>
+      aborted.abort(
+        ctx.conn.retiring
+          ? new ProtocolError("caller_changed", "this connection's caller has changed")
+          : new ProtocolError("internal", "the connection closed"),
+      );
+    this.onConnClose(ctx.conn, cancel, true);
+    try {
+      return await (this.o.remote as NonNullable<StatusOptions["remote"]>).wait(
+        line,
+        seat,
+        new Set(until as string[]),
+        timeout as number | undefined,
+        aborted.signal,
+      );
+    } finally {
+      this.onConnClose(ctx.conn, cancel, false);
+    }
   }
 
   /** A connection started retiring: its waits end now (caller_changed). */

@@ -5,7 +5,8 @@ import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
-import { StatusReporter } from "../cloud/status-link.ts";
+import { RemoteFollows } from "../cloud/remote-follow.ts";
+import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
@@ -54,7 +55,7 @@ import {
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
-import { Status, type StatusObject } from "./status.ts";
+import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
@@ -267,6 +268,9 @@ export class LocalProcess {
             ...(extra.statusReporter === undefined
               ? {}
               : { changed: (o: StatusObject) => extra.statusReporter?.changed(o) }),
+            // Seats on other devices on lines on the cloud (5.10): asked of and followed on the
+            // cloud link.
+            ...(this.cloud === null ? {} : { remote: remoteSeats(this.cloud, store, log) }),
             ...(this.adapters === null
               ? {}
               : {
@@ -1120,4 +1124,25 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     throw err;
   }
   return local;
+}
+
+/** Status's seats on other devices (5.10), on the cloud link. */
+function remoteSeats(
+  cloud: CloudLink,
+  store: Store,
+  log: LocalLog,
+): NonNullable<StatusOptions["remote"]> {
+  const seats = new RemoteSeats({
+    lines: store.cloudLines,
+    deviceId: () => cloud.deviceId(),
+    channel: cloud,
+  });
+  const follows = new RemoteFollows({ link: cloud, log: (line) => log.write(line) });
+  return {
+    isRemote: (line, seat) => seats.isRemote(line, seat),
+    get: (line, seat) => seats.get(line, seat),
+    follow: (line, seat, listener) => follows.follow(line, seat, listener),
+    wait: (line, seat, until, timeoutMs, signal) =>
+      follows.wait(line, seat, until, timeoutMs, signal),
+  };
 }
