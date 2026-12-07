@@ -64,6 +64,10 @@ export interface RunEvent {
   reason?: string;
   /** `files` events: the file, relative to the data directory (4.14). */
   file?: string;
+  /** `registration` events: the device holding the name, when it is the same user's (4.14). */
+  device?: string;
+  /** `registration` events: what failed, register or unregister (4.14 as of !216). */
+  action?: string;
 }
 
 export interface StoreOptions {
@@ -144,8 +148,8 @@ export class Store {
          ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
       ),
       insertEvent: db.prepare(
-        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       history: db.prepare(
         `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
@@ -539,6 +543,8 @@ export class Store {
       e.limited_by ?? null,
       e.reason ?? null,
       e.file ?? null,
+      e.device ?? null,
+      e.action ?? null,
     );
     if (this.inTransaction) this.pendingEvents.push(e);
     else this.notify(e);
@@ -556,6 +562,8 @@ function toEvent(r: Record<string, unknown>): RunEvent {
     "limited_by",
     "reason",
     "file",
+    "device",
+    "action",
   ] as const) {
     if (r[k] !== null) e[k] = r[k] as string;
   }

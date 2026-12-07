@@ -5,6 +5,7 @@
 import type { Reason } from "./plan.ts";
 
 export type LauncherView =
+  | { code: "not_registered"; last_error: string | null; device: string | null }
   | { code: "backoff"; until: string; restarts: number }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
@@ -39,6 +40,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
     case "no_adapter":
     case "host_settings_invalid":
     case "limit_instances":
+    case "not_registered":
       return { ...reason };
     default:
       return { code: reason.code };
@@ -54,6 +56,8 @@ export function launcherNoticeFields(
 ): Record<string, string | number> | null {
   if (view === null) return null;
   const out: Record<string, string | number> = {};
-  for (const [k, v] of Object.entries(view)) if (k !== "path") out[k] = v as string | number;
+  for (const [k, v] of Object.entries(view)) {
+    if (k !== "path" && v !== null) out[k] = v as string | number;
+  }
   return out;
 }

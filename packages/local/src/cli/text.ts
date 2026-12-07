@@ -25,6 +25,8 @@ const EVENT_FIELDS = [
   "mode",
   "limited_by",
   "file",
+  "device",
+  "action",
 ] as const;
 
 /**

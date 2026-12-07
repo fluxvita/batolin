@@ -66,6 +66,8 @@ const REAL_TIMERS: SyncTimers = {
 export interface SyncOptions {
   lines: CloudLines;
   log(line: string): void;
+  /** After the pulls at each hello (5.10 step 3: names; MR4 adds what comes after). */
+  afterPull?: () => Promise<void>;
   timers?: SyncTimers;
 }
 
@@ -125,6 +127,12 @@ export class CloudSync {
       } catch (err) {
         if (this.failed(line, err, epoch)) return;
       }
+    }
+    if (this.epoch !== epoch) return;
+    try {
+      await this.o.afterPull?.();
+    } catch (err) {
+      this.o.log(`cloud: after the pulls: ${(err as Error).message}`);
     }
   }
 

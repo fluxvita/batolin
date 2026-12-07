@@ -45,8 +45,7 @@ function rig(t: TestContext, answer: (params: Record<string, unknown>) => unknow
   const names = new CloudNames({
     lines: store.cloudLines,
     deviceId: () => ME,
-    request: async (op, params) => {
-      assert.equal(op, "name.register");
+    request: async (_op, params) => {
       sent.push(params);
       const a = answer(params);
       if (a instanceof Error) throw a;
@@ -178,6 +177,75 @@ it("offline keeps whether name.register went out", async (t) => {
   });
 });
 
+describe("unregistering", () => {
+  // Fails if name.unregister is not sent as 5.10 says, a name no longer this device's
+  // (not_owner) is not taken as done, or the other answers are not turned into offline and
+  // internal; or an answer kept for the name still counts after it is unregistered.
+  it("sent; not_owner is done; offline and internal", async (t) => {
+    const ok = rig(t, () => ({ id: "1", ok: true, result: { holder: 1 } }));
+    await ok.names.register("ops", "seat", "w-1");
+    const sent: Record<string, unknown>[] = [];
+    const names = new CloudNames({
+      lines: ok.store.cloudLines,
+      deviceId: () => ME,
+      request: async (op, params) => {
+        sent.push({ op, ...params });
+        return { id: "2", ok: true };
+      },
+    });
+    await names.unregister("ops", "seat", "w-1");
+    assert.deepEqual(sent, [{ op: "name.unregister", line: "ops", kind: "seat", name: "w-1" }]);
+    const cases: [unknown, string | null][] = [
+      [{ ok: false, error: { code: "not_owner", message: "" } }, null],
+      [new ProtocolError("offline", "gone", { sent: true }), "offline"],
+      [{ ok: false, error: { code: "not_joined", message: "" } }, "internal"],
+    ];
+    for (const [answer, code] of cases) {
+      const r = rig(t, () => answer);
+      const done = r.names.unregister("ops", "seat", "w-1");
+      if (code === null) await done;
+      else await assert.rejects(done, { code });
+    }
+    // The cloud's own code is kept (for the registration event's reason).
+    const j = rig(t, () => ({ ok: false, error: { code: "not_joined", message: "" } }));
+    await assert.rejects(j.names.unregister("ops", "seat", "w-1"), {
+      extra: { cloud_code: "not_joined" },
+    });
+  });
+
+  // Fails if a name the cache shows as this device's still counts as held once unregistered
+  // (a seat.register right after would skip the cloud), or after a pull that shows it again.
+  it("unregistered: not held, whatever the cache still says, until the next pull", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true }));
+    pulled(r.store, "ops", 1, [["w-1", ME]]);
+    assert.equal(r.names.holds("ops", "seat", "w-1"), true);
+    await r.names.unregister("ops", "seat", "w-1");
+    assert.equal(r.names.holds("ops", "seat", "w-1"), false);
+    pulled(r.store, "ops", 2, [["w-1", ME]]);
+    assert.equal(r.names.holds("ops", "seat", "w-1"), true, "the pull decides again");
+  });
+
+  // Fails if a name registered and then unregistered still counts as held before a pull.
+  it("unregistered: no longer held", async (t) => {
+    let op = "";
+    const store = open(t);
+    store.cloudLines.setJoined(["ops"]);
+    const names = new CloudNames({
+      lines: store.cloudLines,
+      deviceId: () => ME,
+      request: async (o) => {
+        op = o;
+        return { id: "1", ok: true, result: { holder: 1 } };
+      },
+    });
+    await names.register("ops", "seat", "w-1");
+    assert.equal(names.holds("ops", "seat", "w-1"), true);
+    await names.unregister("ops", "seat", "w-1");
+    assert.equal(op, "name.unregister");
+    assert.equal(names.holds("ops", "seat", "w-1"), false);
+  });
+});
+
 describe("seat.register and source.register on a line on the cloud", () => {
   /**
    * A local process with line ops taken part in, its rules pulled (`rules`, the defaults by
@@ -195,15 +263,14 @@ describe("seat.register and source.register on a line on the cloud", () => {
     const sb = new Sandbox(t);
     mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
     let store!: Store;
+    let names: CloudNames | null = null;
     const local = inProcessWithStore(t, sb, (s) => {
       store = s;
       const parts = localParts(sb.paths, s, () => {});
       const request = o.request;
       if (request === undefined) return parts;
-      return {
-        ...parts,
-        cloudNames: new CloudNames({ lines: s.cloudLines, deviceId: () => ME, request }),
-      };
+      names = new CloudNames({ lines: s.cloudLines, deviceId: () => ME, request });
+      return { ...parts, cloudNames: names };
     });
     await local.start(identity(sb.home));
     store.cloudLines.setJoined(["ops"]);
@@ -222,7 +289,7 @@ describe("seat.register and source.register on a line on the cloud", () => {
     const plain = await sb.raw();
     t.after(() => plain.close());
     await plain.hello();
-    return { conn, plain, sb };
+    return { conn, plain, sb, names: names as CloudNames | null };
   }
   const code = (r: Record<string, unknown>) =>
     (r["error"] as Record<string, unknown> | undefined)?.["code"];
@@ -295,6 +362,26 @@ describe("seat.register and source.register on a line on the cloud", () => {
     const r = await conn.request("seat.register", { name: "w-1" });
     assert.equal(code(r), "not_allowed");
     assert.match(String((r["error"] as Record<string, unknown>)["message"]), /declared/);
+  });
+
+  // Fails if seat.register does not take the name lock the declared seats and seat.unregister
+  // share (CloudNames.locks): while another holds it, the registration waits.
+  it("seat.register waits for the shared name lock", async (t) => {
+    const { conn, names } = await serve(t, {
+      request: async () => ({ id: "1", ok: true, result: { holder: 1 } }),
+    });
+    let release!: () => void;
+    const holding = names?.locks.run("ops", "w-1", () => new Promise<void>((r) => (release = r)));
+    let done = false;
+    const registering = conn.request("seat.register", { name: "w-1" }).then((r) => {
+      done = true;
+      return r;
+    });
+    for (let i = 0; i < 20; i++) await new Promise((x) => setImmediate(x));
+    assert.equal(done, false, "waiting for the lock");
+    release();
+    await holding;
+    assert.equal((await registering)["ok"], true);
   });
 
   // Fails if two seat.register of one name run at once (both judged before the cloud answered,

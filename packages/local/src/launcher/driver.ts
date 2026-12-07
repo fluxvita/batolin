@@ -175,6 +175,13 @@ const NODE_TIMERS: Timers = {
 export interface LauncherOptions {
   /** The local configuration (ConfigStore). */
   config: { view(): { config: Config | null }; configInvalid(): boolean };
+  /** A declared seat on a line on the cloud not registered there yet (5.0): not started. */
+  notRegistered?: (line: string, seat: string) => boolean;
+  /** Its last automatic registration's error (launcher.not_registered, !213). */
+  lastRegistrationError?: (
+    line: string,
+    seat: string,
+  ) => { code: string; device: string | null } | null;
   /** The rules (RulesStore): a line's rules with no valid version start none of its seats. */
   rules: { view(line: string): { rules: unknown } };
   records: LauncherRecords;
@@ -549,6 +556,10 @@ export class Launcher implements AdapterListener {
       limits: config.launcher,
       configInvalid: this.o.config.configInvalid(),
       rulesInvalid: (line) => this.o.rules.view(line).rules === null,
+      ...(this.o.notRegistered === undefined ? {} : { notRegistered: this.o.notRegistered }),
+      ...(this.o.lastRegistrationError === undefined
+        ? {}
+        : { lastRegistrationError: this.o.lastRegistrationError }),
       hostSettingsInvalid: (kind) => {
         // Once per host kind and plan: the checks read the store.
         let invalid = hostInvalid.get(kind);

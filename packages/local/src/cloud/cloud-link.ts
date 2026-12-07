@@ -37,13 +37,19 @@ export const CHECK_MS = 2_000;
 /** A look this much later than due means the machine slept. */
 export const WAKE_GAP_MS = 10_000;
 
-export type CloudState = "none" | ConnectionState;
+/** none: no cloud.json; unusable: cloud.json there, but it or the device key cannot be used. */
+export type CloudState = "none" | "unusable" | ConnectionState;
 
-/** 4.14 local.status `cloud`. */
+/** 4.14 local.status `cloud` (as of !220). */
 export interface CloudStatus {
   state: CloudState;
+  /** cloud.json's, when it can be read (null for none, or a refused cloud.json). */
   origin: string | null;
   device_id: string | null;
+  /** Why cloud.json or the device key cannot be used; null otherwise. */
+  problem: string | null;
+  /** The cloud's clock minus this device's (ms), from the last token reply; null before one. */
+  skew_ms: number | null;
 }
 
 /** What CloudLink needs of a connection (CloudConnection). */
@@ -106,6 +112,8 @@ export interface CloudLinkOptions {
    * names them, cleared when cloud.json goes.
    */
   cache?: Pick<CloudSync, "clear" | "claim">;
+  /** Called at each look while connected (the declared seats, reconciled when they change). */
+  onConnectedLook?: () => void;
 }
 
 /**
@@ -226,6 +234,8 @@ export class CloudLink {
   private identity: string | undefined = undefined;
   /** Without a connection: whether cloud.json was missing, or it (or the key) unusable. */
   private lastRead: "absent" | "unusable" = "absent";
+  /** cloud.json's contents when it is read but cannot be used (the key), else null. */
+  private unusableFile: CloudFile | null = null;
   private lastLook = 0;
   private lastAddresses = "";
   private timer: unknown = null;
@@ -307,12 +317,26 @@ export class CloudLink {
   }
 
   status(): CloudStatus {
-    if (this.current === null) return { state: "none", origin: null, device_id: null };
-    return {
-      state: this.current.link.state,
-      origin: this.current.file.origin,
-      device_id: this.current.file.device_id,
-    };
+    if (this.current !== null) {
+      return {
+        state: this.current.link.state,
+        origin: this.current.file.origin,
+        device_id: this.current.file.device_id,
+        problem: null,
+        skew_ms: this.current.link.skew(),
+      };
+    }
+    // Unusable while a problem stands (lastRead is "unusable" for any cloud.json that is read).
+    if (this.problemNow !== null) {
+      return {
+        state: "unusable",
+        origin: this.unusableFile?.origin ?? null,
+        device_id: this.unusableFile?.device_id ?? null,
+        problem: this.problemNow,
+        skew_ms: null,
+      };
+    }
+    return { state: "none", origin: null, device_id: null, problem: null, skew_ms: null };
   }
 
   /**
@@ -350,6 +374,7 @@ export class CloudLink {
         this.o.log(`cloud: ${slept ? "woke up" : "the network changed"}; connecting again`);
         this.current.link.wake();
       }
+      if (this.current?.link.state === "connected") this.o.onConnectedLook?.();
     } catch (err) {
       this.o.log(`cloud: looking at cloud.json failed: ${String(err)}`);
     } finally {
@@ -406,6 +431,8 @@ export class CloudLink {
   private wanted(): { file: CloudFile; key: DeviceKey } | null {
     const file = (this.o.readFile ?? readCloudFile)(this.o.home);
     this.lastRead = file.kind === "absent" ? "absent" : "unusable";
+    // What a cloud.json that is there but cannot be used names, for local.status.
+    this.unusableFile = file.kind === "present" ? file.file : null;
     if (file.kind === "absent") return this.problem(null);
     if (file.kind === "unusable") return this.problem(`cloud.json refused: ${file.reason}`);
     const key = (this.o.readKey ?? readDeviceKey)(this.o.home);

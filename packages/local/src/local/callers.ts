@@ -1,7 +1,7 @@
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
-import type { CloudNames } from "../cloud/names.ts";
+import { type CloudNames, NameLocks } from "../cloud/names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
   type AdapterDeclaration,
@@ -94,7 +94,7 @@ const IDENTIFY_ATTEMPTS = 3;
 export interface CallersOptions {
   identities: Identities | null;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
-  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register">;
+  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "locks">;
   hostSessions: HostSessions;
   snapshots: ProcessSnapshots;
   policy: NamePolicy;
@@ -144,8 +144,12 @@ export class Callers {
   private readonly euid: number;
   private readonly now: () => number;
 
-  /** seat.register in flight, by line and name: the next waits (registerSeat). */
-  private readonly registering = new Map<string, Promise<void>>();
+  /** The name locks when there is no cloud (CloudNames.locks otherwise, shared). */
+  private readonly ownLocks = new NameLocks();
+
+  private locks(): NameLocks {
+    return this.o.cloudNames?.locks ?? this.ownLocks;
+  }
 
   constructor(options: CallersOptions) {
     this.o = options;
@@ -580,29 +584,9 @@ export class Callers {
         ? DEFAULT_SEAT_CAPABILITIES
         : parseCapabilities(frame["capabilities"], "capabilities");
     const line = caller.line;
-    // One seat.register of a name at a time: the second waits for the first, then is judged
-    // afresh (the first may have taken it). The cloud's answer can take up to 30 s.
-    const key = `${line}\0${name}`;
-    for (
-      let going = this.registering.get(key);
-      going !== undefined;
-      going = this.registering.get(key)
-    ) {
-      await going;
-    }
-    let finished!: () => void;
-    this.registering.set(
-      key,
-      new Promise<void>((r) => {
-        finished = r;
-      }),
-    );
-    try {
-      return await this.registerSeatNow(ctx, line, name, capabilities);
-    } finally {
-      this.registering.delete(key);
-      finished();
-    }
+    // One registration of a name at a time (seat.register, seat.unregister, the declared
+    // seats): the next waits, then is judged afresh. The cloud's answer can take up to 30 s.
+    return this.locks().run(line, name, () => this.registerSeatNow(ctx, line, name, capabilities));
   }
 
   /** Whether the caller may take the seat now (4.14), and the session it is recorded with. */

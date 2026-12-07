@@ -353,6 +353,24 @@ const CLOUD_LINES_GOOD_AT = `
   ALTER TABLE cloud_lines ADD COLUMN good_at INTEGER;
 `;
 
+// The names this device registered on the cloud as seats declared in config.json (5.10 "重连之后
+// 的顺序" step 3): only these are unregistered once the declaration is gone, never a seat
+// registered for the moment, which the cache alone cannot tell apart.
+const CLOUD_DECLARED = `
+  CREATE TABLE cloud_declared (
+    line TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+`;
+
+// Run log events carry the device holding a name and what failed (registration, 4.14 as of
+// !211, !216).
+const EVENTS_DEVICE = `
+  ALTER TABLE events ADD COLUMN device TEXT;
+  ALTER TABLE events ADD COLUMN action TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -484,6 +502,8 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_HOST_ERROR,
   CLOUD_LINES,
   CLOUD_LINES_GOOD_AT,
+  CLOUD_DECLARED,
+  EVENTS_DEVICE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

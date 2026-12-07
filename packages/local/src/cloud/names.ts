@@ -28,13 +28,43 @@ export interface CloudNamesOptions {
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+/**
+ * One registration or unregistration of a name at a time, by line and name: what comes next
+ * waits for what is going (seat.register, seat.unregister and the declared seats share it).
+ */
+export class NameLocks {
+  private readonly going = new Map<string, Promise<void>>();
+
+  async run<T>(line: string, name: string, fn: () => Promise<T>): Promise<T> {
+    const key = `${line}\0${name}`;
+    for (let g = this.going.get(key); g !== undefined; g = this.going.get(key)) await g;
+    let finished!: () => void;
+    this.going.set(
+      key,
+      new Promise<void>((r) => {
+        finished = r;
+      }),
+    );
+    try {
+      return await fn();
+    } finally {
+      this.going.delete(key);
+      finished();
+    }
+  }
+}
+
 export class CloudNames {
+  /** Shared by everything that registers or unregisters a name on this device. */
+  readonly locks = new NameLocks();
   private readonly o: CloudNamesOptions;
   /**
    * Answers to name.register since the line was last pulled, by device and line, with that
    * pull: another device (cloud.json naming another) does not inherit them.
    */
   private readonly answered = new Map<string, { revision: string; names: Set<string> }>();
+  /** Names unregistered since the line was last pulled, likewise by device and line. */
+  private readonly released = new Map<string, { revision: string; names: Set<string> }>();
 
   constructor(o: CloudNamesOptions) {
     this.o = o;
@@ -51,6 +81,15 @@ export class CloudNames {
     if (device === null) return false;
     const cached = this.o.lines.get(line);
     if (cached === null) return false;
+    // Unregistered since the last pull: no longer this device's, whatever the cache still says.
+    const r = this.released.get(`${device}\0${line}`);
+    if (
+      r !== undefined &&
+      r.revision === this.pulledRevision(line) &&
+      r.names.has(`${kind}:${name}`)
+    ) {
+      return false;
+    }
     if (cached.names.some((n) => n.kind === kind && n.name === name && n.device === device)) {
       return true;
     }
@@ -90,6 +129,7 @@ export class CloudNames {
         throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
       }
       this.remember(line, kind, name);
+      this.released.get(`${this.o.deviceId()}\0${line}`)?.names.delete(`${kind}:${name}`);
       return holder;
     }
     const error = (reply["error"] ?? {}) as Record<string, unknown>;
@@ -114,10 +154,57 @@ export class CloudNames {
     });
   }
 
+  /**
+   * Unregisters `name` with the control plane (5.10 name.unregister). A name that is no longer
+   * this device's (not_owner) counts as done. Throws ProtocolError offline when not connected,
+   * internal for anything else the cloud answers.
+   */
+  async unregister(line: string, kind: NameKind, name: string): Promise<void> {
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.o.request("name.unregister", { line, kind, name });
+    } catch (err) {
+      if (
+        err instanceof ConnectionLost ||
+        (err instanceof ProtocolError && err.code === "offline")
+      ) {
+        throw new ProtocolError(
+          "offline",
+          `unregistering ${name} on line ${line} needs the cloud: ${err.message}`,
+          err instanceof ProtocolError ? err.extra : {},
+        );
+      }
+      throw err;
+    }
+    this.answered.get(`${this.o.deviceId()}\0${line}`)?.names.delete(`${kind}:${name}`);
+    const error = (reply["error"] ?? {}) as Record<string, unknown>;
+    const code = typeof error["code"] === "string" ? error["code"] : "internal";
+    if (reply["ok"] === true || code === "not_owner") {
+      this.forget(line, kind, name);
+      return;
+    }
+    const message = typeof error["message"] === "string" ? error["message"] : code;
+    throw new ProtocolError("internal", `the cloud refused name.unregister: ${code}: ${message}`, {
+      cloud_code: code,
+    });
+  }
+
   /** What was last pulled of `line` (when, which version): changes when it is pulled again. */
   private pulledRevision(line: string): string {
     const c = this.o.lines.get(line);
     return `${c?.pulledAt ?? "none"}:${JSON.stringify(c?.version ?? null)}`;
+  }
+
+  /** A name unregistered: not held until the next pull says otherwise. */
+  private forget(line: string, kind: NameKind, name: string): void {
+    const revision = this.pulledRevision(line);
+    const key = `${this.o.deviceId()}\0${line}`;
+    const r = this.released.get(key);
+    if (r === undefined || r.revision !== revision) {
+      this.released.set(key, { revision, names: new Set([`${kind}:${name}`]) });
+    } else {
+      r.names.add(`${kind}:${name}`);
+    }
   }
 
   private remember(line: string, kind: NameKind, name: string): void {

@@ -117,7 +117,7 @@ describe("local.status (4.14)", () => {
         })),
         // No adapter is online: no resident process is read.
         resident_processes: [],
-        cloud: { state: "none", origin: null, device_id: null },
+        cloud: { state: "none", origin: null, device_id: null, problem: null, skew_ms: null },
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));
@@ -182,6 +182,8 @@ describe("device.connect (4.14)", () => {
       state: "replaced",
       origin: "https://batolin.example.com",
       device_id: id,
+      problem: null,
+      skew_ms: null,
     });
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
@@ -203,6 +205,14 @@ describe("device.connect (4.14)", () => {
       String((answer["error"] as Record<string, unknown>)["message"]),
       /cannot be used; see batolin doctor/,
     );
+    // local.status says unusable, and why (4.14 as of !220).
+    assert.deepEqual(result(await rop.request("local.status"))["cloud"], {
+      state: "unusable",
+      origin: null,
+      device_id: null,
+      problem: "cloud.json refused: mode 644",
+      skew_ms: null,
+    });
   });
 });
 

@@ -146,7 +146,11 @@ export class CloudLines {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
-      for (const l of removed) del.run(l);
+      const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
+      for (const l of removed) {
+        del.run(l);
+        undeclare.run(l);
+      }
       const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
       for (const l of added) ins.run(l);
       this.db.exec("COMMIT");
@@ -162,7 +166,9 @@ export class CloudLines {
   clear(): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner;");
+      this.db.exec(
+        "DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;",
+      );
       this.db.exec("COMMIT");
       this.changed();
     } catch (err) {
@@ -182,7 +188,7 @@ export class CloudLines {
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec("DELETE FROM cloud_lines");
+      this.db.exec("DELETE FROM cloud_lines; DELETE FROM cloud_declared;");
       this.db
         .prepare(
           `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, ?, ?)
@@ -198,9 +204,30 @@ export class CloudLines {
     return owner !== undefined;
   }
 
+  /** The seats this device registered on the cloud as declared ones (5.10 step 3). */
+  declared(): { line: string; name: string }[] {
+    const rows = this.db
+      .prepare("SELECT line, name FROM cloud_declared ORDER BY line, name")
+      .all() as { line: string; name: string }[];
+    return rows.map((r) => ({ line: r.line, name: r.name }));
+  }
+
+  /** Records that `name` on `line` was registered as a declared seat. */
+  addDeclared(line: string, name: string): void {
+    this.db
+      .prepare("INSERT INTO cloud_declared (line, name) VALUES (?, ?) ON CONFLICT DO NOTHING")
+      .run(line, name);
+  }
+
+  /** Forgets that `name` on `line` was registered as a declared seat. */
+  removeDeclared(line: string, name: string): void {
+    this.db.prepare("DELETE FROM cloud_declared WHERE line = ? AND name = ?").run(line, name);
+  }
+
   /** Forgets `line` (not taken part in any more). */
   remove(line: string): void {
     this.db.prepare("DELETE FROM cloud_lines WHERE line = ?").run(line);
+    this.db.prepare("DELETE FROM cloud_declared WHERE line = ?").run(line);
     this.changed();
   }
 

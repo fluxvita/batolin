@@ -13,6 +13,7 @@ import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
 import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
 import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
 import { CloudConnection, type ConnectionState } from "@batolin/local/src/cloud/connection.ts";
+import { DeclaredSeats } from "@batolin/local/src/cloud/declared.ts";
 import { CloudNames } from "@batolin/local/src/cloud/names.ts";
 import { dpopProof, proposalSubmission } from "@batolin/local/src/cloud/proofs.ts";
 import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
@@ -450,4 +451,67 @@ test("names: registered with the real control plane; taken; offline", async (t) 
   assert.equal(names.holds("ops", "seat", "w-1"), true);
   link.stop();
   await assert.rejects(names.register("ops", "seat", "w-3"), { code: "offline" });
+});
+
+// Fails if a declared seat on a line on the cloud is not registered with the real control plane
+// after the pulls at hello (step 3), or one removed from the declarations is not unregistered
+// there; or a seat registered for the moment is unregistered with them.
+test("declared seats: registered at hello, unregistered once removed", async (t) => {
+  const r = await rig(t);
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  chmodSync(home, 0o700);
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  const store = Store.open(join(home, "local.db"));
+  t.after(() => store.close());
+  let declared = [{ line: "ops", name: "w-1" }];
+  let seats: DeclaredSeats | null = null;
+  const sync = new CloudSync({
+    lines: store.cloudLines,
+    log: () => {},
+    afterPull: () => seats?.reconcile() ?? Promise.resolve(),
+  });
+  const link = new CloudLink({
+    home,
+    version: "0.0.0-test",
+    log: () => {},
+    checkMs: 50,
+    cache: sync,
+    handlers: [sync],
+    makeLink: (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: (input, init) =>
+          fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init),
+      }),
+  });
+  t.after(() => link.stop());
+  const names = new CloudNames({
+    lines: store.cloudLines,
+    deviceId: () => link.deviceId(),
+    request: (op, params) => link.request(op, params),
+  });
+  seats = new DeclaredSeats({
+    names,
+    lines: store.cloudLines,
+    declared: () => declared,
+    registeredHere: () => false,
+    record: () => {},
+    log: () => {},
+  });
+  const onCloud = () =>
+    (r.cloud.control.snapshot("ops")?.names ?? []).map((n) => `${n.name}@${n.device}`).sort();
+  link.start();
+  await until(() => onCloud().includes(`w-1@${r.key.thumbprint}`));
+  const s = seats;
+  await until(() => !s.notRegistered("ops", "w-1"));
+  assert.deepEqual(store.cloudLines.declared(), [{ line: "ops", name: "w-1" }]);
+  // A seat registered for the moment, never declared: left alone below.
+  await names.register("ops", "seat", "temp");
+  declared = [];
+  await seats.reconcile();
+  assert.deepEqual(onCloud(), [`temp@${r.key.thumbprint}`]);
 });

@@ -223,7 +223,13 @@ describe("the cloud link", () => {
   it("cloud.json appears: connected to at the next look", (t) => {
     const r = rig(t);
     r.link.start();
-    assert.deepEqual(r.link.status(), { state: "none", origin: null, device_id: null });
+    assert.deepEqual(r.link.status(), {
+      state: "none",
+      origin: null,
+      device_id: null,
+      problem: null,
+      skew_ms: null,
+    });
     r.join();
     r.c.advance(CHECK_MS);
     assert.equal(r.links.length, 1);
@@ -236,6 +242,65 @@ describe("the cloud link", () => {
       state: "connected",
       origin: FILE.origin,
       device_id: r.key().thumbprint,
+      problem: null,
+      skew_ms: null,
+    });
+    l.skewNow = -1500;
+    assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
+  });
+
+  // Fails if a cloud.json that is there but cannot be used (refused; no device key; another
+  // device's) reports anything but unusable with the problem (4.14 as of !220), or the origin
+  // and device_id of a readable one are not shown, or mending it does not clear the problem.
+  it("cloud.json refused, no key, or another device's: unusable, with the problem", (t) => {
+    const refused = rig(t);
+    refused.join();
+    chmodSync(join(refused.sb.home, CLOUD_FILE), 0o644);
+    refused.link.start();
+    const r1 = refused.link.status();
+    assert.equal(r1.state, "unusable");
+    assert.match(r1.problem ?? "", /^cloud\.json refused: /);
+    assert.deepEqual(
+      { origin: r1.origin, device_id: r1.device_id, skew_ms: r1.skew_ms },
+      { origin: null, device_id: null, skew_ms: null },
+      "a refused cloud.json is not read",
+    );
+
+    const keyless = rig(t);
+    writeCloudFile(keyless.sb.home, FILE);
+    keyless.link.start();
+    assert.deepEqual(keyless.link.status(), {
+      state: "unusable",
+      origin: FILE.origin,
+      device_id: FILE.device_id,
+      problem: "cloud.json is there but there is no device key",
+      skew_ms: null,
+    });
+
+    const other = rig(t);
+    other.key();
+    writeCloudFile(other.sb.home, FILE);
+    other.link.start();
+    assert.deepEqual(other.link.status(), {
+      state: "unusable",
+      origin: FILE.origin,
+      device_id: FILE.device_id,
+      problem: "cloud.json's device_id is not this device key's",
+      skew_ms: null,
+    });
+    // Mended: connecting, no problem; gone: none.
+    other.join();
+    other.c.advance(CHECK_MS);
+    assert.equal(other.link.status().state, "connecting");
+    assert.equal(other.link.status().problem, null);
+    unlinkSync(join(other.sb.home, CLOUD_FILE));
+    other.c.advance(CHECK_MS);
+    assert.deepEqual(other.link.status(), {
+      state: "none",
+      origin: null,
+      device_id: null,
+      problem: null,
+      skew_ms: null,
     });
   });
 
@@ -524,6 +589,39 @@ it("request(): the reply; offline with whether it was sent", async (t) => {
     throw new TypeError("something else");
   };
   await assert.rejects(link.request("x"), TypeError);
+});
+
+// Fails if the looks while connected do not call onConnectedLook (declared seats reconciled
+// when config.json changes), or the looks while not connected do.
+it("onConnectedLook: at each look while connected only", (t) => {
+  const sb = new Sandbox(t);
+  const c = clock();
+  let calls = 0;
+  const links: FakeLink[] = [];
+  const link = new CloudLink({
+    home: sb.home,
+    version: "0.0.0-test",
+    log: () => {},
+    now: c.now,
+    timers: c.timers,
+    addresses: () => "",
+    makeLink: (p) => {
+      const l = new FakeLink(p);
+      links.push(l);
+      return l;
+    },
+    onConnectedLook: () => {
+      calls++;
+    },
+  });
+  t.after(() => link.stop());
+  writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
+  link.start();
+  c.advance(CHECK_MS * 2);
+  assert.equal(calls, 0, "connecting");
+  (links[0] as FakeLink).state = "connected";
+  c.advance(CHECK_MS * 2);
+  assert.equal(calls, 2);
 });
 
 describe("handlers: hello, events and states for the parts of the local process", () => {

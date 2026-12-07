@@ -638,3 +638,29 @@ test("a host whose settings fail its adapter's checks: its seats are not started
     { kind: "launch", line: "default", seat: "ops", mode: { kind: "fresh" }, restart: false },
   ]);
 });
+
+// Fails if a declared seat on a line on the cloud that the control plane has not registered for
+// this device is started (5.0), or is not reported as not_registered.
+test("not registered on the cloud: not started, reported not_registered", () => {
+  const notRegistered = (line: string, name: string) => line === "default" && name === "dev";
+  assert.deepEqual(only([seat()], { notRegistered }), {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "not_registered", last_error: null, device: null },
+  });
+  // With the last automatic registration's error (launcher.not_registered, !213).
+  assert.deepEqual(
+    only([seat()], {
+      notRegistered,
+      lastRegistrationError: () => ({ code: "name_taken", device: "desk" }),
+    }),
+    {
+      kind: "report",
+      line: "default",
+      seat: "dev",
+      reason: { code: "not_registered", last_error: "name_taken", device: "desk" },
+    },
+  );
+  assert.equal(only([seat()], { notRegistered: () => false })?.kind, "launch");
+});

@@ -2,6 +2,7 @@ import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from 
 import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
 import type { SeatDirectory } from "@batolin/protocol/rules.ts";
 import { CloudLink } from "../cloud/cloud-link.ts";
+import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
@@ -165,6 +166,13 @@ export class LocalProcess {
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             policy: extra.policy ?? DEFAULT_POLICY,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(extra.declaredSeats === undefined
+              ? {}
+              : {
+                  notRegistered: (line: string, seat: string) =>
+                    (extra.policy ?? DEFAULT_POLICY).isDeclared(line, seat) &&
+                    (extra.declaredSeats as DeclaredSeats).notRegistered(line, seat),
+                }),
           });
     const messages = this.messages;
     this.queries =
@@ -357,7 +365,13 @@ export class LocalProcess {
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
               resident_processes: await this.residentProcesses(),
-              cloud: this.cloud?.status() ?? { state: "none", origin: null, device_id: null },
+              cloud: this.cloud?.status() ?? {
+                state: "none",
+                origin: null,
+                device_id: null,
+                problem: null,
+                skew_ms: null,
+              },
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
                 return {
@@ -594,6 +608,8 @@ export interface Registry {
   cloud: CloudLink;
   /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
   cloudNames: CloudNames;
+  /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
+  declaredSeats: DeclaredSeats;
 }
 
 /** Something that happened, for whoever listens. */
@@ -712,6 +728,11 @@ export function openLauncher(
     usage: UsageLimits;
     states?: States;
     planned?: Signal;
+    notRegistered?: (line: string, seat: string) => boolean;
+    lastRegistrationError?: (
+      line: string,
+      seat: string,
+    ) => { code: string; device: string | null } | null;
   } = {
     declarations: new AdapterDeclarations(),
     usage: NO_USAGE_LIMITS,
@@ -720,6 +741,10 @@ export function openLauncher(
   return new Launcher({
     config: stores.config,
     rules: stores.rules,
+    ...(shared.notRegistered === undefined ? {} : { notRegistered: shared.notRegistered }),
+    ...(shared.lastRegistrationError === undefined
+      ? {}
+      : { lastRegistrationError: shared.lastRegistrationError }),
     // A host whose settings fail the checks against what its adapter declared (4.15): its seats
     // are not started. A host no adapter has declared cannot be checked.
     hostSettingsInvalid: (kind, config) => {
@@ -804,6 +829,8 @@ export function localParts(
   | "planned"
   | "adapters"
   | "cloud"
+  | "cloudNames"
+  | "declaredSeats"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -829,20 +856,62 @@ export function localParts(
     configInvalid: () => stores.config.configInvalid(),
     log,
   });
-  launcher = openLauncher(paths, store, stores, log, port ?? adapters, shared);
-  adapters.setLauncher(launcher);
-  // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events.
-  const sync = new CloudSync({ lines: store.cloudLines, log });
-  // The cache keeps itself from each connection's hello and events; further handlers (notices,
-  // messages, status) hang on the same list.
+  // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
+  // after the pulls at each hello, the declared seats are registered and unregistered (step 3).
+  let declaredSeats: DeclaredSeats | null = null;
+  const sync = new CloudSync({
+    lines: store.cloudLines,
+    log,
+    // A new hello: seats that failed are tried again.
+    afterPull: () => declaredSeats?.afterHello() ?? Promise.resolve(),
+  });
   const cloud = new CloudLink({
     home: paths.home,
     version: VERSION,
     log,
+    // The cache keeps itself from each connection's hello and events; further handlers
+    // (notices, messages, status) hang on the same list.
     cache: sync,
     handlers: [sync],
+    // Declarations changed while connected: registered or unregistered then too.
+    onConnectedLook: () => void declaredSeats?.reconcile(),
   });
-  return { ...fileParts(stores), launcher, adapters, cloud, ...shared };
+  const cloudNames = new CloudNames({
+    lines: store.cloudLines,
+    deviceId: () => cloud.deviceId(),
+    request: (op, params) => cloud.request(op, params),
+  });
+  declaredSeats = new DeclaredSeats({
+    names: cloudNames,
+    lines: store.cloudLines,
+    // A seat registered here (seat.register, not declared) using the name.
+    registeredHere: (line, name) => {
+      const seat = store.identities.seat(line, name);
+      return seat !== null && seat.registeredBy !== "declared";
+    },
+    declared: () => {
+      const config = stores.config.view().config;
+      return config === null ? null : config.seats.map((s) => ({ line: s.line, name: s.name }));
+    },
+    record: (event) => store.appendEvent(event),
+    log,
+  });
+  const ds = declaredSeats;
+  launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
+    ...shared,
+    notRegistered: (line, seat) => ds.notRegistered(line, seat),
+    lastRegistrationError: (line, seat) => ds.lastError(line, seat),
+  });
+  adapters.setLauncher(launcher);
+  return {
+    ...fileParts(stores),
+    launcher,
+    adapters,
+    cloud,
+    cloudNames,
+    declaredSeats: ds,
+    ...shared,
+  };
 }
 
 /**

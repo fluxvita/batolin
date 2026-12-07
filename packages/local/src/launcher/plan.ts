@@ -159,6 +159,16 @@ export interface PlanInput {
    * seat stays stopped with the reason, and it does not count towards its backoff.
    */
   hostReady: (kind: string) => boolean;
+  /**
+   * A declared seat on a line on the cloud that the control plane has not registered for this
+   * device yet (5.0): not started until it is.
+   */
+  notRegistered?: (line: string, seat: string) => boolean;
+  /** Its last automatic registration's error (launcher.not_registered's last_error, device). */
+  lastRegistrationError?: (
+    line: string,
+    seat: string,
+  ) => { code: string; device: string | null } | null;
 }
 
 // ---- outputs ----
@@ -167,6 +177,11 @@ export interface PlanInput {
 export type Reason =
   | { code: "config_invalid" }
   | { code: "rules_invalid" }
+  /**
+   * Declared on a line on the cloud, not registered with the control plane yet (5.0); with the
+   * last automatic registration's error and the device holding the name (!213).
+   */
+  | { code: "not_registered"; last_error: string | null; device: string | null }
   /** The host's settings fail the checks against its adapter's declaration (4.15). */
   | { code: "host_settings_invalid"; kind: string }
   | { code: "paused" }
@@ -364,6 +379,15 @@ export function plan(input: PlanInput): Plan {
     }
     if (input.rulesInvalid(seat.line)) {
       report(seat, { code: "rules_invalid" });
+      continue;
+    }
+    if (input.notRegistered?.(seat.line, seat.name)) {
+      const e = input.lastRegistrationError?.(seat.line, seat.name) ?? null;
+      report(seat, {
+        code: "not_registered",
+        last_error: e?.code ?? null,
+        device: e?.device ?? null,
+      });
       continue;
     }
     if (input.hostSettingsInvalid(seat.spec.kind)) {

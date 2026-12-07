@@ -103,7 +103,7 @@ describe("batolin local status", () => {
         // No adapter is online: no resident process is read.
         resident_processes: [],
         // No cloud.json: not joined to a cloud.
-        cloud: { state: "none", origin: null, device_id: null },
+        cloud: { state: "none", origin: null, device_id: null, problem: null, skew_ms: null },
       },
     );
     const text = await run(["local", "status"], env);

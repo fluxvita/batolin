@@ -53,6 +53,9 @@ test("each reason in the wire form", () => {
     cases.push([{ code }, { code }]);
   }
   for (const [reason, view] of cases) assert.deepEqual(launcherView(reason), view, reason.code);
+  // not_registered with its last error and device (!213).
+  const nr = { code: "not_registered", last_error: "name_taken", device: "desk" } as const;
+  assert.deepEqual(launcherView(nr), nr);
   assert.equal(launcherView(null), null);
 });
 

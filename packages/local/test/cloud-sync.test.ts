@@ -628,6 +628,29 @@ test("goodAt: when the rules in effect were first pulled", async (t) => {
   assert.equal(store.cloudLines.get("ops")?.goodAt, 4_000, "new rules: adopted now");
 });
 
+// Fails if what comes after the pulls at hello (5.10 step 3) does not run after every line is
+// pulled, or runs for an older connection.
+test("afterPull: after the pulls at hello", async (t) => {
+  const store = open(t);
+  const order: string[] = [];
+  const cloud = new FakeCloud();
+  cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+  const plain = cloud.request.bind(cloud);
+  cloud.request = async (op, params) => {
+    order.push("pull");
+    return plain(op, params);
+  };
+  const sync = new CloudSync({
+    lines: store.cloudLines,
+    log: () => {},
+    afterPull: async () => {
+      order.push("after");
+    },
+  });
+  await sync.connected(cloud, { lines: ["ops"] });
+  assert.deepEqual(order, ["pull", "after"]);
+});
+
 // Fails if CloudSync as a handler does not pull at hello, or does not stop at a state other
 // than connected.
 test("as a handler: hello pulls, a state not connected stops", async (t) => {

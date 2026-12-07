@@ -76,6 +76,11 @@ export interface MessagesOptions {
   policy: Pick<NamePolicy, "isDeclared">;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy">;
+  /**
+   * A declared seat on a line on the cloud not registered there yet (5.0): a session that
+   * claimed it cannot send (not_registered).
+   */
+  notRegistered?: (line: string, seat: string) => boolean;
   now?: () => number;
 }
 
@@ -144,6 +149,12 @@ export class Messages {
     const size = bytes(body);
 
     const line = caller.line;
+    if (caller.kind === "seat" && this.o.notRegistered?.(line, caller.name)) {
+      throw new ProtocolError(
+        "not_registered",
+        `seat ${caller.name} is declared on line ${line}, which is on the cloud, and not registered there yet`,
+      );
+    }
     const rules = this.rulesOf(line);
     const actor = { kind: caller.kind, name: caller.name };
     const verdict = mayPublishByRules(rules, actor, subject);
