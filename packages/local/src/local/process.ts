@@ -24,6 +24,7 @@ import { Adapters } from "./adapters.ts";
 import { adminHandlers } from "./admin.ts";
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
+import { proposalHandlers } from "./cloud-proposals.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
   type ConnectionStats,
@@ -380,6 +381,12 @@ export class LocalProcess {
             }),
             stop: () => void this.shutdown(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+          }),
+          // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
+          // without a cloud link, not_found.
+          ...proposalHandlers({
+            home: this.paths.home,
+            channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
           }),
           ...seatControlHandlers({
             launcher: this.launcher,

@@ -19,6 +19,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "./command.t
 import { capSet } from "./commands/cap.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
+import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { lineLs } from "./commands/line.ts";
@@ -41,6 +42,7 @@ import { subAdd, subLs, subRm } from "./commands/sub.ts";
 export const COMMANDS: readonly Command[] = [
   capSet,
   deviceJoin,
+  deviceResetKey,
   deviceShow,
   deviceConnect,
   doctor,

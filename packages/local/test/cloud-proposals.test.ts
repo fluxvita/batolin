@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { createPublicKey, verify } from "node:crypto";
+import { chmodSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@batolin/protocol/errors.ts";
+import type { Caller } from "@batolin/protocol/wire.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { DEVICE_KEY_FILE, type DeviceKey, deviceKey } from "../src/device-key.ts";
+import { prepareHome } from "../src/home.ts";
+import { type ProposalChannel, proposalHandlers } from "../src/local/cloud-proposals.ts";
+import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
+import { assertNotRoot, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
+
+// cloud.propose and cloud.proposal (4.14, 5.10): the local process signs a device's proposal and
+// submits it on its control channel (stood in for here), and forwards proposal.get.
+
+const ORIGIN = "https://cloud.example.test";
+const ID = "AbCdEfGhIjKlMnOpQrStUv";
+const OPERATOR: Caller = { kind: "operator", line: "default" };
+const NOW = 1_800_000_000_000;
+
+interface Rig {
+  home: string;
+  key: DeviceKey;
+  sent: { op: string; params: Record<string, unknown> }[];
+  replies: unknown[];
+  call: (op: string, frame: Record<string, unknown>, caller?: Caller) => Promise<unknown>;
+}
+
+/** A joined device (cloud.json for its key) and a channel that answers from `replies`. */
+function rig(t: TestContext, { join: joinIt = true } = {}): Rig {
+  const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
+  const key = deviceKey(home);
+  if (joinIt)
+    writeCloudFile(home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
+  const sent: Rig["sent"] = [];
+  const replies: unknown[] = [];
+  const channel: ProposalChannel = {
+    // A reply is the result of a frame that succeeds, unless it is a frame ({frame}) or thrown.
+    request: async (op, params) => {
+      sent.push({ op, params });
+      const r = replies.shift();
+      if (r instanceof Error) throw r;
+      if (r !== null && typeof r === "object" && "frame" in r) {
+        return (r as { frame: Record<string, unknown> }).frame;
+      }
+      return { id: "c1", ok: true, result: r };
+    },
+  };
+  const handlers = new Map<string, RequestHandler>(
+    proposalHandlers({ home, channel, now: () => NOW }),
+  );
+  const call = async (op: string, frame: Record<string, unknown>, caller = OPERATOR) =>
+    (handlers.get(op) as RequestHandler)({
+      caller,
+      request: { id: "1", op, frame: { id: "1", op, ...frame } },
+    } as unknown as RequestContext);
+  return { home, key, sent, replies, call };
+}
+
+function refusedWith(code: string, message?: RegExp) {
+  return (err: unknown) =>
+    err instanceof ProtocolError && err.code === code && (message?.test(err.message) ?? true);
+}
+
+/** A JWS's header and payload, after checking its ES256 signature with `jwk`. */
+function opened(jws: string, jwk: Record<string, unknown>) {
+  const [h, p, s] = jws.split(".") as [string, string, string];
+  const key = createPublicKey({ key: jwk, format: "jwk" });
+  const ok = verify(
+    "sha256",
+    Buffer.from(`${h}.${p}`),
+    { key, dsaEncoding: "ieee-p1363" },
+    Buffer.from(s, "base64url"),
+  );
+  assert.ok(ok, "the signature is the device key's");
+  const json = (x: string) => JSON.parse(Buffer.from(x, "base64url").toString("utf8"));
+  return { header: json(h), payload: json(p) };
+}
+
+describe("cloud.propose", () => {
+  // Fails if the submission is not signed with the device key as 5.10 says (typ, the public
+  // key in the header, ES256), its payload is not {kind, params, aud, iat, exp, jti} with aud
+  // the cloud's origin and at most 15 minutes, or the cloud's reply is not passed back.
+  it("signs with the device key and submits on the control channel", async (t) => {
+    const r = rig(t);
+    r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+    const params = { device: r.key.thumbprint };
+    const result = await r.call("cloud.propose", { kind: "device.revoke", params });
+    assert.deepEqual(result, { proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+    assert.equal(r.sent.length, 1);
+    assert.equal(r.sent[0]?.op, "proposal.submit");
+    const { x, y } = r.key.jwk;
+    const { header, payload } = opened(r.sent[0]?.params["proposal"] as string, {
+      kty: "EC",
+      crv: "P-256",
+      x,
+      y,
+    });
+    assert.deepEqual(header, {
+      alg: "ES256",
+      typ: "batolin-proposal+jwt",
+      jwk: { kty: "EC", crv: "P-256", x, y },
+    });
+    assert.deepEqual(
+      { ...payload, jti: typeof payload.jti },
+      {
+        kind: "device.revoke",
+        params,
+        aud: ORIGIN,
+        iat: NOW / 1000,
+        exp: NOW / 1000 + 900,
+        jti: "string",
+      },
+    );
+  });
+
+  // Fails if anyone but an operator may submit, a kind a device may not submit (or no kind, or
+  // params that are not an object) gets as far as the cloud, or one it may does not.
+  it("operators only; the kinds a device may submit; params an object", async (t) => {
+    const r = rig(t);
+    const seat: Caller = { kind: "seat", line: "default", name: "dev", instance: "1.1" };
+    await assert.rejects(
+      r.call("cloud.propose", { kind: "device.revoke", params: {} }, seat),
+      refusedWith("not_allowed", /operators/),
+    );
+    for (const kind of ["device.approve", "passkey.add", "passkey.remove", "line.delete"]) {
+      await assert.rejects(
+        r.call("cloud.propose", { kind, params: {} }),
+        refusedWith("not_allowed"),
+      );
+    }
+    await assert.rejects(r.call("cloud.propose", { params: {} }), refusedWith("bad_request"));
+    for (const params of [null, [], "x", undefined]) {
+      await assert.rejects(
+        r.call("cloud.propose", { kind: "line.create", params }),
+        refusedWith("bad_request", /params/),
+      );
+    }
+    assert.equal(r.sent.length, 0, "nothing reached the cloud");
+    for (const kind of ["device.revoke", "join_key.issue", "line.create", "device.lines"]) {
+      r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+      await r.call("cloud.propose", { kind, params: {} });
+    }
+    assert.equal(r.sent.length, 4);
+  });
+
+  // Fails if a device that has not joined, or whose cloud.json names another key, or whose key
+  // file is refused, signs and submits anything instead of not_found.
+  it("not joined, another key, a refused key: not_found, nothing sent", async (t) => {
+    const none = rig(t, { join: false });
+    await assert.rejects(
+      none.call("cloud.propose", { kind: "device.revoke", params: {} }),
+      refusedWith("not_found", /has not joined/),
+    );
+    const other = rig(t, { join: false });
+    writeCloudFile(other.home, { origin: ORIGIN, device_id: "A".repeat(43), device_name: "box" });
+    await assert.rejects(
+      other.call("cloud.propose", { kind: "device.revoke", params: {} }),
+      refusedWith("not_found", /doctor/),
+    );
+    const refused = rig(t);
+    chmodSync(join(refused.home, DEVICE_KEY_FILE), 0o644);
+    await assert.rejects(
+      refused.call("cloud.propose", { kind: "device.revoke", params: {} }),
+      refusedWith("not_found", /doctor/),
+    );
+    assert.equal(none.sent.length + other.sent.length + refused.sent.length, 0);
+  });
+
+  // Fails if the cloud's refusal does not come back as the local protocol's error (a code 4.14
+  // lacks as internal with the cloud's code), an offline after the request went out does not
+  // say the proposal may be there already (submitting again would make a second), or a reply
+  // whose confirmation address is not on this cloud (or whose id is not one) is passed on for the
+  // person to open.
+  it("the cloud's refusals; offline, sent or not; a reply not on this cloud refused", async (t) => {
+    const r = rig(t);
+    const propose = () => r.call("cloud.propose", { kind: "device.revoke", params: {} });
+    const refusal = (code: string) => ({
+      frame: { id: "c1", ok: false, error: { code, message: `${code} here` } },
+    });
+    r.replies.push(refusal("limit_reached"));
+    await assert.rejects(propose(), refusedWith("limit_reached", /limit_reached here/));
+    r.replies.push(refusal("not_joined"));
+    await assert.rejects(
+      propose(),
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "internal" &&
+        e.extra["cloud_code"] === "not_joined" &&
+        /not_joined/.test(e.message),
+    );
+    r.replies.push(new ProtocolError("offline", "no reply in time", { sent: true }));
+    await assert.rejects(
+      propose(),
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "offline" &&
+        e.extra["sent"] === true &&
+        /may have been submitted already/.test(e.message),
+    );
+    r.replies.push(new ProtocolError("offline", "cannot be reached now", { sent: false }));
+    await assert.rejects(
+      propose(),
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "offline" &&
+        e.extra["sent"] === false &&
+        !/may have been submitted/.test(e.message),
+    );
+    const bug = new Error("a bug");
+    r.replies.push(bug);
+    await assert.rejects(propose(), (e) => e === bug, "anything else as it is");
+    for (const reply of [
+      { proposal_id: ID, confirm_url: `https://evil.example.test/confirm/${ID}` },
+      { proposal_id: ID, confirm_url: `${ORIGIN}.evil.example.test/confirm/${ID}` },
+      { proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}\n\u001b[31m` },
+      { proposal_id: ID, confirm_url: `${ORIGIN}/confirm/ ${ID}` },
+      { proposal_id: "short", confirm_url: `${ORIGIN}/confirm/short` },
+      { proposal_id: ID },
+      null,
+    ]) {
+      r.replies.push(reply);
+      await assert.rejects(
+        r.call("cloud.propose", { kind: "device.revoke", params: {} }),
+        refusedWith("internal"),
+        JSON.stringify(reply),
+      );
+    }
+  });
+});
+
+describe("cloud.proposal", () => {
+  // Fails if proposal.get is not forwarded with the id, its state and reason are not passed
+  // back as they are, or a malformed id, an unknown state or a non-joined device gets through.
+  it("forwards proposal.get", async (t) => {
+    const r = rig(t);
+    r.replies.push({ state: "pending" }, { state: "failed", reason: "not_allowed" });
+    assert.deepEqual(await r.call("cloud.proposal", { proposal_id: ID }), { state: "pending" });
+    assert.deepEqual(await r.call("cloud.proposal", { proposal_id: ID }), {
+      state: "failed",
+      reason: "not_allowed",
+    });
+    assert.deepEqual(r.sent, [
+      { op: "proposal.get", params: { proposal_id: ID } },
+      { op: "proposal.get", params: { proposal_id: ID } },
+    ]);
+    // proposal.get only reads: offline, even after it went out, is plain offline.
+    r.replies.push(new ProtocolError("offline", "no reply in time", { sent: true }));
+    await assert.rejects(
+      r.call("cloud.proposal", { proposal_id: ID }),
+      (e: unknown) =>
+        e instanceof ProtocolError && e.code === "offline" && !/may have been/.test(e.message),
+    );
+    r.replies.push({ frame: { id: "c1", ok: false, error: { code: "not_found", message: "no" } } });
+    await assert.rejects(r.call("cloud.proposal", { proposal_id: ID }), refusedWith("not_found"));
+    for (const reply of [{ state: "done" }, { state: "failed", reason: 3 }, null]) {
+      r.replies.push(reply);
+      await assert.rejects(r.call("cloud.proposal", { proposal_id: ID }), refusedWith("internal"));
+    }
+    for (const id of [undefined, "short", `${ID}x`, "AbCdEfGhIjKlMnOpQrSt/v"]) {
+      await assert.rejects(
+        r.call("cloud.proposal", { proposal_id: id }),
+        refusedWith("bad_request"),
+      );
+    }
+    const seat: Caller = { kind: "seat", line: "default", name: "dev", instance: "1.1" };
+    await assert.rejects(
+      r.call("cloud.proposal", { proposal_id: ID }, seat),
+      refusedWith("not_allowed"),
+    );
+    const none = rig(t, { join: false });
+    await assert.rejects(
+      none.call("cloud.proposal", { proposal_id: ID }),
+      refusedWith("not_found"),
+    );
+  });
+});
+
+describe("without a cloud link", () => {
+  // Fails if a local process without a cloud link lacks the two requests (unknown_op) instead
+  // of answering not_found (4.14).
+  it("not_found for both", async (t) => {
+    const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
+    const key = deviceKey(home);
+    writeCloudFile(home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
+    const handlers = new Map(proposalHandlers({ home, channel: null }));
+    for (const [op, frame] of [
+      ["cloud.propose", { kind: "device.revoke", params: {} }],
+      ["cloud.proposal", { proposal_id: ID }],
+    ] as const) {
+      const h = handlers.get(op);
+      assert.ok(h, op);
+      await assert.rejects(
+        Promise.resolve(
+          h({
+            caller: OPERATOR,
+            request: { id: "1", op, frame: { id: "1", op, ...frame } },
+          } as unknown as RequestContext),
+        ),
+        refusedWith("not_found"),
+        op,
+      );
+    }
+  });
+});
