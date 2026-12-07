@@ -5,14 +5,16 @@ import { sameStart } from "../proctree.ts";
 
 // Seats, instances, sources and credentials in the local store (migration 2).
 
-/** Instance numbers are `<holder>.<local sequence>`; with only the local layer the holder is 1 (4.14). */
-const HOLDER = "1";
+/**
+ * Instance numbers are `<holder>.<local sequence>` (4.14 `from` as of !227): the holder is 1 on a
+ * line only here, the control plane's on a line on the cloud (Identities.holderOf).
+ */
 
 /** Credentials look like `bt1.<id>.<secret>`: the id finds the record, the secret proves it. */
 const CREDENTIAL_PREFIX = "bt1";
 
-export function instanceName(seq: number): string {
-  return `${HOLDER}.${seq}`;
+export function instanceName(seq: number, holder = 1): string {
+  return `${holder}.${seq}`;
 }
 
 /** The host session recorded for an instance of a seat a session registered (4.14). */
@@ -172,6 +174,13 @@ export class Identities {
     this.now = now;
   }
 
+  /**
+   * The holder a new instance of a seat carries in its name: the control plane's current one
+   * for the name on a line on the cloud (5.10 name.register's), 1 otherwise. Set by the local
+   * process; an instance keeps the holder it was made with.
+   */
+  holderOf: (line: string, name: string) => number = () => 1;
+
   private readonly listeners = new Set<(line: string, seat: string) => void>();
 
   /**
@@ -227,7 +236,7 @@ export class Identities {
     if (r === undefined) return null;
     return {
       seq,
-      instance: instanceName(seq),
+      instance: instanceName(seq, Number(r["holder"] ?? 1)),
       host: r["host"] as string | null,
       sessionId: r["session_id"] as string | null,
       hostPid: r["host_pid"] as number | null,
@@ -479,8 +488,8 @@ export class Identities {
       const seq = Number(
         this.db
           .prepare(
-            `INSERT INTO instances (line, seat, host, session_id, host_pid, host_start, capabilities, reported_caps, created)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO instances (line, seat, host, session_id, host_pid, host_start, capabilities, reported_caps, created, holder)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             line,
@@ -492,6 +501,7 @@ export class Identities {
             JSON.stringify(capabilities),
             JSON.stringify({ push: capabilities.push, confirms: capabilities.confirms }),
             ts,
+            this.holderOf(line, name),
           ).lastInsertRowid,
       );
       this.db
@@ -835,7 +845,7 @@ export class Identities {
           `launch ${launch} started as ${bound?.sessionId}, not ${started.sessionId}`,
         );
       }
-      return { instance: instanceName(l.instanceSeq as number) };
+      return { instance: (bound as InstanceRecord).instance };
     }
     if (l.state === "failed") throw new Error(`launch ${launch} failed; it cannot start`);
     if (l.state === "superseded") throw new Error(`launch ${launch} was superseded`);

@@ -117,6 +117,33 @@ describe("answers kept until a pull begun after them lands", () => {
   });
 });
 
+describe("the holder", () => {
+  // Fails if holderOf is not name.register's answer until a pull begun after it lands (a late
+  // pull begun before does not replace it), then the cache's; or is not null for a name this
+  // device does not hold.
+  it("answered, then the cache's; null when not held", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 9 } }));
+    pulled(r.store, "ops", 1, [
+      ["mine", ME],
+      ["theirs", OTHER],
+    ]);
+    assert.equal(r.names.holderOf("ops", "seat", "mine"), 1);
+    assert.equal(r.names.holderOf("ops", "seat", "theirs"), null);
+    assert.equal(r.names.holderOf("ops", "seat", "nobody"), null);
+    const early = r.store.cloudLines.beginPull();
+    await r.names.register("ops", "seat", "new");
+    r.store.cloudLines.put(snapshot("ops", 2, [["mine", ME]]), early);
+    assert.equal(r.names.holderOf("ops", "seat", "new"), 9);
+    r.store.cloudLines.put({
+      ...snapshot("ops", 3, []),
+      names: [{ kind: "seat", name: "new", device: ME, holder: 4 }],
+    });
+    assert.equal(r.names.holderOf("ops", "seat", "new"), 4, "the pull decides");
+    await r.names.unregister("ops", "seat", "new");
+    assert.equal(r.names.holderOf("ops", "seat", "new"), null, "unregistered: not held");
+  });
+});
+
 describe("registering", () => {
   // Fails if the cloud's device name reaches a message unclean (control or bidi characters,
   // any length), or the cloud's own code is lost when folded into internal.
@@ -299,7 +326,7 @@ describe("seat.register and source.register on a line on the cloud", () => {
     o: {
       request?: (op: string, p: Record<string, unknown>) => Promise<Record<string, unknown>>;
       rules?: unknown;
-      names?: [string, string][];
+      names?: [string, string, number?][];
     } = {},
   ) {
     const sb = new Sandbox(t);
@@ -322,7 +349,12 @@ describe("seat.register and source.register on a line on the cloud", () => {
       retention_days: 14,
       rulesText: JSON.stringify(o.rules ?? { version: 1 }),
       rulesProblem: null,
-      names: (o.names ?? []).map(([name, device]) => ({ kind: "seat", name, device, holder: 1 })),
+      names: (o.names ?? []).map(([name, device, holder]) => ({
+        kind: "seat",
+        name,
+        device,
+        holder: holder ?? 1,
+      })),
       subscriptions: [],
     });
     const conn = await sb.raw();
@@ -356,6 +388,66 @@ describe("seat.register and source.register on a line on the cloud", () => {
       String((r["error"] as Record<string, unknown>)["message"]),
       /line ops is on the cloud/,
     );
+  });
+
+  // Fails if a new instance on a line on the cloud does not carry the control plane's holder
+  // (4.14 from, as of !227): the one name.register answered, or the cache's for a name already
+  // this device's; or a line only here does not stay at 1.
+  it("instances carry the cloud's holder; a line only here, 1", async (t) => {
+    const { conn, plain } = await serve(t, {
+      names: [["w-1", ME, 3]],
+      request: async () => ({ id: "1", ok: true, result: { holder: 7 } }),
+    });
+    const instance = async (c: typeof conn, name: string) => {
+      const r = await c.request("seat.register", { name });
+      assert.equal(r["ok"], true, JSON.stringify(r));
+      return (r["result"] as { instance: string }).instance;
+    };
+    assert.match(await instance(conn, "w-2"), /^7\.\d+$/, "name.register's holder");
+    assert.match(await instance(conn, "w-1"), /^3\.\d+$/, "the cache's");
+    assert.match(await instance(plain, "w-3"), /^1\.\d+$/, "a line only here");
+  });
+
+  // Fails if, once the name is registered again with a higher holder (5.0), a new instance does
+  // not carry it; or an instance made before changes its name.
+  it("registered again: new instances carry the new holder", async (t) => {
+    let holder = 2;
+    const { conn, names } = await serve(t, {
+      request: async (op) =>
+        op === "name.register" ? { id: "1", ok: true, result: { holder } } : { id: "2", ok: true },
+    });
+    const first = await conn.request("seat.register", { name: "w-1" });
+    const before = (first["result"] as { instance: string }).instance;
+    assert.match(before, /^2\./);
+    await (names as CloudNames).unregister("ops", "seat", "w-1");
+    holder = 5;
+    await (names as CloudNames).register("ops", "seat", "w-1");
+    assert.equal((names as CloudNames).holderOf("ops", "seat", "w-1"), 5);
+    const again = await conn.request("seat.register", { name: "w-1" });
+    assert.match((again["result"] as { instance: string }).instance, /^5\./);
+  });
+
+  // Fails if the state object of a seat whose name was registered again on the cloud (holder 2)
+  // does not name its instance with that holder: status.report sends that instance, and the
+  // cloud refuses one whose holder is not the current one (5.10).
+  it("registered again (holder 2): the state object's instance starts with 2.", async (t) => {
+    let holder = 1;
+    const { conn, names } = await serve(t, {
+      request: async (op) =>
+        op === "name.register" ? { id: "1", ok: true, result: { holder } } : { id: "2", ok: true },
+    });
+    const instanceIn = async () => {
+      const r = await conn.request("status.get", { seat: "w-1" });
+      assert.equal(r["ok"], true, JSON.stringify(r));
+      return (r["result"] as { instance: string | null }[])[0]?.instance ?? null;
+    };
+    await conn.request("seat.register", { name: "w-1" });
+    assert.match((await instanceIn()) ?? "", /^1\./);
+    await (names as CloudNames).unregister("ops", "seat", "w-1");
+    holder = 2;
+    await (names as CloudNames).register("ops", "seat", "w-1");
+    await conn.request("seat.register", { name: "w-1" });
+    assert.match((await instanceIn()) ?? "", /^2\./);
   });
 
   // Fails if a name this device already holds is refused offline (5.0: what is registered

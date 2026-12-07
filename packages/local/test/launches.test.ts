@@ -61,6 +61,23 @@ describe("launch credentials (identities)", () => {
     assert.notEqual(ids.verifyCredential(credential as string), null);
   });
 
+  // Fails if an instance's name does not carry the holder it was made with (4.14 from, as of
+  // !227): a later holder (the name registered again on the cloud) is the next instance's, and
+  // the started report given again names the same instance.
+  it("an instance keeps the holder it was made with", (t) => {
+    const ids = fresh(t).identities;
+    let holder = 2;
+    ids.holderOf = () => holder;
+    const first = ids.issueLaunchCredential("ops", "dev", null);
+    const { instance } = ids.bindStarted(first.launch, SESSION);
+    assert.match(instance, /^2\.\d+$/);
+    holder = 5;
+    assert.deepEqual(ids.bindStarted(first.launch, SESSION), { instance }, "the same instance");
+    assert.equal(ids.seat("ops", "dev")?.instance?.instance, instance);
+    const second = ids.issueLaunchCredential("ops", "dev", null);
+    assert.match(ids.bindStarted(second.launch, { ...SESSION, sessionId: "s2" }).instance, /^5\./);
+  });
+
   // Fails if a fresh restart keeps the earlier credential valid.
   it("a restart issues a new credential and revokes the earlier one", (t) => {
     const ids = fresh(t).identities;

@@ -134,19 +134,23 @@ export class LocalProcess {
     this.snapshots = snapshots;
     this.envReader = extra.envReader ?? platformEnvReader();
     const cloud = this.cloud;
+    const cloudNames =
+      extra.cloudNames ??
+      (cloud === null || store === null
+        ? undefined
+        : new CloudNames({
+            lines: store.cloudLines,
+            deviceId: () => cloud.deviceId(),
+            request: (op, params) => cloud.request(op, params),
+          }));
+    if (store !== null && cloudNames !== undefined) {
+      // 4.14 `from` (as of !227): a new instance on a line on the cloud carries the control
+      // plane's holder of its name; 1 on a line only here (or a name not this device's there).
+      store.identities.holderOf = (line, name) => cloudNames.holderOf(line, "seat", name) ?? 1;
+    }
     this.callers = new Callers({
       identities: store?.identities ?? null,
-      ...(extra.cloudNames !== undefined
-        ? { cloudNames: extra.cloudNames }
-        : cloud === null || store === null
-          ? {}
-          : {
-              cloudNames: new CloudNames({
-                lines: store.cloudLines,
-                deviceId: () => cloud.deviceId(),
-                request: (op, params) => cloud.request(op, params),
-              }),
-            }),
+      ...(cloudNames === undefined ? {} : { cloudNames }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       snapshots,
       policy: extra.policy ?? DEFAULT_POLICY,
@@ -984,6 +988,7 @@ export function localParts(
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
   });
+
   const subs = new CloudSubs({
     lines: store.cloudLines,
     deviceId: () => cloud.deviceId(),

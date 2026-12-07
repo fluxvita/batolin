@@ -407,6 +407,12 @@ const CLOUD_SUB_QUEUE = `
   ) STRICT;
 `;
 
+// The holder an instance's name carries (4.14 `from` as of !227): the control plane's for its
+// name on a line on the cloud, fixed when the instance is made; 1 on a line only here.
+const INSTANCE_HOLDER = `
+  ALTER TABLE instances ADD COLUMN holder INTEGER NOT NULL DEFAULT 1;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -542,6 +548,7 @@ export const MIGRATIONS: readonly string[] = [
   EVENTS_DEVICE,
   CLOUD_NOTICES,
   CLOUD_SUB_QUEUE,
+  INSTANCE_HOLDER,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

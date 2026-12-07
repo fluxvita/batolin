@@ -67,6 +67,8 @@ export class CloudNames {
   private readonly answered = new Map<string, Map<string, number>>();
   /** Names unregistered not yet pulled, likewise. */
   private readonly released = new Map<string, Map<string, number>>();
+  /** The holder name.register answered, by device, line and name (read while answered). */
+  private readonly holders = new Map<string, number>();
 
   constructor(o: CloudNamesOptions) {
     this.o = o;
@@ -89,6 +91,24 @@ export class CloudNames {
       return true;
     }
     return this.standing(this.answered, device, line, `${kind}:${name}`);
+  }
+
+  /**
+   * The control plane's current holder of `name` on `line` for this device (4.14 `from` as of
+   * !227: a new instance's name carries it): the one name.register answered, until a pull
+   * begun after brings it; else the cache's; null when this device does not hold the name.
+   */
+  holderOf(line: string, kind: NameKind, name: string): number | null {
+    const device = this.o.deviceId();
+    if (device === null || !this.holds(line, kind, name)) return null;
+    if (this.standing(this.answered, device, line, `${kind}:${name}`)) {
+      const h = this.holders.get(`${device}\0${line}\0${kind}:${name}`);
+      if (h !== undefined) return h;
+    }
+    const cached = this.o.lines
+      .get(line)
+      ?.names.find((n) => n.kind === kind && n.name === name && n.device === device);
+    return cached?.holder ?? null;
   }
 
   /**
@@ -121,6 +141,7 @@ export class CloudNames {
         throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
       }
       this.note(this.answered, line, `${kind}:${name}`);
+      this.holders.set(`${this.o.deviceId()}\0${line}\0${kind}:${name}`, holder);
       this.released.get(`${this.o.deviceId()}\0${line}`)?.delete(`${kind}:${name}`);
       return holder;
     }
