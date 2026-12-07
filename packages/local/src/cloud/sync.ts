@@ -128,6 +128,16 @@ export class CloudSync {
     }
   }
 
+  /** As a CloudHandler: hello is connected(). */
+  hello(reply: Record<string, unknown>, port: SyncPort): Promise<void> {
+    return this.connected(port, reply);
+  }
+
+  /** As a CloudHandler: any state but connected is a connection gone. */
+  state(state: string): void {
+    if (state !== "connected") this.disconnected();
+  }
+
   /** The connection is gone: nothing is pulled until the next hello. */
   disconnected(): void {
     this.newEpoch();

@@ -833,7 +833,15 @@ export function localParts(
   adapters.setLauncher(launcher);
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events.
   const sync = new CloudSync({ lines: store.cloudLines, log });
-  const cloud = new CloudLink({ home: paths.home, version: VERSION, log, sync });
+  // The cache keeps itself from each connection's hello and events; further handlers (notices,
+  // messages, status) hang on the same list.
+  const cloud = new CloudLink({
+    home: paths.home,
+    version: VERSION,
+    log,
+    cache: sync,
+    handlers: [sync],
+  });
   return { ...fileParts(stores), launcher, adapters, cloud, ...shared };
 }
 

@@ -100,6 +100,8 @@ export interface ConnectionOptions {
   now?: () => number;
   timers?: ConnectionTimers;
   random?: () => number;
+  /** The token client's clock difference (TokenClient.skew), handed on by skew(). */
+  skew?: () => number | null;
 }
 
 /** A request failed without a reply: the connection went, or the reply took too long. */
@@ -160,6 +162,11 @@ export class CloudConnection {
 
   get state(): ConnectionState {
     return this.stateNow;
+  }
+
+  /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
+  skew(): number | null {
+    return this.o.skew?.() ?? null;
   }
 
   /** Starts connecting (and keeping connected). */

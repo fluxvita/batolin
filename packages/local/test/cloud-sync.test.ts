@@ -627,3 +627,16 @@ test("goodAt: when the rules in effect were first pulled", async (t) => {
   await sync.pull("ops");
   assert.equal(store.cloudLines.get("ops")?.goodAt, 4_000, "new rules: adopted now");
 });
+
+// Fails if CloudSync as a handler does not pull at hello, or does not stop at a state other
+// than connected.
+test("as a handler: hello pulls, a state not connected stops", async (t) => {
+  const store = open(t);
+  const sync = new CloudSync({ lines: store.cloudLines, log: () => {} });
+  const cloud = new FakeCloud();
+  cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+  await sync.hello({ lines: ["ops"] }, cloud);
+  assert.equal(store.cloudLines.get("ops")?.version, 1);
+  sync.state("offline");
+  await assert.rejects(sync.pull("ops"), /not connected/);
+});

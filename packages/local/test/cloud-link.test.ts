@@ -23,6 +23,9 @@ import {
 import {
   CHECK_MS,
   CloudLink,
+  dispatchEvent,
+  dispatchHello,
+  dispatchState,
   type Link,
   type LinkParams,
   WAKE_GAP_MS,
@@ -170,6 +173,10 @@ class FakeLink implements Link {
   answer: () => Promise<Record<string, unknown>> = async () => ({ id: "1", ok: true });
   request(): Promise<Record<string, unknown>> {
     return this.answer();
+  }
+  skewNow: number | null = null;
+  skew(): number | null {
+    return this.skewNow;
   }
 }
 
@@ -455,7 +462,7 @@ it("cloud.json gone: the cache cleared; a cloud.json: the cache claimed for it",
     timers: c.timers,
     addresses: () => "",
     makeLink: (p) => new FakeLink(p),
-    sync: sync as never,
+    cache: sync as never,
   });
   t.after(() => link.stop());
   link.start();
@@ -517,4 +524,123 @@ it("request(): the reply; offline with whether it was sent", async (t) => {
     throw new TypeError("something else");
   };
   await assert.rejects(link.request("x"), TypeError);
+});
+
+describe("handlers: hello, events and states for the parts of the local process", () => {
+  // Fails if a hello does not reach every handler (one that throws or rejects included), an
+  // event does not stop at the first handler that takes it, or a state misses a handler.
+  it("hello and states to all; an event until one takes it", async () => {
+    const seen: string[] = [];
+    const logs: string[] = [];
+    const port = { request: async () => ({}) };
+    const handlers = [
+      {
+        hello: () => {
+          seen.push("a hello");
+          throw new Error("boom");
+        },
+        event: (f: Record<string, unknown>) => {
+          seen.push(`a ${f["event"]}`);
+          return f["event"] === "mine";
+        },
+        state: (s: string) => {
+          seen.push(`a ${s}`);
+          throw new Error("bang");
+        },
+      },
+      {
+        hello: async () => {
+          seen.push("b hello");
+          throw new Error("rejected");
+        },
+        event: (f: Record<string, unknown>) => {
+          seen.push(`b ${f["event"]}`);
+          return true;
+        },
+        state: (s: string) => seen.push(`b ${s}`),
+      },
+      { event: () => true },
+    ];
+    dispatchHello(handlers, { ok: true }, port, (l) => logs.push(l));
+    assert.equal(
+      dispatchEvent(handlers, { event: "mine" }, (l) => logs.push(l)),
+      true,
+    );
+    assert.equal(
+      dispatchEvent(handlers, { event: "other" }, (l) => logs.push(l)),
+      true,
+    );
+    assert.equal(
+      dispatchEvent([], { event: "x" }, () => {}),
+      false,
+    );
+    dispatchState(handlers, "offline", (l) => logs.push(l));
+    await new Promise((x) => setImmediate(x));
+    assert.deepEqual(seen, [
+      "a hello",
+      "b hello",
+      "a mine",
+      "a other",
+      "b other",
+      "a offline",
+      "b offline",
+    ]);
+    assert.equal(logs.filter((l) => /handler failed/.test(l)).length, 3);
+  });
+
+  // Fails if the handlers given to CloudLink do not reach each connection it makes.
+  it("CloudLink hands its handlers to each connection", (t) => {
+    const sb = new Sandbox(t);
+    const c = clock();
+    const handlers = [{ event: () => true }];
+    const links: FakeLink[] = [];
+    const link = new CloudLink({
+      home: sb.home,
+      version: "0.0.0-test",
+      log: () => {},
+      now: c.now,
+      timers: c.timers,
+      addresses: () => "",
+      handlers,
+      makeLink: (p) => {
+        const l = new FakeLink(p);
+        links.push(l);
+        return l;
+      },
+    });
+    t.after(() => link.stop());
+    writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
+    link.start();
+    assert.equal(links[0]?.p.handlers, handlers);
+  });
+});
+
+describe("read-only: lastProblem, skew", () => {
+  // Fails if lastProblem does not say why cloud.json is not connected to (refused, or another
+  // key's), or is not null without cloud.json and once mended.
+  it("lastProblem: null, the reason, null again", (t) => {
+    const r = rig(t);
+    r.link.start();
+    assert.equal(r.link.lastProblem(), null, "no cloud.json");
+    writeCloudFile(r.sb.home, FILE);
+    r.c.advance(CHECK_MS);
+    assert.match(r.link.lastProblem() ?? "", /no device key/);
+    r.key();
+    r.c.advance(CHECK_MS);
+    assert.match(r.link.lastProblem() ?? "", /not this device key's/);
+    r.join();
+    r.c.advance(CHECK_MS);
+    assert.equal(r.link.lastProblem(), null);
+  });
+
+  // Fails if skew is not the connection's (null without one).
+  it("skew: the connection's; null without one", (t) => {
+    const r = rig(t);
+    r.link.start();
+    assert.equal(r.link.skew(), null);
+    r.join();
+    r.c.advance(CHECK_MS);
+    (r.links[0] as FakeLink).skewNow = -1500;
+    assert.equal(r.link.skew(), -1500);
+  });
 });

@@ -387,3 +387,18 @@ test("good_at filled in for a row that has none", (t) => {
   store.cloudLines.put({ ...snap, version: 2 });
   assert.equal(store.cloudLines.get("ops")?.goodAt, 2_000);
 });
+
+// Fails if draftView does not give the rules file of a line on the cloud as judged (for doctor
+// to compare), or gives one for a line not on the cloud, whose file is in effect.
+test("draftView: the draft of a line on the cloud; null for other lines", (t) => {
+  const dir = home(t);
+  writeFileSync(join(dir, "rules", "ops.json"), '{"version": 1, "nope": 1}', { mode: 0o600 });
+  writeFile(dir, "dev", { version: 1 });
+  const s = new RulesStore({ home: dir, adoption: memoryAdoption(), cloud: cache({ ops: {} }) });
+  const draft = s.draftView("ops");
+  assert.equal(draft?.file, "rules/ops.json");
+  assert.equal(draft?.state, "invalid");
+  assert.ok(draft?.problems.some((p) => p.path === "/nope"));
+  assert.equal(s.draftView("dev"), null);
+  assert.equal(s.draftView("Bad Name"), null);
+});

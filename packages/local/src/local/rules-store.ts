@@ -284,6 +284,16 @@ export class RulesStore {
     return this.fileView(line);
   }
 
+  /**
+   * The draft of a line taken part in on the cloud: its rules file as judged (never adopted, no
+   * events), for doctor to compare with the cloud's (5.0); null for a line not on the cloud,
+   * whose file is in effect (view()).
+   */
+  draftView(line: string): RulesView | null {
+    if (!isName(line) || !this.cloud?.isJoined(line)) return null;
+    return this.fileView(line);
+  }
+
   /** The rules of `line` as its rules file gives them (4.15). */
   private fileView(line: string): RulesView {
     this.scan(line);

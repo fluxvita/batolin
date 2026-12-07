@@ -358,7 +358,8 @@ test("the cache of the cloud's lines: pulled at hello, again on sync.changed", a
     version: "0.0.0-test",
     log: () => {},
     checkMs: 50,
-    sync,
+    cache: sync,
+    handlers: [sync],
     makeLink: (p) =>
       realLink(p, {
         connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
@@ -416,7 +417,8 @@ test("names: registered with the real control plane; taken; offline", async (t) 
     version: "0.0.0-test",
     log: () => {},
     checkMs: 50,
-    sync,
+    cache: sync,
+    handlers: [sync],
     makeLink: (p) =>
       realLink(p, {
         connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },

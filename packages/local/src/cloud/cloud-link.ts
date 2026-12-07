@@ -57,6 +57,24 @@ export interface Link {
   connectNow(): void;
   /** A request on the connection (CloudConnection.request): ConnectionLost when not connected. */
   request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
+  skew(): number | null;
+}
+
+/**
+ * What a part of the local process hangs on the cloud connection: each connection's hello
+ * reply (with the port to make requests on), its events, and its state. Every handler gets the
+ * hello and the states; an event goes to the handlers in order until one takes it (true).
+ */
+export interface CloudHandler {
+  hello?(reply: Record<string, unknown>, port: CloudPort): void | Promise<void>;
+  event?(frame: Record<string, unknown>): boolean;
+  state?(state: ConnectionState): void;
+}
+
+/** Requests on the connection a hello came on (CloudConnection.request). */
+export interface CloudPort {
+  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 export interface LinkParams {
@@ -64,8 +82,8 @@ export interface LinkParams {
   file: CloudFile;
   version: string;
   log(line: string): void;
-  /** Keeps the cache of the cloud's lines from hello and the events (sync.ts). */
-  sync?: CloudSync;
+  /** Given each connection's hello, events and states, in order (CloudHandler). */
+  handlers?: readonly CloudHandler[];
 }
 
 export interface CloudLinkOptions {
@@ -81,8 +99,13 @@ export interface CloudLinkOptions {
   /** The machine's addresses as one string; a change is a network change. */
   addresses?: () => string;
   makeLink?: (p: LinkParams) => Link;
-  /** Given each connection's hello and events (the cache of the cloud's lines). */
-  sync?: CloudSync;
+  /** Given each connection's hello, events and states, in order (CloudHandler). */
+  handlers?: readonly CloudHandler[];
+  /**
+   * The cache of the cloud's lines (CloudSync): made this cloud's and device's when cloud.json
+   * names them, cleared when cloud.json goes.
+   */
+  cache?: Pick<CloudSync, "clear" | "claim">;
 }
 
 /**
@@ -100,7 +123,7 @@ export function realLink(
     ...(reach === undefined ? {} : { fetch: reach.fetch }),
   });
   const connect = reach?.connect;
-  const sync = p.sync;
+  const handlers = p.handlers ?? [];
   const conn: CloudConnection = new CloudConnection({
     key: p.key,
     address,
@@ -110,21 +133,65 @@ export function realLink(
     ...(connect === undefined ? {} : { connect }),
     // The relay queue's position comes with the step that keeps it.
     queue: () => null,
-    onHello: (reply) => {
-      sync
-        ?.connected(conn, reply)
-        .catch((err: Error) => p.log(`cloud: sync failed: ${err.message}`));
-    },
-    onEvent: (f) => {
-      sync?.event(f);
-    },
+    onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),
+    onEvent: (f) => dispatchEvent(handlers, f, p.log),
     onState: (state) => {
-      if (state !== "connected") sync?.disconnected();
+      dispatchState(handlers, state, p.log);
       p.log(`cloud: ${state}`);
     },
     log: p.log,
+    skew: () => tokens.skew(),
   });
   return conn;
+}
+
+/** hello to every handler; what one throws or rejects is logged, the others still get it. */
+export function dispatchHello(
+  handlers: readonly CloudHandler[],
+  reply: Record<string, unknown>,
+  port: CloudPort,
+  log: (line: string) => void,
+): void {
+  for (const h of handlers) {
+    try {
+      Promise.resolve(h.hello?.(reply, port)).catch((err: unknown) =>
+        log(`cloud: a hello handler failed: ${String(err)}`),
+      );
+    } catch (err) {
+      log(`cloud: a hello handler failed: ${String(err)}`);
+    }
+  }
+}
+
+/** An event to the handlers in order until one takes it; false when none did. */
+export function dispatchEvent(
+  handlers: readonly CloudHandler[],
+  frame: Record<string, unknown>,
+  log: (line: string) => void,
+): boolean {
+  for (const h of handlers) {
+    try {
+      if (h.event?.(frame) === true) return true;
+    } catch (err) {
+      log(`cloud: an event handler failed: ${String(err)}`);
+    }
+  }
+  return false;
+}
+
+/** A state to every handler; what one throws is logged. */
+export function dispatchState(
+  handlers: readonly CloudHandler[],
+  state: ConnectionState,
+  log: (line: string) => void,
+): void {
+  for (const h of handlers) {
+    try {
+      h.state?.(state);
+    } catch (err) {
+      log(`cloud: a state handler failed: ${String(err)}`);
+    }
+  }
 }
 
 /** The machine's non-internal addresses; "" when they cannot be read (a restricted sandbox). */
@@ -162,7 +229,7 @@ export class CloudLink {
   private lastLook = 0;
   private lastAddresses = "";
   private timer: unknown = null;
-  private lastProblem: string | null = null;
+  private problemNow: string | null = null;
 
   constructor(o: CloudLinkOptions) {
     this.o = o;
@@ -220,6 +287,23 @@ export class CloudLink {
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null {
     return this.current?.file.device_id ?? null;
+  }
+
+  /**
+   * Why this device does not connect though cloud.json is there (refused, no device key, or
+   * another key's device_id), for local.status and doctor; null when nothing stands in the way
+   * (or there is no cloud.json).
+   */
+  lastProblem(): string | null {
+    return this.problemNow;
+  }
+
+  /**
+   * The cloud's clock minus this device's, in milliseconds, from the last token reply (5.10:
+   * a proof more than 60 s off is refused); null before one, or without a connection.
+   */
+  skew(): number | null {
+    return this.current?.link.skew() ?? null;
   }
 
   status(): CloudStatus {
@@ -300,17 +384,17 @@ export class CloudLink {
     if (wanted === null) {
       // cloud.json gone: what was cached of that cloud's lines goes too. (Refused for now is not
       // gone: a chmod may mend it.)
-      if (this.lastRead === "absent") this.o.sync?.clear();
+      if (this.lastRead === "absent") this.o.cache?.clear();
       return false;
     }
     // The cache is this cloud's and device's from now on (another's is forgotten).
-    this.o.sync?.claim(wanted.file.origin, wanted.file.device_id);
+    this.o.cache?.claim(wanted.file.origin, wanted.file.device_id);
     const link = (this.o.makeLink ?? realLink)({
       key: wanted.key,
       file: wanted.file,
       version: this.o.version,
       log: this.o.log,
-      ...(this.o.sync === undefined ? {} : { sync: this.o.sync }),
+      ...(this.o.handlers === undefined ? {} : { handlers: this.o.handlers }),
     });
     this.current = { file: wanted.file, link };
     this.o.log(`cloud: joined to ${wanted.file.origin} as ${wanted.file.device_id}; connecting`);
@@ -337,8 +421,8 @@ export class CloudLink {
   }
 
   private problem(why: string | null): null {
-    if (why !== null && why !== this.lastProblem) this.o.log(`cloud: not connecting: ${why}`);
-    this.lastProblem = why;
+    if (why !== null && why !== this.problemNow) this.o.log(`cloud: not connecting: ${why}`);
+    this.problemNow = why;
     return null;
   }
 }

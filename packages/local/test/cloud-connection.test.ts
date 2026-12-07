@@ -797,3 +797,22 @@ describe("nothing escapes, nothing loops", () => {
     conn.stop();
   });
 });
+
+// Fails if skew() does not hand on the token client's clock difference.
+it("skew(): the token client's", () => {
+  const c = clock();
+  const conn = new CloudConnection({
+    key: KEY,
+    address: ADDRESS,
+    version: "0.0.0-test",
+    renew: async () => token(1, c.now() + 3_600_000),
+    dial: async () => ({ ok: false, kind: "failed", reason: "x" }),
+    queue: () => null,
+    onHello: () => {},
+    onEvent: () => {},
+    onState: () => {},
+    log: () => {},
+    skew: () => 2_500,
+  });
+  assert.equal(conn.skew(), 2_500);
+});
