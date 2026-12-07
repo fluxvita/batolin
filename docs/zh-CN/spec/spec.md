@@ -658,7 +658,7 @@ flowchart LR
   - 这些都只是告诉会话怎么用，不是限制：会话照样能不理它们，规则和上限照常由本机进程执行。
 - **`batolin hook`**：人自己打开的会话要用到 hook 的几样（会话开始时的提示、`passive` 送达、按环境变量声明席位，4.2、4.11）都要先装好 hook；batolin 启动的实例由适配器带上，不用装。
   - `batolin hook print [--host claude-code]` 输出这段 hook 的配置，人自己贴进宿主的设置文件。
-  - `batolin hook install [--config-dir <目录>]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`，不给 `--config-dir` 时用默认的）：先打印要做的改动，在交互终端里问一句，不在交互终端里要带 `--yes`；写之前把原文件备份到同一目录，写到临时文件再改名；已经装过时不重复加。只有操作者能用，会话里执行回 `not_allowed`。batolin 平时不改用户的设置文件（4.11），这条命令是人明确要求的例外。
+  - `batolin hook install [--config-dir <目录>]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`，不给 `--config-dir` 时用默认的）：先打印要做的改动，在交互终端里问一句，不在交互终端里要带 `--yes`；写之前把原文件备份到同一目录，写到临时文件再改名；已经装过时不重复加。只有操作者能用，会话里执行回 `not_allowed`。batolin 平时不改用户的设置文件（4.11），这条命令是人明确要求的例外。细节：不带 `--config-dir` 时用命令自己环境里的 `CLAUDE_CONFIG_DIR`，没有就用 `~/.claude`，不用本机配置的 `adapters.claude-code.env`（那是替实例执行命令用的账号环境），问之前把最终路径打印出来；命令以 `hook claude-code <事件>` 结尾的 hook 项算 batolin 的，完全相同的不动，命令变了（例如换了安装位置）原地替换，缺哪个事件补哪个，全都一样时什么都不写、也不备份，别的 hook 和别的键不动、保持顺序；设置文件是符号链接时拒绝，提示改用 `hook print`（改名会把链接换成普通文件，写到链接指向的文件又会把备份留在别人管理的目录里）；写之前复查文件在问人的这段时间里有没有被改过，改过就拒绝；写回时内容和顺序不变，排版可能变成 2 空格缩进。
   - `batolin doctor` 指出：被认领的、人打开的会话没有 hook（它的 `take` 一直是空的）；Claude Code 的版本不在实测过 `later` 的表里（4.11），这时 `turn` 不可用，按 4.6 第 4 项退到 `passive`（要 hook）或 `now`，提示可以执行 `batolin doctor --probe`；席位因为 `host_untrusted` 停在 `failed` 时，提示先在那个目录里手动打开一次宿主、接受信任，再 `seat clear`。都是 `warning`。
 - **`batolin device join`**：
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
