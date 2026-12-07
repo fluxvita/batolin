@@ -44,13 +44,44 @@ export function joinBatches(batches: readonly Batch[]): string {
 /** The names a hint may carry: fixed syntax only (4.13, as 4.6). */
 const NAME = /^[a-z0-9_-]{1,64}$/;
 
+/** A character a quoted word cannot carry here: a control character, or the quote itself. */
+const unshowable = (c: string): boolean => {
+  const code = c.codePointAt(0) ?? 0;
+  return code < 0x20 || code === 0x7f || c === "'";
+};
+
 /**
- * The line given to a session at its start (4.13 "会话怎么知道 batolin"): which seat on which
- * line it is, or that it is none yet, and where the guide is. Only names of a fixed syntax are
- * put in; a caller that cannot be read gives the pointer to the guide alone.
+ * A command as one shell word or a few: each word as it is when it needs no quoting, else in
+ * single quotes; null when a word cannot be put in a hint (a control character or a quote).
  */
-export function sessionHint(caller: unknown): string {
-  const guide = "For how to use batolin, run: batolin guide";
+export function shellWords(words: readonly string[]): string | null {
+  const out: string[] = [];
+  for (const w of words) {
+    if (/^[A-Za-z0-9_./@%+=:,-]+$/.test(w)) out.push(w);
+    else if (w !== "" && ![...w].some(unshowable)) out.push(`'${w}'`);
+    else return null;
+  }
+  return out.length === 0 ? null : out.join(" ");
+}
+
+/**
+ * The batolin command a session can run (4.13 as of !268): `batolin` when it is on the session's
+ * PATH, else the command the hook itself was run with (a background session's environment comes
+ * from the host's resident process and may lack it, 4.11); `batolin` when that cannot be shown.
+ */
+export function hintCommand(onSessionPath: boolean, self: readonly string[]): string {
+  if (onSessionPath) return "batolin";
+  return shellWords(self) ?? "batolin";
+}
+
+/**
+ * The line given to a session at its start (4.13 "会话怎么知道 batolin", as of !270) that the
+ * hook knows the seat of: which seat on which line it is, and where the guide is, with the
+ * batolin command to use. Only names of a fixed syntax are put in; anything that is not a seat
+ * so named gives the generic hint.
+ */
+export function sessionHint(caller: unknown, command = "batolin"): string {
+  const guide = `For how to use batolin, run: ${command} guide`;
   const c = (typeof caller === "object" && caller !== null ? caller : {}) as Record<
     string,
     unknown
@@ -60,8 +91,20 @@ export function sessionHint(caller: unknown): string {
   if (c["kind"] === "seat" && line !== null && name !== null) {
     return `batolin: this session is seat ${name} on line ${line}. ${guide}`;
   }
-  if (c["kind"] === "unclaimed") return `batolin: this session is not a batolin seat yet. ${guide}`;
-  return `batolin: ${guide}`;
+  return genericHint(command);
+}
+
+/**
+ * The hint for a session the hook cannot name a seat for (4.13 as of !270): the host gives no
+ * session name at its start, and a person may rename it later, so it says how the session tells
+ * (its name of the form <line>:<seat>, checked with status) and how to register otherwise.
+ */
+export function genericHint(command = "batolin"): string {
+  return (
+    "batolin: if this session's name has the form <line>:<seat>, it is that seat on that line " +
+    `(check with: ${command} status); otherwise it can register as one with: ` +
+    `${command} seat register <name>. For how to use batolin, run: ${command} guide`
+  );
 }
 
 /** The hook's standard output for SessionStart: the hint as context for the session. */

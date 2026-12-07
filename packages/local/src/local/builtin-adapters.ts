@@ -18,11 +18,10 @@
 // - Its output goes to `<data directory>/adapter-<host>.log`, rotated past 1 MiB.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
 import type { Socket } from "node:net";
-import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LocalLog } from "../log.ts";
+import { onPath } from "../path-lookup.ts";
 
 /** The hosts whose adapter comes with batolin (4.11: Claude Code only in the first version). */
 export const BUILTIN_HOSTS = ["claude-code"] as const;
@@ -339,22 +338,6 @@ export class BuiltinAdapters {
     this.o.log(`adapter ${host}: exited (${how}); started again in ${Math.round(wait / 1000)} s`);
     s.timer = this.o.timers.set(() => this.run(host), wait);
   }
-}
-
-/** Whether `command` is an executable file in one of `path`'s directories. */
-export function onPath(command: string, path: string | undefined): boolean {
-  for (const dir of (path ?? "").split(delimiter)) {
-    if (dir === "") continue;
-    const file = join(dir, command);
-    try {
-      if (!statSync(file).isFile()) continue;
-      accessSync(file, constants.X_OK);
-      return true;
-    } catch {
-      // Not there, or not executable.
-    }
-  }
-  return false;
 }
 
 /** Whether the command a builtin host needs is on `path`. */

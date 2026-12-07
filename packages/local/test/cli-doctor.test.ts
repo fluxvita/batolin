@@ -158,9 +158,11 @@ describe("batolin doctor: the adapters", () => {
     );
   });
 
-  // Fails if the variables a resident process carries beyond the base ones are not named in a
-  // warning (session variables told apart), the best-effort reading is not said, a process
-  // whose environment cannot be read is more than a note, or a value is shown.
+  // Fails if the variables a resident process carries that change an instance's network or
+  // account (proxies, the way to the model, account_env, BATOLIN_*) are not a warning saying
+  // what to do, the others are more than a note with --verbose (4.11 as of !268), the
+  // best-effort reading is not said, a process whose environment cannot be read is more than a
+  // note, or a value is shown.
   it("the resident processes: extra variables, how they were read", async (t) => {
     const uid = process.geteuid?.() ?? 0;
     const text = [
@@ -173,7 +175,15 @@ describe("batolin doctor: the adapters", () => {
       envReader: async (pid) =>
         pid === 7001
           ? {
-              env: { HOME: "/h", HTTPS_PROXY: "http://proxy.example:8080", CLAUDECODE: "1" },
+              env: {
+                HOME: "/h",
+                HTTPS_PROXY: "http://proxy.example:8080",
+                ANTHROPIC_BASE_URL: "https://gateway.example",
+                CLAUDE_CONFIG_DIR: "/h/.claude-work",
+                BATOLIN_HOME: "/h/.batolin-other",
+                CLAUDECODE: "1",
+                TERM_PROGRAM: "Terminal",
+              },
               certain: false,
             }
           : null,
@@ -181,15 +191,30 @@ describe("batolin doctor: the adapters", () => {
     await online(t, sb.home, declaration("2.1.330"));
     const r = await cli(["doctor"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
+    const warning = r.stdout.split("\n").find((l) => l.includes("resident process 7001")) ?? "";
+    for (const named of [
+      "HTTPS_PROXY (network)",
+      "ANTHROPIC_BASE_URL (access to the model)",
+      "CLAUDE_CONFIG_DIR (the account)",
+      "BATOLIN_HOME (batolin)",
+      "read with ps on macOS as a best effort",
+      "stop the host's resident process and start it again from a clean terminal",
+    ]) {
+      assert.ok(warning.startsWith("warning: ") && warning.includes(named), `${named}: ${warning}`);
+    }
+    assert.equal(warning.includes("CLAUDECODE") || warning.includes("TERM_PROGRAM"), false);
+    assert.equal(r.stdout.includes("also carries"), false, "the rest only with --verbose");
+    const verbose = await cli(["doctor", "--verbose"], env);
     assert.match(
-      r.stdout,
-      /\nwarning: the claude-code resident process 7001 carries variables beyond the base ones: CLAUDECODE \(a session variable, emptied for instances\), HTTPS_PROXY \(read with ps on macOS as a best effort: a name may be missing or misread\)\n/,
+      verbose.stdout,
+      /\nnote: the claude-code resident process 7001 also carries: CLAUDECODE \(a session variable, emptied for instances\), TERM_PROGRAM/,
     );
     assert.match(
       r.stdout,
       /\nnote: cannot read the environment of the claude-code resident process 7002\n/,
     );
     assert.equal(r.stdout.includes("proxy.example"), false, "no value");
+    assert.equal(verbose.stdout.includes("gateway.example"), false, "no value");
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     assert.deepEqual(
       json.local.resident_processes.map((p: { pid: number; env_read: string }) => [

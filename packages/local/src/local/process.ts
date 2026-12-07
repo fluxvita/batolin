@@ -241,6 +241,10 @@ export class LocalProcess {
                 }),
           });
     const messages = this.messages;
+    // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
+    if (this.adapters !== null && messages !== null) {
+      this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+    }
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
       extra.outbox.onOutcome = (o) => messages.relayOutcome(o);

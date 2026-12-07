@@ -512,6 +512,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * Called when a session is taken for a seat by its name (a new instance): the local process
+   * sends the seat a claimed notice (4.6, 4.13 as of !270).
+   */
+  onClaimed: ((line: string, seat: string) => void) | null = null;
+
+  /**
    * adapter.claim (4.2, 4.14): a session found by the naming convention becomes the seat's
    * instance. The same session again: its instance. A launch of the seat left without a result
    * (orphaned): this session is its instance, the launch's credential bound to it. A seat with a
@@ -588,6 +594,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       seat,
       reason: `instance ${instance.instance}`,
     });
+    // 4.13 as of !270: the session is told which seat it now is (a claimed notice).
+    try {
+      this.onClaimed?.(line, seat);
+    } catch (error) {
+      this.o.log?.(`claimed notice for ${seat} on ${line}: ${(error as Error).message}`);
+    }
     this.rescan();
     return { instance: instance.instance };
   }

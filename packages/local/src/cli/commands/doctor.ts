@@ -75,6 +75,85 @@ export interface CloudCheck {
   message: string;
 }
 
+/** A resident process as local.status gives it (4.11), with the fields doctor reads. */
+interface ResidentStatus {
+  host: string;
+  pid: number;
+  /** Its account environment: the adapter's account_env variables it carries (4.11). */
+  host_env?: Record<string, string> | null;
+  env_read: string;
+  extra_env: { name: string; session_only: boolean }[];
+}
+
+/** Proxies and certificates: they change where an instance's traffic goes and whom it trusts. */
+const NETWORK_ENV =
+  /^(https?_proxy|all_proxy|no_proxy|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE)$/i;
+/** How an instance reaches the model: Anthropic's settings and the cloud providers' credentials. */
+const ACCESS_ENV =
+  /^(ANTHROPIC_\w+|CLAUDE_CODE_USE_\w+|AWS_\w+|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_CLOUD_\w+|CLOUD_ML_\w+|VERTEX_\w+|AZURE_\w+)$/;
+
+/**
+ * The resident processes' variables beyond the base ones (4.11 as of !268): a warning, with what
+ * it does and what to do, only for those that change an instance's network or account (proxies
+ * and certificates, the way to the model, the adapter's account_env, BATOLIN_*). The rest (a
+ * terminal's, a desktop's) are notes with --verbose; --json has them all in local.status.
+ */
+export function residentChecks(
+  resident: readonly ResidentStatus[],
+  adapters: readonly { host: string; account_env: string[] }[],
+  verbose: boolean,
+): { warnings: Warning[]; notes: string[] } {
+  const warnings: Warning[] = [];
+  const notes: string[] = [];
+  for (const r of resident) {
+    if (r.env_read === "none") {
+      notes.push(`cannot read the environment of the ${r.host} resident process ${r.pid}`);
+      continue;
+    }
+    const account = new Set(
+      adapters.filter((a) => a.host === r.host).flatMap((a) => a.account_env),
+    );
+    const kind = (name: string): string | null =>
+      NETWORK_ENV.test(name)
+        ? "network"
+        : ACCESS_ENV.test(name)
+          ? "access to the model"
+          : account.has(name)
+            ? "the account"
+            : name.startsWith("BATOLIN_")
+              ? "batolin"
+              : null;
+    // The account variables it carries are its host_env, not among the extra ones; a non-empty
+    // one picks an account for every session it serves. Only their names are shown.
+    const accountVars = Object.entries(r.host_env ?? {})
+      .filter(([, v]) => v !== "")
+      .map(([name]) => ({ name, session_only: false }));
+    const flagged = [...accountVars, ...r.extra_env.filter((e) => kind(e.name) !== null)];
+    const rest = r.extra_env.filter((e) => kind(e.name) === null);
+    const how =
+      r.env_read === "best_effort"
+        ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
+        : "";
+    if (flagged.length > 0) {
+      const names = flagged.map((e) => `${e.name} (${kind(e.name)})`).join(", ");
+      warnings.push({
+        kind: "resident_env",
+        host: r.host,
+        message: `the ${r.host} resident process ${r.pid} carries ${names}${how}: every background session it serves gets them, and they change where it connects or which account it uses; stop the host's resident process and start it again from a clean terminal`,
+      });
+    }
+    if (verbose && rest.length > 0) {
+      const names = rest
+        .map((e) =>
+          e.session_only ? `${e.name} (a session variable, emptied for instances)` : e.name,
+        )
+        .join(", ");
+      notes.push(`the ${r.host} resident process ${r.pid} also carries: ${names}${how}`);
+    }
+  }
+  return { warnings, notes };
+}
+
 /** local.status's builtin_adapters (4.14), as doctor reads them. */
 interface BuiltinAdapterStatus {
   host: string;
@@ -230,8 +309,9 @@ export const doctor: Command = {
   name: "doctor",
   summary:
     "check the data directory, the local process, the rules files and config.json, and the adapters",
-  usage: "batolin doctor [--probe [--yes] [--cwd <dir>] [--timeout <seconds>]]",
+  usage: "batolin doctor [--verbose] [--probe [--yes] [--cwd <dir>] [--timeout <seconds>]]",
   options: {
+    verbose: { type: "boolean" },
     probe: { type: "boolean" },
     yes: { type: "boolean" },
     cwd: { type: "string" },
@@ -301,30 +381,15 @@ export const doctor: Command = {
     }
 
     // The resident processes (4.11): the variables beyond the base ones their environment passes
-    // on to every background session. A hint, not a check's conclusion; one whose environment
-    // cannot be read is only noted, as no problem.
-    const notes: string[] = [];
-    for (const r of local.resident_processes ?? []) {
-      if (r.env_read === "none") {
-        notes.push(`cannot read the environment of the ${r.host} resident process ${r.pid}`);
-        continue;
-      }
-      if (r.extra_env.length === 0) continue;
-      const names = r.extra_env
-        .map((e) =>
-          e.session_only ? `${e.name} (a session variable, emptied for instances)` : e.name,
-        )
-        .join(", ");
-      const how =
-        r.env_read === "best_effort"
-          ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
-          : "";
-      warnings.push({
-        kind: "resident_env",
-        host: r.host,
-        message: `the ${r.host} resident process ${r.pid} carries variables beyond the base ones: ${names}${how}`,
-      });
-    }
+    // on to every background session. A warning only for those that change an instance's
+    // network or account; the rest are notes with --verbose, and in --json (local.status).
+    const resident = residentChecks(
+      local.resident_processes ?? [],
+      adapters,
+      values["verbose"] === true,
+    );
+    warnings.push(...resident.warnings);
+    const notes = [...resident.notes];
 
     // turn not available on the host's version (4.11).
     warnings.push(...turnChecks(adapters));

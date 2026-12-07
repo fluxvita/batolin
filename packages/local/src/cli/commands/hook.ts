@@ -4,8 +4,10 @@
 // counts from this process's start (hook/run.ts).
 
 import { performance } from "node:perf_hooks";
+import { hintCommand } from "../../adapters/claude-code/hook/output.ts";
 import { runHook } from "../../adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
+import { onPath } from "../../path-lookup.ts";
 import type { Command } from "../command.ts";
 
 export const hookClaudeCode: Command = {
@@ -25,6 +27,11 @@ export const hookClaudeCode: Command = {
       startedAt: performance.timeOrigin,
       elapsedMs: () => performance.now(),
       exchange: clientExchange({ env: ctx.env }),
+      // The batolin a session can run: on its PATH, or the one running this hook.
+      command: hintCommand(onPath("batolin", ctx.env["PATH"]), [
+        process.execPath,
+        process.argv[1] ?? "",
+      ]),
     });
     if (out !== "") ctx.stdout.write(out);
     return 0;

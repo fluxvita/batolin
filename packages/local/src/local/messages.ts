@@ -142,7 +142,7 @@ export class Messages {
    * after the change; does nothing by default.
    */
   onSubscriptionsChanged: (line: string) => void = () => {};
-  /** The rules object each line was last brought in step with (static subscriptions, tightening). */
+  /** The rules each line was last brought in step with (static subscriptions, tightening). */
   private readonly synced = new Map<string, Rules>();
 
   constructor(options: MessagesOptions) {
@@ -659,6 +659,16 @@ export class Messages {
     const { message, delivery } = this.noticeMessage(line, rules, n);
     this.o.store.accept(message, [delivery]);
     this.onQueued(line, [n.seat]);
+  }
+
+  /**
+   * A session was taken for `seat` by its name (4.6, 4.13 as of !270): a claimed notice to the
+   * seat, saying which seat on which line it now is. Passive as every `$sys` notice: it goes in
+   * with the next batch, never waking the session for itself.
+   */
+  claimedNotice(line: string, seat: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, { kind: "claimed", seat, line });
   }
 
   /**

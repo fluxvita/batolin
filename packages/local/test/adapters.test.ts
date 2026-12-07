@@ -792,6 +792,57 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     }
   });
 
+  // Fails if a session taken for a seat by its name is not sent a claimed notice saying which
+  // seat it is (4.13 as of !270), or the notice wakes the session by itself, or it does not go
+  // in with the first batch that wakes it (passive, carried by a waking batch, 4.6).
+  it("claimed by name: a claimed notice, in with the first batch that wakes it", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    const claimed = ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "rev",
+        session_id: "s-rev",
+        pid: 4300,
+        host_env: {},
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    const record = s.store.identities.seat("default", "rev");
+    assert.ok(record?.instance);
+    // Its hook takes at turn start: passive can be delivered to it.
+    s.store.identities.updateCapabilities(record.instance.seq, { take: ["passive"] });
+    const notice = s.store.messaging
+      .deliveriesIn("default", ["queued"])
+      .find((d) => d.seat === "rev" && d.subject === "$sys.notice.rev");
+    assert.ok(notice, "a claimed notice queued for the seat");
+    const body = String(s.store.getMessage(notice.messageId)?.body);
+    assert.match(body, /this session is now seat rev on line default/);
+    assert.match(body, /batolin guide/);
+    // Idle: nothing is pushed for the notice alone.
+    ok(
+      await a.conn.request("seat.report", {
+        seq: 1,
+        line: "default",
+        seat: "rev",
+        instance: claimed["instance"],
+        observed: { host_status: "idle", host_state: "idle" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(a.conn.pendingFrames(), 0, "the notice does not wake the session by itself");
+    // The first message to it wakes it: the notice goes in the same batch.
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    const id = ok(await orch.request("msg.publish", { subject: "seat.rev", body: "review this" }))[
+      "id"
+    ] as string;
+    const batch = await a.conn.next((f) => f["event"] === "deliver");
+    assert.deepEqual((batch["ids"] as string[]).sort(), [id, notice.messageId].sort());
+    assert.match(String(batch["text"]), /this session is now seat rev on line default/);
+  });
+
   // Fails if a started that is refused (its launch failed already) marks the seat's current
   // instance's deliveries unconfirmed on its way to not_allowed.
   it("a refused started touches nothing", async (t) => {

@@ -15,6 +15,7 @@ import { VERSION } from "../../../version.ts";
 import { type InputStream, isHookEvent, parseHookInput, readHookInput } from "./input.ts";
 import {
   batchesOf,
+  genericHint,
   renderPromptContext,
   renderSessionContext,
   sessionHint,
@@ -53,6 +54,8 @@ export interface HookDeps {
   /** Milliseconds since the process started (`performance.now()`). */
   elapsedMs: () => number;
   exchange: Exchange;
+  /** The batolin command to name in the session-start hint (hintCommand; `batolin` if absent). */
+  command?: string;
 }
 
 /** Runs the hook for one event and returns what to print on standard output (often ""). */
@@ -63,7 +66,7 @@ export async function runHook(deps: HookDeps): Promise<string> {
     try {
       return await sessionStart(deps);
     } catch {
-      return renderSessionContext(sessionHint(undefined));
+      return renderSessionContext(genericHint(deps.command));
     }
   }
   try {
@@ -98,15 +101,18 @@ export async function runHook(deps: HookDeps): Promise<string> {
 }
 
 /**
- * SessionStart: the line naming the seat the hello identified (or the one a declared session
- * just registered), or that the session is none yet. A session the hook speaks for no one in
- * (no declaration, no session marker: a person's own hook) is told it is not a seat yet,
- * without connecting. Throws when the local process cannot be reached in time; the caller then
- * gives the line without a seat name.
+ * SessionStart (4.13 as of !270): a session declared through environment variables is told its
+ * seat (the one it registers), and so is an instance batolin started (its credential names it).
+ * Any other session gets the generic hint, without connecting: the host gives no session name
+ * at its start and a person may rename it later; it is told its seat by a claimed notice once
+ * taken. Throws when the local process cannot be reached in time; the caller then gives the
+ * generic hint.
  */
 async function sessionStart(deps: HookDeps): Promise<string> {
   const identity = hookIdentity(deps.env);
-  if (identity.kind === "none") return renderSessionContext(sessionHint({ kind: "unclaimed" }));
+  if (identity.kind === "none" || identity.kind === "session") {
+    return renderSessionContext(genericHint(deps.command));
+  }
   const left = (): number => HOOK_BUDGET_MS - deps.elapsedMs();
   const input = parseHookInput(await readHookInput(deps.stdin, left()));
   if (input === null) throw new Error("no hook input");
@@ -129,5 +135,5 @@ async function sessionStart(deps: HookDeps): Promise<string> {
     registered >= 0 && replies[registered]?.ok === true && identity.kind === "declared"
       ? { kind: "seat", line: caller?.line, name: identity.seat }
       : replies.caller;
-  return renderSessionContext(sessionHint(seat));
+  return renderSessionContext(sessionHint(seat, deps.command));
 }

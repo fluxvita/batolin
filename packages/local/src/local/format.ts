@@ -464,9 +464,12 @@ export type Notice =
   | { kind: "not_sent"; seat: string; id: string; local: boolean }
   /** Some recipients' queues in the relay were full: they did not get it (4.6, 4.10). */
   | { kind: "limited"; seat: string; id: string; seats: string[] }
+  /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
+  | { kind: "claimed"; seat: string; line: string }
   /**
    * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
-   * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path` or `cwd`).
+   * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`
+   * or `cwd`).
    */
   | {
       kind: "seat_state";
@@ -587,6 +590,14 @@ export function notice(n: Notice): { subject: string; body: string } {
       return {
         subject: inbox,
         body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
+      };
+    case "claimed":
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      return {
+        subject: inbox,
+        body:
+          `this session is now seat ${n.seat} on line ${n.line}; ` +
+          "for how to use batolin, run: batolin guide\n",
       };
     case "seat_state": {
       if (!STATES.has(n.state)) throw new Error(`not a state: ${n.state}`);
