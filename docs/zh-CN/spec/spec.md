@@ -835,6 +835,7 @@ flowchart LR
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开 | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | —，见下面「改绑」 | 4.2 |
+| `seat.unregister` | O；S 只能注销自己 | `seat` | —，见下面「注销」 | 4.1、5.0 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
@@ -871,12 +872,13 @@ flowchart LR
   - 席位现在有活着的实例时照样换掉。旧凭据吊销，用它认定的连接收到 `caller_changed`。旧实例是 batolin 启动的，和从配置里删掉的席位一样，等它下一次空闲时停掉（4.8），不留下不归任何席位的实例；旧实例是人打开、被认领的，不去停它，它成为未认领的会话。
   - 改绑后不发新凭据，新实例按进程关系或会话 ID 认定（4.2）。写一条 `claimed` 运行记录，`reason` 为 `rebind`。
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
+- **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的订阅删掉；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
-  - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
+  - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
   - `reason` 在其他事件里是给人看的说明；在这四种事件里是上面列举的值，不认识的值按 `unknown` 处理。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
 
@@ -963,6 +965,7 @@ flowchart LR
 | `not_registered` | 联网的 line 上事先声明、控制面还没登记的席位发消息（5.0、5.10） |
 | `not_found` | 按 `id` 找的消息不存在或已经过了保留期 |
 | `taken` | 名字已经有活着的实例，或这种宿主已经有适配器在线 |
+| `name_taken` | 联网的 line 上，名字归另一台设备（5.0）；占用者是同一个用户时 `error` 里另带 `device`（那台设备的名字） |
 | `queue_full` | 收件席位的未送达队列满了（4.10） |
 | `limit_reached` | 本机进程的某项数量上限到了：启动器的并发实例数或单位时间启动次数（4.8），挂起的 `hello` 数（见上面「调用方」）；在设备与云端之间是一条连接上在途的 `msg.send` 超过了 `inflight_sends`（5.10）。`message` 说明是哪一项 |
 | `timeout` | `seat.wait` 超时 |
