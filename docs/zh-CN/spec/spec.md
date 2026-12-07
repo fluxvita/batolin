@@ -352,7 +352,7 @@ batolin message 01JDZ3M1…
   3. **检查标记**：要送出的正文、引用、作者里任何一处出现了这个标记，就换一个重新生成。
 - **取回**（`batolin msg get <id>`，即 4.14 的 `msg.get` 加 `as: text`）：输出一个不截断的消息块，不带批头，`deliver: retrieved`。头几行里的 `refs:` 只写条数；`author:` 合法时照常放在头几行，不合法时写 `(see author section)`。引用和不合法的作者放在正文的结束行之后，各用同一个标记包一段：`---- refs <标记> ----` 每行一项（项里的换行写成 `\n`），`---- author <标记> ----` 一行，各以 `---- end <标记> ----` 结束，内容按正文的规则处理。取回是确定的「已读」回执。调用方是未认领的会话时（4.14 只给它信封），不输出正文和这两段，换成一行 `body: not available to this caller`；头几行的 `author:` 不合法时写 `(not available to this caller)`，不指向它拿不到的取回命令。程序要原文，用 `msg.get` 的对象形式，那里的正文没有任何改动。
 - **文本里出现的两条命令**（`batolin send <席位> --reply-to <id> -`，正文从标准输入读；`batolin msg get <id>`）是会话照着执行的，命令行必须提供这两种写法。4.13 里其余的命令名仍然只是示例。
-- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃、4.16 的恢复、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path`（它来自本机配置，是人写的自由文本）和 `host_error`。
+- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃（`expired`；中继报的 `msg.expired` 另带没收到的席位）、联网后发出的消息被中继拒收或被收件设备拒收（`message_rejected`，带 `id`、`reason`，收件设备拒收的另带席位）、中继里部分收件席位的队列满了（`limited`）、4.16 的恢复、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path`（它来自本机配置，是人写的自由文本）和 `host_error`。
 
 **送达方式**，从最打扰到最不打扰：
 
@@ -825,7 +825,7 @@ flowchart LR
 | `source.register` | O | `name`（必须在规则里写明） | `credential` | 4.1、4.2 |
 | `seat.report` | S、A | `seq`；`state` 或 `observed`（见下面「状态上报」）；可选 `waiting_for`、`session_id`、`capabilities`；A 另带 `line`、`seat`、`instance` | — | 4.7、4.11 |
 | `seat.leave` | S、A | A 另带 `line`、`seat`、`instance` | — | 4.11 |
-| `msg.publish` | S、R | `subject`（不能以 `$sys.` 开头）；`body`；可选 `deliver`、`reply_to`、`refs`；R 另有 `dedup_key`（必填）、`author` | `id`（被去重吞掉时是原来那条的）；`duplicate`；`deliveries`：`[{seat, mode, limited_by}]` | 4.6 |
+| `msg.publish` | S、R | `subject`（不能以 `$sys.` 开头）；`body`；可选 `deliver`、`reply_to`、`refs`；R 另有 `dedup_key`（必填）、`author` | `id`（被去重吞掉时是原来那条的）；`duplicate`；`deliveries`：`[{seat, mode, limited_by}]`；`relayed`：有没有一部分交给了中继（5.10）。联网的 line 上 `deliveries` 只列本机投递的（包括离线时按缓存投给本机订阅者的）；交给中继的那部分本机在接受时不知道最后投给了谁，不列，所以 `deliveries` 为空不等于没人收，看 `relayed` | 4.6 |
 | `msg.get` | S、U、O | `message_id`；可选 `as`：`object`（默认）或 `text` | 消息对象，或 `{text}`：按 4.6 包装好的文本。查询方是收件方时记为「已读」（见下面「收件的各步」） | 4.6、4.12 |
 | `msg.recent` | S、U、O | `subject`；可选 `limit`、`before` | `{messages, next}` | 4.12 |
 | `inbox.take` | S | `at`：`turn_start` 或 `idle`；可选 `max_bytes`（默认和最大都是批的上限）、`wait_ms` | `{batches: [{ids, mode, text}], more}` | 4.6 |
@@ -1636,9 +1636,9 @@ sequenceDiagram
 
 | 回复 | 设备怎么做 |
 |---|---|
-| `{accepted: true}` | 从本机待发出里删掉。发到 Thread 而其中有的收件席位在中继的队列满了时另带 `limited: [席位…]`，同 4.10，给发件方系统通知 |
+| `{accepted: true}` | 从本机待发出里删掉。发到 Thread 而其中有的收件席位在中继的队列满了时另带 `limited: [席位…]`，同 4.10，给发件方系统通知（`limited`，带消息的 `id` 和这些席位） |
 | `{accepted: true, duplicate: true}` | 来源的 `dedup_key` 命中（4.6），当作已接受，删掉，不通知错误 |
-| `{accepted: false, reason}` | 永久拒收：删掉，记进运行记录，发件方是席位时给它系统通知（5.3）。`reason` 是 `not_owner`（发件的席位或来源不归属这台设备）、`stale_holder`（持有代号不是当前的，5.4）、`not_allowed`（规则不允许）、`not_joined`、`expired`（超过保留期限）、`body_too_large`、`bad_request`（信封不合格，见下）、`queue_full`（发到 `seat.<席位>` 而它在中继的队列满了）、`duplicate_id`（这个 `id` 已经被别的设备用过）之一 |
+| `{accepted: false, reason}` | 永久拒收：删掉，记进运行记录，发件方是席位时给它系统通知（`message_rejected`，带消息的 `id` 和 `reason`，5.3）。本机的 `msg.publish` 在这之前已经回了接受：例如发到别的设备上的 `seat.<席位>` 而它在中继的队列满了，这里才回 `queue_full`，和 4.10 本机队列满时直接回 `queue_full` 不同，因为本机接受时不知道远端队列的状态（离线时还可能先存着）。`reason` 是 `not_owner`（发件的席位或来源不归属这台设备）、`stale_holder`（持有代号不是当前的，5.4）、`not_allowed`（规则不允许）、`not_joined`、`expired`（超过保留期限）、`body_too_large`、`bad_request`（信封不合格，见下）、`queue_full`（发到 `seat.<席位>` 而它在中继的队列满了）、`duplicate_id`（这个 `id` 已经被别的设备用过）之一 |
 | 错误回复（`ok: false`）或没有回复 | 临时的：留在待发出里，在同一条连接上按退避重发（初值 1 秒，上限 5 分钟）；断了就重连后再发 |
 
 - 中继先把消息和它的去重记录在同一个事务里持久化，再回 `accepted: true`（4.6）。去重按（发件设备，`id`）：同一台设备再发同一个 `id`，回第一次的结果；别的设备发同一个 `id`，回 `duplicate_id`。
