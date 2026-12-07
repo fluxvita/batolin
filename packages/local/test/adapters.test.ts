@@ -638,6 +638,36 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     );
   });
 
+  // Fails if the environments adapters.<host>.scan lists are not in the scan set (deduplicated
+  // with the default one and the declared seats'), or a change of them does not reach the adapter
+  // as a scan event (4.14 as of !260).
+  it("adapters.<host>.scan: in the scan set; changed, a scan event", async (t) => {
+    // The configuration is read again when the launcher plans: every second here.
+    const config = (scan: Record<string, string>[]) => ({
+      version: 1,
+      seats: [DEV],
+      adapters: { "claude-code": { scan } },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, config([{ [ACCOUNT]: "/work" }, { [ACCOUNT]: "/acct" }, {}]));
+    const a = await s.adapter();
+    const first = await a.event("instances");
+    assert.deepEqual(first["scan"], [
+      { [ACCOUNT]: "" },
+      { [ACCOUNT]: "/acct" },
+      { [ACCOUNT]: "/work" },
+    ]);
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config([{ [ACCOUNT]: "/me" }])), {
+      mode: 0o600,
+    });
+    const scan = await a.event("scan");
+    assert.deepEqual(scan["scan"], [
+      { [ACCOUNT]: "" },
+      { [ACCOUNT]: "/acct" },
+      { [ACCOUNT]: "/me" },
+    ]);
+  });
+
   // Fails if a new instance's account environment does not reach the adapter as a new scan set.
   it("a new environment: a scan event", async (t) => {
     const s = await serve(t);

@@ -272,13 +272,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
-   * The environments to list sessions in (4.14 `scan`): the default one, those of the declared
-   * seats of this host kind, those of its instances; each once.
+   * The environments to list sessions in (4.14 `scan`): the default one, those the local
+   * configuration lists in adapters.<host>.scan, those of the declared seats of this host kind,
+   * those of its instances; each once.
    */
   private scanSet(host: string): HostEnv[] {
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const config = this.o.config();
-    const envs: HostEnv[] = [accountOnly(config?.adapters.get(host)?.env ?? {}, account)];
+    const settings = config?.adapters.get(host);
+    const envs: HostEnv[] = [accountOnly(settings?.env ?? {}, account)];
+    for (const env of settings?.scan ?? []) envs.push(accountOnly(env, account));
     for (const d of config?.seats ?? []) {
       if (d.kind !== host || d.start === null) continue;
       const env: Record<string, string> = {};

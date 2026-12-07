@@ -37,6 +37,8 @@ export interface AdapterSettings {
   builtin: boolean;
   /** The default account environment for this host's commands (4.11). */
   env: Record<string, string>;
+  /** Further account environments to list sessions in, each shaped like `env` (4.14 `scan`). */
+  scan: Record<string, string>[];
 }
 
 export interface Config {
@@ -396,12 +398,16 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         c.error(path, "a host must be a name: [a-z0-9_-]+, at most 64 bytes");
         continue;
       }
-      const o = c.object(spec, path, ["builtin", "env"]);
+      const o = c.object(spec, path, ["builtin", "env", "scan"]);
       if (o === null) continue;
-      const settings: AdapterSettings = { builtin: true, env: {} };
+      const settings: AdapterSettings = { builtin: true, env: {}, scan: [] };
       if (o["builtin"] !== undefined)
         settings.builtin = c.bool(o["builtin"], [...path, "builtin"]) ?? true;
       if (o["env"] !== undefined) settings.env = c.env(o["env"], [...path, "env"]);
+      if (o["scan"] !== undefined) {
+        const list = c.array(o["scan"], [...path, "scan"]) ?? [];
+        settings.scan = list.map((e, i) => c.env(e, [...path, "scan", i]));
+      }
       config.adapters.set(host, settings);
     }
   }
@@ -470,13 +476,20 @@ export function checkAgainstAdapter(
   const err = (path: Path, message: string) =>
     problems.push({ file, severity: "error", path: pointerOf(path), message });
   const settings = config.adapters.get(host);
-  for (const k of Object.keys(settings?.env ?? {})) {
-    if (!facts.account_env.includes(k)) {
-      err(
-        ["adapters", host, "env", k],
-        `the ${host} adapter takes only its account variables here (${facts.account_env.join(", ") || "none"})`,
-      );
+  const accountOnly = (env: Record<string, string>, path: Path) => {
+    for (const k of Object.keys(env)) {
+      if (!facts.account_env.includes(k)) {
+        err(
+          [...path, k],
+          `the ${host} adapter takes only its account variables here (${facts.account_env.join(", ") || "none"})`,
+        );
+      }
     }
+  };
+  accountOnly(settings?.env ?? {}, ["adapters", host, "env"]);
+  // 4.15 adapters.<host>.scan: each entry shaped like env, with the same host-dependent check.
+  for (const [i, env] of (settings?.scan ?? []).entries()) {
+    accountOnly(env, ["adapters", host, "scan", i]);
   }
   for (const [i, seat] of config.seats.entries()) {
     if (seat.kind !== host || seat.start === null) continue;

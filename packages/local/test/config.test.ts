@@ -89,7 +89,7 @@ test("the example of 4.15 is adopted, with the model it describes", () => {
     },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify([...c.adapters])), [
-    ["claude-code", { builtin: true, env: {} }],
+    ["claude-code", { builtin: true, env: {}, scan: [] }],
   ]);
 });
 
@@ -102,7 +102,11 @@ test("defaults: line, restart, builtin, and the settings not written", () => {
   assert.equal(c.seats[0]?.line, "default");
   assert.equal(c.seats[0]?.restart, "transient");
   assert.equal(c.seats[0]?.start, null, "start may be left out when run is manual");
-  assert.deepEqual(JSON.parse(JSON.stringify(c.adapters.get("x"))), { builtin: true, env: {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(c.adapters.get("x"))), {
+    builtin: true,
+    env: {},
+    scan: [],
+  });
   assert.deepEqual(c.launcher, CONFIG_DEFAULTS.launcher);
   assert.deepEqual(c.retention, CONFIG_DEFAULTS.retention);
   assert.deepEqual(c.delivery, CONFIG_DEFAULTS.delivery);
@@ -417,4 +421,58 @@ test("a later version: not supported, whatever keys it has", () => {
     ["/version"],
   );
   assert.match(e[0]?.message ?? "", /version 2 is not supported/);
+});
+
+// Fails if adapters.<host>.scan is not taken as a list of environments shaped like env (4.15),
+// or a scan that is not a list, an entry that is not an environment, or a bad variable name in
+// one is not refused at its place.
+test("adapters.<host>.scan: a list of account environments", () => {
+  const c = config({
+    version: 1,
+    adapters: {
+      "claude-code": {
+        env: { CLAUDE_CONFIG_DIR: "/home/alice/.claude" },
+        scan: [{ CLAUDE_CONFIG_DIR: "/home/alice/.claude-work" }, {}],
+      },
+    },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(c.adapters.get("claude-code")?.scan)), [
+    { CLAUDE_CONFIG_DIR: "/home/alice/.claude-work" },
+    {},
+  ]);
+  for (const [scan, path] of [
+    [{ CLAUDE_CONFIG_DIR: "/x" }, "/adapters/k/scan"],
+    [["/x"], "/adapters/k/scan/0"],
+    [[{}, { "bad name": "x" }], "/adapters/k/scan/1/bad name"],
+    [[{ A: 1 }], "/adapters/k/scan/0/A"],
+  ] as const) {
+    assert.deepEqual(
+      rejected({ version: 1, adapters: { k: { scan } } }).map((p) => p.path),
+      [path],
+      JSON.stringify(scan),
+    );
+  }
+});
+
+// Fails if a scan entry using a variable outside the adapter's account_env is not an error at
+// its place, as for env (4.15's host-dependent checks), or a good one is.
+test("host-dependent check: scan entries take only account variables", () => {
+  const c = config({
+    version: 1,
+    adapters: {
+      "claude-code": {
+        scan: [{ CLAUDE_CONFIG_DIR: "/w" }, { CLAUDE_CONFIG_DIR: "/v", HOME: "/h" }],
+      },
+    },
+  });
+  const facts = {
+    account_env: ["CLAUDE_CONFIG_DIR"],
+    session_env: [],
+    session_only_env: [],
+    permission_modes: null,
+  };
+  assert.deepEqual(
+    checkAgainstAdapter(c, "claude-code", facts).map((p) => p.path),
+    ["/adapters/claude-code/scan/1/HOME"],
+  );
 });
