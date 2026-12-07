@@ -69,7 +69,8 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
     retention_days: 30,
     rulesText: JSON.stringify({ version: 1 }),
     rulesProblem: null,
-    names: [{ kind: "seat", name: "w-1", device: me, holder: 1 }],
+    // Registered again once: the control plane's holder is 2 (4.14, !227).
+    names: [{ kind: "seat", name: "w-1", device: me, holder: 2 }],
     subscriptions: [],
   });
   store.identities.newInstance("ops", "w-1", "operator", DEFAULT_SEAT_CAPABILITIES, {
@@ -81,6 +82,17 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   const reporter = (parts as unknown as ReturnType<typeof localParts>).statusReporter;
   await reporter.ready();
   assert.equal(reports.length, 1, "step 6: the seat held here");
+  // local.status's cloud lists the remote seats past the follow cap (none here, !237).
+  const op = await sb.raw();
+  t.after(() => op.close());
+  await op.hello();
+  const ls = await op.request("local.status", {});
+  assert.deepEqual(
+    ((ls["result"] as Record<string, unknown>)["cloud"] as Record<string, unknown>)[
+      "remote_follow_dropped"
+    ],
+    [],
+  );
   assert.deepEqual(Object.keys(reports[0] ?? {}).sort(), [
     "capabilities",
     "instance",
@@ -91,6 +103,8 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
     "waiting_for",
   ]);
   assert.deepEqual([reports[0]?.["line"], reports[0]?.["seat"]], ["ops", "w-1"]);
+  // The instance carries the control plane's holder, as the cloud requires (5.10 status.report).
+  assert.match(String(reports[0]?.["instance"]), /^2\.\d+$/);
   const before = reports[0]?.["state"];
   // The seat connects: its state changes, and that is reported.
   const { credential } = store.identities.issueCredential("seat", "ops", "w-1");

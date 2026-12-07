@@ -78,6 +78,8 @@ describe("RemoteFollows", () => {
     await f.follow("ops", "w-2", b.l);
     assert.equal(o.opened.length, 1, "shared");
     assert.deepEqual(b.states, ["working"], "the latest at once");
+    assert.equal(f.latest("ops", "w-2")?.state, "working");
+    assert.equal(f.latest("ops", "w-9"), null, "not followed");
     o.opened[0]?.h.onEvent(state("idle"));
     assert.deepEqual(a.states, ["working", "idle"]);
     assert.deepEqual(b.states, ["working", "idle"]);
@@ -202,5 +204,26 @@ describe("RemoteFollows", () => {
       assert.equal(o.opened[0]?.closed, true, how);
       assert.equal(f.open, 0, how);
     }
+  });
+
+  // Fails if one follower failing holds back the others of the shared stream.
+  it("a follower failing: the others hear", async () => {
+    const o = opener();
+    const logs: string[] = [];
+    const f = new RemoteFollows({ link: o.link, log: (l) => logs.push(l) });
+    await f.follow("ops", "w-2", {
+      state: () => {
+        throw new Error("broke");
+      },
+      end: () => {
+        throw new Error("broke");
+      },
+    });
+    const b = listener();
+    await f.follow("ops", "w-2", b.l);
+    o.opened[0]?.h.onEvent(state("idle"));
+    o.opened[0]?.h.onEnd("released");
+    assert.deepEqual([b.states, b.ends], [["idle"], ["released"]]);
+    assert.ok(logs.some((l) => /failed/.test(l)));
   });
 });

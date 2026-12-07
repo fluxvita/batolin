@@ -117,7 +117,14 @@ describe("local.status (4.14)", () => {
         })),
         // No adapter is online: no resident process is read.
         resident_processes: [],
-        cloud: { state: "none", origin: null, device_id: null, problem: null, skew_ms: null },
+        cloud: {
+          state: "none",
+          origin: null,
+          device_id: null,
+          problem: null,
+          skew_ms: null,
+          remote_follow_dropped: [],
+        },
       },
     );
     assert.ok(!Number.isNaN(Date.parse(r["started_at"] as string)));
@@ -184,6 +191,7 @@ describe("device.connect (4.14)", () => {
       device_id: id,
       problem: null,
       skew_ms: null,
+      remote_follow_dropped: [],
     });
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
@@ -212,6 +220,7 @@ describe("device.connect (4.14)", () => {
       device_id: null,
       problem: "cloud.json refused: mode 644",
       skew_ms: null,
+      remote_follow_dropped: [],
     });
   });
 });

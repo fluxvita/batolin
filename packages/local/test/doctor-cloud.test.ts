@@ -341,4 +341,36 @@ describe("batolin doctor: the cloud", () => {
     assert.match(text, /error: cloud\.json or the device key cannot be used: .+/);
     assert.equal(code, EXIT.problems);
   });
+
+  // Fails if the remote seats whose $sys.seat is not followed for the cap (local.status, !237)
+  // are not a warning per line naming them, or change the exit code.
+  it("remote seats past the follow cap: a warning per line", async (t) => {
+    const c = context(t, {
+      "local.status": {
+        ...BASE,
+        cloud: {
+          ...status("connected"),
+          remote_follow_dropped: [
+            { line: "ops", seat: "w-7" },
+            { line: "ops", seat: "w-8" },
+            { line: "dev", seat: "x-1" },
+          ],
+        },
+      },
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [],
+      "status.get": [],
+    });
+    assert.equal(await doctor.run(c.ctx, { values: {}, positionals: [] }), EXIT.ok);
+    const warns = (
+      (c.out[0]?.["warnings"] ?? []) as { kind: string; host: string; message: string }[]
+    ).filter((w) => w.kind === "remote_follow_limit");
+    assert.deepEqual(
+      warns.map((w) => [w.host, /w-7, w-8$/.test(w.message) || /x-1$/.test(w.message)]),
+      [
+        ["ops", true],
+        ["dev", true],
+      ],
+    );
+  });
 });

@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Client } from "@batolin/local/src/client.ts";
 import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
 import { writeCloudFile } from "@batolin/local/src/cloud/cloud-file.ts";
 import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
@@ -23,8 +24,12 @@ import { CloudSync } from "@batolin/local/src/cloud/sync.ts";
 import { TokenClient } from "@batolin/local/src/cloud/token-client.ts";
 import { dial } from "@batolin/local/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@batolin/local/src/device-key.ts";
+import { pathsFor, prepareHome } from "@batolin/local/src/home.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "@batolin/local/src/local/callers.ts";
+import { LocalProcess, localParts } from "@batolin/local/src/local/process.ts";
 import { memoryAdoption, RulesStore } from "@batolin/local/src/local/rules-store.ts";
 import { Store } from "@batolin/local/src/local/store/store.ts";
+import { LocalLog } from "@batolin/local/src/log.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { verifyProof } from "../src/device/dpop.ts";
@@ -777,4 +782,117 @@ test("a remote seat followed: released, the follow ends with released", async (t
   await until(() => d.ends.length > 0);
   assert.deepEqual(d.ends, ["released"]);
   assert.equal(d.states.at(-1), "unknown");
+});
+
+// Fails if a seat here subscribed to a seat on another device ($sys.seat.<seat>, 4.7) does not
+// get its current value at once and a notice at its change, with the real cloud and the local
+// process as localParts makes it (5.10: the shared stream; MR5c).
+test("$sys.seat of a remote seat: the current value, then its change, to a seat here", async (t) => {
+  const r = await rig(t);
+  r.cloud.control.createLine(r.user, { name: "ops", rules: JSON.stringify({ version: 1 }) });
+  r.cloud.control.setDeviceLines(r.key.thumbprint, ["ops"]);
+  const other = makeKey();
+  r.cloud.stores.control
+    .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+    .run(other.thumbprint, r.user, "desk", new Date().toISOString());
+  r.cloud.control.setDeviceLines(other.thumbprint, ["ops"]);
+  const { holder } = r.cloud.control.nameRegister(
+    { device: other.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "w-2" },
+  );
+  r.cloud.control.nameRegister(
+    { device: r.key.thumbprint, user: r.user },
+    { line: "ops", kind: "seat", name: "w-1" },
+  );
+  const toCloud: typeof fetch = (input, init) =>
+    fetch(String(input).replace(ORIGIN, `http://127.0.0.1:${r.cloud.port}`), init);
+  // The other device: its connection, reporting w-2.
+  const otherTokens = new TokenClient({ key: other, address: ADDRESS, fetch: toCloud });
+  const otherConn = new CloudConnection({
+    key: other,
+    address: ADDRESS,
+    version: "0.0.0-test",
+    renew: () => otherTokens.renew(),
+    dial,
+    connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+    queue: () => null,
+    onHello: () => {},
+    onEvent: () => {},
+    onState: () => {},
+    log: () => {},
+  });
+  t.after(() => otherConn.stop());
+  otherConn.start();
+  await until(() => otherConn.state === "connected");
+  const report = (state: string) =>
+    otherConn.request("status.report", {
+      line: "ops",
+      seat: "w-2",
+      state,
+      since: new Date().toISOString(),
+      instance: `${holder}.1`,
+      waiting_for: null,
+      capabilities: null,
+    });
+  assert.equal((await report("working"))["ok"], true);
+  // This device: a local process as localParts makes it, on the real cloud.
+  const dir = mkdtempSync(join(tmpdir(), "bl-rn-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const checked = prepareHome(join(dir, "h"), undefined, { socket: false });
+  const home = checked.path;
+  writeFileSync(join(home, "device-key.json"), `${JSON.stringify(r.key.jwk)}\n`, { mode: 0o600 });
+  writeCloudFile(home, { origin: ORIGIN, device_id: r.key.thumbprint, device_name: "laptop" });
+  mkdirSync(join(home, "rules"), { mode: 0o700 });
+  writeFileSync(join(home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+    mode: 0o600,
+  });
+  const paths = pathsFor(home);
+  const store = Store.open(paths.store);
+  const parts = localParts(
+    paths,
+    store,
+    () => {},
+    undefined,
+    (p) =>
+      realLink(p, {
+        connect: { host: "127.0.0.1", port: r.cloud.port, tls: false },
+        fetch: toCloud,
+      }),
+  );
+  const local = new LocalProcess(paths, new LocalLog(paths.log), parts, store);
+  const cwd = process.cwd();
+  t.after(() => {
+    local.stop();
+    process.chdir(cwd);
+  });
+  await local.start(checked);
+  await until(() => (store.cloudLines.get("ops")?.names.length ?? 0) === 2);
+  // Its seat w-1, connected, subscribes to w-2's state.
+  store.identities.newInstance("ops", "w-1", "operator", DEFAULT_SEAT_CAPABILITIES, {
+    host: null,
+    sessionId: null,
+    hostPid: null,
+    hostStart: null,
+  });
+  const { credential } = store.identities.issueCredential("seat", "ops", "w-1");
+  const seat = await Client.connect({
+    client: { kind: "test" },
+    home,
+    autospawn: false,
+    credential,
+    line: "ops",
+  });
+  t.after(() => seat.close());
+  await seat.request("sub.add", { subject: "$sys.seat.w-2" });
+  const notices = () =>
+    store.messaging
+      .queueOf("ops", "w-1", ["queued", "handed"])
+      .map((d) => store.getMessage(d.messageId))
+      .filter((m) => m?.subject === "$sys.seat.w-2")
+      .map((m) => String(m?.body));
+  await until(() => notices().length === 1);
+  assert.match(notices()[0] ?? "", /working/, "the current value first");
+  assert.equal((await report("idle"))["ok"], true);
+  await until(() => notices().length === 2);
+  assert.match(notices()[1] ?? "", /idle/, "then its change");
 });

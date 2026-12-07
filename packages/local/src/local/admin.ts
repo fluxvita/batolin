@@ -30,8 +30,11 @@ export interface LocalStatus {
   session_only_env: { host: string; name: string; builtin: boolean }[];
   /** The hosts' resident processes and the variables they carry beyond the base ones (4.11). */
   resident_processes: ResidentProcess[];
-  /** This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state. */
-  cloud: CloudStatus;
+  /**
+   * This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state; and the
+   * remote seats whose $sys.seat is not followed for the cap (5.10, !237).
+   */
+  cloud: CloudStatus & { remote_follow_dropped: { line: string; seat: string }[] };
 }
 
 export interface AdminOptions {

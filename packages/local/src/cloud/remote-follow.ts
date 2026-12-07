@@ -45,6 +45,11 @@ export class RemoteFollows {
     this.log = o.log;
   }
 
+  /** The latest state of a remote seat followed now, or null (not followed, or none yet). */
+  latest(line: string, seat: string): RemoteSeatStatus | null {
+    return this.entries.get(`${line}\u0000${seat}`)?.last ?? null;
+  }
+
   /** How many cloud streams are open or opening (tests). */
   get open(): number {
     return this.entries.size;
@@ -170,13 +175,22 @@ export class RemoteFollows {
       return;
     }
     e.last = o;
-    for (const l of [...e.listeners]) l.state(o);
+    for (const l of [...e.listeners]) this.tell(e, () => l.state(o));
+  }
+
+  /** One listener's failure does not hold back the others. */
+  private tell(e: Entry, fn: () => void): void {
+    try {
+      fn();
+    } catch (err) {
+      this.log(`cloud: a follower of ${e.seat} on ${e.line} failed: ${(err as Error).message}`);
+    }
   }
 
   private ended(key: string, e: Entry, reason: string): void {
     e.ended = reason;
     if (this.entries.get(key) === e) this.entries.delete(key);
-    for (const l of [...e.listeners]) l.end(reason);
+    for (const l of [...e.listeners]) this.tell(e, () => l.end(reason));
     e.listeners.clear();
   }
 }

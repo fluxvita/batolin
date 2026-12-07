@@ -36,7 +36,13 @@ interface OnlineAdapter {
 
 /** A warning: it does not change the exit code (4.13: only errors do). */
 interface Warning {
-  kind: "no_adapter" | "unlisted" | "account_env_cleared" | "resident_env" | "not_registered";
+  kind:
+    | "no_adapter"
+    | "unlisted"
+    | "account_env_cleared"
+    | "resident_env"
+    | "not_registered"
+    | "remote_follow_limit";
   /** The host kind, or for not_registered the line. */
   host: string;
   message: string;
@@ -49,6 +55,8 @@ interface CloudStatus {
   device_id: string | null;
   problem?: string | null;
   skew_ms?: number | null;
+  /** Remote seats whose $sys.seat is not followed for the cap (5.10, !237). */
+  remote_follow_dropped?: { line: string; seat: string }[];
 }
 
 /** A finding of the cloud checks: an error changes the exit code (5), a warning does not. */
@@ -245,6 +253,20 @@ export const doctor: Command = {
           });
         }
       }
+    }
+
+    // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
+    // one warning per line, naming them.
+    const dropped = new Map<string, string[]>();
+    for (const d of cloud?.remote_follow_dropped ?? []) {
+      dropped.set(d.line, [...(dropped.get(d.line) ?? []), d.seat]);
+    }
+    for (const [line, seats] of dropped) {
+      warnings.push({
+        kind: "remote_follow_limit",
+        host: line,
+        message: `on line ${line}, the $sys.seat of seats on other devices is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
+      });
     }
 
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).

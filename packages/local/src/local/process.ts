@@ -6,6 +6,7 @@ import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
+import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
@@ -41,7 +42,7 @@ import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
-import { DEFAULT_RULES_SOURCE, Messages } from "./messages.ts";
+import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
@@ -277,7 +278,11 @@ export class LocalProcess {
               : { changed: (o: StatusObject) => extra.statusReporter?.changed(o) }),
             // Seats on other devices on lines on the cloud (5.10): asked of and followed on the
             // cloud link.
-            ...(this.cloud === null ? {} : { remote: remoteSeats(this.cloud, store, log) }),
+            ...(extra.remote !== undefined
+              ? { remote: remoteOption(extra.remote.seats, extra.remote.follows) }
+              : this.cloud === null
+                ? {}
+                : { remote: remoteSeats(this.cloud, store, log) }),
             ...(this.adapters === null
               ? {}
               : {
@@ -292,11 +297,31 @@ export class LocalProcess {
       extra.statusReporter?.useStatus((line, seat) => status.currentSeat(line, seat));
     }
     if (status !== null && messages !== null && store !== null) {
+      const remote = extra.remote;
+      const cloud = this.cloud;
       messages.seatStates = {
         seats: (line) => status.seatNames(line),
         isSource: (line, name) => store.identities.sourceExists(line, name),
         current: (line, seat) => status.notice(line, seat),
+        // Seats on other devices (5.10): a new subscriber's first value (4.7).
+        ...(remote === undefined || cloud === null
+          ? {}
+          : {
+              remoteSeats: (line: string) =>
+                remoteSeatNames(store.cloudLines, cloud.deviceId(), line),
+              remoteCurrent: (line: string, seat: string) =>
+                remoteCurrent(line, seat, {
+                  latest: (l, s) => remote.follows.latest(l, s),
+                  get: (l, s) => remote.seats.get(l, s),
+                }) as Promise<SeatStateNotice | null>,
+            }),
       };
+      if (remote !== undefined) {
+        // Their $sys.seat notices: followed while subscribed to here, told as seats here's are.
+        remote.notices.useNotify((n) => messages.sendSeatState(n as SeatStateNotice));
+        messages.onSubscriptionsChanged = () => remote.notices.reconcile();
+        remote.notices.reconcile();
+      }
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
@@ -421,12 +446,16 @@ export class LocalProcess {
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
               resident_processes: await this.residentProcesses(),
-              cloud: this.cloud?.status() ?? {
-                state: "none",
-                origin: null,
-                device_id: null,
-                problem: null,
-                skew_ms: null,
+              cloud: {
+                ...(this.cloud?.status() ?? {
+                  state: "none",
+                  origin: null,
+                  device_id: null,
+                  problem: null,
+                  skew_ms: null,
+                }),
+                // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
+                remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
               },
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
@@ -670,6 +699,11 @@ export interface Registry {
   cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
+  /**
+   * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
+   * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
+   */
+  remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
 }
 
 /** Something that happened, for whoever listens. */
@@ -894,6 +928,7 @@ export function localParts(
   | "cloudNames"
   | "declaredSeats"
   | "cloudSubs"
+  | "remote"
   | "statusReporter"
 > {
   let launcher: Launcher | null = null;
@@ -999,6 +1034,26 @@ export function localParts(
     log,
   });
   cloudSubs = subs;
+  // Seats on other devices (5.10); the $sys.seat notices of those subscribed to here are
+  // followed again at step 6 (what an offline ended).
+  const remoteFollows = new RemoteFollows({ link: cloud, log });
+  const remote = {
+    seats: new RemoteSeats({
+      lines: store.cloudLines,
+      deviceId: () => cloud.deviceId(),
+      channel: cloud,
+    }),
+    follows: remoteFollows,
+    notices: new RemoteSeatNotices({
+      lines: store.cloudLines,
+      deviceId: () => cloud.deviceId(),
+      subscriptions: (line) => subs.table(line),
+      follow: (line, seat, listener) => remoteFollows.follow(line, seat, listener),
+      record: (event) => store.appendEvent(event),
+      log,
+    }),
+  };
+  sync.onReady(async () => remote.notices.ready());
   declaredSeats = new DeclaredSeats({
     names: cloudNames,
     lines: store.cloudLines,
@@ -1032,6 +1087,7 @@ export function localParts(
     declaredSeats: ds,
     cloudSubs: subs,
     statusReporter,
+    remote,
     ...shared,
   };
 }
@@ -1146,6 +1202,14 @@ function remoteSeats(
     channel: cloud,
   });
   const follows = new RemoteFollows({ link: cloud, log: (line) => log.write(line) });
+  return remoteOption(seats, follows);
+}
+
+/** Status's remote option from the remote seats and their shared follows. */
+function remoteOption(
+  seats: RemoteSeats,
+  follows: RemoteFollows,
+): NonNullable<StatusOptions["remote"]> {
   return {
     isRemote: (line, seat) => seats.isRemote(line, seat),
     get: (line, seat) => seats.get(line, seat),
