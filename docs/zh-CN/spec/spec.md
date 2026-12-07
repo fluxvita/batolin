@@ -352,7 +352,7 @@ batolin message 01JDZ3M1…
   3. **检查标记**：要送出的正文、引用、作者里任何一处出现了这个标记，就换一个重新生成。
 - **取回**（`batolin msg get <id>`，即 4.14 的 `msg.get` 加 `as: text`）：输出一个不截断的消息块，不带批头，`deliver: retrieved`。头几行里的 `refs:` 只写条数；`author:` 合法时照常放在头几行，不合法时写 `(see author section)`。引用和不合法的作者放在正文的结束行之后，各用同一个标记包一段：`---- refs <标记> ----` 每行一项（项里的换行写成 `\n`），`---- author <标记> ----` 一行，各以 `---- end <标记> ----` 结束，内容按正文的规则处理。取回是确定的「已读」回执。调用方是未认领的会话时（4.14 只给它信封），不输出正文和这两段，换成一行 `body: not available to this caller`；头几行的 `author:` 不合法时写 `(not available to this caller)`，不指向它拿不到的取回命令。程序要原文，用 `msg.get` 的对象形式，那里的正文没有任何改动。
 - **文本里出现的两条命令**（`batolin send <席位> --reply-to <id> -`，正文从标准输入读；`batolin msg get <id>`）是会话照着执行的，命令行必须提供这两种写法。4.13 里其余的命令名仍然只是示例。
-- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃（`expired`；中继报的 `msg.expired` 另带没收到的席位）、联网后发出的消息被中继拒收或被收件设备拒收（`message_rejected`，带 `id`、`reason`，收件设备拒收的另带席位）、中继里部分收件席位的队列满了（`limited`）、4.16 的恢复、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path`（它来自本机配置，是人写的自由文本）和 `host_error`。
+- **`system` 通知**：同样是一个消息块，`from: system`、`origin: system`，没有 `reply:`。状态变化的主题是 `$sys.seat.<席位>`；其余给某个席位的通知（送入失败、规则收紧删掉了订阅或排队的消息、消息过期被丢弃（`expired`；中继报的 `msg.expired` 另带没收到的席位）、联网后发出的消息被中继拒收或被收件设备拒收（`message_rejected`，带 `id`、`reason`，收件设备拒收的另带席位）、中继里部分收件席位的队列满了（`limited`）、本机待发出里的消息因为设备离开了云端而没有发出去（`not_sent`，带 `id` 和 `local`：`local` 为真时这条消息已经投给了本机的订阅者，只是没送到别的设备，5.10）、4.16 的恢复、联网后排队的订阅改动被控制面拒绝（`subscription_rejected`，带订阅写法、`add` 或 `remove`、错误码，5.0））主题是 `$sys.notice.<席位>`。正文由本机进程按固定模板生成，模板里只代入有固定语法的值（名字、主题、数字、`id`、状态），不代入任何自由文本，包括状态对象里的 `waiting_for`、`same_name` 里的会话名、`open`，以及适配器报来的失败原因；也不写出可以解除限制的命令。`$sys.seat.<席位>` 的状态变化就是这样一个块，正文是一行，可以带上状态对象里 `launcher` 的 `code` 和其中的数字、时间、宿主种类，以及 `attention` 的 `reason`、`error`（4.16），但不带 `path`（它来自本机配置，是人写的自由文本）和 `host_error`。
 
 **送达方式**，从最打扰到最不打扰：
 
@@ -880,7 +880,7 @@ flowchart LR
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
-- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription` 之一。
+- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent` 之一。
   - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
@@ -888,7 +888,8 @@ flowchart LR
   - `registration`：联网的 line 上，连上后自动登记事先声明的席位、或者注销配置里已经删掉的事先声明席位失败了（5.10「重连之后的顺序」第 3 步）；`action` 是 `register` 或 `unregister`。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
   - `notice`：收到了云端给用户所有设备的通知（5.10，例如 `passkey.added`）。`action` 是通知的事件名；`device` 是通知里的设备名（有的话）；`reason` 是通知里的方式（例如 `device.added` 的 `method`）。
   - `subscription`：联网的 line 上，重连后提交的订阅改动被控制面拒绝了（5.10「重连之后的顺序」第 4 步）。`action` 是 `add` 或 `remove`，`subject` 是订阅写法，`reason` 是云端回的错误码；同时给席位发 `subscription_rejected` 的系统通知（4.6）。
-  - `reason` 在其他事件里是给人看的说明；在这六种事件里是上面列举的值，不认识的值按 `unknown` 处理。
+  - `not_sent`：本机待发出里的一条消息没有发出去就被丢掉了，因为设备离开了云端（5.10「云端登记」）。带 `message_id`，`reason` 是 `left_cloud`。它不是中继拒收，中继从没见过这条消息。
+  - `reason` 在其他事件里是给人看的说明；在这七种事件里是上面列举的值，不认识的值按 `unknown` 处理。
 - 请求名 `template.*`、`seat.spawn`、`seat.reap`、`seat.move` 保留给 4.9 和 5.4。
 
 **能力**
@@ -1155,7 +1156,7 @@ flowchart LR
 - 依赖宿主的几项要等适配器接入时才能校验：`kind` 有没有对应的适配器；`adapters.<宿主>.env` 是否只用了适配器 `account_env` 里的变量；`permission_mode` 是否在适配器声明的 `permission_modes` 里；`env`、`env_pass` 有没有碰适配器 `session_only_env` 里的变量（碰了，实例里命令行带出的会话提示就是伪造的；带进子会话标记，实例还会从宿主的会话列表里消失，4.11）。拼实例的环境时，这些变量一律不取。不合格的，这种宿主的声明和设置不采用（它的席位标为 `failed` 并写明原因），别的宿主自己的声明和设置不受连累，名字照旧保留为事先声明的。会话变量按本机进程记下的全部来查（4.11），所以一个宿主的适配器声明过的会话变量，另一个宿主的席位在 `env`、`env_pass` 里写了同样算错。
 - Claude Code 实测过 `priority: later` 的宿主版本表（4.11）不在这里：适配器自带一份，`batolin doctor --probe` 实测通过的版本记在数据目录里另一个由 batolin 自己写的文件中（`claude-code-later.json`，4.11），人不需要编辑它。
 
-**云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …}`。由 `batolin device join` 在拿到令牌之后写，batolin 自己写、人不需要编辑；只有属主能读写，按 4.2 打开，写到临时文件再改名。本机进程按文件的标识缓存读取（和本机配置一样），文件一出现就去连云端。访问令牌不落盘：本机进程每次启动和每次到期前用设备私钥签的断言续期（5.10），所以磁盘上除了私钥没有别的凭据。`batolin device reset-key` 换掉密钥时一并删掉这个文件。数据目录里的文件会话也能改，这是护栏（8.1 前提 1）。
+**云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …}`。由 `batolin device join` 在拿到令牌之后写，batolin 自己写、人不需要编辑；只有属主能读写，按 4.2 打开，写到临时文件再改名。本机进程按文件的标识缓存读取（和本机配置一样），文件一出现就去连云端。访问令牌不落盘：本机进程每次启动和每次到期前用设备私钥签的断言续期（5.10），所以磁盘上除了私钥没有别的凭据。`batolin device reset-key` 换掉密钥时一并删掉这个文件。这个文件被删掉，或者换成了别的云端、别的设备标识时，本机为原来那个云端存的缓存（规则、订阅、名字、本机待发出）一并清掉；待发出里还没发出去的消息丢掉，各写一条 `not_sent` 运行记录，发件方是席位时给它 `not_sent` 的系统通知（4.6）：它们没有发出去，不是被中继拒收。数据目录里的文件会话也能改，这是护栏（8.1 前提 1）。
 
 **保留的键名与版本**
 
