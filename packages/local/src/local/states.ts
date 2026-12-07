@@ -6,9 +6,10 @@
 //
 // Reports are kept per instance and per kind of reporter: the adapter (`adapter`) and the seat's
 // own connections (`own`: the hook, a harness, the command line). Each kind keeps only its
-// latest report by seq; the kinds are combined. Nothing here is persisted but capabilities and a
-// turn a host error ended (4.16): after a restart every seat is `unknown` until reported again,
-// and one whose last turn a host error ended is blocked again once its adapter reports.
+// latest report by seq, the later one of two with the same seq; the kinds are combined. Nothing
+// here is persisted but capabilities and a turn a host error ended (4.16): after a restart every
+// seat is `unknown` until reported again, and one whose last turn a host error ended is blocked
+// again once its adapter reports.
 
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
@@ -177,7 +178,7 @@ export class States {
     return [["seat.report", (ctx) => this.report(ctx)]];
   }
 
-  /** Called with each change of a seat's synthesized state. Returns the function that removes it. */
+  /** Called with each change of a seat's synthesized state. Returns what removes it. */
   onChange(listener: (view: StateView) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -369,7 +370,9 @@ export class States {
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
-      if (t.adapter !== null && seq <= t.adapter.seq) return null; // an older report
+      // An older report is dropped; one with the same seq is taken (4.11: two changes seen
+      // within one ms, the later one counts).
+      if (t.adapter !== null && seq < t.adapter.seq) return null;
       const before = t.adapter?.hostStatus ?? null;
       t.adapter = { seq, ...o };
       t.adapterWaitingFor = waitingFor;
@@ -377,7 +380,7 @@ export class States {
       this.hostErrorFromAdapter(t, seq, waitingFor);
     } else {
       const own = state !== undefined ? ownState(state) : ownObserved(observed);
-      if (t.own !== null && seq <= t.own.seq) return null;
+      if (t.own !== null && seq < t.own.seq) return null;
       t.own = { seq, ...own };
       t.ownWaitingFor = waitingFor;
       if (own.turn !== null) t.hookTurns = true;

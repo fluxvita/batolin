@@ -17,23 +17,6 @@ import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 import { ok } from "./world.ts";
 
-/**
- * The adapter's clock in tests: Unix ms, as Date.now, but never the same value twice. A report's
- * seq is the ms its scan observed the host (4.11), and the local process drops a report whose seq
- * is not newer than the last one's. A test's back-to-back scans can fall within one ms, so the
- * second observation would be dropped; real scans are seconds apart. It waits out the rest of the
- * ms rather than run ahead of Date.now, which the hook's and the local process's seqs use.
- */
-export function distinctMs(): () => number {
-  let last = 0;
-  return () => {
-    let now = Date.now();
-    while (now <= last) now = Date.now();
-    last = now;
-    return now;
-  };
-}
-
 /** A host whose sessions live in memory, in one configuration directory. */
 export class FakeHost implements Host {
   sessions: HostSession[] = [];
@@ -149,7 +132,6 @@ export async function claudeCodeRig(
     version: "0.0.0",
     pid: process.pid,
     scanIntervalMs: 3_600_000,
-    now: distinctMs(),
     pollIntervalMs: 10,
     launchBudgetMs: 10_000,
     backoffMinMs: 10,

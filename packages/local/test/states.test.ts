@@ -231,6 +231,29 @@ describe("seat.report (4.14)", () => {
     assert.equal(s.state(), "idle");
   });
 
+  // Fails if of two reports of one kind with the same seq (two changes seen within one ms) the
+  // later one is dropped (4.11, 4.14: the later one counts), for the adapter or the seat's own
+  // connection.
+  it("the same seq: the later report counts, for either kind", async (t) => {
+    const s = await setup(t);
+    const adapter = (host_status: string) =>
+      s.report(s.adapter, {
+        seq: 7000,
+        line: "default",
+        seat: "dev",
+        instance: s.instance.instance,
+        observed: { host_status },
+      });
+    adapter("busy");
+    assert.equal(s.state(), "working");
+    adapter("waiting");
+    assert.equal(s.state(), "blocked", "the adapter's later report, same seq");
+    s.report(s.own, { seq: 30, observed: { turn: "end", background_tasks: 3 } });
+    s.report(s.own, { seq: 30, observed: { turn: "end", background_tasks: 0 } });
+    adapter("idle");
+    assert.equal(s.state(), "idle", "the hook's later turn end, same seq: no tasks left");
+  });
+
   // Fails if what the seat waits for, from one kind of reporter, is cleared by a report of the
   // other kind that does not carry it, or a change of it alone reaches no listener.
   it("waiting_for kept per reporter and combined", async (t) => {
