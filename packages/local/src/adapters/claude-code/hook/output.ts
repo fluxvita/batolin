@@ -65,6 +65,20 @@ export function shellWords(words: readonly string[]): string | null {
 }
 
 /**
+ * The command this hook runs as, for the hint: the shim's own path, which it passes on in
+ * BATOLIN_ENTRY before starting Node.js (!277), when that is an absolute path; else Node.js and
+ * the CLI entry this process runs.
+ */
+export function selfCommand(
+  env: Readonly<Record<string, string | undefined>>,
+  execPath: string,
+  entry: string,
+): string[] {
+  const shim = env["BATOLIN_ENTRY"];
+  return shim !== undefined && shim.startsWith("/") ? [shim] : [execPath, entry];
+}
+
+/**
  * The batolin command a session can run (4.13 as of !268): `batolin` when it is on the session's
  * PATH, else the command the hook itself was run with (a background session's environment comes
  * from the host's resident process and may lack it, 4.11); `batolin` when that cannot be shown.
