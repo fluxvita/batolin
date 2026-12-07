@@ -33,11 +33,16 @@ export function isBatolinHook(command: unknown, event: string): boolean {
 
 /**
  * What `original` (the file's text, or null when there is none) becomes with batolin's hooks for
- * `hookCommand` (the hook program's argv, `hook claude-code` included). Throws
+ * `hookCommand` (the hook program's argv, `hook claude-code` included) after the assignments of
+ * `env`. Throws
  * SettingsShapeError when the file is not a JSON object or its `hooks` are not shaped as the
  * host's are, so nothing is written over what this cannot read.
  */
-export function planHookInstall(original: string | null, hookCommand: readonly string[]): HookPlan {
+export function planHookInstall(
+  original: string | null,
+  hookCommand: readonly string[],
+  env: Readonly<Record<string, string>> = {},
+): HookPlan {
   let settings: unknown = {};
   if (original !== null) {
     try {
@@ -50,7 +55,7 @@ export function planHookInstall(original: string | null, hookCommand: readonly s
   if (settings["hooks"] === undefined) settings["hooks"] = {};
   const hooks = settings["hooks"];
   if (!isObject(hooks)) throw new SettingsShapeError("its hooks are not an object");
-  const wanted = hookSettings(hookCommand);
+  const wanted = hookSettings(hookCommand, undefined, env);
   const changes: string[] = [];
   for (const event of HOOK_EVENTS) {
     const want = wanted[event]?.[0]?.hooks[0];

@@ -1,7 +1,12 @@
 // `batolin hook print` and `batolin hook install` (4.13 `batolin hook`): batolin's hooks for the
 // sessions a person opens themselves (batolin's own instances get theirs from the adapter). The
-// hooks are the instances' (launch.ts hookSettings, hook/command.ts): the absolute argv of this
-// command line, never looked up on PATH.
+// hooks are the instances' (launch.ts hookSettings, hook/command.ts), with one difference (4.13
+// as of !268): they run the batolin entry installed on PATH (`pnpm cli:install`'s, which stays
+// when Node.js is upgraded), by its absolute path there, not this Node.js and this checkout's
+// file; with BATOLIN_HOME set before it when the data directory is not the default one (a
+// background session's environment is its host's resident process's, which may lack it).
+// Without a batolin on PATH both refuse: a hook bound to one Node.js version stops working
+// unnoticed when that version goes (a hook fails silently).
 //
 // `hook install` writes them into the host's user settings file, the one change batolin makes to
 // a person's settings, and only when asked (4.11): it shows the change first and asks (or needs
@@ -9,6 +14,7 @@
 // renames it over, and leaves everything else in the file as it was. Operators only.
 
 import {
+  accessSync,
   closeSync,
   constants,
   copyFileSync,
@@ -22,23 +28,47 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { hookCommand } from "../../adapters/claude-code/hook/command.ts";
 import { hookSettings } from "../../adapters/claude-code/launch.ts";
 import { planHookInstall, SettingsShapeError } from "../../adapters/claude-code/user-settings.ts";
 import { RequestError } from "../../client.ts";
+import { resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 
-/** This command line's own program: what the hooks run, by absolute path. */
-const CLI_MAIN = fileURLToPath(
-  new URL(`../main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
-);
+/**
+ * The batolin entry on `path` (a PATH value): the first executable file named batolin in one of
+ * its absolute directories, by that path (a link is not followed: it is the entry), or null.
+ */
+export function entryOnPath(path: string): string | null {
+  for (const dir of path.split(delimiter)) {
+    if (dir === "" || !isAbsolute(dir)) continue;
+    const candidate = join(dir, "batolin");
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Not there, or not executable.
+    }
+  }
+  return null;
+}
 
-/** The hook program's argv: this Node.js and this command line, then `hook claude-code`. */
-function batolinHookCommand(): string[] {
-  return hookCommand([process.execPath, CLI_MAIN]);
+/** Why there are no hooks to give: no batolin entry on PATH. */
+const NO_ENTRY =
+  "there is no batolin on PATH: run pnpm cli:install in the checkout first (or put its directory on PATH)";
+
+/**
+ * The hook program's argv (the entry, then `hook claude-code`) and the assignments before it:
+ * BATOLIN_HOME when this command's data directory is not the default one. Null without an entry.
+ */
+function batolinHook(ctx: CommandContext): { argv: string[]; env: Record<string, string> } | null {
+  const entry = entryOnPath(ctx.env["PATH"] ?? "");
+  if (entry === null) return null;
+  const home = resolveHome(ctx.env);
+  const env = home === resolveHome({}) ? {} : { BATOLIN_HOME: home };
+  return { argv: hookCommand([entry]), env };
 }
 
 /** The hosts `hook print` knows. */
@@ -53,7 +83,9 @@ export const hookPrint: Command = {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const host = (values["host"] as string | undefined) ?? "claude-code";
     if (!HOSTS.includes(host)) throw new UsageError(`no hooks for host ${host}`);
-    const settings = { hooks: hookSettings(batolinHookCommand()) };
+    const hook = batolinHook(ctx);
+    if (hook === null) throw new RequestError({ code: "not_found", message: NO_ENTRY });
+    const settings = { hooks: hookSettings(hook.argv, undefined, hook.env) };
     ctx.emit(settings, () => JSON.stringify(settings, null, 2));
     return EXIT.ok;
   },
@@ -69,12 +101,17 @@ interface InstallResult {
   reason?: string;
 }
 
-/** The configuration directory: --config-dir, else CLAUDE_CONFIG_DIR, else ~/.claude. */
-function configDir(ctx: CommandContext, given: string | undefined): string {
+/**
+ * The configuration directory: --config-dir, else CLAUDE_CONFIG_DIR, else ~/.claude; all from
+ * this command's own environment (never the process's: run in-process, as tests do, a command
+ * without HOME has none), so null when it names none.
+ */
+export function configDir(ctx: CommandContext, given: string | undefined): string | null {
   if (given !== undefined) return resolve(given);
   const env = ctx.env["CLAUDE_CONFIG_DIR"];
   if (env !== undefined && env !== "") return resolve(env);
-  return join(ctx.env["HOME"] || homedir(), ".claude");
+  const home = ctx.env["HOME"];
+  return home !== undefined && home !== "" ? join(home, ".claude") : null;
 }
 
 /** `2026-12-07T15:05:05.123Z` as `20261207T150505Z`. */
@@ -143,6 +180,9 @@ export const hookInstall: Command = {
       });
     }
     const dir = configDir(ctx, values["config-dir"] as string | undefined);
+    if (dir === null) {
+      throw new UsageError("HOME is not set: give the configuration directory with --config-dir");
+    }
     const file = join(dir, "settings.json");
     const result: InstallResult = {
       settings_file: file,
@@ -160,6 +200,8 @@ export const hookInstall: Command = {
       return EXIT.error;
     };
 
+    const hook = batolinHook(ctx);
+    if (hook === null) return refuse(NO_ENTRY);
     try {
       if (!statSync(dir).isDirectory()) return refuse(`${dir} is not a directory`);
     } catch {
@@ -182,7 +224,7 @@ export const hookInstall: Command = {
     }
     let plan: ReturnType<typeof planHookInstall>;
     try {
-      plan = planHookInstall(original, batolinHookCommand());
+      plan = planHookInstall(original, hook.argv, hook.env);
     } catch (e) {
       if (e instanceof SettingsShapeError)
         return refuse(`${e.message}; fix it, or add the hooks yourself: \`batolin hook print\``);

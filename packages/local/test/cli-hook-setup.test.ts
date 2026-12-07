@@ -18,25 +18,26 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
 import { HOOK_EVENTS, hookSettings } from "../src/adapters/claude-code/launch.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { resolveHome } from "../src/home.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
 
-/** The command line's entry point, as the hooks run it. */
-const CLI_MAIN = fileURLToPath(
-  new URL(`../src/cli/main${extname(fileURLToPath(import.meta.url))}`, import.meta.url),
-);
-const ARGV = hookCommand([process.execPath, CLI_MAIN]);
-const WANTED = hookSettings(ARGV);
+/** A batolin entry on PATH, as `pnpm cli:install` puts one (a stand-in: hooks are not run). */
+function entry(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "batolin");
+  writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return path;
+}
 
 async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolean; text: string }) {
   const stdout = new PassThrough();
@@ -59,7 +60,8 @@ async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolea
 
 /**
  * A local process, and a temporary HOME with a configuration directory in it (`~/.claude`
- * there). The environment names both, so the default directory is never the real one.
+ * there) and a batolin entry on PATH. The environment names them all, so the default directory
+ * is never the real one. The data directory is not the default one: the hooks carry it.
  */
 async function serve(t: TestContext) {
   const sb = new Sandbox(t);
@@ -70,27 +72,39 @@ async function serve(t: TestContext) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const dir = join(home, ".claude");
   mkdirSync(dir);
-  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home };
-  return { sb, home, dir, file: join(dir, "settings.json"), env };
+  const bin = entry(join(home, ".local", "bin"));
+  const env: NodeJS.ProcessEnv = {
+    BATOLIN_HOME: sb.home,
+    HOME: home,
+    PATH: `${join(home, ".local", "bin")}:/usr/bin:/bin`,
+  };
+  const wanted = hookSettings(hookCommand([bin]), undefined, { BATOLIN_HOME: sb.home });
+  return { sb, home, dir, bin, file: join(dir, "settings.json"), env, wanted };
 }
 
 const backups = (dir: string) =>
   readdirSync(dir).filter((n) => n.startsWith("settings.json.batolin-backup-"));
 
 describe("batolin hook print", () => {
-  // Fails if the printed settings are not the instances' hooks (hookSettings) for this command
-  // line by absolute path, --json is not the same object, or another host is not a usage error.
-  it("the instances' hooks, by absolute argv; another host: usage", async (t) => {
-    const { env } = await serve(t);
+  // Fails if the printed settings are not the instances' hooks (hookSettings) with the batolin
+  // entry on PATH by its absolute path, after BATOLIN_HOME (this data directory is not the
+  // default one), rather than a Node.js and a checkout's file; --json is not the same object;
+  // or another host is not a usage error.
+  it("the entry on PATH, with BATOLIN_HOME; another host: usage", async (t) => {
+    const s = await serve(t);
+    const env = s.env;
     const r = await run(["hook", "print"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.deepEqual(JSON.parse(r.stdout), { hooks: WANTED });
-    for (const event of HOOK_EVENTS) {
-      assert.ok(r.stdout.includes(`${process.execPath}`), "the Node.js by absolute path");
-      assert.ok(r.stdout.includes(`hook claude-code ${event}`));
+    assert.deepEqual(JSON.parse(r.stdout), { hooks: s.wanted });
+    const commands = HOOK_EVENTS.map(
+      (event) => JSON.parse(r.stdout).hooks[event][0].hooks[0].command as string,
+    );
+    for (const [i, event] of HOOK_EVENTS.entries()) {
+      assert.equal(commands[i], `BATOLIN_HOME=${s.sb.home} ${s.bin} hook claude-code ${event}`);
     }
+    assert.ok(!r.stdout.includes(process.execPath), "no Node.js path");
     const json = await run(["hook", "print", "--host", "claude-code", "--json"], env);
-    assert.deepEqual(JSON.parse(json.stdout), { hooks: WANTED });
+    assert.deepEqual(JSON.parse(json.stdout), { hooks: s.wanted });
     assert.equal((await run(["hook", "print", "--host", "other"], env)).code, EXIT.usage);
   });
 });
@@ -103,7 +117,7 @@ describe("batolin hook install", () => {
     const r = await run(["hook", "install", "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.match(r.stdout, new RegExp(`create ${s.file}:`));
-    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: WANTED });
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
     assert.equal(statSync(s.file).mode & 0o777, 0o600);
     assert.deepEqual(backups(s.dir), []);
   });
@@ -140,7 +154,7 @@ describe("batolin hook install", () => {
       "UserPromptSubmit",
       "StopFailure",
     ]);
-    assert.deepEqual(after.hooks.Stop, [mine.hooks.Stop[0], ...(WANTED["Stop"] ?? [])]);
+    assert.deepEqual(after.hooks.Stop, [mine.hooks.Stop[0], ...(s.wanted["Stop"] ?? [])]);
     assert.deepEqual(after.hooks.PreToolUse, mine.hooks.PreToolUse);
     assert.deepEqual(after.permissions, mine.permissions);
     assert.equal(statSync(s.file).mode & 0o777, 0o664, "its mode kept");
@@ -159,7 +173,7 @@ describe("batolin hook install", () => {
   it("batolin's hooks of another installation: replaced in place; a missing event added", async (t) => {
     const s = await serve(t);
     const old = (event: string) => `/old/node /old/cli/main.js hook claude-code ${event}`;
-    const want = (event: string) => WANTED[event]?.[0]?.hooks[0];
+    const want = (event: string) => s.wanted[event]?.[0]?.hooks[0];
     writeFileSync(
       s.file,
       JSON.stringify({
@@ -190,7 +204,7 @@ describe("batolin hook install", () => {
       { hooks: [{ type: "command", command: "mine" }, want("UserPromptSubmit")] },
     ]);
     assert.deepEqual(after.hooks.Stop, [{ hooks: [want("Stop")] }]);
-    assert.deepEqual(after.hooks.StopFailure, WANTED["StopFailure"]);
+    assert.deepEqual(after.hooks.StopFailure, s.wanted["StopFailure"]);
   });
 
   // Fails if a settings.json that is a symbolic link is written through or replaced (the link
@@ -250,7 +264,7 @@ describe("batolin hook install", () => {
     assert.equal(existsSync(s.file), false);
     const yes = await run(["hook", "install"], s.env, { tty: true, text: "yes\n" });
     assert.equal(yes.code, EXIT.ok, yes.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: WANTED });
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
   });
 
   // Fails if a session (a caller other than an operator) can install, or anything is written
@@ -321,5 +335,67 @@ describe("batolin hook install", () => {
       "no temporary file left",
     );
     assert.deepEqual(backups(s.dir), [], "nothing backed up");
+  });
+});
+
+describe("the hook's program", () => {
+  // Fails if, with no batolin on PATH, print or install gives hooks bound to this Node.js
+  // instead of refusing with what to do (exit 1), or install writes anything.
+  it("no batolin on PATH: print and install refuse", async (t) => {
+    const s = await serve(t);
+    const env = { ...s.env, PATH: "/usr/bin:/bin" };
+    const p = await run(["hook", "print"], env);
+    assert.equal(p.code, EXIT.error);
+    assert.equal(p.stdout, "");
+    assert.match(p.stderr, /not_found: there is no batolin on PATH: run pnpm cli:install/);
+    const i = await run(["hook", "install", "--yes"], env);
+    assert.equal(i.code, EXIT.error);
+    assert.match(i.stderr, /there is no batolin on PATH/);
+    assert.equal(existsSync(s.file), false);
+  });
+
+  // Fails if the entry found on PATH is not the first runnable one there, or a link there is
+  // followed to its target (the entry is what PATH names, whatever it points at today).
+  it("the first entry on PATH, a link not followed", async (t) => {
+    const s = await serve(t);
+    const first = join(s.home, "first");
+    mkdirSync(first);
+    symlinkSync(s.bin, join(first, "batolin"));
+    // Before it, a batolin that cannot be run: passed over.
+    const notRunnable = join(s.home, "not-runnable");
+    mkdirSync(notRunnable);
+    writeFileSync(join(notRunnable, "batolin"), "#!/bin/sh\n", { mode: 0o644 });
+    const r = await run(["hook", "print"], {
+      ...s.env,
+      PATH: `${notRunnable}:${first}:${s.env["PATH"]}`,
+    });
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.ok(r.stdout.includes(` ${join(first, "batolin")} hook claude-code`));
+  });
+
+  // Fails if BATOLIN_HOME is put in the command for the default data directory, or a value
+  // needing quotes is not quoted as sh takes an assignment.
+  it("BATOLIN_HOME: only for another data directory, quoted as sh needs", async (t) => {
+    const s = await serve(t);
+    const plain = await run(["hook", "print"], { ...s.env, BATOLIN_HOME: resolveHome({}) });
+    assert.equal(plain.code, EXIT.ok, plain.stderr);
+    assert.ok(!plain.stdout.includes("BATOLIN_HOME"));
+    const odd = await run(["hook", "print", "--json"], { ...s.env, BATOLIN_HOME: "/tmp/a b's" });
+    const command = JSON.parse(odd.stdout).hooks.Stop[0].hooks[0].command as string;
+    assert.equal(command, `BATOLIN_HOME='/tmp/a b'\\''s' ${s.bin} hook claude-code Stop`);
+  });
+
+  // Fails if hook install without HOME (and no --config-dir) falls back to the process's home
+  // directory instead of saying so: run in-process, that would be the real one. Run without
+  // --yes and not in a terminal, so that even then it stops before writing anything (it would
+  // say --yes is needed): the message tells the two apart, never a write to the real file.
+  it("install without HOME: usage, nothing written", async (t) => {
+    const s = await serve(t);
+    const { HOME: _home, ...noHome } = s.env;
+    const r = await run(["hook", "install"], noHome);
+    assert.equal(r.code, EXIT.usage);
+    assert.match(r.stderr, /HOME is not set/);
+    assert.doesNotMatch(r.stderr, /needs --yes/);
+    assert.equal(r.stdout, "", "no change shown: no settings file was looked at");
   });
 });

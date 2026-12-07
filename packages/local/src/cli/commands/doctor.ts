@@ -16,11 +16,14 @@
 // lines with seats: line.list does not say which lines are on the cloud). What the cloud gives
 // (a problem, a last_error) is shown without characters that are not seen as they are, and cut.
 
+import { join } from "node:path";
 import { UNSEEN } from "../../cloud/join.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { hookChecks } from "../hook-check.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
+import { configDir } from "./hook-setup.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -46,6 +49,8 @@ interface Warning {
     | "not_registered"
     | "remote_follow_limit"
     | "turn_unavailable"
+    | "hook_broken"
+    | "hook_node_bound"
     | "no_hook"
     | "host_untrusted";
   /** The host kind, or for not_registered the line. */
@@ -323,6 +328,15 @@ export const doctor: Command = {
 
     // turn not available on the host's version (4.11).
     warnings.push(...turnChecks(adapters));
+
+    // The hooks installed in the person's Claude Code settings (4.13 as of !268): still there
+    // and runnable. The directory is hook install's default one.
+    const claudeDir = configDir(ctx, undefined);
+    if (claudeDir !== null) {
+      for (const w of hookChecks(join(claudeDir, "settings.json"), ctx.env["PATH"] ?? "")) {
+        warnings.push({ ...w, host: "claude-code" });
+      }
+    }
 
     // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
     // lines on the cloud the declared seats that could not be registered (4.13).

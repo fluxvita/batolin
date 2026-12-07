@@ -41,10 +41,18 @@ export interface HookGroup {
   hooks: { type: "command"; command: string; timeout: number }[];
 }
 
-/** The hook command for `event`: `hookCommand` quoted for the shell the host runs it through. */
-export function hookEventCommand(hookCommand: readonly string[], event: string): string {
+/**
+ * The hook command for `event`: `hookCommand` quoted for the shell the host runs it through,
+ * after the variable assignments of `env` (none for the instances).
+ */
+export function hookEventCommand(
+  hookCommand: readonly string[],
+  event: string,
+  env: Readonly<Record<string, string>> = {},
+): string {
   if (hookCommand.length === 0) throw new Error("the hook command is empty");
-  return `${hookCommand.map(shellQuote).join(" ")} ${event}`;
+  const assignments = Object.entries(env).map(([name, value]) => `${name}=${shellQuote(value)} `);
+  return `${assignments.join("")}${hookCommand.map(shellQuote).join(" ")} ${event}`;
 }
 
 /** How long the host lets a hook run, in seconds. */
@@ -58,6 +66,7 @@ export const HOOK_TIMEOUT_SECONDS = 10;
 export function hookSettings(
   hookCommand: readonly string[],
   timeoutSeconds = HOOK_TIMEOUT_SECONDS,
+  env: Readonly<Record<string, string>> = {},
 ): Record<string, HookGroup[]> {
   const hooks: Record<string, HookGroup[]> = {};
   for (const event of HOOK_EVENTS) {
@@ -66,7 +75,7 @@ export function hookSettings(
         hooks: [
           {
             type: "command",
-            command: hookEventCommand(hookCommand, event),
+            command: hookEventCommand(hookCommand, event, env),
             timeout: timeoutSeconds,
           },
         ],
