@@ -101,16 +101,20 @@ const adapter = new ClaudeCodeAdapter({
   builtin: BUILTIN,
   log,
 });
-const running = adapter.run();
+// The signal handlers go in before run(): run() starts `claude --version` before its first
+// await, and a SIGTERM arriving between that and the handlers would end the adapter without
+// stopping (seen in a test: the host command's output came before the handlers were in).
+let running: Promise<void> | null = null;
 const shutdown = () => {
   adapter.stop();
-  void running.then(() => process.exit(0));
+  void (running ?? Promise.resolve()).then(() => process.exit(0));
   // Whatever holds the stop up, the adapter is gone within 10 s (4.13): the local process's
   // SIGKILL may never come (it may be gone itself).
   setTimeout(() => process.exit(1), 10_000).unref();
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+running = adapter.run();
 if (STARTED_BY !== null) {
   const parent = STARTED_BY;
   const watch = setInterval(() => {

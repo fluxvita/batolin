@@ -51,10 +51,15 @@ function startAdapter(t: TestContext, home: string) {
   return { child, connection: child.stdio[3] as Socket, stderr: () => err };
 }
 
-/** Resolves with the exit code, or "still running" after `ms`. */
-function exitWithin(child: ChildProcess, ms: number): Promise<number | null | string> {
+/**
+ * Resolves with the exit code, the signal that ended it (`signal SIGTERM`), or "still running"
+ * after `ms`: a failure then says which.
+ */
+function exitWithin(child: ChildProcess, ms: number): Promise<number | string> {
   return Promise.race([
-    new Promise<number | null>((r) => child.once("exit", (code) => r(code))),
+    new Promise<number | string>((r) =>
+      child.once("exit", (code, signal) => r(code ?? `signal ${signal ?? "?"}`)),
+    ),
     new Promise<string>((r) => setTimeout(() => r("still running"), ms).unref()),
   ]);
 }
