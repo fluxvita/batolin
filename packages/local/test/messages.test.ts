@@ -24,6 +24,26 @@ assertNotRoot();
 // order, fan-out, the ceiling, the queue limit and its per-sender half, sub.*, cap.set, the
 // static subscriptions and rules that tighten.
 
+describe("subscriptions of seats that do not exist", () => {
+  // Fails if a subscription of a seat that does not exist (a static one naming no seat) counts:
+  // it would take the message, and keep a fallback subscriber from getting it.
+  it("count for no one: the fallback gets it", async (t) => {
+    const w = await world(t, {
+      version: 1,
+      sources: GH,
+      subscriptions: [{ seat: "ghost", subject: "t.gh.>" }],
+    });
+    const fb = await w.seat("fb");
+    ok(await fb.request("sub.add", { subject: "t.gh.>", fallback: true }));
+    const gh = await w.source("gh");
+    const r = ok(await gh.request("msg.publish", { subject: "t.gh.a", body: "x", dedup_key: "1" }));
+    assert.deepEqual(
+      (r["deliveries"] as { seat: string }[]).map((d) => d.seat),
+      ["fb"],
+    );
+  });
+});
+
 describe("msg.publish to a seat (4.14)", () => {
   // Fails if a seat's message is not accepted with an id, stored with its envelope, queued for
   // the recipient with its ceiling, and reported with the estimated mode.
@@ -120,7 +140,7 @@ describe("the publish checks, in 4.15's order", () => {
     const again = ok(
       await gh.request("msg.publish", { subject: "t.gh.a.b", body: "1", dedup_key: "k" }),
     );
-    assert.deepEqual(again, { id: first["id"], duplicate: true, deliveries: [] });
+    assert.deepEqual(again, { id: first["id"], duplicate: true, deliveries: [], relayed: false });
   });
 
   // Fails if a malformed field is accepted, or a field of the other caller kind is.

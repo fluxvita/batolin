@@ -61,6 +61,7 @@ describe("batolin send (4.6, 4.13)", () => {
       "deliveries",
       "duplicate",
       "id",
+      "relayed",
     ]);
   });
 

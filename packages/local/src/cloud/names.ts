@@ -112,6 +112,18 @@ export class CloudNames {
   }
 
   /**
+   * Whether `name` (of `kind`) is a name on `line`, any device's, as far as this device knows:
+   * one it holds (answers not pulled yet included), or another device's in the cache. One the
+   * cache shows as this device's but it no longer holds (unregistered, not pulled since) is not.
+   */
+  named(line: string, kind: NameKind, name: string): boolean {
+    if (this.holds(line, kind, name)) return true;
+    const device = this.o.deviceId();
+    const cached = this.o.lines.get(line)?.names.find((n) => n.kind === kind && n.name === name);
+    return cached !== undefined && cached.device !== device;
+  }
+
+  /**
    * Registers `name` with the control plane (5.10 name.register); its holder. Throws
    * ProtocolError: offline (not connected), name_taken (another device's), not_allowed (the
    * rules), internal (anything else the cloud answers).

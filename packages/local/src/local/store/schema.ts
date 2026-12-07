@@ -419,6 +419,19 @@ const LAUNCH_STALE = `
   ALTER TABLE launcher_launches ADD COLUMN stale_since INTEGER;
 `;
 
+// Messages accepted here for the relay, not yet answered by it (5.3 "本机待发出", 5.10 msg.send):
+// sent in the order of their ts; one the relay could not take for now waits until next_at.
+const CLOUD_OUTBOX = `
+  CREATE TABLE cloud_outbox (
+    message_id TEXT PRIMARY KEY,
+    line       TEXT NOT NULL,
+    ts         TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    next_at    INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX cloud_outbox_by_ts ON cloud_outbox (ts, message_id);
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -556,6 +569,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_SUB_QUEUE,
   INSTANCE_HOLDER,
   LAUNCH_STALE,
+  CLOUD_OUTBOX,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

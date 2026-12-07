@@ -5,6 +5,7 @@ import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
+import { CloudOutbox } from "../cloud/outbox.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -210,8 +211,31 @@ export class LocalProcess {
                     (extra.declaredSeats as DeclaredSeats).notRegistered(line, seat),
                 }),
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
+            ...(extra.outbox === undefined || cloudNames === undefined || cloud === null
+              ? {}
+              : {
+                  relay: {
+                    isJoined: (line: string) => cloudNames.isJoined(line),
+                    connected: () => cloud.status().state === "connected",
+                    named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
+                    holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
+                    sent: () => void extra.outbox?.send(),
+                  },
+                }),
           });
     const messages = this.messages;
+    // What became of a message out for the relay: told to its sender (5.10 msg.send).
+    if (extra.outbox !== undefined && messages !== null && store !== null) {
+      extra.outbox.onOutcome = (o) => messages.relayOutcome(o);
+      // Taken out unsent when the cloud's cache is forgotten (left that cloud): told likewise.
+      store.cloudLines.onOutboxDropped((ids) => {
+        for (const id of ids) {
+          const message = store.getMessage(id);
+          if (message !== null)
+            messages.relayOutcome({ kind: "rejected", message, reason: "not_joined" });
+        }
+      });
+    }
     // A subscription change queued while offline and refused at the next connection (step 4).
     if (extra.cloudSubs !== undefined && messages !== null) {
       extra.cloudSubs.onRefused = (line, change, code) =>
@@ -757,6 +781,8 @@ export interface Registry {
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
    */
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
+  /** The messages accepted here for the relay (5.3 "本机待发出"). */
+  outbox: CloudOutbox;
 }
 
 /** Something that happened, for whoever listens. */
@@ -983,6 +1009,7 @@ export function localParts(
   | "cloudSubs"
   | "remote"
   | "statusReporter"
+  | "outbox"
 > {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
@@ -1061,6 +1088,17 @@ export function localParts(
     send: (report) => cloud.request("status.report", { ...report }),
     log,
   });
+  // The messages accepted for the relay (5.3 "本机待发出"): sent at once while connected, and
+  // all again at step 6 (the first ready hook, before the states are reported). The ready hooks
+  // run once sync.ready is sent, which comes with the relay's messages being taken (MR4b).
+  const outbox = new CloudOutbox({
+    lines: store.cloudLines,
+    message: (id) => store.getMessage(id),
+    request: (op, params) => cloud.request(op, params),
+    connected: () => cloud.status().state === "connected",
+    log,
+  });
+  sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
   const cloud = new CloudLink({
     home: paths.home,
@@ -1069,7 +1107,12 @@ export function localParts(
     // The cache keeps itself from each connection's hello and events; further handlers
     // (notices, messages, status) hang on the same list.
     cache: sync,
-    handlers: [sync, notices, { state: (s) => statusReporter.state(s) }],
+    handlers: [
+      sync,
+      notices,
+      { state: (s) => statusReporter.state(s) },
+      { state: (s) => outbox.state(s) },
+    ],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => void declaredSeats?.reconcile(),
     ...(makeLink === undefined ? {} : { makeLink }),
@@ -1141,6 +1184,7 @@ export function localParts(
     cloudSubs: subs,
     statusReporter,
     remote,
+    outbox,
     ...shared,
   };
 }

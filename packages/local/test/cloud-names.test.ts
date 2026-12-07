@@ -144,6 +144,25 @@ describe("the holder", () => {
   });
 });
 
+describe("named", () => {
+  // Fails if a name is not counted as on the line when it is (held here, or another device's
+  // in the cache), or is when this device unregistered it and no pull has said since.
+  it("held here, or another device's; not one unregistered here", async (t) => {
+    const r = rig(t, () => ({ id: "1", ok: true, result: { holder: 1 } }));
+    pulled(r.store, "ops", 1, [
+      ["mine", ME],
+      ["theirs", OTHER],
+    ]);
+    assert.equal(r.names.named("ops", "seat", "mine"), true);
+    assert.equal(r.names.named("ops", "seat", "theirs"), true);
+    assert.equal(r.names.named("ops", "seat", "nobody"), false);
+    await r.names.register("ops", "seat", "new");
+    assert.equal(r.names.named("ops", "seat", "new"), true, "answered, not pulled yet");
+    await r.names.unregister("ops", "seat", "mine");
+    assert.equal(r.names.named("ops", "seat", "mine"), false, "unregistered here");
+  });
+});
+
 describe("registering", () => {
   // Fails if the cloud's device name reaches a message unclean (control or bidi characters,
   // any length), or the cloud's own code is lost when folded into internal.

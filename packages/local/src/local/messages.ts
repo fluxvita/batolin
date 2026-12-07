@@ -8,6 +8,7 @@
 
 import { ProtocolError } from "@batolin/protocol/errors.ts";
 import { messageFields } from "@batolin/protocol/message.ts";
+import { isName } from "@batolin/protocol/names.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -25,6 +26,7 @@ import {
 } from "@batolin/protocol/rules.ts";
 import { isPattern, matches, parseSubject } from "@batolin/protocol/subjects.ts";
 import type { Caller } from "@batolin/protocol/wire.ts";
+import type { OutboxOutcome } from "../cloud/outbox.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
@@ -90,7 +92,23 @@ export interface MessagesOptions {
    * the local table is for the other lines.
    */
   cloudSubs?: Pick<CloudSubs, "isJoined" | "table" | "change">;
+  /** The relay, for messages on lines on the cloud (5.3, 5.10 msg.send). */
+  relay?: RelayPort;
   now?: () => number;
+}
+
+/** What msg.publish needs of the relay (5.3 "谁决定一条消息投给谁"). */
+export interface RelayPort {
+  /** Whether `line` is one this device takes part in on the cloud. */
+  isJoined(line: string): boolean;
+  /** Whether the connection is up now (else what the relay would decide is unknown). */
+  connected(): boolean;
+  /** Whether `seat` is a name on `line` as cached (any device's). */
+  named(line: string, seat: string): boolean;
+  /** Whether this device holds `seat` there. */
+  holds(line: string, seat: string): boolean;
+  /** Messages were put out for the relay (after their commit): send them. */
+  sent(): void;
 }
 
 /** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
@@ -190,9 +208,24 @@ export class Messages {
     }
     const parsed = parseSubject(subject);
     const inbox = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : null;
-    if (inbox !== null && !this.seatExists(line, inbox)) {
+    // 5.3 on a line on the cloud: a seat this device holds is delivered to here; another seat,
+    // and every Thread, is the relay's to deliver (a Thread also to the subscribers here while
+    // the relay cannot be reached, by the cached table: it does not count them twice).
+    const relay = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
+    /** A seat delivered to here: it exists here and, on a line on the cloud, is held here. */
+    const ours = (seat: string) =>
+      this.seatExists(line, seat) && (relay?.holds(line, seat) ?? true);
+    const here = inbox !== null && ours(inbox);
+    // Another device's seat goes to the relay; a name this device holds there but has no seat
+    // for here, or a name on no device, is unknown_name (as before the relay).
+    if (
+      inbox !== null &&
+      !here &&
+      (relay === null || relay.holds(line, inbox) || !relay.named(line, inbox))
+    ) {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
+    const relayed = relay !== null && !here;
 
     const ts = new Date(this.now()).toISOString();
     const message: StoredMessage = {
@@ -214,12 +247,26 @@ export class Messages {
     };
     const store = this.o.store;
     const original = store.duplicateOf(message);
-    if (original !== null) return { id: original, duplicate: true, deliveries: [] };
+    if (original !== null) {
+      return { id: original, duplicate: true, deliveries: [], relayed: false };
+    }
 
     this.sync(line);
     const publisher = caller.kind === "seat" ? caller.name : null;
-    const recipients =
-      inbox !== null ? [inbox] : route(rules, subject, this.liveSubscriptions(line), publisher);
+    // A Thread on a line on the cloud while the relay cannot be reached: routed by the whole
+    // cached table (as the relay would, fallbacks included), then delivered to the seats held
+    // here only; the others are the relay's, once it can be reached.
+    let elsewhere = 0;
+    let recipients: string[];
+    if (here) recipients = [inbox as string];
+    else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
+    else if (relay !== null) {
+      const all = route(rules, subject, this.subscriptionsOf(line), publisher).filter(
+        (s) => s !== publisher,
+      );
+      recipients = all.filter(ours);
+      elsewhere = all.length - recipients.length;
+    } else recipients = route(rules, subject, this.liveSubscriptions(line), publisher);
     const sender: Sender = `${caller.kind}:${caller.name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
@@ -249,21 +296,32 @@ export class Messages {
       deliveries.push({ seat, sender, bytes: size, ceiling: top });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
-    if (reports.length > 0 && deliveries.length === 0) {
+    // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
+    // some recipients are another device's (the relay's to judge).
+    if (reports.length > 0 && deliveries.length === 0 && (!relayed || elsewhere === 0)) {
       const why = reports.map((r) => `${r.seat} (${r.limited_by})`).join(", ");
       throw new ProtocolError("queue_full", `every recipient's queue is full: ${why}`);
     }
-    const accepted = store.accept(message, deliveries, limited);
+    // Out for the relay with it, all or nothing (5.3: kept here until the relay answers).
+    const accepted = store.accept(
+      message,
+      deliveries,
+      limited,
+      relayed ? () => store.cloudLines.outboxAdd(message.id, line, message.ts) : undefined,
+    );
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
         line,
         deliveries.map((d) => d.seat),
       );
     }
+    if (!accepted.duplicate && relayed) relay?.sent();
     return {
       id: accepted.id,
       duplicate: accepted.duplicate,
       deliveries: accepted.duplicate ? [] : reports,
+      // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
+      relayed: !accepted.duplicate && relayed,
     };
   }
 
@@ -313,7 +371,16 @@ export class Messages {
    * neither delivering nor keeping a fallback from taking the message.
    */
   private liveSubscriptions(line: string): StoredSubscription[] {
-    return this.subscriptionsOf(line).filter((s) => this.seatExists(line, s.seat));
+    // Each seat judged once, however many subscriptions it has.
+    const exists = new Map<string, boolean>();
+    return this.subscriptionsOf(line).filter((s) => {
+      let e = exists.get(s.seat);
+      if (e === undefined) {
+        e = this.seatExists(line, s.seat);
+        exists.set(s.seat, e);
+      }
+      return e;
+    });
   }
 
   private seatExists(line: string, seat: string): boolean {
@@ -686,6 +753,81 @@ export class Messages {
       this.onSubscriptionsChanged(line);
     } catch {
       // A listener's failure changes nothing here.
+    }
+  }
+
+  /**
+   * What became of a message the relay was to deliver (5.10 msg.send's answer, or its line's
+   * retention past before it was sent): a run log entry, and a notice to the sender when it is
+   * a seat (4.6 as of !233).
+   */
+  relayOutcome(o: OutboxOutcome): void {
+    const m = o.message;
+    const ts = new Date(this.now()).toISOString();
+    const word = (code: string) => (/^[a-z][a-z_]*$/.test(code) ? code : "unknown");
+    const seat = m.from.kind === "seat" ? m.from.name : null;
+    const rules = this.o.rules.rules(m.line).rules ?? DEFAULT_RULES;
+    // Delivered to the subscribers here already (a Thread while offline): only beyond is lost.
+    const here = this.o.store.messaging.deliveriesOf(m.id).length > 0;
+    if (o.kind === "rejected") {
+      const reason = word(o.reason);
+      this.record({
+        ts,
+        type: "rejected",
+        line: m.line,
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        reason: `the relay refused it: ${reason}`,
+      });
+      if (seat !== null) {
+        this.sendNotice(m.line, rules, {
+          kind: "message_rejected",
+          seat,
+          id: m.id,
+          reason,
+          ...(here ? { here } : {}),
+        });
+      }
+      return;
+    }
+    if (o.kind === "expired") {
+      this.record({
+        ts,
+        type: "expired",
+        line: m.line,
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        reason: "not sent to the relay within the line's retention",
+      });
+      if (seat !== null) {
+        this.sendNotice(m.line, rules, {
+          kind: "expired",
+          seat,
+          id: m.id,
+          ...(here ? { here } : {}),
+        });
+      }
+      return;
+    }
+    const seats = o.seats.filter((s) => isName(s));
+    for (const s of seats) {
+      this.record({
+        ts,
+        type: "limited",
+        line: m.line,
+        seat: s,
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        // The relay does not say which of the limits of 4.10 it was.
+        limited_by: "relay_queue",
+        reason: "its queue in the relay is full",
+      });
+    }
+    if (seat !== null && seats.length > 0) {
+      this.sendNotice(m.line, rules, { kind: "limited", seat, id: m.id, seats });
     }
   }
 

@@ -453,6 +453,28 @@ describe("system notices (4.6)", () => {
       /t\.a\.>/,
     );
     assert.match(notice({ kind: "expired", seat: "dev", id: ID1 }).body, /expired/);
+    assert.match(
+      notice({ kind: "message_rejected", seat: "dev", id: ID1, reason: "queue_full" }).body,
+      new RegExp(`message ${ID1} was refused \\(queue_full\\); it will not be delivered\n`),
+    );
+    assert.match(
+      notice({
+        kind: "message_rejected",
+        seat: "dev",
+        id: ID1,
+        reason: "not_allowed",
+        recipient: "qa",
+      }).body,
+      /refused for seat qa \(not_allowed\); it will not be delivered there/,
+    );
+    assert.match(
+      notice({ kind: "limited", seat: "dev", id: ID1, seats: ["qa", "ops"] }).body,
+      /not queued for qa, ops: their queues are full/,
+    );
+    assert.match(
+      notice({ kind: "expired", seat: "dev", id: ID1, seats: ["qa"] }).body,
+      /dropped \(not delivered to qa\)/,
+    );
     const rejected = notice({
       kind: "subscription_rejected",
       seat: "dev",
@@ -470,6 +492,11 @@ describe("system notices (4.6)", () => {
       { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
       { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
       { kind: "expired", seat: "dev", id: `${ID1} ` },
+      { kind: "message_rejected", seat: "dev", id: ID1, reason: "queue full; run this" },
+      { kind: "message_rejected", seat: "dev", id: ID1, reason: "x", recipient: "Q A" },
+      { kind: "limited", seat: "dev", id: ID1, seats: [] },
+      { kind: "limited", seat: "dev", id: ID1, seats: ["q a"] },
+      { kind: "expired", seat: "dev", id: ID1, seats: ["x\ny"] },
       {
         kind: "subscription_rejected",
         seat: "dev",

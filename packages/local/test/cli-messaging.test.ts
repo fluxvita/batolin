@@ -136,7 +136,7 @@ describe("batolin publish", () => {
     const json = JSON.parse(
       (await cli([...argv.slice(0, 3), "k2", "--json", "-"], gh, "x")).stdout,
     );
-    assert.deepEqual(Object.keys(json).sort(), ["deliveries", "duplicate", "id"]);
+    assert.deepEqual(Object.keys(json).sort(), ["deliveries", "duplicate", "id", "relayed"]);
   });
 
   // Fails if a usage mistake is not exit 2, or a refused publish (a source without a dedup key)

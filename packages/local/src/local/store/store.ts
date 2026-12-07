@@ -196,9 +196,12 @@ export class Store {
     message: StoredMessage,
     deliveries: readonly NewDelivery[] = [],
     events: readonly RunEvent[] = [],
+    /** More writes of the same message's acceptance, in its transaction (not for a duplicate). */
+    also?: () => void,
   ): { id: string; duplicate: boolean } {
     const result = this.transaction(() => {
       const r = this.acceptInTransaction(message, deliveries, events);
+      if (!r.duplicate) also?.();
       if (!r.duplicate) storeFaults.midAccept?.();
       return r;
     });

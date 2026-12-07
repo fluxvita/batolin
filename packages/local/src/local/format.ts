@@ -439,8 +439,26 @@ export type Notice =
     }
   /** The rules no longer allow queued messages on a subject, which were dropped (4.4). */
   | { kind: "queued_dropped"; seat: string; subject: string; count: number }
-  /** A message expired before it was delivered and was dropped (the relay's retention, 5.3). */
-  | { kind: "expired"; seat: string; id: string }
+  /**
+   * A message expired before it was delivered and was dropped (the relay's retention, 5.3):
+   * `seats`, the recipients it did not reach, when the relay says (msg.expired, 4.6 as of !233).
+   */
+  | { kind: "expired"; seat: string; id: string; seats?: string[]; here?: boolean }
+  /**
+   * A message sent from a line on the cloud was refused for good, by the relay or a receiving
+   * device (`recipient`, its seat): the code (4.6 as of !233).
+   */
+  | {
+      kind: "message_rejected";
+      seat: string;
+      id: string;
+      reason: string;
+      recipient?: string;
+      /** Delivered to the subscribers here already (a Thread while offline): only not beyond. */
+      here?: boolean;
+    }
+  /** Some recipients' queues in the relay were full: they did not get it (4.6, 4.10). */
+  | { kind: "limited"; seat: string; id: string; seats: string[] }
   /**
    * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
    * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`).
@@ -513,11 +531,48 @@ export function notice(n: Notice): { subject: string; body: string } {
           `the rules no longer allow seat ${n.seat} to receive messages on ${n.subject}; ` +
           `${n.count === 1 ? "1 queued message was" : `${n.count} queued messages were`} dropped\n`,
       };
-    case "expired":
+    case "expired": {
+      checkId(n.id);
+      const missed = n.seats === undefined ? "" : ` (not delivered to ${names(n.seats)})`;
+      if (n.here === true) {
+        return {
+          subject: inbox,
+          body:
+            `message ${n.id} was delivered to the subscribers here, but expired before it ` +
+            `reached other devices${missed}\n`,
+        };
+      }
+      return {
+        subject: inbox,
+        body: `message ${n.id} expired before it was delivered and was dropped${missed}\n`,
+      };
+    }
+    case "message_rejected": {
+      checkId(n.id);
+      if (!WORD.test(n.reason)) throw new Error(`not a code: ${n.reason}`);
+      if (n.recipient !== undefined && !isName(n.recipient)) {
+        throw new Error(`not a seat name: ${n.recipient}`);
+      }
+      if (n.here === true && n.recipient === undefined) {
+        return {
+          subject: inbox,
+          body:
+            `message ${n.id} was delivered to the subscribers here, but the relay refused it ` +
+            `(${n.reason}); it will not reach other devices\n`,
+        };
+      }
+      const by = n.recipient === undefined ? "" : ` for seat ${n.recipient}`;
+      const where = n.recipient === undefined ? "" : " there";
+      return {
+        subject: inbox,
+        body: `message ${n.id} was refused${by} (${n.reason}); it will not be delivered${where}\n`,
+      };
+    }
+    case "limited":
       checkId(n.id);
       return {
         subject: inbox,
-        body: `message ${n.id} expired before it was delivered and was dropped\n`,
+        body: `message ${n.id} was not queued for ${names(n.seats)}: their queues are full\n`,
       };
     case "seat_state": {
       if (!STATES.has(n.state)) throw new Error(`not a state: ${n.state}`);
@@ -552,4 +607,11 @@ function checkId(id: string): void {
 
 function checkCount(n: number): void {
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`not a count: ${n}`);
+}
+
+/** Seat names for a notice, each checked (a fixed syntax only, 4.6). */
+function names(seats: readonly string[]): string {
+  if (seats.length === 0) throw new Error("no seats");
+  for (const s of seats) if (!isName(s)) throw new Error(`not a seat name: ${s}`);
+  return seats.join(", ");
 }

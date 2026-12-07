@@ -20,6 +20,17 @@ export interface CachedSubscription {
   static: boolean;
 }
 
+/** A message out for the relay (5.3 "本机待发出"). */
+export interface OutboxItem {
+  messageId: string;
+  line: string;
+  ts: string;
+  /** Sends the relay could not take for now (an error reply, no reply on a connection kept). */
+  attempts: number;
+  /** Not sent again before this (Unix ms); 0: at once. */
+  nextAt: number;
+}
+
 /** A subscription change (sub.add, sub.remove) for the cloud, as queued (5.0). */
 export interface SubChange {
   action: "add" | "remove";
@@ -103,6 +114,7 @@ export class CloudLines {
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
+  private readonly droppedListeners = new Set<(messageIds: readonly string[]) => void>();
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -116,6 +128,26 @@ export class CloudLines {
   onLineChanged(listener: (line: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Calls `listener` with the messages taken out of the outbox unsent because the cache was
+   * forgotten (cloud.json gone, or naming another cloud or device): their senders are told.
+   */
+  onOutboxDropped(listener: (messageIds: readonly string[]) => void): () => void {
+    this.droppedListeners.add(listener);
+    return () => this.droppedListeners.delete(listener);
+  }
+
+  private dropped(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    for (const l of this.droppedListeners) {
+      try {
+        l(ids);
+      } catch {
+        // A listener's failure is not the store's.
+      }
+    }
   }
 
   private tell(lines: Iterable<string>): void {
@@ -234,16 +266,18 @@ export class CloudLines {
   /** Forgets every line, and whose cache it was. */
   clear(): void {
     const before = this.joined();
+    const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.exec(
         `DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;
-         DELETE FROM cloud_sub_queue;`,
+         DELETE FROM cloud_sub_queue; DELETE FROM cloud_outbox;`,
       );
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
       this.tell(before);
+      this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -260,10 +294,12 @@ export class CloudLines {
       .get() as { origin: string; device_id: string } | undefined;
     if (owner?.origin === origin && owner.device_id === deviceId) return false;
     const before = this.joined();
+    const dropped = this.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.exec(
-        "DELETE FROM cloud_lines; DELETE FROM cloud_declared; DELETE FROM cloud_sub_queue;",
+        `DELETE FROM cloud_lines; DELETE FROM cloud_declared; DELETE FROM cloud_sub_queue;
+         DELETE FROM cloud_outbox;`,
       );
       this.db
         .prepare(
@@ -275,6 +311,7 @@ export class CloudLines {
       this.landed.clear();
       this.changed();
       this.tell(before);
+      this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -358,6 +395,47 @@ export class CloudLines {
   /** Takes a seat's changes off the queue (its name is no longer this device's). */
   dequeueSeat(line: string, seat: string): void {
     this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ?").run(line, seat);
+  }
+
+  // ---- the messages for the relay (5.3 "本机待发出") ----
+
+  /** Puts an accepted message out for the relay; inside the caller's transaction. */
+  outboxAdd(messageId: string, line: string, ts: string): void {
+    this.db
+      .prepare(
+        "INSERT INTO cloud_outbox (message_id, line, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      )
+      .run(messageId, line, ts);
+  }
+
+  /** The messages out for the relay, in the order of their ts. */
+  outbox(): OutboxItem[] {
+    const rows = this.db.prepare("SELECT * FROM cloud_outbox ORDER BY ts, message_id").all() as {
+      message_id: string;
+      line: string;
+      ts: string;
+      attempts: number;
+      next_at: number;
+    }[];
+    return rows.map((r) => ({
+      messageId: r.message_id,
+      line: r.line,
+      ts: r.ts,
+      attempts: Number(r.attempts),
+      nextAt: Number(r.next_at),
+    }));
+  }
+
+  /** The relay answered for it (taken, or refused for good): out of the outbox. */
+  outboxDone(messageId: string): void {
+    this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?").run(messageId);
+  }
+
+  /** The relay could not take it for now: tried again at `nextAt` (Unix ms). */
+  outboxLater(messageId: string, attempts: number, nextAt: number): void {
+    this.db
+      .prepare("UPDATE cloud_outbox SET attempts = ?, next_at = ? WHERE message_id = ?")
+      .run(attempts, nextAt, messageId);
   }
 
   /** Forgets `line` (not taken part in any more). */
