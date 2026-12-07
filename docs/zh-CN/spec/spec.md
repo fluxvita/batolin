@@ -656,7 +656,7 @@ flowchart LR
   - 轮询设备码的过程中被中断（Ctrl-C）时直接退出，什么都不写；云端的待批记录自己过期。
   - 文字输出给出用户码、确认地址、核对码，并写明要在网页上核对这串核对码。`--json` 时先输出一行 `{state: "pending", user_code, verification_uri, verification_uri_complete, check_code, expires_in}`（用入网密钥时没有这一行），成功时再输出 `{state: "connected", origin, device_id, device_name}`；失败时照下面的错误输出。
 - **`batolin device reset-key`**：
-  - 登记过云端的（有 `cloud.json`），先经 `cloud.propose` 交一份吊销这台设备的提案（`device.revoke`），打印确认地址（`--json` 时输出 `{state: "pending", proposal_id, confirm_url}`），用 `cloud.proposal` 轮询到它有结果。默认一直等（提案本身 15 分钟就过期），`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断（Ctrl-C）时退出码 `130`。这几种情形都什么都不改，旧密钥照常有效。
+  - 登记过云端的（有 `cloud.json`），先经 `cloud.propose` 交一份吊销这台设备的提案（`device.revoke`），打印确认地址（`--json` 时输出 `{state: "pending", proposal_id, confirm_url}`），用 `cloud.proposal` 轮询到它有结果。默认一直等（提案本身 15 分钟就过期），`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断（Ctrl-C）时退出码 `130`。这几种情形都什么都不改，旧密钥照常有效。吊销一经确认，云端就以 `revoked` 结束这台设备的连接，之后 `cloud.proposal` 只能回 `offline`；所以轮询时遇到 `offline`，命令看 `local.status`：`cloud.state` 是 `revoked`、而且 `origin` 和 `device_id` 都是这台设备的，就当作已经确认（不论是这份提案还是别的途径吊销的，旧设备都已经吊销了）。
   - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
