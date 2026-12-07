@@ -644,6 +644,7 @@ flowchart LR
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
 | 给会话里的 Agent 看的用法说明（见下） | `batolin guide` |
+| 给人自己打开的会话装上 batolin 的 hook（见下） | `batolin hook install`、`batolin hook print` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
 
@@ -655,6 +656,10 @@ flowchart LR
   - 指向它的地方只放一行固定的提示，不复制说明本身：`seat register` 成功时的输出；batolin 带给实例的 hook 和人自己装的 hook 在会话开始时给会话的上下文（Claude Code 是 `SessionStart`），写明这个会话是哪个 line 的哪个席位（或者还没认领），以及用 `batolin guide` 看用法。只代入有固定语法的值（名字），和 4.6 一样。
   - 启动文案（4.8 的 `start.prompt`）是人写的，batolin 不往里加东西。人想让会话一开始就读用法，可以在启动文案或者自己的 `CLAUDE.md` 里写「先执行 `batolin guide`」。batolin 不改用户的说明文件和设置（4.11）。
   - 这些都只是告诉会话怎么用，不是限制：会话照样能不理它们，规则和上限照常由本机进程执行。
+- **`batolin hook`**：人自己打开的会话要用到 hook 的几样（会话开始时的提示、`passive` 送达、按环境变量声明席位，4.2、4.11）都要先装好 hook；batolin 启动的实例由适配器带上，不用装。
+  - `batolin hook print [--host claude-code]` 输出这段 hook 的配置，人自己贴进宿主的设置文件。
+  - `batolin hook install [--config-dir <目录>]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`，不给 `--config-dir` 时用默认的）：先打印要做的改动，在交互终端里问一句，不在交互终端里要带 `--yes`；写之前把原文件备份到同一目录，写到临时文件再改名；已经装过时不重复加。只有操作者能用，会话里执行回 `not_allowed`。batolin 平时不改用户的设置文件（4.11），这条命令是人明确要求的例外。
+  - `batolin doctor` 指出：被认领的、人打开的会话没有 hook（它的 `take` 一直是空的）；Claude Code 的版本不在实测过 `later` 的表里（4.11），这时 `turn` 不可用，按 4.6 第 4 项退到 `passive`（要 hook）或 `now`，提示可以执行 `batolin doctor --probe`；席位因为 `host_untrusted` 停在 `failed` 时，提示先在那个目录里手动打开一次宿主、接受信任，再 `seat clear`。都是 `warning`。
 - **`batolin device join`**：
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
@@ -828,6 +833,7 @@ flowchart LR
 | `stopping_previous` | 上一个实例因为持有代号过时被结束，等它的会话停下再续接（4.14 `from`） | — |
 | `not_ours` | 实例是人打开、被认领的，batolin 不停它、不换它（4.8） | — |
 | `host_settings_invalid` | 这种宿主的声明或设置没通过依赖宿主的检查，不采用（4.15），席位标为 `failed` | `kind` |
+| `host_untrusted` | 宿主要求人先在这个工作目录里接受一次信任提示，batolin 不代做（4.8），席位标为 `failed`；人接受之后用 `seat clear` 重试 | `cwd` |
 | `account_paused` | 席位用的账号暂停了（4.16） | `kind`、`reason`、`since`、`until` |
 
 - `open` 是用宿主原生的方式打开它的命令：`{argv, env}`，`argv` 由适配器声明的 `open_command` 填入这个实例的会话 ID（`{session_id}`）或宿主自己的标识（`{host_id}`，用 `{host_id}` 而实例没有它时，`open` 为 `null`），`env` 是实例的 `host_env`（选对账号和配置目录）。只给 batolin 启动的实例（4.8）；被认领的、会话自己登记的实例为 `null`。没有实例、没有宿主会话、或者宿主没有声明打开方式时同样为 `null`。它会让同一台设备上能看状态的调用方看到配置目录的路径和恢复命令，同一个操作系统用户之下这是护栏（8.1 前提 1）；`open` 只在本机进程的状态对象里给出，不上报控制面（5.8）。
@@ -940,7 +946,7 @@ flowchart LR
 **适配器**
 
 - 适配器连接后用 `adapter.attach` 开流，定时用 `adapter.sessions` 报宿主会话列表的全量。本机进程用这份列表认定调用方（4.2）、发现异常退出（4.8）。
-- **账号环境**：`host_env` 是一个实例执行宿主命令时要用的环境变量，只含适配器在 `account_env` 里声明的那几个，值为空表示用默认。batolin 启动的实例，由本机进程从它按 4.11 拼好的环境里取出；认领到的会话，由适配器在 `adapter.claim` 里报回它是在哪个环境下列出来的。本机进程把它记在实例上，在 `instances`、`assigned`、`deliver`、`stop` 里都带上，适配器原样使用，重启之后也不必自己记。`scan` 是要扫描的环境的集合：默认环境、这种宿主所有事先声明的席位的 `host_env`、现有实例的 `host_env`，去重；集合变了（声明改了、有了新实例）时推一个 `scan` 事件给出新的全集。适配器在每个环境下各列一次会话，合在一起报。
+- **账号环境**：`host_env` 是一个实例执行宿主命令时要用的环境变量，只含适配器在 `account_env` 里声明的那几个，值为空表示用默认。batolin 启动的实例，由本机进程从它按 4.11 拼好的环境里取出；认领到的会话，由适配器在 `adapter.claim` 里报回它是在哪个环境下列出来的。本机进程把它记在实例上，在 `instances`、`assigned`、`deliver`、`stop` 里都带上，适配器原样使用，重启之后也不必自己记。`scan` 是要扫描的环境的集合：默认环境、本机配置里 `adapters.<宿主>.scan` 列出的、这种宿主所有事先声明的席位的 `host_env`、现有实例的 `host_env`，去重；集合变了（声明改了、有了新实例）时推一个 `scan` 事件给出新的全集。适配器在每个环境下各列一次会话，合在一起报。
 - 认领：适配器按 4.2 的约定发现会话，用 `adapter.claim` 认领。可以认领到事先声明的席位上（人打开的会话，被认领后 batolin 不停它，4.8）；正在启动中（发出了 `launch` 还没有结果）的席位算有活着的实例。名字从没登记过时按 4.1 临时登记，受规则和 4.2「哪些名字会话拿不到」的限制。同一个 `session_id` 再认领一次返回原来的实例。席位已经有活着的实例时回 `taken`，本机进程把这个会话记为同名会话；适配器每次扫描都对符合约定、还没认领的会话重试，原来的实例退出后就能认领上。
 - 启动：本机进程推 `launch` 事件：`{"event":"launch","stream":…,"launch":"<编号>","line":"default","seat":"dev","start":{…},"resume":"<会话 ID>"|null,"first_launch":"<编号>"}`。`first_launch` 是这个会话第一次启动时的那个 `launch` 编号，首次启动时等于它自己的 `launch`，本机进程从启动记录里取；设置文件按它命名（4.11）。`start` 是 `{argv, cwd, permission_mode, prompt, env}`：`argv` 是声明里的命令和参数，`prompt` 是固定的启动文案，`env` 已经由本机进程按 4.11 拼好（`env_pass` 已经取了值，含实例凭据），适配器不并入自己的环境，按 4.11「实例的环境怎么交给宿主」交给这一个实例。宿主专有的选项由适配器按宿主加：后台运行、带 hook 的设置（文件放在数据目录里，4.2）、权限模式与启动文案在这种宿主上的写法、续接、会话名。batolin 启动的实例，会话名一律是 `<line>:<席位>`，适配器重启之后能按约定重新认领它们。
 - 适配器用宿主自带的机制启动或续接，成功后回 `adapter.started`，本机进程把凭据绑到回报的会话 ID 上（4.2）；失败回 `adapter.failed`。宿主已经起了会话、适配器却要回 `adapter.failed`（例如在时限内没等到它出现在会话列表里）时，适配器先停掉这个会话，再回 `adapter.failed`；是第一次启动的，停掉之后从宿主里移除；是续接的，只停不移除，会话照旧可以续接。只按宿主给出的标识（例如 `claude --bg` 打出的短 id）认这个会话，认不出时不按会话名去找、不去停，只在 `reason` 里写明可能留下了会话。否则留下的会话合约定却没有实例负责，适配器每次扫描都去认领、被回 `taken`，启动器退避后又起一个。超过启动的时限（初值 60 秒）没有结果，或者适配器在这之前断开，都按失败算，计入退避；实例其实起来了的，适配器重连后按约定认领它，本机进程把这次启动的凭据绑上去。这种宿主没有适配器在线时不发 `launch`，席位保持 `stopped` 并写明原因（只写事实，不建议会话去起适配器），不计入退避。
@@ -1163,7 +1169,7 @@ flowchart LR
 
 | 键 | 含义 |
 |---|---|
-| `adapters` | 宿主到 `{builtin, env}`，`builtin` 默认 `true`；为 `false` 时不拉起自带的适配器，改由外部的适配器接入（4.14）。`env` 是本机进程替这种宿主执行命令时默认用的账号环境（4.11）。 |
+| `adapters` | 宿主到 `{builtin, env, scan}`，`builtin` 默认 `true`；为 `false` 时不拉起自带的适配器，改由外部的适配器接入（4.14）。`env` 是本机进程替这种宿主执行命令时默认用的账号环境（4.11）。`scan` 是另外要扫描的账号环境的列表，每项和 `env` 同样形状（例如 `{"CLAUDE_CONFIG_DIR": "/home/alice/.claude-work"}`）：人自己用别的账号打开的会话，不必先声明一个席位也能被看见、被认领（4.14 的 `scan`）。和 `env` 一样只能用适配器 `account_env` 里的变量（依赖宿主的检查）。 |
 | `launcher` | 4.8 的初值：`max_instances`（并发实例数上限）、`starts_per_hour`（每小时启动次数上限）、`recheck_seconds`（定时复查的间隔）、`launch_timeout_seconds`（启动的时限，4.14）。 |
 | `retention` | `dedup_days`（去重记录，4.6）、`log_days`（运行记录，4.12）、`history_messages` 和 `history_days`（每个主题保留的历史，4.12）。 |
 | `delivery` | `truncate_bytes`：正文截断的阈值（4.6）。 |
