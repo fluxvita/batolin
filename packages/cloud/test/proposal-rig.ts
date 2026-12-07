@@ -19,7 +19,7 @@ import { FakeDevice } from "./fake-device.ts";
 export const ORIGIN = "https://batolin.example.com";
 export type T = { after: (fn: () => void | Promise<void>) => void };
 
-export async function rig(t: T, o: { clientIpHeader?: string } = {}) {
+export async function rig(t: T, o: { clientIpHeader?: string; graceMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bl-proposals-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "cloud.json");
@@ -55,6 +55,7 @@ export async function rig(t: T, o: { clientIpHeader?: string } = {}) {
     log: (l) => logs.push(l),
     now: () => now,
     secrets: new Map([["corp", "s"]]),
+    ...(o.graceMs === undefined ? {} : { graceMs: o.graceMs }),
   });
   t.after(() => cloud.close());
   const clock = () => now;
