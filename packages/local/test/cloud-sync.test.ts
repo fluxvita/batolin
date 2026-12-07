@@ -9,6 +9,7 @@ import {
   MAX_PULLING,
   MAX_PULLS_FOR_CHANGES,
   MAX_RESTARTS,
+  READY_HOOK_TIMEOUT_MS,
   RETRY_FIRST_MS,
   type SyncPort,
 } from "../src/cloud/sync.ts";
@@ -662,4 +663,103 @@ test("as a handler: hello pulls, a state not connected stops", async (t) => {
   assert.equal(store.cloudLines.get("ops")?.version, 1);
   sync.state("offline");
   await assert.rejects(sync.pull("ops"), /not connected/);
+});
+
+describe("ready hooks (5.10 step 5, then 6)", () => {
+  function readyRig(t: TestContext, ready: () => Promise<boolean>) {
+    const store = open(t);
+    const logs: string[] = [];
+    const clock = manualTimers();
+    const sync = new CloudSync({
+      lines: store.cloudLines,
+      log: (l) => logs.push(l),
+      timers: clock.timers,
+      ready: async () => ready(),
+    });
+    const cloud = new FakeCloud();
+    return { sync, cloud, logs, clock };
+  }
+
+  // Fails if the hooks are not called after sync.ready is answered, in the order hung, each
+  // after the one before is done, with the connection's port; or are called when it is not
+  // answered.
+  it("in order, one after the other, once sync.ready is answered", async (t) => {
+    let answered = false;
+    const r = readyRig(t, async () => answered);
+    const calls: string[] = [];
+    let release!: () => void;
+    r.sync.onReady(async (port) => {
+      assert.equal(port, r.cloud);
+      calls.push("a:start");
+      await new Promise<void>((res) => {
+        release = res;
+      });
+      calls.push("a:end");
+    });
+    r.sync.onReady(async () => {
+      calls.push("b");
+    });
+    await r.sync.connected(r.cloud, { lines: [] });
+    assert.deepEqual(calls, [], "sync.ready not answered: none");
+    answered = true;
+    const going = r.sync.connected(r.cloud, { lines: [] });
+    await settle();
+    assert.deepEqual(calls, ["a:start"]);
+    release();
+    await going;
+    assert.deepEqual(calls, ["a:start", "a:end", "b"]);
+  });
+
+  // Fails if a connection lost while a hook runs does not stop the rest, or the next hello does
+  // not call them all again from the first.
+  it("a connection lost stops the rest; the next hello calls them all again", async (t) => {
+    const r = readyRig(t, async () => true);
+    const calls: string[] = [];
+    let lose = true;
+    r.sync.onReady(async () => {
+      calls.push("a");
+      if (lose) r.sync.disconnected();
+    });
+    r.sync.onReady(async () => {
+      calls.push("b");
+    });
+    await r.sync.connected(r.cloud, { lines: [] });
+    assert.deepEqual(calls, ["a"]);
+    lose = false;
+    await r.sync.connected(r.cloud, { lines: [] });
+    assert.deepEqual(calls, ["a", "a", "b"]);
+  });
+
+  // Fails if a hook that throws stops the others, or one that never returns holds up the next
+  // past READY_HOOK_TIMEOUT_MS; or what it throws after being left is not logged (or escapes).
+  it("one that throws, or never returns: logged, and the next called", async (t) => {
+    const r = readyRig(t, async () => true);
+    const calls: string[] = [];
+    let fail!: (err: Error) => void;
+    r.sync.onReady(async () => {
+      throw new Error("boom");
+    });
+    r.sync.onReady(
+      () =>
+        new Promise<void>((_res, rej) => {
+          calls.push("stuck");
+          fail = rej;
+        }),
+    );
+    r.sync.onReady(async () => {
+      calls.push("last");
+    });
+    const going = r.sync.connected(r.cloud, { lines: [] });
+    await settle();
+    assert.deepEqual(calls, ["stuck"]);
+    r.clock.advance(READY_HOOK_TIMEOUT_MS);
+    await going;
+    assert.deepEqual(calls, ["stuck", "last"]);
+    assert.match(r.logs.join("\n"), /a ready hook failed: Error: boom/);
+    assert.match(r.logs.join("\n"), /took over \d+ ms; went on/);
+    fail(new Error("late"));
+    await settle();
+    assert.match(r.logs.join("\n"), /a ready hook failed: Error: late/);
+    assert.equal(r.clock.pending(), 0, "no timer left");
+  });
 });

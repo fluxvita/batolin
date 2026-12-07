@@ -12,7 +12,7 @@
 import { lstatSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { isErrorCode, ProtocolError } from "@batolin/protocol/errors.ts";
 import {
   DEVICE_KEY_FILE,
   type DeviceKey,
@@ -28,6 +28,7 @@ import {
   type ConnectionTimers,
   REAL_TIMERS,
 } from "./connection.ts";
+import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
 import { type DialOptions, dial } from "./websocket.ts";
@@ -61,8 +62,15 @@ export interface Link {
   wake(): void;
   /** device.connect: again at once, also out of the stopped states. */
   connectNow(): void;
-  /** A request on the connection (CloudConnection.request): ConnectionLost when not connected. */
-  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * A request on the connection (CloudConnection.request): ConnectionLost when not connected.
+   * `named` is told the request's id just before it is sent.
+   */
+  request(
+    op: string,
+    params?: Record<string, unknown>,
+    named?: (id: string) => void,
+  ): Promise<Record<string, unknown>>;
   /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
   skew(): number | null;
 }
@@ -240,6 +248,7 @@ export class CloudLink {
   private lastAddresses = "";
   private timer: unknown = null;
   private problemNow: string | null = null;
+  private readonly streams: CloudStreams;
 
   constructor(o: CloudLinkOptions) {
     this.o = o;
@@ -247,6 +256,7 @@ export class CloudLink {
     this.timers = o.timers ?? REAL_TIMERS;
     this.checkMs = o.checkMs ?? CHECK_MS;
     this.addresses = o.addresses ?? machineAddresses;
+    this.streams = new CloudStreams(o.log);
   }
 
   start(): void {
@@ -279,8 +289,18 @@ export class CloudLink {
     if (this.current === null) {
       throw new ProtocolError("offline", "this device has not joined a cloud", { sent: false });
     }
+    return this.ask(this.current.link, op, params);
+  }
+
+  /** A request on `link`; ConnectionLost becomes ProtocolError offline (with `sent`). */
+  private async ask(
+    link: Link,
+    op: string,
+    params: Record<string, unknown>,
+    named?: (id: string) => void,
+  ): Promise<Record<string, unknown>> {
     try {
-      return await this.current.link.request(op, params);
+      return await link.request(op, params, named);
     } catch (err) {
       if (!(err instanceof ConnectionLost)) throw err;
       const sent = err.why !== "not_connected";
@@ -292,6 +312,58 @@ export class CloudLink {
             : `the connection went before the cloud answered ${op}; it may have been carried out`;
       throw new ProtocolError("offline", message, { sent });
     }
+  }
+
+  /**
+   * Opens a stream (5.10 status.follow): resolves once the cloud answers, with close(), which
+   * sends stream.close. The stream's events go to `handlers.onEvent` in order, those the cloud
+   * sent before its reply included (kept, and handed over just after this resolves), never to
+   * the connection's handlers; `onEnd` is told once: the cloud's `end` reason, or offline when
+   * the connection goes. Rejects with ProtocolError: offline (as request), or the cloud's
+   * refusal (a code 4.14 does not have is internal, with cloud_code).
+   */
+  async openStream(
+    op: string,
+    params: Record<string, unknown>,
+    handlers: StreamHandlers,
+  ): Promise<{ close(): void }> {
+    if (this.current === null) {
+      throw new ProtocolError("offline", "this device has not joined a cloud", { sent: false });
+    }
+    const link = this.current.link;
+    const sent: { id: string | null } = { id: null };
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.ask(link, op, params, (id) => {
+        sent.id = id;
+        this.streams.opening(id, handlers);
+      });
+    } catch (err) {
+      if (sent.id !== null) this.streams.failed(sent.id);
+      throw err;
+    }
+    const stream = sent.id ?? "";
+    if (reply["ok"] !== true) {
+      this.streams.failed(stream);
+      const error = (reply["error"] ?? {}) as Record<string, unknown>;
+      const code = typeof error["code"] === "string" ? error["code"] : "internal";
+      const message = typeof error["message"] === "string" ? error["message"] : code;
+      throw isErrorCode(code)
+        ? new ProtocolError(code, message)
+        : new ProtocolError("internal", `the cloud refused ${op}: ${code}: ${message}`, {
+            cloud_code: code,
+          });
+    }
+    // Handed over once the caller has the stream: after this resolves, before what comes next.
+    setImmediate(() => this.streams.opened(stream));
+    return {
+      close: () => {
+        if (!this.streams.closed(stream)) return;
+        link.request("stream.close", { stream }).catch(() => {
+          // Gone with the connection: the stream went with it.
+        });
+      },
+    };
   }
 
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
@@ -419,7 +491,8 @@ export class CloudLink {
       file: wanted.file,
       version: this.o.version,
       log: this.o.log,
-      ...(this.o.handlers === undefined ? {} : { handlers: this.o.handlers }),
+      // The streams first: an event with a stream is never another handler's.
+      handlers: [this.streams, ...(this.o.handlers ?? [])],
     });
     this.current = { file: wanted.file, link };
     this.o.log(`cloud: joined to ${wanted.file.origin} as ${wanted.file.device_id}; connecting`);

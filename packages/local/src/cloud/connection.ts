@@ -211,21 +211,31 @@ export class CloudConnection {
    * ConnectionLost when there is no connection past hello, it goes, or no reply comes in time
    * (and then the connection is made again).
    */
-  request(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  /**
+   * A request; `named` is told its id just before it is sent (a stream's events carry it, and
+   * may come before the reply).
+   */
+  request(
+    op: string,
+    params: Record<string, unknown> = {},
+    named?: (id: string) => void,
+  ): Promise<Record<string, unknown>> {
     const link = this.link;
     if (link === null || !link.helloDone || link.socket === null) {
       return Promise.reject(new ConnectionLost("not connected", "not_connected"));
     }
-    return this.send(link, op, params);
+    return this.send(link, op, params, named);
   }
 
   private send(
     link: Link,
     op: string,
     params: Record<string, unknown>,
+    named?: (id: string) => void,
   ): Promise<Record<string, unknown>> {
     // 4.14: a request's id is a string the client picks, unique among those in flight.
     const id = String(this.nextId++);
+    named?.(id);
     return new Promise((resolve, reject) => {
       const timer = this.timers.setTimeout(() => {
         this.pending.delete(id);

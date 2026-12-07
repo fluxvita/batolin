@@ -171,8 +171,21 @@ class FakeLink implements Link {
     this.connects++;
   }
   answer: () => Promise<Record<string, unknown>> = async () => ({ id: "1", ok: true });
-  request(): Promise<Record<string, unknown>> {
+  private nextId = 1;
+  readonly sent: { op: string; params: Record<string, unknown>; id: string }[] = [];
+  request(
+    op = "",
+    params: Record<string, unknown> = {},
+    named?: (id: string) => void,
+  ): Promise<Record<string, unknown>> {
+    const id = String(this.nextId++);
+    this.sent.push({ op, params, id });
+    named?.(id);
     return this.answer();
+  }
+  /** An event from the cloud, as the connection hands it to the handlers. */
+  push(frame: Record<string, unknown>): boolean {
+    return dispatchEvent(this.p.handlers ?? [], frame, () => {});
   }
   skewNow: number | null = null;
   skew(): number | null {
@@ -709,7 +722,9 @@ describe("handlers: hello, events and states for the parts of the local process"
     t.after(() => link.stop());
     writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
     link.start();
-    assert.equal(links[0]?.p.handlers, handlers);
+    // After the streams' own, which take the events that carry a stream.
+    assert.equal(links[0]?.p.handlers?.length, 2);
+    assert.equal(links[0]?.p.handlers?.[1], handlers[0]);
   });
 });
 
@@ -740,5 +755,146 @@ describe("read-only: lastProblem, skew", () => {
     r.c.advance(CHECK_MS);
     (r.links[0] as FakeLink).skewNow = -1500;
     assert.equal(r.link.skew(), -1500);
+  });
+});
+
+describe("openStream: a stream's events to it alone, in order", () => {
+  /** A link connected, with the stream's request answered when `reply` is called. */
+  function streaming(t: TestContext) {
+    const r = rig(t);
+    const seen: Record<string, unknown>[] = [];
+    const others: Record<string, unknown>[] = [];
+    const link = new CloudLink({
+      home: r.sb.home,
+      version: "0.0.0-test",
+      log: () => {},
+      now: r.c.now,
+      timers: r.c.timers,
+      addresses: () => "",
+      handlers: [
+        {
+          event: (f) => {
+            others.push(f);
+            return true;
+          },
+        },
+      ],
+      makeLink: (p) => {
+        const l = new FakeLink(p);
+        r.links.push(l);
+        return l;
+      },
+    });
+    t.after(() => link.stop());
+    r.join();
+    link.start();
+    const l = r.links.at(-1) as FakeLink;
+    l.state = "connected";
+    let reply!: (f: Record<string, unknown>) => void;
+    let fail!: (err: Error) => void;
+    l.answer = () =>
+      new Promise((res, rej) => {
+        reply = res;
+        fail = rej;
+      });
+    const ends: string[] = [];
+    const handlers = {
+      onEvent: (f: Record<string, unknown>) => seen.push(f),
+      onEnd: (reason: string) => ends.push(reason),
+    };
+    return {
+      link,
+      l,
+      seen,
+      others,
+      ends,
+      handlers,
+      reply: (f: Record<string, unknown>) => reply(f),
+      fail: (err: Error) => fail(err),
+    };
+  }
+  const tick = () => new Promise((res) => setImmediate(res));
+
+  // Fails if an event the cloud sends before its reply (the current value) is lost, handed
+  // over before the caller has the stream, out of order with later ones, or given to the
+  // connection's handlers.
+  it("events before the reply: kept, then handed over first, in order", async (t) => {
+    const s = streaming(t);
+    const opening = s.link.openStream("status.follow", { line: "ops", seat: "dev" }, s.handlers);
+    const id = s.l.sent[0]?.id as string;
+    assert.deepEqual(s.l.sent[0]?.params, { line: "ops", seat: "dev" });
+    s.l.push({ event: "state", stream: id, n: 1 });
+    s.reply({ id, ok: true, result: {} });
+    const stream = await opening;
+    assert.deepEqual(s.seen, [], "not before the caller has it");
+    s.l.push({ event: "state", stream: id, n: 2 });
+    await tick();
+    s.l.push({ event: "state", stream: id, n: 3 });
+    assert.deepEqual(
+      s.seen.map((f) => f["n"]),
+      [1, 2, 3],
+    );
+    assert.deepEqual(s.others, [], "never the connection's handlers'");
+    s.l.push({ event: "sync.changed", line: "ops", version: 2 });
+    assert.equal(s.others.length, 1, "events without a stream go on as before");
+    // Closed: stream.close sent, nothing more told.
+    stream.close();
+    assert.deepEqual(s.l.sent.at(-1), { op: "stream.close", params: { stream: id }, id: "2" });
+    s.l.push({ event: "state", stream: id, n: 4 });
+    assert.equal(s.seen.length, 3);
+    assert.equal(s.others.length, 1, "a closed stream's events go nowhere");
+    assert.deepEqual(s.ends, []);
+  });
+
+  // Fails if the cloud's end is not told once with its reason (also one that came before the
+  // caller had the stream, after the kept events), or the connection going does not end every
+  // open stream with offline.
+  it("ended: the cloud's reason; the connection gone: offline", async (t) => {
+    const s = streaming(t);
+    const a = s.link.openStream("status.follow", {}, s.handlers);
+    const ida = s.l.sent[0]?.id as string;
+    s.l.push({ event: "state", stream: ida, n: 1 });
+    s.l.push({ event: "end", stream: ida, reason: "released" });
+    s.reply({ id: ida, ok: true, result: {} });
+    await a;
+    await tick();
+    assert.deepEqual(
+      s.seen.map((f) => f["n"]),
+      [1],
+    );
+    assert.deepEqual(s.ends, ["released"]);
+    const b = s.link.openStream("status.follow", {}, s.handlers);
+    s.reply({ id: s.l.sent[1]?.id, ok: true, result: {} });
+    await b;
+    await tick();
+    dispatchState(s.l.p.handlers ?? [], "offline", () => {});
+    assert.deepEqual(s.ends, ["released", "offline"]);
+  });
+
+  // Fails if a refusal is not the cloud's code (or internal with cloud_code for one 4.14 does
+  // not have), or no connection is not offline; or a refused stream's events still go anywhere.
+  it("refused: the cloud's code; not connected: offline", async (t) => {
+    const s = streaming(t);
+    const a = s.link.openStream("status.follow", {}, s.handlers);
+    s.reply({ id: "1", ok: false, error: { code: "not_found", message: "no" } });
+    await assert.rejects(a, { code: "not_found" });
+    const b = s.link.openStream("status.follow", {}, s.handlers);
+    s.reply({ id: "2", ok: false, error: { code: "not_joined", message: "no" } });
+    await assert.rejects(b, { code: "internal", extra: { cloud_code: "not_joined" } });
+    s.l.push({ event: "state", stream: "1", n: 1 });
+    assert.deepEqual(s.seen, []);
+    assert.deepEqual(s.others, [], "nor to the connection's handlers");
+    // The connection goes while a stream is being opened: offline, and never ended.
+    const c = s.link.openStream("status.follow", {}, s.handlers);
+    dispatchState(s.l.p.handlers ?? [], "offline", () => {});
+    s.fail(new ConnectionLost("gone", "gone"));
+    await assert.rejects(c, { code: "offline" });
+    s.l.answer = async () => {
+      throw new ConnectionLost("gone", "not_connected");
+    };
+    await assert.rejects(s.link.openStream("status.follow", {}, s.handlers), {
+      code: "offline",
+    });
+    assert.deepEqual(s.ends, [], "never opened: never ended");
   });
 });

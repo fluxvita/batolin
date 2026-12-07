@@ -49,6 +49,8 @@ export const MAX_ITEMS = 100_000;
 export const MAX_RULES_BYTES = 1024 * 1024;
 /** The most lines pulled at the same time; the others wait their turn. */
 export const MAX_PULLING = 4;
+/** A ready hook (onReady) not done in this long is left running, and the next one called. */
+export const READY_HOOK_TIMEOUT_MS = 60_000;
 /** A refused line is tried again from this, doubling, up to the most. */
 export const RETRY_FIRST_MS = 1_000;
 export const RETRY_MAX_MS = 60_000;
@@ -68,6 +70,11 @@ export interface SyncOptions {
   log(line: string): void;
   /** After the pulls at each hello (5.10 step 3: names; MR4 adds what comes after). */
   afterPull?: () => Promise<void>;
+  /**
+   * Step 5 (5.10 sync.ready), after afterPull: true when the cloud answered it. Without it
+   * (until the relay's messages are taken, MR4), the ready hooks are not called.
+   */
+  ready?: (port: SyncPort) => Promise<boolean>;
   timers?: SyncTimers;
 }
 
@@ -106,6 +113,7 @@ export class CloudSync {
   private slots = MAX_PULLING;
   private readonly waiting: (() => void)[] = [];
   private readonly retries = new Map<string, { timer: unknown; delay: number }>();
+  private readonly readyHooks: ((port: SyncPort) => Promise<void>)[] = [];
 
   constructor(o: SyncOptions) {
     this.o = o;
@@ -133,6 +141,53 @@ export class CloudSync {
       await this.o.afterPull?.();
     } catch (err) {
       this.o.log(`cloud: after the pulls: ${(err as Error).message}`);
+    }
+    if (this.epoch !== epoch || this.o.ready === undefined) return;
+    let readied = false;
+    try {
+      readied = await this.o.ready(port);
+    } catch (err) {
+      this.o.log(`cloud: sync.ready: ${(err as Error).message}`);
+    }
+    if (readied) await this.runReadyHooks(port, epoch);
+  }
+
+  /**
+   * Hangs `hook` on step 5 (5.10 "重连之后的顺序"): after each hello, once sync.ready is
+   * answered, the hooks are called in the order hung, each after the one before is done (step
+   * 6: the queued messages sent, the seats' states reported). A connection lost stops the rest:
+   * the next hello calls them all again from the first. What a hook throws is logged and the
+   * next called. A hook not done in READY_HOOK_TIMEOUT_MS is left running and the next called,
+   * so one that never returns holds up neither the others nor the next hello. A hook still
+   * running when its connection goes finds its requests on `port` failing (offline): it is the
+   * hook's to stop then; one of the next connection may be running alongside it.
+   */
+  onReady(hook: (port: SyncPort) => Promise<void>): void {
+    this.readyHooks.push(hook);
+  }
+
+  private async runReadyHooks(port: SyncPort, epoch: number): Promise<void> {
+    for (const hook of this.readyHooks) {
+      if (this.epoch !== epoch) return;
+      let timer: unknown = null;
+      const late = new Promise<"late">((r) => {
+        timer = this.timers.setTimeout(() => r("late"), READY_HOOK_TIMEOUT_MS);
+      });
+      // Never rejects: what the hook throws is logged, also after it was left running.
+      const run = Promise.resolve()
+        .then(() => hook(port))
+        .then(
+          () => "done" as const,
+          (err: unknown) => {
+            this.o.log(`cloud: a ready hook failed: ${String(err)}`);
+            return "failed" as const;
+          },
+        );
+      const done = await Promise.race([run, late]);
+      this.timers.clearTimeout(timer);
+      if (done === "late") {
+        this.o.log(`cloud: a ready hook took over ${READY_HOOK_TIMEOUT_MS} ms; went on`);
+      }
     }
   }
 
