@@ -765,7 +765,12 @@ export class ClaudeCodeAdapter {
     try {
       const outcome = await this.startSession(event);
       if (!outcome.ok) {
-        await this.tryRequest("adapter.failed", { launch: event.launch, reason: outcome.reason });
+        await this.tryRequest("adapter.failed", {
+          launch: event.launch,
+          reason: outcome.reason,
+          // 4.14 (as of !265): the local process marks the seat failed, host_untrusted.
+          ...(outcome.untrusted ? { code: "host_untrusted" } : {}),
+        });
         return;
       }
       const push = this.pushCapabilities;
@@ -801,7 +806,10 @@ export class ClaudeCodeAdapter {
 
   private async startSession(
     event: LaunchEvent,
-  ): Promise<{ ok: true; session: HostSession; hostId: string } | { ok: false; reason: string }> {
+  ): Promise<
+    | { ok: true; session: HostSession; hostId: string }
+    | { ok: false; reason: string; untrusted?: true }
+  > {
     const deadline = this.o.now() + this.o.launchBudgetMs;
     const exe = event.start.argv[0];
     if (!exe) return { ok: false, reason: "start.argv is empty" };
@@ -850,6 +858,7 @@ export class ClaudeCodeAdapter {
     } catch (error) {
       const message = (error as Error).message;
       this.o.log(`${tag}: claude --bg failed after ${this.o.now() - began} ms: ${message}`);
+      if (hostUntrusted(message)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
       // No short id: nothing is stopped by name, which could be a person's session (4.8).
       this.o.log(`${tag}: a session named ${name} may have been left running`);
       return {
@@ -857,6 +866,7 @@ export class ClaudeCodeAdapter {
         reason: `${message}; a session named ${name} may have been left running`,
       };
     }
+    if (hostUntrusted(output)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
     const short = parseBackgroundOutput(output);
     this.o.log(
       `${tag}: claude --bg returned after ${this.o.now() - began} ms: ${
@@ -1134,4 +1144,27 @@ function accountOnly(env: Record<string, string>): HostEnv {
 /** A stable key for an account environment. */
 function envKey(hostEnv: HostEnv): string {
   return JSON.stringify(Object.entries(accountOnly(hostEnv)).sort());
+}
+
+/**
+ * Whether the host refused to start because nobody has accepted its trust prompt in the working
+ * directory yet (research §5a, §12.3: "Workspace not trusted. Run claude in <dir> once and
+ * accept the trust prompt, then retry."). batolin does not accept it for the person (4.8).
+ */
+export function hostUntrusted(output: string): boolean {
+  return /\bWorkspace not trusted\b/.test(output);
+}
+
+/** The failed launch for an untrusted directory: no session was started, so none is left. */
+function untrustedOutcome(
+  tag: string,
+  cwd: string,
+  log: (line: string) => void,
+): { ok: false; reason: string; untrusted: true } {
+  log(`${tag}: the host has not been trusted in ${cwd}; no session was started`);
+  return {
+    ok: false,
+    reason: `the host has not been trusted in ${cwd}: open it there once and accept the trust prompt`,
+    untrusted: true,
+  };
 }

@@ -69,5 +69,9 @@ test("a notice carries the code, numbers, times and kind, never path", () => {
     until: "2026-12-02T10:00:00.000Z",
     restarts: 1,
   });
+  assert.deepEqual(
+    launcherNoticeFields(launcherView({ code: "host_untrusted", cwd: "/home/alice/projects/app" })),
+    { code: "host_untrusted" },
+  );
   assert.equal(launcherNoticeFields(null), null);
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CloudSubs } from "../src/cloud/subscriptions.ts";
+import { launcherView } from "../src/launcher/view.ts";
 import type { SeatStateNotice } from "../src/local/messages.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { ok, world } from "./world.ts";
@@ -129,5 +130,34 @@ describe("onSubscriptionsChanged", () => {
     });
     ok(await dev.request("sub.add", { subject: "t.b.>" }));
     assert.deepEqual(told, ["default"], "queued");
+  });
+});
+
+describe("$sys.seat when a seat fails host_untrusted", () => {
+  // Fails if a subscriber of a seat that failed because the host was not trusted (its launcher
+  // carrying the directory) gets no notice (the directory, free text, cannot be put in one), or
+  // one with the directory in it (4.6).
+  it("the notice says host_untrusted, without the directory", async (t) => {
+    const w = await world(t, {
+      version: 1,
+      seats: [{ match: ["dev"], subscribe: { allow: ["$sys.seat.>"] } }],
+    });
+    const dev = await w.seat("dev");
+    ok(await dev.request("sub.add", { subject: "$sys.seat.tester" }));
+    const messages = w.local.messages;
+    assert.ok(messages);
+    messages.sendSeatState({
+      line: "default",
+      seat: "tester",
+      state: "failed",
+      launcher: launcherView({ code: "host_untrusted", cwd: "/home/alice/projects/app" }),
+    });
+    const d = w.store.messaging
+      .deliveriesIn("default", ["queued"])
+      .find((x) => x.seat === "dev" && x.subject === "$sys.seat.tester");
+    assert.ok(d, "the notice reached the subscriber");
+    const body = String(w.store.getMessage(d.messageId)?.body);
+    assert.match(body, /host_untrusted/);
+    assert.doesNotMatch(body, /\/home\/alice/);
   });
 });

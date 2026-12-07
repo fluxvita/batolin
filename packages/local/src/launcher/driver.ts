@@ -96,8 +96,11 @@ export interface StartedReport {
 export interface AdapterListener {
   /** 4.14 `adapter.started`. Throws when the launch cannot be bound (the identities refuse it). */
   started(report: StartedReport): { instance: string };
-  /** 4.14 `adapter.failed`. */
-  failed(report: { launch: string; reason: string }): void;
+  /**
+   * 4.14 `adapter.failed`: `reason` is for people, `code` a class of failure with a fixed syntax
+   * (as of !265), absent or unknown for an ordinary failure.
+   */
+  failed(report: { launch: string; reason: string; code?: string }): void;
   /** 4.14 `adapter.exited`. */
   exited(report: InstanceRef): void;
   /** The adapter of this kind went away: its launches with no result have failed. */
@@ -221,6 +224,16 @@ export interface LauncherOptions {
 
 const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
 
+/** The working directory in a launch's start fingerprint (startFingerprint: its third item). */
+function cwdOf(fingerprint: string): string {
+  try {
+    const cwd = (JSON.parse(fingerprint) as unknown[])[2];
+    return typeof cwd === "string" ? cwd : "";
+  } catch {
+    return "";
+  }
+}
+
 /** A reason in words, for the run log's `reason` (free text on these events, 4.14). */
 export function describeReason(r: Reason): string {
   switch (r.code) {
@@ -228,6 +241,8 @@ export function describeReason(r: Reason): string {
       return `restarted ${r.restarts} times within ${r.window_ms / 60_000} minutes`;
     case "requires_missing":
       return `required path missing: ${r.path}`;
+    case "host_untrusted":
+      return `the host has not been trusted in ${r.cwd}: open it there once and accept the trust prompt, then seat clear`;
     case "no_adapter":
       return `no ${r.kind} adapter online`;
     case "host_settings_invalid":
@@ -432,10 +447,29 @@ export class Launcher implements AdapterListener {
     return bound;
   }
 
-  failed(report: { launch: string; reason: string }): void {
+  failed(report: { launch: string; reason: string; code?: string }): void {
     const l = this.o.records.launch(report.launch);
     if (l === null || l.result !== "pending") return;
-    this.settleFailure(l, "failed", this.o.now(), `launch failed: ${report.reason}`);
+    const now = this.o.now();
+    if (report.code === "host_untrusted") {
+      // 4.14: the seat is failed until a person accepts the trust prompt and clears it; not an
+      // abnormal exit, so not counted towards the backoff.
+      const reason: Reason = { code: "host_untrusted", cwd: cwdOf(l.start) };
+      this.clearLaunchTimer(l.launch);
+      this.o.credentials.failLaunch(l.launch, "failed");
+      this.o.records.settle(l.launch, "failed", now);
+      this.o.records.updateSeat(l.line, l.seat, { failed: reason, failedAt: now });
+      this.o.record({
+        ts: new Date(now).toISOString(),
+        type: "failed",
+        line: l.line,
+        seat: l.seat,
+        reason: `launch failed: ${describeReason(reason)}`,
+      });
+      this.poke();
+      return;
+    }
+    this.settleFailure(l, "failed", now, `launch failed: ${report.reason}`);
     this.poke();
   }
 

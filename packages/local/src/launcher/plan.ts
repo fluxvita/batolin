@@ -191,6 +191,11 @@ export type Reason =
   | { code: "backoff"; until: number; restarts: number }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
+  /**
+   * The host refused to start until a person accepts its trust prompt in the working directory
+   * (4.8, 4.14 `adapter.failed` `code`): failed, not retried with the backoff.
+   */
+  | { code: "host_untrusted"; cwd: string }
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
   | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }

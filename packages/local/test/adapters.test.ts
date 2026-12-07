@@ -776,6 +776,22 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.equal(s.store.messaging.delivery(id, "dev")?.stage, "unconfirmed");
   });
 
+  // Fails if adapter.failed's code (4.14 as of !265) does not reach the launcher (host_untrusted
+  // fails the seat with it), or one of another syntax is not taken for an ordinary failure.
+  it("adapter.failed: code host_untrusted fails the seat; another syntax is ordinary", async (t) => {
+    for (const [code, failed] of [
+      ["host_untrusted", "host_untrusted"],
+      ["Host Untrusted", null],
+    ] as const) {
+      const s = await serve(t, { version: 1, seats: [DEV] });
+      const a = await s.adapter();
+      await a.event("instances");
+      const launch = await a.event("launch");
+      ok(await a.conn.request("adapter.failed", { launch: launch["launch"], reason: "no", code }));
+      assert.equal(s.store.launcher.seat("default", "dev").failed?.code ?? null, failed, code);
+    }
+  });
+
   // Fails if a started that is refused (its launch failed already) marks the seat's current
   // instance's deliveries unconfirmed on its way to not_allowed.
   it("a refused started touches nothing", async (t) => {

@@ -9,6 +9,7 @@ export type LauncherView =
   | { code: "backoff"; until: string; restarts: number }
   | { code: "too_many_restarts"; restarts: number; window_ms: number }
   | { code: "requires_missing"; path: string }
+  | { code: "host_untrusted"; cwd: string }
   | { code: "no_adapter"; kind: string }
   | { code: "host_settings_invalid"; kind: string }
   | { code: "limit_instances"; max: number }
@@ -38,6 +39,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
       return { code: "limit_starts_per_hour", max: reason.max, next_at: iso(reason.next_at) };
     case "too_many_restarts":
     case "requires_missing":
+    case "host_untrusted":
     case "no_adapter":
     case "host_settings_invalid":
     case "limit_instances":
@@ -48,9 +50,13 @@ export function launcherView(reason: Reason | null): LauncherView | null {
   }
 }
 
+/** Fields that are free text from the local configuration: never in a notice (4.6). */
+const FREE_TEXT = new Set(["path", "cwd"]);
+
 /**
  * The fields a `$sys.seat` notice may carry (4.6, 4.14): the code and its numbers, times and host
- * kind, never `path` (free text from the local configuration).
+ * kind, never `path` or `cwd` (free text from the local configuration). The state object,
+ * local.status and doctor still give them.
  */
 export function launcherNoticeFields(
   view: LauncherView | null,
@@ -58,7 +64,7 @@ export function launcherNoticeFields(
   if (view === null) return null;
   const out: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(view)) {
-    if (k !== "path" && v !== null) out[k] = v as string | number;
+    if (!FREE_TEXT.has(k) && v !== null) out[k] = v as string | number;
   }
   return out;
 }

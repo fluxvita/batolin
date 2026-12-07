@@ -108,6 +108,8 @@ class FakeHost implements Host {
   runDelayMs = 0;
   /** What `claude --bg` adds to the list; null prints no id. Appears after `appearAfter` lists. */
   nextStart: HostSession | null = null;
+  /** What `claude --bg` prints instead, when set (and adds nothing). */
+  bgOutput: string | null = null;
   appearAfter = 0;
   inbox: (o: WriteInboxOptions) => Promise<InboxResult> = async () => ({ status: "written" });
   private pending: { session: HostSession; dir: string; lists: number } | null = null;
@@ -133,6 +135,7 @@ class FakeHost implements Host {
       return `stopped ${command.args[1]}`;
     }
     if (command.args.includes("--bg")) {
+      if (this.bgOutput !== null) return this.bgOutput;
       const s = this.nextStart;
       if (!s) return "Starting background service…\n";
       this.pending = { session: s, dir: dirOf(command.env), lists: this.appearAfter };
@@ -1362,6 +1365,7 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
       String(r1.link.ops("adapter.failed").at(-1)?.params["reason"]),
       /a session named default:dev may have been left running/,
     );
+    assert.equal("code" in (r1.link.ops("adapter.failed").at(-1)?.params ?? {}), false);
     assert.equal(
       noId.commands.some((c) => c.args[0] === "stop" || c.args[0] === "rm"),
       false,
@@ -1384,6 +1388,35 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
     );
   } finally {
     await r2.done();
+  }
+});
+
+// Fails if a launch the host refuses for an untrusted directory (failing, or saying so in its
+// output) is not reported as that, with the directory, or says a session may be left running
+// (none was started), or stops anything.
+test("launch: the host not trusted in the directory", async () => {
+  const refusal =
+    "Workspace not trusted. Run claude in /home/alice/projects/app once and accept the trust prompt, then retry.";
+  for (const how of ["fails", "prints"] as const) {
+    const host = new FakeHost();
+    if (how === "fails") host.runError = new Error(`claude --bg: ${refusal}`);
+    else host.bgOutput = `${refusal}\n`;
+    const r = await rig({}, host);
+    try {
+      await r.link.emit({ event: "launch", ...LAUNCH });
+      const failed = r.link.ops("adapter.failed").at(-1)?.params;
+      assert.equal(failed?.["code"], "host_untrusted", how);
+      const reason = String(failed?.["reason"]);
+      assert.match(reason, new RegExp(`has not been trusted in ${LAUNCH.start.cwd}`), how);
+      assert.doesNotMatch(reason, /left running/, how);
+      assert.equal(
+        host.commands.some((c) => c.args[0] === "stop" || c.args[0] === "rm"),
+        false,
+        how,
+      );
+    } finally {
+      await r.done();
+    }
   }
 });
 

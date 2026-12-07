@@ -297,10 +297,17 @@ describe("batolin doctor: the cloud", () => {
     });
     assert.equal(await doctor.run(old.ctx, { values: {}, positionals: [] }), EXIT.ok);
     assert.match(old.texts[0] ?? "", /cloud: unknown \(local process too old\)/);
-    // Not joined: no cloud line asked.
+    // Not joined: the lines are still asked (the seat checks), but nothing is said about the
+    // cloud's registrations.
     const none = await run({ state: "none", origin: null, device_id: null });
     assert.equal(none.code, EXIT.ok);
-    assert.deepEqual(none.lines, [undefined]);
+    assert.deepEqual(none.lines, [undefined, "default", "ops"]);
+    assert.deepEqual(
+      ((none.out[0]?.["warnings"] ?? []) as { kind: string }[]).filter(
+        (w) => w.kind === "not_registered",
+      ),
+      [],
+    );
   });
 
   // Fails if a real local process with a cloud.json it cannot use does not make doctor say so
@@ -403,5 +410,49 @@ describe("batolin doctor: the builtin adapters", () => {
     const none = await run([]);
     assert.equal(none.code, EXIT.ok);
     assert.match(none.texts[0] ?? "", /warning: the built-in claude-code adapter is not running/);
+  });
+});
+
+describe("batolin doctor: the onboarding hints", () => {
+  // Fails if doctor does not run the seat checks on every line's state objects and the turn
+  // check on the adapters online, or makes them more than warnings.
+  it("no hook, host not trusted, turn not available: warnings", async (t) => {
+    const c = context(t, {
+      "local.status": {
+        ...BASE,
+        adapters: [
+          {
+            host: "claude-code",
+            version: "0.0.0",
+            builtin: true,
+            online_since: "2026-12-08T00:00:00.000Z",
+            unlisted: [],
+            account_env: [],
+            default_capabilities: { push: ["now"] },
+          },
+        ],
+      },
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [{ line: "default", seats: 2 }],
+      "status.get": () => [
+        {
+          line: "default",
+          seat: "orch",
+          instance: "1.1",
+          host: "claude-code",
+          open: null,
+          capabilities: { take: [] },
+        },
+        {
+          line: "default",
+          seat: "tester",
+          launcher: { code: "host_untrusted", cwd: "/home/alice/projects/app" },
+        },
+      ],
+    });
+    const code = await doctor.run(c.ctx, { values: {}, positionals: [] });
+    assert.equal(code, EXIT.ok, "warnings only");
+    const kinds = ((c.out[0]?.["warnings"] ?? []) as { kind: string }[]).map((w) => w.kind);
+    assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
   });
 });

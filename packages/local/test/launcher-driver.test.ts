@@ -1028,3 +1028,34 @@ test("a stale holder's instance: waited for, stopped (idle, or after 10 min), th
     );
   }
 });
+
+// Fails if a launch the adapter reports failed with code host_untrusted (4.14 as of !265) does
+// not fail the seat with that code and its directory, or counts towards the backoff (started
+// again later), or seat clear does not start it again; or an unknown code is not an ordinary
+// failure (in backoff, not failed).
+test("adapter.failed with code host_untrusted: failed with the directory; clear starts it", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const ev = w.adapters.last();
+  l.failed({ launch: ev.launch, reason: "not trusted", code: "host_untrusted" });
+  assert.deepEqual(w.store.launcher.seat("default", "dev").failed, {
+    code: "host_untrusted",
+    cwd: ev.start.cwd,
+  });
+  assert.match(
+    w.events().find((e) => e.type === "failed")?.reason ?? "",
+    new RegExp(`has not been trusted in ${ev.start.cwd}`),
+  );
+  const launched = w.adapters.launches.length;
+  w.clock.advance(60 * 60_000);
+  l.poke();
+  assert.equal(w.adapters.launches.length, launched, "not retried with the backoff");
+  l.clearSeat("default", "dev");
+  assert.equal(w.adapters.launches.length, launched + 1, "started again after seat clear");
+
+  const other = world(t, ONE);
+  const m = other.launcher();
+  m.failed({ launch: other.adapters.last().launch, reason: "x", code: "some_new_code" });
+  assert.equal(other.store.launcher.seat("default", "dev").failed, null);
+  assert.equal(m.reason("default", "dev")?.code, "backoff");
+});

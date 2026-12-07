@@ -673,8 +673,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const p = ctx.request.frame;
     const launch = text(p["launch"], "launch");
     const reason = text(p["reason"], "reason");
+    // A class of failure (4.14, as of !265): a fixed syntax; another value, or none, is an
+    // ordinary failure.
+    const code =
+      typeof p["code"] === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(p["code"]) ? p["code"] : null;
     this.checkKind(launch, adapterHost(ctx.caller));
-    this.requireLauncher().failed({ launch, reason });
+    this.requireLauncher().failed({ launch, reason, ...(code === null ? {} : { code }) });
     this.launchEnv.delete(launch);
     return null;
   }

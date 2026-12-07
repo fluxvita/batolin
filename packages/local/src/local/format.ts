@@ -466,7 +466,7 @@ export type Notice =
   | { kind: "limited"; seat: string; id: string; seats: string[] }
   /**
    * The state of a seat changed (`$sys.seat.<seat>`, 4.7): the body is one line, with the
-   * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path`).
+   * launcher's code and its numbers, times and host kind (launcherNoticeFields: never `path` or `cwd`).
    */
   | {
       kind: "seat_state";

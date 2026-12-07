@@ -32,6 +32,8 @@ interface OnlineAdapter {
   /** The environments of `scan` its last adapter.sessions did not list. */
   unlisted: Record<string, string>[];
   account_env: string[];
+  /** What it declared it can do by default (4.14); null from an older local process. */
+  default_capabilities: { push: string[] } | null;
 }
 
 /** A warning: it does not change the exit code (4.13: only errors do). */
@@ -42,7 +44,10 @@ interface Warning {
     | "account_env_cleared"
     | "resident_env"
     | "not_registered"
-    | "remote_follow_limit";
+    | "remote_follow_limit"
+    | "turn_unavailable"
+    | "no_hook"
+    | "host_untrusted";
   /** The host kind, or for not_registered the line. */
   host: string;
   message: string;
@@ -151,11 +156,58 @@ function shown(text: string): string {
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
 
-/** A state object's launcher account, as doctor reads it (4.14). */
+/** A state object, with the fields doctor reads (4.14). */
 interface SeatObject {
   line: string;
   seat: string;
-  launcher?: { code?: string; last_error?: string | null } | null;
+  instance?: string | null;
+  host?: string | null;
+  open?: unknown;
+  capabilities?: { take?: string[] } | null;
+  launcher?: { code?: string; last_error?: string | null; cwd?: string } | null;
+}
+
+/**
+ * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
+ * was taken for a seat (an instance with a host session and no `open`) whose hook has never
+ * reported (`take` empty); a seat failed because the host was not trusted in its directory.
+ */
+export function seatChecks(objects: readonly SeatObject[]): Warning[] {
+  const found: Warning[] = [];
+  for (const o of objects) {
+    const where = `seat ${o.seat} on line ${o.line}`;
+    const take = o.capabilities?.take ?? [];
+    if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+      found.push({
+        kind: "no_hook",
+        host: o.host,
+        message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
+      });
+    }
+    if (o.launcher?.code === "host_untrusted") {
+      const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
+      found.push({
+        kind: "host_untrusted",
+        host: o.line,
+        message: `${where} failed: the host has not been trusted in ${dir}; open the host there once and accept the trust prompt, then run batolin seat clear ${o.seat} --line ${o.line}`,
+      });
+    }
+  }
+  return found;
+}
+
+/**
+ * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
+ * in the table of versions `later` was probed on): a warning, with the probe to run.
+ */
+export function turnChecks(adapters: readonly OnlineAdapter[]): Warning[] {
+  return adapters
+    .filter((a) => a.default_capabilities !== null && !a.default_capabilities.push.includes("turn"))
+    .map((a) => ({
+      kind: "turn_unavailable" as const,
+      host: a.host,
+      message: `turn is not available with this ${a.host} version (it was not probed): messages delivered at the end of a turn fall back to the start of the next one (with the hook) or interrupt; run batolin doctor --probe to probe it`,
+    }));
 }
 
 /**
@@ -269,23 +321,27 @@ export const doctor: Command = {
       });
     }
 
-    // The cloud (4.13): the connection's state, the device's clock, and the declared seats on
-    // lines on the cloud that could not be registered (each line's state objects).
+    // turn not available on the host's version (4.11).
+    warnings.push(...turnChecks(adapters));
+
+    // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
+    // lines on the cloud the declared seats that could not be registered (4.13).
     const cloud = (local as { cloud?: CloudStatus }).cloud;
     const cloudFound = cloudChecks(cloud);
-    if (cloud !== undefined && cloud.state !== "none") {
-      const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
-      for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
-        const there = await ctx.connect({ line });
-        for (const o of (await there.request("status.get")) as SeatObject[]) {
-          const l = o.launcher;
-          if (l?.code !== "not_registered" || l.last_error == null) continue;
-          warnings.push({
-            kind: "not_registered",
-            host: line,
-            message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
-          });
-        }
+    const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+    for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+      const there = await ctx.connect({ line });
+      const objects = (await there.request("status.get")) as SeatObject[];
+      warnings.push(...seatChecks(objects));
+      if (cloud === undefined || cloud.state === "none") continue;
+      for (const o of objects) {
+        const l = o.launcher;
+        if (l?.code !== "not_registered" || l.last_error == null) continue;
+        warnings.push({
+          kind: "not_registered",
+          host: line,
+          message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
+        });
       }
     }
 

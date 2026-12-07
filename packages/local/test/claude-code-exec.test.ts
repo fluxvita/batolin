@@ -53,7 +53,8 @@ test("execNoInherit: execFile's results", async () => {
 const EXEC = fileURLToPath(new URL("../src/adapters/claude-code/exec.ts", import.meta.url));
 
 // Fails if a host command run by a process holding a unix socket on fd 3 (the builtin adapter's
-// inherited connection) gets that socket. Linux only: there libuv starts children with fork and
+// inherited connection) does not get /dev/null there instead (whether or not the platform would
+// hand fd 3 on by itself). Linux only: there libuv starts children with fork and
 // dup2, which hands fd 3 on; macOS's posix_spawn does not. The script first checks fd 3 is a
 // socket in the process that runs the command, and reports what plain execFile hands on too.
 test("a host command does not inherit the connection on fd 3", {
@@ -82,5 +83,6 @@ test("a host command does not inherit the connection on fd 3", {
   const r = JSON.parse(out) as { own: string; plain: string; ours: string };
   console.log(`fd 3: in the adapter ${r.own}; plain execFile ${r.plain}; execNoInherit ${r.ours}`);
   assert.match(r.own, /^socket:/, "the setup: fd 3 is a socket where the command is run");
-  assert.doesNotMatch(r.ours, /^socket:/);
+  // Bound to /dev/null whether or not this platform would hand fd 3 on by itself.
+  assert.equal(r.ours, "/dev/null");
 });
