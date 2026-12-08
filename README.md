@@ -96,7 +96,7 @@ Requires Node.js 24 or later and pnpm (the version is pinned in `package.json`).
 
 ```sh
 pnpm install
-pnpm cli:install          # writes ~/.local/bin/batolin; --bin-dir <directory> to put it elsewhere
+pnpm cli:install          # writes ~/.local/bin/batolin and btl; --bin-dir <directory> to put them elsewhere
 ```
 
 The `batolin` it writes is a small script that runs this checkout's command line with the Node.js you installed it with. It works the same from a terminal and from a Claude Code session. If the directory is not on your `PATH`, the install says which line to add to your shell's configuration; it does not change that configuration itself.
@@ -114,7 +114,7 @@ batolin local stop        # the running local process keeps its old code until s
 
 ```sh
 batolin local stop
-pnpm cli:uninstall        # removes only the batolin that cli:install wrote; --bin-dir as above
+pnpm cli:uninstall        # removes only the batolin and btl that cli:install wrote; --bin-dir as above
 ```
 
 Your data directory (`~/.batolin`) is left as it is. Why it is done this way: [`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md).

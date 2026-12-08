@@ -96,7 +96,7 @@ npm uninstall --global @fluxvita/batolin
 
 ```sh
 pnpm install
-pnpm cli:install          # 写入 ~/.local/bin/batolin；要放别处用 --bin-dir <目录>
+pnpm cli:install          # 写入 ~/.local/bin/batolin 和 btl；要放别处用 --bin-dir <目录>
 ```
 
 装出来的 `batolin` 是一个小脚本，用你安装时的那个 Node.js 跑这个 checkout 里的命令行。在终端里和在 Claude Code 会话里都能用。这个目录不在你的 `PATH` 上时，安装会告诉你在 shell 配置里加哪一行；它不会自己改你的配置。
@@ -114,7 +114,7 @@ batolin local stop        # 正在跑的本机进程停下之前，用的还是�
 
 ```sh
 batolin local stop
-pnpm cli:uninstall        # 只删 cli:install 写的那个 batolin；--bin-dir 同上
+pnpm cli:uninstall        # 只删 cli:install 写的 batolin 和 btl；--bin-dir 同上
 ```
 
 数据目录（`~/.batolin`）原样保留。为什么这样做：[`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md)。

@@ -54,6 +54,11 @@ test("install: the shim in ~/.local/bin, runnable, with the PATH hint", (t) => {
   assert.match(r.stdout, /is not on your PATH/);
   assert.ok(r.stdout.includes(`export PATH='${s.bin}':"$PATH"`));
   assert.match(r.stdout, /batolin local stop/, "the upgrade note");
+  // btl, the short name: the same shim beside it.
+  const short = join(s.bin, "btl");
+  assert.equal(statSync(short).mode & 0o777, 0o755);
+  assert.equal(readFileSync(short, "utf8"), text);
+  assert.ok(r.stdout.includes(`installed ${short}, the short name`));
   // Run by sh as any caller would, with nothing but the system directories on PATH.
   const help = spawnSync(shim, ["help"], {
     encoding: "utf8",
@@ -76,6 +81,41 @@ test("install: on PATH, no hint; another batolin first on PATH, said", (t) => {
   const shadowed = s.run("cli-install.ts", [], s.path(other, s.bin));
   assert.equal(shadowed.status, 0, shadowed.stderr);
   assert.ok(shadowed.stdout.includes(`Another batolin comes first on your PATH: ${other}`));
+  // Another btl first on PATH (another program's command of that name): said, batolin unaffected.
+  rmSync(join(other, "batolin"));
+  writeFileSync(join(other, "btl"), "#!/bin/sh\n", { mode: 0o755 });
+  const shortShadowed = s.run("cli-install.ts", [], s.path(other, s.bin));
+  assert.equal(shortShadowed.status, 0, shortShadowed.stderr);
+  assert.ok(shortShadowed.stdout.includes(`Another btl comes first on your PATH: ${other}`));
+  assert.doesNotMatch(shortShadowed.stdout, /Another batolin/);
+});
+
+// Fails if a btl this script did not write is replaced or removed, or stops batolin being
+// installed or removed, or is not said.
+test("someone else's btl: left as it is and said; batolin installed and removed", (t) => {
+  const s = sandbox(t);
+  mkdirSync(s.bin, { recursive: true });
+  const short = join(s.bin, "btl");
+  writeFileSync(short, "#!/bin/sh\necho theirs\n", { mode: 0o755 });
+  const r = s.run("cli-install.ts");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes(`${short} exists and was not written by this script`));
+  assert.match(r.stdout, /btl, the short name, is not installed \(batolin is\)/);
+  assert.equal(readFileSync(short, "utf8"), "#!/bin/sh\necho theirs\n");
+  assert.ok(readFileSync(join(s.bin, "batolin"), "utf8").split("\n").includes(MARKER));
+  const u = s.run("cli-uninstall.ts");
+  assert.equal(u.status, 0, u.stderr);
+  assert.ok(u.stdout.includes(`${short} was not written by this script`));
+  assert.equal(existsSync(join(s.bin, "batolin")), false);
+  assert.equal(readFileSync(short, "utf8"), "#!/bin/sh\necho theirs\n");
+  // A link to a shim of ours is not ours either.
+  rmSync(short);
+  const real = join(s.home, "real");
+  assert.equal(s.run("cli-install.ts", ["--bin-dir", real]).status, 0);
+  symlinkSync(join(real, "btl"), short);
+  assert.equal(s.run("cli-install.ts").status, 0);
+  assert.equal(s.run("cli-uninstall.ts").status, 0);
+  assert.ok(existsSync(short));
 });
 
 // Fails if installing again does not replace the shim in place (the same content, said so), or
@@ -105,6 +145,7 @@ test("someone else's batolin: neither replaced nor removed", (t) => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /was not written by this script/);
   assert.equal(readFileSync(target, "utf8"), "#!/bin/sh\necho mine\n");
+  assert.equal(existsSync(join(s.bin, "btl")), false, "nothing written when batolin is not ours");
   const u = s.run("cli-uninstall.ts");
   assert.equal(u.status, 1);
   assert.equal(readFileSync(target, "utf8"), "#!/bin/sh\necho mine\n");
@@ -125,6 +166,13 @@ test("uninstall: ours removed; none, nothing to do", (t) => {
   const u = s.run("cli-uninstall.ts");
   assert.equal(u.status, 0, u.stderr);
   assert.equal(existsSync(join(s.bin, "batolin")), false);
+  assert.equal(existsSync(join(s.bin, "btl")), false);
+  // A btl of ours left alone (batolin removed by hand): still removed.
+  assert.equal(s.run("cli-install.ts").status, 0);
+  rmSync(join(s.bin, "batolin"));
+  const leftover = s.run("cli-uninstall.ts");
+  assert.equal(leftover.status, 0, leftover.stderr);
+  assert.equal(existsSync(join(s.bin, "btl")), false);
   const again = s.run("cli-uninstall.ts");
   assert.equal(again.status, 0);
   assert.match(again.stdout, /nothing to remove/);
