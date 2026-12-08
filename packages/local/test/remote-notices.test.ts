@@ -474,3 +474,76 @@ describe("RemoteSeatNotices: watchers of a whole-line status.follow (4.14, 5.10)
     assert.equal(r.follows.at(-1)?.stopped, true, "neither wants w-2: stopped");
   });
 });
+
+describe("RemoteSeatNotices: watchers, after review", () => {
+  /** Notices over `count` remote seats r-NN, whose follows the test settles by hand. */
+  function manual(count: number) {
+    const names = [nm("w-1", ME)];
+    for (let i = 0; i < count; i++) names.push(nm(`r-${String(i).padStart(2, "0")}`, OTHER));
+    const opens: {
+      seat: string;
+      l: RemoteListener;
+      resolve: (stop: () => void) => void;
+      reject: (e: Error) => void;
+    }[] = [];
+    const n = new RemoteSeatNotices({
+      lines: { joined: () => ["ops"], get: () => ({ names }) },
+      deviceId: () => ME,
+      subscriptions: () => [],
+      follow: (_line, seat, l) =>
+        new Promise((resolve, reject) => opens.push({ seat, l, resolve, reject })),
+      log: () => {},
+    });
+    return { n, names, opens };
+  }
+  const counting = () => {
+    const seen: string[] = [];
+    return {
+      seen,
+      w: {
+        state: (o: RemoteSeatStatus) => seen.push(o.state),
+        unknown: () => seen.push("unknown"),
+      },
+    };
+  };
+
+  // Fails if a remote seat over the budget is told unknown more than once when watched, or a
+  // slot freed by a released stream is not given at once to the one left out (5.10).
+  it("over the budget: unknown once; a released stream's slot taken at once", async () => {
+    const m = manual(MAX_NOTICE_STREAMS + 1);
+    for (let i = 0; i < MAX_NOTICE_STREAMS; i++) {
+      m.n.watch("ops", `r-${String(i).padStart(2, "0")}`, counting().w);
+    }
+    const last = counting();
+    m.n.watch("ops", `r-${MAX_NOTICE_STREAMS}`, last.w);
+    assert.deepEqual(last.seen, ["unknown"], "told once");
+    assert.equal(m.opens.length, MAX_NOTICE_STREAMS);
+    for (const o of m.opens) o.resolve(() => {});
+    await tick();
+    // r-00 released: gone from the cache, its stream ended (its watcher not stopped yet).
+    m.names.splice(1, 1);
+    m.opens[0]?.l.end("released");
+    await tick();
+    assert.equal(m.opens.at(-1)?.seat, `r-${MAX_NOTICE_STREAMS}`, "followed once a slot freed");
+    assert.deepEqual(m.n.dropped(), []);
+  });
+
+  // Fails if a follow dropped and started again (unwatched, watched again) is held back by the
+  // first open's late refusal: its new watcher told unknown, its backoff counted.
+  it("a late refusal of a follow already dropped: ignored", async () => {
+    const m = manual(1);
+    const first = counting();
+    const stop = m.n.watch("ops", "r-00", first.w);
+    stop();
+    const again = counting();
+    m.n.watch("ops", "r-00", again.w);
+    assert.equal(m.opens.length, 2);
+    m.opens[0]?.reject(new ProtocolError("limit_reached", "full"));
+    await tick();
+    assert.deepEqual(again.seen, [], "nothing for the new watcher");
+    m.opens[1]?.resolve(() => {});
+    await tick();
+    m.opens[1]?.l.state({ state: "idle" } as RemoteSeatStatus);
+    assert.deepEqual(again.seen, ["idle"]);
+  });
+});

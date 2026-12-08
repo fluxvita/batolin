@@ -116,9 +116,11 @@ export class RemoteSeatNotices {
       this.watchers.set(key, set);
     }
     set.add(w);
+    const wasLeft = this.isLeft(key);
     this.reconcile();
-    // Not followed (over the budget, or refused for now): it says so at once.
-    if (!this.followed.has(key)) this.tellUnknown(key, w);
+    // Not followed (over the budget, or refused for now): it says so at once, unless reconcile
+    // just did (newly left out by the cap).
+    if (!this.followed.has(key) && !(this.isLeft(key) && !wasLeft)) this.tellUnknown(key, w);
     let watching = true;
     return () => {
       if (!watching) return;
@@ -149,10 +151,15 @@ export class RemoteSeatNotices {
         }
       }
     }
+    // Watched: while the cache still has it as another device's seat (released, its slot is
+    // another's even before its watcher stops).
     for (const key of this.watchers.keys()) {
       if (seen.has(key)) continue;
       const [line, seat] = key.split("\u0000") as [string, string];
-      out.push({ line, seat });
+      const names = this.o.lines.get(line)?.names ?? [];
+      if (names.some((n) => n.kind === "seat" && n.name === seat && n.device !== me)) {
+        out.push({ line, seat });
+      }
     }
     return out;
   }
@@ -202,6 +209,11 @@ export class RemoteSeatNotices {
       const key = keyOf(l.line, l.seat);
       if (!wasLeft.has(key)) for (const w of this.watchers.get(key) ?? []) this.tellUnknown(key, w);
     }
+  }
+
+  /** Whether the cap left `key` out at the last reconcile. */
+  private isLeft(key: string): boolean {
+    return this.left.some((l) => keyOf(l.line, l.seat) === key);
   }
 
   /** Tells one watcher its seat is not followed now. */
@@ -266,6 +278,8 @@ export class RemoteSeatNotices {
           else f.stop = stop;
         },
         (err: Error) => {
+          // Dropped meanwhile and followed again since (or not at all): this one is past.
+          if (f.dropped && this.followed.get(key) !== f) return;
           // Offline or refused: tried again after a backoff, or at the next step 6.
           if (this.followed.get(key) === f) this.followed.delete(key);
           f.dropped = true;
@@ -303,6 +317,9 @@ export class RemoteSeatNotices {
     this.tellWatchers(key, (w) => w.unknown());
     // Released, or left the line: nothing of it is kept. Offline: kept, to tell only changes.
     if (reason !== "offline") this.told.delete(key);
+    // Its slot is free: one left out by the cap is followed now (5.10). Not when offline: then
+    // every stream ends, none can open, and step 6 follows again (ready).
+    if (reason !== "offline") queueMicrotask(() => this.reconcile());
   }
 
   private drop(key: string, f: Followed): void {

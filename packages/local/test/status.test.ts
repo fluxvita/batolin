@@ -19,6 +19,7 @@ import {
   STATUS_HISTORY_MAX,
   STATUS_HISTORY_MS,
   Status,
+  type StatusOptions,
 } from "../src/local/status.ts";
 import type { Store } from "../src/local/store/store.ts";
 import {
@@ -358,7 +359,7 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
   });
 
   /** A Status whose declared seats the test sets, and a whole-line follow on a fake stream. */
-  async function lineFollow(t: TestContext) {
+  async function lineFollow(t: TestContext, remote?: StatusOptions["remote"]) {
     const w = await world(t, { version: 1, sources: GH });
     let declared: string[] = [];
     const status = new Status({
@@ -369,6 +370,7 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
       launcher: () => null,
       declared: () => declared,
       declaredLines: () => ["default"],
+      ...(remote === undefined ? {} : { remote }),
     });
     t.after(() => status.stop());
     const sent: { event: string; fields: Record<string, unknown> }[] = [];
@@ -487,6 +489,41 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
       [],
       "closed after",
     );
+  });
+
+  // Fails if, after lost, the names of other devices (a line on the cloud) are not sent again
+  // with the rest before synced: a remote seat its latest state, a remote source unknown.
+  it("after lost, the other devices' names sent again too", async (t) => {
+    const unwatched: string[] = [];
+    const f = await lineFollow(t, {
+      isRemote: () => false,
+      get: async () => null,
+      follow: async () => () => {},
+      wait: async () => null,
+      names: () => [
+        { kind: "seat", name: "w-2", holder: 1 },
+        { kind: "source", name: "gh-2", holder: 1 },
+      ],
+      watch: (_line, seat) => () => unwatched.push(seat),
+      latest: (line, seat) => ({ line, seat, state: "working" }),
+    });
+    await f.w.seat("bot");
+    await f.open();
+    const state = (seat: string) =>
+      (
+        f.sent.find(
+          (e) =>
+            e.event === "state" && (e.fields["status"] as Record<string, unknown>)["seat"] === seat,
+        )?.fields["status"] as Record<string, unknown>
+      )?.["state"];
+    assert.deepEqual(f.seen(), ["state:bot", "state:w-2", "state:gh-2", "synced"]);
+    assert.deepEqual([state("w-2"), state("gh-2")], ["working", "unknown"]);
+    f.sent.length = 0;
+    f.lose();
+    await until(() => f.seen().includes("synced"));
+    assert.deepEqual(f.seen(), ["state:bot", "state:w-2", "state:gh-2", "synced"]);
+    f.close();
+    assert.deepEqual(unwatched, ["w-2"], "closed: the remote seat no longer watched");
   });
 
   // Fails if a seat unregistered and registered again before the names are looked at is taken

@@ -346,3 +346,22 @@ it("status.follow of a whole line: over the internal budget, unknown and listed"
   assert.deepEqual(s.streams.at(-1)?.params, { line: "ops", seat: `r-${MAX_NOTICE_STREAMS}` });
   assert.deepEqual(s.notices.dropped(), []);
 });
+
+// Fails if closing a whole-line follow leaves its remote seats watched: their cloud streams open,
+// counted among the internal ones (the close must stop watching each).
+it("status.follow of a whole line closed: its remote streams closed", async (t) => {
+  const s = await setupWhole(t);
+  const opened = await s.op.request("status.follow", {});
+  const id = opened["id"];
+  await s.op.next((f) => f["stream"] === id && f["event"] === "synced");
+  for (let i = 0; i < 100 && s.streams.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.notices.following, 2);
+  assert.equal((await s.op.request("stream.close", { stream: id }))["ok"], true);
+  for (let i = 0; i < 100 && s.notices.following > 0; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.equal(s.notices.following, 0);
+  assert.ok(
+    s.streams.every((x) => x.closed),
+    "every remote stream closed",
+  );
+});

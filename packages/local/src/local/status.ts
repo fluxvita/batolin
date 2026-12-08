@@ -366,6 +366,12 @@ export class Status {
 
   stop(): void {
     this.stopped = true;
+    // Their remote seats unwatched now, while the store is open: the connections close later,
+    // after it (LocalProcess.stop), and an unwatch then would read the closed cache.
+    for (const f of this.lineFollows) {
+      for (const r of f.remote.values()) r.unwatch?.();
+      f.remote.clear();
+    }
     this.lineFollows.clear();
     for (const u of this.unsubscribe.splice(0)) u();
     for (const k of this.known.values()) for (const w of [...k.waiters]) w();
