@@ -95,7 +95,7 @@ function nodeBoundHint(entry: string): string | null {
 
 /** Why there are no hooks to give: no batolin entry on PATH. */
 const NO_ENTRY =
-  "there is no batolin on PATH: run pnpm cli:install in the checkout first (or put its directory on PATH)";
+  "there is no batolin on PATH: install it with npm install --global @fluxvita/batolin@next (or, from a checkout, pnpm install && pnpm cli:install), or put its directory on PATH";
 
 /**
  * The hook program's argv (the entry, then `hook claude-code`) and the assignments before it:
