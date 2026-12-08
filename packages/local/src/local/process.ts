@@ -31,7 +31,7 @@ import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
-import { adminHandlers } from "./admin.ts";
+import { adminHandlers, configuredAccounts } from "./admin.ts";
 import {
   BUILTIN_BACKOFF,
   BUILTIN_HOSTS,
@@ -488,6 +488,7 @@ export class LocalProcess {
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
+              configured_accounts: configuredAccounts(extra.config?.view().config ?? null),
               session_only_env: [
                 ...SESSION_VARIABLES.map((name) => ({
                   host: SESSION_VARIABLES_HOST,

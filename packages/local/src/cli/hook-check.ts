@@ -1,10 +1,12 @@
-// `batolin doctor`'s look at the hooks installed in a person's Claude Code settings file (4.13
-// as of !268): a hook fails silently, so one whose program is gone (its Node.js upgraded away,
-// its checkout moved, its entry removed) would go unnoticed. Read only.
+// `batolin doctor`'s look at the hooks in a person's Claude Code settings files (4.13), one
+// configuration directory at a time: hooks missing, and hooks whose program is gone (its Node.js
+// upgraded away, its checkout moved, its entry removed), which would go unnoticed since a hook
+// fails silently. Read only.
 
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { HOOK_SUBCOMMAND } from "../adapters/claude-code/hook/command.ts";
+import { HOOK_EVENTS } from "../adapters/claude-code/launch.ts";
 import { isBatolinHook } from "../adapters/claude-code/user-settings.ts";
 
 /**
@@ -152,29 +154,44 @@ export function boundToNode(command: string): boolean {
 }
 
 export interface HookWarning {
-  kind: "hook_broken" | "hook_node_bound";
+  kind: "hook_missing" | "hook_broken" | "hook_node_bound";
   message: string;
 }
 
 /**
- * The warnings about batolin's hooks in `file` (a settings file; none when it is not there or
- * has no batolin hooks): one per distinct problem, naming its events.
+ * The warnings about batolin's hooks in the configuration directory `dir` (none when it is not
+ * there): the events its settings.json has no batolin hook for, then one per distinct problem
+ * of those it has, naming their events.
  */
-export function hookChecks(file: string, path: string): HookWarning[] {
-  let text: string;
+export function hookChecks(dir: string, path: string): HookWarning[] {
   try {
-    text = readFileSync(file, "utf8");
+    if (!statSync(dir).isDirectory()) return [];
   } catch {
     return [];
   }
+  const file = join(dir, "settings.json");
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    // No settings file (or none readable): no hooks in it.
+  }
+  const installed = installedHooks(text);
+  const missing = HOOK_EVENTS.filter((e) => !installed.some((h) => h.event === e));
+  const found: HookWarning[] = [];
+  if (missing.length > 0) {
+    found.push({
+      kind: "hook_missing",
+      message: `batolin's hook for ${missing.join(", ")} is not in ${file}: sessions you open with this account get no hint at their start and take no messages at the start of a turn; run batolin hook install`,
+    });
+  }
   const problems = new Map<string, string[]>();
   const bound: string[] = [];
-  for (const { event, command } of installedHooks(text)) {
+  for (const { event, command } of installed) {
     const problem = commandProblem(command, path);
     if (problem !== null) problems.set(problem, [...(problems.get(problem) ?? []), event]);
     else if (boundToNode(command)) bound.push(event);
   }
-  const found: HookWarning[] = [];
   for (const [problem, events] of problems) {
     found.push({
       kind: "hook_broken",
