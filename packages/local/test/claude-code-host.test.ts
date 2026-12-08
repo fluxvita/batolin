@@ -250,6 +250,99 @@ test("parseSessionList skips unaddressable entries and rejects a non-array", () 
   assert.throws(() => parseSessionList("not json"));
 });
 
+// A session batolin started, as the host listed it twice in a walkthrough: one entry with only
+// `state`, the other with only `status` (session id, pid and cwd made up).
+const TWICE_LISTED = [
+  {
+    sessionId: "5e55a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    pid: 41001,
+    cwd: "/home/alice/projects/app",
+    id: "5e55a0b1",
+    name: "default:m1t-tester",
+    kind: "background",
+    status: null,
+    state: "done",
+    waitingFor: null,
+  },
+  {
+    sessionId: "5e55a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    pid: 41001,
+    cwd: "/home/alice/projects/app",
+    id: "5e55a0b1",
+    name: "default:m1t-tester",
+    kind: "background",
+    status: "idle",
+    state: null,
+    waitingFor: null,
+  },
+];
+
+test("parseSessionList merges a session listed twice into one with both halves", () => {
+  for (const list of [TWICE_LISTED, [...TWICE_LISTED].reverse()]) {
+    const sessions = parseSessionList(JSON.stringify(list));
+    assert.equal(sessions.length, 1);
+    assert.deepEqual(toAdapterSessions(sessions), [
+      {
+        session_id: "5e55a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b",
+        pid: 41001,
+        name: "default:m1t-tester",
+        status: "idle",
+        state: "done",
+        host_id: "5e55a0b1",
+      },
+    ]);
+    assert.equal(sessions[0]?.kind, "background");
+    assert.equal(sessions[0]?.waitingFor, null);
+  }
+});
+
+test("parseSessionList: on a conflict the first entry wins; another pid stays apart", () => {
+  const id = "5e55a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
+  const conflict = JSON.stringify([
+    { sessionId: id, pid: 41001, status: "busy", state: null },
+    { sessionId: id, pid: 41001, status: "idle", state: "working" },
+  ]);
+  assert.deepEqual(
+    parseSessionList(conflict).map((s) => [s.status, s.state]),
+    [["busy", "working"]],
+  );
+  // The same session id under two pids: two processes, neither filled from the other.
+  const twoPids = JSON.stringify([
+    { sessionId: id, pid: 41001, status: null, state: "done" },
+    { sessionId: id, pid: 41002, status: "idle", state: null },
+  ]);
+  assert.deepEqual(
+    parseSessionList(twoPids).map((s) => [s.pid, s.status, s.state]),
+    [
+      [41001, null, "done"],
+      [41002, "idle", null],
+    ],
+  );
+});
+
+test("parseSessionList joins an entry without a pid only to a single pid of its id", () => {
+  const id = "5e55a0b1-2c3d-4e5f-8a9b-0c1d2e3f4a5b";
+  // Listed before the entry with the pid: joined all the same.
+  const joined = JSON.stringify([
+    { sessionId: id, status: "idle", state: null },
+    { sessionId: id, pid: 41001, status: null, state: "done" },
+  ]);
+  assert.deepEqual(
+    parseSessionList(joined).map((s) => [s.pid, s.status, s.state]),
+    [[41001, "idle", "done"]],
+  );
+  // Two pids for the id: which one it belongs to is unknown, so it is skipped.
+  const ambiguous = JSON.stringify([
+    { sessionId: id, pid: 41001, status: null, state: "done" },
+    { sessionId: id, pid: 41002, status: null, state: "done" },
+    { sessionId: id, status: "idle" },
+  ]);
+  assert.deepEqual(
+    parseSessionList(ambiguous).map((s) => s.status),
+    [null, null],
+  );
+});
+
 test("encodeInboxLine: now has no priority, turn has later, no sender address", () => {
   const now = encodeInboxLine("now", "hello\nworld", true);
   assert.ok(now.ok);
