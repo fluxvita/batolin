@@ -69,7 +69,7 @@ agentline 本身在第 1 步做完之前继续用（README §2），之后冻结
 
 第 1 步的第一件事是在 Node 24 和 26 上核实 `node:sqlite` 可用、落盘语义符合「接受即落盘」。不符合就退回 agentline 的追加日志，在这里补记。
 
-核实的结果（!3）：Node 24.22.3 与 26.13.1（SQLite 3.54.1）上，写入后 `run()` 一返回就被 SIGKILL，各 200 次没有丢失；Node 24 上打开数据库没有实验性提示。SIGKILL 只证明写入已经离开了进程；断电后还在不在，靠的是 SQLite 的 fsync，而 macOS 上的 `fsync` 不刷硬盘的缓存，所以 macOS 上另开 `PRAGMA fullfsync` 和 `checkpoint_fullfsync`。实测的代价（macOS，arm64，一条 512 字节的消息一次提交）：开着时每次接受中位数约 4 毫秒、关掉时约 0.08 毫秒，即单个本机进程每秒约 250 次接受，对会话之间的消息足够。
+核实的结果：Node 24.22.3 与 26.13.1（SQLite 3.54.1）上，写入后 `run()` 一返回就被 SIGKILL，各 200 次没有丢失；Node 24 上打开数据库没有实验性提示。SIGKILL 只证明写入已经离开了进程；断电后还在不在，靠的是 SQLite 的 fsync，而 macOS 上的 `fsync` 不刷硬盘的缓存，所以 macOS 上另开 `PRAGMA fullfsync` 和 `checkpoint_fullfsync`。实测的代价（macOS，arm64，一条 512 字节的消息一次提交）：开着时每次接受中位数约 4 毫秒、关掉时约 0.08 毫秒，即单个本机进程每秒约 250 次接受，对会话之间的消息足够。
 
 库文件是数据目录里的 `local.db`。打开后读回 `journal_mode`、`synchronous`、`fullfsync` 等设置，和设的不一样就拒绝启动；表结构按 `PRAGMA user_version` 逐个迁移，库的版本比代码新（由更新的 batolin 写过）时拒绝启动，不降级。
 
