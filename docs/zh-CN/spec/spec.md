@@ -2,7 +2,7 @@
 
 > 状态：讨论稿，尚未定稿。标「初值」的数字是起点，要靠实测调整。图里的名字都是示例。
 > 章节编号在几个文件之间是连续的：§1–§8 在 `spec/spec.md`，§9 在 `process/decisions/0001-initial-design.md`，§10–§12 在 `process/open-questions.md`，§13 在 `process/walkthroughs/initial.md`。「实测记录」指 `research/claude-code-probes.md`。路径都相对 `docs/zh-CN/`。
-> 第一版只做其中一部分，见 `process/v1-scope.md`。规格写的是设计，不表示都已经实现：现在实现到哪一步，见 `v1-scope.md` §4 的「现状」。联网层（第 5 章）和多人层（第 6 章）还没有可以使用的版本。
+> 第一版只做其中一部分，见 `process/v1-scope.md`。规格写的是设计，不表示都已经实现：现在实现到哪一步，见 `v1-scope.md` §4 步骤表的「现状」列。联网层（第 5 章）和多人层（第 6 章）还没有可以使用的版本。
 
 ## 1. 定位
 
