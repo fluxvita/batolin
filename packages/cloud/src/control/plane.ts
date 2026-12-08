@@ -10,11 +10,13 @@
 // The checks done here for a device (taking part in the line, owning a name, the rules) are
 // boundaries (section 8): a compromised device is held by them.
 
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { type Capabilities, parseCapabilities } from "@fluxvita/batolin/src/protocol/hello.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
+  boundDevice,
   maySubscribeByRules,
   nameListed,
   type Rules,
@@ -43,6 +45,8 @@ export interface ConfirmedOps {
 export interface Caller {
   device: string;
   user: string;
+  /** The rules file versions it reads (5.10 hello `rules_versions`); not given: [1]. */
+  rulesVersions?: readonly number[];
 }
 
 export type NameKind = "seat" | "source";
@@ -173,12 +177,14 @@ export interface ControlPlaneOptions {
 
 /**
  * One part of a line's snapshot in a sync.pull page (5.10). A line that does not fit in one
- * page goes on in the next ones, in order, with the same line and version: `retention_days`
- * and `rules` only in its first part; the device appends `names` and `subscriptions`.
+ * page goes on in the next ones, in order, with the same line and version: `rules_version`,
+ * `retention_days` and `rules` only in its first part; the device appends `names` and
+ * `subscriptions`.
  */
 export interface SnapshotPart {
   line: string;
   version: number;
+  rules_version?: string;
   retention_days?: number;
   rules?: unknown;
   names: NameRecord[];
@@ -196,14 +202,13 @@ interface PullCursor {
 /** Room left in a frame for the reply's own fields (id, ok, result, next). */
 const PAGE_OVERHEAD = 1024;
 
-/**
- * The keys a line's first rules may have (5.10 `line.create`): only ones that tighten. Giving a
- * name or prefix more than the default needs `devices` (4.15, reserved), which step 3 does not
- * define yet.
- */
-const FIRST_RULES_TOP = new Set(["version", "names", "limits", "seats"]);
-const FIRST_RULES_SEAT = new Set(["match", "publish", "subscribe", "limits"]);
-const FIRST_RULES_LISTS = new Set(["deny"]);
+/** The longest rules text the control plane takes (5.10, rules given to it; initial value). */
+export const RULES_TEXT_MAX = 256 * 1024;
+
+/** A new opaque rules version (5.10 sync.pull `rules_version`): changes only with the rules. */
+export function newRulesVersion(): string {
+  return randomBytes(16).toString("base64url");
+}
 
 export class ControlPlane implements ControlView {
   private readonly db: DatabaseSync;
@@ -334,7 +339,9 @@ export class ControlPlane implements ControlView {
   }
 
   private createLineIn(user: string, line: { name: string; rules: string }): () => void {
-    checkNewLine(line);
+    // Checked again here, in the confirmation's transaction: a device it binds may have been
+    // revoked since the proposal was made (5.10 line.create).
+    checkNewLine(this.db, line, user);
     const ts = this.ts();
     if (this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(user) === undefined) {
       throw new ControlError("not_found", `no user ${user}`);
@@ -343,8 +350,10 @@ export class ControlPlane implements ControlView {
     // In use: whose is not said (5.10).
     if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
     this.db
-      .prepare("INSERT INTO lines (name, owner, version, created) VALUES (?, ?, 1, ?)")
-      .run(line.name, user, ts);
+      .prepare(
+        "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, 1, ?, ?)",
+      )
+      .run(line.name, user, newRulesVersion(), ts);
     this.db
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);
@@ -443,16 +452,7 @@ export class ControlPlane implements ControlView {
     let result: { holder: number; version: number | null } = { holder: 0, version: null };
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
-      // Sources are named in the rules (4.1), and a line's first rules cannot name any (5.10).
-      if (p.kind === "source") {
-        throw new ControlError("not_allowed", "sources cannot be registered on this line yet");
-      }
-      if (!nameListed(rules, p.name)) {
-        throw new ControlError(
-          "not_allowed",
-          `the rules of ${p.line} do not allow the name ${p.name}`,
-        );
-      }
+      registrable(rules, c.device, p);
       const held = this.db
         .prepare("SELECT kind, device, holder FROM names WHERE line = ? AND name = ?")
         .get(p.line, p.name) as { kind: NameKind; device: string; holder: number } | undefined;
@@ -690,7 +690,13 @@ export class ControlPlane implements ControlView {
       const part: SnapshotPart = {
         line,
         version: full.version,
-        ...(item === 0 ? { retention_days: full.retention_days, rules: full.rulesDoc } : {}),
+        ...(item === 0
+          ? {
+              rules_version: full.rules_version,
+              retention_days: full.retention_days,
+              rules: full.rulesDoc,
+            }
+          : {}),
         names: [],
         subscriptions: [],
       };
@@ -819,8 +825,14 @@ export class ControlPlane implements ControlView {
    * The line as `c`'s user sees it (5.8, 6.2): the rules (as written), and of names and
    * subscriptions only those of this user's devices.
    */
-  private visibleSnapshot(c: Caller, line: string): LineSnapshot & { rulesDoc: unknown } {
+  private visibleSnapshot(
+    c: Caller,
+    line: string,
+  ): LineSnapshot & { rulesDoc: unknown; rules_version: string } {
     const full = this.snapshotNow(line) as LineSnapshot;
+    const l = this.db
+      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
+      .get(line) as { owner: string; rules_version: string };
     const mine = new Set(
       (
         this.db
@@ -834,7 +846,11 @@ export class ControlPlane implements ControlView {
       ...full,
       names: full.names.filter((n) => mine.has(n.name)),
       subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
-      rulesDoc: JSON.parse(full.rules_text) as unknown,
+      rules_version: l.rules_version,
+      rulesDoc: rulesFor(full.rules_text, {
+        owner: c.user === l.owner,
+        versions: c.rulesVersions ?? [1],
+      }),
     };
   }
 
@@ -1041,54 +1057,126 @@ export class ControlPlane implements ControlView {
 }
 
 /**
- * Whether `line` may be created as far as it alone goes (5.0, 5.10 `line.create`): a name, not
- * `default`, rules valid by 4.15 with only the keys that tighten. Throws ControlError
- * (bad_request, not_allowed); whether the name is free is the database's to say.
+ * Whether `line` may be created by `owner` (5.0, 5.10 `line.create`): a name, not `default`, and
+ * first rules the control plane takes (checkCloudRules). Throws ControlError (bad_request,
+ * not_allowed); whether the name is free is the database's to say.
  */
-export function checkNewLine(line: { name: string; rules: string }): void {
+export function checkNewLine(
+  db: DatabaseSync,
+  line: { name: string; rules: string },
+  owner: string,
+): Rules {
   if (!isName(line.name)) throw new ControlError("bad_request", "the line name is not a name");
   if (line.name === DEFAULT_LINE) {
     throw new ControlError("not_allowed", "the default line is every device's own");
   }
-  const validated = validateRules(line.rules, line.name, `${line.name}.json`);
-  if (validated.rules === null) {
-    throw new ControlError("bad_request", "the rules are not valid (4.15)", {
-      problems: validated.problems,
-    });
+  return checkCloudRules(db, line.rules, line.name, owner);
+}
+
+/**
+ * Rules given to the control plane (5.10) for a line of `owner`: the text of a
+ * rules file, at most RULES_TEXT_MAX bytes, valid by 4.15 (no cross-file checks: there is no
+ * config.json here); the hub and each managing seat bound by `devices`; every device in
+ * `devices` one of the owner's, not revoked. Throws ControlError: bad_request for the first
+ * three, not_allowed for a device, each naming the place by JSON Pointer. Returns the rules.
+ */
+export function checkCloudRules(
+  db: DatabaseSync,
+  text: string,
+  line: string,
+  owner: string,
+): Rules {
+  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
+    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
   }
-  const beyond = firstRulesBeyond(line.rules);
-  if (beyond !== null) {
+  const validated = validateRules(text, line, `${line}.json`);
+  if (validated.rules === null) {
+    const first = validated.problems.find((p) => p.severity === "error");
+    throw new ControlError(
+      "bad_request",
+      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      { problems: validated.problems },
+    );
+  }
+  const rules = validated.rules;
+  // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
+  // supported, so validateRules has refused them already.
+  if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
+    throw new ControlError(
+      "bad_request",
+      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices (5.0)`,
+    );
+  }
+  for (const [i, d] of rules.devices.entries()) {
+    const r = db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(d.device) as
+      | { user: string; revoked_at: string | null }
+      | undefined;
+    // Whether another's or none at all is not said; the owner's own revoked one is.
+    if (r === undefined || r.user !== owner) {
+      throw new ControlError(
+        "not_allowed",
+        `/devices/${i}/device: not a device of the line's owner`,
+      );
+    }
+    if (r.revoked_at !== null) {
+      throw new ControlError("not_allowed", `/devices/${i}/device: the device is revoked`);
+    }
+  }
+  return rules;
+}
+
+/**
+ * Whether the rules let `device` register the name (5.10 name.register), else not_allowed: a
+ * name bound by `devices` only by its device; a source only when it is listed in `sources` and
+ * bound to this device (an unbound one is left to inbound channels); a seat not by a source's
+ * name (4.2) and only within `names`.
+ */
+function registrable(
+  rules: Rules,
+  device: string,
+  p: { line: string; kind: NameKind; name: string },
+) {
+  const bound = boundDevice(rules, p.name);
+  if (bound !== null && bound !== device) {
     throw new ControlError(
       "not_allowed",
-      `a line's first rules may only tighten: ${beyond} is not allowed yet (5.10)`,
+      `the rules of ${p.line} bind the name ${p.name} to another device`,
     );
+  }
+  if (p.kind === "source") {
+    if (!rules.sources.has(p.name)) {
+      throw new ControlError("not_allowed", `the rules of ${p.line} list no source ${p.name}`);
+    }
+    if (bound === null) {
+      throw new ControlError(
+        "not_allowed",
+        `the source ${p.name} is bound to no device in the rules of ${p.line}: only an inbound channel can use it`,
+      );
+    }
+    return;
+  }
+  if (rules.sources.has(p.name)) {
+    throw new ControlError("not_allowed", `${p.name} is a source of ${p.line}, not a seat`);
+  }
+  if (!nameListed(rules, p.name)) {
+    throw new ControlError("not_allowed", `the rules of ${p.line} do not allow the name ${p.name}`);
   }
 }
 
 /**
- * The first key of a line's first rules beyond what 5.10 allows, as a JSON Pointer-like path,
- * or null. Only `version`, `names`, `limits`, and `seats` entries with `match`, `publish.deny`,
- * `subscribe.deny` and `limits` ($comment keys aside): everything that only tightens.
+ * The rules as a device is given them (5.10 sync.pull, 4.15): the parsed document, `devices`
+ * only for the owner's devices (6.2: a collaborator does not see the owner's devices) and, for a
+ * device that reads version 1 only, without `devices` and at version 1 (the same meaning: devices
+ * plays no part on a device).
  */
-function firstRulesBeyond(text: string): string | null {
+export function rulesFor(
+  text: string,
+  to: { owner: boolean; versions: readonly number[] },
+): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  // Version 2 waits for the cloud to give a device the rules at a version it reads (5.10
-  // rules_versions): a device that reads only 1 would refuse them.
-  if (doc["version"] !== 1) return "/version";
-  const keys = (o: object) => Object.keys(o).filter((k) => !k.startsWith("$comment"));
-  for (const k of keys(doc)) if (!FIRST_RULES_TOP.has(k)) return `/${k}`;
-  const seats = Array.isArray(doc["seats"]) ? (doc["seats"] as Record<string, unknown>[]) : [];
-  for (const [i, seat] of seats.entries()) {
-    for (const k of keys(seat)) {
-      if (!FIRST_RULES_SEAT.has(k)) return `/seats/${i}/${k}`;
-      if (k === "publish" || k === "subscribe") {
-        for (const l of keys(seat[k] as object)) {
-          if (!FIRST_RULES_LISTS.has(l)) return `/seats/${i}/${k}/${l}`;
-        }
-      }
-    }
-  }
-  return null;
+  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
+  if (!to.versions.includes(Number(doc["version"]))) doc["version"] = 1;
+  return doc;
 }
 
 const statusKey = (line: string, seat: string) => `${line}\n${seat}`;

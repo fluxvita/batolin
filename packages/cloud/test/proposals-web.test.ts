@@ -748,3 +748,47 @@ test("proposal.decided: told once, decided here or in another process", async (t
   assert.ok(r.decided.includes(expected), "told by the cloud's own polling");
   assert.equal(r.decided.filter((d) => d === expected).length, 1);
 });
+
+// Fails if a line.create proposal does not carry devices_shown (each bound device's name and
+// whether it is revoked, when proposed), its page does not list what the rules give by name with
+// the bound device's name and check code (an unbound source as the inbound channels'), or a
+// bound device revoked before the confirmation does not make it fail with not_allowed.
+test("line.create: devices_shown, the page lists what is given by name, rechecked at confirmation", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  const phone = await r.device(alice.id, "phone");
+  const rules = JSON.stringify({
+    version: 2,
+    sources: { gh: { publish: ["t.gh.>"] }, hook: { publish: ["t.hook.>"] } },
+    star: { hub: "orch" },
+    devices: [{ device: phone.id, match: ["orch", "gh"] }],
+  });
+  const made = await r.submit(laptop, "line.create", { name: "team", rules });
+  const content = r.cloud.proposals.get(made.proposal_id)?.content;
+  assert.equal(content?.kind, "line.create");
+  assert.deepEqual((content?.params as { devices_shown?: unknown } | undefined)?.devices_shown, [
+    { device: phone.id, name: "phone", revoked: false },
+  ]);
+  const page = (await get(r.cloud, `/confirm/${made.proposal_id}`, alice.session)).body;
+  const { checkCode } = await import("../src/device/register.ts");
+  assert.match(page, /The hub <code>orch<\/code>; bound to “phone”/);
+  assert.match(
+    page,
+    /The source <code>gh<\/code> publishes to <code>t\.gh\.&gt;<\/code>; bound to “phone”/,
+  );
+  assert.match(page, /The source <code>hook<\/code>.*only an inbound channel can use it/);
+  assert.ok(page.includes(checkCode(phone.id)), "the bound device's check code");
+  // The bound device revoked before the confirmation: it fails, nothing created.
+  r.cloud.control.revokeDevice(phone.id);
+  const done = await confirm(r.cloud, made.proposal_id, alice.session, alice.authenticator);
+  assert.equal(done.status, 409, "confirmed, but it could not be done");
+  assert.deepEqual(
+    {
+      state: r.cloud.proposals.get(made.proposal_id)?.state,
+      reason: r.cloud.proposals.get(made.proposal_id)?.reason,
+    },
+    { state: "failed", reason: "not_allowed" },
+  );
+  assert.equal(r.cloud.control.snapshot("team"), null);
+});

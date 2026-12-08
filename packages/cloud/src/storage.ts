@@ -392,6 +392,15 @@ const PROPOSAL_ANNOUNCED = `
     WHERE announced = 0 AND state != 'pending' AND initiator_device IS NOT NULL;
 `;
 
+/**
+ * A line's rules version (5.10 sync.pull `rules_version`): opaque, changed only when its rules
+ * are. Lines from before get one now.
+ */
+const RULES_VERSION = `
+  ALTER TABLE lines ADD COLUMN rules_version TEXT NOT NULL DEFAULT '';
+  UPDATE lines SET rules_version = lower(hex(randomblob(16)));
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -404,6 +413,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NOTICE_SEQ,
   DEVICE_CODES,
   PROPOSAL_ANNOUNCED,
+  RULES_VERSION,
 ];
 
 /**

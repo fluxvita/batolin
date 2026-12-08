@@ -75,7 +75,7 @@ type Frame = Record<string, unknown>;
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A device connected and past hello: requests with replies, and the frames that came. */
-async function connect(r: Rig, device: string) {
+async function connect(r: Rig, device: string, info: Frame = { version: "0.1.0" }) {
   const ws = new WebSocket(`ws://127.0.0.1:${r.port}/v1/device`, {
     headers: { authorization: `DPoP ${device}` },
   });
@@ -85,7 +85,7 @@ async function connect(r: Rig, device: string) {
     ws.once("open", () => resolve());
     ws.once("error", reject);
   });
-  ws.send(JSON.stringify({ op: "hello", v: 1, device: { version: "0.1.0" }, queue: null }));
+  ws.send(JSON.stringify({ op: "hello", v: 1, device: info, queue: null }));
   const until = async (pred: () => boolean) => {
     for (let i = 0; i < 200 && !pred(); i++) await tick(5);
   };
@@ -109,6 +109,28 @@ async function connect(r: Rig, device: string) {
 
 const stateOf = (f: Frame | undefined) => (f?.["status"] as { state?: string } | undefined)?.state;
 const codeOf = (f: Frame) => (f["error"] as { code?: string } | undefined)?.code;
+
+describe("the rules versions a device reads (5.10 hello rules_versions)", () => {
+  // Fails if the rules_versions of a device's hello do not reach sync.pull: a device that says
+  // nothing (or [1]) must get version 2 rules at version 1, one that reads 2 at version 2.
+  it("sync.pull gives the rules at a version the device reads", async (t) => {
+    const r = await rig(t);
+    r.cp.createLine("alice", { name: "two", rules: '{"version": 2, "names": ["dev"]}' });
+    r.cp.setDeviceLines("a1", ["team", "two"]);
+    r.cp.setDeviceLines("a2", ["team", "two"]);
+    const versionOf = async (c: Awaited<ReturnType<typeof connect>>) => {
+      const pulled = (await c.ask("sync.pull", { lines: ["two"] }))["result"] as {
+        snapshots: { rules: { version: number } }[];
+      };
+      return pulled.snapshots[0]?.rules.version;
+    };
+    assert.equal(await versionOf(await connect(r, "a1")), 1, "nothing said: version 1");
+    assert.equal(
+      await versionOf(await connect(r, "a2", { version: "0.1.0", rules_versions: [1, 2] })),
+      2,
+    );
+  });
+});
 
 describe("the control channel's requests (5.10)", () => {
   // Fails if a request is not answered by the control plane with its result, an error it
