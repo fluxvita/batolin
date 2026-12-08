@@ -24,6 +24,8 @@ export const ERROR_CODES = [
   "not_registered",
   // 4.14: the name is another device's on a line on the cloud (with `device` for the same user).
   "name_taken",
+  // 4.14, 5.10 line.rules: the rules version a rule change is based on is not the cloud's now.
+  "rules_changed",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

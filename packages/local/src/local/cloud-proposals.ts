@@ -48,7 +48,7 @@ export interface ProposalChannel {
  * The result of a request on the control channel: the reply's result, or its error as the
  * local protocol's (a code 4.14 does not have becomes internal, with the cloud's code).
  */
-async function ask(
+export async function ask(
   channel: ProposalChannel,
   op: string,
   params: Record<string, unknown>,
@@ -90,12 +90,12 @@ export interface ProposalOptions {
   now?: () => number;
 }
 
-function operatorOnly(caller: Caller, op: string): void {
+export function operatorOnly(caller: Caller, op: string): void {
   if (caller.kind !== "operator") throw new ProtocolError("not_allowed", `${op} is for operators`);
 }
 
 /** The cloud this device joined and its key; not_found when it has not, or they are refused. */
-function joined(home: string): { file: CloudFile; key: DeviceKey } {
+export function joined(home: string): { file: CloudFile; key: DeviceKey } {
   const cloud = readCloudFile(home);
   if (cloud.kind === "absent") {
     throw new ProtocolError("not_found", "this device has not joined a cloud (no cloud.json)");
@@ -115,7 +115,7 @@ function joined(home: string): { file: CloudFile; key: DeviceKey } {
 }
 
 /** The channel, or not_found when this local process has no cloud link. */
-function linked(channel: ProposalChannel | null): ProposalChannel {
+export function linked(channel: ProposalChannel | null): ProposalChannel {
   if (channel === null) {
     throw new ProtocolError("not_found", "this local process has no connection to a cloud");
   }
@@ -131,6 +131,38 @@ function originOf(url: string): string | null {
   }
 }
 
+/**
+ * Signs a proposal of `kind` with the device key and submits it on the control channel
+ * (proposal.submit); its id and confirmation address, checked to be the cloud's own page. Throws
+ * ProtocolError: the cloud's refusal (ask), or internal for a reply that is not one.
+ */
+export async function submitProposal(
+  channel: ProposalChannel,
+  file: CloudFile,
+  key: DeviceKey,
+  kind: string,
+  params: Record<string, unknown>,
+  now: number,
+): Promise<{ proposal_id: string; confirm_url: string }> {
+  const proposal = proposalSubmission(key, { kind, params, origin: file.origin, now });
+  const r = await ask(channel, "proposal.submit", { proposal });
+  const id = r["proposal_id"];
+  const url = r["confirm_url"];
+  // The address the person is sent to: the cloud's own confirmation page, nothing else, and
+  // nothing a terminal would take for more than text.
+  if (
+    typeof id !== "string" ||
+    !PROPOSAL_ID.test(id) ||
+    typeof url !== "string" ||
+    !url.startsWith(`${file.origin}/`) ||
+    /[\s\p{Cc}\p{Cf}]/u.test(url) ||
+    originOf(url) !== file.origin
+  ) {
+    throw new ProtocolError("internal", "the cloud's reply to proposal.submit is not one");
+  }
+  return { proposal_id: id, confirm_url: url };
+}
+
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
   return [
@@ -141,6 +173,13 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         const { kind, params } = request.frame;
         if (typeof kind !== "string")
           throw new ProtocolError("bad_request", "kind must be a string");
+        // Rules change only through rules.push: the draft checked, with its base (4.14).
+        if (kind === "line.rules") {
+          throw new ProtocolError(
+            "bad_request",
+            "line.rules is submitted with rules.push (batolin rules push), not cloud.propose",
+          );
+        }
         if (!DEVICE_PROPOSAL_KINDS.includes(kind)) {
           throw new ProtocolError(
             "not_allowed",
@@ -151,24 +190,14 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           throw new ProtocolError("bad_request", "params must be an object");
         }
         const { file, key } = joined(o.home);
-        const channel = linked(o.channel);
-        const proposal = proposalSubmission(key, { kind, params, origin: file.origin, now: now() });
-        const r = await ask(channel, "proposal.submit", { proposal });
-        const id = r["proposal_id"];
-        const url = r["confirm_url"];
-        // The address the person is sent to: the cloud's own confirmation page, nothing else,
-        // and nothing a terminal would take for more than text.
-        if (
-          typeof id !== "string" ||
-          !PROPOSAL_ID.test(id) ||
-          typeof url !== "string" ||
-          !url.startsWith(`${file.origin}/`) ||
-          /[\s\p{Cc}\p{Cf}]/u.test(url) ||
-          originOf(url) !== file.origin
-        ) {
-          throw new ProtocolError("internal", "the cloud's reply to proposal.submit is not one");
-        }
-        return { proposal_id: id, confirm_url: url };
+        return submitProposal(
+          linked(o.channel),
+          file,
+          key,
+          kind,
+          params as Record<string, unknown>,
+          now(),
+        );
       },
     ],
     [

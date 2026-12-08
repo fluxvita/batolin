@@ -1,6 +1,6 @@
 {
   "name": "@fluxvita/batolin",
-  "version": "0.0.0",
+  "version": "0.1.0-rc.1",
   "description": "The local process, CLI and host adapters of batolin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/fluxvita/batolin#readme",

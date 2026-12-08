@@ -32,7 +32,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
-import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
+import { rulesCheck, rulesExplain, rulesForget, rulesPull, rulesPush } from "./commands/rules.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
@@ -66,6 +66,8 @@ export const COMMANDS: readonly Command[] = [
   rulesCheck,
   rulesExplain,
   rulesForget,
+  rulesPull,
+  rulesPush,
   seatClear,
   seatRebind,
   seatRegister,
