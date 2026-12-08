@@ -843,7 +843,8 @@ export class Proposals {
   /**
    * The parameters, checked for the kind and the initiating user: exactly the keys 5.10 lists,
    * of their types; a device that is the user's and not revoked; a line name free and first
-   * rules that only tighten; lines the user owns. Returns them as the content holds them.
+   * rules the control plane takes (checkCloudRules); lines the user owns. Returns them as the
+   * content holds them.
    */
   private checkParams(
     p: ProposalRequest,

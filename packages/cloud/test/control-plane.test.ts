@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { ControlError } from "../src/control/errors.ts";
 import { ControlPlane, type DeviceEvent, type ReleasedName } from "../src/control/plane.ts";
-import { openStores } from "../src/storage.ts";
+import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
 // in, names and their holder numbers, revoking a device, and what the relay reads (0009).
@@ -1214,4 +1215,49 @@ describe("rules given to the control plane, names bound to devices (5.10, 4.15 d
     assert.notEqual(version(r), v, "the line's version moves with its names");
     assert.equal(first(C1).rules_version, rv, "the rules version does not");
   });
+});
+
+// Fails if lines made before rules_version existed do not each get one of their own when
+// control.db is migrated, or the migration changes a line's version.
+it("migrated: each earlier line gets its own rules_version, its version kept", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-rules-version-mig-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "control.db");
+  const index = CONTROL_MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN rules_version"));
+  assert.equal(index, CONTROL_MIGRATIONS.length - 1, "the last one");
+  let db: DatabaseSync = openDatabase(path, { migrations: CONTROL_MIGRATIONS.slice(0, index) });
+  db.prepare("INSERT INTO users (id, created) VALUES ('alice', 'x')").run();
+  const lines: [string, number][] = [
+    ["one", 1],
+    ["two", 7],
+    ["three", 42],
+  ];
+  for (const [name, version] of lines) {
+    db.prepare("INSERT INTO lines (name, owner, version, created) VALUES (?, 'alice', ?, 'x')").run(
+      name,
+      version,
+    );
+  }
+  db.close();
+  db = openDatabase(path, { migrations: CONTROL_MIGRATIONS });
+  t.after(() => db.close());
+  const rows = db.prepare("SELECT name, version, rules_version FROM lines ORDER BY name").all() as {
+    name: string;
+    version: number;
+    rules_version: string;
+  }[];
+  assert.deepEqual(
+    rows.map((r) => [r.name, Number(r.version)]),
+    [
+      ["one", 1],
+      ["three", 42],
+      ["two", 7],
+    ],
+  );
+  const versions = rows.map((r) => r.rules_version);
+  assert.ok(
+    versions.every((v) => v !== ""),
+    "each has one",
+  );
+  assert.equal(new Set(versions).size, versions.length, "each its own");
 });

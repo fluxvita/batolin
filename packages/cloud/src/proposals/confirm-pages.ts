@@ -384,7 +384,6 @@ function render(c: ProposalContent): string {
   );
 }
 
-/** A device as the content names it: its name then (data), and its id. */
 /** A list of rule changes, each with its values before and after; a device by name and code. */
 function changeList(changes: readonly RulesChange[], devicesShown: readonly DeviceShown[]): string {
   if (changes.length === 0) return "<p>None.</p>";
@@ -449,6 +448,7 @@ function grantsByName(text: string, line: string, devicesShown: readonly DeviceS
     : `<ul>${items.join("")}</ul>`;
 }
 
+/** A device as the content names it: its name then (data), and its id. */
 function device(name: string, id: string): string {
   return `“${shown(name)}” (<code>${shown(id)}</code>)`;
 }

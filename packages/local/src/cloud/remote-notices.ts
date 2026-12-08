@@ -12,6 +12,11 @@
 // A seat whose follow was refused (offline, limit_reached) is not tried again before a backoff
 // or the next step 6, and logged once; the notices hold at most MAX_NOTICE_STREAMS streams, so
 // that explicit status.follow and seat.wait keep room among the 64 a connection may have.
+//
+// The other internal use shares those streams and that budget (5.10): a status.follow that
+// follows a whole line (4.14, no `seats`) watches each remote seat on it (watch). A remote seat
+// is followed once for both; a watcher hears every state, and `unknown` when it cannot be
+// followed (over the budget, refused, its stream ended), until it is followed again.
 
 import { matches } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { RemoteListener } from "./remote-follow.ts";
@@ -49,6 +54,13 @@ export interface RemoteSeatNoticesOptions {
   log(line: string): void;
 }
 
+/** A watcher of a remote seat (a whole-line status.follow, 4.14). */
+export interface RemoteWatcher {
+  state(object: RemoteSeatStatus): void;
+  /** It is not followed now: over the budget, refused, or its stream ended (offline, …). */
+  unknown(): void;
+}
+
 interface Followed {
   line: string;
   seat: string;
@@ -78,6 +90,8 @@ export class RemoteSeatNotices {
   private capped = false;
   /** The remote seats left unfollowed by the cap at the last reconcile. */
   private left: { line: string; seat: string }[] = [];
+  /** The watchers of each remote seat (whole-line status.follow). */
+  private readonly watchers = new Map<string, Set<RemoteWatcher>>();
   private notify: ((n: RemoteSeatNotice) => void) | null;
 
   constructor(o: RemoteSeatNoticesOptions) {
@@ -90,11 +104,40 @@ export class RemoteSeatNotices {
     this.notify = notify;
   }
 
-  /** The remote seats a seat here subscribes to: line and seat. */
+  /**
+   * Watches a remote seat for a whole-line status.follow (4.14): followed within the budget,
+   * shared with the notices. Returns the function that stops watching.
+   */
+  watch(line: string, seat: string, w: RemoteWatcher): () => void {
+    const key = keyOf(line, seat);
+    let set = this.watchers.get(key);
+    if (set === undefined) {
+      set = new Set();
+      this.watchers.set(key, set);
+    }
+    set.add(w);
+    const wasLeft = this.isLeft(key);
+    this.reconcile();
+    // Not followed (over the budget, or refused for now): it says so at once, unless reconcile
+    // just did (newly left out by the cap).
+    if (!this.followed.has(key) && !(this.isLeft(key) && !wasLeft)) this.tellUnknown(key, w);
+    let watching = true;
+    return () => {
+      if (!watching) return;
+      watching = false;
+      const s = this.watchers.get(key);
+      s?.delete(w);
+      if (s !== undefined && s.size === 0) this.watchers.delete(key);
+      this.reconcile();
+    };
+  }
+
+  /** The remote seats a seat here subscribes to, then those watched: line and seat. */
   wanted(): { line: string; seat: string }[] {
     const me = this.o.deviceId();
     if (me === null) return [];
     const out: { line: string; seat: string }[] = [];
+    const seen = new Set<string>();
     for (const line of this.o.lines.joined()) {
       const names = this.o.lines.get(line)?.names ?? [];
       const here = new Set(names.filter((n) => n.device === me).map((n) => n.name));
@@ -104,7 +147,18 @@ export class RemoteSeatNotices {
         if (n.kind !== "seat" || n.device === me) continue;
         if (subs.some((s) => matches(s.subject, `$sys.seat.${n.name}`))) {
           out.push({ line, seat: n.name });
+          seen.add(keyOf(line, n.name));
         }
+      }
+    }
+    // Watched: while the cache still has it as another device's seat (released, its slot is
+    // another's even before its watcher stops).
+    for (const key of this.watchers.keys()) {
+      if (seen.has(key)) continue;
+      const [line, seat] = key.split("\u0000") as [string, string];
+      const names = this.o.lines.get(line)?.names ?? [];
+      if (names.some((n) => n.kind === "seat" && n.name === seat && n.device !== me)) {
+        out.push({ line, seat });
       }
     }
     return out;
@@ -122,6 +176,7 @@ export class RemoteSeatNotices {
     // No one here subscribes (an offline may have ended the follow already): a new subscriber
     // gets the current value from sub.add, and the next follow starts from a baseline.
     for (const key of [...this.told.keys()]) if (!wanted.has(key)) this.told.delete(key);
+    const wasLeft = new Set(this.left.map((l) => keyOf(l.line, l.seat)));
     for (const key of [...this.refused.keys()]) if (!wanted.has(key)) this.refused.delete(key);
     const now = (this.o.now ?? Date.now)();
     const left: { line: string; seat: string }[] = [];
@@ -149,6 +204,38 @@ export class RemoteSeatNotices {
     }
     this.capped = over;
     this.left = left;
+    // Watchers of a seat newly left out by the cap hear it is not followed.
+    for (const l of left) {
+      const key = keyOf(l.line, l.seat);
+      if (!wasLeft.has(key)) for (const w of this.watchers.get(key) ?? []) this.tellUnknown(key, w);
+    }
+  }
+
+  /** Whether the cap left `key` out at the last reconcile. */
+  private isLeft(key: string): boolean {
+    return this.left.some((l) => keyOf(l.line, l.seat) === key);
+  }
+
+  /** Tells one watcher its seat is not followed now. */
+  private tellUnknown(key: string, w: RemoteWatcher): void {
+    try {
+      w.unknown();
+    } catch (err) {
+      this.o.log(`cloud: a watcher of ${key.split("\u0000")[1]} failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** Tells every watcher of `key` (a state, or that it is not followed). */
+  private tellWatchers(key: string, fn: (w: RemoteWatcher) => void): void {
+    for (const w of [...(this.watchers.get(key) ?? [])]) {
+      try {
+        fn(w);
+      } catch (err) {
+        this.o.log(
+          `cloud: a watcher of ${key.split("\u0000")[1]} failed: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   /** Step 6: refused follows are tried again at once. */
@@ -177,7 +264,11 @@ export class RemoteSeatNotices {
     this.followed.set(key, f);
     this.o
       .follow(line, seat, {
-        state: (o) => this.heard(key, f, o.state),
+        state: (o) => {
+          if (f.dropped) return;
+          this.tellWatchers(key, (w) => w.state(o));
+          this.heard(key, f, o.state);
+        },
         end: (reason) => this.ended(key, f, reason),
       })
       .then(
@@ -187,6 +278,8 @@ export class RemoteSeatNotices {
           else f.stop = stop;
         },
         (err: Error) => {
+          // Dropped meanwhile and followed again since (or not at all): this one is past.
+          if (f.dropped && this.followed.get(key) !== f) return;
           // Offline or refused: tried again after a backoff, or at the next step 6.
           if (this.followed.get(key) === f) this.followed.delete(key);
           f.dropped = true;
@@ -197,6 +290,7 @@ export class RemoteSeatNotices {
           if (before === undefined) {
             this.o.log(`cloud: $sys.seat.${seat} on ${line} not followed: ${err.message}`);
           }
+          this.tellWatchers(key, (w) => w.unknown());
         },
       );
   }
@@ -220,8 +314,12 @@ export class RemoteSeatNotices {
   private ended(key: string, f: Followed, reason: string): void {
     if (this.followed.get(key) === f) this.followed.delete(key);
     f.dropped = true;
+    this.tellWatchers(key, (w) => w.unknown());
     // Released, or left the line: nothing of it is kept. Offline: kept, to tell only changes.
     if (reason !== "offline") this.told.delete(key);
+    // Its slot is free: one left out by the cap is followed now (5.10). Not when offline: then
+    // every stream ends, none can open, and step 6 follows again (ready).
+    if (reason !== "offline") queueMicrotask(() => this.reconcile());
   }
 
   private drop(key: string, f: Followed): void {
