@@ -339,7 +339,8 @@ function planDir(dir: string, hook: { argv: string[]; env: Record<string, string
 /**
  * Writes one planned directory: a temporary file renamed over the settings file, after checking
  * the file is as it was read (the host may have written it meanwhile: nothing of that is
- * overwritten) and keeping a copy of it. A failure is this directory's alone.
+ * overwritten) and is still not a symbolic link, and keeping a copy of it. A failure is this
+ * directory's alone.
  */
 function writeDir(plan: DirPlan): void {
   const { out } = plan;
@@ -370,6 +371,20 @@ function writeDir(plan: DirPlan): void {
       rmSync(temp, { force: true });
       out.result = "failed";
       out.message = "it changed while this ran; run it again";
+      return;
+    }
+    // Nor is a symbolic link put there meanwhile replaced (the read above followed it).
+    let link = false;
+    try {
+      link = lstatSync(out.settings).isSymbolicLink();
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    if (link) {
+      rmSync(temp, { force: true });
+      out.result = "failed";
+      out.message =
+        "it became a symbolic link while this ran; replacing it would break the link. Add the hooks yourself: `batolin hook print`";
       return;
     }
     if (w.original !== null) out.backup = backUp(out.settings, new Date());

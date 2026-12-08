@@ -3,11 +3,11 @@
 // upgraded away, its checkout moved, its entry removed), which would go unnoticed since a hook
 // fails silently. Read only.
 
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { HOOK_SUBCOMMAND } from "../adapters/claude-code/hook/command.ts";
 import { HOOK_EVENTS } from "../adapters/claude-code/launch.ts";
-import { isBatolinHook } from "../adapters/claude-code/user-settings.ts";
+import { isBatolinHook, planHookInstall } from "../adapters/claude-code/user-settings.ts";
 
 /**
  * The marker line of the entry `pnpm cli:install` writes (scripts/cli-shim.ts MARKER; a test
@@ -160,8 +160,9 @@ export interface HookWarning {
 
 /**
  * The warnings about batolin's hooks in the configuration directory `dir` (none when it is not
- * there): the events its settings.json has no batolin hook for, then one per distinct problem
- * of those it has, naming their events.
+ * there): the events its settings.json has no batolin hook for, with what fixes it (hook install;
+ * hook print for a symbolic link, which install leaves alone; the file first, when install could
+ * not read it), then one per distinct problem of those it has, naming their events.
  */
 export function hookChecks(dir: string, path: string): HookWarning[] {
   try {
@@ -171,10 +172,20 @@ export function hookChecks(dir: string, path: string): HookWarning[] {
   }
   const file = join(dir, "settings.json");
   let text = "";
+  // What hook install would make of the file: it writes it, skips it, or cannot read it.
+  let fix = "run batolin hook install";
   try {
+    if (lstatSync(file).isSymbolicLink()) {
+      fix =
+        "it is a symbolic link, which batolin hook install leaves alone: add them yourself (batolin hook print)";
+    }
     text = readFileSync(file, "utf8");
-  } catch {
-    // No settings file (or none readable): no hooks in it.
+    planHookInstall(text, ["batolin"]);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") {
+      fix = `batolin hook install cannot read it (${(e as Error).message}): fix the file first, then run batolin hook install`;
+    }
   }
   const installed = installedHooks(text);
   const missing = HOOK_EVENTS.filter((e) => !installed.some((h) => h.event === e));
@@ -182,7 +193,7 @@ export function hookChecks(dir: string, path: string): HookWarning[] {
   if (missing.length > 0) {
     found.push({
       kind: "hook_missing",
-      message: `batolin's hook for ${missing.join(", ")} is not in ${file}: sessions you open with this account get no hint at their start and take no messages at the start of a turn; run batolin hook install`,
+      message: `batolin's hook for ${missing.join(", ")} is not in ${file}: sessions you open with this account get no hint at their start and take no messages at the start of a turn; ${fix}`,
     });
   }
   const problems = new Map<string, string[]>();

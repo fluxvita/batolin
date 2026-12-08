@@ -62,7 +62,6 @@ export interface AdminOptions {
   cloudConnect?: () => ConnectResult;
 }
 
-/** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */
 /** local.status's configured_accounts (4.14) from the adopted config.json, or null. */
 export function configuredAccounts(
   config: Config | null,
@@ -74,6 +73,7 @@ export function configuredAccounts(
   ]);
 }
 
+/** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */
 function sessionOrOperator(caller: Caller, op: string): void {
   if (caller.kind === "seat" || caller.kind === "unclaimed" || caller.kind === "operator") return;
   throw new ProtocolError("not_allowed", `${op} is for seats, sessions and operators`);

@@ -470,6 +470,85 @@ describe("batolin hook install", () => {
   });
 });
 
+/**
+ * hook install run in a terminal: `atPrompt` runs when it asks, then the person answers yes.
+ * Its exit code and standard output.
+ */
+async function answeredAfter(env: NodeJS.ProcessEnv, atPrompt: () => void) {
+  const stdin = new PassThrough();
+  (stdin as unknown as { isTTY: boolean }).isTTY = true;
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const err: string[] = [];
+  const out: string[] = [];
+  let asked = false;
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => {
+    err.push(d.toString());
+    if (!asked && err.join("").includes("[Y/n]")) {
+      asked = true;
+      atPrompt();
+      stdin.end("y\n");
+    }
+  });
+  const code = await main(["hook", "install", "--json"], { env, stdin, stdout, stderr }, COMMANDS);
+  return { code, items: items(out.join("")), asked };
+}
+
+describe("batolin hook install: while asking", () => {
+  // Fails if, of two directories, one changed while the person was asked is overwritten, or the
+  // other is not written because of it: each directory is checked again on its own.
+  it("two directories, the second changed: the first written, the second failed", async (t) => {
+    const s = await serve(t, (home) =>
+      configWith({ scan: [{ CLAUDE_CONFIG_DIR: join(home, ".claude-work") }] }),
+    );
+    const work = join(s.home, ".claude-work");
+    mkdirSync(work);
+    const workFile = join(work, "settings.json");
+    writeFileSync(s.file, '{"model": "opus"}\n');
+    writeFileSync(workFile, '{"model": "opus"}\n');
+    const r = await answeredAfter(s.env, () => writeFileSync(workFile, '{"model": "sonnet"}\n'));
+    assert.ok(r.asked);
+    assert.equal(r.code, EXIT.error);
+    assert.deepEqual(
+      r.items.map((i) => [i.config_dir, i.result]),
+      [
+        [s.dir, "added"],
+        [work, "failed"],
+      ],
+    );
+    assert.match(r.items[1]?.message ?? "", /changed while this ran/);
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")).hooks, s.wanted);
+    assert.equal(readFileSync(workFile, "utf8"), '{"model": "sonnet"}\n');
+    assert.deepEqual(backups(work), [], "nothing backed up there");
+  });
+
+  // Fails if a settings.json replaced by a symbolic link while the person was asked (its target
+  // reading the same, so the content check passes) is replaced: the link would become a file.
+  it("made a symbolic link meanwhile: failed, the link kept", async (t) => {
+    const s = await serve(t);
+    const before = '{"model": "opus"}\n';
+    writeFileSync(s.file, before);
+    const target = join(s.home, "dotfiles-settings.json");
+    const r = await answeredAfter(s.env, () => {
+      writeFileSync(target, before);
+      rmSync(s.file);
+      symlinkSync(target, s.file);
+    });
+    assert.ok(r.asked);
+    assert.equal(r.code, EXIT.error);
+    assert.equal(r.items[0]?.result, "failed");
+    assert.match(r.items[0]?.message ?? "", /symbolic link/);
+    assert.ok(lstatSync(s.file).isSymbolicLink());
+    assert.equal(readFileSync(target, "utf8"), before);
+    assert.deepEqual(
+      readdirSync(s.dir).filter((n) => n.includes(".tmp")),
+      [],
+      "no temporary file left",
+    );
+  });
+});
+
 describe("the hook's program", () => {
   // Fails if, with no batolin on PATH, print or install gives hooks bound to this Node.js
   // instead of refusing with what to do (exit 1), or install writes anything.

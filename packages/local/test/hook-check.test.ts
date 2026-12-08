@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -199,6 +200,31 @@ describe("what is wrong with a hook command", () => {
       ["hook_node_bound"],
     );
     assert.match(bound[0]?.message ?? "", /runs a particular Node\.js.*batolin hook install again/);
+  });
+});
+
+describe("hookChecks: what fixes a missing hook", () => {
+  // Fails if a missing hook in a settings.json that is a symbolic link points at hook install
+  // (which skips it) rather than hook print, or in one install cannot read (not JSON, hooks not
+  // shaped as the host's) at hook install rather than at fixing the file first.
+  it("a symbolic link: hook print; a file install cannot read: fix it first", (t) => {
+    const dir = tmp(t);
+    const file = join(dir, "settings.json");
+    const target = join(dir, "elsewhere.json");
+    writeFileSync(target, "{}");
+    symlinkSync(target, file);
+    const linked = hookChecks(dir, "");
+    assert.equal(linked[0]?.kind, "hook_missing");
+    assert.match(linked[0]?.message ?? "", /symbolic link.*batolin hook print/);
+    rmSync(file);
+    for (const text of ["{ not json", '{"hooks": []}']) {
+      writeFileSync(file, text);
+      const broken = hookChecks(dir, "");
+      assert.equal(broken[0]?.kind, "hook_missing", text);
+      assert.match(broken[0]?.message ?? "", /cannot read it .*fix the file first/, text);
+    }
+    writeFileSync(file, "{}");
+    assert.match(hookChecks(dir, "")[0]?.message ?? "", /; run batolin hook install$/);
   });
 });
 
