@@ -652,6 +652,30 @@ export class Messages {
   }
 
   /**
+   * Dynamic subscriptions a pull of a line on the cloud no longer has (5.10 line.rules: the rules
+   * changed, and the control plane deleted those they no longer allow): each seat of this device
+   * (`heldHere`) whose subscription the line's new rules do not allow gets a
+   * subscription_removed notice, as when the rules tighten here (4.4). One its own sub.remove
+   * took away is still allowed by the rules, and is not told.
+   */
+  cloudSubscriptionsGone(
+    line: string,
+    gone: readonly { seat: string; subject: string }[],
+    heldHere: (seat: string) => boolean,
+  ): void {
+    const rules = this.o.rules.rules(line).rules;
+    if (rules === null) return;
+    for (const g of gone) {
+      if (!heldHere(g.seat) || maySubscribeByRules(rules, g.seat, g.subject).ok) continue;
+      this.sendNotice(line, rules, {
+        kind: "subscription_removed",
+        seat: g.seat,
+        pattern: g.subject,
+      });
+    }
+  }
+
+  /**
    * Sends a system notice (4.6) to its seat: not limited by the queue and taking no share
    * (4.10); its ceiling from the seat's caps and the `system` default.
    */
