@@ -650,6 +650,7 @@ flowchart LR
 | 给人自己打开的会话装上 batolin 的 hook（见下） | `batolin hook install`、`batolin hook print` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
+| 看命令行自己的版本（见下） | `batolin --version` |
 
 表里只列「看和管」。发消息、发布、等待、订阅、从模板生成和回收这些命令在各自的小节里（4.4、4.6、4.7、4.9）。
 
@@ -680,6 +681,8 @@ flowchart LR
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `rules/<line>.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
+- **命令行自己的版本**：`--version` 是全局参数（和 `--json`、`--help` 一样，放在 `--` 之前的任何位置都行），输出命令行自己的版本，退出码 `0`；不连本机进程，也不拉起它。带 `--json` 时输出 `{version}`。升级之后，旧版本拉起的本机进程还在跑旧代码，`batolin local status` 和 `doctor` 里本机进程的版本因此可能和命令行的不同。
+- **`batolin doctor` 的版本检查**：同时显示命令行的版本和本机进程的版本（`--json` 时命令行的在 `command_line.version`，本机进程的在 `local.version`）；两者不同时给一条 `warning`，提示执行 `batolin local stop`：下一条需要本机进程的命令会用装好的版本把它拉起来。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 

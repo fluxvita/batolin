@@ -103,6 +103,8 @@ export interface Io {
 interface Globals {
   json: boolean;
   help: boolean;
+  /** --version: the command line's own version, nothing else (4.13). */
+  version: boolean;
   line?: string;
   rest: string[];
 }
@@ -149,6 +151,11 @@ export async function main(
   } catch (e) {
     err(`batolin: usage: ${(e as Error).message}`);
     return EXIT.usage;
+  }
+  // The command line's own version (4.13): before anything else, never reaching the local process.
+  if (globals.version) {
+    out(globals.json ? JSON.stringify({ version: VERSION }) : `batolin ${VERSION}`);
+    return EXIT.ok;
   }
   const words = globals.rest;
   if (words.length === 0 || (words[0] === "help" && words.length === 1)) {
@@ -286,10 +293,10 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
 
 /**
  * Takes the global flags out of `argv`, wherever they are before `--`: `--json`, `--help` (or
- * `-h`), `--line <line>` (or `--line=<line>`). The rest keeps its order.
+ * `-h`), `--version`, `--line <line>` (or `--line=<line>`). The rest keeps its order.
  */
 function takeGlobals(argv: readonly string[]): Globals {
-  const g: Globals = { json: false, help: false, rest: [] };
+  const g: Globals = { json: false, help: false, version: false, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
     if (a === "--") {
@@ -298,6 +305,7 @@ function takeGlobals(argv: readonly string[]): Globals {
     }
     if (a === "--json") g.json = true;
     else if (a === "--help" || a === "-h") g.help = true;
+    else if (a === "--version") g.version = true;
     else if (a === "--line") {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith("-")) throw new Error("--line needs a line name");
@@ -339,7 +347,7 @@ function help(commands: readonly Command[]): string {
       .map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`),
     `  ${"help".padEnd(width)}  show the commands, or one command's usage`,
     "",
-    "global options: --json (output the results as they are), --line <line>, --help",
+    "global options: --json (output the results as they are), --line <line>, --help, --version",
     "exit codes: 0 ok, 1 the local process replied with an error, 2 usage,",
     "            3 timed out, 4 the local process cannot be reached,",
     "            5 a check found errors (rules check, doctor)",

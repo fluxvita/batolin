@@ -306,6 +306,7 @@ describe("batolin doctor", () => {
     assert.deepEqual(Object.keys(json).sort(), [
       "builtin_adapters",
       "cloud",
+      "command_line",
       "device_key",
       "local",
       "rules",
