@@ -628,7 +628,7 @@ flowchart LR
 |---|---|
 | 看有哪些 line，各自的概况 | `batolin line ls` |
 | 看有哪些模板，各自的上限和余量 | `batolin template ls` |
-| 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话 | `batolin status [<line>]` |
+| 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话。加 `--follow` 一直跟下去：之后才出现的席位和来源也跟，不在了的标出来，line 上一个都还没有时等着，不退出（4.14 `status.follow` 不给 `seats` 的形式） | `batolin status [<line>]` |
 | 看某个席位的细节，以及怎么用宿主原生的方式打开它（状态对象的 `open`，输出怎么排由实现定） | `batolin seat show <席位>` |
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
@@ -860,7 +860,7 @@ flowchart LR
 | `cap.set` | S | `subject`（可以是 `seat.<自己>`，也可以带通配）；`deliver`，`null` 表示取消 | — | 4.6 |
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
 | `status.get` | S、U、O | 可选 `seat` | 状态对象的数组。不带 `seat` 时只列这台设备上的席位和来源；联网的 line 上别的设备上的席位要点名问（经云端，5.10），离线时回 `offline` | 4.7 |
-| `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}`。`seats` 里有别的设备上的席位时（5.10），其中任何一个的远端流结束（`released`、`not_joined`、`offline`），整条流以同样的原因结束，本机的席位也一起停；要接着跟随其余的，重新开一条 | 4.7 |
+| `status.follow` | S、U、O | 可选 `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}`。给了 `seats` 时只跟这几个名字：其中有别的设备上的席位时（5.10），任何一个的远端流结束（`released`、`not_joined`、`offline`），整条流以同样的原因结束，本机的席位也一起停；要接着跟随其余的，重新开一条。不给 `seats` 时跟随这条连接所在的 line 上的全部席位和来源，包括开流之后才出现的：先给每个名字的当前值，再发 `{"event":"synced","stream":…}`（line 上一个名字都还没有时只有这一个事件，流照样开着）；之后一个名字出现了（登记、在本机配置里声明、联网的 line 上别的设备登记了它），先给它的当前值；一个名字不在了（注销、从本机配置里删掉、持有设备退出这条 line 或被吊销、不再对这个用户可见），发 `{"event":"gone","stream":…,"line":…,"seat":…,"reason":"released"}`；这台设备退出了这条联网的 line 时，别的设备上的名字各发一个 `gone`，`reason` 为 `not_joined`。别的设备上的席位只用本机进程为合成 `$sys.seat` 已经开着的远端流（5.10），不另开：离线时、或者它在 `cloud.remote_follow_dropped` 里时，给一次 `state` 为 `unknown`、其余字段为 `null` 的状态对象，连上、跟上之后照常更新；所以这种形式的流不因为远端的流结束而结束。`lost` 之后补发全部名字的当前值，再发一次 `synced`：之前有、这次没补发的名字已经不在了 | 4.7 |
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开。等的是别的设备上的席位时，那个席位被释放回 `not_found`，离线回 `offline` | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | —，见下面「改绑」 | 4.2 |
