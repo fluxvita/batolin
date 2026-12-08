@@ -634,6 +634,7 @@ flowchart LR
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
+| 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
@@ -683,7 +684,7 @@ flowchart LR
   - 未认领的会话（4.2）同样受这两条限制。操作者不受：调用链上没有宿主会话进程的、请求里不带进程号的调用，都会被当成操作者；会话里的程序以适配器的身份连接会被拒绝，但脱离了进程树、不带进程号的照样能连上（4.14）。所以这是护栏。
 - 联网后同样的命令照常可用，范围有两处变化：
   - 看别的设备上的席位和模板：`batolin status`、`batolin template ls` 加 `--line` 时经控制面读，范围见 5.8。
-  - 规则以控制面为准，本机文件只是待提交的草稿。`batolin rules check` 检查的是草稿；`batolin rules push` 把它作为一份提案交上去（5.1），带着它所基于的规则版本，版本对不上就被拒绝，要先拉取再改。确认页把提权的改动单列在最前：管理权限、可用的模板、跨用户的放开、新获得权限的名字和它们绑定的设备。人确认后生效。
+  - 规则以控制面为准，本机文件只是待提交的草稿。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。两条命令只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
 
 ### 4.14 本机协议
 
@@ -870,6 +871,8 @@ flowchart LR
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
+| `rules.pull` | O | `line` | `{rules_version, backup}`：本机进程先对这条 line 做一次 `sync.pull`（5.10），把拉到的规则写进 `rules/<line>.json`（2 空格缩进的 JSON，按 4.2 打开，写到临时文件再改名），并在数据目录里记下这一版的 `rules_version`，作为这份草稿的基础版本。原来的文件存在、而且和要写的内容不同时，先把它复制成 `rules/<line>.json.bak`（只留一代；不以 `.json` 结尾，不是规则文件），`backup` 是它的路径，没有备份时为 `null`。联网的 line 上规则文件只是草稿（5.0），写它不改变正在生效的规则。这台设备没有登记到云端、或者没有参加这条 line（包括 `default`）回 `not_found`，连不上回 `offline` | 4.13、5.10 |
+| `rules.push` | O | `line` | `{proposal_id, confirm_url}`：把 `rules/<line>.json` 的原文作为一份 `line.rules` 提案（5.10）签好交给云端，`base` 用 `rules.pull` 记下的基础版本，没有记下的回 `bad_request`（先 `rules pull`）。交之前按 4.15 校验这份原文，只查规则文件本身（跨文件的冲突是设备本机的事）：有 `error` 级的问题回 `bad_request`，`error` 里另带 `problems`（形状同 `rules.check`），只有 `warning` 照常交；原文超过 256 KiB（初值）回 `bad_request`。基础版本已经不是云端当前的，回 `rules_changed`。没有登记到云端、或者没有参加这条 line 回 `not_found`，连不上回 `offline`，云端拒绝的回云端给的错误码。这份提案确认之后，本机进程拉到的规则和交上去的那份解析后相同时，把基础版本换成新的 `rules_version`，接着改不必再拉 | 4.13、5.10 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）、`invalid`（4.15）或 `pending`（联网的 line 还没从云端拉到规则，按无效处理，5.0） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
@@ -881,7 +884,7 @@ flowchart LR
 | `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, builtin_adapters, declared_hosts, session_only_env, paused_accounts, resident_processes, cloud}`：`builtin_adapters` 是自带的适配器，每种宿主一项 `{host, state, pid, last_exit, next_start_at}`：`state` 是 `running`（连着）、`starting`（拉起了还没 `hello`）、`backoff`（退出了，等 `next_start_at` 再拉）、`unavailable`（宿主的可执行文件不在 `PATH` 上）、`disabled`（`builtin` 为 `false`）、`waiting_external`（`builtin` 刚改成 `true`，还有外部适配器连着，等它断开再拉）、`stopping` 之一；`last_exit` 是上一次退出的退出码或信号名，拉起本身失败（找不到或执行不了可执行文件）时为 `spawn_failed`，没退出过为 `null`；`cloud` 是 `{state, origin, device_id, problem, skew_ms, remote_follow_dropped}`：`remote_follow_dropped` 是因为到了上限、本机进程没有为它们合成 `$sys.seat` 的远端席位（5.10），`[{line, seat}]`，没有时为空数组；`problem` 是 `cloud.json` 或设备密钥为什么用不了（字符串，没有问题时为 `null`）；`skew_ms` 是最近一次从云端拿到的 `server_time` 和本机时钟的差（毫秒，还没拿到时为 `null`）；`state` 是 `none`（没有 `cloud.json`）、`unusable`（有 `cloud.json`，但它或设备密钥用不了，这时 `problem` 不为 `null`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10）；`none` 时其余四项都为 `null`，`unusable` 时 `origin`、`device_id` 是从 `cloud.json` 读得出的值，读不出为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
 | `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
-| `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -1004,6 +1007,7 @@ flowchart LR
 | `timeout` | `seat.wait` 超时 |
 | `delivery_failed` | `seat.wait` 等的那条消息停在送入失败 |
 | `delivery_unconfirmed` | `seat.wait` 等的那条消息被标为未确认 |
+| `rules_changed` | 联网的 line 上，改规则的提案所基于的规则版本已经不是云端当前的（5.10 `line.rules`）；先 `rules pull` 再改 |
 | `internal` | 本机进程自己的错误 |
 
 **接入约定的环境变量**（4.11）
@@ -1025,7 +1029,7 @@ flowchart LR
 
 **共同的规定**
 
-- 顶层必须有 `"version": 1`。
+- 顶层必须有 `version`：本机配置是 `1`；规则文件是 `1` 或 `2`，`2` 只比 `1` 多一个 `devices` 键（见下），不写 `devices` 的规则文件写哪个都行。
 - **严格校验**：下面「拒收清单」里的任何一项，整份文件不采用。一个拼错或重复的 `deny` 被悄悄忽略，等于把限制放宽了，所以宁可不用。唯一例外：任何对象里以 `$comment` 开头的键，值是字符串，一律忽略，供写注释。
 - **拒收清单**（封闭的，没列的不拒收）：JSON 语法错误；重复的键；不认识的键；缺了必填的键；类型不对；取值不在列举范围内；数字超出范围；名字或主题不合语法；主题写法匹配不到 4.3 四种形状中任何一种；下文写明的格式约束（非空、绝对路径、变量名的写法、不含 NUL、同一项不能重复声明）；下文各处标明「拒收」的情形；跨文件的冲突（见下）。唯一的例外是本机配置里依赖宿主、要等适配器接入才能校验的几项（见本机配置一节末尾）：它们只让那种宿主的声明不采用，在 `rules check` 里报成 `error`，`path` 指向那一项，整份文件照常采用。
 - **提示**：只在 `rules check` 和 `doctor` 里指出、不影响采用的情形，下文各处标明「提示」。4.14 `rules.check` 的 `problems` 每项带 `severity`：`error`（拒收）或 `warning`（提示）。
@@ -1087,6 +1091,7 @@ flowchart LR
 | `subscriptions` | 否 | 静态订阅（4.4）：`{seat, subject, fallback}`，`seat`、`subject` 必填，`fallback` 默认 `false`。它也要通过下面「订阅的判断」，过不了的拒收。订阅按（席位，写法）认：席位不能用 `sub.remove` 删除静态订阅（回 `not_allowed`）；对同一个写法 `sub.add`，`fallback` 相同时不新建、返回 `static: true`，不同时回 `not_allowed`；文件里同一个（席位，写法）写了两条，拒收；从文件里删掉一条，这个订阅就删除。`seat` 写的席位还不存在时，等它出现时生效；它既不在 `names` 范围内、也不是声明的席位时，提示。 |
 | `limits` | 否 | 4.10 的用量上限：`seat_hour`（每个席位每小时被唤醒次数）、`sender_seat_hour`（每个发送方到每个席位每小时）、`line_external_day`（这台设备上这个 line 里 `external` 来源合计每天）、`line_day`（这台设备上这个 line 合计每天）、`queue_messages` 和 `queue_bytes`（每个席位的未送达队列的条数和字节数）。4.14 里 `usage[].limit` 和 `limited_by` 用同样的名字。不写的取初值。 |
 | `manage` | 否 | 4.9 的管理权限：`[{"seat": "<确切名字>", "start_stop": [确切名字…], "templates": [模板名…]}]`。4.2 说的「规则里给了管理权限的名字」就是这里的 `seat`。不支持 4.9 的实现见到这个键，拒收并说明不支持。 |
+| `devices` | 否 | 名字与设备的绑定（5.0），`version` 为 `2` 才能写：`[{"device": "<设备标识>", "match": [名字…]}]`，两项都必填。`device` 是设备标识（5.10：设备公钥的 JWK 指纹，43 个 base64url 字符，`batolin device show` 显示本设备的），`match` 是非空的名字列表。在联网的 line 上，被某一项的 `match` 匹配到的名字（席位和来源都算）只有那一项的设备登记得了，别的设备登记时回 `not_allowed`；没被匹配到的名字先到先得。同一台设备写了两项，或者同一个名字能被两台不同设备的项匹配到（两个确切的名字相同、确切的名字被另一项的前缀匹配到、一个前缀以另一个前缀开头），拒收。它只在控制面登记名字时起作用，不影响设备上的任何检查；只在本机的 line 上写了它，没有作用，提示。哪些名字必须绑定、能绑哪些设备，见 5.10「交给控制面的规则」。 |
 
 **订阅的判断**。一个订阅写法 S（可能带通配）：
 
@@ -1183,8 +1188,8 @@ flowchart LR
 
 **保留的键名与版本**
 
-- 保留的键名：规则文件的 `grants`（6.2 的逐项放开，带用户、席位、送达上限）、`devices`（5.1、5.2 的名字与设备的绑定）。它们和 `names` 分开：协作者的前缀、名字绑定的设备都不进 `names`，`names` 不写时「任意名字」的含义不变；授给协作者的前缀不在所有者的 `names` 范围内（6.1）。`line_day`、`line_external_day` 始终是这台设备上的计数（5.2：计数只在设备本机）。
-- 加键就升 `version`；新加的键不改已有键的含义。规则文件和本机配置都先看 `version`：比本机支持的更高时，报「版本不支持」，不按「不认识的键」拒收。联网后设备上报自己支持的版本，控制面按设备支持的版本下发规则；设备收到不支持的版本时，继续用缓存里上一次合格的版本，并报告。
+- 保留的键名：规则文件的 `grants`（6.2 的逐项放开，带用户、席位、送达上限）。它和 `devices` 都与 `names` 分开：协作者的前缀、名字绑定的设备都不进 `names`，`names` 不写时「任意名字」的含义不变；授给协作者的前缀不在所有者的 `names` 范围内（6.1）。`line_day`、`line_external_day` 始终是这台设备上的计数（5.2：计数只在设备本机）。
+- 加键就升 `version`；新加的键不改已有键的含义。规则文件和本机配置都先看 `version`：比本机支持的更高时，报「版本不支持」，不按「不认识的键」拒收。联网后设备上报自己支持的版本（5.10 `hello` 的 `rules_versions`），控制面按设备支持的版本下发规则；设备收到不支持的版本时，继续用缓存里上一次合格的版本，并报告。规则文件的 `2` 只多一个 `devices`，而它不影响设备上的检查，所以控制面给只支持 `1` 的设备下发时去掉它、`version` 写成 `1`，意思不变。
 
 ### 4.16 需要人接入
 
@@ -1286,7 +1291,7 @@ flowchart LR
 - 席位和来源不能再临时登记：它们在控制面登记，并归属到一台设备。在哪台设备上登记，就归哪台。名字在一条 line 里唯一，席位和来源（包括入站通道和托管连接器起的来源）共用一个名字空间。
   - 另一台设备再登记同一个名字会被拒绝。占用者是同一个用户时告知归哪台设备；是别的用户时只说「已被占用」。
   - 同一个席位要在几台设备上都能用，走候选设备和换设备（5.4），不是登记两次。
-  - **名字和设备的绑定写在规则里。** 规则凡是按名字或前缀给出默认之外的任何东西（管理权限、中枢、发布或订阅的许可、来源的发布前缀、模板的接受名单、跨用户的放开），同时写明这个名字或前缀归哪台设备登记。别的设备登记不了。否则一台较不可信的设备可以抢先登记这个名字，拿到它的权限；规则认的是名字，不是设备。规则里没提到的名字只有默认的权限，先到先得。
+  - **名字和设备的绑定写在规则里**（4.15 的 `devices`）。规则凡是按名字给出默认之外的东西，同时写明这个名字归哪台设备登记，别的设备登记不了。否则一台较不可信的设备可以抢先登记这个名字，拿到它的权限；规则认的是名字，不是设备。规则文件里按名字给出默认之外的东西的，只有 `sources` 列的来源（来源的发布权）、`star` 的中枢、`manage` 的管理席位（管理权限和可用的模板），控制面要求它们都绑定（5.10「交给控制面的规则」）；`seats` 里的各项只会收紧（发布和订阅的默认已经是能写的全部），静态订阅也不给席位它自己订不到的东西，所以不要求绑定。跨用户的放开（6.2）绑定的是用户，不是设备。别的名字也可以绑定；没绑定的只有默认的权限，先到先得。
   - 名字注销时，它的订阅一并删除，中继里发给它的排队消息清空。之后再被登记时持有代号接着往上加，不会收到旧持有者的东西。
   - 从模板生成的席位，名字里带设备的区分段，不同设备上的同名模板不会撞名。
 - 订阅和退订要经控制面：在线时立即生效；离线时先排在上行队列里，重连后提交，被拒绝时席位收到系统通知（`subscription_rejected`，4.6）。设备离开一条 line 之后，这条 line 回到本机，本机的动态订阅表是空的，规则文件里的静态订阅照常生效：参加时本机的动态订阅已经交给了控制面，离开时控制面那份随名字注销而去，没有可以恢复的依据。
@@ -1586,14 +1591,24 @@ sequenceDiagram
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
-| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
+| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文 |
+| `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`：`base` 那一版规则的原文 |
 | `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
 
 - `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带上表 `passkey.add` 那一行的各项；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
-- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按 4.15 校验，还不能给某个名字或前缀默认之外的权限：5.0 要求这样的规则同时写明名字归哪台设备登记，而写明它的 `devices` 键（4.15 保留）还没有定义。所以第一份规则只能有 `version`、`names`、`limits`，以及 `seats` 里只写 `match`、`publish.deny`、`subscribe.deny`、`limits` 的项（都只收紧）；有 `sources`、`star`、`subscriptions`、`manage`、`grants`、`devices`，或者 `seats` 里有 `allow`、`caps` 的，提交时拒绝。因此在 `devices` 定义之前，联网的 line 上没有来源：来源要在规则的 `sources` 里列出才能登记（4.1），`name.register` 的 `kind` 为 `source` 一律回 `not_allowed`。
+- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。
+- **交给控制面的规则**（`line.create` 的第一份规则、`line.rules` 的新规则）：
+  - 是规则文件的原文，一个字符串，和本机的规则文件一样按 4.15 严格校验。用原文而不是 JSON 对象：重复的键要拒收，而对象在解析时已经丢掉了重复的键，校验就和 `rules check` 对不上了。原文最长 256 KiB（初值）。控制面存原文，`sync.pull` 下发解析后的对象。
+  - 4.15 之外，控制面还查：`sources` 的每个来源名、`star` 的 `hub`、`manage` 里每项的 `seat`，都要被 `devices` 的某一项匹配到（5.0）；`devices` 里的每台设备都要是这条 line 的所有者名下、没被吊销的设备，不要求它已经参加了这条 line；`grants` 在 6.2 的放开定下格式之前拒收；不支持 4.9 的实现见到 `manage` 拒收（4.15）。
+  - 不合格的在提交时就拒绝：4.15 的问题和缺了绑定回 `bad_request`，`message` 用 JSON Pointer 指出位置；`devices` 里的设备不合格回 `not_allowed`，不说它是不存在、被吊销了还是别人的。
+  - 绑定的设备后来被吊销或退出了这条 line，规则照样有效：绑给它的名字谁也登记不了（被吊销的指纹不能再登记，见上面「设备的密钥」），直到规则改绑。
+- `line.rules`（5.1「改规则」）：
+  - 提交时：交它的设备要参加了这条 line，否则回 `not_joined`；设备归属的用户要是所有者，否则回 `not_allowed`；`base` 不是当前的 `rules_version` 回 `rules_changed`；新规则按上面「交给控制面的规则」校验；新规则和当前的规则解析之后按 JCS 规范化相同（只改了排版、键的顺序）回 `bad_request`；设备自己带了 `previous` 回 `bad_request`。都通过后云端把当前规则的原文放进 `previous`，再建提案：确认页要列出提权的改动就需要旧规则，由云端放进提案内容，页面和执行都只用这份对象，设备也报不了一份假的旧规则。
+  - 确认页先列提权的改动，再列其余的改动，最后给新旧两份原文的全文。改动按解析后的规则比较，排版、键的顺序不算改动，`$comment` 的变化只在全文里看得到。提权按「变了就列」从宽认定：`devices` 的任何一项加、删、改（每台设备显示名字和核对码，被吊销的标出来）；`sources`、`star`、`manage`、`seats` 的任何变化（一个席位的 `allow` 是它匹配到的各项的并集，加一项可能放宽也可能收紧，不逐项推算）；`names` 加了项或去掉了这个键；`limits`（顶层的和 `seats` 里的）有数调高或去掉了键。其余的（`names` 只删了项、`limits` 只调低、`subscriptions` 的变化）列在后面。页面写明：绑定变了的名字，确认时如果正归别的设备登记，会被释放。
+  - 执行时，在确认的同一个事务里：当前的 `rules_version` 仍是 `base`，否则落成 `failed`，`reason` 为 `rules_changed`；确认的人仍是所有者、`devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。然后换上新规则，`rules_version` 和 line 的 `version` 都变。按新的 `devices` 不该归登记它的那台设备的名字，按 5.0 注销：订阅一并删除，中继里发给它的按下面「中继队列」清掉并通知发件方（`unregistered`），持有代号接着往上加，那台设备上的实例按持有代号不符结束。新规则下不再允许的动态订阅删掉，和本机的规则收紧时一样（4.4）；持有设备拉到新的订阅表后，给席位发系统通知。中继里已经排着的，按推送前的重查处理。`names` 收窄不注销已经登记的名字，只挡以后的登记；来源从 `sources` 里删掉了，名字照旧登记着，只是什么都发不了（4.15）。
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
 - **首次信任**（5.1）：还没有通行密钥的用户第一次登录时，在同一个流程里先登记第一把通行密钥，再用它确认 `device.approve`。登记第一把时，提交那一刻这个用户的通行密钥数必须是 0，否则失败（两个并发的流程只有一个成功）。这时还没有已登记的设备，没人收得到通知；页面列出这个用户已有的通行密钥和登记时间，正当的用户回来时据此发现。之后再登记的（`passkey.add`），给这个用户的所有设备推通知。
 - **通行密钥全丢了**（5.1）：管理命令按（身份提供方，账号标识）认用户，删掉这个用户全部的通行密钥（攻击者加的那把也一起没了），打印一个重置码，至少 128 位，云端只存哈希，绑定这个用户，只能用一次，初值 1 小时过期，输错 5 次（初值）作废。重置后登记第一把通行密钥要身份提供方登录加这个码，不需要待批的设备码。重置时这个用户所有还在 `pending` 的提案（不论是哪台设备或网页发起的）一并落成 `cancelled`，`reason` 为 `passkey_reset`：重置意味着之前的一切都不可信，否则攻击者在重置前建的 `passkey.add` 还能骗人用新登记的那把去确认。重置时给这个用户的所有设备推 `passkey.reset`；重置后登记的那一把同样推 `passkey.added`，攻击者赢了这个窗口时，设备看得到。
@@ -1606,7 +1621,7 @@ sequenceDiagram
 - 设备主动连 `wss://<云端>/v1/device`，握手请求带 `Authorization: DPoP <访问令牌>` 和 `DPoP: <证明>`（`htm` 是 `GET`，`htu` 是这个地址，按上面「令牌」里的规范形式，带访问令牌的 `ath`）。证明的公钥指纹必须等于令牌的 `cnf.jkt`。令牌无效、过期、设备已吊销、用户不在准入名单里，回 HTTP 401，带 `WWW-Authenticate: DPoP error="…"`，响应体是 `{"batolin_error": …, "server_time": …}`（`token_expired`、`revoked`、`reregister_required`、`not_admitted`、`bad_credential` 之一），不升级。
 - 每条 WebSocket 文本消息是一帧，一个 JSON 对象，UTF-8，结尾的换行可有可无。请求、回复的形状和本机协议一样（4.14：`op`、`id`、`ok`、`error`，`hello` 的回复字段在顶层）；这条连接上的事件（`auth_expiring`、`msg.deliver`、`sync.changed` 等）属于整条连接，不带 `stream`，只有 `status.follow` 开的流带。帧与正文的上限和本机协议相同，云端可以在 `hello` 的 `limits` 里给出更小的正文上限。二进制消息、超过上限的帧，云端回 `frame_too_large` 并断开；远远超出上限的帧，云端可以不发错误帧，直接以 WebSocket 关闭码 `1009` 关闭。
 - 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced` 等），再以 WebSocket 关闭码 `1008` 关闭。
-- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…"},"queue":{"id":"…","seq":…}|null}`，`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
+- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…","rules_versions":[1,2]},"queue":{"id":"…","seq":…}|null}`，`rules_versions` 是设备认得的规则文件版本（4.15），不写按 `[1]`；`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
 - 访问令牌到期前 5 分钟，云端发 `{"event":"auth_expiring"}`；设备续期后发 `auth.renew`，参数 `access_token` 和一个新的 DPoP 证明（`htm` 为 `GET`，`htu` 和握手相同，带新令牌的 `ath`，`jti` 进同一张防重放表）。新令牌的 `cnf.jkt` 和 `sub` 必须等于这条连接认定的设备，否则回 `bad_credential` 并断开。到期时还没换上的，云端以 `token_expired` 结束连接。
 - 心跳：云端每 30 秒发一次 WebSocket 的 ping，连续两次没有 pong 就认为断了。设备超过 75 秒没收到 ping，或者一个请求 30 秒没有回复，也认为断了，立即重连（合上盖子再打开时，连接可能看着还在，实际早就不通了）。设备醒来或网络变化时立即重连，并把退避复位。断开之后云端那边的宽限期（初值 60 秒）和 `unknown` 见 5.5。设备断线后按退避重连（初值 1 秒，每次加倍，上限 5 分钟，加随机抖动）。
 - 同一台设备同一时刻只有一条连接：新连接的 `hello` 被接受时，旧连接以 `replaced` 结束，旧连接上还没处理的帧丢掉，中继在途的下行回到新 `hello` 带的位置。被 `replaced` 的设备不自动重连，`batolin doctor` 报告，人执行 `batolin device connect` 或者本机进程下次启动时再连；本机进程自己已经放弃了的旧连接上收到的 `replaced` 忽略（例如醒来时已经开了新连接、旧的还没断）。拿到私钥的一方可以反复把真设备挤下去、收下并确认它的下行（8.2 被盗的设备）；所以 `replaced` 每次都记下，短时间里反复发生时云端在这个用户所有设备的命令行里提示，并显示在网页上。同一个数据目录被复制到另一台机器（5.1 不允许）时也会这样来回挤。这些都只是提示，是护栏。
@@ -1634,7 +1649,7 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, retention_days, rules, names, subscriptions}`。`retention_days` 是这条 line 在中继的保留期限；`rules` 是 4.15 格式的规则；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
+| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, rules_version, retention_days, rules, names, subscriptions}`。`version` 在规则、名字、订阅、保留期限变了时都变，`rules_version` 只在规则换了时变（`line.rules` 按它比对），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`rules` 是 4.15 格式的规则（解析后的对象），其中的 `devices` 只给这条 line 的所有者的设备，给别的用户的设备去掉（设备上的检查用不到它，6.2 也不让协作者看到所有者有哪些设备），给只支持规则 `version` `1` 的设备同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`rules_version`、`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
 | `sync.ready` | — | —。见上面「重连之后的顺序」 |
 | `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed` |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
@@ -1716,6 +1731,7 @@ sequenceDiagram
 | `replaced` | 同一台设备的新连接取代了这一条 |
 | `snapshot_changed` | 分页的 `sync.pull` 翻页期间版本变了，从头重拉 |
 | `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
+| `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。4.14 里也有它 |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
