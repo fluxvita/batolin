@@ -353,6 +353,16 @@ const CLOUD_LINES_GOOD_AT = `
   ALTER TABLE cloud_lines ADD COLUMN good_at INTEGER;
 `;
 
+// A cloud line's rules version (5.10 sync.pull `rules_version`, opaque, compared only for
+// equality), and its rules draft (4.14 rules.pull, rules.push): `draft_base` the rules version
+// rules.pull wrote the draft from (moved on when a pull brings the rules last submitted), and
+// `draft_pushed` the rules last submitted, as canonical JSON. Gone with the line's row.
+const CLOUD_LINES_RULES_DRAFT = `
+  ALTER TABLE cloud_lines ADD COLUMN rules_version TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN draft_base TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN draft_pushed TEXT;
+`;
+
 // The names this device registered on the cloud as seats declared in config.json (5.10 "重连之后
 // 的顺序" step 3): only these are unregistered once the declaration is gone, never a seat
 // registered for the moment, which the cache alone cannot tell apart.
@@ -604,6 +614,7 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCH_STALE,
   CLOUD_OUTBOX,
   CLOUD_INBOX,
+  CLOUD_LINES_RULES_DRAFT,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
