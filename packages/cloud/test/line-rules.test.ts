@@ -221,6 +221,28 @@ test("line.rules: confirmed too late: rules_changed; a bound device revoked: not
   assert.equal(r.cloud.control.snapshot("team")?.rules_text, '{"version": 2, "names": ["a"]}');
 });
 
+// Fails if a confirmation goes through when the confirming user no longer owns the line (5.10:
+// checked again at confirmation; nothing transfers a line today, so the owner is changed in the
+// database here): failed, not_allowed, nothing changed.
+test("line.rules: the owner changed before the confirmation: not_allowed", async (t) => {
+  const { r, alice, laptop, bobs } = await team(t, () => ({ version: 2 }));
+  const base = rulesVersion(r);
+  const made = await r.submit(laptop, "line.rules", {
+    line: "team",
+    base,
+    rules: '{"version": 2, "names": ["a"]}',
+  });
+  const db = r.cloud.stores.control;
+  const bob = (db.prepare("SELECT user FROM devices WHERE id = ?").get(bobs.id) as { user: string })
+    .user;
+  db.prepare("UPDATE lines SET owner = ? WHERE name = 'team'").run(bob);
+  const done = await confirm(r.cloud, made.proposal_id, alice.session, alice.authenticator);
+  assert.equal(done.status, 409);
+  assert.deepEqual(stateOf(r, made.proposal_id), { state: "failed", reason: "not_allowed" });
+  assert.equal(rulesVersion(r), base, "nothing changed");
+  assert.equal(r.cloud.control.snapshot("team")?.rules_text, '{"version":2}');
+});
+
 // Fails if a change that may give more is listed among the others, or one that only narrows is
 // listed among those that may give more (5.10: changed means listed, broadly), or layout, the
 // order of keys or $comment counts as a change.
@@ -257,6 +279,11 @@ test("rulesChanges: what may give more, by 5.10's list", () => {
     "names narrowed",
   ]);
   assert.deepEqual(keys(v, { ...v, names: ["a"] }).other, ["names narrowed"]);
+  assert.deepEqual(
+    keys({ ...v, names: ["a", "b"] }, { ...v, names: ["b", "a"] }),
+    { raising: [], other: [] },
+    "the same names in another order: no change",
+  );
   // An absent limit counts at its initial value (seat_hour: 30).
   assert.deepEqual(keys(v, { ...v, limits: { seat_hour: 31 } }).raising, [
     "limits.seat_hour raised",
@@ -264,6 +291,10 @@ test("rulesChanges: what may give more, by 5.10's list", () => {
   assert.deepEqual(keys(v, { ...v, limits: { seat_hour: 29 } }).other, [
     "limits.seat_hour lowered",
   ]);
+  assert.deepEqual(keys(v, { ...v, limits: { seat_hour: 30 } }), {
+    raising: [],
+    other: ["limits.seat_hour written at its effective value"],
+  });
   assert.deepEqual(keys({ ...v, limits: { seat_hour: 5 } }, v).raising, [
     "limits.seat_hour removed: back to 30",
   ]);

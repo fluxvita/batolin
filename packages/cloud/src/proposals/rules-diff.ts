@@ -82,9 +82,12 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   // names: a new entry, or the key gone (any name again), may let more in.
   const nb = before["names"] as unknown[] | undefined;
   const na = after["names"] as unknown[] | undefined;
-  if (!same(nb, na)) {
-    const added =
-      na !== undefined && nb !== undefined && na.some((e) => !nb.some((f) => same(e, f)));
+  // Compared as sets: the same entries in another order (or one written twice) is no change.
+  const has = (list: unknown[], e: unknown) => list.some((f) => same(e, f));
+  const both = nb !== undefined && na !== undefined ? { nb, na } : null;
+  const added = both?.na.some((e) => !has(both.nb, e)) ?? false;
+  const removed = both?.nb.some((e) => !has(both.na, e)) ?? false;
+  if ((nb === undefined) !== (na === undefined) || added || removed) {
     const raises = (nb !== undefined && na === undefined) || added;
     (raises ? raising : other).push({
       key: "names",
@@ -107,6 +110,16 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
     const a = la[k];
     if (b === a) continue;
     const inEffect = b ?? INITIAL_LIMITS[k];
+    if (a === inEffect) {
+      // Written now at the value that was in effect anyway: nothing changes but the text.
+      other.push({
+        key: "limits",
+        what: `limits.${k} written at its effective value`,
+        before: b,
+        after: a,
+      });
+      continue;
+    }
     const raises = a === undefined || a > inEffect;
     (raises ? raising : other).push({
       key: "limits",

@@ -316,7 +316,10 @@ export class Proposals {
     jws: unknown,
   ): Promise<{ proposal_id: string; confirm_url: string }> {
     if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
-      throw new ControlError("bad_request", "proposal is not a JWS of at most 64 KiB");
+      throw new ControlError(
+        "bad_request",
+        `proposal is not a JWS of at most ${MAX_SUBMISSION_BYTES / 1024} KiB`,
+      );
     }
     const now = this.now();
     let payload: Record<string, unknown>;
