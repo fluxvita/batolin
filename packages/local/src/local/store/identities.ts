@@ -203,6 +203,17 @@ export class Identities {
     return () => this.listeners.delete(listener);
   }
 
+  private readonly sourceListeners = new Set<(line: string, source: string) => void>();
+
+  /**
+   * Called when a source is registered for the first time (its name new on the line, 4.14
+   * status.follow following a whole line). Returns the function that removes it.
+   */
+  onSourceAdded(listener: (line: string, source: string) => void): () => void {
+    this.sourceListeners.add(listener);
+    return () => this.sourceListeners.delete(listener);
+  }
+
   private changed(line: string, seat: string): void {
     for (const l of [...this.listeners]) {
       try {
@@ -641,11 +652,20 @@ export class Identities {
     const id = randomBytes(9).toString("base64url");
     const secret = randomBytes(32).toString("base64url");
     if (kind === "source") {
-      this.db
+      const added = this.db
         .prepare(
           "INSERT INTO sources (line, name, created) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
         )
-        .run(line, name, ts);
+        .run(line, name, ts).changes;
+      if (Number(added) > 0) {
+        for (const l of [...this.sourceListeners]) {
+          try {
+            l(line, name);
+          } catch {
+            // A listener's failure is its own.
+          }
+        }
+      }
     }
     const revoked = revokeEarlier
       ? (

@@ -597,8 +597,10 @@ export function validateRules(
   }
 
   if (top["devices"] !== undefined) {
-    if (version < 2) c.error(["devices"], "devices needs version 2");
-    else rules.devices = devicesOf(c, top["devices"]);
+    // Without a version the file is already refused for it: no second error here.
+    if (version < 2) {
+      if (top["version"] !== undefined) c.error(["devices"], "devices needs version 2");
+    } else rules.devices = devicesOf(c, top["devices"]);
   }
 
   if (!c.failed) warnings(c, rules, line, directory);
@@ -635,12 +637,13 @@ function devicesOf(c: Checker, value: JsonValue): DeviceBinding[] {
       );
       continue;
     }
-    const match = c.nameList(o["match"], [...path, "match"]);
-    if (match === null) continue;
-    if (match.length === 0) {
+    if (Array.isArray(o["match"]) && o["match"].length === 0) {
       c.error([...path, "match"], "must not be empty");
       continue;
     }
+    const match = c.nameList(o["match"], [...path, "match"]);
+    // A malformed entry is reported by nameList: none is left out silently.
+    if (match === null || match.length === 0) continue;
     const twice = out.findIndex((d) => d.device === device);
     if (twice >= 0) {
       c.error([...path, "device"], `this device is written already, in /devices/${twice}`);

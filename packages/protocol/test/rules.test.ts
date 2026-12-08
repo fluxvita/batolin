@@ -211,6 +211,9 @@ test("rejected: devices at version 1, and malformed entries", () => {
       "/devices/0/device",
     ],
     [{ version: 2, devices: [{ device: 7, match: ["a"] }] }, "/devices/0/device"],
+    // Only the length wrong, every character allowed: 42 and 44.
+    [{ version: 2, devices: [{ device: "A".repeat(42), match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: "A".repeat(44), match: ["a"] }] }, "/devices/0/device"],
     [{ version: 2, devices: [{ device: DEV_A, match: ["A b"] }] }, "/devices/0/match/0"],
     [{ version: 2, devices: [{ device: DEV_A, match: ["a"], seats: [] }] }, "/devices/0/seats"],
   ];
@@ -222,6 +225,17 @@ test("rejected: devices at version 1, and malformed entries", () => {
     );
   }
   assert.match(rejected({ version: 1, devices: [] })[0]?.message ?? "", /needs version 2/);
+  // One error each: an empty prefix is not also an empty match; no version is not also "needs 2".
+  assert.deepEqual(
+    rejected({ version: 2, devices: [{ device: DEV_A, match: [{ prefix: "" }] }] }).map(
+      (p) => p.path,
+    ),
+    ["/devices/0/match/0/prefix"],
+  );
+  assert.deepEqual(
+    rejected({ devices: [{ device: DEV_A, match: ["a"] }] }).map((p) => p.path),
+    [""],
+  );
 });
 
 // Fails if a device written twice, or a name two devices' entries could both match (the same
@@ -253,6 +267,20 @@ test("rejected: a device twice, and a name two devices could both match", () => 
     );
   }
   assert.match(rejected(two(["orch"], ["orch"]))[0]?.message ?? "", /two devices/);
+  // A third entry that meets only the second: every earlier entry is compared, not the first.
+  const DEV_C = `${"C".repeat(42)}c`;
+  const third = rejected({
+    version: 2,
+    devices: [
+      { device: DEV_A, match: ["a"] },
+      { device: DEV_B, match: ["b"] },
+      { device: DEV_C, match: ["c", "b"] },
+    ],
+  });
+  assert.deepEqual(
+    third.map((p) => p.path),
+    ["/devices/2/match/1"],
+  );
   // Not meeting: the same device's entries may overlap; prefixes that only share a start differ.
   rules({ version: 2, devices: [{ device: DEV_A, match: ["orch", { prefix: "or" }] }] });
   rules(two([{ prefix: "build-a" }], [{ prefix: "build-b" }]));
