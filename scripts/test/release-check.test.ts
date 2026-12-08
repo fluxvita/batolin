@@ -208,6 +208,20 @@ test("each fault found", (t) => {
       /@fluxvita\/batolin: bin is undefined/,
     ],
     [
+      "no btl",
+      (c) => c.edit("local", (m) => (m["bin"] = { batolin: "dist/cli/main.js" })),
+      /@fluxvita\/batolin: bin is/,
+    ],
+    [
+      "btl another entry",
+      (c) =>
+        c.edit(
+          "local",
+          (m) => (m["bin"] = { batolin: "dist/cli/main.js", btl: "dist/cli/other.js" }),
+        ),
+      /@fluxvita\/batolin: bin is/,
+    ],
+    [
       "a bin in protocol",
       (c) => c.edit("protocol", (m) => (m["bin"] = { x: "dist/x.js" })),
       /batolin-protocol: bin is/,

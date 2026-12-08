@@ -1,5 +1,6 @@
 // `pnpm cli:install [--bin-dir <directory>]`: puts a `batolin` command on PATH that runs this
-// checkout's command line with this Node.js (scripts/cli-shim.ts, decision record 0015).
+// checkout's command line with this Node.js, and `btl`, its short name, beside it
+// (scripts/cli-shim.ts, decision record 0015).
 
 import { parseArgs } from "node:util";
 import { CLI_MAIN, defaultBinDir, install, REPO } from "./cli-shim.ts";

@@ -18,8 +18,8 @@ export const BUGS = "https://github.com/fluxvita/batolin/issues";
 /** What a published package ships: its build (no source maps: `sourceMap` is off in the build's
  * tsconfig) and the notice (npm adds the README and LICENSE itself). */
 export const FILES = ["dist", "NOTICE"];
-/** The `batolin` command, the one bin. */
-export const BIN = { batolin: "dist/cli/main.js" };
+/** The `batolin` command, and `btl`, its short name: the same entry (4.13). */
+export const BIN = { batolin: "dist/cli/main.js", btl: "dist/cli/main.js" };
 /** Scripts npm or pnpm run on install, pack or publish: none in a published package. */
 export const LIFECYCLE = [
   "preinstall",
