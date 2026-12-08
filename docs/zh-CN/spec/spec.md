@@ -653,6 +653,7 @@ flowchart LR
 | 给人自己打开的会话装上 batolin 的 hook（见下） | `batolin hook install`、`batolin hook print` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
+| 看命令行自己的版本（见下） | `batolin --version` |
 
 表里只列「看和管」。发消息、发布、等待、订阅、从模板生成和回收这些命令在各自的小节里（4.4、4.6、4.7、4.9）。
 
@@ -683,6 +684,8 @@ flowchart LR
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
+- **命令行自己的版本**：`--version` 是全局参数（和 `--json`、`--help` 一样，放在 `--` 之前的任何位置都行），输出命令行自己的版本，退出码 `0`；不连本机进程，也不拉起它。带 `--json` 时输出 `{version}`。升级之后，旧版本拉起的本机进程还在跑旧代码，`batolin local status` 和 `doctor` 里本机进程的版本因此可能和命令行的不同。
+- **`batolin doctor` 的版本检查**：同时显示命令行的版本和本机进程的版本（`--json` 时命令行的在 `command_line.version`，本机进程的在 `local.version`）；两者不同时给一条 `warning`，提示执行 `batolin local stop`：下一条需要本机进程的命令会用装好的版本把它拉起来。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
@@ -918,7 +921,7 @@ flowchart LR
 - **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
 - 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent` 之一。
-  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
+  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`rules_file_write_failed`（没能写出一个 line 的默认规则文件，带 `line`，4.15「默认规则文件」）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
@@ -1052,7 +1055,7 @@ flowchart LR
   - 本机进程启动时不合格（重启之后没有上一次合格的版本可用）：
     - 规则文件：这个 line 拒绝一切发布、订阅、临时登记、认领和来源取凭据（回 `not_allowed`，说明是哪个文件哪一处）；启动器不启动这个 line 的席位。batolin 自己启动过、记录在案的实例照样认领，免得启动器以为它们缺了而再起一份。
     - 本机配置：启动器不启动任何实例；会话的一切临时登记（包括再登记）和适配器按命名约定的认领一律拒绝（batolin 自己启动过、记录在案的实例照样认领），因为这时不知道哪些名字是事先声明的，4.2「哪些名字会话拿不到」无法判断。操作者照常可以看、可以查、可以登记。
-  - 都写运行记录。`doctor` 另外给出这几条 `warning`：有席位或来源、却没有规则文件的 line（生成失败，或者文件后来被移走了）；一个 line 只有规则文件、没有任何席位和来源，而另一个有席位的 line 的名字和它只差一个字符（编辑距离为 1），或者两个名字一个是另一个的前缀（可能写错了名字）；`lines/` 下名字不合 line 名语法的目录（被忽略）；数据目录里还有旧的 `rules/` 目录（不再读取，0020）。一个 line 存在，是指它有声明的席位、登记过的席位、登记过的来源，或者 `lines/` 下有它的目录。
+  - 都写运行记录。`doctor` 另外给出这几条 `warning`：有席位或来源、却没有规则文件的 line（生成失败，或者文件后来被移走了）；一个 line 只有规则文件、没有任何席位和来源，而另一个有席位的 line 的名字和它只差一个字符（编辑距离为 1），或者较短的那个名字至少 3 个字符、而且是另一个的前缀（可能写错了名字）；`lines/` 下名字不合 line 名语法的目录（被忽略）；数据目录里还有旧的 `rules/` 目录（不再读取，0020）。一个 line 存在，是指它有声明的席位、登记过的席位、登记过的来源，或者 `lines/` 下有它的目录。
 - **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的目录 `lines/<line>/` 就是撤掉，不按「采用过又消失」处理；本机进程随之清掉这个 line 的采用记录，同名的 line 以后再出现时，按从没采用过处理、重新生成默认规则文件。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理：line 还在，所以随即重新写出默认规则文件。要回到默认规则，这就是办法。
 - **跨文件的冲突**：规则文件和本机配置互相牵涉的校验（来源名与声明的席位同名），运行中哪一份后改就那一份不采用（按文件的修改时间比，相同时规则文件不采用）；启动时两份都在且冲突，规则文件不采用。任一份变化时两份都重新判断，消掉了冲突，被搁置的那份就重新采用。规则里新写的来源和已经登记的席位同名，也是冲突。
 - **名字的写法**：凡是列名字的地方，元素是确切的名字（字符串），或 `{"prefix": "<前缀>"}`，前缀非空。前缀只用这种对象写法，不用 `*`。一个名字「被某项匹配」，指等于确切的名字，或以前缀开头。
@@ -1067,7 +1070,7 @@ flowchart LR
 - 写什么：`version` 和 `limits` 的各项按初值写出来；只能靠不写来表达的默认，用 `$comment` 写明：`names` 不写是任意名字；`seats` 不写时每个席位按默认发布和订阅；`sources` 不写是没有来源；`star`、`subscriptions`、`manage`、`devices` 不写就是没有。写出来的效果和没有文件时完全一样。
 - 怎么写：写到同一目录的临时文件，再用不覆盖的方式放到位（以硬链接或「只在不存在时创建」的语义），目标已经存在时放弃：这一瞬间人新建的文件不会被覆盖，监视文件的一方也读不到半截。目标已经存在（不论合不合格）、目录或文件是符号链接、属主不对（4.2）时都不写。
 - 哪些 line：只写本机的 line。一条 line 是不是联网的，按本机记下的参加记录判断（5.10 `hello` 的 `lines`、`lines.changed`），在生成之前判断；本机进程启动时，先读参加记录，再处理生成。已经生成过文件的 line 后来联网了，这份文件就成了草稿（5.0「第一次参加一条 line」），`rules pull` 照常先备份再覆盖。
-- 写不出来时（磁盘满、`lines/` 的属主或权限不对、4.2 的核对不过）：不挡席位登记和认领，这个 line 按「从没被采用过、文件不存在」处理，用默认规则；写一条 `degraded` 运行记录，`doctor` 报 `warning`；之后这个 line 每次有席位出现时再试一次。
+- 写不出来时（磁盘满、`lines/` 的属主或权限不对、4.2 的核对不过）：不挡席位登记和认领，这个 line 按「从没被采用过、文件不存在」处理，用默认规则；写一条 `degraded` 运行记录（`rules_file_write_failed`，带 `line`），`doctor` 报 `warning`；之后这个 line 每次有席位出现时再试一次。
 - 这些目录不会自动清理：`names` 不写时，会话改名成任意 `<line>:<席位>` 都会建出一个 line 和它的目录，写错的名字也一样，要撤掉用下面「撤掉一个 line」的办法。
 
 例如：
