@@ -312,6 +312,153 @@ describe("status.follow (4.14)", () => {
   });
 });
 
+describe("status.follow of a whole line (4.14, no seats)", () => {
+  /** The events of stream `id` on `conn`, other than end, in order. */
+  const events = (conn: RawConn, id: unknown) => async () =>
+    conn.next((f) => f["stream"] === id && f["event"] !== "end");
+
+  // Fails if a line with nothing on it does not give synced alone and keep the stream open, a
+  // seat registered or a source registered later (before it connects) is not followed from its
+  // current value, a
+  // seat unregistered does not give gone (released), or seats given as [] or null are not
+  // refused.
+  it("waits on an empty line; names that appear later, and go", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const op = await w.open();
+    const opened = await op.request("status.follow", {});
+    assert.equal(opened["ok"], true, JSON.stringify(opened));
+    const next = events(op, opened["id"]);
+    assert.equal((await next())["event"], "synced", "alone: nothing on the line yet");
+    await settle();
+    assert.equal(op.pendingFrames(), 0);
+    await w.seat("bot");
+    const bot = await next();
+    assert.deepEqual(
+      [bot["event"], (bot["status"] as Record<string, unknown>)["seat"]],
+      ["state", "bot"],
+    );
+    // Registered, not connected (yet): it is on the line all the same.
+    w.store.identities.issueCredential("source", "default", "gh");
+    // bot's own changes (its connection) may come first.
+    await op.next(
+      (f) =>
+        f["stream"] === opened["id"] &&
+        f["event"] === "state" &&
+        (f["status"] as Record<string, unknown>)["seat"] === "gh",
+    );
+    ok(await op.request("seat.unregister", { seat: "bot" }));
+    const gone = await op.next((f) => f["stream"] === opened["id"] && f["event"] === "gone");
+    assert.deepEqual(
+      { line: gone["line"], seat: gone["seat"], reason: gone["reason"] },
+      { line: "default", seat: "bot", reason: "released" },
+    );
+    assert.equal(code(await op.request("status.follow", { seats: [] })), "bad_request");
+    assert.equal(code(await op.request("status.follow", { seats: null })), "bad_request");
+  });
+
+  /** A Status whose declared seats the test sets, and a whole-line follow on a fake stream. */
+  async function lineFollow(t: TestContext) {
+    const w = await world(t, { version: 1, sources: GH });
+    let declared: string[] = [];
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => null,
+      declared: () => declared,
+      declaredLines: () => ["default"],
+    });
+    t.after(() => status.stop());
+    const sent: { event: string; fields: Record<string, unknown> }[] = [];
+    let lost: (() => void) | null = null;
+    let close: (() => void) | null = null;
+    const stream = {
+      closed: false,
+      emit: (event: string, fields: Record<string, unknown>) => sent.push({ event, fields }),
+      onClose: (h: () => void) => {
+        close = h;
+      },
+      onLost: (h: () => void) => {
+        lost = h;
+      },
+    } as unknown as Stream & { closed: boolean };
+    const open = () =>
+      status.streams()[0]?.[1].open(
+        {
+          conn: {} as Conn,
+          caller: { kind: "operator", line: "default" },
+          request: { id: "f", op: "status.follow", frame: {} },
+        } as unknown as RequestContext,
+        stream,
+      );
+    /** The events so far, as `state:<name>`, `gone:<name>:<reason>` and `synced`. */
+    const seen = () =>
+      sent.map(({ event, fields }) =>
+        event === "state"
+          ? `state:${(fields["status"] as Record<string, unknown>)["seat"]}`
+          : event === "gone"
+            ? `gone:${fields["seat"]}:${fields["reason"]}`
+            : event,
+      );
+    return {
+      w,
+      status,
+      open,
+      seen,
+      sent,
+      declare: (names: string[]) => {
+        declared = names;
+        status.launcherPlanned();
+      },
+      lose: () => (lost as unknown as () => void)(),
+      close: () => {
+        stream.closed = true;
+        (close as unknown as () => void)();
+      },
+    };
+  }
+
+  // Fails if the current value of every seat and source does not come before synced, a seat
+  // declared in the local configuration later is not followed, or one no longer declared (and
+  // not registered) does not give gone.
+  it("the current values, then synced; declared seats come and go", async (t) => {
+    const f = await lineFollow(t);
+    await f.w.seat("bot");
+    await f.w.source("gh");
+    await f.open();
+    assert.deepEqual(f.seen(), ["state:bot", "state:gh", "synced"]);
+    f.declare(["dev"]);
+    await until(() => f.seen().includes("state:dev"));
+    f.declare([]);
+    await until(() => f.seen().includes("gone:dev:released"));
+    assert.equal(f.seen().filter((e) => e === "synced").length, 1, "synced only at the start");
+  });
+
+  // Fails if, after lost, the current values of every name and synced are not sent again, a
+  // gone is sent for a name that went meanwhile, or a closed stream still gets events.
+  it("after lost, every current value and synced, without gone; closed, nothing", async (t) => {
+    const f = await lineFollow(t);
+    await f.w.seat("bot");
+    f.declare(["dev"]);
+    await f.open();
+    assert.deepEqual(f.seen(), ["state:bot", "state:dev", "synced"]);
+    f.sent.length = 0;
+    // dev goes and the lost comes in the same turn: the resend leaves it out, without a gone.
+    f.declare([]);
+    f.lose();
+    await until(() => f.seen().includes("synced"));
+    await settle();
+    assert.deepEqual(f.seen(), ["state:bot", "synced"]);
+    f.close();
+    f.sent.length = 0;
+    await f.w.seat("orch");
+    f.declare(["dev"]);
+    await settle();
+    assert.deepEqual(f.seen(), []);
+  });
+});
+
 describe("seat.wait (4.14)", () => {
   // Fails if a state already met does not return at once, a later one is not waited for, or
   // timeout_ms and until are not checked.
