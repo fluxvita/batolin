@@ -109,6 +109,8 @@ export interface StatusOptions {
   declared: (line: string) => string[];
   /** The lines the local configuration declares seats on. */
   declaredLines?: () => string[];
+  /** The lines with a directory under lines/ (4.15): they exist without seats too. */
+  lineDirs?: () => string[];
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -628,7 +630,13 @@ export class Status {
    */
   private async lineList(ctx: RequestContext): Promise<unknown> {
     const caller = this.reader(ctx.caller);
-    const all = [...new Set([...this.lines(), ...this.o.store.identities.sourceLines()])].sort();
+    const all = [
+      ...new Set([
+        ...this.lines(),
+        ...this.o.store.identities.sourceLines(),
+        ...(this.o.lineDirs?.() ?? []),
+      ]),
+    ].sort();
     const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
     const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
     const out = [];

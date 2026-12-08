@@ -24,7 +24,7 @@ import { doctor } from "./commands/doctor.ts";
 import { guide } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint } from "./commands/hook-setup.ts";
-import { lineLs } from "./commands/line.ts";
+import { lineInit, lineLs } from "./commands/line.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -32,7 +32,14 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
-import { rulesCheck, rulesExplain, rulesForget, rulesPull, rulesPush } from "./commands/rules.ts";
+import {
+  rulesCheck,
+  rulesExplain,
+  rulesForget,
+  rulesPull,
+  rulesPush,
+  rulesShow,
+} from "./commands/rules.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
@@ -54,6 +61,7 @@ export const COMMANDS: readonly Command[] = [
   hookClaudeCode,
   hookInstall,
   hookPrint,
+  lineInit,
   lineLs,
   localStatus,
   localStop,
@@ -68,6 +76,7 @@ export const COMMANDS: readonly Command[] = [
   rulesForget,
   rulesPull,
   rulesPush,
+  rulesShow,
   seatClear,
   seatRebind,
   seatRegister,

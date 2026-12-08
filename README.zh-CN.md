@@ -37,6 +37,8 @@ batolin hook install                          # 改 Claude Code 的 settings.jso
 
 `orch` 把请求发给 `review`，`review` 做完后回复；`orch` 等到回复，再告诉你。Claude Code 问是否允许 `batolin` 命令时，选允许。
 
+第一次有席位出现在一个 line 上时，batolin 会把这个 line 的默认规则写到 `~/.batolin/lines/<line>/rules.json`；`batolin rules show` 打出实际生效的规则。
+
 完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/getting-started.md`](docs/getting-started.md)（英文）。
 
 ## 状态和限制

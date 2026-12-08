@@ -168,3 +168,54 @@ function showProblems(ctx: CommandContext, err: unknown): void {
   const problems = err.details["problems"] as CheckResult["problems"];
   ctx.stderr.write(`${formatProblems({ ok: false, problems })}\n`);
 }
+
+/** What a default that only leaving the key out can say means (4.15 "不写时"), for rules show. */
+const ABSENT_MEANS: Record<string, string> = {
+  "/names": "no names key: any seat name may register or be claimed",
+  "/sources": "no sources key: no source may publish",
+  "/star": "no star key: no hub",
+  "/seats":
+    "no seats key: every seat may publish to seat.* and t.> and subscribe to t.> and $sys.seat.*",
+  "/subscriptions": "no subscriptions key: no static subscriptions",
+  "/manage": "no manage key: no seat manages others",
+  "/devices": "no devices key: no name is bound to a device",
+};
+
+export const rulesShow: Command = {
+  name: "rules show",
+  summary: "show the rules a line goes by now, its defaults filled in and explained",
+  usage: "batolin rules show [<line>]",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 1) throw new UsageError("takes at most one line");
+    const line = positionals[0];
+    const client = await ctx.connect(line === undefined ? {} : { line });
+    const r = (await client.request("rules.show", line === undefined ? {} : { line }, {
+      signal: ctx.signal,
+    })) as {
+      line: string;
+      source: string;
+      rules: Record<string, unknown> | null;
+      defaulted: { path: string; written: boolean }[];
+    };
+    ctx.emit(r, () => {
+      if (r.rules === null) {
+        return `line ${r.line} has no valid rules: everything on it is refused (see batolin rules check)`;
+      }
+      const from =
+        r.source === "cloud"
+          ? "the cloud's rules"
+          : r.source === "stale"
+            ? "the last valid version (the file is broken; see batolin rules check)"
+            : `lines/${r.line}/rules.json`;
+      const filled = r.defaulted.filter((d) => d.written).map((d) => d.path);
+      const absent = r.defaulted.filter((d) => !d.written);
+      return [
+        `line ${r.line}, from ${from}:`,
+        JSON.stringify(r.rules, null, 2),
+        ...(filled.length === 0 ? [] : [`initial values filled in: ${filled.join(", ")}`]),
+        ...absent.map((d) => `${d.path}: ${ABSENT_MEANS[d.path] ?? "not written: its default"}`),
+      ].join("\n");
+    });
+    return EXIT.ok;
+  },
+};

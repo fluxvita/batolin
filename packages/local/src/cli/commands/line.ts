@@ -1,6 +1,7 @@
 // `batolin line ls` (4.13; 4.14 line.list): the lines and their counts. Which lines a caller
 // sees is the local process's to decide (an operator every line of the device, a session its
-// own); the command shows what it gets.
+// own); the command shows what it gets. `batolin line init <line>` (4.14 line.init, 0020): a
+// line made before any seat is on it, with its default rules file to change first.
 
 import { table } from "../../render.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
@@ -50,6 +51,30 @@ export const lineLs: Command = {
               rulesText(l.rules),
             ]),
           ),
+    );
+    return EXIT.ok;
+  },
+};
+
+export const lineInit: Command = {
+  name: "line init",
+  summary: "make a line before any seat is on it, with its default rules file to change first",
+  usage: "batolin line init <line>",
+  async run(ctx, { positionals }) {
+    if (positionals.length !== 1) throw new UsageError("takes one line");
+    const line = positionals[0] as string;
+    const client = await ctx.connect();
+    const r = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
+      path: string;
+      created: boolean;
+      reason: string | null;
+    };
+    ctx.emit(r, () =>
+      r.created
+        ? `made line ${line}: its default rules are in ${r.path}; change them there before opening sessions`
+        : r.reason === "adopted_missing"
+          ? `line ${line}'s rules file was adopted and is gone: nothing written (batolin rules forget ${line} writes the default file again)`
+          : `line ${line} has a rules file already: ${r.path} (nothing written)`,
     );
     return EXIT.ok;
   },

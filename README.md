@@ -37,6 +37,8 @@ Open two Claude Code sessions, in two terminals, and name them: in the first run
 
 `orch` sends the request to `review`, which does the work and replies; `orch` waits for the reply and tells you. Allow the `batolin` commands when Claude Code asks.
 
+The first time a seat appears on a line, batolin writes that line's rules, with the defaults, to `~/.batolin/lines/<line>/rules.json`; `batolin rules show` prints what is in effect.
+
 The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
 
 ## Status and limits
