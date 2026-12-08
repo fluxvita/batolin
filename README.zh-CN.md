@@ -2,27 +2,91 @@
 
 [English](README.md) · 简体中文
 
-batolin 是 Agent 基础设施里负责**信息通道与资源调度**的部件。
+batolin 让你的 Agent 会话按名字互相派活、互相等结果，不用你在会话之间来回复制，也不用你盯着谁做完了。
+
+它是 Agent 基础设施里负责**信息通道与资源调度**的部件：
 
 - **信息通道**：会话之间、外部事件与会话之间，按名字和主题传递消息。
-- **资源调度**：把运行在各台机器上的 Agent 会话当作可以被调度的资源：有名字、看得到状态、能启动和停止、能被一条消息唤醒。
+- **资源调度**：把会话当作资源：有名字、看得到状态、能启动和停止、能被一条消息唤醒。
 
-batolin 不调用模型，也不决定谁做什么；它给调度方（一个担任中枢的会话、一段脚本，或者人）提供做这件事的手段。它不取代你用的宿主：会话照常跑在 Claude Code 或别的 harness 里，用宿主自己的界面。
+batolin 不调用模型，也不决定谁做什么：由调度方（一个担任中枢的会话、一段脚本，或者你）决定，batolin 负责落实。会话照常跑在 Claude Code 里，用它自己的界面；batolin 不取代它。
 
 名字取自 baton 加 line：工作像接力棒一样沿着一条线传下去。
 
-## 状态
+## 给谁用
 
-第一个里程碑（M1）：**单人、单机、多个 Agent。** 在一台机器上，Claude Code 会话可以命名成席位，互相派活、等对方做完；有消息时也能拉起一个席位。多台电脑的部分（云端）代码里有，但还不能用。
+1. **一个人，多个账号，一台电脑。** 你的机器上开着几个 Claude Code 会话，可能用的是不同的 Claude 账号。
+2. **一个人，多台电脑、多个账号。** 同上，会话分布在你的几台机器上。
+3. **一个组织，多台电脑、多个账号。** 同事把各自的会话带进同一条 line。
 
-宿主：只有 Claude Code。在 macOS 上测过；Linux 按设计应该能用，但还没实测。
+**这个版本（0.1，第一个里程碑）只做到了第一种。** 第二、三种要靠云端，云端在做，还不能用。
+
+## 试一下
+
+需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在 `PATH` 上）。在你自己的终端里：
+
+```sh
+npm install --global @fluxvita/batolin@next   # 现在是预发布版，所以带 @next
+batolin doctor                                # 应当看到：built-in adapter: claude-code running
+batolin hook install                          # 改 Claude Code 的 settings.json 之前会先问你
+```
+
+在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `batolin status` 会把两个都列成席位。然后在 `orch` 里说：
+
+> Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
+
+`orch` 把请求发给 `review`，`review` 做完后回复；`orch` 等到回复，再告诉你。Claude Code 问是否允许 `batolin` 命令时，选允许。
+
+完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/getting-started.md`](docs/getting-started.md)（英文）。
+
+## 状态和限制
+
+- **预发布版。** 0.1 以候选版（`@next`）发布；正式发布前，命令和文件还可能变。
+- **只支持 Claude Code。** 目前只有它有适配器。
+- **在 macOS 上测过。** Linux 按设计应该能用，但还没有完整实测。
+- **只在一台电脑上。** 云端（多台电脑、同事）代码里有，但还不能用。
+- 同一台电脑、同一个操作系统用户之内，batolin 的限制是防会话出错的护栏，不是安全边界：见 [`SECURITY.md`](SECURITY.md)。
+
+## 安装
+
+```sh
+npm install --global @fluxvita/batolin@next
+```
+
+现在只发了预发布版，所以带 `@next`；正式版发布后去掉 `@next`。需要 Node.js 24 或更新的版本。
+
+用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再跑一次 `batolin hook install`。
+
+**升级：**
+
+```sh
+npm install --global @fluxvita/batolin@next
+batolin local stop        # 正在跑的本机进程停下之前，用的还是旧代码
+```
+
+**卸载：**
+
+```sh
+batolin local stop
+npm uninstall --global @fluxvita/batolin
+```
+
+数据目录（`~/.batolin`）原样保留；`batolin hook install` 加进 Claude Code `settings.json` 的 hook 也还在，要手动删掉（安装时留了这个文件的备份）。
+
+## 文档
 
 - 单机上手（英文）：[`docs/getting-started.md`](docs/getting-started.md)
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
-## 从 checkout 安装
+## 参与
+
+见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。提问和讨论：[issues](https://github.com/fluxvita/batolin/issues) 和 [discussions](https://github.com/fluxvita/batolin/discussions)。安全问题见 [`SECURITY.md`](SECURITY.md)。
+
+### 从 checkout 安装
+
+要改 batolin 本身，就从 checkout 安装命令，不用 npm 的（先卸掉 npm 装的那个，让 `PATH` 上只有一个 `batolin`）。
 
 需要 Node.js 24 或更新的版本，以及 pnpm（版本写在 `package.json` 里）。
 
@@ -50,10 +114,6 @@ pnpm cli:uninstall        # 只删 cli:install 写的那个 batolin；--bin-dir 
 ```
 
 数据目录（`~/.batolin`）原样保留。为什么这样做：[`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md)。
-
-## 参与
-
-见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。安全问题见 [`SECURITY.md`](SECURITY.md)。
 
 ## 许可证
 

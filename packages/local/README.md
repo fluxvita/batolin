@@ -3,11 +3,11 @@
 The `batolin` command: message channels and resource scheduling for agent sessions. Sessions, and external events and sessions, exchange messages by name and by subject; sessions become resources that can be started, stopped, watched and woken.
 
 ```sh
-npm install --global @fluxvita/batolin
+npm install --global @fluxvita/batolin@next
 batolin help
 batolin guide      # how a session uses batolin
 ```
 
-Requires Node.js 24 or later. The documentation, the specification and the source are at [github.com/fluxvita/batolin](https://github.com/fluxvita/batolin).
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Requires Node.js 24 or later. Under a Node.js version manager (fnm, nvm), a global install belongs to the Node.js version it was installed with: after changing versions, install it again and run `batolin hook install` again. To uninstall: `npm uninstall --global @fluxvita/batolin`. The documentation, the specification and the source are at [github.com/fluxvita/batolin](https://github.com/fluxvita/batolin).
 
 Licensed under [Apache-2.0](LICENSE).

@@ -10,15 +10,13 @@ Run the `batolin` commands below in your own terminal, not inside a Claude Code 
 
 ## 1. Install and check
 
-Requires Node.js 24 or later, pnpm, and Claude Code (`claude` on your `PATH`).
+Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`).
 
 ```sh
-git clone <repository> batolin && cd batolin
-pnpm install
-pnpm cli:install
+npm install --global @fluxvita/batolin@next
 ```
 
-`pnpm cli:install` writes `~/.local/bin/batolin` (or `--bin-dir <directory>`). If that directory is not on your `PATH`, it prints the line to add to your shell's configuration.
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. npm puts `batolin` in its global `bin` directory, which is on your `PATH` when npm's global commands are. Under a Node.js version manager (fnm, nvm), that directory belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `batolin hook install` again (section 3). To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
 Then:
 
@@ -54,7 +52,7 @@ batolin hook install
 batolin hook install --config-dir /home/alice/.claude-work
 ```
 
-Each asks before changing that directory's `settings.json` and keeps a backup. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the `batolin` that `pnpm cli:install` put on your `PATH`; `batolin doctor` warns if it is gone.
+Each asks before changing that directory's `settings.json` and keeps a backup. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the `batolin` found on your `PATH` when you install it, written down by its full path (with npm, the `batolin` in npm's global `bin` directory). If that `batolin` is inside one Node.js version's own directory, as under fnm or nvm, `hook install` says so: the hook stops working when that version goes. `batolin doctor` warns if the hook's `batolin` is gone.
 
 ## 4. Before the sessions: trust and permissions
 
@@ -68,7 +66,7 @@ Each asks before changing that directory's `settings.json` and keeps a backup. T
 
 or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools", "Bash(batolin:*)"]`.
 
-**Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the `batolin` you installed by its full path instead. To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`.
+**Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the command by its full path instead (with npm, Node.js followed by batolin's script). To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`.
 
 ## 5. Open two sessions and name them
 
