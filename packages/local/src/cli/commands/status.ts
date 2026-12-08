@@ -114,15 +114,18 @@ export const status: Command = {
 const GONE_REASONS: ReadonlySet<string> = new Set(["released", "not_joined"]);
 
 /**
- * status.follow of the whole line (4.13, 4.14: no `seats`), until interrupted (130) or the
- * connection ends (4: the local process stopped, or caller_changed; not reconnected). Text: a
- * line per state (the current ones first), a line for one gone, a line saying it waits while
- * the line has none; a `lost` on standard error, after which the current states come again.
- * --json: every stream event as it is, one per line.
+ * What `status --follow` prints of each event of the whole-line stream. Text: a line per state,
+ * a line for one gone, a line saying it waits while the line has none; a `lost` on standard
+ * error, and once the current states have come again (`synced`), a gone line (`unknown`) for
+ * each name shown before and not sent again: the stream says nothing of those (4.14), and a
+ * person should not see a seat vanish without a word. --json: every event as it is.
  */
-async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+export function followPrinter(
+  ctx: Pick<CommandContext, "json" | "emit" | "stdout" | "stderr">,
+  line: string,
+): (event: Record<string, unknown>) => void {
   /** The names shown and not gone; after a lost, those sent again (the rest are gone). */
-  let shown = new Set<string>();
+  const shown = new Set<string>();
   let resent: Set<string> | null = null;
   let waiting = false;
   const wait = () => {
@@ -130,45 +133,55 @@ async function follow(ctx: CommandContext, client: Client, line: string): Promis
     waiting = true;
     ctx.stdout.write(`waiting for seats or sources on line ${line}\n`);
   };
-  const stream = await client.stream(
-    "status.follow",
-    {},
-    (event) => {
-      if (ctx.json) {
-        ctx.emit(event, () => "");
-        return;
-      }
-      if (event.event === "state") {
-        const o = event["status"] as StateObject;
-        shown.add(o.seat);
-        resent?.add(o.seat);
-        waiting = false;
-        const r = row(o);
-        const cell = (name: string) => r[HEADER.indexOf(name)] ?? "";
-        const parts = [cell("SINCE"), cell("SEAT"), cell("STATE"), cell("INSTANCE"), cell("NOTE")];
-        ctx.stdout.write(`${parts.filter((c) => c !== "").join("  ")}\n`);
-      } else if (event.event === "gone") {
-        const seat = String(event["seat"]);
-        const reason = String(event["reason"]);
-        shown.delete(seat);
-        resent?.delete(seat);
-        ctx.stdout.write(`${seat}  gone (${GONE_REASONS.has(reason) ? reason : "unknown"})\n`);
-        wait();
-      } else if (event.event === "synced") {
-        if (resent !== null) {
-          shown = resent;
-          resent = null;
+  return (event) => {
+    if (ctx.json) {
+      ctx.emit(event, () => "");
+      return;
+    }
+    if (event["event"] === "state") {
+      const o = event["status"] as StateObject;
+      shown.add(o.seat);
+      resent?.add(o.seat);
+      waiting = false;
+      const r = row(o);
+      const cell = (name: string) => r[HEADER.indexOf(name)] ?? "";
+      const parts = [cell("SINCE"), cell("SEAT"), cell("STATE"), cell("INSTANCE"), cell("NOTE")];
+      ctx.stdout.write(`${parts.filter((c) => c !== "").join("  ")}\n`);
+    } else if (event["event"] === "gone") {
+      const seat = String(event["seat"]);
+      const reason = String(event["reason"]);
+      shown.delete(seat);
+      resent?.delete(seat);
+      ctx.stdout.write(`${seat}  gone (${GONE_REASONS.has(reason) ? reason : "unknown"})\n`);
+      wait();
+    } else if (event["event"] === "synced") {
+      if (resent !== null) {
+        for (const seat of [...shown].sort()) {
+          if (resent.has(seat)) continue;
+          shown.delete(seat);
+          ctx.stdout.write(`${seat}  gone (unknown)\n`);
         }
-        wait();
-      } else if (event.event === "lost") {
-        resent = new Set();
-        ctx.stderr.write(
-          `batolin: ${String(event["count"])} updates were dropped: this reader fell behind; the current states follow\n`,
-        );
+        resent = null;
       }
-    },
-    { signal: ctx.signal },
-  );
+      wait();
+    } else if (event["event"] === "lost") {
+      resent = new Set();
+      ctx.stderr.write(
+        `batolin: ${String(event["count"])} updates were dropped: this reader fell behind; the current states follow\n`,
+      );
+    }
+  };
+}
+
+/**
+ * status.follow of the whole line (4.13, 4.14: no `seats`), until interrupted (130) or the
+ * connection ends (4: the local process stopped, or caller_changed; not reconnected); what it
+ * prints is followPrinter's.
+ */
+async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+  const stream = await client.stream("status.follow", {}, followPrinter(ctx, line), {
+    signal: ctx.signal,
+  });
   const interrupted = new Promise<null>((resolve) => {
     if (ctx.signal.aborted) resolve(null);
     ctx.signal.addEventListener("abort", () => resolve(null), { once: true });

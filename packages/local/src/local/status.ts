@@ -172,6 +172,12 @@ interface Known {
 
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 
+/** A name on a line, with the generation it has been there since (released and back: another). */
+interface Named {
+  k: Known;
+  gen: number;
+}
+
 /**
  * A status.follow without `seats` (4.14): every seat and source on its line, those that appear
  * later included. `names` is what it has given the current value of and not said gone since.
@@ -180,7 +186,7 @@ type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 interface LineFollow {
   line: string;
   stream: Stream;
-  names: Map<string, Known>;
+  names: Map<string, Named>;
   emit: (object: StatusObject) => void;
   chain: Promise<void>;
 }
@@ -202,6 +208,12 @@ export class Status {
   private readonly lineFollows = new Set<LineFollow>();
   /** Lines whose names may have changed, looked at once the current work is done. */
   private readonly namesDirty = new Set<string>();
+  /**
+   * Each name's generation: one more each time it is seen gone (a seat unregistered and not
+   * declared), so that a name released and registered again between two looks is told gone,
+   * then there again (4.14).
+   */
+  private readonly gens = new Map<string, number>();
   private stopped = false;
 
   constructor(options: StatusOptions) {
@@ -244,6 +256,15 @@ export class Status {
     if (this.known.get(key(line, name))?.kind === "source" && kind === "seat") return;
     const k = this.knownOf(kind, line, name);
     k.chain = k.chain.then(() => this.recompute(k, stateChanged)).catch(() => {});
+    // A seat gone from the line (unregistered, not declared): a later one of that name is new.
+    if (
+      kind === "seat" &&
+      this.o.store.identities.seat(line, name) === null &&
+      !this.o.declared(line).includes(name)
+    ) {
+      const g = key(line, name);
+      this.gens.set(g, (this.gens.get(g) ?? 0) + 1);
+    }
     // A seat registered or unregistered, a source registering: the line's names may change.
     this.namesChanged(line);
   }
@@ -685,7 +706,7 @@ export class Status {
     this.lineFollows.add(f);
     stream.onClose(() => {
       this.lineFollows.delete(f);
-      for (const k of f.names.values()) k.followers.delete(f.emit);
+      for (const n of f.names.values()) n.k.followers.delete(f.emit);
       f.names.clear();
     });
     stream.onLost(() => this.queue(f, () => this.sendLine(f)));
@@ -701,31 +722,58 @@ export class Status {
   }
 
   /** The seats (registered or declared) and sources on `line` now, by name. */
-  private namesOf(line: string): Map<string, Known> {
-    const out = new Map<string, Known>();
-    for (const s of this.seatNames(line)) out.set(s, this.knownOf("seat", line, s));
+  private namesOf(line: string): Map<string, Named> {
+    const out = new Map<string, Named>();
+    const named = (kind: "seat" | "source", name: string): Named => ({
+      k: this.knownOf(kind, line, name),
+      gen: this.gens.get(key(line, name)) ?? 0,
+    });
+    for (const s of this.seatNames(line)) out.set(s, named("seat", s));
     for (const s of this.o.store.identities.sourcesOf(line)) {
-      if (!out.has(s)) out.set(s, this.knownOf("source", line, s));
+      if (!out.has(s)) out.set(s, named("source", s));
     }
     return out;
+  }
+
+  /** Whether two looks at a name see the same one (the same kind, not released between). */
+  private static same(a: Named | undefined, b: Named | undefined): boolean {
+    return a !== undefined && b !== undefined && a.k === b.k && a.gen === b.gen;
+  }
+
+  /**
+   * Starts following `n` as `name` for `f` and gives its current value. False when the stream
+   * closed meanwhile: nothing of it is left behind then (its close has cleaned up already).
+   */
+  private async give(f: LineFollow, name: string, n: Named, add: boolean): Promise<boolean> {
+    if (add) {
+      f.names.set(name, n);
+      n.k.followers.add(f.emit);
+    }
+    const object = await this.current(n.k);
+    // Closed meanwhile (or before): its close has cleaned up already, so this one goes too.
+    if (f.stream.closed) {
+      n.k.followers.delete(f.emit);
+      return false;
+    }
+    if (object !== null && f.names.get(name) === n) f.emit(object);
+    return true;
+  }
+
+  /** Stops following `name` for `f`. */
+  private forget(f: LineFollow, name: string): void {
+    f.names.get(name)?.k.followers.delete(f.emit);
+    f.names.delete(name);
   }
 
   /** The current value of every name on the line, then `synced`; names gone are dropped. */
   private async sendLine(f: LineFollow): Promise<void> {
     const now = this.namesOf(f.line);
-    for (const [name, k] of f.names) {
-      if (now.get(name) !== k) {
-        k.followers.delete(f.emit);
-        f.names.delete(name);
-      }
+    for (const [name, n] of [...f.names]) {
+      if (!Status.same(now.get(name), n)) this.forget(f, name);
     }
-    for (const [name, k] of now) {
-      if (!f.names.has(name)) {
-        f.names.set(name, k);
-        k.followers.add(f.emit);
-      }
-      const object = await this.current(k);
-      if (object !== null && f.names.get(name) === k) f.emit(object);
+    for (const [name, n] of now) {
+      const had = f.names.get(name);
+      if (!(await this.give(f, name, had ?? n, had === undefined))) return;
     }
     if (!f.stream.closed) f.stream.emit("synced", {});
   }
@@ -749,20 +797,16 @@ export class Status {
   /** The names that appeared get their current value; those no longer there, `gone`. */
   private async updateLine(f: LineFollow): Promise<void> {
     const now = this.namesOf(f.line);
-    for (const [name, k] of [...f.names]) {
-      if (now.get(name) === k) continue;
-      k.followers.delete(f.emit);
-      f.names.delete(name);
+    for (const [name, n] of [...f.names]) {
+      if (Status.same(now.get(name), n)) continue;
+      this.forget(f, name);
       if (!f.stream.closed) {
         f.stream.emit("gone", { line: f.line, seat: name, reason: "released" });
       }
     }
-    for (const [name, k] of now) {
+    for (const [name, n] of now) {
       if (f.names.has(name)) continue;
-      f.names.set(name, k);
-      k.followers.add(f.emit);
-      const object = await this.current(k);
-      if (object !== null && f.names.get(name) === k) f.emit(object);
+      if (!(await this.give(f, name, n, true))) return;
     }
   }
 

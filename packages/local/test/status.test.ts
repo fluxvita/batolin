@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { LauncherView } from "../src/launcher/view.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
+import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import type { Conn, RequestContext, Stream, Written } from "../src/local/connections.ts";
 import { Delivery } from "../src/local/delivery.ts";
 import { notice } from "../src/local/format.ts";
@@ -433,6 +434,77 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
     f.declare([]);
     await until(() => f.seen().includes("gone:dev:released"));
     assert.equal(f.seen().filter((e) => e === "synced").length, 1, "synced only at the start");
+  });
+
+  /** Every Known's followers, by name (Status's own, for the leak checks). */
+  const followers = (status: Status) =>
+    [
+      ...(
+        status as unknown as { known: Map<string, { name: string; followers: Set<unknown> }> }
+      ).known.values(),
+    ].map((k) => [k.name, k.followers.size] as const);
+
+  // Fails if a stream closed while its first values are still being given leaves its emit among
+  // a name's followers (the names after the close added anyway), or a closed stream's emit stays
+  // among them.
+  it("closed while giving the first values, or after: nothing left behind", async (t) => {
+    const f = await lineFollow(t);
+    await f.w.seat("a");
+    await f.w.seat("b");
+    await f.w.seat("c");
+    let close: (() => void) | null = null;
+    const stream = {
+      closed: false,
+      emit: (event: string) => {
+        if (event === "state" && !stream.closed) {
+          stream.closed = true;
+          (close as unknown as () => void)();
+        }
+      },
+      onClose: (h: () => void) => {
+        close = h;
+      },
+      onLost: () => {},
+    };
+    await f.status.streams()[0]?.[1].open(
+      {
+        conn: {} as Conn,
+        caller: { kind: "operator", line: "default" },
+        request: { id: "g", op: "status.follow", frame: {} },
+      } as unknown as RequestContext,
+      stream as unknown as Stream,
+    );
+    await settle();
+    assert.deepEqual(
+      followers(f.status).filter(([, n]) => n > 0),
+      [],
+      "closed at the first value",
+    );
+    await f.open();
+    f.close();
+    assert.deepEqual(
+      followers(f.status).filter(([, n]) => n > 0),
+      [],
+      "closed after",
+    );
+  });
+
+  // Fails if a seat unregistered and registered again before the names are looked at is taken
+  // for the same one: it must be gone, then there again (4.14).
+  it("released and registered again between two looks: gone, then there", async (t) => {
+    const f = await lineFollow(t);
+    await f.w.seat("bot");
+    await f.open();
+    f.sent.length = 0;
+    f.w.store.identities.removeSeat("default", "bot");
+    f.w.store.identities.newInstance("default", "bot", "operator", DEFAULT_SEAT_CAPABILITIES, {
+      host: null,
+      sessionId: null,
+      hostPid: null,
+      hostStart: null,
+    });
+    await until(() => f.seen().includes("state:bot"));
+    assert.deepEqual(f.seen().slice(0, 2), ["gone:bot:released", "state:bot"]);
   });
 
   // Fails if, after lost, the current values of every name and synced are not sent again, a

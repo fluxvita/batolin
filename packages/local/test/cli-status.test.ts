@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
-import { WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
+import { followPrinter, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -326,5 +326,39 @@ describe("batolin wait", () => {
     for (const bad of [["--until", "idle", "--timeout", "soon"], ["--until", ""], []]) {
       assert.equal((await cli(["wait", "bot", ...bad], env)).code, EXIT.usage, bad.join(" "));
     }
+  });
+});
+
+describe("status --follow's output after lost", () => {
+  // Fails if a name shown before a lost and not sent again before synced vanishes without a
+  // line (the stream sends no gone for it, 4.14), or one sent again is marked gone.
+  it("names not sent again are marked gone (unknown)", () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const print = followPrinter(
+      {
+        json: false,
+        emit: () => {},
+        stdout: { write: (s: string) => out.push(s) } as never,
+        stderr: { write: (s: string) => err.push(s) } as never,
+      },
+      "default",
+    );
+    const state = (seat: string) => ({
+      event: "state",
+      status: { line: "default", seat, state: "idle", since: "2026-12-08T10:00:00.000Z" },
+    });
+    print(state("a"));
+    print(state("b"));
+    print({ event: "synced" });
+    out.length = 0;
+    print({ event: "lost", count: 3 });
+    print(state("a"));
+    print({ event: "synced" });
+    assert.deepEqual(
+      out.filter((l) => l.includes("gone")),
+      ["b  gone (unknown)\n"],
+    );
+    assert.match(err.join(""), /3 updates were dropped/);
   });
 });
