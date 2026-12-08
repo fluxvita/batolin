@@ -23,12 +23,13 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeSync,
 } from "node:fs";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { hookCommand } from "../../adapters/claude-code/hook/command.ts";
 import { hookSettings } from "../../adapters/claude-code/launch.ts";
 import { planHookInstall, SettingsShapeError } from "../../adapters/claude-code/user-settings.ts";
@@ -38,7 +39,9 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 
 /**
  * The batolin entry on `path` (a PATH value): the first executable file named batolin in one of
- * its absolute directories, by that path (a link is not followed: it is the entry), or null.
+ * its absolute directories, or null. Its directory is resolved to its real path (4.13 as of !286:
+ * some Node.js version managers put a directory of one shell's own on PATH, gone with that
+ * shell); the file itself is not followed if it is a link: it is the entry.
  */
 export function entryOnPath(path: string): string | null {
   for (const dir of path.split(delimiter)) {
@@ -47,12 +50,45 @@ export function entryOnPath(path: string): string | null {
     try {
       if (!statSync(candidate).isFile()) continue;
       accessSync(candidate, constants.X_OK);
-      return candidate;
+      return join(realpathSync(dir), "batolin");
     } catch {
       // Not there, or not executable.
     }
   }
   return null;
+}
+
+/**
+ * Whether `entryDir` (a real path) is inside the installation of the Node.js whose executable's
+ * real path is `nodeReal`, version `version`: that installation's root (two levels above the
+ * executable, as `<root>/bin/node`) holds the version in its path, as the version managers' do
+ * (fnm's `…/node-versions/v26.1.0/installation`, nvm's `…/versions/node/v26.1.0`). A system or
+ * Homebrew Node.js has no version in its root, or keeps its packages' commands elsewhere
+ * (`/usr/local/bin`, `/opt/homebrew/bin`): no hint for those.
+ */
+export function inNodeVersionDir(entryDir: string, nodeReal: string, version: string): boolean {
+  const root = dirname(dirname(nodeReal));
+  if (!root.includes(version)) return false;
+  return entryDir === root || entryDir.startsWith(`${root}${sep}`);
+}
+
+/** The Node.js the hint is about (tests set another). */
+export const hookSetupTestHooks: { node: { path: string; version: string } | null } = {
+  node: null,
+};
+
+/** The hint when the entry goes with this Node.js version (4.13 as of !286), or null. */
+function nodeBoundHint(entry: string): string | null {
+  let node = hookSetupTestHooks.node;
+  if (node === null) {
+    try {
+      node = { path: realpathSync(process.execPath), version: process.versions.node };
+    } catch {
+      return null;
+    }
+  }
+  if (!inNodeVersionDir(dirname(entry), node.path, node.version)) return null;
+  return `${entry} is inside the installation of Node.js ${node.version}: the hooks stop working when that version goes; install batolin in a way that stays when Node.js changes (pnpm cli:install from a checkout puts it in ~/.local/bin)`;
 }
 
 /** Why there are no hooks to give: no batolin entry on PATH. */
@@ -63,12 +99,14 @@ const NO_ENTRY =
  * The hook program's argv (the entry, then `hook claude-code`) and the assignments before it:
  * BATOLIN_HOME when this command's data directory is not the default one. Null without an entry.
  */
-function batolinHook(ctx: CommandContext): { argv: string[]; env: Record<string, string> } | null {
+function batolinHook(
+  ctx: CommandContext,
+): { argv: string[]; env: Record<string, string>; hint: string | null } | null {
   const entry = entryOnPath(ctx.env["PATH"] ?? "");
   if (entry === null) return null;
   const home = resolveHome(ctx.env);
   const env = home === resolveHome({}) ? {} : { BATOLIN_HOME: home };
-  return { argv: hookCommand([entry]), env };
+  return { argv: hookCommand([entry]), env, hint: nodeBoundHint(entry) };
 }
 
 /** The hosts `hook print` knows. */
@@ -86,6 +124,8 @@ export const hookPrint: Command = {
     const hook = batolinHook(ctx);
     if (hook === null) throw new RequestError({ code: "not_found", message: NO_ENTRY });
     const settings = { hooks: hookSettings(hook.argv, undefined, hook.env) };
+    // On standard error: what is printed is to be pasted as it is.
+    if (hook.hint !== null) ctx.stderr.write(`batolin: warning: ${hook.hint}\n`);
     ctx.emit(settings, () => JSON.stringify(settings, null, 2));
     return EXIT.ok;
   },
@@ -99,6 +139,8 @@ interface InstallResult {
   backup: string | null;
   changes: string[];
   reason?: string;
+  /** The hooks go with this Node.js version (4.13 as of !286). */
+  warning?: string;
 }
 
 /**
@@ -202,6 +244,10 @@ export const hookInstall: Command = {
 
     const hook = batolinHook(ctx);
     if (hook === null) return refuse(NO_ENTRY);
+    if (hook.hint !== null) {
+      result.warning = hook.hint;
+      ctx.stderr.write(`batolin: warning: ${hook.hint}\n`);
+    }
     try {
       if (!statSync(dir).isDirectory()) return refuse(`${dir} is not a directory`);
     } catch {

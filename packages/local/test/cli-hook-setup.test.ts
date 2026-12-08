@@ -24,6 +24,7 @@ import { describe, it, type TestContext } from "node:test";
 import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
 import { HOOK_EVENTS, hookSettings } from "../src/adapters/claude-code/launch.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { hookSetupTestHooks, inNodeVersionDir } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { resolveHome } from "../src/home.ts";
 import { localParts } from "../src/local/process.ts";
@@ -397,5 +398,77 @@ describe("the hook's program", () => {
     assert.match(r.stderr, /HOME is not set/);
     assert.doesNotMatch(r.stderr, /needs --yes/);
     assert.equal(r.stdout, "", "no change shown: no settings file was looked at");
+  });
+});
+
+describe("the entry's directory (4.13 as of !286)", () => {
+  // Fails if an entry inside the installation of the running Node.js version (fnm, nvm) is not
+  // told apart from one that stays when Node.js changes (Homebrew's bin, /usr/local/bin), or a
+  // directory that only starts with the same characters counts as inside.
+  it("inNodeVersionDir: fnm and nvm yes; Homebrew and /usr/local no", () => {
+    const fnm = "/home/a/.local/share/fnm/node-versions/v26.1.0/installation";
+    assert.equal(inNodeVersionDir(`${fnm}/bin`, `${fnm}/bin/node`, "26.1.0"), true);
+    const nvm = "/home/a/.nvm/versions/node/v26.1.0";
+    assert.equal(inNodeVersionDir(`${nvm}/bin`, `${nvm}/bin/node`, "26.1.0"), true);
+    assert.equal(
+      inNodeVersionDir("/opt/homebrew/bin", "/opt/homebrew/Cellar/node/26.1.0/bin/node", "26.1.0"),
+      false,
+      "Homebrew: the packages' commands are not in the Cellar",
+    );
+    assert.equal(
+      inNodeVersionDir("/usr/local/bin", "/usr/local/bin/node", "26.1.0"),
+      false,
+      "a system Node.js: no version in its root",
+    );
+    assert.equal(
+      inNodeVersionDir("/x/v26.1.0-old/bin", "/x/v26.1.0/bin/node", "26.1.0"),
+      false,
+      "a sibling whose name starts the same",
+    );
+    assert.equal(inNodeVersionDir("/home/a/.local/bin", `${fnm}/bin/node`, "26.1.0"), false);
+  });
+
+  // Fails if a PATH directory that is a link (a version manager's directory of one shell) is
+  // written as it is instead of its real path, while the entry file itself stays unresolved.
+  it("a linked PATH directory: its real path; the file not followed", async (t) => {
+    const s = await serve(t);
+    const real = join(s.home, "real-bin");
+    mkdirSync(real);
+    symlinkSync(s.bin, join(real, "batolin"));
+    const shell = join(s.home, "shell-1234");
+    mkdirSync(shell);
+    symlinkSync(real, join(shell, "bin"));
+    const r = await run(["hook", "print", "--json"], {
+      ...s.env,
+      PATH: `${join(shell, "bin")}:/usr/bin:/bin`,
+    });
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const command = JSON.parse(r.stdout).hooks.Stop[0].hooks[0].command as string;
+    assert.ok(command.includes(` ${join(real, "batolin")} hook claude-code Stop`), command);
+    assert.ok(!command.includes("shell-1234"));
+  });
+
+  // Fails if hooks running an entry inside the running Node.js version's installation are given
+  // without the hint (print: on standard error, the settings unchanged on standard output;
+  // install: in its result too), or the hint is given for an entry outside it.
+  it("an entry inside this Node.js version: written, with the hint", async (t) => {
+    const s = await serve(t);
+    const root = join(s.home, "node-versions", "v26.1.0", "installation");
+    const inside = entry(join(root, "bin"));
+    t.after(() => {
+      hookSetupTestHooks.node = null;
+    });
+    hookSetupTestHooks.node = { path: join(root, "bin", "node"), version: "26.1.0" };
+    const env = { ...s.env, PATH: `${join(root, "bin")}:/usr/bin:/bin` };
+    const p = await run(["hook", "print", "--json"], env);
+    assert.equal(p.code, EXIT.ok, p.stderr);
+    assert.match(p.stderr, /warning: .* is inside the installation of Node\.js 26\.1\.0/);
+    assert.ok(JSON.parse(p.stdout).hooks.Stop[0].hooks[0].command.includes(inside));
+    const i = await run(["hook", "install", "--yes", "--json"], env);
+    assert.equal(i.code, EXIT.ok, i.stderr);
+    assert.match(JSON.parse(i.stdout).warning, /stop working when that version goes/);
+    // The usual entry, outside it: no hint.
+    const quiet = await run(["hook", "print"], s.env);
+    assert.equal(quiet.stderr, "");
   });
 });
