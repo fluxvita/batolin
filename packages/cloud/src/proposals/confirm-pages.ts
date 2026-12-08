@@ -354,7 +354,6 @@ function render(c: ProposalContent): string {
   );
 }
 
-/** A device as the content names it: its name then (data), and its id. */
 /**
  * What rules give by name (5.10 line.create's page): each source, the hub, and the device each is
  * bound to (its name and check code, from `devices_shown`), then every other binding. From the
@@ -402,6 +401,7 @@ function grantsByName(text: string, line: string, devicesShown: readonly DeviceS
     : `<ul>${items.join("")}</ul>`;
 }
 
+/** A device as the content names it: its name then (data), and its id. */
 function device(name: string, id: string): string {
   return `“${shown(name)}” (<code>${shown(id)}</code>)`;
 }
