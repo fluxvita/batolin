@@ -1,6 +1,6 @@
 {
   "name": "@fluxvita/batolin-protocol",
-  "version": "0.0.0",
+  "version": "0.1.0-rc.0",
   "description": "The pure protocol modules of batolin: names and subjects, the rules format, framing, strict JSON, errors and limits",
   "license": "Apache-2.0",
   "homepage": "https://github.com/fluxvita/batolin#readme",
