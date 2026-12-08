@@ -348,10 +348,13 @@ describe("the hook's program", () => {
     const p = await run(["hook", "print"], env);
     assert.equal(p.code, EXIT.error);
     assert.equal(p.stdout, "");
-    assert.match(p.stderr, /not_found: there is no batolin on PATH: run pnpm cli:install/);
+    assert.match(
+      p.stderr,
+      /not_found: there is no batolin on PATH: install it with npm install --global @fluxvita\/batolin@next \(or, from a checkout, pnpm install && pnpm cli:install\)/,
+    );
     const i = await run(["hook", "install", "--yes"], env);
     assert.equal(i.code, EXIT.error);
-    assert.match(i.stderr, /there is no batolin on PATH/);
+    assert.match(i.stderr, /there is no batolin on PATH: install it with npm install --global/);
     assert.equal(existsSync(s.file), false);
   });
 
