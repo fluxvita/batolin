@@ -1072,6 +1072,9 @@ export function checkNewLine(line: { name: string; rules: string }): void {
  */
 function firstRulesBeyond(text: string): string | null {
   const doc = JSON.parse(text) as Record<string, unknown>;
+  // Version 2 waits for the cloud to give a device the rules at a version it reads (5.10
+  // rules_versions): a device that reads only 1 would refuse them.
+  if (doc["version"] !== 1) return "/version";
   const keys = (o: object) => Object.keys(o).filter((k) => !k.startsWith("$comment"));
   for (const k of keys(doc)) if (!FIRST_RULES_TOP.has(k)) return `/${k}`;
   const seats = Array.isArray(doc["seats"]) ? (doc["seats"] as Record<string, unknown>[]) : [];

@@ -402,3 +402,40 @@ test("draftView: the draft of a line on the cloud; null for other lines", (t) =>
   assert.equal(s.draftView("dev"), null);
   assert.equal(s.draftView("Bad Name"), null);
 });
+
+// Fails if devices (4.15, version 2) in the rules file of a line only on this device is not
+// pointed out as having no effect, is pointed out in the draft of a line on the cloud (where it
+// is what push sends), or the cloud's own rules of version 2 with devices are not used.
+test("devices: a warning on a line only here; none in a draft; the cloud's version 2 used", (t) => {
+  const dir = home(t);
+  const withDevices = {
+    version: 2,
+    seats: [{ match: [{ prefix: "w-" }], publish: { deny: ["t.x.>"] } }],
+    devices: [{ device: `${"A".repeat(42)}a`, match: ["w-1"] }],
+  };
+  writeFile(dir, "dev", withDevices);
+  writeFile(dir, "ops", withDevices);
+  const s = new RulesStore({
+    home: dir,
+    adoption: memoryAdoption(),
+    cloud: cache({
+      ops: {
+        version: 7,
+        rulesText: JSON.stringify(withDevices),
+        goodRulesText: JSON.stringify(withDevices),
+        goodVersion: 7,
+        goodAt: T,
+        pulledAt: T + 5,
+      },
+    }),
+  });
+  assert.equal(s.state("dev").state, "ok", "adopted all the same");
+  const problems = s.check().problems;
+  assert.deepEqual(
+    problems.filter((p) => p.path === "/devices").map((p) => [p.file, p.severity]),
+    [["rules/dev.json", "warning"]],
+  );
+  assert.equal(s.state("ops").state, "ok");
+  assert.equal(s.publish("ops", w1, "t.x.y").ok, false, "the cloud's rules apply");
+  assert.equal(s.publish("ops", w1, "t.y.z").ok, true);
+});

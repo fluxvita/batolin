@@ -59,7 +59,22 @@ export type LimitName =
   | "queue_messages"
   | "queue_bytes";
 
+/**
+ * One entry of `devices` (4.15, version 2): the names its `match` matches are registered by this
+ * device alone on a line on the cloud (5.0, 5.10). `device` is a device identifier (the JWK
+ * thumbprint of its key, 5.10).
+ */
+export interface DeviceBinding {
+  device: string;
+  match: NameEntry[];
+}
+
+/** The rules file versions this implementation reads (4.15); 2 only adds `devices`. */
+export const RULES_VERSIONS: readonly number[] = [1, 2];
+
 export interface Rules {
+  /** The file's `version` (4.15). */
+  version: number;
   /** Null: the key is absent, any name may be used. */
   names: NameEntry[] | null;
   sources: Map<string, string[]>;
@@ -67,16 +82,20 @@ export interface Rules {
   seats: SeatRule[];
   subscriptions: StaticSubscription[];
   limits: Partial<Record<LimitName, number>>;
+  /** 4.15 `devices`: empty when not written. Only the control plane acts on it (5.0). */
+  devices: DeviceBinding[];
 }
 
 /** The rules of a line with no rules file that was never adopted: every "不写时" default. */
 export const DEFAULT_RULES: Rules = {
+  version: 1,
   names: null,
   sources: new Map(),
   star: null,
   seats: [],
   subscriptions: [],
   limits: {},
+  devices: [],
 };
 
 export const DEFAULT_PUBLISH_ALLOW: readonly string[] = ["seat.*", "t.>"];
@@ -136,9 +155,35 @@ function prefixReachable(entries: readonly NameEntry[], prefix: string): boolean
   );
 }
 
+/**
+ * The device bound to `name` by `devices` (4.15), or null when no entry matches it. At most one
+ * device can match a name: rules where two could are not valid.
+ */
+export function boundDevice(rules: Rules, name: string): string | null {
+  return rules.devices.find((d) => nameMatches(d.match, name))?.device ?? null;
+}
+
+/**
+ * Whether some name could be matched by both `a` and `b` (4.15 `devices`): two equal exact
+ * names, an exact name the other's prefix matches, or one prefix starting with the other.
+ */
+function entriesOverlap(a: NameEntry, b: NameEntry): boolean {
+  if ("exact" in a && "exact" in b) return a.exact === b.exact;
+  if ("exact" in a && "prefix" in b) return a.exact.startsWith(b.prefix);
+  if ("prefix" in a && "exact" in b) return b.exact.startsWith(a.prefix);
+  const pa = (a as { prefix: string }).prefix;
+  const pb = (b as { prefix: string }).prefix;
+  return pa.startsWith(pb) || pb.startsWith(pa);
+}
+
+const showEntry = (e: NameEntry): string =>
+  "exact" in e ? e.exact : `the prefix ${JSON.stringify(e.prefix)}`;
+
 // ---- validation ----
 
 const PREFIX_RE = /^[a-z0-9_-]{1,64}$/;
+/** A device identifier: an RFC 7638 SHA-256 thumbprint in base64url, 43 characters (5.10). */
+const DEVICE_RE = /^[A-Za-z0-9_-]{43}$/;
 
 type Path = (string | number)[];
 
@@ -296,6 +341,7 @@ const TOP_KEYS = [
   "subscriptions",
   "limits",
   "manage",
+  "devices",
 ];
 const LIMIT_KEYS: readonly LimitName[] = [
   "seat_hour",
@@ -329,12 +375,15 @@ export interface Validated {
  * Validates the text of `rules/<line>.json` (4.15). `rules` is null when any problem is an
  * error (the whole file is not adopted); warnings never prevent adoption. `directory` is used for
  * the cross-file checks (a source named like a declared or registered seat) and the warnings.
+ * `localOnly`: the file is the rules of a line that is only on this device, where `devices` has
+ * no effect (a warning).
  */
 export function validateRules(
   text: string,
   line: string,
   file: string,
   directory: SeatDirectory = EMPTY_DIRECTORY,
+  options: { localOnly?: boolean } = {},
 ): Validated {
   const parsed = parseJson(text);
   if (!parsed.ok) {
@@ -349,15 +398,17 @@ export function validateRules(
   // 4.15: the version first. A file of a version this implementation does not read is reported
   // as such, not for keys a later version added (devices, grants); it is not adopted.
   const v = parsed.value;
+  let version = 1;
   if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-    const version = (v as Record<string, unknown>)["version"];
-    if (version !== undefined && version !== 1) {
+    const given = (v as Record<string, unknown>)["version"];
+    if (given !== undefined && !RULES_VERSIONS.includes(given as number)) {
       c.error(
         ["version"],
-        `version ${JSON.stringify(version)} is not supported (this implementation reads version 1)`,
+        `version ${JSON.stringify(given)} is not supported (this implementation reads versions ${RULES_VERSIONS.join(" and ")})`,
       );
       return { rules: null, problems: c.problems, conflictOnly: false };
     }
+    if (given !== undefined) version = given as number;
   }
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
   if (top === null) return { rules: null, problems: c.problems, conflictOnly: false };
@@ -366,12 +417,14 @@ export function validateRules(
   }
 
   const rules: Rules = {
+    version,
     names: null,
     sources: new Map(),
     star: null,
     seats: [],
     subscriptions: [],
     limits: {},
+    devices: [],
   };
 
   if (top["names"] !== undefined) rules.names = c.nameList(top["names"], ["names"]);
@@ -543,13 +596,73 @@ export function validateRules(
     }
   }
 
+  if (top["devices"] !== undefined) {
+    // Without a version the file is already refused for it: no second error here.
+    if (version < 2) {
+      if (top["version"] !== undefined) c.error(["devices"], "devices needs version 2");
+    } else rules.devices = devicesOf(c, top["devices"]);
+  }
+
   if (!c.failed) warnings(c, rules, line, directory);
+  if (!c.failed && options.localOnly === true && rules.devices.length > 0) {
+    c.warn(
+      ["devices"],
+      "this line is only on this device: devices binds names to devices on the cloud, and has no effect here",
+    );
+  }
   const errors = c.problems.filter((p) => p.severity === "error").length;
   return {
     rules: c.failed ? null : rules,
     problems: c.problems,
     conflictOnly: errors > 0 && errors === c.conflicts,
   };
+}
+
+/**
+ * 4.15 `devices`: `[{device, match}]`, both required; a device written twice, or a name two
+ * different devices' entries could both match, is an error.
+ */
+function devicesOf(c: Checker, value: JsonValue): DeviceBinding[] {
+  const out: DeviceBinding[] = [];
+  const items = c.array(value, ["devices"]) ?? [];
+  for (const [i, item] of items.entries()) {
+    const path = ["devices", i];
+    const o = c.object(item, path, ["device", "match"], ["device", "match"]);
+    if (o === null || o["device"] === undefined || o["match"] === undefined) continue;
+    const device = o["device"];
+    if (typeof device !== "string" || !DEVICE_RE.test(device)) {
+      c.error(
+        [...path, "device"],
+        "must be a device identifier: its key's JWK thumbprint, 43 base64url characters (batolin device show)",
+      );
+      continue;
+    }
+    if (Array.isArray(o["match"]) && o["match"].length === 0) {
+      c.error([...path, "match"], "must not be empty");
+      continue;
+    }
+    const match = c.nameList(o["match"], [...path, "match"]);
+    // A malformed entry is reported by nameList: none is left out silently.
+    if (match === null || match.length === 0) continue;
+    const twice = out.findIndex((d) => d.device === device);
+    if (twice >= 0) {
+      c.error([...path, "device"], `this device is written already, in /devices/${twice}`);
+      continue;
+    }
+    for (const [j, e] of match.entries()) {
+      for (const other of out) {
+        const clash = other.match.find((f) => entriesOverlap(e, f));
+        if (clash !== undefined) {
+          c.error(
+            [...path, "match", j],
+            `a name both ${showEntry(e)} and ${showEntry(clash)} match would be bound to two devices`,
+          );
+        }
+      }
+    }
+    out.push({ device, match });
+  }
+  return out;
 }
 
 /** The "提示" of 4.15: reported, never a reason to reject. */

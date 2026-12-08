@@ -342,6 +342,9 @@ describe("lines (5.0, 5.10 line.create, device.lines)", () => {
       assert.equal(create("l", { version: 1, ...extra }), "not_allowed", JSON.stringify(extra));
     }
     // Keys 4.15 reserves, which validation refuses in this version whatever they hold.
+    // Version 2, even without devices: a device that reads only 1 would refuse it, until the
+    // cloud gives each device a version it reads.
+    assert.equal(create("l", { version: 2 }), "not_allowed");
     for (const extra of [{ manage: [] }, { grants: [] }, { devices: {} }]) {
       assert.equal(create("l", { version: 1, ...extra }), "bad_request", JSON.stringify(extra));
     }
