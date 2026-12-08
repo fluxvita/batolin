@@ -265,6 +265,13 @@ export class LocalProcess {
       // The control plane's table changed here (answered, queued, dropped) or by a pull.
       extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
+      // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
+      const names = extra.cloudNames;
+      if (names !== undefined) {
+        store?.cloudLines.onSubscriptionsGone((line, gone) =>
+          messages.cloudSubscriptionsGone(line, gone, (seat) => names.holds(line, "seat", seat)),
+        );
+      }
     }
     this.queries =
       store === null || messages === null

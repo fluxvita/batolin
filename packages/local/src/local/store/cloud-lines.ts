@@ -114,6 +114,7 @@ export class CloudLines {
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
+  private readonly goneListeners = new Set<(line: string, gone: CachedSubscription[]) => void>();
   private readonly droppedListeners = new Set<(messageIds: readonly string[]) => void>();
 
   constructor(db: DatabaseSync, now: () => number) {
@@ -128,6 +129,16 @@ export class CloudLines {
   onLineChanged(listener: (line: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Called after a pull with the dynamic subscriptions the line's previous snapshot had and this
+   * one does not, whatever took them away (a rule change on the cloud, 5.10 line.rules, or this
+   * device's own sub.remove): the listener tells which. Not for the first pull of a line.
+   */
+  onSubscriptionsGone(listener: (line: string, gone: CachedSubscription[]) => void): () => void {
+    this.goneListeners.add(listener);
+    return () => this.goneListeners.delete(listener);
   }
 
   /**
@@ -594,6 +605,9 @@ export class CloudLines {
    * without one counts as from a pull begun now.
    */
   put(s: PulledSnapshot, began: number = this.beginPull()): boolean {
+    const before = this.db
+      .prepare("SELECT subscriptions, pulled_at FROM cloud_lines WHERE line = ?")
+      .get(s.line) as { subscriptions: string; pulled_at: number | null } | undefined;
     const version = JSON.stringify(s.version);
     const good = s.rulesProblem === null;
     const result = this.db
@@ -628,6 +642,21 @@ export class CloudLines {
     if (done) this.landed.set(s.line, began);
     this.changed();
     if (done) this.tell([s.line]);
+    if (done && before !== undefined && before.pulled_at !== null) {
+      const now = new Set(s.subscriptions.map((x) => `${x.seat}\u0000${x.subject}`));
+      const gone = (JSON.parse(before.subscriptions) as CachedSubscription[]).filter(
+        (x) => !x.static && !now.has(`${x.seat}\u0000${x.subject}`),
+      );
+      if (gone.length > 0) {
+        for (const l of this.goneListeners) {
+          try {
+            l(s.line, gone);
+          } catch {
+            // A listener's failure is not the store's.
+          }
+        }
+      }
+    }
     return done;
   }
 }
