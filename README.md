@@ -19,7 +19,7 @@ The name comes from *baton* and *line*: work is passed along a line like a baton
 2. **One person, several computers and accounts.** The same, with sessions spread over your machines.
 3. **An organization, many computers and accounts.** Colleagues bring their own sessions into a shared line.
 
-**This version (0.1, the first milestone) covers the first case only.** The second and third need the cloud part, which is being built and is not ready for use yet.
+**0.1 is the first milestone and covers the first case only.** The second and third need the cloud part, which is being built and is not ready for use yet; all three are in the scope of the first version.
 
 ## Try it
 
