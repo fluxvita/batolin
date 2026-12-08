@@ -690,7 +690,7 @@ flowchart LR
   - 未认领的会话（4.2）同样受这两条限制。操作者不受：调用链上没有宿主会话进程的、请求里不带进程号的调用，都会被当成操作者；会话里的程序以适配器的身份连接会被拒绝，但脱离了进程树、不带进程号的照样能连上（4.14）。所以这是护栏。
 - 联网后同样的命令照常可用，范围有两处变化：
   - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
-  - 规则以控制面为准，本机文件只是待提交的草稿。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。两条命令只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
+  - 规则以控制面为准，本机文件只是待提交的草稿（所有者的设备上；协作者的设备上本机文件什么都不是，6.2）。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。两条命令只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
 
 ### 4.14 本机协议
 
@@ -1001,7 +1001,7 @@ flowchart LR
 | `body_too_large` | 正文超过上限，只拒收这一条 |
 | `bad_credential` | 凭据无效，或者与进程号、会话标记认出的会话不符 |
 | `caller_changed` | 这条连接认定的调用方已经变了，随后断开 |
-| `not_allowed` | 规则不允许，或调用方的种类不能用这个请求；`message` 说明是哪条规则 |
+| `not_allowed` | 规则不允许，或调用方的种类不能用这个请求，或者联网的 line 上这台设备的用户不是所有者而请求只给所有者（`rules.pull`、`rules.push`）；`message` 说明是哪条规则，另有规定不说原因的除外（5.10 `name.register`） |
 | `unknown_name` | 席位、来源、line 的名字不存在，或从没登记过（4.1） |
 | `offline` | 要云端判定的操作，而设备此刻连不上云端；哪些请求会回它见 5.10「离线时」 |
 | `not_registered` | 联网的 line 上事先声明、控制面还没登记的席位发消息（5.0、5.10） |
@@ -1098,7 +1098,7 @@ flowchart LR
 | `limits` | 否 | 4.10 的用量上限：`seat_hour`（每个席位每小时被唤醒次数）、`sender_seat_hour`（每个发送方到每个席位每小时）、`line_external_day`（这台设备上这个 line 里 `external` 来源合计每天）、`line_day`（这台设备上这个 line 合计每天）、`queue_messages` 和 `queue_bytes`（每个席位的未送达队列的条数和字节数）。4.14 里 `usage[].limit` 和 `limited_by` 用同样的名字。不写的取初值。 |
 | `manage` | 否 | 4.9 的管理权限：`[{"seat": "<确切名字>", "start_stop": [确切名字…], "templates": [模板名…]}]`。4.2 说的「规则里给了管理权限的名字」就是这里的 `seat`。不支持 4.9 的实现见到这个键，拒收并说明不支持。 |
 | `devices` | 否 | 名字与设备的绑定（5.0），`version` 为 `2` 才能写：`[{"device": "<设备标识>", "match": [名字…]}]`，两项都必填。`device` 是设备标识（5.10：设备公钥的 JWK 指纹，43 个 base64url 字符，`batolin device show` 显示本设备的），`match` 是非空的名字列表。在联网的 line 上，被某一项的 `match` 匹配到的名字（席位和来源都算）只有那一项的设备登记得了，别的设备登记时回 `not_allowed`；没被匹配到的席位名先到先得，没被匹配到的来源名任何设备都登记不了（只留给入站通道，5.10「交给控制面的规则」）。同一台设备写了两项，或者同一个名字能被两台不同设备的项匹配到（两个确切的名字相同、确切的名字被另一项的前缀匹配到、一个前缀以另一个前缀开头），拒收。它只在控制面登记名字时起作用，不影响设备上的任何检查；控制面按设备指纹执行，是边界。只在本机的 line 上写了它，没有作用，提示。哪些名字必须绑定、不绑定的来源名怎么算、能绑哪些设备，见 5.10「交给控制面的规则」。 |
-| `grants` | 否 | 协作者的名字能做什么（6.1、6.2），`version` 为 `3` 才能写：`[{"user": "<用户>", "publish": …, "subscribe": …, "caps": …, "limits": …, "sources": …}]`，`user` 必填，其余可以不写。`user` 写成 `<身份提供方的 id>:<账号标识>`：提供方的 id 是部署配置 `providers[].id`，账号标识见 5.10「部署配置」（例如 `github:583231`；飞书的账号标识本身带冒号，按第一个冒号分开）。`user` 必须是这条 line 当前的协作者，同一个用户只能写一项。这一项管这位协作者名字前缀（6.1）里的全部名字：`publish`、`subscribe`、`caps`、`limits` 的写法和意思同 `seats[]` 里的同名键，只是不写 `publish.allow` 时默认是 `["seat.*"]`，不含 `t.>`：协作者往 Thread 发布要所有者在这里写明（6.2）；`sources` 的写法同顶层的 `sources`，名字必须在他的前缀里，由他名下的任一台设备登记。没写这一项的协作者按全部默认。跨用户的消息另要 `open` 放开。 |
+| `grants` | 否 | 协作者的名字能做什么（6.1、6.2），`version` 为 `3` 才能写：`[{"user": "<用户>", "publish": …, "subscribe": …, "caps": …, "limits": …, "sources": …}]`，`user` 必填，其余可以不写。`user` 写成 `<身份提供方的 id>:<账号标识>`：提供方的 id 是部署配置 `providers[].id`，账号标识见 5.10「部署配置」（例如 `github:583231`；飞书的账号标识本身带冒号，按第一个冒号分开）。`user` 必须是这条 line 当前的协作者，同一个用户只能写一项。这一项管这位协作者名字前缀（6.1）里的全部名字：`publish`、`subscribe`、`caps`、`limits` 的写法和意思同 `seats[]` 里的同名键，只是不写 `publish.allow` 时默认是 `["seat.*"]`，不含 `t.>`：协作者往 Thread 发布要所有者在这里写明（6.2）；`sources` 的写法同顶层的 `sources`，名字必须在他的前缀里，由他名下的任一台设备登记。没写这一项的协作者按全部默认。跨用户的消息另要 `open` 放开。规则里有 `grants` 时（也就是这条 line 有协作者时），`names`、`sources`、`star`、`seats`、`subscriptions`、`manage`、`devices` 以及它们「不写时」的默认，都只作用于所有者的名字；协作者的名字只按他那一项（6.2）。顶层 `limits` 两边都管，和这一项的 `limits` 取小。 |
 | `open` | 否 | 跨用户的放开（6.2），`version` 为 `3` 才能写：`[{"from": {"user": …, "match": [名字…]}, "to": {"user": …, "match": [名字…]}, "deliver": "passive"}]`。`from`、`to` 必填；其中 `user` 不写表示所有者，写了就必须是当前的协作者，两边不能是同一个用户；`match` 必填、非空，名字都要在那个用户的范围里（协作者的在他的前缀里，所有者的不在任何协作者的前缀里）。意思是：`from` 那个用户被匹配到的席位和来源发出的消息，可以送到 `to` 那个用户被匹配到的席位，`seat.` 和 Thread 都算，状态订阅（`$sys.seat.<席位>`）也算。只是单向的，反过来要另写一项。`deliver` 是这一路的送达上限，取 `now`、`turn`、`passive`、`hold` 之一，默认 `passive`。一条消息匹配到几项时取其中最打扰的那个（每一项各放开一部分，合起来是并集），再参加下面「送达上限」的计算。两边被匹配到的名字和状态，对方的用户看得到（6.2）。 |
 
 **订阅的判断**。一个订阅写法 S（可能带通配）：
@@ -1671,9 +1671,9 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, view, rules_version, retention_days, rules, names, subscriptions, collaborators}`。`version` 在规则、名字、订阅、保留期限变了时都变，`rules_version` 是不透明的字符串，建 line 时由云端生成，只在规则换了时变（`line.rules` 按它比对，设备原样带回），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`view` 是 `owner` 或 `collaborator`：这台设备的用户是不是这条 line 的所有者；`rules` 是 4.15 格式的规则（解析后的对象）：给所有者的设备是完整的规则，给协作者的设备是他的视图（6.2「协作者看到的规则」），视图里没有 `devices`；由云端裁剪，是边界。给只支持规则 `version` `1` 的设备，`devices` 同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`collaborators` 是这条 line 的协作者名单（6.1），每项 `{user, name, prefix}`（`name` 是显示名）：给所有者的设备是全部，给协作者的设备只有他自己那一项，和 `retention_days` 一样只在第一页；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`rules_version`、`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
+| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, view, rules_version, retention_days, rules, names, subscriptions, collaborators}`。`version` 在规则、名字、订阅、保留期限变了时都变，`rules_version` 是不透明的字符串，建 line 时由云端生成，只在规则换了时变（`line.rules` 按它比对，设备原样带回），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`view` 是 `owner` 或 `collaborator`：这台设备的用户是不是这条 line 的所有者；`rules` 是 4.15 格式的规则（解析后的对象）：给所有者的设备是完整的规则，给协作者的设备是他的视图（6.2「协作者看到的规则」），视图里没有 `devices`，只发给认得规则 `version` `3` 的设备；由云端裁剪，是边界。给只支持规则 `version` `1` 的所有者设备，`devices` 同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`collaborators` 是这条 line 的协作者名单（6.1），每项 `{user, name, prefix}`（`name` 是显示名）：给所有者的设备是全部，给协作者的设备只有他自己那一项，和 `retention_days` 一样只在第一页；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`rules_version`、`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
 | `sync.ready` | — | —。见上面「重连之后的顺序」 |
-| `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed`，包括：名字在某位协作者的前缀里而这台设备不归他，或者这台设备归某位协作者而名字不在他的前缀里（6.1）；所有者的名字被 `devices` 绑给了别的设备；所有者的来源名（`kind` 为 `source`）没被 `devices` 绑定（只留给入站通道）；协作者的来源名不在他那一项 `grants` 的 `sources` 里；`kind` 为 `seat` 而名字列在规则的 `sources` 或某一项 `grants` 的 `sources` 里（4.2：席位拿不到来源名） |
+| `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed`，包括：名字在某位协作者的前缀里而这台设备不归他，或者这台设备归某位协作者而名字不在他的前缀里（6.1）——这两条先于下面几条检查，协作者的设备被拒时 `message` 不说原因（6.2，边界）；所有者的名字被 `devices` 绑给了别的设备；所有者的来源名（`kind` 为 `source`）没被 `devices` 绑定（只留给入站通道）；协作者的来源名不在他那一项 `grants` 的 `sources` 里；`kind` 为 `seat` 而名字列在规则的 `sources` 或某一项 `grants` 的 `sources` 里（4.2：席位拿不到来源名） |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
 | `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；`instance` 里的持有代号必须是云端记的这个席位当前的持有代号；不合格回 `bad_request` |
@@ -1794,10 +1794,12 @@ sequenceDiagram
 
 **协作者看到的规则**
 
-- **所有者的键只管所有者的名字，协作者的名字只归 `grants`。** 协作者的前缀不与规则里别处引用到的名字和前缀重叠（6.1，控制面在建邀请和改规则时都查，5.10「交给控制面的规则」），所以 `names`、`sources`、`star`、`seats`、`subscriptions`、`manage`、`devices` 都碰不到协作者的名字。协作者的席位和来源能发什么、能订什么、用量上限多少，只由 `grants` 里归他的那一项定；跨用户的消息只由放开定。
-- **协作者的设备拿到的是视图**（`sync.pull` 的 `view` 为 `collaborator`，5.10），只含：`version`；顶层的 `limits`（line 一级的数字，不含名字）；`grants` 里归这个用户的那一项；涉及这个用户的席位或来源的放开。所有者别的名字、来源、中枢、按席位的规则和 `devices` 都不在其中。放开本来就连带放开了对方那个席位的名字（上一条），所以视图里出现它不算多给；所有者自己写进协作者那一项的东西（例如在他的 `allow` 里写了某个所有者席位的收件主题），协作者同样看得到。
+- **所有者的键只管所有者的名字，协作者的名字归 `grants`。** 协作者的前缀不与规则里别处引用到的名字和前缀重叠（控制面在建邀请、接受和改规则时都查，5.10「前缀不重叠」「交给控制面的规则」），所以 `names`、`sources`、`star`、`seats`、`subscriptions`、`manage`、`devices` 都碰不到协作者的名字，它们「不写时」的默认也只作用于所有者的名字（4.15 `grants`）。协作者的席位和来源能发什么、能订什么，由 `grants` 里归他的那一项定；用量上限是那一项的 `limits` 和顶层 `limits` 取小；跨用户的消息另要 `open` 放开。
+- **名字归谁由控制面在登记时执行**（5.10 `name.register`）：协作者前缀里的名字只有这位协作者的设备登记得了，协作者的设备也只能登记自己前缀里的名字，这两条先于别的检查，被拒时只回 `not_allowed`、不说原因，协作者不能拿登记去试探所有者有哪些名字。这是控制面执行的边界。
+- **协作者的设备拿到的是视图**（`sync.pull` 的 `view` 为 `collaborator`，5.10），只含：`version`；顶层的 `limits`（line 一级的数字，不含名字）；`grants` 里归这个用户的那一项；`open` 里涉及这个用户的名字的项。视图不按 4.15 的「不写时」解读：缺的那些键不是「不写所以取默认」，而是看不到；协作者的设备只按这一节检查，不会因为视图里没有 `names`、`seats` 就放宽。所有者别的名字、来源、中枢、按席位的规则和 `devices` 都不在其中。放开本来就连带放开了对方那个席位的名字（上一条），所以视图里出现它不算多给；所有者自己写进协作者那一项的东西（例如在他的 `allow` 里写了某个所有者席位的收件主题），协作者同样看得到。
 - **协作者的设备照视图检查。** 它自己的席位按 `grants` 里那一项查发布、订阅和送达上限；收到别的用户发来的消息时，发件那一侧只查有没有对应的放开，不查发件席位自己的规则（它看不到，中继已经查过，5.3）。所有者的设备拿着完整的规则，两侧都照常查。收件设备再查一遍本来就是护栏，跨用户的检查由中继执行，是边界（上面开头）。
-- 视图不能拿来改规则：改规则只有所有者能交（5.10 `line.rules`），所以协作者的设备上 `rules pull`、`rules push` 回 `not_allowed`，确认页也只给所有者看完整的规则。
+- 视图不能拿来改规则：改规则只有所有者能交（5.10 `line.rules`），所以协作者的设备上 `rules pull`、`rules push` 回 `not_allowed`，确认页也只给所有者看完整的规则。`rules explain` 在协作者的设备上只说明他自己的名字，问到别人的名字时回 `not_found`，不因为视图里没有就说出它存不存在。
+- 视图只下发给认得规则 `version` `3` 的设备（`hello` 的 `rules_versions`）；别的协作者设备照 4.15「设备收到不支持的版本」继续用缓存并报告，没有缓存可用时这条 line 按规则无效处理，一切检查都拒绝。
 
 ---
 
