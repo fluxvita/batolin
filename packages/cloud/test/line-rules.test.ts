@@ -271,3 +271,18 @@ test("rulesChanges: what may give more, by 5.10's list", () => {
     "static subscriptions changed",
   ]);
 });
+
+// Fails if rules as long as the control plane takes (5.10: 256 KiB of text), with every character
+// one JSON escapes, cannot be submitted (the submission's own size limit refusing them first).
+test("line.rules: rules of the longest text taken can be submitted", async (t) => {
+  const { r, laptop } = await team(t, () => ({ version: 1 }));
+  const head = '{"version": 1, "$comment": "';
+  const tail = '"}';
+  const room = 256 * 1024 - head.length - tail.length;
+  // Each `\\"` is two characters of rules text, escaped to four in the submission's JSON.
+  const rules = `${head}${'\\"'.repeat(Math.floor(room / 2))}${tail}`;
+  assert.ok(Buffer.byteLength(rules) <= 256 * 1024);
+  assert.ok(Buffer.byteLength(rules) > 256 * 1024 - 2);
+  const made = await r.submit(laptop, "line.rules", { line: "team", base: rulesVersion(r), rules });
+  assert.ok(made.proposal_id);
+});

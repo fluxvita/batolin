@@ -45,8 +45,11 @@ export const PROPOSAL_MS = 15 * 60 * 1000;
 export const SUBMISSION_MAX_S = 15 * 60;
 /** How far ahead of the cloud's clock a submission's iat may be. */
 const SUBMISSION_SKEW_S = 60;
-/** The largest submission taken (a line's first rules fit easily). */
-const MAX_SUBMISSION_BYTES = 64 * 1024;
+/**
+ * The largest submission taken: rules of the longest text the control plane takes (5.10, 256
+ * KiB) fit, escaped in JSON (at most twice as long) and in base64url (4/3), within a frame (4.14).
+ */
+const MAX_SUBMISSION_BYTES = 1024 * 1024;
 /** The JWS type a submission must declare (5.10), so no other JWT the device signs is one. */
 export const SUBMISSION_TYP = "batolin-proposal+jwt";
 /**
