@@ -55,6 +55,10 @@ npm install --global @fluxvita/batolin@next
 
 现在只发了预发布版，所以带 `@next`；正式版发布后去掉 `@next`。需要 Node.js 24 或更新的版本。
 
+同时装上的还有 `btl`，它是 `batolin` 的短名：`btl status` 就是 `batolin status`。batolin 替你和会话写出的命令（用法说明、提示、装的 hook）一律写 `batolin`。
+
+装完什么都还没在跑。batolin 的本机进程（它在你这个用户下的后台进程）在第一次执行需要它的 `batolin` 命令时才启动，例如 `batolin doctor`；它停下之后、电脑重启之后，下一条这样的命令会再把它拉起来。
+
 用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再跑一次 `batolin hook install`。
 
 **升级：**
@@ -92,7 +96,7 @@ npm uninstall --global @fluxvita/batolin
 
 ```sh
 pnpm install
-pnpm cli:install          # 写入 ~/.local/bin/batolin；要放别处用 --bin-dir <目录>
+pnpm cli:install          # 写入 ~/.local/bin/batolin 和 btl；要放别处用 --bin-dir <目录>
 ```
 
 装出来的 `batolin` 是一个小脚本，用你安装时的那个 Node.js 跑这个 checkout 里的命令行。在终端里和在 Claude Code 会话里都能用。这个目录不在你的 `PATH` 上时，安装会告诉你在 shell 配置里加哪一行；它不会自己改你的配置。
@@ -110,7 +114,7 @@ batolin local stop        # 正在跑的本机进程停下之前，用的还是�
 
 ```sh
 batolin local stop
-pnpm cli:uninstall        # 只删 cli:install 写的那个 batolin；--bin-dir 同上
+pnpm cli:uninstall        # 只删 cli:install 写的 batolin 和 btl；--bin-dir 同上
 ```
 
 数据目录（`~/.batolin`）原样保留。为什么这样做：[`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md)。

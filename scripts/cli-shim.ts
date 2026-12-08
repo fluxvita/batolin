@@ -2,6 +2,10 @@
 // bin directory on PATH that runs the checkout's command line from source, with the Node.js that
 // installed it. `pnpm cli:install` writes it, `pnpm cli:uninstall` removes it. Nothing else is
 // touched: no shell configuration, no global package directory.
+//
+// `btl`, its short name (4.13), is the same script under that name beside it. It is optional: a
+// `btl` this script did not write (another program's command of that name) is left as it is and
+// said, and `batolin` is installed all the same.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -20,7 +24,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The line that marks a file as this script's: only such a file is replaced or removed. */
@@ -108,11 +112,15 @@ const sameDir = (a: string, b: string) => {
   }
 };
 
-/** The first `batolin` on `path` (a PATH value) that can be run, or null. */
-export function onPath(path: string): string | null {
+/** The command's name, and its short name (4.13): the same shim under each. */
+export const NAME = "batolin";
+export const SHORT = "btl";
+
+/** The first `name` on `path` (a PATH value) that can be run, or null. */
+export function onPath(path: string, name = NAME): string | null {
   for (const dir of path.split(delimiter)) {
     if (dir === "" || !isAbsolute(dir)) continue;
-    const candidate = join(dir, "batolin");
+    const candidate = join(dir, name);
     try {
       if (statSync(candidate).isFile()) return candidate;
     } catch {
@@ -139,16 +147,31 @@ export interface Outcome {
   lines: string[];
 }
 
+/** Writes `content` at `target`: beside it and renamed over it, so a shell never runs half. */
+function writeShim(target: string, content: string): void {
+  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.tmp`);
+  rmSync(temp, { force: true });
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o755);
+  try {
+    writeSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+  chmodSync(temp, 0o755);
+  renameSync(temp, target);
+}
+
 /**
- * Writes the shim into `binDir` (made if missing), replacing an earlier one of this script's and
- * nothing else; then runs it once (`batolin help`) to see it works.
+ * Writes the shim into `binDir` (made if missing) as `batolin` and as `btl`, replacing earlier
+ * ones of this script's and nothing else; then runs it once (`batolin help`) to see it works. A
+ * `batolin` not of this script's stops it; a `btl` not of this script's is only skipped.
  */
 export function install(o: InstallOptions): Outcome {
   const old = nodeTooOld(o.nodeVersion);
   if (old !== null) return { ok: false, lines: [old] };
   if (!existsSync(o.main)) return { ok: false, lines: [`no command line at ${o.main}`] };
   const binDir = resolve(o.binDir);
-  const target = join(binDir, "batolin");
+  const target = join(binDir, NAME);
   const there = existing(target);
   if (there === "other") {
     return {
@@ -160,19 +183,21 @@ export function install(o: InstallOptions): Outcome {
     };
   }
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
-  // Written beside it and renamed over it, so a shell never runs half a file.
-  const temp = join(binDir, `.batolin.${process.pid}.tmp`);
-  rmSync(temp, { force: true });
-  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o755);
-  try {
-    writeSync(fd, renderShim(o.node, o.main, o.repo));
-  } finally {
-    closeSync(fd);
-  }
-  chmodSync(temp, 0o755);
-  renameSync(temp, target);
+  const shim = renderShim(o.node, o.main, o.repo);
+  writeShim(target, shim);
   const lines = [`${there === "ours" ? "replaced" : "installed"} ${target}`, `  runs ${o.main}`];
   lines.push(`  with Node.js ${o.nodeVersion} at ${o.node}`);
+  const short = join(binDir, SHORT);
+  const shortThere = existing(short);
+  if (shortThere === "other") {
+    lines.push(
+      `${short} exists and was not written by this script; it is left as it is, so ${SHORT}, ` +
+        `the short name, is not installed (${NAME} is).`,
+    );
+  } else {
+    writeShim(short, shim);
+    lines.push(`${shortThere === "ours" ? "replaced" : "installed"} ${short}, the short name`);
+  }
   const run = spawnSync(target, ["help"], { encoding: "utf8", timeout: 30_000 });
   if (run.status !== 0) {
     lines.push(`but \`${target} help\` failed (${run.status ?? run.signal}):`);
@@ -191,6 +216,13 @@ export function install(o: InstallOptions): Outcome {
     if (first !== null && !sameDir(dirname(first), binDir)) {
       lines.push(`Another batolin comes first on your PATH: ${first}. That one runs, not this.`);
     }
+    const firstShort = onPath(o.path, SHORT);
+    if (shortThere !== "other" && firstShort !== null && !sameDir(dirname(firstShort), binDir)) {
+      lines.push(
+        `Another ${SHORT} comes first on your PATH: ${firstShort}. That one runs as ${SHORT}, ` +
+          `not this; ${NAME} is not affected.`,
+      );
+    }
   }
   lines.push(
     "After upgrading the checkout (git pull, pnpm install), run `batolin local stop`: the local",
@@ -199,24 +231,36 @@ export function install(o: InstallOptions): Outcome {
   return { ok: true, lines };
 }
 
-/** Removes the shim from `binDir`, only if this script wrote it. */
+/**
+ * Removes the shims from `binDir` (`batolin`, and `btl`), each only if this script wrote it. A
+ * `batolin` not of this script's fails it; a `btl` not of this script's is left and said.
+ */
 export function uninstall(binDirArg: string): Outcome {
-  const target = join(resolve(binDirArg), "batolin");
+  const binDir = resolve(binDirArg);
+  const target = join(binDir, NAME);
+  const short = join(binDir, SHORT);
   const there = existing(target);
-  if (there === "none") return { ok: true, lines: [`nothing to remove: no ${target}`] };
+  const shortThere = existing(short);
+  const lines: string[] = [];
+  if (shortThere === "ours") {
+    rmSync(short);
+    lines.push(`removed ${short}`);
+  } else if (shortThere === "other") {
+    lines.push(`${short} was not written by this script; it is left as it is.`);
+  }
   if (there === "other") {
-    return {
-      ok: false,
-      lines: [`${target} was not written by this script; it is left as it is.`],
-    };
+    lines.push(`${target} was not written by this script; it is left as it is.`);
+    return { ok: false, lines };
+  }
+  if (there === "none") {
+    lines.push(`nothing to remove: no ${target}`);
+    return { ok: true, lines };
   }
   rmSync(target);
-  return {
-    ok: true,
-    lines: [
-      `removed ${target}`,
-      "A local process already running is not stopped (`batolin local stop` does that, before",
-      "uninstalling); the data directory (~/.batolin) is left as it is.",
-    ],
-  };
+  lines.push(
+    `removed ${target}`,
+    "A local process already running is not stopped (`batolin local stop` does that, before",
+    "uninstalling); the data directory (~/.batolin) is left as it is.",
+  );
+  return { ok: true, lines };
 }

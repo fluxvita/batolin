@@ -14,7 +14,8 @@
   },
   "type": "module",
   "bin": {
-    "batolin": "dist/cli/main.js"
+    "batolin": "dist/cli/main.js",
+    "btl": "dist/cli/main.js"
   },
   "files": [
     "dist",

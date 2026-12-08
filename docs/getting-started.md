@@ -24,7 +24,7 @@ Then:
 batolin doctor
 ```
 
-It starts the local process if needed and checks the data directory (`~/.batolin`), the local process, `config.json` and the rules, and the adapters. Expect `built-in adapter: claude-code running` and no `error:` lines; the exit code is 0 when nothing is wrong. Right after the local process starts, the adapter may show `starting` for a few seconds: run `batolin doctor` again.
+Installing starts nothing: the local process is not running until a command needs it, and `batolin doctor` is the first here that does. It starts the local process if needed and checks the data directory (`~/.batolin`), the local process, `config.json` and the rules, and the adapters. Expect `built-in adapter: claude-code running` and no `error:` lines; the exit code is 0 when nothing is wrong. Right after the local process starts, the adapter may show `starting` for a few seconds: run `batolin doctor` again.
 
 ## 2. Your second Claude account
 
@@ -45,14 +45,13 @@ After changing `config.json`, run `batolin status`: the local process takes the 
 
 ## 3. Install batolin's hook in Claude Code
 
-The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Install it once per configuration directory:
+The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. One command installs it for every account batolin looks for sessions in: your default configuration directory, and those `config.json` lists (section 2):
 
 ```sh
 batolin hook install
-batolin hook install --config-dir /home/alice/.claude-work
 ```
 
-Each asks before changing that directory's `settings.json` and keeps a backup. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the `batolin` found on your `PATH` when you install it, written down by its full path (with npm, the `batolin` in npm's global `bin` directory). If that `batolin` is inside one Node.js version's own directory, as under fnm or nvm, `hook install` says so: the hook stops working when that version goes. `batolin doctor` warns if the hook's `batolin` is gone.
+It lists each directory's `settings.json` with what it would do there, then asks once (Enter installs them all); each file is backed up and written on its own, and a directory that is not there yet is skipped (open Claude Code once with that account first). To install into some directories only, name them: `batolin hook install --config-dir /home/alice/.claude-work`, repeated for more. `batolin doctor` warns about any of these directories without the hook. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the `batolin` found on your `PATH` when you install it, written down by its full path (with npm, the `batolin` in npm's global `bin` directory). If that `batolin` is inside one Node.js version's own directory, as under fnm or nvm, `hook install` says so: the hook stops working when that version goes. `batolin doctor` warns if the hook's `batolin` is gone.
 
 ## 4. Before the sessions: trust and permissions
 

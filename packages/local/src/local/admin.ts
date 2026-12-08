@@ -6,7 +6,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { explain, type Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
-import { checkAgainstAdapter } from "../protocol/config.ts";
+import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { BuiltinState } from "./builtin-adapters.ts";
@@ -24,6 +24,12 @@ export interface LocalStatus {
   started_at: string;
   /** The host kinds the adopted config.json declares seats of, each once. */
   declared_hosts: string[];
+  /**
+   * The accounts the adopted config.json has batolin look for sessions in (4.13 `hook install`,
+   * 4.15 `adapters`): for each host it names, its `env`, then each `scan` entry. Null when no
+   * config.json is adopted (it is invalid).
+   */
+  configured_accounts: { host: string; env: Record<string, string> }[] | null;
   /**
    * Every session-only variable the local process keeps (4.11): from its built-in list
    * (`builtin`), or declared by an adapter of `host`, online or not.
@@ -54,6 +60,17 @@ export interface AdminOptions {
   stop: () => void;
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+}
+
+/** local.status's configured_accounts (4.14) from the adopted config.json, or null. */
+export function configuredAccounts(
+  config: Config | null,
+): { host: string; env: Record<string, string> }[] | null {
+  if (config === null) return null;
+  return [...config.adapters.entries()].flatMap(([host, s]) => [
+    { host, env: { ...s.env } },
+    ...s.scan.map((env) => ({ host, env: { ...env } })),
+  ]);
 }
 
 /** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */

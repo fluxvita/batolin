@@ -111,6 +111,7 @@ describe("local.status (4.14)", () => {
         adapters: [],
         builtin_adapters: [],
         declared_hosts: [],
+        configured_accounts: [{ host: "claude-code", env: {} }],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",
           name,

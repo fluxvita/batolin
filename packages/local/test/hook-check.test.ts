@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -148,23 +149,44 @@ describe("what is wrong with a hook command", () => {
     );
   });
 
-  // Fails if no file, or a file without batolin's hooks, gives warnings; or broken hooks are not
-  // one warning per problem naming their events; or hooks bound to one Node.js are not pointed
-  // out (while working).
-  it("hookChecks: one warning per problem, with its events", (t) => {
+  // Fails if a directory that is not there gives warnings; no file, a file without batolin's
+  // hooks, or one missing an event is not one hook_missing naming the missing events; broken
+  // hooks are not one warning per problem naming their events; or hooks bound to one Node.js are
+  // not pointed out (while working).
+  it("hookChecks: missing events, then one warning per problem, with its events", (t) => {
     const dir = tmp(t);
     const file = join(dir, "settings.json");
-    assert.deepEqual(hookChecks(file, ""), []);
+    assert.deepEqual(hookChecks(join(dir, "nowhere"), ""), [], "no directory, nothing to say");
+    const none = hookChecks(dir, "");
+    assert.deepEqual(
+      none.map((w) => w.kind),
+      ["hook_missing"],
+    );
+    assert.match(
+      none[0]?.message ?? "",
+      /hook for SessionStart, UserPromptSubmit, Stop, StopFailure is not in .*settings\.json.*batolin hook install/,
+    );
     writeFileSync(file, '{"hooks": {"Stop": [{"hooks": [{"command": "say"}]}]}}');
-    assert.deepEqual(hookChecks(file, ""), []);
+    assert.deepEqual(
+      hookChecks(dir, "").map((w) => w.kind),
+      ["hook_missing"],
+    );
     const bin = join(dir, "bin");
     mkdirSync(bin);
     const entry = join(bin, "batolin");
     writeFileSync(entry, "#!/bin/sh\n", { mode: 0o755 });
     settings(file, [entry], { BATOLIN_HOME: "/h" });
-    assert.deepEqual(hookChecks(file, ""), [], "all well");
+    assert.deepEqual(hookChecks(dir, ""), [], "all well");
+    // One event's hook taken out by hand: that event alone is missing.
+    const partial = JSON.parse(readFileSync(file, "utf8"));
+    delete partial.hooks.StopFailure;
+    writeFileSync(file, JSON.stringify(partial));
+    const one = hookChecks(dir, "");
+    assert.equal(one.length, 1);
+    assert.match(one[0]?.message ?? "", /hook for StopFailure is not in/);
+    settings(file, [entry], { BATOLIN_HOME: "/h" });
     rmSync(entry);
-    const broken = hookChecks(file, "");
+    const broken = hookChecks(dir, "");
     assert.equal(broken.length, 1);
     assert.equal(broken[0]?.kind, "hook_broken");
     assert.match(
@@ -172,12 +194,37 @@ describe("what is wrong with a hook command", () => {
       /hook for SessionStart, UserPromptSubmit, Stop, StopFailure in .*settings\.json cannot run/,
     );
     settings(file, [process.execPath, join(dir, "cli", "main.ts")]);
-    const bound = hookChecks(file, "");
+    const bound = hookChecks(dir, "");
     assert.deepEqual(
       bound.map((w) => w.kind),
       ["hook_node_bound"],
     );
     assert.match(bound[0]?.message ?? "", /runs a particular Node\.js.*batolin hook install again/);
+  });
+});
+
+describe("hookChecks: what fixes a missing hook", () => {
+  // Fails if a missing hook in a settings.json that is a symbolic link points at hook install
+  // (which skips it) rather than hook print, or in one install cannot read (not JSON, hooks not
+  // shaped as the host's) at hook install rather than at fixing the file first.
+  it("a symbolic link: hook print; a file install cannot read: fix it first", (t) => {
+    const dir = tmp(t);
+    const file = join(dir, "settings.json");
+    const target = join(dir, "elsewhere.json");
+    writeFileSync(target, "{}");
+    symlinkSync(target, file);
+    const linked = hookChecks(dir, "");
+    assert.equal(linked[0]?.kind, "hook_missing");
+    assert.match(linked[0]?.message ?? "", /symbolic link.*batolin hook print/);
+    rmSync(file);
+    for (const text of ["{ not json", '{"hooks": []}']) {
+      writeFileSync(file, text);
+      const broken = hookChecks(dir, "");
+      assert.equal(broken[0]?.kind, "hook_missing", text);
+      assert.match(broken[0]?.message ?? "", /cannot read it .*fix the file first/, text);
+    }
+    writeFileSync(file, "{}");
+    assert.match(hookChecks(dir, "")[0]?.message ?? "", /; run batolin hook install$/);
   });
 });
 
@@ -208,4 +255,63 @@ it("doctor: a broken installed hook is a warning", async (t) => {
   const hooks = json.warnings.filter((w: { kind: string }) => w.kind === "hook_broken");
   assert.equal(hooks.length, 1);
   assert.equal(hooks[0].host, "claude-code");
+});
+
+// Fails if doctor looks only at the command's own configuration directory and not also at the
+// accounts config.json lists (adapters.claude-code env and scan), reports a listed directory
+// that is not there, or reports the same directory twice when two entries name it.
+it("doctor: every account config.json lists, each once; one not there, not reported", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  const home = tmp(t);
+  const own = join(home, ".claude");
+  const work = join(home, ".claude-work");
+  mkdirSync(own);
+  mkdirSync(work);
+  writeFileSync(
+    join(sb.home, "config.json"),
+    JSON.stringify({
+      version: 1,
+      adapters: {
+        "claude-code": {
+          builtin: false,
+          env: { CLAUDE_CONFIG_DIR: work },
+          scan: [
+            { CLAUDE_CONFIG_DIR: work },
+            { CLAUDE_CONFIG_DIR: join(home, ".claude-gone") },
+            {},
+          ],
+        },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const entry = join(bin, "batolin");
+  writeFileSync(entry, "#!/bin/sh\n", { mode: 0o755 });
+  settings(join(own, "settings.json"), [entry]);
+  const stdout = new PassThrough();
+  const out: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  await main(
+    ["doctor", "--json"],
+    {
+      env: { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout,
+      stderr: new PassThrough(),
+    },
+    COMMANDS,
+  );
+  const json = JSON.parse(out.join(""));
+  const hooks = json.warnings.filter((w: { kind: string }) => w.kind.startsWith("hook_"));
+  assert.deepEqual(
+    hooks.map((w: { kind: string }) => w.kind),
+    ["hook_missing"],
+    JSON.stringify(hooks),
+  );
+  assert.ok(hooks[0].message.includes(join(work, "settings.json")));
 });
