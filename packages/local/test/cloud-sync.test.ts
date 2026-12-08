@@ -38,7 +38,13 @@ class FakeCloud implements SyncPort {
   /** By line: version, rules, names, subscriptions. */
   lines = new Map<
     string,
-    { version: number; rules: unknown; names: unknown[]; subscriptions: unknown[] }
+    {
+      version: number;
+      rules: unknown;
+      names: unknown[];
+      subscriptions: unknown[];
+      rulesVersion?: unknown;
+    }
   >();
   pageSize = 100;
   /** Errors to answer the next pulls with, in order. */
@@ -66,7 +72,13 @@ class FakeCloud implements SyncPort {
     const part: Record<string, unknown> = {
       line,
       version: l.version,
-      ...(start === 0 ? { retention_days: 14, rules: l.rules } : {}),
+      ...(start === 0
+        ? {
+            retention_days: 14,
+            rules: l.rules,
+            ...(l.rulesVersion === undefined ? {} : { rules_version: l.rulesVersion }),
+          }
+        : {}),
       names: slice.flatMap((i) => ("names" in i ? [i.names] : [])),
       subscriptions: slice.flatMap((i) => ("subscriptions" in i ? [i.subscriptions] : [])),
     };
@@ -866,5 +878,33 @@ describe("ready hooks (5.10 step 5, then 6)", () => {
     await settle();
     assert.match(r.logs.join("\n"), /a ready hook failed: Error: late/);
     assert.equal(r.clock.pending(), 0, "no timer left");
+  });
+});
+
+describe("rules_version (5.10)", () => {
+  // Fails if the snapshot's rules_version is not cached with the line, or one that is not a
+  // string is taken (the pull must be refused, the cache left as it was).
+  it("cached; one that is not a string refused", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", {
+      version: 1,
+      rules: RULES,
+      names: [],
+      subscriptions: [],
+      rulesVersion: "rv-1",
+    });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    await settle();
+    assert.equal(r.cache.get("ops")?.rulesVersion, "rv-1");
+    r.cloud.lines.set("ops", {
+      version: 2,
+      rules: RULES,
+      names: [],
+      subscriptions: [],
+      rulesVersion: 7,
+    });
+    await assert.rejects(r.sync.pull("ops"), /rules_version 7 is not a string/);
+    assert.equal(r.cache.get("ops")?.rulesVersion, "rv-1");
+    assert.equal(JSON.stringify(r.cache.get("ops")?.version), "1");
   });
 });

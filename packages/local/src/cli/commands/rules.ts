@@ -1,7 +1,10 @@
-// `batolin rules check`, `rules explain <seat>`, `rules forget <line>` (4.13; 4.14 rules.*).
+// `batolin rules check`, `rules explain <seat>`, `rules forget <line>`, and on a line on the
+// cloud `rules pull <line>` and `rules push <line>` (4.13; 4.14 rules.*).
 
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { RequestError } from "../../client.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
 
 export interface CheckResult {
   ok: boolean;
@@ -72,3 +75,93 @@ export const rulesForget: Command = {
     return EXIT.ok;
   },
 };
+
+export const rulesPull: Command = {
+  name: "rules pull",
+  summary: "on a line on the cloud: write the cloud's current rules into the draft",
+  usage: "batolin rules pull <line>",
+  async run(ctx, { positionals }) {
+    const line = one(positionals, "line");
+    const client = await ctx.connect();
+    const r = (await client.request("rules.pull", { line }, { signal: ctx.signal })) as {
+      rules_version: string;
+      backup: string | null;
+    };
+    ctx.emit(r, () =>
+      [
+        `wrote the cloud's rules of ${line} into rules/${line}.json (rules version ${r.rules_version})`,
+        ...(r.backup === null
+          ? []
+          : [`the draft there before is in ${r.backup} (an earlier one there is replaced)`]),
+      ].join("\n"),
+    );
+    return EXIT.ok;
+  },
+};
+
+/** `rules push`, its wait replaceable by tests. */
+export function rulesPushCommand(deps: WaitDeps = {}): Command {
+  return {
+    name: "rules push",
+    summary: "on a line on the cloud: submit the draft as a rule change, and wait for it",
+    usage: "batolin rules push <line> [--timeout <seconds>]",
+    options: { timeout: { type: "string" } },
+    async run(ctx, { values, positionals }) {
+      const line = one(positionals, "line");
+      // 0, the default: until it is decided (the proposal expires by itself in 15 minutes).
+      const timeoutS = values["timeout"] === undefined ? 0 : Number(values["timeout"]);
+      if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
+        throw new UsageError("--timeout is whole seconds");
+      }
+      const client = await ctx.connect();
+      let submitted: { proposal_id: string; confirm_url: string };
+      try {
+        submitted = (await client.request("rules.push", { line }, { signal: ctx.signal })) as {
+          proposal_id: string;
+          confirm_url: string;
+        };
+      } catch (err) {
+        showProblems(ctx, err);
+        throw err;
+      }
+      if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+        throw new RequestError({
+          code: "internal",
+          message: "the local process's answer to rules.push cannot be shown",
+        });
+      }
+      ctx.emit({ state: "pending", ...submitted }, () =>
+        [
+          `To change the rules of ${line}, confirm at:`,
+          `  ${submitted.confirm_url}`,
+          "Waiting for the confirmation… (the rules in effect stay until then)",
+        ].join("\n"),
+      );
+      await waitForProposal(
+        ctx,
+        client,
+        submitted.proposal_id,
+        {
+          what: "the rule change",
+          unchanged: "the rules in effect stay",
+          ms: timeoutS * 1000,
+        },
+        deps,
+      );
+      ctx.emit(
+        { state: "confirmed", proposal_id: submitted.proposal_id },
+        () => `the rules of ${line} are changed (confirmed); they take effect here once pulled`,
+      );
+      return EXIT.ok;
+    },
+  };
+}
+
+export const rulesPush: Command = rulesPushCommand();
+
+/** A draft refused for its problems (bad_request with `problems`): shown as rules check does. */
+function showProblems(ctx: CommandContext, err: unknown): void {
+  if (ctx.json || !(err instanceof RequestError) || !Array.isArray(err.details["problems"])) return;
+  const problems = err.details["problems"] as CheckResult["problems"];
+  ctx.stderr.write(`${formatProblems({ ok: false, problems })}\n`);
+}

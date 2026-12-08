@@ -67,6 +67,7 @@ import {
   type ResidentProcess,
   residentReport,
 } from "./resident.ts";
+import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
@@ -555,6 +556,19 @@ export class LocalProcess {
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
           }),
+          // rules.pull and rules.push (4.14): the rules draft of a line on the cloud.
+          ...(store === null
+            ? []
+            : rulesDraftHandlers({
+                home: this.paths.home,
+                channel:
+                  cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+                lines: store.cloudLines,
+                pull:
+                  extra.cloudSync === undefined
+                    ? null
+                    : (line: string) => (extra.cloudSync as CloudSyncPort).pull(line),
+              })),
           ...seatControlHandlers({
             launcher: this.launcher,
             config: extra.config ?? null,
@@ -837,6 +851,8 @@ export interface Registry {
   cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
+  /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
+  cloudSync: CloudSyncPort;
   /**
    * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
@@ -846,6 +862,11 @@ export interface Registry {
   outbox: CloudOutbox;
   /** What the relay sends down (5.10 msg.deliver, msg.expired, msg.rejected). */
   inbox: CloudInbox;
+}
+
+/** What rules.pull needs of the cloud's sync (CloudSync). */
+export interface CloudSyncPort {
+  pull(line: string): Promise<void>;
 }
 
 /** Something that happened, for whoever listens. */
@@ -1076,6 +1097,7 @@ export function localParts(
   | "cloudSubs"
   | "remote"
   | "statusReporter"
+  | "cloudSync"
   | "outbox"
   | "inbox"
 > {
@@ -1291,6 +1313,7 @@ export function localParts(
     declaredSeats: ds,
     cloudSubs: subs,
     statusReporter,
+    cloudSync: sync,
     remote,
     outbox,
     inbox,
