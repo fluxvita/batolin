@@ -1,0 +1,139 @@
+// What changes between two versions of a line's rules, for the page that confirms a line.rules
+// proposal (5.10): the changes that may raise privileges first, then the rest. Compared as parsed
+// documents, so layout and the order of keys are not changes; `$comment` keys are left out (their
+// changes show only in the full texts). Privileges are read broadly, "changed means listed":
+// any change to devices, sources, star, manage or seats; names gaining an entry or losing the
+// key; a limit above what was in effect (an absent one at its initial value) or a limit removed.
+// Pure: no database, no HTML.
+
+import { INITIAL_LIMITS, type LimitName } from "@fluxvita/batolin-protocol/rules.ts";
+import { canonicalize } from "./jcs.ts";
+
+/** One change: which part of the rules, and the values before and after (undefined: absent). */
+export interface RulesChange {
+  /** A top-level key, or `devices` with the device it is about. */
+  key: string;
+  device?: string;
+  /** Said in words for the page: what kind of change it is. */
+  what: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface RulesChanges {
+  /** Changes that may give more than before (5.10's list). */
+  raising: RulesChange[];
+  /** The others: names narrowed, limits lowered, static subscriptions, version. */
+  other: RulesChange[];
+}
+
+type Doc = Record<string, unknown>;
+
+/** The document without `$comment…` keys at any depth. */
+function bare(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(bare);
+  if (typeof value !== "object" || value === null) return value;
+  const out: Doc = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!k.startsWith("$comment")) out[k] = bare(v);
+  }
+  return out;
+}
+
+const same = (a: unknown, b: unknown): boolean =>
+  a === undefined || b === undefined ? a === b : canonicalize(a) === canonicalize(b);
+
+/** `previous` and `next` are rules texts that validate (4.15). */
+export function rulesChanges(previous: string, next: string): RulesChanges {
+  const before = bare(JSON.parse(previous)) as Doc;
+  const after = bare(JSON.parse(next)) as Doc;
+  const raising: RulesChange[] = [];
+  const other: RulesChange[] = [];
+
+  // devices: by device, each one added, removed or changed.
+  const bindings = (d: Doc) =>
+    new Map(
+      ((d["devices"] as { device: string; match: unknown }[] | undefined) ?? []).map((b) => [
+        b.device,
+        b.match,
+      ]),
+    );
+  const was = bindings(before);
+  const is = bindings(after);
+  for (const device of new Set([...was.keys(), ...is.keys()])) {
+    const b = was.get(device);
+    const a = is.get(device);
+    if (same(b, a)) continue;
+    const what =
+      b === undefined
+        ? "names bound to a device"
+        : a === undefined
+          ? "a binding removed"
+          : "a device's names changed";
+    raising.push({ key: "devices", device, what, before: b, after: a });
+  }
+
+  for (const key of ["sources", "star", "manage", "seats"]) {
+    if (!same(before[key], after[key])) {
+      raising.push({ key, what: `${key} changed`, before: before[key], after: after[key] });
+    }
+  }
+
+  // names: a new entry, or the key gone (any name again), may let more in.
+  const nb = before["names"] as unknown[] | undefined;
+  const na = after["names"] as unknown[] | undefined;
+  if (!same(nb, na)) {
+    const added =
+      na !== undefined && nb !== undefined && na.some((e) => !nb.some((f) => same(e, f)));
+    const raises = (nb !== undefined && na === undefined) || added;
+    (raises ? raising : other).push({
+      key: "names",
+      what:
+        na === undefined
+          ? "names removed: any name may be used"
+          : raises
+            ? "names widened"
+            : "names narrowed",
+      before: nb,
+      after: na,
+    });
+  }
+
+  // limits: one above what was in effect, or one removed (back to its initial value), raises.
+  const lb = (before["limits"] as Partial<Record<LimitName, number>> | undefined) ?? {};
+  const la = (after["limits"] as Partial<Record<LimitName, number>> | undefined) ?? {};
+  for (const k of Object.keys(INITIAL_LIMITS) as LimitName[]) {
+    const b = lb[k];
+    const a = la[k];
+    if (b === a) continue;
+    const inEffect = b ?? INITIAL_LIMITS[k];
+    const raises = a === undefined || a > inEffect;
+    (raises ? raising : other).push({
+      key: "limits",
+      what:
+        a === undefined
+          ? `limits.${k} removed: back to ${INITIAL_LIMITS[k]}`
+          : `limits.${k} ${raises ? "raised" : "lowered"}`,
+      before: b,
+      after: a,
+    });
+  }
+
+  if (!same(before["subscriptions"], after["subscriptions"])) {
+    other.push({
+      key: "subscriptions",
+      what: "static subscriptions changed",
+      before: before["subscriptions"],
+      after: after["subscriptions"],
+    });
+  }
+  if (!same(before["version"], after["version"])) {
+    other.push({
+      key: "version",
+      what: "version changed",
+      before: before["version"],
+      after: after["version"],
+    });
+  }
+  return { raising, other };
+}

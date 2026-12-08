@@ -22,9 +22,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { ControlError } from "../control/errors.ts";
-import { type ConfirmedOps, checkNewLine } from "../control/plane.ts";
+import {
+  type ConfirmedOps,
+  checkCloudRules,
+  checkNewLine,
+  type NameKind,
+  namesLost,
+} from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { hasUnsafe } from "../web/http.ts";
@@ -69,16 +76,21 @@ export const PROPOSAL_KINDS = [
   "device.approve",
   "device.revoke",
   "line.create",
+  "line.rules",
   "device.lines",
   "join_key.issue",
   "passkey.add",
   "passkey.remove",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
-/** The kinds a device may submit (5.10's table); passkeys are added and removed on the web only. */
+/**
+ * The kinds a device may submit (5.10's table); passkeys are added and removed on the web only,
+ * and line.rules is submitted by a device only.
+ */
 const DEVICE_KINDS: readonly string[] = [
   "device.revoke",
   "line.create",
+  "line.rules",
   "device.lines",
   "join_key.issue",
 ];
@@ -124,11 +136,30 @@ export interface DeviceShown {
   revoked: boolean;
 }
 
+/** A name a line.rules proposal would release, as the cloud adds it (5.10 `names_released`). */
+export interface NameReleased {
+  name: string;
+  kind: NameKind;
+  device_name: string;
+}
+
+/** line.rules as the content holds it: the device's three, then the cloud's (5.10). */
+export interface LineRulesParams {
+  line: string;
+  base: string;
+  rules: string;
+  /** The rules at `base`, as text. */
+  previous: string;
+  devices_shown: DeviceShown[];
+  names_released: NameReleased[];
+}
+
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
   | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
+  | { kind: "line.rules"; params: { line: string; base: string; rules: string } }
   | { kind: "device.lines"; params: { device: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -142,6 +173,7 @@ export type ProposalParams =
   | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string; device_name: string } }
   | { kind: "line.create"; params: { name: string; rules: string; devices_shown: DeviceShown[] } }
+  | { kind: "line.rules"; params: LineRulesParams }
   | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -582,7 +614,7 @@ export class Proposals {
     if (by.device !== null && !DEVICE_KINDS.includes(p.kind)) {
       throw new ControlError("not_allowed", "a device may not make this kind of proposal");
     }
-    const params = this.checkParams(p, by.user);
+    const params = this.checkParams(p, by);
     // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to. A
     // device asking to be approved is not recorded yet: it is named as it named itself.
     const initiator: Initiator =
@@ -701,6 +733,9 @@ export class Proposals {
       case "line.create":
         ops.createLine(user, content.params);
         return undefined;
+      case "line.rules":
+        ops.changeRules(user, content.params);
+        return undefined;
       case "device.lines":
         ops.setDeviceLines(content.params.device, content.params.lines);
         return undefined;
@@ -810,7 +845,11 @@ export class Proposals {
    * of their types; a device that is the user's and not revoked; a line name free and first
    * rules that only tighten; lines the user owns. Returns them as the content holds them.
    */
-  private checkParams(p: ProposalRequest, user: string): ProposalParams["params"] {
+  private checkParams(
+    p: ProposalRequest,
+    by: { user: string; device: string | null },
+  ): ProposalParams["params"] {
+    const user = by.user;
     const params = p.params as unknown;
     if (typeof params !== "object" || params === null || Array.isArray(params)) {
       throw new ControlError("bad_request", "params is not an object");
@@ -860,6 +899,70 @@ export class Proposals {
           name,
           rules,
           devices_shown: this.devicesShown(parsed.devices.map((d) => d.device)),
+        };
+      }
+      case "line.rules": {
+        // The cloud adds previous, devices_shown and names_released: given, they are unknown.
+        only(["line", "base", "rules"]);
+        const { line, base, rules } = given;
+        if (typeof line !== "string" || typeof base !== "string" || typeof rules !== "string") {
+          throw new ControlError(
+            "bad_request",
+            "params.line, params.base and params.rules are strings",
+          );
+        }
+        if (by.device === null) {
+          throw new ControlError("not_allowed", "rules are changed from a device only");
+        }
+        if (!isName(line)) throw new ControlError("bad_request", "params.line is not a line name");
+        const joined = this.o.db
+          .prepare("SELECT 1 FROM device_lines WHERE device = ? AND line = ?")
+          .get(by.device, line);
+        // Not taking part, or no such line: the same answer (5.10).
+        if (joined === undefined)
+          throw new ControlError("not_joined", `not taking part in ${line}`);
+        const l = this.o.db
+          .prepare(
+            "SELECT l.owner, l.rules_version, r.text FROM lines l JOIN line_rules r ON r.line = l.name WHERE l.name = ?",
+          )
+          .get(line) as { owner: string; rules_version: string; text: string };
+        if (l.owner !== user) {
+          throw new ControlError("not_allowed", `only the owner of ${line} changes its rules`);
+        }
+        if (base !== l.rules_version) {
+          throw new ControlError(
+            "rules_changed",
+            `the rules of ${line} changed since ${base}: pull them and edit again`,
+          );
+        }
+        const next = checkCloudRules(this.o.db, rules, line, l.owner);
+        // Only the layout or the order of keys changed: nothing to confirm.
+        if (canonicalize(JSON.parse(rules)) === canonicalize(JSON.parse(l.text))) {
+          throw new ControlError(
+            "bad_request",
+            "the new rules are the rules now, laid out otherwise",
+          );
+        }
+        // The rules now, only read: a device they still bind may be revoked since (5.10: the new
+        // rules must then drop or rebind it, and those were checked above).
+        const previous = validateRules(l.text, line, `${line}.json`).rules?.devices ?? [];
+        const held = this.o.db
+          .prepare(
+            `SELECT n.name, n.kind, n.device, d.name AS device_name
+             FROM names n JOIN devices d ON d.id = n.device WHERE n.line = ? ORDER BY n.name`,
+          )
+          .all(line) as { name: string; kind: NameKind; device: string; device_name: string }[];
+        return {
+          line,
+          base,
+          rules,
+          previous: l.text,
+          devices_shown: this.devicesShown([...previous, ...next.devices].map((d) => d.device)),
+          names_released: namesLost(next, held).map((n) => ({
+            name: n.name,
+            kind: n.kind,
+            device_name: n.device_name,
+          })),
         };
       }
       case "device.lines": {

@@ -28,6 +28,7 @@ import {
   type Proposals,
   type StoredProposal,
 } from "./proposals.ts";
+import { type RulesChange, rulesChanges } from "./rules-diff.ts";
 
 /** The browser side of confirming: a file of the cloud, never inline (CSP). */
 const CONFIRM_JS = readFileSync(new URL("./static/confirm.js", import.meta.url), "utf8");
@@ -304,6 +305,35 @@ function render(c: ProposalContent): string {
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>First rules</dt><dd><pre>${visible(c.params.rules)}</pre></dd>`;
       break;
+    case "line.rules": {
+      const k = c.params;
+      const changes = rulesChanges(k.previous, k.rules);
+      what =
+        `<h2>Change the rules of a line</h2><p>The rules of <code>${shown(k.line)}</code> are ` +
+        "replaced by the new rules below. Changes that may give more than before are listed " +
+        "first; then the others; then both rules in full.</p>";
+      const released =
+        k.names_released.length === 0
+          ? "<p>None.</p>"
+          : `<ul>${k.names_released
+              .map(
+                (n) =>
+                  `<li>The ${n.kind} <code>${shown(n.name)}</code> of “${shown(n.device_name)}”</li>`,
+              )
+              .join("")}</ul>`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>May give more than before</dt><dd>${changeList(changes.raising, k.devices_shown)}</dd>` +
+        "<dt>Names released</dt><dd><p>Names the new rules no longer let their holders keep: " +
+        "they are unregistered when this is confirmed, and an instance using one ends. What is " +
+        "released is decided by the names registered then, which may differ from this list " +
+        `made when it was proposed.</p>${released}</dd>` +
+        `<dt>Other changes</dt><dd>${changeList(changes.other, k.devices_shown)}</dd>` +
+        // As they will be adopted: nothing removed, invisible characters shown as escapes.
+        `<dt>New rules</dt><dd><pre>${visible(k.rules)}</pre></dd>` +
+        `<dt>Rules now</dt><dd><pre>${visible(k.previous)}</pre></dd>`;
+      break;
+    }
     case "device.lines": {
       what =
         "<h2>Choose a device's lines</h2><p>The device takes part in exactly these lines. On " +
@@ -355,6 +385,23 @@ function render(c: ProposalContent): string {
 }
 
 /** A device as the content names it: its name then (data), and its id. */
+/** A list of rule changes, each with its values before and after; a device by name and code. */
+function changeList(changes: readonly RulesChange[], devicesShown: readonly DeviceShown[]): string {
+  if (changes.length === 0) return "<p>None.</p>";
+  const value = (v: unknown) =>
+    v === undefined ? "(not written)" : `<code>${visible(JSON.stringify(v))}</code>`;
+  const items = changes.map((ch) => {
+    let who = "";
+    if (ch.device !== undefined) {
+      const d = devicesShown.find((s) => s.device === ch.device);
+      const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+      who = `: ${device(d?.name ?? "", ch.device)}, check code <strong class="check-code">${checkCode(ch.device)}</strong>${revoked}`;
+    }
+    return `<li>${shown(ch.what)}${who}<br>before: ${value(ch.before)}<br>after: ${value(ch.after)}</li>`;
+  });
+  return `<ul>${items.join("")}</ul>`;
+}
+
 /**
  * What rules give by name (5.10 line.create's page): each source, the hub, and the device each is
  * bound to (its name and check code, from `devices_shown`), then every other binding. From the
