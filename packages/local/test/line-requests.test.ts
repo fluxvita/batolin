@@ -14,7 +14,7 @@ import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { defaultRulesText, rulesFileOf } from "../src/local/line-files.ts";
-import { rulesDocument } from "../src/local/line-requests.ts";
+import { lineRequestHandlers, rulesDocument } from "../src/local/line-requests.ts";
 import { memoryAdoption, nearName, RulesStore } from "../src/local/rules-store.ts";
 import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
@@ -236,8 +236,15 @@ describe("the commands", () => {
     assert.match(init.stdout, /made line ops: its default rules are in .*lines\/ops\/rules\.json/);
     const show = await cli(["rules", "show", "ops"], env);
     assert.equal(show.code, EXIT.ok);
-    assert.match(show.stdout, /^line ops, from lines\/ops\/rules\.json:\n\{/);
-    assert.match(show.stdout, /\/names: no names key: any seat name may register or be claimed/);
+    assert.match(show.stdout, /^line ops, from lines\/ops\/rules\.json .*:\n\{/);
+    assert.match(
+      show.stdout,
+      /\/names: names is not set: any seat name may register or be claimed/,
+    );
+    assert.match(
+      show.stdout,
+      /from lines\/ops\/rules\.json \(or the defaults, where there is no such file\)/,
+    );
     assert.doesNotMatch(show.stdout, /initial values filled in/, "the default file writes them");
     w.store.identities.newInstance("qa", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, session);
     fsWrite(join(w.sb.home, rulesFileOf("qa")), '{"version": 1}');
@@ -263,6 +270,60 @@ describe("the reason a default file could not be written (doctor)", () => {
     assert.match(
       check,
       /line ops has seats or sources but no rules file, and its default file could not be written: no permission/,
+    );
+  });
+});
+
+describe("after review", () => {
+  // Fails if a line on the cloud gets the layout warnings (its rules are the control plane's: a
+  // rules file there is only a draft, and a missing one is no problem).
+  it("no layout warnings for a line on the cloud", (t) => {
+    const home = new Sandbox(t).home;
+    mkdirSync(join(home, "lines"), { mode: 0o700 });
+    writeFileSync(join(home, rulesFileOf("deplo")), '{"version": 1}');
+    const s = new RulesStore({
+      home,
+      adoption: memoryAdoption(),
+      linesInUse: () => ["deploy", "net"],
+      cloud: {
+        isJoined: (line) => line === "net" || line === "deplo",
+        rulesOf: () => null,
+        revision: () => 0,
+      },
+    });
+    const w = s
+      .check()
+      .problems.filter((p) => p.severity === "warning")
+      .map((p) => `${p.file}: ${p.message}`);
+    assert.ok(!w.some((x) => x.includes("line net has seats")), "net is on the cloud");
+    assert.ok(!w.some((x) => x.includes("close to line deploy")), "deplo is on the cloud");
+    assert.ok(
+      w.some((x) => x.includes("line deploy has seats")),
+      "deploy is not",
+    );
+  });
+
+  // Fails if an unclaimed session may run line.init, or a source may read rules.show.
+  it("line.init is not an unclaimed session's; rules.show not a source's", async (t) => {
+    const w = await world(t);
+    const handlers = new Map(
+      lineRequestHandlers({
+        home: w.sb.home,
+        view: (line) => (w.local.rules as RulesStore).view(line),
+        defaults: null,
+        isJoined: () => false,
+        lineExists: () => true,
+      }),
+    );
+    const call = (op: string, caller: Record<string, unknown>) => () =>
+      (handlers.get(op) as (ctx: unknown) => unknown)({
+        caller,
+        request: { id: "1", op, frame: { line: "default" } },
+      });
+    assert.throws(call("line.init", { kind: "unclaimed", line: "default" }), /for operators/);
+    assert.throws(
+      call("rules.show", { kind: "source", line: "default", name: "gh" }),
+      /cannot read rules/,
     );
   });
 });
