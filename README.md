@@ -2,36 +2,58 @@
 
 English · [简体中文](README.zh-CN.md)
 
-batolin is the part of an agent infrastructure that provides **message channels and resource scheduling** for agent sessions.
+batolin lets your agent sessions hand work to each other and wait for each other, by name, instead of you copying text between them and checking who is done.
+
+It is the part of an agent infrastructure that provides **message channels and resource scheduling** for agent sessions:
 
 - **Message channels.** Sessions, and external events and sessions, exchange messages by name and by subject.
-- **Resource scheduling.** Agent sessions running on different machines become resources that can be scheduled: they have names and a visible status, can be started and stopped, and can be woken by a message.
+- **Resource scheduling.** Sessions become resources with names and a visible status, that can be started and stopped, and woken by a message.
 
-batolin does not call a model and does not decide who does what; it gives a scheduler (a session acting as a hub, a script, or a person) the means to do so. It does not replace the host you use: sessions keep running in Claude Code or another harness, with that host's own interface.
+batolin does not call a model and does not decide who does what: a scheduler (a session acting as a hub, a script, or you) decides, and batolin carries it out. Sessions keep running in Claude Code, with its own interface; batolin does not replace it.
 
 The name comes from *baton* and *line*: work is passed along a line like a baton in a relay.
 
-## Status
+## Who it is for
 
-First milestone (M1): **one person, one computer, several agents.** On one machine, Claude Code sessions can be named as seats, hand work to each other and wait for it, and a seat can be started when a message arrives for it. The parts for several computers (the cloud) are in the code but not ready for use yet.
+1. **One person, several accounts, one computer.** Several Claude Code sessions, possibly on different Claude accounts, on your machine.
+2. **One person, several computers and accounts.** The same, with sessions spread over your machines.
+3. **An organization, many computers and accounts.** Colleagues bring their own sessions into a shared line.
 
-Hosts: Claude Code only. Tested on macOS; Linux should work by design but has not been tested yet.
+**This version (0.1, the first milestone) covers the first case only.** The second and third need the cloud part, which is being built and is not ready for use yet.
 
-- Getting started on one computer: [`docs/getting-started.md`](docs/getting-started.md)
-- Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
-- Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
-- All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
+## Try it
+
+You need Node.js 24 or later and Claude Code (`claude` on your `PATH`). In your own terminal:
+
+```sh
+npm install --global @fluxvita/batolin@next   # a prerelease for now, hence @next
+batolin doctor                                # expect: built-in adapter: claude-code running
+batolin hook install                          # asks before changing Claude Code's settings.json
+```
+
+Open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `batolin status` lists both as seats. Then, in `orch`, ask:
+
+> Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
+
+`orch` sends the request to `review`, which does the work and replies; `orch` waits for the reply and tells you. Allow the `batolin` commands when Claude Code asks.
+
+The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
+
+## Status and limits
+
+- **A prerelease.** 0.1 is published as a release candidate (`@next`); commands and files may still change before the release.
+- **Claude Code only.** It is the only host with an adapter so far.
+- **Tested on macOS.** Linux should work by design but has not been tried end to end.
+- **One computer.** The cloud (several computers, colleagues) is in the code but not ready for use.
+- Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).
 
 ## Install
 
-Requires Node.js 24 or later.
-
 ```sh
 npm install --global @fluxvita/batolin@next
-batolin doctor
 ```
 
-Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Then follow [`docs/getting-started.md`](docs/getting-started.md).
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Requires Node.js 24 or later.
 
 Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin hook install` again.
 
@@ -51,9 +73,16 @@ npm uninstall --global @fluxvita/batolin
 
 Your data directory (`~/.batolin`) is left as it is, and so are the hooks `batolin hook install` added to Claude Code's `settings.json`: remove those by hand (the install kept a backup of the file).
 
+## Documents
+
+- Getting started on one computer: [`docs/getting-started.md`](docs/getting-started.md)
+- Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
+- Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
+- All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
+
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security issues: [`SECURITY.md`](SECURITY.md).
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Questions and discussion: [issues](https://github.com/fluxvita/batolin/issues) and [discussions](https://github.com/fluxvita/batolin/discussions). Security issues: [`SECURITY.md`](SECURITY.md).
 
 ### From a checkout
 
