@@ -32,6 +32,8 @@ export interface ConfirmedOps {
   /** Records a device of a user (as addDevice: again for the same user changes nothing). */
   addDevice(d: { id: string; user: string; name: string }): void;
   createLine(user: string, line: { name: string; rules: string }): void;
+  /** `line.rules`, confirmed by `user` (5.10): the new rules in place of those at `base`. */
+  changeRules(user: string, p: { line: string; base: string; rules: string }): void;
   setDeviceLines(device: string, lines: string[]): void;
   revokeDevice(device: string): void;
   /**
@@ -312,6 +314,7 @@ export class ControlPlane implements ControlView {
     const ops: ConfirmedOps = {
       addDevice: (d) => after.push(this.addDeviceIn(d)),
       createLine: (user, line) => after.push(this.createLineIn(user, line)),
+      changeRules: (user, p) => after.push(this.changeRulesIn(user, p)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
       attempt: (fn) => {
@@ -358,6 +361,55 @@ export class ControlPlane implements ControlView {
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);
     return () => {};
+  }
+
+  /**
+   * `line.rules`, confirmed (5.10), in the confirmation's transaction: the rules still at `base`
+   * (rules_changed otherwise), the confirming user still the owner and the bound devices still
+   * the owner's, not revoked (not_allowed otherwise). Then the new rules, a new rules_version and
+   * line version; the names the new rules no longer let their holders keep are unregistered
+   * (namesLost), and the dynamic subscriptions they no longer allow are removed.
+   */
+  private changeRulesIn(
+    user: string,
+    p: { line: string; base: string; rules: string },
+  ): () => void {
+    const l = this.db
+      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
+      .get(p.line) as { owner: string; rules_version: string } | undefined;
+    if (l === undefined) throw new ControlError("not_allowed", `there is no line ${p.line}`);
+    if (l.rules_version !== p.base) {
+      throw new ControlError(
+        "rules_changed",
+        `the rules of ${p.line} changed since this was based on them`,
+      );
+    }
+    if (l.owner !== user) {
+      throw new ControlError("not_allowed", `the confirming user does not own the line ${p.line}`);
+    }
+    const rules = checkCloudRules(this.db, p.rules, p.line, l.owner);
+    this.db
+      .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+      .run(p.rules, this.ts(), p.line);
+    this.db
+      .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+      .run(newRulesVersion(), p.line);
+    const held = this.db
+      .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
+      .all(p.line) as { name: string; kind: NameKind; device: string }[];
+    const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
+    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4).
+    const subs = this.db
+      .prepare("SELECT seat, pattern FROM subscriptions WHERE line = ?")
+      .all(p.line) as { seat: string; pattern: string }[];
+    const drop = this.db.prepare(
+      "DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?",
+    );
+    for (const s of subs) {
+      if (!maySubscribeByRules(rules, s.seat, s.pattern).ok) drop.run(p.line, s.seat, s.pattern);
+    }
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, released);
   }
 
   private setDeviceLinesIn(device: string, lines: string[]): () => void {
@@ -1161,6 +1213,24 @@ function registrable(
   if (!nameListed(rules, p.name)) {
     throw new ControlError("not_allowed", `the rules of ${p.line} do not allow the name ${p.name}`);
   }
+}
+
+/**
+ * The registered names `rules` no longer let their holders keep (5.10 line.rules): one bound by
+ * `devices` to another device; a source listed in `sources` but bound to no device (left to
+ * inbound channels); a seat under a name `sources` lists. Narrower `names` and a source taken
+ * out of `sources` release nothing.
+ */
+export function namesLost<T extends { name: string; kind: NameKind; device: string }>(
+  rules: Rules,
+  held: readonly T[],
+): T[] {
+  return held.filter((n) => {
+    const bound = boundDevice(rules, n.name);
+    if (bound !== null && bound !== n.device) return true;
+    if (n.kind === "source") return rules.sources.has(n.name) && bound === null;
+    return rules.sources.has(n.name);
+  });
 }
 
 /**
