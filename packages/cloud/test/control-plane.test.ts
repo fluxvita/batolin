@@ -81,6 +81,12 @@ const code = (f: () => unknown): string => {
 };
 
 const version = (r: ReturnType<typeof rig>, line = "team") => r.cp.snapshot(line)?.version;
+const rulesVersion = (r: ReturnType<typeof rig>, line = "team") =>
+  (
+    r.db().prepare("SELECT rules_version FROM lines WHERE name = ?").get(line) as {
+      rules_version: string;
+    }
+  ).rules_version;
 
 describe("names and their holders (5.0, 5.10 name.register)", () => {
   // Fails if registering does not give holder 1, a retry from the same device changes the
@@ -319,10 +325,9 @@ describe("names and their holders (5.0, 5.10 name.register)", () => {
 });
 
 describe("lines (5.0, 5.10 line.create, device.lines)", () => {
-  // Fails if a line's first rules may give more than the default (5.10: only version, names,
-  // limits, and seats with match, publish.deny, subscribe.deny, limits), invalid rules are
-  // taken, the default line is created, or a name in use is told whose.
-  it("created: first rules only tighten; default and a name in use refused", (t) => {
+  // Fails if invalid rules or keys this version refuses are taken, the default line is created,
+  // or a name in use is told whose.
+  it("created: invalid rules, default and a name in use refused", (t) => {
     const r = rig(t);
     const create = (name: string, rules: object | string) =>
       code(() =>
@@ -331,18 +336,8 @@ describe("lines (5.0, 5.10 line.create, device.lines)", () => {
           rules: typeof rules === "string" ? rules : JSON.stringify(rules),
         }),
       );
-    for (const extra of [
-      { sources: { gh: { publish: ["t.gh.>"] } } },
-      { star: { hub: "orch" } },
-      { subscriptions: [{ seat: "a", subject: "t.a.b" }] },
-      { seats: [{ match: ["a"], publish: { allow: ["t.>"] } }] },
-      { seats: [{ match: ["a"], subscribe: { allow: ["t.>"] } }] },
-      { seats: [{ match: ["a"], caps: { "t.a.>": "passive" } }] },
-    ]) {
-      assert.equal(create("l", { version: 1, ...extra }), "not_allowed", JSON.stringify(extra));
-    }
-    // Keys 4.15 reserves, which validation refuses in this version whatever they hold.
-    for (const extra of [{ manage: [] }, { grants: [] }, { devices: {} }]) {
+    // manage (4.9 not supported), grants (6.2 not defined yet), devices only at version 2.
+    for (const extra of [{ manage: [] }, { grants: [] }, { devices: [] }]) {
       assert.equal(create("l", { version: 1, ...extra }), "bad_request", JSON.stringify(extra));
     }
     assert.equal(r.cp.snapshot("l"), null, "none of them created it");
@@ -628,6 +623,7 @@ describe("sync.pull (5.10)", () => {
       {
         line: "team",
         version: version(r),
+        rules_version: rulesVersion(r),
         retention_days: 14,
         rules,
         names: [
@@ -694,11 +690,18 @@ describe("sync.pull (5.10)", () => {
       }
       assert.equal("rules" in p, false, "rules only in a line's first part");
       assert.equal("retention_days" in p, false, "retention_days only in a line's first part");
+      assert.equal("rules_version" in p, false, "rules_version only in a line's first part");
       assert.equal(p.version, had.version);
       had.names.push(...p.names);
       had.subscriptions.push(...p.subscriptions);
     }
-    assert.deepEqual([...joined.values()], whole);
+    // Each rig made its own rules versions (random): compared apart from them.
+    const bare = (s: (typeof parts)[number]) => {
+      assert.equal(typeof s.rules_version, "string");
+      const { rules_version: _, ...rest } = s;
+      return rest;
+    };
+    assert.deepEqual([...joined.values()].map(bare), whole.map(bare));
   });
 
   // Fails if a change between pages is not snapshot_changed, a line left between pages is
@@ -1065,5 +1068,150 @@ describe("confirmed operations in a caller's transaction (inTransaction)", () =>
     });
     assert.ok(r.db().prepare("SELECT 1 FROM users WHERE id = 'carol'").get(), "committed");
     assert.equal(r.db().prepare("SELECT 1 FROM lines WHERE name = 'nested'").get(), undefined);
+  });
+});
+
+describe("rules given to the control plane, names bound to devices (5.10, 4.15 devices)", () => {
+  /** Device identifiers as 5.10 has them (43 base64url characters): alice's K1, K2; bob's KB. */
+  const K1 = `${"K".repeat(42)}1`;
+  const K2 = `${"K".repeat(42)}2`;
+  const KB = `${"K".repeat(42)}b`;
+  const C1 = { device: K1, user: "alice", rulesVersions: [1, 2] };
+  const C2 = { device: K2, user: "alice", rulesVersions: [1, 2] };
+
+  function bound(t: TestContext, rules: object) {
+    const r = rig(t);
+    r.cp.addDevice({ id: K1, user: "alice", name: "laptop-k" });
+    r.cp.addDevice({ id: K2, user: "alice", name: "desktop-k" });
+    r.cp.addDevice({ id: KB, user: "bob", name: "bobs-k" });
+    r.cp.createLine("alice", { name: "team", rules: JSON.stringify(rules) });
+    r.cp.setDeviceLines(K1, ["team"]);
+    r.cp.setDeviceLines(K2, ["team"]);
+    return r;
+  }
+
+  const error = (f: () => unknown): ControlError => {
+    try {
+      f();
+    } catch (err) {
+      assert.ok(err instanceof ControlError, String(err));
+      return err;
+    }
+    assert.fail("no error");
+  };
+
+  // Fails if first rules that give by name (sources, static subscriptions, allow lists, caps)
+  // are still refused; a hub not bound by devices is taken; a device that is not the owner's
+  // (another user's, or none) is taken or told apart; the owner's revoked device is taken or not
+  // said to be revoked; or rules over 256 KiB are taken.
+  it("first rules: give by name with the hub bound; only the owner's devices, not revoked", (t) => {
+    const r = bound(t, { version: 1 });
+    const create = (name: string, rules: object | string) =>
+      error(() =>
+        r.cp.createLine("alice", {
+          name,
+          rules: typeof rules === "string" ? rules : JSON.stringify(rules),
+        }),
+      );
+    r.cp.createLine("alice", {
+      name: "open",
+      rules: JSON.stringify({
+        version: 2,
+        sources: { gh: { publish: ["t.gh.>"] } },
+        star: { hub: "orch" },
+        seats: [{ match: ["a"], publish: { allow: ["t.>"] }, caps: { "t.a.>": "passive" } }],
+        subscriptions: [{ seat: "a", subject: "t.gh.x" }],
+        devices: [{ device: K1, match: ["orch", "gh"] }],
+      }),
+    });
+    assert.ok(r.cp.snapshot("open"));
+    assert.notEqual(rulesVersion(r, "open"), "");
+    const hub = create("l", { version: 2, star: { hub: "orch" } });
+    assert.equal(hub.code, "bad_request");
+    assert.match(hub.message, /\/star\/hub: .*must be bound/);
+    const hubElsewhere = create("l", {
+      version: 2,
+      star: { hub: "orch" },
+      devices: [{ device: K1, match: ["dev"] }],
+    });
+    assert.equal(hubElsewhere.code, "bad_request", "bound, but not the hub");
+    const others = create("l", { version: 2, devices: [{ device: KB, match: ["a"] }] });
+    const none = create("l", {
+      version: 2,
+      devices: [{ device: `${"Z".repeat(43)}`, match: ["a"] }],
+    });
+    assert.equal(others.code, "not_allowed");
+    assert.equal(none.code, "not_allowed");
+    assert.equal(others.message, none.message, "another's and none are not told apart");
+    assert.match(others.message, /^\/devices\/0\/device: /);
+    r.db().prepare("UPDATE devices SET revoked_at = 'x' WHERE id = ?").run(K2);
+    const revoked = create("l", {
+      version: 2,
+      devices: [
+        { device: K1, match: ["a"] },
+        { device: K2, match: ["b"] },
+      ],
+    });
+    assert.equal(revoked.code, "not_allowed");
+    assert.match(revoked.message, /^\/devices\/1\/device: the device is revoked/);
+    const big = { version: 1, $comment: "x".repeat(256 * 1024) };
+    assert.equal(create("l", big).code, "bad_request");
+    assert.equal(r.cp.snapshot("l"), null, "none of them created it");
+  });
+
+  // Fails if a name bound to one device can be registered from another (an exact name or one
+  // its prefix matches), a source can be registered without being listed and bound to this
+  // device (an unbound one is the inbound channels'), a seat can take a source's name, or an
+  // unbound seat name is not first come, first served.
+  it("name.register: a bound name only from its device; sources only bound", (t) => {
+    const r = bound(t, {
+      version: 2,
+      sources: { gh: { publish: ["t.gh.>"] }, hook: { publish: ["t.hook.>"] } },
+      star: { hub: "orch" },
+      devices: [{ device: K1, match: ["orch", "gh", { prefix: "w-" }] }],
+    });
+    const reg = (c: typeof C1, kind: "seat" | "source", name: string) =>
+      error(() => r.cp.nameRegister(c, { line: "team", kind, name }));
+    assert.match(reg(C2, "seat", "orch").message, /bind the name orch to another device/);
+    assert.equal(reg(C2, "seat", "w-1").code, "not_allowed");
+    assert.equal(reg(C2, "source", "gh").code, "not_allowed");
+    assert.match(reg(C1, "source", "hook").message, /only an inbound channel/);
+    assert.match(reg(C1, "source", "other").message, /list no source other/);
+    assert.match(reg(C1, "seat", "hook").message, /is a source of team, not a seat/);
+    assert.equal(r.cp.nameRegister(C1, { line: "team", kind: "seat", name: "orch" }).holder, 1);
+    assert.equal(r.cp.nameRegister(C1, { line: "team", kind: "seat", name: "w-1" }).holder, 1);
+    assert.equal(r.cp.nameRegister(C1, { line: "team", kind: "source", name: "gh" }).holder, 1);
+    assert.equal(r.cp.nameRegister(C2, { line: "team", kind: "seat", name: "dev" }).holder, 1);
+  });
+
+  // Fails if sync.pull gives devices to a device of another user (6.2), or to one that reads
+  // version 1 only (which must get the rules at version 1 instead), or leaves it out for the
+  // owner's device that reads version 2; or the rules version is not in the snapshot, or
+  // changes when only the names do.
+  it("sync.pull: devices only to the owner's devices that read version 2; rules_version", (t) => {
+    const rules = { version: 2, names: ["dev"], devices: [{ device: K1, match: ["dev"] }] };
+    const r = bound(t, rules);
+    r.db().prepare("INSERT INTO device_lines (device, line) VALUES (?, 'team')").run(KB);
+    const first = (c: { device: string; user: string; rulesVersions?: number[] }) =>
+      r.cp.syncPull(c, { lines: ["team"] }).snapshots[0] as {
+        rules: Record<string, unknown>;
+        rules_version: string;
+      };
+    assert.deepEqual(first(C1).rules, rules);
+    assert.deepEqual(first({ device: K2, user: "alice", rulesVersions: [1] }).rules, {
+      version: 1,
+      names: ["dev"],
+    });
+    assert.deepEqual(first({ device: K2, user: "alice" }).rules, { version: 1, names: ["dev"] });
+    assert.deepEqual(first({ device: KB, user: "bob", rulesVersions: [1, 2] }).rules, {
+      version: 2,
+      names: ["dev"],
+    });
+    const rv = first(C1).rules_version;
+    assert.equal(rv, rulesVersion(r));
+    const v = version(r);
+    r.cp.nameRegister(C1, { line: "team", kind: "seat", name: "dev" });
+    assert.notEqual(version(r), v, "the line's version moves with its names");
+    assert.equal(first(C1).rules_version, rv, "the rules version does not");
   });
 });

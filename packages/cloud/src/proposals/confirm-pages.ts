@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
@@ -22,6 +23,7 @@ import { registerForm } from "../web/passkeys.ts";
 import { assertionOptions, relyingParty } from "../web/webauthn.ts";
 import {
   confirmChallenge,
+  type DeviceShown,
   type ProposalContent,
   type Proposals,
   type StoredProposal,
@@ -297,6 +299,8 @@ function render(c: ProposalContent): string {
         "rules as its first rules.</p>";
       data =
         `<dt>Line name</dt><dd><code>${shown(c.params.name)}</code></dd>` +
+        // What the rules give by name, first (5.10 line.create), then the rules as they are.
+        `<dt>Given by name</dt><dd>${grantsByName(c.params.rules, c.params.name, c.params.devices_shown)}</dd>` +
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>First rules</dt><dd><pre>${visible(c.params.rules)}</pre></dd>`;
       break;
@@ -351,6 +355,53 @@ function render(c: ProposalContent): string {
 }
 
 /** A device as the content names it: its name then (data), and its id. */
+/**
+ * What rules give by name (5.10 line.create's page): each source, the hub, and the device each is
+ * bound to (its name and check code, from `devices_shown`), then every other binding. From the
+ * proposal's content alone: the rules text it holds and the devices as they were shown then.
+ */
+function grantsByName(text: string, line: string, devicesShown: readonly DeviceShown[]): string {
+  const rules = validateRules(text, line, `${line}.json`).rules;
+  // Checked when the proposal was made: a page for rules that do not read is shown as text only.
+  if (rules === null) return "<p>(the rules below)</p>";
+  const to = (name: string): string => {
+    const id = boundDevice(rules, name);
+    if (id === null) return "bound to no device";
+    const d = devicesShown.find((s) => s.device === id);
+    const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+    return `bound to ${device(d?.name ?? "", id)}, check code <strong class="check-code">${checkCode(id)}</strong>${revoked}`;
+  };
+  const items: string[] = [];
+  for (const [name, publish] of rules.sources) {
+    const where = publish.map((s) => `<code>${shown(s)}</code>`).join(", ");
+    const binding =
+      boundDevice(rules, name) === null
+        ? "bound to no device: no device can register it, only an inbound channel can use it"
+        : to(name);
+    items.push(`<li>The source <code>${shown(name)}</code> publishes to ${where}; ${binding}</li>`);
+  }
+  if (rules.star !== null) {
+    items.push(`<li>The hub <code>${shown(rules.star.hub)}</code>; ${to(rules.star.hub)}</li>`);
+  }
+  for (const b of rules.devices) {
+    const names = b.match
+      .map((e) =>
+        "exact" in e
+          ? `<code>${shown(e.exact)}</code>`
+          : `names starting <code>${shown(e.prefix)}</code>`,
+      )
+      .join(", ");
+    const d = devicesShown.find((s) => s.device === b.device);
+    const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+    items.push(
+      `<li>Only ${device(d?.name ?? "", b.device)} (check code <strong class="check-code">${checkCode(b.device)}</strong>)${revoked} can register ${names}</li>`,
+    );
+  }
+  return items.length === 0
+    ? "<p>Nothing: every name has the default rights.</p>"
+    : `<ul>${items.join("")}</ul>`;
+}
+
 function device(name: string, id: string): string {
   return `“${shown(name)}” (<code>${shown(id)}</code>)`;
 }

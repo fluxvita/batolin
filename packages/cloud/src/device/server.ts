@@ -151,6 +151,8 @@ export interface DeviceConnection {
   expiresAt: number;
   /** Its `hello` was accepted. */
   ready: boolean;
+  /** The rules file versions it reads, from its hello (5.10 `rules_versions`; not given: [1]). */
+  rulesVersions: readonly number[];
 }
 
 interface Conn extends DeviceConnection {
@@ -356,6 +358,7 @@ export class DeviceServer {
       user,
       expiresAt,
       ready: false,
+      rulesVersions: [1],
       ws,
       ended: false,
       helloTimer: this.timers.setTimeout(
@@ -440,6 +443,21 @@ export class DeviceServer {
         (info as Record<string, unknown>)["version"] === ""
       ) {
         throw new ProtocolError("bad_request", "device must be {version}");
+      }
+      // The rules file versions it reads (4.15): its rules are given in one of them (sync.pull).
+      const versions = (info as Record<string, unknown>)["rules_versions"];
+      if (versions !== undefined) {
+        if (
+          !Array.isArray(versions) ||
+          versions.length === 0 ||
+          versions.some((n) => !Number.isSafeInteger(n) || (n as number) < 1)
+        ) {
+          throw new ProtocolError(
+            "bad_request",
+            "device.rules_versions must be a non-empty list of positive integers",
+          );
+        }
+        c.rulesVersions = [...new Set(versions as number[])];
       }
       const queue = frame["queue"] ?? null;
       if (
@@ -678,7 +696,7 @@ export class DeviceServer {
       }
       return this.o.channel;
     };
-    const caller = { device: c.device, user: c.user };
+    const caller = { device: c.device, user: c.user, rulesVersions: c.rulesVersions };
     if (op === "hello") throw new ProtocolError("bad_request", "hello is only the first frame");
     // Parameters go to the control plane as sent: it checks each of them (bad_request).
     const p = f as never;

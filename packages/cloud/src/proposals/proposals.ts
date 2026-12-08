@@ -114,6 +114,16 @@ export interface PasskeyAddParams {
   transports: string[];
 }
 
+/**
+ * A device a rules proposal's `devices` names, as the cloud adds it (5.10 `devices_shown`): its
+ * name and whether it is revoked, when the proposal was made.
+ */
+export interface DeviceShown {
+  device: string;
+  name: string;
+  revoked: boolean;
+}
+
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
   | { kind: "device.approve"; params: DeviceApproveParams }
@@ -124,11 +134,14 @@ export type ProposalRequest =
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } };
 
-/** The parameters as the content holds them: a target device's name as it was then (5.10). */
+/**
+ * The parameters as the content holds them: a target device's name as it was then, and what the
+ * cloud adds to rules (5.10 `devices_shown`).
+ */
 export type ProposalParams =
   | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string; device_name: string } }
-  | { kind: "line.create"; params: { name: string; rules: string } }
+  | { kind: "line.create"; params: { name: string; rules: string; devices_shown: DeviceShown[] } }
   | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -837,12 +850,17 @@ export class Proposals {
         if (typeof name !== "string" || typeof rules !== "string") {
           throw new ControlError("bad_request", "params.name and params.rules are strings");
         }
-        checkNewLine({ name, rules });
+        // devices_shown is the cloud's to add: given by the initiator, it is an unknown param.
+        const parsed = checkNewLine(this.o.db, { name, rules }, user);
         if (this.o.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(name) !== undefined) {
           // In use: whose is not said (5.10).
           throw new ControlError("line_taken", "the line name is in use");
         }
-        return { name, rules };
+        return {
+          name,
+          rules,
+          devices_shown: this.devicesShown(parsed.devices.map((d) => d.device)),
+        };
       }
       case "device.lines": {
         only(["device", "lines"]);
@@ -947,6 +965,19 @@ export class Proposals {
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }
+  }
+
+  /**
+   * 5.10 `devices_shown`: each device once, in the order first named, with its name and whether
+   * it is revoked now.
+   */
+  private devicesShown(devices: readonly string[]): DeviceShown[] {
+    return [...new Set(devices)].map((id) => {
+      const r = this.o.db.prepare("SELECT name, revoked_at FROM devices WHERE id = ?").get(id) as
+        | { name: string; revoked_at: string | null }
+        | undefined;
+      return { device: id, name: r?.name ?? "", revoked: r === undefined || r.revoked_at !== null };
+    });
   }
 
   /** The device, the user's and not revoked: its name now. */
