@@ -610,10 +610,24 @@ Claude Code 2.1.330，macOS。目的是查第一版范围第 5 节里挡第 2 �
 - 是设置文件里的什么、还是由哪条命令拉起的常驻进程，决定了 `id` 晚出现，没有查清。
 - 所以适配器认自己刚启动的会话，不能只靠条目里的 `id`；要用短 id 的地方（停止、打开）用 `claude --bg` 打出的那个。
 
-### 13.5 没有测的
+### 13.5 后台会话正常结束一轮之后，会话列表报什么
+
+来自 M1 的两次新用户实测（Claude Code 2.1.330，macOS），不是专门的实测。一轮正常结束、会话空闲之后的 `claude agents --json`：
+
+| 会话 | 第一次（2026-12-07） | 第二次（2026-12-08） |
+|---|---|---|
+| 人用 `claude --bg --name` 起的、被认领的 | `{"status":"idle","state":"blocked","waitingFor":null}` | `{"status":"idle","state":"done","waitingFor":null}` |
+| batolin 起的 | `state` 为空（`null`）、`status: idle` | 同一个会话列出两条：`{"status":null,"state":"done"}` 和 `{"status":"idle","state":null}` |
+
+- 第一次里被认领的会话正常做完一轮，报的组合和 §12.1 出错结束时的一样（`idle`、`blocked`、`waitingFor` 为空）。所以这个组合不能拿来认出错：规格 4.11 改为只认 hook 报来的错误（`StopFailure`）。
+- 两次之间能看出的区别只有：第一次会话界面显示 auto mode on，hook 的命令是 node 加入口文件；第二次 hook 的命令是装在 `PATH` 上的入口加 `BATOLIN_HOME`。`state` 为什么一次是 `blocked`、一次是 `done`，没有查清。
+- batolin 起的会话在列表里出现了两条，`id` 相同，一条只有 `state`、一条只有 `status`。适配器按 `id` 认会话时要把同一个 `id` 的几条合起来看。
+- 认领时的 `claimed` 通知（规格 4.6）：第一条消息按 `now` 推进会话、开了一轮；这一轮开始时 hook 按 `passive` 取走了 `claimed` 通知。也就是说它在第一条消息开始的那一轮里到达，不在同一个推送的批里。
+
+### 13.6 没有测的
 
 - 带 `priority` 的行是不是共用同一个上限。
 - 会话空闲时（不在一轮中）一次写入很多条，是不是同样的上限。
 - 交互式会话上的上限。
-- 13.4 里短 id 晚出现的原因。
+- 13.4 里短 id 晚出现的原因；13.5 里 `state` 一次是 `blocked`、一次是 `done` 的原因。
 - 交互式会话上人拒绝时的情形；人拒绝时又输入了别的话（「告诉 Claude 换个做法」）时，排队的消息和人的输入谁先送入。
