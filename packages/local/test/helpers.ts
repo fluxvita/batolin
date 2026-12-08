@@ -223,6 +223,13 @@ export class Sandbox {
 
 /** Removes a directory tree, first dropping ACLs (a deny-delete entry would block it on macOS). */
 export function removeTree(path: string): void {
+  // A test may leave a directory without write or search permission (a write meant to fail):
+  // given back first, or what is in it stays behind.
+  try {
+    execFileSync("/bin/chmod", ["-R", "u+rwx", path], { stdio: "ignore" });
+  } catch {
+    // Gone already.
+  }
   if (process.platform === "darwin") {
     try {
       execFileSync("/bin/chmod", ["-RN", path], { stdio: "ignore" });

@@ -406,6 +406,12 @@ export class RulesStore {
     };
   }
 
+  /** Forgets what was judged of `line`: its file was written (and adopted) behind its back. */
+  invalidate(line: string): void {
+    this.cache.delete(line);
+    this.peeks.delete(line);
+  }
+
   /** Refreshes every rules file present, and every line already known, except `skip`. */
   private scan(skip?: string): void {
     const lines = new Set<string>(this.cache.keys());
@@ -686,21 +692,23 @@ export class RulesStore {
    * The line directories under `lines/` (a directory with a line name is a line, with a rules
    * file or not, 4.15), and what else is there (ignored; pointed out).
    */
-  private rulesFiles(): { lines: string[]; strays: string[] } {
+  private rulesFiles(): { lines: string[]; strays: string[]; links: string[] } {
     const lines: string[] = [];
     const strays: string[] = [];
+    const links: string[] = [];
     try {
       const dir = join(this.home, LINES_DIR);
-      if (!checkOwnDir(dir)) return { lines, strays };
+      if (!checkOwnDir(dir)) return { lines, strays, links };
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (entry.name.startsWith(".")) continue;
         if (entry.isDirectory() && isName(entry.name)) lines.push(entry.name);
+        else if (entry.isSymbolicLink()) links.push(entry.name);
         else strays.push(entry.name);
       }
     } catch {
       // The view of each line reports the directory problem.
     }
-    return { lines, strays };
+    return { lines, strays, links };
   }
 
   /**
@@ -711,6 +719,15 @@ export class RulesStore {
     const problems: Problem[] = [];
     if (this.adoption.problem !== null) {
       problems.push({ file: RECORD, severity: "error", path: "", message: this.adoption.problem });
+    }
+    for (const link of this.rulesFiles().links) {
+      problems.push({
+        file: `${LINES_DIR}/${link}`,
+        severity: "warning",
+        path: "",
+        message:
+          "a symbolic link: ignored, as 4.2 refuses links in the data directory (make it a directory)",
+      });
     }
     for (const stray of this.rulesFiles().strays) {
       problems.push({

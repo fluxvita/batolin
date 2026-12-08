@@ -18,6 +18,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -67,7 +68,12 @@ function ownDir(dir: string): void {
  * Writes the default rules file of `line` unless something is at its path already: false then.
  * Throws when it cannot be written (the directories' checks, the disk).
  */
-export function writeDefaultRules(home: string, line: string): boolean {
+export function writeDefaultRules(
+  home: string,
+  line: string,
+  /** For tests: called just before the hard link, and just after it. */
+  hooks: { beforeLink?: () => void; afterLink?: (temp: string) => void } = {},
+): boolean {
   const lines = join(home, LINES_DIR);
   ownDir(lines);
   const dir = join(lines, line);
@@ -89,20 +95,81 @@ export function writeDefaultRules(home: string, line: string): boolean {
       closeSync(fd);
     }
     // Put in place only if nothing is there: a file a person made meanwhile is never replaced.
+    hooks.beforeLink?.();
     try {
       linkSync(temp, target);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      // Made meanwhile: kept; only the temporary file goes.
+      unlinkSync(temp);
+      return false;
+    }
+    hooks.afterLink?.(temp);
+    // The temporary name must go, or the file keeps two hard links and fails the checks of 4.2
+    // for good: when it cannot, the file put in place is taken back and this fails.
+    try {
+      unlinkSync(temp);
+    } catch (err) {
+      try {
+        unlinkSync(target);
+      } catch {
+        // Nothing more to do: the checks of 4.2 refuse a file with two links.
+      }
       throw err;
     }
     return true;
-  } finally {
+  } catch (err) {
     try {
       unlinkSync(temp);
     } catch {
       // Gone already.
     }
+    throw err;
   }
+}
+
+/** A temporary file writeDefaultRules leaves behind when the process stops in the middle. */
+export const TEMP_NAME = /^\.rules\.json\.\d+\.\d+\.tmp$/;
+
+/**
+ * Removes what writeDefaultRules left in the line directories (a crash between writing the
+ * temporary file and putting it in place): only regular files of this user named so.
+ */
+export function sweepTemporaryFiles(home: string): void {
+  const lines = join(home, LINES_DIR);
+  let entries: string[];
+  try {
+    if (!checkOwnDir(lines)) return;
+    entries = readdirSync(lines);
+  } catch {
+    return;
+  }
+  for (const line of entries) {
+    if (!isName(line)) continue;
+    const dir = join(lines, line);
+    try {
+      if (!checkOwnDir(dir)) continue;
+      for (const name of readdirSync(dir)) {
+        if (!TEMP_NAME.test(name)) continue;
+        const st = lstatSync(join(dir, name));
+        if (st.isFile() && st.uid === (process.geteuid?.() ?? -1)) unlinkSync(join(dir, name));
+      }
+    } catch {
+      // A directory that fails the checks is reported by the rules store.
+    }
+  }
+}
+
+/** A write error in words a person can act on (doctor). */
+export function writeErrorText(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException).code;
+  const message = (err as Error).message;
+  if (code === "ENOTSUP" || code === "EPERM" || code === "EXDEV") {
+    return `the file system of the data directory does not allow hard links (${code}), which writing it without replacing anything needs: write lines/<line>/rules.json yourself, or move the data directory`;
+  }
+  if (code === "ENOSPC") return "the disk is full";
+  if (code === "EACCES") return `no permission to write there (${message})`;
+  return message;
 }
 
 export interface DefaultRulesOptions {
@@ -111,6 +178,13 @@ export interface DefaultRulesOptions {
   adoption: AdoptionRecord;
   /** Whether a line is taken part in on the cloud (the recorded joins, 5.10). */
   isJoined: (line: string) => boolean;
+  /**
+   * The rules store looks at the line again (RulesStore.view): a line retired by deleting its
+   * directory forgets its adoption there, so it counts as new.
+   */
+  refresh?: (line: string) => void;
+  /** The rules store forgets what it judged of the line (it was written, and adopted). */
+  written?: (line: string) => void;
   /** Records a run log event (degraded rules_file_write_failed). */
   record?: (event: {
     ts: string;
@@ -130,6 +204,8 @@ export type Ensured =
 /** Writes the default rules file of lines that appear (4.15 "默认规则文件"). */
 export class DefaultRules {
   private readonly o: DefaultRulesOptions;
+  /** The lines whose file could not be written, with why: recorded once until it is written. */
+  private readonly failing = new Map<string, string>();
 
   constructor(o: DefaultRulesOptions) {
     this.o = o;
@@ -153,11 +229,19 @@ export class DefaultRules {
       }
     })();
     if (there) return { created: false, reason: "exists" };
+    this.o.refresh?.(line);
     if (this.o.adoption.wasAdopted(file)) return { created: false, reason: "adopted_missing" };
     if (!writeDefaultRules(this.o.home, line)) return { created: false, reason: "exists" };
     this.o.adoption.markAdopted(file);
+    this.o.written?.(line);
+    this.failing.delete(line);
     this.o.log?.(`wrote the default rules file ${file}`);
     return { created: true, reason: null };
+  }
+
+  /** Why the line's default rules file could not be written last time, or null. */
+  lastError(line: string): string | null {
+    return this.failing.get(line) ?? null;
   }
 
   /**
@@ -168,7 +252,11 @@ export class DefaultRules {
     try {
       this.ensure(line);
     } catch (err) {
-      this.o.log?.(`cannot write the default rules file of ${line}: ${(err as Error).message}`);
+      const why = writeErrorText(err);
+      // The same failure again (every seat change tries): recorded once until it is written.
+      if (this.failing.get(line) === why) return;
+      this.failing.set(line, why);
+      this.o.log?.(`cannot write the default rules file of ${line}: ${why}`);
       try {
         this.o.record?.({
           ts: (this.o.now ?? (() => new Date()))().toISOString(),

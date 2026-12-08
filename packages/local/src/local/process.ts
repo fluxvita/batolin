@@ -55,7 +55,7 @@ import {
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
-import { DefaultRules, LINES_DIR } from "./line-files.ts";
+import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -151,6 +151,8 @@ export class LocalProcess {
             adoption: rulesStore.adoption,
             // Decided from the recorded joins (the store's, read before anything is generated).
             isJoined: (line) => store.cloudLines.isJoined(line),
+            refresh: (line) => void rulesStore.view(line),
+            written: (line) => rulesStore.invalidate(line),
             record: (event) => store.appendEvent(event),
             log: (line) => log.write(line),
           });
@@ -419,6 +421,8 @@ export class LocalProcess {
     // never had an adopted one; tried again at the next appearance when it could not be written).
     const defaults = this.defaultRules;
     if (defaults !== null && store !== null) {
+      // What a stop between writing and putting in place left behind.
+      sweepTemporaryFiles(paths.home);
       store.identities.onSeatChange((line) => defaults.appeared(line));
       store.identities.onSourceAdded((line) => defaults.appeared(line));
       const declaredLines = () =>
