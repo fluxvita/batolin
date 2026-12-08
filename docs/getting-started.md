@@ -24,7 +24,7 @@ Then:
 batolin doctor
 ```
 
-It starts the local process if needed and checks the data directory (`~/.batolin`), the local process, `config.json` and the rules, and the adapters. Expect `built-in adapter: claude-code running` and no `error:` lines; the exit code is 0 when nothing is wrong. Right after the local process starts, the adapter may show `starting` for a few seconds: run `batolin doctor` again.
+Installing starts nothing: the local process is not running until a command needs it, and `batolin doctor` is the first here that does. It starts the local process if needed and checks the data directory (`~/.batolin`), the local process, `config.json` and the rules, and the adapters. Expect `built-in adapter: claude-code running` and no `error:` lines; the exit code is 0 when nothing is wrong. Right after the local process starts, the adapter may show `starting` for a few seconds: run `batolin doctor` again.
 
 ## 2. Your second Claude account
 
