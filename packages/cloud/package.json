@@ -4,6 +4,15 @@
   "private": true,
   "description": "The cloud process of batolin: control plane, relay and entry",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/fluxvita/batolin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fluxvita/batolin.git",
+    "directory": "packages/cloud"
+  },
+  "bugs": {
+    "url": "https://github.com/fluxvita/batolin/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"

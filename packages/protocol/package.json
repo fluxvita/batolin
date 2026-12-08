@@ -4,6 +4,15 @@
   "private": true,
   "description": "The pure protocol modules of batolin: names and subjects, the rules format, framing, strict JSON, errors and limits",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/fluxvita/batolin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fluxvita/batolin.git",
+    "directory": "packages/protocol"
+  },
+  "bugs": {
+    "url": "https://github.com/fluxvita/batolin/issues"
+  },
   "type": "module",
   "exports": {
     "./*": "./src/*"
