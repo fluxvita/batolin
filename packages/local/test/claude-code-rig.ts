@@ -2,7 +2,7 @@
 // played (FakeHost): `claude --bg` adds the session it is told to start next to the host's list,
 // `claude stop` removes it. For the end-to-end tests of the launcher and the hook.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code/adapter.ts";
@@ -14,7 +14,7 @@ import { connectAdapter, settingsWriter } from "../src/adapters/claude-code/wire
 import { localParts } from "../src/local/process.ts";
 import type { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 import { ok } from "./world.ts";
 
 /** A host whose sessions live in memory, in one configuration directory. */
@@ -109,10 +109,10 @@ export async function claudeCodeRig(
   } = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const write = (path: string, doc: unknown) =>
     writeFileSync(join(sb.home, path), JSON.stringify(doc), { mode: 0o600 });
-  write("rules/default.json", options.rules ?? { version: 1 });
+  write("lines/default/rules.json", options.rules ?? { version: 1 });
   write("config.json", { version: 1, seats: seats(sb.home) });
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -18,7 +18,7 @@ import type { ProposalChannel } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
 import { RULES_TEXT_MAX_BYTES, rulesDraftHandlers } from "../src/local/rules-draft.ts";
 import { Store } from "../src/local/store/store.ts";
-import { assertNotRoot, Sandbox } from "./helpers.ts";
+import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
 assertNotRoot();
@@ -90,7 +90,7 @@ function rig(t: TestContext, { joinCloud = true } = {}) {
       caller,
       request: { id: "1", op, frame: { id: "1", op, ...frame } },
     } as unknown as RequestContext);
-  const draft = join(home, "rules", "ops.json");
+  const draft = join(home, "lines", "ops", "rules.json");
   return { home, key, store, cloud, pulls, sent, replies, call, draft };
 }
 
@@ -178,7 +178,7 @@ describe("rules.push", () => {
   // rules_changed not passed back.
   it("refused before submitting; the cloud's refusals as 4.14 says", async (t) => {
     const r = rig(t);
-    mkdirSync(dirname(r.draft), { mode: 0o700 });
+    mkdirSync(dirname(r.draft), { recursive: true, mode: 0o700 });
     writeFileSync(r.draft, JSON.stringify(RULES));
     await assert.rejects(
       r.call("rules.push", { line: "ops" }),
@@ -364,15 +364,20 @@ describe("batolin rules push", () => {
       "rules.push": [
         new RequestError({
           code: "bad_request",
-          message: "rules/ops.json has errors",
+          message: "lines/ops/rules.json has errors",
           problems: [
-            { file: "rules/ops.json", severity: "error", path: "/nope", message: "unknown key" },
+            {
+              file: "lines/ops/rules.json",
+              severity: "error",
+              path: "/nope",
+              message: "unknown key",
+            },
           ],
         }),
       ],
     });
     await assert.rejects(rulesPushCommand(deps).run(r.ctx, { values: {}, positionals: ["ops"] }));
-    assert.match(r.errors.join(""), /rules\/ops\.json: error: \/nope: unknown key/);
+    assert.match(r.errors.join(""), /lines\/ops\/rules\.json: error: \/nope: unknown key/);
   });
 });
 

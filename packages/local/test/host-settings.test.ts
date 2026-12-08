@@ -6,7 +6,7 @@
 // Wired as runLocalProcess wires it.
 
 import assert from "node:assert/strict";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
@@ -14,7 +14,14 @@ import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
 import { localParts } from "../src/local/process.ts";
-import { identity, inProcessWithStore, Sandbox, testDeclaration, until } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  testDeclaration,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 
 const seat = (permission_mode: string) => ({
   line: "default",
@@ -29,7 +36,7 @@ describe("host settings that fail the adapter's checks (4.15)", () => {
   // problem is missing from rules.check, or fixing config.json does not let it start.
   it("hold the host's seats back as failed until config.json is fixed", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     let generation = 0;
     const writeConfig = (mode: string) => {
       const path = join(sb.home, "config.json");
@@ -86,7 +93,7 @@ describe("host settings that fail the adapter's checks (4.15)", () => {
   // no_adapter instead of host_settings_invalid, or rules.check no longer reports the item.
   it("from a real hello, and the same after a restart with the adapter offline", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     writeFileSync(
       join(sb.home, "config.json"),
       JSON.stringify({ version: 1, seats: [seat("nope")] }),
@@ -143,7 +150,7 @@ describe("host settings that fail the adapter's checks (4.15)", () => {
   // (4.11: every one declared is cleared), and the user would not be told.
   it("env_pass of a variable an earlier declaration made session-only: an error", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     const dev = seat("auto");
     dev.start = { ...dev.start, env_pass: ["EXAMPLE_SESSION_MARK"] } as typeof dev.start;
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [dev] }), {

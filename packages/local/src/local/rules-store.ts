@@ -1,4 +1,4 @@
-// The rules files of the data directory (specification 4.15): reading `rules/<line>.json`
+// The rules files of the data directory (specification 4.15): reading `lines/<line>/rules.json`
 // through the data-directory checks (4.2), caching by file identity so a change takes effect
 // at once, the three file states, the record of which files were ever adopted, and the last
 // valid version kept in memory when a file breaks while running. On top of the pure rules
@@ -23,6 +23,7 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Actor, Verdict } from "@fluxvita/batolin-protocol/subjects.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
+import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CloudLineRules } from "./store/cloud-lines.ts";
 
 // ---- the record of adopted files ----
@@ -202,12 +203,11 @@ export interface RulesStoreOptions {
   log?: (line: string) => void;
 }
 
-const RULES_DIR = "rules";
-
 export class RulesStore {
   private readonly home: string;
   private readonly directory: () => SeatDirectory;
-  private readonly adoption: AdoptionRecord;
+  /** The record of adopted files (shared with the configuration store and DefaultRules). */
+  readonly adoption: AdoptionRecord;
   private config: ConfigPeer | null;
   private readonly onState: (event: FilesEvent) => void;
   private readonly now: () => Date;
@@ -240,7 +240,7 @@ export class RulesStore {
   }
 
   private fileOf(line: string): string {
-    return `${RULES_DIR}/${line}.json`;
+    return rulesFileOf(line);
   }
 
   /** The file's identity (changed by any edit, replacement, permission or link change), mtime. */
@@ -260,13 +260,22 @@ export class RulesStore {
     }
   }
 
-  /** The rules directory's problem, if any. */
-  private dirProblem(): string | null {
+  /** The problem of `lines/` or of the line's own directory, if any (4.2: owned, not a link). */
+  private dirProblem(line: string): string | null {
     try {
-      checkOwnDir(join(this.home, RULES_DIR));
+      if (checkOwnDir(join(this.home, LINES_DIR))) checkOwnDir(join(this.home, LINES_DIR, line));
       return null;
     } catch (error) {
       return (error as Error).message;
+    }
+  }
+
+  /** Whether the line's directory is there (4.15: a line with a directory exists). */
+  private dirExists(line: string): boolean {
+    try {
+      return lstatSync(join(this.home, LINES_DIR, line)).isDirectory();
+    } catch {
+      return false;
     }
   }
 
@@ -380,7 +389,7 @@ export class RulesStore {
 
   /** Not a line name: nothing is read, cached or recorded. */
   private badLine(line: string): RulesView {
-    const file = `${RULES_DIR}/${line}.json`;
+    const file = rulesFileOf(line);
     return {
       file,
       state: "invalid",
@@ -402,11 +411,9 @@ export class RulesStore {
     const lines = new Set<string>(this.cache.keys());
     for (const name of this.rulesFiles().lines) lines.add(name);
     // Lines whose adopted file is gone are judged too, also after a restart (4.15).
-    const prefix = `${RULES_DIR}/`;
     for (const file of this.adoption.files()) {
-      if (!file.startsWith(prefix) || !file.endsWith(".json")) continue;
-      const line = file.slice(prefix.length, -".json".length);
-      if (isName(line)) lines.add(line);
+      const m = /^lines\/([^/]+)\/rules\.json$/.exec(file);
+      if (m !== null && isName(m[1])) lines.add(m[1] as string);
     }
     for (const l of lines) if (l !== skip) this.refresh(l);
   }
@@ -414,11 +421,13 @@ export class RulesStore {
   /** The rules of `line`, refreshed if its file, the configuration's file or the seats changed. */
   private refresh(line: string): RulesView {
     const file = this.fileOf(line);
-    const dirProblem = this.dirProblem();
-    const fp =
+    const dirProblem = this.dirProblem(line);
+    let fp =
       dirProblem === null
         ? this.fingerprint(join(this.home, file))
         : { key: `dir:${dirProblem}`, mtime: null };
+    // The file missing with its directory, or the directory gone too (a retirement, 4.15).
+    if (fp.key === "missing" && !this.dirExists(line)) fp = { key: "missing:dir", mtime: null };
     const peer = this.config?.peek() ?? null;
     const configKey = peer?.key ?? "";
     const revision = this.directory().revision;
@@ -528,10 +537,10 @@ export class RulesStore {
     });
 
     if (dirProblem !== null) return broken(problem(`the rules directory: ${dirProblem}`));
-    if (fp.key === "missing") {
+    if (fp.key === "missing" || fp.key === "missing:dir") {
       if (!this.adoption.wasAdopted(file)) return defaults();
-      if (!this.directory().lineHasSeats(line)) {
-        // Retiring a line: no seats, so deleting its rules file retires it (4.15).
+      if (!this.directory().lineHasSeats(line) && !this.dirExists(line)) {
+        // Retiring a line: no seats, so deleting its directory retires it (4.15).
         try {
           this.adoption.forget(file);
         } catch (error) {
@@ -620,7 +629,7 @@ export class RulesStore {
       };
     }
     const file = this.fileOf(line);
-    const dirProblem = this.dirProblem();
+    const dirProblem = this.dirProblem(line);
     const fp =
       dirProblem === null
         ? this.fingerprint(join(this.home, file))
@@ -673,17 +682,20 @@ export class RulesStore {
     return [...this.cache.keys()].sort();
   }
 
+  /**
+   * The line directories under `lines/` (a directory with a line name is a line, with a rules
+   * file or not, 4.15), and what else is there (ignored; pointed out).
+   */
   private rulesFiles(): { lines: string[]; strays: string[] } {
     const lines: string[] = [];
     const strays: string[] = [];
     try {
-      const dir = join(this.home, RULES_DIR);
+      const dir = join(this.home, LINES_DIR);
       if (!checkOwnDir(dir)) return { lines, strays };
-      for (const entry of readdirSync(dir)) {
-        if (entry.startsWith(".")) continue;
-        const m = /^(.*)\.json$/.exec(entry);
-        if (m && isName(m[1])) lines.push(m[1] as string);
-        else strays.push(entry);
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".")) continue;
+        if (entry.isDirectory() && isName(entry.name)) lines.push(entry.name);
+        else strays.push(entry.name);
       }
     } catch {
       // The view of each line reports the directory problem.
@@ -702,10 +714,11 @@ export class RulesStore {
     }
     for (const stray of this.rulesFiles().strays) {
       problems.push({
-        file: `${RULES_DIR}/${stray}`,
+        file: `${LINES_DIR}/${stray}`,
         severity: "warning",
         path: "",
-        message: "not a rules file: rules files are named <line>.json, with a valid line name",
+        message:
+          "ignored: lines/ holds a directory per line, named with a valid line name, its rules in rules.json",
       });
     }
     for (const line of this.lines()) {

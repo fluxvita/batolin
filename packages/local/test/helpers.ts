@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   lstatSync,
@@ -8,11 +9,10 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
@@ -550,4 +550,18 @@ export function testDeclaration(
     open_command: null,
     ...over,
   };
+}
+
+/**
+ * node:fs writeFileSync, the parent directory made first (owner only): rules files live in a
+ * directory per line (lines/<line>/rules.json, 4.15), which a test writing one would otherwise
+ * have to make each time.
+ */
+export function writeFileSync(
+  path: string,
+  data: string | NodeJS.ArrayBufferView,
+  options?: Parameters<typeof fs.writeFileSync>[2],
+): void {
+  fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path, data, options);
 }

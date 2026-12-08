@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -19,7 +19,7 @@ import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Notice } from "../src/local/store/cloud-notices.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
-import { identity, inProcessWithStore, RawConn, Sandbox, until } from "./helpers.ts";
+import { identity, inProcessWithStore, RawConn, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
 // The cloud's notices shown to the person (4.14 hello `cloud_notices`, 5.10): in an operator's
@@ -201,7 +201,7 @@ describe("helloExtra and the wiring", () => {
   // cloud link, or does not record a notice in the run log, or does not acknowledge it there.
   it("localParts: on the cloud link, recorded, acknowledged", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
       mode: 0o600,
     });

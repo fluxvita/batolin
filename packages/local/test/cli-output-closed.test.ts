@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -13,7 +13,7 @@ import { type Command, EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { AbortedError } from "../src/client.ts";
 import { localParts } from "../src/local/process.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -44,7 +44,7 @@ async function run(argv: string[], env: NodeJS.ProcessEnv, stdout: Writable) {
 /** A local process with one seat, wired as it runs; env reaches only it. */
 async function serve(t: TestContext) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
   const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home };

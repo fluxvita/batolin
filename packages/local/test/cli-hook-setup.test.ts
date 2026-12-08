@@ -15,7 +15,6 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +27,7 @@ import { hookSetupTestHooks, inNodeVersionDir } from "../src/cli/commands/hook-s
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { resolveHome } from "../src/home.ts";
 import { localParts } from "../src/local/process.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -66,7 +65,7 @@ async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolea
  */
 async function serve(t: TestContext, config?: (home: string) => Record<string, unknown>) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hookhome-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   if (config !== undefined) {

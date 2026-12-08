@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,6 +17,7 @@ import {
   TEST_HOME,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 
 // The adapter that comes with batolin never outlives the local process that started it (4.13):
@@ -115,7 +116,7 @@ test("its inherited connection ended: the builtin adapter stops", async (t) => {
 // instead of stopping.
 test("refused taken: the builtin adapter stops", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   // builtin false: an external adapter holds the host, so the inherited one is refused taken.
   writeFileSync(
     join(sb.home, "config.json"),

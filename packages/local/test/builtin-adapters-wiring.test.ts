@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -15,6 +15,7 @@ import {
   socketPair,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 
 // The adapters that come with batolin as the local process wires them (4.13 "自带适配器的拉起"):
@@ -72,7 +73,7 @@ async function serve(
   requests: [string, () => unknown][] = [],
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
   // One inherited connection per start: [the local process's end, the adapter's end].
   const pairs = [await socketPair(t), await socketPair(t)];

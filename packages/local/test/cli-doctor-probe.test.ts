@@ -4,14 +4,7 @@
 // files. No session is started and no process of this machine is read.
 
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, describe, it, type TestContext } from "node:test";
@@ -36,7 +29,7 @@ import { probeTestHooks } from "../src/cli/commands/doctor-probe.ts";
 import { main } from "../src/cli/main.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -59,7 +52,7 @@ async function cli(
 
 async function serve(t: TestContext, config?: unknown) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   if (config !== undefined) {
     writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
   }

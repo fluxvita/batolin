@@ -4,7 +4,7 @@
 // restart too, and the local process clears them from its own environment at start.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
@@ -16,7 +16,14 @@ import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driv
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { parseAdapter } from "../src/protocol/hello.ts";
-import { identity, inProcessWithStore, Sandbox, testDeclaration, until } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  testDeclaration,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 
 /** Not in the built-in list: only an adapter's declaration makes it session-only. */
 const DECLARED = "EXAMPLE_HOST_SESSION_MARK";
@@ -138,7 +145,7 @@ describe("session-only variables an adapter declared (4.11)", () => {
   // environment keeps the variable out.
   it("never reach an instance, with the adapter offline after a restart", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     const writeConfig = (run: string) =>
       writeFileSync(
         join(sb.home, "config.json"),

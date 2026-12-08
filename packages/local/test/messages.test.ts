@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { isCanonicalUlid } from "@fluxvita/batolin-protocol/names.ts";
@@ -15,6 +15,7 @@ import {
   type RawConn,
   Sandbox,
   testDeclaration,
+  writeFileSync,
 } from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
 
@@ -807,8 +808,8 @@ describe("host tags (4.6, 4.14)", () => {
   // before are kept in the store, not only by the adapter connected now.
   it("kept across a restart, with no adapter connected", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
-    writeFileSync(join(sb.home, "rules/default.json"), JSON.stringify({ version: 1 }), {
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+    writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
       mode: 0o600,
     });
     const parts = (store: Store) => fileParts(openFileStores(sb.home, store, () => {}));

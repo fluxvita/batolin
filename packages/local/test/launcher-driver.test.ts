@@ -3,7 +3,7 @@
 // that follow the identities' semantics, and a manual clock.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -20,7 +20,7 @@ import {
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
 
@@ -120,7 +120,7 @@ class FakeCredentials implements LaunchCredentials {
 function home(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bld-")));
   chmodSync(dir, 0o700);
-  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  mkdirSync(join(dir, "lines"), { mode: 0o700 });
   t.after(() => removeTree(dir));
   return dir;
 }
@@ -556,7 +556,9 @@ test("nothing starts while config.json or the line's rules have no valid version
   assert.equal(broken.adapters.launches.length, 0);
 
   const w = world(t, ONE);
-  writeFileSync(join(w.dir, "rules", "default.json"), '{"version": 1, "nope": 1}', { mode: 0o600 });
+  writeFileSync(join(w.dir, "lines", "default", "rules.json"), '{"version": 1, "nope": 1}', {
+    mode: 0o600,
+  });
   const l = w.launcher();
   assert.equal(w.adapters.launches.length, 0);
   assert.equal(l.reason("default", "dev")?.code, "rules_invalid");
@@ -812,7 +814,7 @@ test("with the real launch credentials of the identities", (t) => {
 // stopping the local process leaves the launcher running over a closed store.
 test("the local process runs the launcher: with no adapter online, declared seats wait", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeConfig(sb.home, ONE);
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
@@ -833,7 +835,7 @@ test("the local process runs the launcher: with no adapter online, declared seat
 // online, so checked here with one.
 test("the local process's launcher issues credentials from the store's identities", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeConfig(sb.home, ONE);
   const adapters = new FakeAdapters();
   const local = inProcessWithStore(t, sb, (store) =>
