@@ -19,6 +19,7 @@
 import { join } from "node:path";
 import { UNSEEN } from "../../cloud/join.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { VERSION } from "../../version.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -53,8 +54,9 @@ interface Warning {
     | "hook_broken"
     | "hook_node_bound"
     | "no_hook"
-    | "host_untrusted";
-  /** The host kind, or for not_registered the line. */
+    | "host_untrusted"
+    | "version_differs";
+  /** The host kind; for not_registered the line; for version_differs `local`. */
   host: string;
   message: string;
 }
@@ -439,12 +441,23 @@ export const doctor: Command = {
       });
     }
 
+    // The local process started by another version than this command line's (4.13): after an
+    // upgrade it runs its old code until it is stopped.
+    if (local.version !== VERSION) {
+      warnings.push({
+        kind: "version_differs",
+        host: "local",
+        message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
+      });
+    }
+
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
     const builtins = local.builtin_adapters ?? [];
     const builtinFound = builtinChecks(builtins, local.declared_hosts ?? []);
 
     const device = deviceKeyIn(ctx.env);
     const json = {
+      command_line: { version: VERSION },
       local,
       rules,
       warnings,
@@ -456,6 +469,7 @@ export const doctor: Command = {
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
+        `command line: version ${VERSION}`,
         deviceKeyText(device),
         `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
         ...cloudFound.map((f) => `  ${f.severity}: ${f.message}`),

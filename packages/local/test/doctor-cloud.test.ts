@@ -13,6 +13,7 @@ import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { memoryAdoption, RulesStore } from "../src/local/rules-store.ts";
 import type { CachedLine } from "../src/local/store/cloud-lines.ts";
+import { VERSION } from "../src/version.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
 
 // batolin doctor's cloud checks (4.13 as !218, !220 give them): local.status's cloud and its
@@ -226,7 +227,8 @@ function context(t: TestContext, answers: Record<string, unknown>) {
 
 const BASE = {
   pid: 1,
-  version: "0",
+  // The command line's own: doctor warns when they differ (4.13), as tests of that alone do.
+  version: VERSION,
   protocols: [1],
   data_dir: "/x",
   started_at: "2026-12-07T00:00:00Z",
@@ -454,5 +456,40 @@ describe("batolin doctor: the onboarding hints", () => {
     assert.equal(code, EXIT.ok, "warnings only");
     const kinds = ((c.out[0]?.["warnings"] ?? []) as { kind: string }[]).map((w) => w.kind);
     assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
+  });
+});
+
+describe("batolin doctor: the command line's version and the local process's (4.13)", () => {
+  // Fails if doctor does not show the command line's version, or does not warn (with what to
+  // do) when the local process runs another version, or warns when they are the same, or makes
+  // it more than a warning.
+  it("different: a warning to run local stop; the same: none", async (t) => {
+    const run = async (version: string) => {
+      const c = context(t, {
+        "local.status": { ...BASE, version },
+        "rules.check": { ok: true, problems: [] },
+        "line.list": [],
+        "status.get": [],
+      });
+      return { code: await doctor.run(c.ctx, { values: {}, positionals: [] }), ...c };
+    };
+    const old = await run("0.1.0-rc.0");
+    assert.equal(old.code, EXIT.ok, "a warning only");
+    assert.match(
+      old.texts[0] ?? "",
+      new RegExp(`^command line: version ${VERSION.replaceAll(".", "\\.")}$`, "m"),
+    );
+    assert.match(old.texts[0] ?? "", /local process: pid 1, version 0\.1\.0-rc\.0/);
+    assert.match(
+      old.texts[0] ?? "",
+      /warning: the local process runs version 0\.1\.0-rc\.0, this command line is .*: run batolin local stop/,
+    );
+    const json = old.out[0] as { command_line: { version: string }; warnings: { kind: string }[] };
+    assert.deepEqual(json.command_line, { version: VERSION });
+    assert.ok(json.warnings.some((w) => w.kind === "version_differs"));
+    const same = await run(VERSION);
+    const kinds = (same.out[0] as { warnings: { kind: string }[] }).warnings.map((w) => w.kind);
+    assert.ok(!kinds.includes("version_differs"), kinds.join(", "));
+    assert.doesNotMatch(same.texts[0] ?? "", /local stop/);
   });
 });
