@@ -172,6 +172,25 @@ interface Known {
 
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 
+/** A name on a line, with the generation it has been there since (released and back: another). */
+interface Named {
+  k: Known;
+  gen: number;
+}
+
+/**
+ * A status.follow without `seats` (4.14): every seat and source on its line, those that appear
+ * later included. `names` is what it has given the current value of and not said gone since.
+ * Its work (the first values, a resend after lost, a change of the names) goes one at a time.
+ */
+interface LineFollow {
+  line: string;
+  stream: Stream;
+  names: Map<string, Named>;
+  emit: (object: StatusObject) => void;
+  chain: Promise<void>;
+}
+
 const key = (line: string, name: string) => `${line}\u0000${name}`;
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -185,6 +204,16 @@ export class Status {
   /** seat.wait's handlers for each connection closing, and the one listener per connection. */
   private readonly closeHandlers = new Map<Conn, Set<() => void>>();
   private readonly closeListeners = new Map<Conn, () => void>();
+  /** The status.follow streams following a whole line. */
+  private readonly lineFollows = new Set<LineFollow>();
+  /** Lines whose names may have changed, looked at once the current work is done. */
+  private readonly namesDirty = new Set<string>();
+  /**
+   * Each name's generation: one more each time it is seen gone (a seat unregistered and not
+   * declared), so that a name released and registered again between two looks is told gone,
+   * then there again (4.14).
+   */
+  private readonly gens = new Map<string, number>();
   private stopped = false;
 
   constructor(options: StatusOptions) {
@@ -199,6 +228,7 @@ export class Status {
       store.onEvent((e) => {
         if (e.line !== undefined && e.seat !== undefined) this.touch("seat", e.line, e.seat);
       }),
+      store.identities.onSourceAdded((line) => this.namesChanged(line)),
     );
   }
 
@@ -226,6 +256,17 @@ export class Status {
     if (this.known.get(key(line, name))?.kind === "source" && kind === "seat") return;
     const k = this.knownOf(kind, line, name);
     k.chain = k.chain.then(() => this.recompute(k, stateChanged)).catch(() => {});
+    // A seat gone from the line (unregistered, not declared): a later one of that name is new.
+    if (
+      kind === "seat" &&
+      this.o.store.identities.seat(line, name) === null &&
+      !this.o.declared(line).includes(name)
+    ) {
+      const g = key(line, name);
+      this.gens.set(g, (this.gens.get(g) ?? 0) + 1);
+    }
+    // A seat registered or unregistered, a source registering: the line's names may change.
+    this.namesChanged(line);
   }
 
   /** Waiters check `k` again (a delivery's stage or turn start may have changed). */
@@ -236,6 +277,8 @@ export class Status {
   /** The launcher planned: seats whose account changed are computed again. */
   launcherPlanned(): void {
     if (this.stopped) return;
+    // The local configuration may declare other seats now (4.14 status.follow of a line).
+    for (const f of this.lineFollows) this.namesChanged(f.line);
     for (const line of this.lines()) {
       for (const seat of this.seatNames(line)) {
         const view = JSON.stringify(this.o.launcher(line, seat));
@@ -262,6 +305,7 @@ export class Status {
 
   stop(): void {
     this.stopped = true;
+    this.lineFollows.clear();
     for (const u of this.unsubscribe.splice(0)) u();
     for (const k of this.known.values()) for (const w of [...k.waiters]) w();
   }
@@ -591,6 +635,8 @@ export class Status {
    */
   private async follow(ctx: RequestContext, stream: Stream): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
+    // Without `seats`: the whole line, those that appear later included (4.14).
+    if (!("seats" in ctx.request.frame)) return this.followLine(line, stream);
     const seats = ctx.request.frame["seats"];
     if (!Array.isArray(seats) || seats.length === 0) {
       throw bad("seats must be a non-empty array of seat or source names");
@@ -639,6 +685,129 @@ export class Status {
     stream.onLost(() => void sendAll());
     await sendAll();
     return null;
+  }
+
+  /**
+   * status.follow without `seats` (4.14): the current value of every seat and source on `line`,
+   * then `synced` (alone while there is none), then their changes; one that appears later gets
+   * its current value, one no longer there a `gone`. After `lost`, the current values again and
+   * `synced`, without `gone`: a name not sent again is gone. Ends only when closed.
+   */
+  private async followLine(line: string, stream: Stream): Promise<unknown> {
+    const f: LineFollow = {
+      line,
+      stream,
+      names: new Map(),
+      emit: (object) => {
+        if (!stream.closed) stream.emit("state", { status: object });
+      },
+      chain: Promise.resolve(),
+    };
+    this.lineFollows.add(f);
+    stream.onClose(() => {
+      this.lineFollows.delete(f);
+      for (const n of f.names.values()) n.k.followers.delete(f.emit);
+      f.names.clear();
+    });
+    stream.onLost(() => this.queue(f, () => this.sendLine(f)));
+    await this.queue(f, () => this.sendLine(f));
+    return null;
+  }
+
+  /** Runs `work` for `f` once its earlier work is done. */
+  private queue(f: LineFollow, work: () => Promise<void>): Promise<void> {
+    const run = f.chain.then(() => (f.stream.closed ? undefined : work()));
+    f.chain = run.catch(() => {});
+    return f.chain;
+  }
+
+  /** The seats (registered or declared) and sources on `line` now, by name. */
+  private namesOf(line: string): Map<string, Named> {
+    const out = new Map<string, Named>();
+    const named = (kind: "seat" | "source", name: string): Named => ({
+      k: this.knownOf(kind, line, name),
+      gen: this.gens.get(key(line, name)) ?? 0,
+    });
+    for (const s of this.seatNames(line)) out.set(s, named("seat", s));
+    for (const s of this.o.store.identities.sourcesOf(line)) {
+      if (!out.has(s)) out.set(s, named("source", s));
+    }
+    return out;
+  }
+
+  /** Whether two looks at a name see the same one (the same kind, not released between). */
+  private static same(a: Named | undefined, b: Named | undefined): boolean {
+    return a !== undefined && b !== undefined && a.k === b.k && a.gen === b.gen;
+  }
+
+  /**
+   * Starts following `n` as `name` for `f` and gives its current value. False when the stream
+   * closed meanwhile: nothing of it is left behind then (its close has cleaned up already).
+   */
+  private async give(f: LineFollow, name: string, n: Named, add: boolean): Promise<boolean> {
+    if (add) {
+      f.names.set(name, n);
+      n.k.followers.add(f.emit);
+    }
+    const object = await this.current(n.k);
+    // Closed meanwhile (or before): its close has cleaned up already, so this one goes too.
+    if (f.stream.closed) {
+      n.k.followers.delete(f.emit);
+      return false;
+    }
+    if (object !== null && f.names.get(name) === n) f.emit(object);
+    return true;
+  }
+
+  /** Stops following `name` for `f`. */
+  private forget(f: LineFollow, name: string): void {
+    f.names.get(name)?.k.followers.delete(f.emit);
+    f.names.delete(name);
+  }
+
+  /** The current value of every name on the line, then `synced`; names gone are dropped. */
+  private async sendLine(f: LineFollow): Promise<void> {
+    const now = this.namesOf(f.line);
+    for (const [name, n] of [...f.names]) {
+      if (!Status.same(now.get(name), n)) this.forget(f, name);
+    }
+    for (const [name, n] of now) {
+      const had = f.names.get(name);
+      if (!(await this.give(f, name, had ?? n, had === undefined))) return;
+    }
+    if (!f.stream.closed) f.stream.emit("synced", {});
+  }
+
+  /** `line`'s names may have changed: its whole-line follows look again, after their work. */
+  private namesChanged(line: string): void {
+    if (this.stopped || this.namesDirty.has(line)) return;
+    let any = false;
+    for (const f of this.lineFollows) if (f.line === line) any = true;
+    if (!any) return;
+    this.namesDirty.add(line);
+    // Later: a registration's transaction is done by then, and changes in a burst look once.
+    queueMicrotask(() => {
+      this.namesDirty.delete(line);
+      for (const f of this.lineFollows) {
+        if (f.line === line) void this.queue(f, () => this.updateLine(f));
+      }
+    });
+  }
+
+  /** The names that appeared get their current value; those no longer there, `gone`. */
+  private async updateLine(f: LineFollow): Promise<void> {
+    const now = this.namesOf(f.line);
+    for (const [name, n] of [...f.names]) {
+      if (Status.same(now.get(name), n)) continue;
+      this.forget(f, name);
+      if (!f.stream.closed) {
+        f.stream.emit("gone", { line: f.line, seat: name, reason: "released" });
+      }
+    }
+    for (const [name, n] of now) {
+      if (f.names.has(name)) continue;
+      if (!(await this.give(f, name, n, true))) return;
+    }
   }
 
   /**
