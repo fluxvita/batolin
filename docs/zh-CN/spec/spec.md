@@ -264,7 +264,7 @@ flowchart LR
 
 ### 4.5 规则
 
-每个 line 一份，本机层从本机的规则文件读，改了立即生效。文件的格式见 4.15。
+每个 line 一份，放在 `<数据目录>/lines/<line>/rules.json`，本机层从这份文件读，改了立即生效。line 第一次出现时，本机进程把完整的默认规则写成这份文件，人打开就看得到实际生效的是什么。文件的格式见 4.15。
 
 - 允许的席位名（可用前缀）；来源的名字和各自可以发布的 Thread 前缀。
 - 按席位写「允许发布」「拒绝发布」「允许订阅」「拒绝订阅」四个主题列表，拒绝优先。不写时，line 内任意席位可以互发、可以订阅任何 Thread。
@@ -636,6 +636,8 @@ flowchart LR
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
+| 看一条 line 实际生效的规则：每个键都写出来，文件里没写的标明是默认值（4.14 `rules.show`） | `batolin rules show [<line>]` |
+| 还没有席位时先建一条 line，生成它的默认规则文件，供人先改规则再开会话 | `batolin line init <line>` |
 | 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
@@ -679,7 +681,7 @@ flowchart LR
   - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
-- **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `rules/<line>.json`）。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
+- **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
 - **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
@@ -876,9 +878,11 @@ flowchart LR
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
-| `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
-| `rules.pull` | O | `line` | `{rules_version, backup}`：本机进程先对这条 line 做一次 `sync.pull`（5.10），把拉到的规则写进 `rules/<line>.json`（2 空格缩进的 JSON，按 4.2 打开，写到临时文件再改名），并在数据目录里记下这一版的 `rules_version`，作为这份草稿的基础版本。原来的文件存在、而且和要写的内容不同时，先把它复制成 `rules/<line>.json.bak`（只留一代；不以 `.json` 结尾，不是规则文件），`backup` 是它的路径，没有备份时为 `null`。联网的 line 上规则文件只是草稿（5.0），写它不改变正在生效的规则。这台设备没有登记到云端、或者没有参加这条 line（包括 `default`）回 `not_found`，连不上回 `offline` | 4.13、5.10 |
-| `rules.push` | O | `line` | `{proposal_id, confirm_url}`：把 `rules/<line>.json` 的原文作为一份 `line.rules` 提案（5.10）签好交给云端，`base` 用 `rules.pull` 记下的基础版本，没有记下的回 `bad_request`（先 `rules pull`）。交之前按 4.15 校验这份原文，只查规则文件本身（跨文件的冲突是设备本机的事）：有 `error` 级的问题回 `bad_request`，`error` 里另带 `problems`（形状同 `rules.check`），只有 `warning` 照常交；原文超过 256 KiB（初值）回 `bad_request`。基础版本已经不是云端当前的，回 `rules_changed`。没有登记到云端、或者没有参加这条 line 回 `not_found`，连不上回 `offline`。云端拒绝的：`not_joined` 换成 `not_found`（4.14 没有它），`bad_request`、`not_allowed`、`rules_changed`、`limit_reached` 连同 `message` 原样返回。本机进程每次 `sync.pull` 拉到这条 line 的规则时，如果它和最近一次交上去的那份解析后相同（提案确认了），就把基础版本换成新的 `rules_version`，接着改不必再拉。交之前的检查是护栏：设备可以不经它直接交提案，云端照样全部再查 | 4.13、5.10 |
+| `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15）；这个 line 还存在时，随即重新写出默认规则文件 | 4.15 |
+| `rules.show` | S、U、O | 可选 `line` | `{line, source, rules, defaulted}`：这个 line 实际生效的规则，4.15 格式的对象，每个顶层键都写出来；`defaulted` 是文件里没写、按「不写时」补上的键的 JSON Pointer 列表；`source` 是 `file`（本机的规则文件）、`cloud`（联网的 line，控制面的规则或协作者的视图，5.10）、`stale`（文件改坏了，用的是上一次合格的版本，4.15）或 `invalid`（没有可用的规则，这时 `rules` 为 `null`）。会话只能看自己所在的 line | 4.13、4.15 |
+| `line.init` | O | `line` | `{path, created}`：在 `lines/<line>/` 写出默认规则文件（4.15「默认规则文件」），这个 line 由此存在。文件已经存在时什么都不写，`created` 为 `false`；联网的 line 回 `not_allowed`（规则在控制面，见 `rules.pull`） | 4.13、4.15 |
+| `rules.pull` | O | `line` | `{rules_version, backup}`：本机进程先对这条 line 做一次 `sync.pull`（5.10），把拉到的规则写进 `lines/<line>/rules.json`（2 空格缩进的 JSON，按 4.2 打开，写到临时文件再改名），并在数据目录里记下这一版的 `rules_version`，作为这份草稿的基础版本。原来的文件存在、而且和要写的内容不同时，先把它复制成同一目录下的 `rules.json.bak`（只留一代，不是规则文件），`backup` 是它的路径，没有备份时为 `null`。联网的 line 上规则文件只是草稿（5.0），写它不改变正在生效的规则。这台设备没有登记到云端、或者没有参加这条 line（包括 `default`）回 `not_found`，连不上回 `offline` | 4.13、5.10 |
+| `rules.push` | O | `line` | `{proposal_id, confirm_url}`：把 `lines/<line>/rules.json` 的原文作为一份 `line.rules` 提案（5.10）签好交给云端，`base` 用 `rules.pull` 记下的基础版本，没有记下的回 `bad_request`（先 `rules pull`）。交之前按 4.15 校验这份原文，只查规则文件本身（跨文件的冲突是设备本机的事）：有 `error` 级的问题回 `bad_request`，`error` 里另带 `problems`（形状同 `rules.check`），只有 `warning` 照常交；原文超过 256 KiB（初值）回 `bad_request`。基础版本已经不是云端当前的，回 `rules_changed`。没有登记到云端、或者没有参加这条 line 回 `not_found`，连不上回 `offline`。云端拒绝的：`not_joined` 换成 `not_found`（4.14 没有它），`bad_request`、`not_allowed`、`rules_changed`、`limit_reached` 连同 `message` 原样返回。本机进程每次 `sync.pull` 拉到这条 line 的规则时，如果它和最近一次交上去的那份解析后相同（提案确认了），就把基础版本换成新的 `rules_version`，接着改不必再拉。交之前的检查是护栏：设备可以不经它直接交提案，云端照样全部再查 | 4.13、5.10 |
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
 | `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）、`invalid`（4.15）或 `pending`（联网的 line 还没从云端拉到规则，按无效处理，5.0） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
@@ -1041,21 +1045,38 @@ flowchart LR
 - **提示**：只在 `rules check` 和 `doctor` 里指出、不影响采用的情形，下文各处标明「提示」。4.14 `rules.check` 的 `problems` 每项带 `severity`：`error`（拒收）或 `warning`（提示）。
 - **出错的位置**用 JSON Pointer 指明（例如 `/seats/0/publish/deny`）；只有 JSON 语法错误才给行和列。`rules check`、`doctor` 和运行记录都不回显 `env` 里的值。
 - **文件的三种状态**：存在且合格；不存在；不合格。打开时只有「文件不存在」这一种错误算不存在；符号链接、属主不对、多个硬链接、读不了，都算不合格。
-- **不存在时**：这个文件从没被采用过，就按下面各项的「不写时」处理。本机进程在数据目录里记下每个规则文件和本机配置是否被采用过；采用过的文件后来不存在了（有的编辑器保存时先改名再写新文件，人也可能误删），不论是在运行中还是重启之后，都按不合格处理。要回到「不写时」的默认，写一份只有 `{"version": 1}` 的文件。
+- **不存在时**：这个文件从没被采用过，就按下面各项的「不写时」处理。本机进程在数据目录里记下每个规则文件和本机配置是否被采用过；采用过的文件后来不存在了（有的编辑器保存时先改名再写新文件，人也可能误删），不论是在运行中还是重启之后，都按不合格处理。要回到「不写时」的默认，写一份只有 `{"version": 1}` 的文件，或者用 `batolin rules forget <line>` 重新生成默认规则文件（见下面「撤掉一个 line」）。
 - **不合格时**：
   - 运行中改坏了，继续用上一次合格的版本（只在内存里，不存盘），并显示「已过期，用的是某个时刻的版本」：规则文件在 `line.list` 的 `rules` 里，两份都在 `doctor` 里。免得人以为改动已经生效。
   - 本机进程启动时不合格（重启之后没有上一次合格的版本可用）：
     - 规则文件：这个 line 拒绝一切发布、订阅、临时登记、认领和来源取凭据（回 `not_allowed`，说明是哪个文件哪一处）；启动器不启动这个 line 的席位。batolin 自己启动过、记录在案的实例照样认领，免得启动器以为它们缺了而再起一份。
     - 本机配置：启动器不启动任何实例；会话的一切临时登记（包括再登记）和适配器按命名约定的认领一律拒绝（batolin 自己启动过、记录在案的实例照样认领），因为这时不知道哪些名字是事先声明的，4.2「哪些名字会话拿不到」无法判断。操作者照常可以看、可以查、可以登记。
-  - 都写运行记录。`doctor` 另外指出两种可能写错名字的情形：文件名对不上任何 line 的规则文件，以及有席位却没有规则文件的 line。一个 line 存在，是指它有声明的席位、登记过的席位，或登记过的来源（规则文件本身不算）。
-- **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的规则文件就是撤掉，不按「采用过又消失」处理。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理。
+  - 都写运行记录。`doctor` 另外指出可能写错名字的情形：一个 line 只有规则文件、没有任何席位和来源，而另一个名字相近的 line 有。一个 line 存在，是指它有声明的席位、登记过的席位、登记过的来源，或者 `lines/` 下有它的目录。
+- **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的目录 `lines/<line>/` 就是撤掉，不按「采用过又消失」处理。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理：line 还在，所以随即重新写出默认规则文件。要回到默认规则，这就是办法。
 - **跨文件的冲突**：规则文件和本机配置互相牵涉的校验（来源名与声明的席位同名），运行中哪一份后改就那一份不采用（按文件的修改时间比，相同时规则文件不采用）；启动时两份都在且冲突，规则文件不采用。任一份变化时两份都重新判断，消掉了冲突，被搁置的那份就重新采用。规则里新写的来源和已经登记的席位同名，也是冲突。
 - **名字的写法**：凡是列名字的地方，元素是确切的名字（字符串），或 `{"prefix": "<前缀>"}`，前缀非空。前缀只用这种对象写法，不用 `*`。一个名字「被某项匹配」，指等于确切的名字，或以前缀开头。
 - **主题的写法**：凡是列主题的地方，元素是 4.3 的订阅写法，可以带 `*` 和 `>`。
 - **数字**：上限和次数是非负整数，`0` 表示一次也不允许；天数、秒数、字节数是正整数。
 - **初值**：这里没有给出键的初值（例如 4.8 的退避参数、4.14 的连续失败次数）不由文件设置。
 
-**规则文件**：`<数据目录>/rules/<line>.json`，每个 line 一份（4.5）。
+**规则文件**：`<数据目录>/lines/<line>/rules.json`，每个 line 一个目录、目录里一份（4.5）。目录 `lines/` 和 `lines/<line>/` 由本机进程按 4.2 建（只有属主能访问），打开时和文件一样按 4.2 核对；目录名就是 line 名，不合 line 名语法（4.3）的目录忽略，`doctor` 提示。
+
+**默认规则文件**：一个本机的 line 第一次出现（本机配置里声明了它的席位、有席位或来源在它上面登记或被认领，或者操作者执行 `batolin line init <line>`），而它的规则文件不存在、也从没被采用过时，本机进程把完整的默认规则写成这份文件，之后照常采用。默认规则把能写出来的键都按初值写出来，只能靠不写来表达的（`names` 不写是任意名字、`seats` 不写时按席位的默认等），用 `$comment` 在文件里写明。只新建，不覆盖已有的文件；联网的 line 不写（规则在控制面，5.0）。例如：
+
+```json
+{
+  "version": 1,
+  "$comment-names": "No names key: any seat name may register or be claimed on this line.",
+  "$comment-seats": "No seats key: every seat may publish to seat.* and t.> and subscribe to t.> and $sys.seat.*.",
+  "$comment-sources": "No sources key: no source may publish.",
+  "limits": {
+    "seat_hour": 30, "sender_seat_hour": 10, "line_external_day": 200, "line_day": 1000,
+    "queue_messages": 1000, "queue_bytes": 33554432
+  }
+}
+```
+
+`$comment` 的说明由实现写，用英文；数字是生成那一刻的初值，写进文件之后就固定了，以后的版本改了初值也不跟着变（要跟着变，删掉那个键）。
 
 ```json
 {
