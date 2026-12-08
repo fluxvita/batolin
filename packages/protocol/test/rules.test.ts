@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  boundDevice,
   ceiling,
   DEFAULT_RULES,
   deliverable,
@@ -127,7 +128,7 @@ test("rejected: unknown keys, missing required keys, wrong types, out-of-range n
     [{ version: 1, nams: [] }, "/nams"],
     [{ version: 1, seats: [{ match: ["a"], publish: { alow: [] } }] }, "/seats/0/publish/alow"],
     [{}, ""], // version is required
-    [{ version: 2 }, "/version"],
+    [{ version: 3 }, "/version"],
     [{ version: "1" }, "/version"],
     [{ version: 1, star: {} }, "/star"],
     [{ version: 1, seats: [{}] }, "/seats/0"],
@@ -160,6 +161,121 @@ test("rejected: unknown keys, missing required keys, wrong types, out-of-range n
   }
   // 0 is a valid count: "not once".
   assert.equal(rules({ version: 1, limits: { seat_hour: 0 } }).limits.seat_hour, 0);
+});
+
+// ---- devices (version 2) ----
+
+/** Device identifiers as 5.10 has them: 43 base64url characters. */
+const DEV_A = "A".repeat(42) + "a";
+const DEV_B = "B".repeat(42) + "b";
+
+// Fails if version 2 is not read, its devices are not in the model, a file without devices is
+// not the same at either version, or boundDevice does not say which device a name is bound to
+// (exact names and prefixes; none for a name no entry matches).
+test("version 2: devices bound by exact name and by prefix", () => {
+  assert.deepEqual(rules({ version: 2 }), { ...DEFAULT_RULES, version: 2 });
+  const r = rules({
+    version: 2,
+    star: { hub: "orch" },
+    devices: [
+      { device: DEV_A, match: ["orch", { prefix: "build-" }], $comment: "the laptop" },
+      { device: DEV_B, match: ["github"] },
+    ],
+  });
+  assert.equal(r.version, 2);
+  assert.deepEqual(r.devices, [
+    { device: DEV_A, match: [{ exact: "orch" }, { prefix: "build-" }] },
+    { device: DEV_B, match: [{ exact: "github" }] },
+  ]);
+  assert.equal(boundDevice(r, "orch"), DEV_A);
+  assert.equal(boundDevice(r, "build-7"), DEV_A);
+  assert.equal(boundDevice(r, "github"), DEV_B);
+  assert.equal(boundDevice(r, "dev"), null);
+  assert.equal(boundDevice(DEFAULT_RULES, "orch"), null);
+});
+
+// Fails if devices is taken at version 1, or any malformed entry (no device, no match, an empty
+// match, a device that is not a 43-character base64url identifier, a bad name, an unknown key)
+// is adopted, or the error does not point at the entry.
+test("rejected: devices at version 1, and malformed entries", () => {
+  const cases: [unknown, string][] = [
+    [{ version: 1, devices: [] }, "/devices"],
+    [{ version: 2, devices: {} }, "/devices"],
+    [{ version: 2, devices: [{ match: ["a"] }] }, "/devices/0"],
+    [{ version: 2, devices: [{ device: DEV_A }] }, "/devices/0"],
+    [{ version: 2, devices: [{ device: DEV_A, match: [] }] }, "/devices/0/match"],
+    [{ version: 2, devices: [{ device: "short", match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: `${DEV_A}=`, match: ["a"] }] }, "/devices/0/device"],
+    [
+      { version: 2, devices: [{ device: `${"A".repeat(42)}+`, match: ["a"] }] },
+      "/devices/0/device",
+    ],
+    [{ version: 2, devices: [{ device: 7, match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: DEV_A, match: ["A b"] }] }, "/devices/0/match/0"],
+    [{ version: 2, devices: [{ device: DEV_A, match: ["a"], seats: [] }] }, "/devices/0/seats"],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+  assert.match(rejected({ version: 1, devices: [] })[0]?.message ?? "", /needs version 2/);
+});
+
+// Fails if a device written twice, or a name two devices' entries could both match (the same
+// exact name, an exact name another's prefix matches, one prefix starting with another, either
+// way round), is adopted; or entries that cannot meet (one device's overlapping entries, prefixes
+// that only share a start) are refused.
+test("rejected: a device twice, and a name two devices could both match", () => {
+  const two = (a: unknown[], b: unknown[], first = DEV_A) => ({
+    version: 2,
+    devices: [
+      { device: first, match: a },
+      { device: DEV_B, match: b },
+    ],
+  });
+  const cases: [unknown, string][] = [
+    [two(["a"], ["b"], DEV_B), "/devices/1/device"],
+    [two(["orch"], ["orch"]), "/devices/1/match/0"],
+    [two([{ prefix: "build-" }], ["build-7"]), "/devices/1/match/0"],
+    [two(["build-7"], [{ prefix: "build-" }]), "/devices/1/match/0"],
+    [two([{ prefix: "build-" }], [{ prefix: "build-x" }]), "/devices/1/match/0"],
+    [two([{ prefix: "build-x" }], [{ prefix: "build-" }]), "/devices/1/match/0"],
+    [two(["a", { prefix: "w" }], ["b", "worker"]), "/devices/1/match/1"],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+  assert.match(rejected(two(["orch"], ["orch"]))[0]?.message ?? "", /two devices/);
+  // Not meeting: the same device's entries may overlap; prefixes that only share a start differ.
+  rules({ version: 2, devices: [{ device: DEV_A, match: ["orch", { prefix: "or" }] }] });
+  rules(two([{ prefix: "build-a" }], [{ prefix: "build-b" }]));
+  rules(two(["build"], [{ prefix: "build-" }]));
+});
+
+// Fails if devices written for a line only on this device is not pointed out (it binds names on
+// the cloud only), is pointed out for a line on the cloud (the default), or the warning stops the
+// file from being adopted.
+test("devices on a line only on this device: a warning, adopted", () => {
+  const doc = JSON.stringify({ version: 2, devices: [{ device: DEV_A, match: ["orch"] }] });
+  const here = validateRules(doc, "default", FILE, EMPTY_DIRECTORY, { localOnly: true });
+  assert.ok(here.rules);
+  assert.deepEqual(
+    here.problems.map((p) => [p.severity, p.path]),
+    [["warning", "/devices"]],
+  );
+  assert.match(here.problems[0]?.message ?? "", /no effect here/);
+  assert.deepEqual(validateRules(doc, "default", FILE).problems, []);
+  const none = validateRules('{"version": 2}', "default", FILE, EMPTY_DIRECTORY, {
+    localOnly: true,
+  });
+  assert.deepEqual(none.problems, [], "no devices, nothing to say");
 });
 
 test("rejected: names, prefixes and subjects that are not well formed", () => {
@@ -583,10 +699,10 @@ test("names and explain", () => {
 // later version's `devices` taken for an unknown key) rather than as a version not supported
 // (4.15: the version is read first; such a file is not adopted, the last good one stays).
 test("a later version: not supported, whatever keys it has", () => {
-  const e = rejected({ version: 2, devices: { orch: "laptop" }, seats: [{ match: ["a"] }] });
+  const e = rejected({ version: 3, grants: { orch: "x" }, seats: [{ match: ["a"] }] });
   assert.deepEqual(
     e.map((p) => p.path),
     ["/version"],
   );
-  assert.match(e[0]?.message ?? "", /version 2 is not supported/);
+  assert.match(e[0]?.message ?? "", /version 3 is not supported .*reads versions 1 and 2/);
 });

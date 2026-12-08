@@ -32,6 +32,7 @@
 // What the connection is for (sync, names, messages, status, notices) is the caller's: it gets
 // hello's reply and the events, and makes requests.
 
+import { RULES_VERSIONS } from "@fluxvita/batolin-protocol/rules.ts";
 import type { DeviceKey } from "../device-key.ts";
 import type { CloudAddress } from "./address.ts";
 import { dpopProof } from "./proofs.ts";
@@ -376,7 +377,8 @@ export class CloudConnection {
       JSON.stringify({
         op: "hello",
         v: 1,
-        device: { version: this.o.version },
+        // The rules file versions this device reads (4.15, 5.10): the cloud gives no newer.
+        device: { version: this.o.version, rules_versions: [...RULES_VERSIONS] },
         queue: this.o.queue(),
       }),
     );

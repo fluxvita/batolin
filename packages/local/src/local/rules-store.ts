@@ -572,6 +572,8 @@ export class RulesStore {
       line,
       file,
       peer === null ? directory : { ...directory, isDeclared: () => false },
+      // devices only acts on the cloud: on a line only here it is pointed out (4.15).
+      { localOnly: !draft },
     );
     if (v.rules === null) return broken(v.problems, v.conflictOnly);
     if (peer !== null) {
