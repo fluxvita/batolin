@@ -56,6 +56,7 @@ import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
+import { lineRequestHandlers } from "./line-requests.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -156,6 +157,10 @@ export class LocalProcess {
             record: (event) => store.appendEvent(event),
             log: (line) => log.write(line),
           });
+    if (rulesStore !== null && this.defaultRules !== null) {
+      const defaults = this.defaultRules;
+      rulesStore.useWriteError((line) => defaults.lastError(line));
+    }
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
@@ -344,6 +349,7 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            lineDirs: () => extra.rules?.lineDirs() ?? [],
             ...(extra.rules === undefined
               ? {}
               : {
@@ -608,6 +614,15 @@ export class LocalProcess {
           ...proposalHandlers({
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+          }),
+          // line.init and rules.show (4.14, 0020).
+          ...lineRequestHandlers({
+            home: this.paths.home,
+            view:
+              this.rules === null ? null : (line: string) => (this.rules as RulesStore).view(line),
+            defaults: this.defaultRules,
+            isJoined: (line) => store?.cloudLines.isJoined(line) ?? false,
+            lineExists: (line) => this.lineExists(line),
           }),
           // rules.pull and rules.push (4.14): the rules draft of a line on the cloud.
           ...(store === null
@@ -1006,6 +1021,11 @@ export function openFileStores(
     onState,
     // 5.0: the lines taken part in on the cloud go by its rules (the cache CloudSync keeps).
     cloud: store.cloudLines,
+    linesInUse: () => [
+      ...store.identities.seatLines(),
+      ...store.identities.sourceLines(),
+      ...(config.view().config?.seats ?? []).map((d) => d.line),
+    ],
   });
   config.connectRules(rules);
   return { config, rules };

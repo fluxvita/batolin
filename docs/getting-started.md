@@ -86,6 +86,8 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 
 The hint a session gets at its start cannot know its name yet, so it says: if this session's name has the form `<line>:<seat>`, it is that seat. Once it is taken, it is told which seat it is, at the start of the turn its first message begins (with the hook installed, section 3).
 
+**The line's rules.** The first time a seat appears on a line, batolin writes the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here. Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>`: it writes the default file again.
+
 ## 6. Hand work over and wait for it
 
 The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for example:

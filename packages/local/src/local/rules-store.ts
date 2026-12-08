@@ -199,6 +199,8 @@ export interface RulesStoreOptions {
   onState?: (event: FilesEvent) => void;
   /** The cache of the cloud's lines (5.0): the lines taken part in go by its rules. */
   cloud?: CloudRules;
+  /** The lines with a declared or registered seat or a registered source (doctor's warnings). */
+  linesInUse?: () => string[];
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -215,6 +217,9 @@ export class RulesStore {
   private readonly cache = new Map<string, Entry>();
   private readonly peeks = new Map<string, RulesPeek>();
   private readonly cloud: CloudRules | null;
+  private readonly linesInUse: () => string[];
+  /** Why a line's default rules file could not be written (DefaultRules.lastError), if known. */
+  private writeError: (line: string) => string | null = () => null;
   /** The cloud lines' views, with the cache state they were judged at. */
   private readonly cloudViews = new Map<string, { key: string; view: RulesView }>();
   /** False while the files present at startup are judged: a conflict then costs the rules file. */
@@ -229,6 +234,7 @@ export class RulesStore {
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
     this.cloud = options.cloud ?? null;
+    this.linesInUse = options.linesInUse ?? (() => []);
     // At startup every rules file present is judged, and adopted if valid.
     this.scan();
     this.started = true;
@@ -404,6 +410,11 @@ export class RulesStore {
         },
       ],
     };
+  }
+
+  /** Where the warning on a line without a rules file learns why it could not be written. */
+  useWriteError(fn: (line: string) => string | null): void {
+    this.writeError = fn;
   }
 
   /** Forgets what was judged of `line`: its file was written (and adopted) behind its back. */
@@ -682,6 +693,11 @@ export class RulesStore {
     if (wasAdopted) this.onState({ file, line, reason: "forgotten" });
   }
 
+  /** The lines with a directory under lines/ (4.15: a line exists with its directory). */
+  lineDirs(): string[] {
+    return this.rulesFiles().lines.sort();
+  }
+
   /** The lines that have a rules file, or had an adopted one, or were asked about. */
   lines(): string[] {
     this.scan();
@@ -720,6 +736,7 @@ export class RulesStore {
     if (this.adoption.problem !== null) {
       problems.push({ file: RECORD, severity: "error", path: "", message: this.adoption.problem });
     }
+    problems.push(...this.layoutWarnings());
     for (const link of this.rulesFiles().links) {
       problems.push({
         file: `${LINES_DIR}/${link}`,
@@ -761,6 +778,57 @@ export class RulesStore {
       if (drift !== null) problems.push(drift);
     }
     return { ok: !problems.some((p) => p.severity === "error"), problems };
+  }
+
+  /**
+   * doctor's warnings on the layout (4.15): a line with seats or sources but no rules file (the
+   * default one could not be written, or it was moved away); a line with only a rules file whose
+   * name is one edit from, or a prefix of at least 3 characters of, a line with seats (perhaps a
+   * typo); the old rules/ directory, no longer read (0020). Lines on the cloud are left out.
+   */
+  private layoutWarnings(): Problem[] {
+    const out: Problem[] = [];
+    const local = (l: string) => isName(l) && !(this.cloud?.isJoined(l) ?? false);
+    const inUse = [...new Set(this.linesInUse())].filter(local).sort();
+    for (const line of inUse) {
+      const file = this.fileOf(line);
+      if (this.adoption.wasAdopted(file)) continue; // gone after adoption: an error already
+      if (this.fingerprint(join(this.home, file)).key.startsWith("missing")) {
+        const why = this.writeError(line);
+        out.push({
+          file,
+          severity: "warning",
+          path: "",
+          message:
+            why === null
+              ? `line ${line} has seats or sources but no rules file: the defaults apply (batolin rules forget ${line} writes the default file)`
+              : `line ${line} has seats or sources but no rules file, and its default file could not be written: ${why}. The defaults apply`,
+        });
+      }
+    }
+    const used = new Set(inUse);
+    for (const line of this.rulesFiles().lines.filter(local).sort()) {
+      if (used.has(line)) continue;
+      const near = inUse.find((other) => nearName(line, other));
+      if (near !== undefined) {
+        out.push({
+          file: this.fileOf(line),
+          severity: "warning",
+          path: "",
+          message: `line ${line} has a rules file but no seats or sources, and its name is close to line ${near}'s: a misspelt name? Delete lines/${line}/ to retire it`,
+        });
+      }
+    }
+    if (existsSync(join(this.home, "rules"))) {
+      out.push({
+        file: "rules/",
+        severity: "warning",
+        path: "",
+        message:
+          "no longer read: rules files are lines/<line>/rules.json now (0020); move each one there",
+      });
+    }
+    return out;
   }
 
   /**
@@ -890,4 +958,20 @@ function canonical(value: unknown): string | undefined {
     entries.sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
     return Object.fromEntries(entries);
   });
+}
+
+/**
+ * Whether two line names look like one misspelt (4.15 doctor): one edit apart, or the shorter,
+ * at least 3 characters, a prefix of the longer.
+ */
+export function nearName(a: string, b: string): boolean {
+  if (a === b) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 3 && long.startsWith(short)) return true;
+  if (long.length - short.length > 1) return false;
+  // One substitution, insertion or deletion.
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i++;
+  if (short.length === long.length) return short.slice(i + 1) === long.slice(i + 1);
+  return short.slice(i) === long.slice(i + 1);
 }
