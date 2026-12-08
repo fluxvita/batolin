@@ -55,6 +55,8 @@ npm install --global @fluxvita/batolin@next
 
 Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Requires Node.js 24 or later.
 
+The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
+
 Installing starts nothing. batolin's local process (its background process for your user) starts the first time a `batolin` command needs it, such as `batolin doctor`; after it stops, or after the computer restarts, the next such command starts it again.
 
 Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin hook install` again.

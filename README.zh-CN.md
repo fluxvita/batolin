@@ -55,6 +55,8 @@ npm install --global @fluxvita/batolin@next
 
 现在只发了预发布版，所以带 `@next`；正式版发布后去掉 `@next`。需要 Node.js 24 或更新的版本。
 
+同时装上的还有 `btl`，它是 `batolin` 的短名：`btl status` 就是 `batolin status`。batolin 替你和会话写出的命令（用法说明、提示、装的 hook）一律写 `batolin`。
+
 装完什么都还没在跑。batolin 的本机进程（它在你这个用户下的后台进程）在第一次执行需要它的 `batolin` 命令时才启动，例如 `batolin doctor`；它停下之后、电脑重启之后，下一条这样的命令会再把它拉起来。
 
 用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再跑一次 `batolin hook install`。
