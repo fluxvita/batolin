@@ -215,11 +215,7 @@ describe("rules.push", () => {
     writeFileSync(r.draft, JSON.stringify(mine));
     r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
     await r.call("rules.push", { line: "ops" });
-    // Someone else's change lands first: the base stays.
-    r.cloud.rules = { version: 1 };
-    r.cloud.rulesVersion = "rv-x";
-    await r.call("rules.pull", { line: "ops" }).catch(() => {});
-    r.store.cloudLines.setDraft("ops", { base: "rv-1" });
+    // Someone else's change lands first (a pull of sync, not rules.pull): the base stays.
     r.store.cloudLines.put({
       line: "ops",
       version: 9,
@@ -243,6 +239,54 @@ describe("rules.push", () => {
       subscriptions: [],
     });
     assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-2");
+  });
+});
+
+describe("the draft's base, after review", () => {
+  /** Lands the cloud's `rules` at `rulesVersion` as a pull would (the proposal confirmed). */
+  const land = (r: ReturnType<typeof rig>, rules: unknown, rulesVersion: string) =>
+    r.store.cloudLines.put({
+      line: "ops",
+      version: Math.random(),
+      retention_days: 30,
+      rulesText: JSON.stringify(rules),
+      rulesProblem: null,
+      rulesVersion,
+      names: [],
+      subscriptions: [],
+    });
+  const P = { version: 1, seats: [{ match: [{ prefix: "w-" }] }] };
+
+  // Fails if a pull after a push leaves the rules submitted recorded: their landing later would
+  // move the base of a draft written from the rules before them, and a push of it would pass
+  // over that change unseen (no rules_changed).
+  it("push, then pull: the submitted rules landing do not move the new draft's base", async (t) => {
+    const r = rig(t);
+    await r.call("rules.pull", { line: "ops" });
+    writeFileSync(r.draft, JSON.stringify(P));
+    r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+    await r.call("rules.push", { line: "ops" });
+    await r.call("rules.pull", { line: "ops" });
+    assert.equal(r.store.cloudLines.get("ops")?.draftPushed, null, "forgotten by the pull");
+    land(r, P, "rv-2");
+    assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-1");
+  });
+
+  // Fails if rules the cloud has with an array in another order count as the ones submitted (the
+  // order of seats, match and the like means something): the base must stay.
+  it("an array in another order: not the rules submitted, the base stays", async (t) => {
+    const r = rig(t);
+    await r.call("rules.pull", { line: "ops" });
+    const mine = { version: 1, seats: [{ match: ["a", "b"] }, { match: [{ prefix: "w-" }] }] };
+    writeFileSync(r.draft, JSON.stringify(mine));
+    r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+    await r.call("rules.push", { line: "ops" });
+    land(r, { version: 1, seats: [{ match: [{ prefix: "w-" }] }, { match: ["a", "b"] }] }, "rv-2");
+    assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-1");
+    land(r, { version: 1, seats: [{ match: ["b", "a"] }, { match: [{ prefix: "w-" }] }] }, "rv-3");
+    assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-1");
+    land(r, mine, "rv-4");
+    assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-4", "the same: moved on");
   });
 });
 

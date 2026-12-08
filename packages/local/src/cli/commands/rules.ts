@@ -145,6 +145,9 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
           what: "the rule change",
           unchanged: "the rules in effect stay",
           ms: timeoutS * 1000,
+          timeoutMessage:
+            "the rule change is not confirmed yet; the rules in effect stay (the proposal can " +
+            "still be confirmed: once it is, the draft can be changed again without a pull)",
         },
         deps,
       );

@@ -33,6 +33,10 @@ export interface WaitOptions {
    * confirmed anyway (reset-key: the device seen revoked). Absent: never.
    */
   confirmedWhenOffline?: () => Promise<boolean>;
+  /** The message for --timeout running out, with what to do next; a generic one by default. */
+  timeoutMessage?: string;
+  /** The message for the proposal expired while offline, with what to do next. */
+  expiredMessage?: string;
 }
 
 /**
@@ -75,8 +79,9 @@ export async function waitForProposal(
         throw new RequestError({
           code: "offline",
           message:
+            o.expiredMessage ??
             `the cloud cannot be reached and the proposal for ${o.what} has expired; nothing ` +
-            `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
+              `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
         });
       }
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
@@ -95,8 +100,9 @@ export async function waitForProposal(
       throw new RequestError({
         code: "timeout",
         message:
+          o.timeoutMessage ??
           `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
-          "still be confirmed)",
+            "still be confirmed)",
       });
     }
     // Not past --timeout: the last wait is cut to what is left of it.

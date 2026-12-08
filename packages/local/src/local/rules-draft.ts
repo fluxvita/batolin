@@ -8,7 +8,7 @@
 // The checks before submitting are a guardrail: a program with the device key can submit a
 // proposal without them, and the cloud checks everything again (4.14).
 
-import { mkdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -16,7 +16,7 @@ import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalJson } from "../cloud/canonical.ts";
 import { ConnectionLost } from "../cloud/connection.ts";
 import { PullRefused } from "../cloud/sync.ts";
-import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
+import { checkOwnDir, openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import {
   joined,
   linked,
@@ -39,7 +39,7 @@ export interface RulesDraftOptions {
   lines: {
     isJoined(line: string): boolean;
     get(line: string): CachedLine | null;
-    setDraft(line: string, part: { base?: string; pushed?: string }): boolean;
+    setDraft(line: string, part: { base?: string; pushed?: string | null }): boolean;
   };
   /** Pulls a line (CloudSync.pull); null without a cloud link. */
   pull: ((line: string) => Promise<void>) | null;
@@ -57,6 +57,33 @@ function lineOf(ctx: RequestContext, o: RulesDraftOptions): string {
     );
   }
   return line;
+}
+
+/**
+ * The draft's text, opened as 4.2 says; bad_request when it is missing or over the most a rules
+ * text may be (told by its size before it is read).
+ */
+function readDraft(path: string, where: string): string {
+  let fd: number;
+  try {
+    fd = openOwnFile(path, constants.O_RDONLY);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new ProtocolError("bad_request", `there is no ${where}`);
+    }
+    throw err;
+  }
+  try {
+    if (fstatSync(fd).size > RULES_TEXT_MAX_BYTES) {
+      throw new ProtocolError(
+        "bad_request",
+        `${where} is over ${RULES_TEXT_MAX_BYTES} bytes, the most a rules text may be`,
+      );
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The rules directory, made if missing (the data directory itself is checked). */
@@ -112,7 +139,10 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
           backup = join(dir, `${name}.bak`);
         }
         replaceOwnFile(dir, name, text);
-        o.lines.setDraft(line, { base: cached.rulesVersion });
+        // A new draft from the cloud's rules: what was submitted before is not what it is based
+        // on, and its landing later must not move this draft's base (it would then pass over
+        // that change unseen).
+        o.lines.setDraft(line, { base: cached.rulesVersion, pushed: null });
         return { rules_version: cached.rulesVersion, backup };
       },
     ],
@@ -130,14 +160,7 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
           );
         }
         const where = `rules/${line}.json`;
-        const text = readOwnFile(join(o.home, where));
-        if (text === null) throw new ProtocolError("bad_request", `there is no ${where}`);
-        if (Buffer.byteLength(text) > RULES_TEXT_MAX_BYTES) {
-          throw new ProtocolError(
-            "bad_request",
-            `${where} is over ${RULES_TEXT_MAX_BYTES} bytes, the most a rules text may be`,
-          );
-        }
+        const text = readDraft(join(o.home, where), where);
         // 4.15 on the file alone: cross-file conflicts are this device's own business.
         const checked = validateRules(text, line, where);
         const problems = checked.problems.filter((p) => p.severity === "error");

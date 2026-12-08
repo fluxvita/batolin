@@ -346,7 +346,10 @@ describe("batolin device reset-key", () => {
     await assert.rejects(
       run(r, {}, deps),
       (err: unknown) =>
-        err instanceof RequestError && err.code === "offline" && /has expired/.test(err.message),
+        err instanceof RequestError &&
+        err.code === "offline" &&
+        /has expired/.test(err.message) &&
+        /run this again once connected: the device is then seen revoked/.test(err.message),
     );
     assert.deepEqual(waits.slice(0, 6), [4_000, 8_000, 16_000, 2_000, 4_000, 8_000]);
     assert.ok(Math.max(...waits) === 30_000, "at most 30 s");
@@ -358,7 +361,10 @@ describe("batolin device reset-key", () => {
     clock = 0;
     await assert.rejects(
       run(soon, { timeout: "60" }, deps),
-      (err: unknown) => err instanceof RequestError && err.code === "timeout",
+      (err: unknown) =>
+        err instanceof RequestError &&
+        err.code === "timeout" &&
+        /run this again afterwards/.test(err.message),
     );
     assert.ok(clock < 120_000, "--timeout first");
   });

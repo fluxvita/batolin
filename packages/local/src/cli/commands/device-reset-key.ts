@@ -128,6 +128,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
               unchanged: "the old key stays in use",
               ms: timeoutS * 1000,
               confirmedWhenOffline: () => revoked(ctx, client as Client, file),
+              timeoutMessage:
+                "the revocation is not confirmed yet; nothing changed, the old key stays in use " +
+                "(the proposal can still be confirmed; run this again afterwards)",
+              expiredMessage:
+                "the cloud cannot be reached and the revocation's proposal has expired; nothing " +
+                "changed, the old key stays in use. If it was confirmed meanwhile, run this " +
+                "again once connected: the device is then seen revoked",
             },
             deps,
           );

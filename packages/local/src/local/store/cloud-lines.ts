@@ -604,15 +604,16 @@ export class CloudLines {
 
   /**
    * Records `line`'s rules draft (4.14): the rules version it was pulled from, and/or the rules
-   * last submitted (canonical JSON). False when the line is not taken part in.
+   * last submitted (canonical JSON; null forgets them). False when the line is not taken part in.
    */
-  setDraft(line: string, part: { base?: string; pushed?: string }): boolean {
+  setDraft(line: string, part: { base?: string; pushed?: string | null }): boolean {
+    const keepPushed = part.pushed === undefined;
     const r = this.db
       .prepare(
         `UPDATE cloud_lines SET draft_base = coalesce(?, draft_base),
-           draft_pushed = coalesce(?, draft_pushed) WHERE line = ?`,
+           draft_pushed = CASE WHEN ? THEN draft_pushed ELSE ? END WHERE line = ?`,
       )
-      .run(part.base ?? null, part.pushed ?? null, line);
+      .run(part.base ?? null, keepPushed ? 1 : 0, part.pushed ?? null, line);
     return Number(r.changes) > 0;
   }
 
