@@ -13,10 +13,13 @@ batolin 不调用模型，也不决定谁做什么；它给调度方（一个担
 
 ## 状态
 
-设计阶段。仓库里是规格的讨论稿和第一版的计划，还没有代码。
+第一个里程碑（M1）：**单人、单机、多个 Agent。** 在一台机器上，Claude Code 会话可以命名成席位，互相派活、等对方做完；有消息时也能拉起一个席位。多台电脑的部分（云端）代码里有，但还不能用。
 
+宿主：只有 Claude Code。在 macOS 上测过；Linux 按设计应该能用，但还没实测。
+
+- 单机上手（英文）：[`docs/getting-started.md`](docs/getting-started.md)
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
-- 第一版范围：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
+- 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
 ## 从 checkout 安装

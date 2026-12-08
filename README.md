@@ -13,10 +13,13 @@ The name comes from *baton* and *line*: work is passed along a line like a baton
 
 ## Status
 
-Design stage. The repository holds the draft specification and the plan for the first version; there is no code yet.
+First milestone (M1): **one person, one computer, several agents.** On one machine, Claude Code sessions can be named as seats, hand work to each other and wait for it, and a seat can be started when a message arrives for it. The parts for several computers (the cloud) are in the code but not ready for use yet.
 
+Hosts: Claude Code only. Tested on macOS; Linux should work by design but has not been tested yet.
+
+- Getting started on one computer: [`docs/getting-started.md`](docs/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
-- Scope of the first version: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
+- Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
 ## Install from a checkout
