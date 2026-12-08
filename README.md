@@ -22,7 +22,42 @@ Hosts: Claude Code only. Tested on macOS; Linux should work by design but has no
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
-## Install from a checkout
+## Install
+
+Requires Node.js 24 or later.
+
+```sh
+npm install --global @fluxvita/batolin@next
+batolin doctor
+```
+
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Then follow [`docs/getting-started.md`](docs/getting-started.md).
+
+Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin hook install` again.
+
+**Upgrade:**
+
+```sh
+npm install --global @fluxvita/batolin@next
+batolin local stop        # the running local process keeps its old code until stopped
+```
+
+**Uninstall:**
+
+```sh
+batolin local stop
+npm uninstall --global @fluxvita/batolin
+```
+
+Your data directory (`~/.batolin`) is left as it is, and so are the hooks `batolin hook install` added to Claude Code's `settings.json`: remove those by hand (the install kept a backup of the file).
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security issues: [`SECURITY.md`](SECURITY.md).
+
+### From a checkout
+
+To work on batolin itself, install the command from a checkout instead of npm (uninstall the npm one first, so that only one `batolin` is on your `PATH`).
 
 Requires Node.js 24 or later and pnpm (the version is pinned in `package.json`).
 
@@ -50,10 +85,6 @@ pnpm cli:uninstall        # removes only the batolin that cli:install wrote; --b
 ```
 
 Your data directory (`~/.batolin`) is left as it is. Why it is done this way: [`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md).
-
-## Contributing
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security issues: [`SECURITY.md`](SECURITY.md).
 
 ## License
 
