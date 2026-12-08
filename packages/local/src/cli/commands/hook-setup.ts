@@ -88,7 +88,9 @@ function nodeBoundHint(entry: string): string | null {
     }
   }
   if (!inNodeVersionDir(dirname(entry), node.path, node.version)) return null;
-  return `${entry} is inside the installation of Node.js ${node.version}: the hooks stop working when that version goes; install batolin in a way that stays when Node.js changes (pnpm cli:install from a checkout puts it in ~/.local/bin)`;
+  // A global npm install under a version manager (fnm, nvm) is such an entry by nature: its
+  // commands live in that Node.js version's own directory (decision record 0017).
+  return `${entry} is inside the installation of Node.js ${node.version}: the hooks stop working when that version goes. A global npm install goes with the Node.js version under a version manager (fnm, nvm): after changing Node.js, install batolin again and run batolin hook install again; or install batolin where it stays (pnpm cli:install from a checkout puts it in ~/.local/bin)`;
 }
 
 /** Why there are no hooks to give: no batolin entry on PATH. */

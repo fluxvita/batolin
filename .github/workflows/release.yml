@@ -1,0 +1,144 @@
+# Publishes to npm what a release branch's versions say and npm does not have yet (RELEASING.md,
+# decision record 0017; after saveslot's release workflow). Runs once the `check` workflow passed
+# on a push to a release branch (`release/0.<minor>`), on the commit it checked; by hand to retry,
+# on a release branch, once `check` passed on that commit. Versions are set on the release branch,
+# so main never publishes. `scripts/release-due.ts` decides: nothing in Changesets pre mode
+# (prereleases are published by a maintainer), at 0.0.0, or when both packages have the version on
+# npm already; a refusal (a branch not named release/0.<minor>, a version older than one released,
+# check not passed) fails the run. A run that published one package and not the other publishes
+# the other when run again. Once published: the tags, `next` pointed at the release, and the
+# GitHub Release. GitHub runs a `workflow_run` workflow from the default branch's copy of this
+# file, so a change to it takes effect once it is on main.
+
+name: release
+
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+    branches: ["release/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'fluxvita/batolin' && ((github.event_name == 'workflow_dispatch' &&
+      startsWith(github.ref, 'refs/heads/release/')) || (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The environment's deployment branches are main and release/** (a `workflow_run` run is on
+    # main, a retry by hand on a release branch), and the packages' trusted publishers on npm name
+    # it: a copy of this file on another branch gets no OIDC token npm accepts. A `workflow_run`
+    # run is on main whatever branch it publishes, so what guards it is who may create and push
+    # release branches (RELEASING.md, "Credentials") and the branch check of release-due.ts.
+    environment: npm
+    permissions:
+      contents: write # the tags and the GitHub Release
+      id-token: write # npm trusted publishing (OIDC), and provenance
+      actions: read # whether `check` passed, on a retry by hand
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+          # Not kept in .git/config through install, build, the smoke test and publishing: the
+          # token is given to the one step that pushes the tags.
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # An exact version for publishing; `check` runs the line's latest.
+          node-version: "24.22.3"
+      # A retry by hand: whether `check` passed on a push of this commit. The token is in this
+      # step alone, which runs nothing but gh.
+      - id: checked
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml \
+            --commit "$(git rev-parse HEAD)" --event push --status success \
+            --json databaseId --jq length)"
+          if [ "$passed" -gt 0 ]; then echo "passed=true" >> "$GITHUB_OUTPUT"; fi
+      - id: due
+        env:
+          EVENT: ${{ github.event_name }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          REF_NAME: ${{ github.ref_name }}
+          CHECKED: ${{ steps.checked.outputs.passed }}
+        run: |
+          if [ "$EVENT" = workflow_run ]; then
+            # The trigger's own conditions: a push to this branch whose `check` succeeded.
+            export RELEASE_BRANCH="$RUN_BRANCH" CHECK_PASSED=true
+          else
+            export RELEASE_BRANCH="$REF_NAME"
+            if [ "$CHECKED" = true ]; then export CHECK_PASSED=true; else export CHECK_PASSED=false; fi
+          fi
+          node scripts/release-due.ts
+      - if: steps.due.outputs.publish == 'true'
+        name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - if: steps.due.outputs.publish == 'true'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm release:check
+          pnpm build
+          pnpm smoke:install
+      # npm trusted publishing: `changeset publish` runs `pnpm publish` for each package not on npm
+      # yet, and pnpm (12.12.1 or later) trades the job's OIDC token for a short-lived npm token of
+      # that package. No npm token is stored or configured: setup-node has no `registry-url`,
+      # which would write one in `.npmrc`. Provenance comes with it, the repository being public.
+      - id: publish
+        if: steps.due.outputs.publish == 'true'
+        run: pnpm changeset publish
+      # The package tags (`changeset tag` makes those missing, a package published by an earlier
+      # run included) and v<version>, made without any token: changeset tag is code from
+      # node_modules.
+      - id: tags
+        if: steps.publish.outcome == 'success'
+        run: |
+          version="$(node -p 'require("./packages/local/package.json").version')"
+          pnpm exec changeset tag
+          git rev-parse -q --verify "refs/tags/v${version}" >/dev/null || git tag "v${version}"
+      # Pushed with the job's token, in this step alone, which runs nothing but git.
+      - if: steps.tags.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push origin --tags
+      # `next` follows a release: `changeset publish` moves `latest` only, so `@next` would stay on
+      # the last prerelease, older than `@latest`. release-due.ts refuses a version older than one
+      # released, so neither moves back.
+      - if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: |
+          version="$(node -p 'require("./packages/local/package.json").version')"
+          for name in @fluxvita/batolin @fluxvita/batolin-protocol; do
+            pnpm dist-tag add "${name}@${version}" next
+          done
+      # The GitHub Release of the tag (once: a run again finds it there), its notes the version's
+      # entries of both changelogs (scripts/release-notes.ts), written without the token.
+      - id: notes
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        run: |
+          version="$(node -p 'require("./packages/local/package.json").version')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          node scripts/release-notes.ts "${version}" > "$RUNNER_TEMP/notes.md"
+      - if: ${{ !cancelled() && steps.notes.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          if ! gh release view "v${VERSION}" >/dev/null 2>&1; then
+            gh release create "v${VERSION}" --verify-tag --title "v${VERSION}" \
+              --notes-file "$RUNNER_TEMP/notes.md" --latest
+          fi

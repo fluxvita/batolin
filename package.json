@@ -12,12 +12,18 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "pnpm -r run test && node --test --test-concurrency=4 --test-timeout=30000 --test-force-exit 'scripts/**/*.test.ts'",
+    "build": "pnpm -r run build",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "cli:install": "node scripts/cli-install.ts",
-    "cli:uninstall": "node scripts/cli-uninstall.ts"
+    "cli:uninstall": "node scripts/cli-uninstall.ts",
+    "changeset": "changeset",
+    "release:version": "node scripts/release-version.ts",
+    "release:check": "node scripts/release-check.ts",
+    "smoke:install": "node scripts/smoke-install.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
+    "@changesets/cli": "3.0.3",
     "@types/node": "24.19.4",
     "typescript": "7.0.2"
   }

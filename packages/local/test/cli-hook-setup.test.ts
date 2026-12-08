@@ -467,6 +467,11 @@ describe("the entry's directory (4.13 as of !286)", () => {
     const i = await run(["hook", "install", "--yes", "--json"], env);
     assert.equal(i.code, EXIT.ok, i.stderr);
     assert.match(JSON.parse(i.stdout).warning, /stop working when that version goes/);
+    assert.match(
+      JSON.parse(i.stdout).warning,
+      /install batolin again and run batolin hook install again/,
+      "what an npm user does",
+    );
     // The usual entry, outside it: no hint.
     const quiet = await run(["hook", "print"], s.env);
     assert.equal(quiet.stderr, "");

@@ -1,7 +1,6 @@
 {
   "name": "@fluxvita/batolin",
   "version": "0.0.0",
-  "private": true,
   "description": "The local process, CLI and host adapters of batolin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/fluxvita/batolin#readme",
@@ -16,6 +15,13 @@
   "type": "module",
   "bin": {
     "batolin": "dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=24"
