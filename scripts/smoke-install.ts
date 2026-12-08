@@ -140,6 +140,20 @@ function run(root: string): void {
     ]);
     check(install.status === 0, "npm install --global --offline", install);
     process.stdout.write(`installed into ${prefix}\n`);
+    // `btl`, the short name (4.13): installed too, the same file as `batolin`, and what it
+    // writes still says batolin.
+    const bin = join(prefix, "bin");
+    check(
+      existsSync(join(bin, "btl")) &&
+        realpathSync(join(bin, "btl")) === realpathSync(join(bin, "batolin")),
+      "btl is installed and runs the same file as batolin",
+    );
+    const short = spawnSync(join(bin, "btl"), ["help"], { cwd: tmp, env, encoding: "utf8" });
+    check(
+      short.status === 0 && /usage: batolin/.test(short.stdout + short.stderr),
+      "btl help (its usage says batolin)",
+      short,
+    );
     // 3. The getting started steps, with the installed command.
     const help = batolin(["help"]);
     check(
@@ -193,7 +207,7 @@ function run(root: string): void {
     );
     check(existsSync(join(claude, "settings.json")), "hook install wrote its settings file");
     process.stdout.write(
-      "help, guide, seat register, send, queue, status, doctor, hook print, hook install: ok\n",
+      "btl, help, guide, seat register, send, queue, status, doctor, hook print, hook install: ok\n",
     );
   } finally {
     // 4. The local process stops; one left (a command run in a session is not an operator, so

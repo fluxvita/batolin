@@ -1,5 +1,5 @@
-// `pnpm cli:uninstall [--bin-dir <directory>]`: removes the `batolin` command cli:install put
-// there, and nothing else (scripts/cli-shim.ts, decision record 0015).
+// `pnpm cli:uninstall [--bin-dir <directory>]`: removes the `batolin` and `btl` commands
+// cli:install put there, and nothing else (scripts/cli-shim.ts, decision record 0015).
 
 import { parseArgs } from "node:util";
 import { defaultBinDir, uninstall } from "./cli-shim.ts";
