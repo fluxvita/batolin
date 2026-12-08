@@ -6,7 +6,7 @@
 
 - 所有来源的读取日期都是 **2026-11-28**，下文不逐条重复。标「未验证」的条目，是没能在官方原文里读到、只来自搜索摘要或第三方，或者是推断。
 - 引文保留原文英文。协议版本以读取当日的官方文档为准。
-- 「agentline」指 batolin 之前的单机实现，没有公开。
+- 「agentline」指 batolin 的前身，一个单机实现。
 
 ---
 
@@ -52,9 +52,6 @@
 - **不要把 MCP 当 batolin 的传输或投递层。**
   - 现行版本 `2026-07-28` 改成了无状态协议：去掉了 session，去掉了断线续传（`Last-Event-ID`），服务端不再主动发起请求，订阅不跨重连保留。
   - MCP 只适合作为会话里的 Agent 调用 batolin 的工具面。
-- **防循环别只靠限速。**
-  - Claude Code 官方自己承认：「two sessions that answer each other slowly enough not to be throttled can exchange thousands of messages」。
-  - 要有结构约束（星形、不能广播）、唤醒配额，以及「连续多少轮纯 Agent 往返之后，必须等一次人工输入」。
 - **不要照搬 MQTT 的「会话过期就丢掉排队中的消息」**，也不要照搬它按 ClientID 接管会话。batolin 要以设备为单位排队，席位名字的接管规则自己定义。
 - **不要给每台离线设备开一个服务端游标或复制槽。** 复制槽会为离线的消费者无限期保留 WAL。游标应该存在消费方。
 - **不要用 PostgreSQL LISTEN/NOTIFY 当对外通道。** 它要求一直连着，断线期间的通知不补发，队列满了还会让写事务在提交时失败。
@@ -95,11 +92,11 @@
 - 用中断态的思路表达「这个会话在等人」。
 - Agent Card 作为能力声明，v1.0 还加了签名，将来可以给席位附上它。
 
-**不适用**
+**与 batolin 的差异**
 
 - 每个 Agent 都要暴露一个 HTTP 端点，而本机的 coding-agent 会话做不到。
 - 没有主题、没有中继、没有唤醒。
-- 消息模型（Message/Part/Artifact）是为 LLM 输出设计的，对 batolin 这种不调用模型的路由层太重。
+- 消息模型（Message/Part/Artifact）是为 LLM 输出设计的；batolin 是不调用模型的路由层。
 
 ### 1.2 MCP（Model Context Protocol）
 
@@ -133,7 +130,7 @@
 
 **这些决定背后的取向（判断）**
 
-- MCP 正在主动放弃「长连接加服务端推送」，换取无状态、好扩展。可靠性要么交给轮询，要么交给应用自己。
+- 这一版去掉了长连接上的会话状态和断线续传，换成无状态；可靠性交给轮询或应用自己。
 
 **Claude Code channels（基于 MCP 的私有扩展，research preview）**
 
@@ -151,7 +148,7 @@
 - 通知只带 URI。
 - 结果上带 `ttlMs` 缓存提示，减少轮询。
 
-**不适用**
+**与 batolin 的差异**
 
 - MCP 当 batolin 的传输层：不补发、不跨重连、服务端不能主动发起请求。
 - channels 当主要的唤醒路径：没有回执，是 research preview，要特殊启动参数，还和新版 MCP 冲突。
@@ -186,18 +183,17 @@
 **AGNTCY SLIM**
 
 - 基于 gRPC，支持发布订阅和请求-响应，用 MLS 做组加密；路由节点只转发、不解析载荷。
-- 这是唯一一个和 batolin「中继 + 主题」形状接近的 Agent 协议。
+- SLIM 同样是发布订阅加只转发的路由节点。
 - IETF 草案还是个人提交，实际部署量未验证（https://github.com/agntcy/slim ）。
 
 **LangChain Agent Protocol、ANP**
 
 - LangChain Agent Protocol 是「Agent 即服务」的 API，提供 Runs、Threads、Store。
 - ANP 面向开放互联网上的 Agent 发现，身份用 DID。
-- 两者都和 batolin 关系不大，实际采用度未验证。
+- 两者都不涉及中继和主题订阅；实际采用度未验证。
 
 ### 对 batolin 的含义（判断）
 
-- **现有协议都不覆盖 batolin 的核心部分**：多设备中继、主题订阅、名字归属与授权、期望状态对齐。这块是 batolin 自己的设计空间，不需要去「兼容某个协议」。
 - **对上**：给会话里的 Agent 一个 MCP 工具面（发送、看花名册、订阅），按 2026-07-28 的无状态方式写，不依赖推送。
 - **对下**：适配器按宿主各写一个。Claude Code 走 cross-session socket 或 asyncRewake（后来的实测见 `claude-code-probes.md`），Codex 走 app-server，其他宿主能用 ACP 就用 ACP。
 - **A2A 留作将来的对外接口**：别人的 Agent 通过 A2A 调用 batolin 里的某个席位时，由 batolin 充当那个 HTTP 端点。第一版不做。
@@ -224,7 +220,7 @@
   - 来源：https://raw.githubusercontent.com/nats-io/nats.docs/master/nats-concepts/jetstream/consumers.md 和 streams.md（官方文档源码仓库，可能是旧版内容）。
 - KV：建在 stream 上；`create` 是「only if there is currently no value」；watch 先给每个 key 的当前值作为快照，再推实时更新（https://docs.nats.io/nats-concepts/jetstream/key-value-store ）。
 
-**leaf node（与 batolin 的「本机 broker + 中继」最像）**
+**leaf node（本机 broker 加中继的形状）**
 
 - 来源：https://docs.nats.io/running-a-nats-service/configuration/leafnodes
 - **主动向外拨号**：「The outbound direction is what makes this work.」「The server the leaf dials is the hub.」这适合躲在 NAT 后面、时常离线的笔记本。
@@ -306,7 +302,7 @@
   - 点对点可以视为发往 `seat.<name>` 这个主题，这样两种消息模型只需要一套路由。
 - **离线排队的单位是「设备」**，不是连接或会话：
   - 中继为每台设备保存待转发的消息；设备重连时带上游标，游标同时就是确认（Matrix to-device）。
-  - 设备本机再为每个席位排队，这部分 agentline 已经有了。
+  - 设备本机再为每个席位排队。
   - 两段队列都要有消息全局 ID，并按 ID 去重。
   - **不设「会话过期就丢」**：保留期限由规则写明，过期前转成待处理事项，而不是静默丢弃。
 - **在线状态要分层**：设备在线（中继看得到）和会话在线（只有设备看得到）是两件事。
@@ -321,7 +317,7 @@
   - 好处：形状吻合（leaf、账户、JWT），省掉中继的大半工作。
   - 代价：
     - 断链期间不保消息，要靠 JetStream domain 和 mirror/source，而这正是文档最薄、而且配错了只会静默失败的部分；
-    - 本机多一个重量级的进程，和 agentline「运行时零依赖」的取向冲突；
+    - 每台设备上多一个常驻的服务进程；
     - 席位、唤醒、规则这些语义仍然要在上面自己做。
   - 第一版倾向于**借概念、不借实现**：自己做「设备拨号 + 按设备排队 + 游标确认」。等跨用户、多租户真的要做的时候，再评估中继换成 NATS。
 
@@ -512,14 +508,14 @@
 - **batolin 和 saveslot 的接口**可以小到一条主题：`u.<user>.saveslot.<slot>`，载荷是 `{seq}`，可选再带被改动的表名。
   - 「被改动的表名」是为了让订阅方过滤。它不是数据，但会暴露「哪张表变了」，要按 slot 的权限过滤后再发。
   - 订阅方（会话里的 Agent，或者设备上的某个规则）自己保存「已读到的 seq」，收到信号后找 saveslot 读 `(已读, 最新]` 这一段。
-- **信号是否值得唤醒一个空闲会话**，是规则层的事，不是 saveslot 的事。默认不唤醒，只记入「有更新」的标记，下一轮开始时注入。否则 saveslot 的一次批量写入会唤醒一串会话，这正是上面「防循环别只靠限速」说的失控风险。
+- **信号是否值得唤醒一个空闲会话**，是规则层的事，不是 saveslot 的事。默认不唤醒，只记入「有更新」的标记，下一轮开始时注入。否则 saveslot 的一次批量写入会唤醒一串会话，彼此再触发，限速挡不住。
 - **外部信息源**（GitHub、监控脚本）也按这个形状接入：只发不收，发的是「哪里变了 + 链接或 ID」。用 Standard Webhooks 的头部和签名把来源固定下来，用 `webhook-id` 去重。
 
 ---
 
 ## 附：本调研最没把握的地方
 
-- **Claude Code cross-session socket 能否替代 agentline 的 asyncRewake 路径**：写这份调研时没有实测；后来的实测见 `claude-code-probes.md`。
+- **Claude Code 的跨会话收件 socket 能否作为唤醒路径**：写这份调研时没有实测；后来的实测见 `claude-code-probes.md`。
 - **NATS leaf node 断链期间的行为**和「本地 JetStream source 到 hub」的离线补发，官方文档都没有写明，是推断。
 - **Claude Code channels 与 MCP 2026-07-28 的冲突**只读到一句文档，最低版本也未验证。
 - **A2A v1.0 和并入 AAIF 的日期**、**IBM ACP 并入 A2A 的日期**、**Nomad `disconnect` 块的引入版本**：都只来自搜索摘要或第三方。
