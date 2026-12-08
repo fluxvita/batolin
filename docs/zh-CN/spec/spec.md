@@ -630,7 +630,7 @@ flowchart LR
 |---|---|
 | 看有哪些 line，各自的概况 | `batolin line ls` |
 | 看有哪些模板，各自的上限和余量 | `batolin template ls` |
-| 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话 | `batolin status [<line>]` |
+| 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话。不加 `--follow` 时只列这台设备上的（4.14 `status.get` 不带 `seat`）。加 `--follow` 一直跟下去，包括联网的 line 上别的设备上的：命令行在 `hello` 里带上这条 line，用 4.14 `status.follow` 不给 `seats` 的形式，之后才出现的席位和来源也跟，不在了的打一行标出来，line 上一个都还没有时打一行说在等，不退出；连接断开（本机进程退出，或者 `caller_changed`）时不重连，退出码 `4`；被中断时 `130`。输出的格式由实现定 | `batolin status [<line>]` |
 | 看某个席位的细节，以及怎么用宿主原生的方式打开它（状态对象的 `open`，输出怎么排由实现定） | `batolin seat show <席位>` |
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
@@ -675,7 +675,7 @@ flowchart LR
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `rules/<line>.json`）。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
-- **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
+- **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
 - 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释。
@@ -684,7 +684,7 @@ flowchart LR
   - `queue` 和 `log` 对别的席位的消息只给信封，不给正文；Thread 上的消息还要按调用方的订阅规则过滤。范围见 4.15「调用方是会话时看得到什么」。
   - 未认领的会话（4.2）同样受这两条限制。操作者不受：调用链上没有宿主会话进程的、请求里不带进程号的调用，都会被当成操作者；会话里的程序以适配器的身份连接会被拒绝，但脱离了进程树、不带进程号的照样能连上（4.14）。所以这是护栏。
 - 联网后同样的命令照常可用，范围有两处变化：
-  - 看别的设备上的席位和模板：`batolin status`、`batolin template ls` 加 `--line` 时经控制面读，范围见 5.8。
+  - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
   - 规则以控制面为准，本机文件只是待提交的草稿。`batolin rules check` 检查的是草稿；`batolin rules push` 把它作为一份提案交上去（5.1），带着它所基于的规则版本，版本对不上就被拒绝，要先拉取再改。确认页把提权的改动单列在最前：管理权限、可用的模板、跨用户的放开、新获得权限的名字和它们绑定的设备。人确认后生效。
 
 ### 4.14 本机协议
@@ -771,7 +771,7 @@ flowchart LR
 
 - 请求：`{"id":"<字符串>","op":"<请求名>", …参数}`。参数的名字不能是 `id`、`op`，它们是这一帧自己的字段。`id` 由客户端选，同一条连接上未完成的请求、还没结束的流之间不能重复，重复的回 `bad_request`。可以连着发多个请求，回复按完成的先后到达。
 - 回复：`{"id":…,"ok":true,"result":{…}}`，或 `{"id":…,"ok":false,"error":{"code":"…","message":"…"}}`。`message` 给人看，不保证格式。不对应某个请求的错误帧，`id` 为 `null`。
-- 事件：`{"event":"<事件名>","stream":"<开流的请求的 id>", …}`。开流的请求先得到回复，之后才有事件；给状态的流，第一个事件是当前值。
+- 事件：`{"event":"<事件名>","stream":"<开流的请求的 id>", …}`。开流的请求先得到回复，之后才有事件；给状态的流，第一个事件是当前值（不给 `seats` 的 `status.follow` 例外：line 上一个名字都还没有时，第一个事件是 `synced`）。
 - 本机进程结束一条流时发 `{"event":"end","stream":…,"reason":"…"}`。客户端用 `stream.close` 关闭。连接断开时，这条连接上的所有流和未完成的请求都取消，已经接受的消息不受影响。
 - 客户端读得慢时：`log.follow` 和 `status.follow` 可以丢事件，丢了就发 `{"event":"lost","stream":…,"count":<条数>}`，`status.follow` 随后补发当前值；`adapter.attach` 的流不丢，积压超过上限（初值 8 MiB）时本机进程断开这个适配器（见下面「适配器」）。
 - 时间一律是 RFC 3339 的 UTC 字符串，到毫秒；时长和上报的序号一律是毫秒的整数。
@@ -862,7 +862,7 @@ flowchart LR
 | `cap.set` | S | `subject`（可以是 `seat.<自己>`，也可以带通配）；`deliver`，`null` 表示取消 | — | 4.6 |
 | `sub.exists` | R | `subject` | `{exists}`：有没有普通订阅 | 4.5 |
 | `status.get` | S、U、O | 可选 `seat` | 状态对象的数组。不带 `seat` 时只列这台设备上的席位和来源；联网的 line 上别的设备上的席位要点名问（经云端，5.10），离线时回 `offline` | 4.7 |
-| `status.follow` | S、U、O | `seats` | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}`。`seats` 里有别的设备上的席位时（5.10），其中任何一个的远端流结束（`released`、`not_joined`、`offline`），整条流以同样的原因结束，本机的席位也一起停；要接着跟随其余的，重新开一条 | 4.7 |
+| `status.follow` | S、U、O | 可选 `seats`：非空的名字数组 | 开流：`state` 事件 `{"event":"state","stream":…,"status":{状态对象}}`。给了 `seats` 时只跟这几个名字（`seats` 不是非空数组，包括 `[]` 和 `null`，回 `bad_request`）：其中有别的设备上的席位时（5.10），任何一个的远端流结束（`released`、`not_joined`、`offline`），整条流以同样的原因结束，本机的席位也一起停；要接着跟随其余的，重新开一条。没有 `seats` 这个参数时，跟随这条连接所在的 line（`hello` 的 `line`，见上面「版本与握手」）上调用方看得到的全部席位和来源，包括开流之后才出现的。看得到的范围：本机的名字全部；联网的 line 上别的设备的名字和 `sync.pull` 的 `names` 一样按用户过滤（5.8、6.2），所有者放开某个席位时按「出现」处理。事件：先给每个名字的当前值，再发 `{"event":"synced","stream":…}`，line 上一个名字都还没有时只有这一个事件，流照样开着；之后一个名字出现了（登记、在本机配置里声明、联网的 line 上别的设备登记了它或对这个用户放开了它；同一个名字释放之后再登记也算），先给它的当前值；一个名字不在了，发 `{"event":"gone","stream":…,"line":…,"seat":…,"reason":…}`，`reason` 只有两个值：`released`（注销、从本机配置里删掉、持有设备退出这条 line 或被吊销、不再对这个用户可见）和 `not_joined`（这台设备退出了这条联网的 line，别的设备上的名字各发一个），不认识的值按 `unknown` 处理（见上面「收到的数据」）。设备退出联网的 line 时，本机自己的名字按 5.0 注销，各发 `released`；流接着跟这条 line，它此后只在本机，本机配置里声明的席位按本机重新出现。别的设备上的席位，本机进程经云端跟（5.10 的 `status.follow`），用的是它为内部用途开的那批云端流：同一个远端席位在本机只开一条，合成 `$sys.seat` 和这种形式的流共用，合计受 5.10 的 32 条（初值）限制。开不出来的远端席位记进 `cloud.remote_follow_dropped`，写 `degraded` 运行记录（`remote_follow_limit`），`batolin doctor` 报出，和合成 `$sys.seat` 开不出来时一样；这种形式先给它一次 `state` 为 `unknown`、其余字段为 `null` 的状态对象，名额空出来时再开，跟上了照常更新。这和给了 `seats` 时到了上限回 `limit_reached` 不同，是有意的：跟整条 line 的调用方要的是一直跟下去，一个席位跟不上不该让整条流失败。别的设备上的来源，云端没有它的状态（`status.report` 只报席位），给一次 `state` 为 `unknown`、其余字段为 `null` 的状态对象，之后只有出现和不在了。离线时：别的设备上的席位各给一次 `unknown`，名字的集合保持离线前缓存里的样子；重新连上、拉到新的快照之后，按新旧集合的差补发 `state` 和 `gone`，再照常跟。所以这种形式的流不因远端的流结束而结束，只在调用方关闭或连接断开时结束。`lost` 之后补发全部名字的当前值，再发一次 `synced`，不补发 `gone`：之前有、这次没补发的名字已经不在了 | 4.7 |
 | `seat.wait` | S、U、O | `seat`；`until`：状态的数组；可选 `timeout_ms`、`after` | 状态对象：其余字段取返回时的当前值，`state` 和 `since` 取满足条件的那一步的（取自历史时可能已经过去）；超时回 `timeout`；`after` 的消息停在送入失败时回 `delivery_failed`，被标为未确认时回 `delivery_unconfirmed`。不带 `timeout_ms` 时一直等到满足或连接断开。等的是别的设备上的席位时，那个席位被释放回 `not_found`，离线回 `offline` | 4.7 |
 | `seat.start`、`seat.stop`、`seat.clear` | O；S 按 4.9 | `seat` | — | 4.8、4.13 |
 | `seat.rebind` | O | `seat`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`） | —，见下面「改绑」 | 4.2 |
@@ -1642,7 +1642,7 @@ sequenceDiagram
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
 | `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；`instance` 里的持有代号必须是云端记的这个席位当前的持有代号；不合格回 `bad_request` |
-| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。一条连接上同时开着的 `status.follow` 最多 64 条（初值），再开回 `limit_reached`。本机进程为合成远端席位的 `$sys.seat.<席位>` 开的流最多占其中 32 条（初值），给调用方显式的 `status.follow`、`seat.wait` 留出名额；超出的远端席位收不到 `$sys.seat` 的变化，写一条 `degraded` 运行记录（`remote_follow_limit`，一直超出时不重复写），`local.status` 的 `cloud.remote_follow_dropped` 列出它们，`batolin doctor` 据此报出。这些是流量控制。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
+| `status.get`、`status.follow` | `line`、`seat` | 别的设备上的席位的状态对象（同样那几个字段），只限这个用户看得到的席位，看不到的回 `not_found`；`follow` 开一条流，先给当前值，之后每次变化一个事件。云端给一条连接的流事件设发送缓冲上限（按条数，初值 256），满了按 4.14 的 `lost` 处理：丢掉积压的，发 `lost`，再补发当前值。一条连接上同时开着的 `status.follow` 最多 64 条（初值），再开回 `limit_reached`。本机进程为内部用途开的流最多占其中 32 条（初值），给调用方显式的 `status.follow`（给了 `seats` 的）、`seat.wait` 留出名额：内部用途是合成远端席位的 `$sys.seat.<席位>`，和 4.14 不给 `seats` 的 `status.follow`（跟整条 line），同一个远端席位只开一条、两种用途共用；超出的远端席位收不到 `$sys.seat` 的变化，跟整条 line 的流里它停在 `unknown`，写一条 `degraded` 运行记录（`remote_follow_limit`，一直超出时不重复写），`local.status` 的 `cloud.remote_follow_dropped` 列出它们，`batolin doctor` 据此报出。这些是流量控制。本机进程给本机的调用方合成远端席位的 `$sys.seat.<席位>` 和 `status.follow`，就用这条流 |
 | `msg.send` | `envelope` | 见下面「中继队列」 |
 | `msg.ack` | `queue`：`{id, seq}` | —。见下面「中继队列」 |
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
