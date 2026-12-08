@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -14,6 +14,7 @@ import {
   Sandbox,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 import { ok } from "./world.ts";
 
@@ -43,7 +44,7 @@ async function rig(
   options: { checkMs?: number; cached?: boolean; seats?: Record<string, unknown>[] } = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(
     join(sb.home, "config.json"),
     JSON.stringify({
@@ -52,7 +53,7 @@ async function rig(
     }),
     { mode: 0o600 },
   );
-  writeFileSync(join(sb.home, "rules/default.json"), JSON.stringify({ version: 1 }), {
+  writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
     mode: 0o600,
   });
   /** null: ps fails. */

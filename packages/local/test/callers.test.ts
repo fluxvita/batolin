@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { RequestError } from "../src/client.ts";
@@ -22,6 +22,7 @@ import {
   Sandbox,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 
 // Caller identification (4.2, 4.14 "callers") and registration (4.14 seat.register,
@@ -83,7 +84,7 @@ async function serveWithFiles(
   extra: Partial<Registry> = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   for (const [path, doc] of Object.entries(files)) {
     writeFileSync(join(sb.home, path), typeof doc === "string" ? doc : JSON.stringify(doc), {
       mode: 0o600,
@@ -875,9 +876,9 @@ describe("wiring with the rules and the local configuration", () => {
   // NamePolicy of the rules store, wired in runLocalProcess).
   it("the local process applies the rules file to registration", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     writeFileSync(
-      join(sb.home, "rules", "default.json"),
+      join(sb.home, "lines", "default", "rules.json"),
       JSON.stringify({
         version: 1,
         names: ["allowed"],

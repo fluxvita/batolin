@@ -6,7 +6,6 @@ import {
   readFileSync,
   realpathSync,
   utimesSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +21,7 @@ import {
 } from "../src/local/rules-store.ts";
 import type { CachedLine } from "../src/local/store/cloud-lines.ts";
 import { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 // The lines taken part in on the cloud go by its rules, from the cache (5.0; !198 for pending):
 // pending until pulled, ok, stale when the latest cannot be read, invalid when none could; the
@@ -31,13 +30,13 @@ import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts"
 function home(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "blrc-")));
   t.after(() => removeTree(dir));
-  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  mkdirSync(join(dir, "lines"), { mode: 0o700 });
   return dir;
 }
 
 /** A rules file that allows anything a seat may publish (the defaults). */
 function writeFile(dir: string, line: string, doc: unknown): void {
-  writeFileSync(join(dir, "rules", `${line}.json`), JSON.stringify(doc), { mode: 0o600 });
+  writeFileSync(join(dir, "lines", line, "rules.json"), JSON.stringify(doc), { mode: 0o600 });
 }
 
 const CLOUD_RULES = {
@@ -184,14 +183,16 @@ test("judged again when the cache changes", (t) => {
 test("other lines: their files; rules.check: the files, drafts included", (t) => {
   const dir = home(t);
   writeFile(dir, "dev", CLOUD_RULES);
-  writeFileSync(join(dir, "rules", "ops.json"), '{"version": 1, "nams": []}', { mode: 0o600 });
+  writeFileSync(join(dir, "lines", "ops", "rules.json"), '{"version": 1, "nams": []}', {
+    mode: 0o600,
+  });
   const s = new RulesStore({ home: dir, adoption: memoryAdoption(), cloud: cache({ ops: {} }) });
   assert.equal(s.state("dev").state, "ok");
-  assert.equal(s.view("dev").file, "rules/dev.json");
+  assert.equal(s.view("dev").file, "lines/dev/rules.json");
   assert.equal(s.publish("dev", w1, "t.x.y").ok, false);
   const problems = s.check().problems;
   assert.ok(
-    problems.some((p) => p.file === "rules/ops.json" && p.severity === "error"),
+    problems.some((p) => p.file === "lines/ops/rules.json" && p.severity === "error"),
     "the draft checked",
   );
   assert.ok(
@@ -203,7 +204,7 @@ test("other lines: their files; rules.check: the files, drafts included", (t) =>
 // Fails if the local process's rules are not given the store's cache of the cloud's lines.
 test("the local process: its rules go by the store's cache", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   let joined: (lines: string[]) => void = () => {};
   const local = inProcessWithStore(t, sb, (store) => {
     joined = (lines) => store.cloudLines.setJoined(lines);
@@ -283,12 +284,12 @@ test("a line on the cloud: its draft never recorded as adopted, no events", (t) 
     existsSync(join(dir, "adopted.json"))
       ? (JSON.parse(readFileSync(join(dir, "adopted.json"), "utf8")).files as string[])
       : [];
-  assert.ok(!adoptedFiles().includes("rules/ops.json"), `adopted: ${adoptedFiles()}`);
+  assert.ok(!adoptedFiles().includes("lines/ops/rules.json"), `adopted: ${adoptedFiles()}`);
   assert.ok(!events.some((e) => e.line === "ops"), JSON.stringify(events));
   // Left: the file is in effect again, and now recorded as adopted.
   delete c.lines["ops"];
   assert.equal(rules.state("ops").state, "ok");
-  assert.ok(adoptedFiles().includes("rules/ops.json"), "adopted once left");
+  assert.ok(adoptedFiles().includes("lines/ops/rules.json"), "adopted once left");
 });
 
 // Fails if a line left goes on by the cloud's rules, instead of its rules file again.
@@ -300,7 +301,7 @@ test("left: the rules file again", (t) => {
   assert.equal(s.state("ops").state, "pending");
   delete c.lines["ops"];
   assert.equal(s.state("ops").state, "ok");
-  assert.equal(s.view("ops").file, "rules/ops.json");
+  assert.equal(s.view("ops").file, "lines/ops/rules.json");
   assert.equal(s.publish("ops", w1, "t.y.z").ok, false, "the file's rules");
 });
 
@@ -395,11 +396,13 @@ test("good_at filled in for a row that has none", (t) => {
 // to compare), or gives one for a line not on the cloud, whose file is in effect.
 test("draftView: the draft of a line on the cloud; null for other lines", (t) => {
   const dir = home(t);
-  writeFileSync(join(dir, "rules", "ops.json"), '{"version": 1, "nope": 1}', { mode: 0o600 });
+  writeFileSync(join(dir, "lines", "ops", "rules.json"), '{"version": 1, "nope": 1}', {
+    mode: 0o600,
+  });
   writeFile(dir, "dev", { version: 1 });
   const s = new RulesStore({ home: dir, adoption: memoryAdoption(), cloud: cache({ ops: {} }) });
   const draft = s.draftView("ops");
-  assert.equal(draft?.file, "rules/ops.json");
+  assert.equal(draft?.file, "lines/ops/rules.json");
   assert.equal(draft?.state, "invalid");
   assert.ok(draft?.problems.some((p) => p.path === "/nope"));
   assert.equal(s.draftView("dev"), null);
@@ -436,7 +439,7 @@ test("devices: a warning on a line only here; none in a draft; the cloud's versi
   const problems = s.check().problems;
   assert.deepEqual(
     problems.filter((p) => p.path === "/devices").map((p) => [p.file, p.severity]),
-    [["rules/dev.json", "warning"]],
+    [["lines/dev/rules.json", "warning"]],
   );
   assert.equal(s.state("ops").state, "ok");
   assert.equal(s.publish("ops", w1, "t.x.y").ok, false, "the cloud's rules apply");

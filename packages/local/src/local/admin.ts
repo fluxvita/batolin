@@ -60,6 +60,11 @@ export interface AdminOptions {
   stop: () => void;
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+  /**
+   * After rules.forget: a line only here that still exists gets its default rules file written
+   * again when it has none (4.15 "撤掉一个 line"). Absent: nothing more.
+   */
+  forgotten?: (line: string) => void;
 }
 
 /** local.status's configured_accounts (4.14) from the adopted config.json, or null. */
@@ -205,6 +210,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
           // The record of adopted files cannot be read (adopted.json): nothing was forgotten.
           throw new ProtocolError("internal", (error as Error).message);
         }
+        o.forgotten?.(line);
         return {};
       },
     ],

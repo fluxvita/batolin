@@ -5,7 +5,7 @@
 // is a real connection that declares itself and reports its lists.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -24,6 +24,7 @@ import {
   inProcessWithStore,
   Sandbox,
   testDeclaration,
+  writeFileSync,
 } from "./helpers.ts";
 
 assertNotRoot();
@@ -47,7 +48,7 @@ async function serve(
   extra: Partial<Pick<Registry, "snapshots" | "envReader">> = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
     mode: 0o600,
   });

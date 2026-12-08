@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
@@ -13,7 +13,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 
 // The local process as localParts makes it, on a cloud that answers in memory: what happens
 // after a hello (5.10 "重连之后的顺序" steps 2 to 4), and when a line is joined while connected
@@ -86,7 +86,7 @@ async function serve(
   o: { declared?: string[]; setup?: (s: Store, device: string) => void },
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(
     join(sb.home, "config.json"),
     JSON.stringify({

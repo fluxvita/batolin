@@ -11,7 +11,6 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +28,7 @@ import {
 } from "../src/cli/hook-check.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { localParts } from "../src/local/process.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -232,7 +231,7 @@ describe("hookChecks: what fixes a missing hook", () => {
 // configuration directory named by the command's own environment.
 it("doctor: a broken installed hook is a warning", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
   const home = tmp(t);
@@ -262,7 +261,7 @@ it("doctor: a broken installed hook is a warning", async (t) => {
 // that is not there, or reports the same directory twice when two entries name it.
 it("doctor: every account config.json lists, each once; one not there, not reported", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const home = tmp(t);
   const own = join(home, ".claude");
   const work = join(home, ".claude-work");

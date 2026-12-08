@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -8,7 +8,14 @@ import { ConnectionLost } from "../src/cloud/connection.ts";
 import { CloudNames } from "../src/cloud/names.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, removeTree, Sandbox, until } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  removeTree,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 
 // Names on the lines taken part in on the cloud (5.0, 5.10 name.register): which this device
 // holds (by the cache, and answers not yet pulled), and registering one; seat.register and
@@ -352,7 +359,7 @@ describe("seat.register and source.register on a line on the cloud", () => {
     } = {},
   ) {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     let store!: Store;
     let names: CloudNames | null = null;
     const local = inProcessWithStore(t, sb, (s) => {

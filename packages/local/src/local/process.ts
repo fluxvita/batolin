@@ -55,6 +55,7 @@ import {
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -87,6 +88,10 @@ export class LocalProcess {
   readonly callers: Callers;
   /** The rules; null for in-process test instances that do not load them. */
   readonly rules: RulesStore | null;
+  /** Writes the default rules file of lines that appear (4.15); null without the rules. */
+  readonly defaultRules: DefaultRules | null;
+  /** The local configuration (declared seats), for whether a line exists. */
+  private readonly extraConfig: ConfigStore | null;
   /** Publishing and subscribing; null without a store. */
   readonly messages: Messages | null;
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
@@ -136,6 +141,21 @@ export class LocalProcess {
     this.log = log;
     this.store = store;
     this.rules = extra.rules ?? null;
+    this.extraConfig = extra.config ?? null;
+    const rulesStore = this.rules;
+    this.defaultRules =
+      rulesStore === null || store === null
+        ? null
+        : new DefaultRules({
+            home: paths.home,
+            adoption: rulesStore.adoption,
+            // Decided from the recorded joins (the store's, read before anything is generated).
+            isJoined: (line) => store.cloudLines.isJoined(line),
+            refresh: (line) => void rulesStore.view(line),
+            written: (line) => rulesStore.invalidate(line),
+            record: (event) => store.appendEvent(event),
+            log: (line) => log.write(line),
+          });
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
@@ -397,6 +417,28 @@ export class LocalProcess {
         remote.notices.reconcile();
       }
     }
+    // 4.15 "默认规则文件": a line that appears gets its default rules file (once it has none and
+    // never had an adopted one; tried again at the next appearance when it could not be written).
+    const defaults = this.defaultRules;
+    if (defaults !== null && store !== null) {
+      // What a stop between writing and putting in place left behind.
+      sweepTemporaryFiles(paths.home);
+      store.identities.onSeatChange((line) => defaults.appeared(line));
+      store.identities.onSourceAdded((line) => defaults.appeared(line));
+      const declaredLines = () =>
+        new Set((extra.config?.view().config?.seats ?? []).map((d) => d.line));
+      // The local configuration adopted (declared seats), and at startup every line there is.
+      extra.planned?.on(() => {
+        for (const line of declaredLines()) defaults.appeared(line);
+      });
+      for (const line of new Set([
+        ...declaredLines(),
+        ...store.identities.seatLines(),
+        ...store.identities.sourceLines(),
+      ])) {
+        defaults.appeared(line);
+      }
+    }
     extra.planned?.on(() => {
       status?.launcherPlanned();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
@@ -556,6 +598,10 @@ export class LocalProcess {
             }),
             stop: () => void this.shutdown(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+            // 4.15: forgotten, a line here that still exists gets its default rules file again.
+            forgotten: (line) => {
+              if (this.lineExists(line)) this.defaultRules?.appeared(line);
+            },
           }),
           // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
           // without a cloud link, not_found.
@@ -774,6 +820,24 @@ export class LocalProcess {
       read: this.envReader,
       sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
     });
+  }
+
+  /**
+   * Whether a line exists here (4.15): a declared seat, a registered seat or source, or its
+   * directory under lines/.
+   */
+  private lineExists(line: string): boolean {
+    const store = this.store;
+    if (store === null) return false;
+    const config = this.extraConfig?.view().config ?? null;
+    if (config?.seats.some((d) => d.line === line)) return true;
+    if (store.identities.seatsOf(line).length > 0) return true;
+    if (store.identities.sourcesOf(line).length > 0) return true;
+    try {
+      return lstatSync(join(this.paths.home, LINES_DIR, line)).isDirectory();
+    } catch {
+      return false;
+    }
   }
 
   stop(): void {

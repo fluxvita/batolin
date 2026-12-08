@@ -4,7 +4,7 @@
 // the changes here; a source is connected while a connection uses its credential.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -13,7 +13,14 @@ import { followPrinter, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 import { GH, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -209,7 +216,7 @@ describe("the launcher's account", () => {
   // and in seat show, with its parameters.
   it("is shown with its parameters in status and seat show", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     const seat = {
       line: "default",
       name: "dev",

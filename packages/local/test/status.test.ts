@@ -1278,7 +1278,7 @@ describe("the clock of turn starts (4.14)", () => {
     const fixed = Date.parse("2031-01-01T00:00:00.000Z");
     const at = new Date(fixed).toISOString();
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     const local = inProcessWithStore(t, sb, (store) => ({
       ...fileParts(openFileStores(sb.home, store, () => {})),
       states: new States({ store, declarations: new AdapterDeclarations(), now: () => fixed }),

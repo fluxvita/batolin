@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
@@ -9,7 +9,14 @@ import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { type Store, storeFaults } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox, until } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 import { code, ok } from "./world.ts";
 
 // msg.publish on a line on the cloud, as localParts wires it (5.3 "谁决定一条消息投给谁", 5.10
@@ -22,7 +29,7 @@ const OTHER = "B".repeat(43);
 
 async function serve(t: TestContext, answer: () => Record<string, unknown>) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
     mode: 0o600,
   });

@@ -25,13 +25,14 @@ import {
   submitProposal,
 } from "./cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
+import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CachedLine } from "./store/cloud-lines.ts";
 
 /** The longest rules text submitted (4.14, 5.10: 256 KiB, initial value). */
 export const RULES_TEXT_MAX_BYTES = 256 * 1024;
 
 export interface RulesDraftOptions {
-  /** The checked data directory (cloud.json, the device key, rules/). */
+  /** The checked data directory (cloud.json, the device key, lines/). */
   home: string;
   /** The control channel; null when this local process has no cloud link. */
   channel: ProposalChannel | null;
@@ -86,11 +87,12 @@ function readDraft(path: string, where: string): string {
   }
 }
 
-/** The rules directory, made if missing (the data directory itself is checked). */
-function rulesDir(home: string): string {
-  const dir = join(home, "rules");
-  if (!checkOwnDir(dir)) mkdirSync(dir, { mode: 0o700 });
-  return dir;
+/** The line's directory `lines/<line>/`, made if missing (the data directory itself is checked). */
+function rulesDir(home: string, line: string): string {
+  for (const dir of [join(home, LINES_DIR), join(home, LINES_DIR, line)]) {
+    if (!checkOwnDir(dir)) mkdirSync(dir, { mode: 0o700 });
+  }
+  return join(home, LINES_DIR, line);
 }
 
 export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandler][] {
@@ -129,8 +131,8 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
           );
         }
         const text = `${JSON.stringify(JSON.parse(cached.rulesText), null, 2)}\n`;
-        const dir = rulesDir(o.home);
-        const name = `${line}.json`;
+        const dir = rulesDir(o.home, line);
+        const name = "rules.json";
         // The draft there is kept, one generation (a .bak there before is replaced).
         const before = readOwnFile(join(dir, name));
         let backup: string | null = null;
@@ -159,7 +161,7 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
             `the draft of ${line} has no base rules version: run batolin rules pull ${line} first`,
           );
         }
-        const where = `rules/${line}.json`;
+        const where = rulesFileOf(line);
         const text = readDraft(join(o.home, where), where);
         // 4.15 on the file alone: cross-file conflicts are this device's own business.
         const checked = validateRules(text, line, where);

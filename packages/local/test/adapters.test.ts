@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -22,6 +22,7 @@ import {
   Sandbox,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 import { code, ok } from "./world.ts";
 
@@ -66,10 +67,10 @@ async function serve(
       request: async () => ({ id: "1", ok: true, result: {} }),
       skew: () => null,
     }) as unknown as Link;
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
   writeFileSync(
-    join(sb.home, "rules/default.json"),
+    join(sb.home, "lines/default/rules.json"),
     JSON.stringify({ version: 1, sources: { gh: { publish: ["t.gh.>"] } } }),
     {
       mode: 0o600,

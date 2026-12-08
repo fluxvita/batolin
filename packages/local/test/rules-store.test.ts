@@ -15,7 +15,6 @@ import {
   symlinkSync,
   unlinkSync,
   utimesSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,12 +26,12 @@ import {
   memoryAdoption,
   RulesStore,
 } from "../src/local/rules-store.ts";
-import { removeTree } from "./helpers.ts";
+import { removeTree, writeFileSync } from "./helpers.ts";
 
 function home(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "br-")));
   chmodSync(dir, 0o700);
-  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  mkdirSync(join(dir, "lines"), { mode: 0o700 });
   t.after(() => removeTree(dir));
   return dir;
 }
@@ -45,7 +44,7 @@ const tick = () => {
 
 /** Writes a rules file and makes sure its identity changes even within the same second. */
 function write(dir: string, line: string, doc: unknown): void {
-  const path = join(dir, "rules", `${line}.json`);
+  const path = join(dir, "lines", line, "rules.json");
   writeFileSync(path, typeof doc === "string" ? doc : JSON.stringify(doc));
   const t = new Date(clock);
   utimesSync(path, t, t);
@@ -76,7 +75,7 @@ test("a valid file is adopted and recorded; broken while running, the last valid
   assert.deepEqual(s.state("default"), { state: "ok", since: adoptedAt });
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "adopted.json"), "utf8")), {
     version: 1,
-    files: ["rules/default.json"],
+    files: ["lines/default/rules.json"],
   });
   assert.equal(s.policy.nameAllowed("default", "dev"), true);
   assert.equal(s.policy.nameAllowed("default", "qa"), false);
@@ -105,7 +104,10 @@ test("invalid at startup: the line refuses everything, and says so", (t) => {
   assert.equal(v.rules, null);
   const pub = s.publish("default", { kind: "seat", name: "a" }, "seat.b");
   assert.equal(pub.ok, false);
-  assert.match(!pub.ok ? pub.reason : "", /rules\/default\.json is invalid \(\/nams: unknown key/);
+  assert.match(
+    !pub.ok ? pub.reason : "",
+    /lines\/default\/rules\.json is invalid \(\/nams: unknown key/,
+  );
   assert.equal(s.subscribe("default", "a", "t.x.y").ok, false);
   assert.equal(s.policy.nameAllowed("default", "a"), false);
   assert.equal(s.policy.sourceListed("default", "gh"), false);
@@ -120,7 +122,7 @@ test("an adopted file that disappears: stale while running, invalid after a rest
   const s = store(dir, { directory: () => seats });
   write(dir, "default", VALID);
   assert.equal(s.state("default").state, "ok");
-  unlinkSync(join(dir, "rules", "default.json"));
+  unlinkSync(join(dir, "lines", "default", "rules.json"));
   assert.equal(s.state("default").state, "stale");
   const restarted = store(dir, { directory: () => seats });
   assert.equal(restarted.state("default").state, "invalid");
@@ -129,10 +131,13 @@ test("an adopted file that disappears: stale while running, invalid after a rest
   assert.equal(restarted.state("default").state, "ok");
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "adopted.json"), "utf8")).files, []);
 
-  // A line without seats: deleting its rules file retires it.
+  // A line without seats: deleting its directory retires it (4.15); deleting only its rules
+  // file is an adopted file gone.
   write(dir, "spare", VALID);
   assert.equal(restarted.state("spare").state, "ok");
-  unlinkSync(join(dir, "rules", "spare.json"));
+  unlinkSync(join(dir, "lines", "spare", "rules.json"));
+  assert.equal(restarted.state("spare").state, "stale", "the file alone gone: not retired");
+  rmSync(join(dir, "lines", "spare"), { recursive: true });
   assert.equal(restarted.state("spare").state, "ok");
   assert.equal(store(dir).state("spare").state, "ok", "and stays retired after a restart");
 });
@@ -143,9 +148,9 @@ test("a file replaced by rename (as editors save) is picked up; an unchanged one
   write(dir, "default", VALID);
   const first = s.view("default");
   assert.equal(s.view("default"), first, "cached while the file is unchanged");
-  const tmp = join(dir, "rules", "default.json.swp");
+  const tmp = join(dir, "lines", "default", "rules.json.swp");
   writeFileSync(tmp, JSON.stringify({ version: 1, names: ["qa"] }));
-  renameSync(tmp, join(dir, "rules", "default.json"));
+  renameSync(tmp, join(dir, "lines", "default", "rules.json"));
   assert.notEqual(s.view("default"), first);
   assert.equal(s.policy.nameAllowed("default", "qa"), true);
 });
@@ -153,25 +158,31 @@ test("a file replaced by rename (as editors save) is picked up; an unchanged one
 test("unsafe files count as invalid: a symbolic link, a second hard link, an unsafe rules directory", (t) => {
   const dir = home(t);
   const outside = home(t);
-  const target = join(outside, "rules", "x.json");
+  const target = join(outside, "lines", "x", "rules.json");
   writeFileSync(target, JSON.stringify({ version: 1 }));
-  symlinkSync(target, join(dir, "rules", "default.json"));
+  mkdirSync(join(dir, "lines", "default"), { recursive: true, mode: 0o700 });
+  symlinkSync(target, join(dir, "lines", "default", "rules.json"));
   assert.equal(store(dir).state("default").state, "invalid");
-  unlinkSync(join(dir, "rules", "default.json"));
-  linkSync(target, join(dir, "rules", "default.json"));
+  unlinkSync(join(dir, "lines", "default", "rules.json"));
+  linkSync(target, join(dir, "lines", "default", "rules.json"));
   assert.equal(store(dir).state("default").state, "invalid");
-  unlinkSync(join(dir, "rules", "default.json"));
+  unlinkSync(join(dir, "lines", "default", "rules.json"));
 
   write(dir, "default", { version: 1 });
-  chmodSync(join(dir, "rules"), 0o770);
-  const v = store(dir).view("default");
-  assert.equal(v.state, "invalid");
-  assert.match(v.problems[0]?.message ?? "", /writable by group or other/);
-  chmodSync(join(dir, "rules"), 0o700);
+  for (const unsafe of [join(dir, "lines"), join(dir, "lines", "default")]) {
+    chmodSync(unsafe, 0o770);
+    const v = store(dir).view("default");
+    assert.equal(v.state, "invalid", unsafe);
+    assert.match(v.problems[0]?.message ?? "", /writable by group or other/);
+    chmodSync(unsafe, 0o700);
+  }
 
-  rmSync(join(dir, "rules"), { recursive: true });
-  symlinkSync(join(outside, "rules"), join(dir, "rules"));
-  assert.equal(store(dir).state("x").state, "invalid", "the rules directory is a link");
+  // The line's directory a link, then lines/ itself.
+  symlinkSync(join(outside, "lines", "x"), join(dir, "lines", "x"));
+  assert.equal(store(dir).state("x").state, "invalid", "the line's directory is a link");
+  rmSync(join(dir, "lines"), { recursive: true });
+  symlinkSync(join(outside, "lines"), join(dir, "lines"));
+  assert.equal(store(dir).state("x").state, "invalid", "lines/ is a link");
 });
 
 test("a source conflicting with a declared seat: shelved, and adopted again once the conflict is gone", (t) => {
@@ -228,7 +239,7 @@ test("the adoption record: unreadable means every file counts as adopted (fail c
   const dir = home(t);
   writeFileSync(join(dir, "adopted.json"), "{not json");
   const record = adoptionFile(dir);
-  assert.equal(record.wasAdopted("rules/default.json"), true);
+  assert.equal(record.wasAdopted("lines/default/rules.json"), true);
   const s = new RulesStore({
     home: dir,
     adoption: record,
@@ -246,15 +257,17 @@ test("rules check lists every rules file, and names stray files", (t) => {
   const dir = home(t);
   write(dir, "default", { version: 1, star: { hub: "boss" }, names: ["dev"] });
   write(dir, "ops", BROKEN);
-  writeFileSync(join(dir, "rules", "Not A Line.json"), "{}");
-  writeFileSync(join(dir, "rules", ".editor.swp"), "x");
+  writeFileSync(join(dir, "lines", "Not A Line", "rules.json"), "{}");
+  writeFileSync(join(dir, "lines", ".editor.swp"), "x");
+  writeFileSync(join(dir, "lines", "notes.txt"), "x");
   const s = store(dir);
   const c = s.check();
   assert.equal(c.ok, false);
   const summary = c.problems.map((p) => `${p.severity} ${p.file} ${p.path}`).sort();
-  assert.ok(summary.includes("warning rules/default.json /star/hub"));
-  assert.ok(summary.includes("error rules/ops.json /nams"));
-  assert.ok(summary.includes("warning rules/Not A Line.json "));
+  assert.ok(summary.includes("warning lines/default/rules.json /star/hub"));
+  assert.ok(summary.includes("error lines/ops/rules.json /nams"));
+  assert.ok(summary.includes("warning lines/Not A Line "), "a directory not named as a line");
+  assert.ok(summary.includes("warning lines/notes.txt "), "a file directly in lines/");
   assert.ok(!summary.some((x) => x.includes(".editor.swp")), "hidden files are left alone");
   assert.deepEqual(s.lines(), ["default", "ops"]);
 });
@@ -268,7 +281,7 @@ test("a valid file is adopted at startup even if its line is never asked about; 
   });
   const s = store(dir, { directory: () => seats });
   // Nobody has used the line yet; the file is deleted.
-  unlinkSync(join(dir, "rules", "default.json"));
+  unlinkSync(join(dir, "lines", "default", "rules.json"));
   const pub = s.publish("default", { kind: "seat", name: "dev" }, "t.a.x");
   assert.equal(pub.ok, false, "the deny is not lost");
   assert.equal(s.state("default").state, "stale");
@@ -290,9 +303,9 @@ test("a file written after startup is adopted on the next question about any lin
   write(dir, "ops", { version: 1, seats: [{ match: ["dev"], publish: { deny: ["t.a.>"] } }] });
   s.view("default"); // a question about another line
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "adopted.json"), "utf8")).files, [
-    "rules/ops.json",
+    "lines/ops/rules.json",
   ]);
-  unlinkSync(join(dir, "rules", "ops.json"));
+  unlinkSync(join(dir, "lines", "ops", "rules.json"));
   assert.equal(s.publish("ops", { kind: "seat", name: "dev" }, "t.a.x").ok, false);
 });
 

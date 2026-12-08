@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
@@ -10,7 +10,7 @@ import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS } from "../src/local/usage.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
-import { assertNotRoot, testDeclaration, until } from "./helpers.ts";
+import { assertNotRoot, testDeclaration, until, writeFileSync } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 
 assertNotRoot();

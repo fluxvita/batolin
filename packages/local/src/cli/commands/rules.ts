@@ -71,7 +71,7 @@ export const rulesForget: Command = {
     const line = one(positionals, "line");
     const client = await ctx.connect();
     const r = await client.request("rules.forget", { line });
-    ctx.emit(r, () => `forgot that rules/${line}.json was adopted`);
+    ctx.emit(r, () => `forgot that lines/${line}/rules.json was adopted`);
     return EXIT.ok;
   },
 };
@@ -89,7 +89,7 @@ export const rulesPull: Command = {
     };
     ctx.emit(r, () =>
       [
-        `wrote the cloud's rules of ${line} into rules/${line}.json (rules version ${r.rules_version})`,
+        `wrote the cloud's rules of ${line} into lines/${line}/rules.json (rules version ${r.rules_version})`,
         ...(r.backup === null
           ? []
           : [`the draft there before is in ${r.backup} (an earlier one there is replaced)`]),

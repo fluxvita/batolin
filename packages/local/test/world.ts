@@ -2,15 +2,15 @@
 // messaging tests (messages, queries).
 
 import assert from "node:assert/strict";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, type RawConn, Sandbox, writeFileSync } from "./helpers.ts";
 
-const RULES = "rules/default.json";
+const RULES = "lines/default/rules.json";
 
 /** A local process wired to its rules file, with seats and sources to connect as. */
 export async function world(
@@ -19,7 +19,7 @@ export async function world(
   extra: Partial<Registry> = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   let generation = 0;
   const writeRules = (doc: Record<string, unknown>) => {
     const path = join(sb.home, RULES);

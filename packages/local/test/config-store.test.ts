@@ -10,10 +10,10 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,12 +23,12 @@ import { ConfigStore } from "../src/local/config-store.ts";
 import { openFileStores } from "../src/local/process.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "../src/local/rules-store.ts";
 import { Store } from "../src/local/store/store.ts";
-import { removeTree } from "./helpers.ts";
+import { removeTree, writeFileSync } from "./helpers.ts";
 
 function home(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bc-")));
   chmodSync(dir, 0o700);
-  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  mkdirSync(join(dir, "lines"), { mode: 0o700 });
   t.after(() => removeTree(dir));
   return dir;
 }
@@ -51,7 +51,7 @@ function writeConfig(dir: string, doc: unknown): void {
 }
 
 function writeRules(dir: string, line: string, doc: unknown): void {
-  const path = join(dir, "rules", `${line}.json`);
+  const path = join(dir, "lines", line, "rules.json");
   writeFileSync(path, JSON.stringify(doc));
   touch(path);
 }
@@ -99,7 +99,7 @@ test("a valid file is adopted and recorded in the shared record; broken while ru
   rules.view("default");
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "adopted.json"), "utf8")).files, [
     "config.json",
-    "rules/default.json",
+    "lines/default/rules.json",
   ]);
   const adoptedAt = now().toISOString();
   const r1 = config.declared().revision;
@@ -174,12 +174,12 @@ const DECLARES_GH = { version: 1, seats: [seat("dev"), seat("gh")] };
 function bothChanged(t: TestContext, configAt: number, rulesAt: number) {
   const dir = home(t);
   writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev")] }, 1_000);
-  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), { version: 1 }, 1_000);
   const stores = wire(dir);
   assert.equal(stores.config.view().state, "ok");
   assert.equal(stores.rules.state("default").state, "ok");
   writeAt(join(dir, "config.json"), DECLARES_GH, configAt);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, rulesAt);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, rulesAt);
   return stores;
 }
 
@@ -217,18 +217,18 @@ test("both files changed at the same time: the rules file is the one not adopted
 test("a configuration set aside is adopted once the rules stop conflicting, even if nobody asked the rules", (t) => {
   const dir = home(t);
   writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev")] }, 1_000);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, 1_000);
   const { config } = wire(dir);
   writeAt(join(dir, "config.json"), DECLARES_GH, 3_000);
   assert.equal(config.view().state, "stale");
-  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 4_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), { version: 1 }, 4_000);
   assert.equal(config.view().state, "ok", "judged again because the rules file changed");
   assert.equal(config.declared().isDeclared("default", "gh"), true);
 });
 
 test("at startup the configuration is judged without the cross-file check, even with the rules passed in", (t) => {
   const dir = home(t);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, 1_000);
   writeAt(join(dir, "config.json"), DECLARES_GH, 2_000); // later, but at startup it does not lose
   const adoption = adoptionFile(dir);
   const rulesPeer = {
@@ -252,7 +252,7 @@ test("at startup the configuration is judged without the cross-file check, even 
 
 test("the startup decision stands once the rules are connected, even when the configuration is the later file", (t) => {
   const dir = home(t);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, 1_000);
   writeAt(join(dir, "config.json"), DECLARES_GH, 2_000);
   const { config, rules } = wire(dir);
   assert.equal(rules.state("default").state, "invalid");
@@ -262,7 +262,7 @@ test("the startup decision stands once the rules are connected, even when the co
 
 test("cross-file while running: a conflict on another line does not count", (t) => {
   const dir = home(t);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, 1_000);
   writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev")] }, 1_000);
   const { config, rules } = wire(dir);
   assert.equal(rules.state("default").state, "ok");
@@ -275,7 +275,7 @@ test("cross-file while running: a conflict on another line does not count", (t) 
 // configuration's without a line.
 
 const CONFIG = "config.json";
-const RULES = "rules/default.json";
+const RULES = "lines/default/rules.json";
 const byFile = (events: FilesEvent[]) => [...events].sort((x, y) => x.file.localeCompare(y.file));
 
 // Fails if startup adoption is not reported, a line is put on config.json's events, or an
@@ -320,13 +320,13 @@ test("files: invalid at startup is invalid; no file at all reports nothing", (t)
 test("files: a version set aside over a cross-file conflict is a conflict", (t) => {
   const dir = home(t);
   writeAt(join(dir, "config.json"), { version: 1, seats: [seat("dev")] }, 1_000);
-  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 1_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), { version: 1 }, 1_000);
   const events: FilesEvent[] = [];
   const { config, rules } = wire(dir, events);
   rules.view("default");
   events.length = 0;
   writeAt(join(dir, "config.json"), DECLARES_GH, 3_000);
-  writeAt(join(dir, "rules", "default.json"), SOURCE, 2_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), SOURCE, 2_000);
   rules.view("default");
   config.view();
   // In either order: judging one file consults the other.
@@ -335,7 +335,7 @@ test("files: a version set aside over a cross-file conflict is a conflict", (t) 
     { file: RULES, line: "default", reason: "adopted" },
   ]);
   events.length = 0;
-  writeAt(join(dir, "rules", "default.json"), { version: 1 }, 4_000);
+  writeAt(join(dir, "lines", "default", "rules.json"), { version: 1 }, 4_000);
   config.view();
   rules.view("default");
   assert.deepEqual(byFile(events), [
@@ -344,9 +344,9 @@ test("files: a version set aside over a cross-file conflict is a conflict", (t) 
   ]);
 });
 
-// Fails if retiring a line (deleting its rules file, no seats) or rules.forget is not
+// Fails if retiring a line (deleting its directory, no seats) or rules.forget is not
 // reported, or forgetting a line that was never adopted is.
-test("files: a line retired by deleting its rules file, and rules.forget, are forgotten", (t) => {
+test("files: a line retired by deleting its directory, and rules.forget, are forgotten", (t) => {
   const dir = home(t);
   writeRules(dir, "ops", { version: 1 });
   writeRules(dir, "qa", { version: 1, extra: 1 });
@@ -354,10 +354,10 @@ test("files: a line retired by deleting its rules file, and rules.forget, are fo
   rules.view("ops");
   rules.view("qa");
   events.length = 0;
-  unlinkSync(join(dir, "rules", "ops.json"));
+  rmSync(join(dir, "lines", "ops"), { recursive: true });
   rules.view("ops");
   rules.view("ops");
-  assert.deepEqual(events, [{ file: "rules/ops.json", line: "ops", reason: "forgotten" }]);
+  assert.deepEqual(events, [{ file: "lines/ops/rules.json", line: "ops", reason: "forgotten" }]);
   events.length = 0;
   rules.forget("qa");
   assert.deepEqual(events, [], "qa was never adopted");
@@ -365,7 +365,7 @@ test("files: a line retired by deleting its rules file, and rules.forget, are fo
   rules.view("qa");
   events.length = 0;
   rules.forget("qa");
-  assert.deepEqual(events, [{ file: "rules/qa.json", line: "qa", reason: "forgotten" }]);
+  assert.deepEqual(events, [{ file: "lines/qa/rules.json", line: "qa", reason: "forgotten" }]);
 });
 
 // Fails if the local process's wiring does not write these events into the run log, or writes

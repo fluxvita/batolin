@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
@@ -10,7 +10,7 @@ import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
 // The status reporter as the local process wires it (localParts and the Status of LocalProcess,
@@ -24,7 +24,7 @@ const ORIGIN = "https://cloud.example.test";
 // not go on the cloud link with 5.10's fields.
 it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
     mode: 0o600,
   });
@@ -173,7 +173,7 @@ it("the reporter failing: followers and waiters as before", async (t) => {
 // the seat is made, the pull comes after), is never reported to the cloud.
 it("localParts: a seat first held here after a pull is reported then", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
     mode: 0o600,
   });
