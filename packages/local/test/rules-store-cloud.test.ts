@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { EMPTY_DIRECTORY } from "@batolin/protocol/rules.ts";
+import { EMPTY_DIRECTORY } from "@fluxvita/batolin-protocol/rules.ts";
 import { ConfigStore } from "../src/local/config-store.ts";
 import { localParts } from "../src/local/process.ts";
 import {

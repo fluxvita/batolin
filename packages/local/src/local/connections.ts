@@ -1,7 +1,12 @@
 import { createServer, type Server, type Socket } from "node:net";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES, parseFrame } from "@batolin/protocol/frame.ts";
-import { LIMITS, PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import {
+  encodeFrame,
+  FrameDecoder,
+  MAX_FRAME_BYTES,
+  parseFrame,
+} from "@fluxvita/batolin-protocol/frame.ts";
+import { LIMITS, PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import {
   type Caller,
   errorReply,
@@ -10,7 +15,7 @@ import {
   parseRequest,
   type Request,
   streamEvent,
-} from "@batolin/protocol/wire.ts";
+} from "@fluxvita/batolin-protocol/wire.ts";
 import type { LocalLog } from "../log.ts";
 import { type Hello, parseHello } from "../protocol/hello.ts";
 

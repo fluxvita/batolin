@@ -1,6 +1,6 @@
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type CloudNames, NameLocks } from "../cloud/names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {

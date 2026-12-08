@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { ProtocolError } from "@batolin/protocol/errors.ts";
+import type { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   CLOUD_FILE,
   type CloudFile,

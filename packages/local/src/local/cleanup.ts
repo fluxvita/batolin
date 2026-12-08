@@ -12,7 +12,7 @@
 //   removed once it is not among the newest history_messages (initial 200) of its subject, or
 //   older than history_days (initial 14); its deliveries go with it.
 
-import type { DeliveryMode } from "@batolin/protocol/rules.ts";
+import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import type { Store } from "./store/store.ts";

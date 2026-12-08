@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
+import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { main } from "../src/cli/main.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";

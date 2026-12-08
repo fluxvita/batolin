@@ -13,7 +13,7 @@
 // Times are Unix seconds from the device's clock: a clock off by more than 60 s is refused by
 // the cloud, whose reply carries server_time (token-client.ts reports the difference).
 
-import { accessTokenHash, canonicalUrl } from "@batolin/protocol/dpop.ts";
+import { accessTokenHash, canonicalUrl } from "@fluxvita/batolin-protocol/dpop.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { newJti, publicJwk, signEs256 } from "./jws.ts";
 

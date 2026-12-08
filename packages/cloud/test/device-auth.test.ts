@@ -9,7 +9,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
 import { AdmissionList } from "../src/admission.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ulid } from "@batolin/local/src/ulid.ts";
+import { ulid } from "@fluxvita/batolin/src/ulid.ts";
 import { ControlError } from "../src/control/errors.ts";
 import type { ControlPlane, ControlView } from "../src/control/plane.ts";
 import type { DeliverPayload, Downlink, QueueEvent } from "../src/relay/relay.ts";

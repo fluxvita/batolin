@@ -1,8 +1,8 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
-import type { SeatDirectory } from "@batolin/protocol/rules.ts";
+import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
+import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { CloudInbox } from "../cloud/inbox.ts";

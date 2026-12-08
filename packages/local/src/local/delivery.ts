@@ -7,10 +7,10 @@
 // it is reserved in memory, so it cannot be taken twice, and it goes back to the queue if the
 // connection is gone first. Nothing is ever handed over twice (4.6: no automatic redelivery).
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { LIMITS } from "@batolin/protocol/limits.ts";
-import { isName } from "@batolin/protocol/names.ts";
-import { type DeliveryMode, type LimitName, MODES } from "@batolin/protocol/rules.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";

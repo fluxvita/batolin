@@ -1,5 +1,5 @@
 {
-  "name": "@batolin/cloud",
+  "name": "@fluxvita/batolin-cloud",
   "version": "0.0.0",
   "private": true,
   "description": "The cloud process of batolin: control plane, relay and entry",
@@ -23,8 +23,8 @@
     "test": "node --test --test-concurrency=4 --test-timeout=30000 --test-force-exit 'test/**/*.test.ts'"
   },
   "dependencies": {
-    "@batolin/local": "workspace:*",
-    "@batolin/protocol": "workspace:*",
+    "@fluxvita/batolin": "workspace:*",
+    "@fluxvita/batolin-protocol": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
     "jose": "6.2.19",
     "oauth4webapi": "3.8.9",

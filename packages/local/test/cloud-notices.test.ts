@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { NoticeKeeper, parseNotice } from "../src/cloud/notices.ts";
 import { NOTICE_RETENTION_MS, type Notice } from "../src/local/store/cloud-notices.ts";
 import { Store } from "../src/local/store/store.ts";

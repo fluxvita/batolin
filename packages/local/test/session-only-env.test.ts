@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { clearSessionOnly } from "../src/env.ts";

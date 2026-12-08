@@ -12,7 +12,7 @@
 
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import type { Problem } from "@batolin/protocol/rules.ts";
+import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { readOwnFile } from "../files.ts";
 import { type Config, defaultConfig, validateConfig } from "../protocol/config.ts";
 import {
@@ -25,7 +25,7 @@ import {
 
 const FILE = "config.json";
 
-/** The declared-seat part of the SeatDirectory (rules.ts in @batolin/protocol). */
+/** The declared-seat part of the SeatDirectory (rules.ts in @fluxvita/batolin-protocol). */
 export interface DeclaredPart {
   state: "ok" | "invalid";
   /** Changes whenever the declared seats in effect, or the state, change. In memory. */

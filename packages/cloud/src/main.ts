@@ -4,8 +4,8 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkHome } from "@batolin/local/src/home.ts";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { checkHome } from "@fluxvita/batolin/src/home.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { type Cloud, startCloud } from "./cloud.ts";
 import { type CloudConfig, parseConfig, providerSecrets } from "./config.ts";
 import { CONTROL_MIGRATIONS } from "./storage.ts";

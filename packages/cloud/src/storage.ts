@@ -1,11 +1,11 @@
 // The cloud's two databases (decision 0009): `control.db` for the control plane, `relay.db` for
 // the relay, each with its own migrations by PRAGMA user_version, opened as the local store is
-// (`@batolin/local` sqlite.ts: files checked, settings read back, a database newer than this code
+// (`@fluxvita/batolin` sqlite.ts: files checked, settings read back, a database newer than this code
 // refused).
 
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;

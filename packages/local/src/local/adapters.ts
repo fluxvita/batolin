@@ -9,9 +9,9 @@
 // what was handed to it and has not finished becomes unconfirmed before anything else happens to
 // the seat (4.14 "未确认"), and the launcher is told.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { isName } from "@batolin/protocol/names.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import type { Config } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";

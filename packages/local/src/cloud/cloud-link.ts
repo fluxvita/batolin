@@ -12,7 +12,7 @@
 import { lstatSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { isErrorCode, ProtocolError } from "@batolin/protocol/errors.ts";
+import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   DEVICE_KEY_FILE,
   type DeviceKey,

@@ -17,7 +17,7 @@
 // - A static subscription (from the rules, as the control plane marks it) is not changed by a
 //   queued or answered change: it is the rules'.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type {
   CachedSubscription,
   CloudLines,

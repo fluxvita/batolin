@@ -18,10 +18,10 @@ import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ErrorBody } from "@batolin/protocol/errors.ts";
-import { encodeFrame, FrameDecoder, parseFrame } from "@batolin/protocol/frame.ts";
-import { LIMITS, type Limits, PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import type { ErrorBody } from "@fluxvita/batolin-protocol/errors.ts";
+import { encodeFrame, FrameDecoder, parseFrame } from "@fluxvita/batolin-protocol/frame.ts";
+import { LIMITS, type Limits, PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { withoutSessionVariables } from "./env.ts";
 import { checkOwnSocket, createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
 import {

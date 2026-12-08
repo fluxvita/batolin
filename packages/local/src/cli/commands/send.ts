@@ -2,7 +2,7 @@
 // standard input to seat.<seat>. 4.6 fixes this form (the body from standard input, so the
 // shell expands nothing in it); a session runs it from the reply line of a message block.
 
-import { MODES } from "@batolin/protocol/rules.ts";
+import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Command, UsageError } from "../command.ts";
 
 interface Delivery {

@@ -27,7 +27,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
-import { LIMITS } from "@batolin/protocol/limits.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 
 /** RFC 6455 1.3: appended to the key for Sec-WebSocket-Accept. */
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";

@@ -9,17 +9,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import type { CommandContext } from "@batolin/local/src/cli/command.ts";
-import { deviceJoinCommand } from "@batolin/local/src/cli/commands/device-join.ts";
-import type { Client } from "@batolin/local/src/client.ts";
-import { cloudAddress } from "@batolin/local/src/cloud/address.ts";
-import { CloudLink, realLink } from "@batolin/local/src/cloud/cloud-link.ts";
+import type { CommandContext } from "@fluxvita/batolin/src/cli/command.ts";
+import { deviceJoinCommand } from "@fluxvita/batolin/src/cli/commands/device-join.ts";
+import type { Client } from "@fluxvita/batolin/src/client.ts";
+import { cloudAddress } from "@fluxvita/batolin/src/cloud/address.ts";
+import { CloudLink, realLink } from "@fluxvita/batolin/src/cloud/cloud-link.ts";
 import {
   checkCode as deviceCheckCode,
   joinCloud,
   type Pending,
-} from "@batolin/local/src/cloud/join.ts";
-import { prepareHome } from "@batolin/local/src/home.ts";
+} from "@fluxvita/batolin/src/cloud/join.ts";
+import { prepareHome } from "@fluxvita/batolin/src/home.ts";
 import { checkCode } from "../src/device/register.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { confirm, get, ORIGIN, rig } from "./proposal-rig.ts";

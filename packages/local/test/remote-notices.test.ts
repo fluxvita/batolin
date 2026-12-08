@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { RemoteFollows, type RemoteListener } from "../src/cloud/remote-follow.ts";
 import {
   type LineSubscription,

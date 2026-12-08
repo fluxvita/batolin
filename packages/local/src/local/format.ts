@@ -9,8 +9,8 @@
 // model's misreading, not a model that chooses to follow what a body says.
 
 import { randomBytes } from "node:crypto";
-import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
-import { isPattern, isSubject } from "@batolin/protocol/subjects.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */

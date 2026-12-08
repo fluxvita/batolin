@@ -27,8 +27,8 @@
 // One pull per line at a time (asked again meanwhile, it pulls once more after), and at most
 // MAX_PULLING lines at a time.
 
-import { isName } from "@batolin/protocol/names.ts";
-import { validateRules } from "@batolin/protocol/rules.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import type { CachedName, CachedSubscription, CloudLines } from "../local/store/cloud-lines.ts";
 import { ConnectionLost } from "./connection.ts";
 

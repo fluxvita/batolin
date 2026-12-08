@@ -11,7 +11,7 @@
 // seat is `unknown` until reported again, and one whose last turn a host error ended is blocked
 // again once its adapter reports.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";

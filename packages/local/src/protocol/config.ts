@@ -5,9 +5,9 @@
 //
 // Pure: no node:net, no node:fs. Reading the file is in src/local/config-store.ts.
 
-import { type JsonValue, parseJson, pointerOf } from "@batolin/protocol/json-strict.ts";
-import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
-import type { Problem } from "@batolin/protocol/rules.ts";
+import { type JsonValue, parseJson, pointerOf } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { BASE_VARIABLES, SESSION_VARIABLES, VARIABLE_NAME } from "../env.ts";
 
 export type Run = "always" | "on_message" | "manual";

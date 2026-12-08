@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { ulid } from "@batolin/local/src/ulid.ts";
+import { ulid } from "@fluxvita/batolin/src/ulid.ts";
 import { ControlPlane, type ControlView } from "../src/control/plane.ts";
 import { Relay } from "../src/relay/relay.ts";
 import { openStores } from "../src/storage.ts";

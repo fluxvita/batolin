@@ -1,9 +1,9 @@
 // The hello frame (specification 4.14, "version and handshake"). Validates shape only: what
 // the fields mean (identifying the caller, the adapter's declarations) is decided elsewhere.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
-import { isName } from "@batolin/protocol/names.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
 
 /** Delivery modes (4.6). */

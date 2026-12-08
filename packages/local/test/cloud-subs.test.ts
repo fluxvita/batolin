@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../src/cloud/subscriptions.ts";
 import type { CachedSubscription, SubChange } from "../src/local/store/cloud-lines.ts";

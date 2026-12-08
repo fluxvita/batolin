@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { CloudNames } from "../src/cloud/names.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { DEFAULT_POLICY } from "../src/local/policy.ts";

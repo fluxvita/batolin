@@ -13,9 +13,9 @@
 // confirmed too), so "send one and wait until it is done" does not return before the message has
 // entered a turn. The history is in memory: after a restart it starts again.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { LauncherView } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";

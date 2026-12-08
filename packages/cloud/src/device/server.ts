@@ -7,9 +7,9 @@
 
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { LIMITS, PROTOCOL_VERSION, SUPPORTED_VERSIONS } from "@batolin/protocol/limits.ts";
-import { errorReply, okReply } from "@batolin/protocol/wire.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { LIMITS, PROTOCOL_VERSION, SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
+import { errorReply, okReply } from "@fluxvita/batolin-protocol/wire.ts";
 import { type WebSocket, WebSocketServer } from "ws";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane, DeviceEvent, SeatStatus } from "../control/plane.ts";

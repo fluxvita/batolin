@@ -4,7 +4,7 @@
 // message and its deliveries are written in one transaction there.
 
 import type { DatabaseSync } from "node:sqlite";
-import type { DeliveryMode } from "@batolin/protocol/rules.ts";
+import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 
 /** A subscription as stored (4.4): static ones come from the rules file (4.15). */
 export interface StoredSubscription {

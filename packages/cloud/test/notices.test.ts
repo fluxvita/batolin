@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { ControlError } from "../src/control/errors.ts";
 import { addNotice, NOTICE_KEEP_MS, Notices } from "../src/device/notices.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";

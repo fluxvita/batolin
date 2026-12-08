@@ -17,7 +17,7 @@
 //
 // Nothing runs while there is no connection: no timer is left waiting then.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLines, OutboxItem } from "../local/store/cloud-lines.ts";
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";

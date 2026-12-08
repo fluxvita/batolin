@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { CloudSubs } from "../src/cloud/subscriptions.ts";
 import type { CachedSubscription } from "../src/local/store/cloud-lines.ts";
 import type { Store } from "../src/local/store/store.ts";

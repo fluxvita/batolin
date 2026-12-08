@@ -15,7 +15,7 @@
 // `name_taken` (4.14), naming the device when it is the same user's (5.0). Not allowed by the
 // rules, it is refused with `not_allowed`.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 import { ConnectionLost } from "./connection.ts";
 

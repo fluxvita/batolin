@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";

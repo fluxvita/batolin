@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
-import { openDatabase } from "@batolin/local/src/sqlite.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { ControlError } from "../src/control/errors.ts";
 import { ControlPlane } from "../src/control/plane.ts";
 import { canonicalize } from "../src/proposals/jcs.ts";

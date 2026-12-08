@@ -4,9 +4,9 @@
 // connection ends; the cloud ends a connection with an error frame whose id is null, then
 // closes it with code 1008. (ws itself refuses text that is not UTF-8, with 1007.)
 
-import type { ErrorBody, ErrorCode } from "@batolin/protocol/errors.ts";
-import { parseFrame } from "@batolin/protocol/frame.ts";
-import { LIMITS } from "@batolin/protocol/limits.ts";
+import type { ErrorBody, ErrorCode } from "@fluxvita/batolin-protocol/errors.ts";
+import { parseFrame } from "@fluxvita/batolin-protocol/frame.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 
 /** The WebSocket close code the cloud ends a connection with (5.10: policy violation). */
 export const CLOSE_CODE = 1008;

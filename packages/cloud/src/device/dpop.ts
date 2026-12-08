@@ -9,7 +9,7 @@
 // assertions' jtis, under their own prefix.
 
 import type { DatabaseSync } from "node:sqlite";
-import { accessTokenHash, canonicalUrl } from "@batolin/protocol/dpop.ts";
+import { accessTokenHash, canonicalUrl } from "@fluxvita/batolin-protocol/dpop.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 
 /** How far a proof's iat may be from the cloud's clock (5.10: 60 s). */
@@ -17,7 +17,7 @@ export const DPOP_SKEW_S = 60;
 /** How long a jti is remembered at least (5.10: 120 s). */
 export const REPLAY_KEEP_MS = 120_000;
 
-// The canonical htu and ath are @batolin/protocol's, shared with the device's side.
+// The canonical htu and ath are @fluxvita/batolin-protocol's, shared with the device's side.
 export { accessTokenHash, canonicalUrl };
 
 export interface Expected {

@@ -4,10 +4,10 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { encodeFrame } from "@batolin/protocol/frame.ts";
-import { LIMITS } from "@batolin/protocol/limits.ts";
-import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { encodeFrame } from "@fluxvita/batolin-protocol/frame.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { resolveEndpoint, UnsafeHomeError } from "../src/home.ts";
 import {

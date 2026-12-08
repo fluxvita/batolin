@@ -10,22 +10,22 @@
 
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   instanceHolder,
   isRfc3339,
   type Envelope as ProtocolEnvelope,
   parseEnvelope,
-} from "@batolin/protocol/message.ts";
-import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
+} from "@fluxvita/batolin-protocol/message.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   deliverable,
   limitsFor,
   mayPublishByRules,
   type Rules,
   route,
-} from "@batolin/protocol/rules.ts";
-import { parseSubject } from "@batolin/protocol/subjects.ts";
+} from "@fluxvita/batolin-protocol/rules.ts";
+import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import { ControlError } from "../control/errors.ts";
 import type {
   Caller,

@@ -21,7 +21,7 @@
 // next hello tries again. Nothing is done while config.json has no valid version: which seats
 // are declared is not known then.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 import type { RunEvent } from "../local/store/store.ts";
 import type { CloudNames } from "./names.ts";

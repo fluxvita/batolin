@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import {

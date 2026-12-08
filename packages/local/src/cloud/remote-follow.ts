@@ -5,7 +5,7 @@
 // stream's end (released, not_joined, offline when the connection goes) ends every follower
 // with that reason; the last follower leaving closes it.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type RemoteSeatStatus, remoteObject } from "./status-link.ts";
 import type { StreamHandlers } from "./streams.ts";
 

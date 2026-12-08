@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Problem } from "@batolin/protocol/rules.ts";
+import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import {
   BASE_VARIABLES,
   CONFIG_DEFAULTS,

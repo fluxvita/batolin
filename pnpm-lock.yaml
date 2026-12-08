@@ -178,10 +178,10 @@ importers:
 
   packages/cloud:
     dependencies:
-      '@batolin/local':
+      '@fluxvita/batolin':
         specifier: workspace:*
         version: link:../local
-      '@batolin/protocol':
+      '@fluxvita/batolin-protocol':
         specifier: workspace:*
         version: link:../protocol
       '@simplewebauthn/server':
@@ -203,7 +203,7 @@ importers:
 
   packages/local:
     dependencies:
-      '@batolin/protocol':
+      '@fluxvita/batolin-protocol':
         specifier: workspace:*
         version: link:../protocol
     devDependencies:

@@ -15,7 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL_VERSION } from "@batolin/protocol/limits.ts";
+import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";

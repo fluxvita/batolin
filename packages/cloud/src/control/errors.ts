@@ -3,7 +3,7 @@
 // turns them into error replies (`{code, message, …extra}`), as ProtocolError is for the local
 // protocol.
 
-import type { ErrorCode } from "@batolin/protocol/errors.ts";
+import type { ErrorCode } from "@fluxvita/batolin-protocol/errors.ts";
 
 /** The codes 5.10 adds. */
 export const CONTROL_ERROR_CODES = [

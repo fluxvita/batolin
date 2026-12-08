@@ -13,7 +13,7 @@
 // or the next step 6, and logged once; the notices hold at most MAX_NOTICE_STREAMS streams, so
 // that explicit status.follow and seat.wait keep room among the 64 a connection may have.
 
-import { matches } from "@batolin/protocol/subjects.ts";
+import { matches } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { RemoteListener } from "./remote-follow.ts";
 import type { OwnedLines, RemoteSeatStatus } from "./status-link.ts";
 

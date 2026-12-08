@@ -639,7 +639,7 @@ test("a passkey reset cancels the user's pending proposals", async (t) => {
   const fromDevice = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
   const fromWeb = await form(r.cloud, "/devices/revoke", [["device", laptop.id]], alice.session);
   const theirs = await r.submit(bobs, "device.lines", { device: bobs.id, lines: [] });
-  const { openDatabase } = await import("@batolin/local/src/sqlite.ts");
+  const { openDatabase } = await import("@fluxvita/batolin/src/sqlite.ts");
   const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
   const { resetPasskeys } = await import("../src/web/passkey-reset.ts");
   const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
@@ -730,7 +730,7 @@ test("proposal.decided: told once, decided here or in another process", async (t
   assert.equal(r.decided.length, told, "none told again");
   // Another process decides (a direct write, as the reset command makes): the timer tells it.
   const there = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
-  const { openDatabase } = await import("@batolin/local/src/sqlite.ts");
+  const { openDatabase } = await import("@fluxvita/batolin/src/sqlite.ts");
   const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
   const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
     migrations: CONTROL_MIGRATIONS,

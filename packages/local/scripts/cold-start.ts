@@ -1,5 +1,5 @@
 // Cold-start latency of a client process against a running local process: the cost every
-// hook invocation pays. Usage: pnpm --filter @batolin/local bench
+// hook invocation pays. Usage: pnpm --filter @fluxvita/batolin bench
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

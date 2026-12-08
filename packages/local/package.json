@@ -1,5 +1,5 @@
 {
-  "name": "@batolin/local",
+  "name": "@fluxvita/batolin",
   "version": "0.0.0",
   "private": true,
   "description": "The local process, CLI and host adapters of batolin",
@@ -28,7 +28,7 @@
     "bench:store": "node scripts/store-bench.ts"
   },
   "dependencies": {
-    "@batolin/protocol": "workspace:*"
+    "@fluxvita/batolin-protocol": "workspace:*"
   },
   "devDependencies": {
     "@types/ws": "8.18.2",

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { ulid } from "@batolin/local/src/ulid.ts";
+import { ulid } from "@fluxvita/batolin/src/ulid.ts";
 import { WebSocket } from "ws";
 import { ControlPlane } from "../src/control/plane.ts";
 import type { Authenticate } from "../src/device/handshake.ts";

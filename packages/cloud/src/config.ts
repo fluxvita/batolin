@@ -17,7 +17,7 @@
 
 import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
-import { parseJson } from "@batolin/protocol/json-strict.ts";
+import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 
 export interface CloudConfig {
   /** Absolute path of the cloud's data directory. */

@@ -1,5 +1,5 @@
 {
-  "name": "@batolin/protocol",
+  "name": "@fluxvita/batolin-protocol",
   "version": "0.0.0",
   "private": true,
   "description": "The pure protocol modules of batolin: names and subjects, the rules format, framing, strict JSON, errors and limits",

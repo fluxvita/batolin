@@ -6,9 +6,9 @@
 // Everything here is synchronous between reading the state and writing it (node:sqlite is
 // synchronous and nothing awaits), so two publishes cannot both pass the same queue check.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { messageFields } from "@batolin/protocol/message.ts";
-import { isName } from "@batolin/protocol/names.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { messageFields } from "@fluxvita/batolin-protocol/message.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   ceiling,
   DEFAULT_RULES,
@@ -23,9 +23,9 @@ import {
   maySubscribeByRules,
   type Rules,
   route,
-} from "@batolin/protocol/rules.ts";
-import { isPattern, matches, parseSubject } from "@batolin/protocol/subjects.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+} from "@fluxvita/batolin-protocol/rules.ts";
+import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";

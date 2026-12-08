@@ -1,6 +1,6 @@
 // `batolin rules check`, `rules explain <seat>`, `rules forget <line>` (4.13; 4.14 rules.*).
 
-import type { Problem } from "@batolin/protocol/rules.ts";
+import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 
 export interface CheckResult {

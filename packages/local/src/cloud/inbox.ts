@@ -19,9 +19,9 @@
 // relay sends again from the cursor). Work under way when it goes stops at its next step: what
 // was already made durable stays, and the next hello's cursor acknowledges it.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { parseEnvelope } from "@batolin/protocol/message.ts";
-import { isCanonicalUlid, isName } from "@batolin/protocol/names.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { parseEnvelope } from "@fluxvita/batolin-protocol/message.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";

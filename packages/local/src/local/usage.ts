@@ -5,8 +5,8 @@
 // count against is used up, it goes as passive and wakes nothing, so it spends nothing of the
 // coarser tiers. A spent wake comes back when it leaves the window. All of it is a guardrail.
 
-import type { DeliveryMode, LimitName } from "@batolin/protocol/rules.ts";
-import { DEFAULT_RULES, limitsFor } from "@batolin/protocol/rules.ts";
+import type { DeliveryMode, LimitName } from "@fluxvita/batolin-protocol/rules.ts";
+import { DEFAULT_RULES, limitsFor } from "@fluxvita/batolin-protocol/rules.ts";
 import type { RulesSource } from "./messages.ts";
 import type { Store } from "./store/store.ts";
 import type { WakeScope } from "./store/usage.ts";

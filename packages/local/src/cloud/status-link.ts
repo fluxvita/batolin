@@ -5,7 +5,7 @@
 // 256 bytes) and capabilities. Nothing is queued while offline: the report at the next step 6
 // carries the state then. The cloud keeps states in memory only (5.10), so this is all it has.
 
-import { isErrorCode, ProtocolError } from "@batolin/protocol/errors.ts";
+import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";

@@ -11,15 +11,15 @@
 // boundaries (section 8): a compromised device is held by them.
 
 import type { DatabaseSync } from "node:sqlite";
-import { type Capabilities, parseCapabilities } from "@batolin/local/src/protocol/hello.ts";
-import { LIMITS } from "@batolin/protocol/limits.ts";
-import { DEFAULT_LINE, isName } from "@batolin/protocol/names.ts";
+import { type Capabilities, parseCapabilities } from "@fluxvita/batolin/src/protocol/hello.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   maySubscribeByRules,
   nameListed,
   type Rules,
   validateRules,
-} from "@batolin/protocol/rules.ts";
+} from "@fluxvita/batolin-protocol/rules.ts";
 import { ControlError } from "./errors.ts";
 
 /**

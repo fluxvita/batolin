@@ -7,8 +7,8 @@
 // The device name in a proposal's content is the cloud's to fill in when it creates it; params
 // go as given and the cloud checks them.
 
-import { isErrorCode, ProtocolError } from "@batolin/protocol/errors.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";

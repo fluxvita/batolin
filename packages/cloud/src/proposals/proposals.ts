@@ -21,7 +21,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { isName } from "@batolin/protocol/names.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { ControlError } from "../control/errors.ts";
 import { type ConfirmedOps, checkNewLine } from "../control/plane.ts";

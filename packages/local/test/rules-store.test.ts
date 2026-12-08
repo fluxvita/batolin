@@ -20,7 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { EMPTY_DIRECTORY, type SeatDirectory } from "@batolin/protocol/rules.ts";
+import { EMPTY_DIRECTORY, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import {
   adoptionFile,
   type FilesEvent,

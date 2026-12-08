@@ -1,10 +1,10 @@
 // Requests about the local process itself and its files (specification 4.13, 4.14):
 // local.status, local.stop, device.connect, rules.check, rules.explain and rules.forget.
 
-import { ProtocolError } from "@batolin/protocol/errors.ts";
-import { isName } from "@batolin/protocol/names.ts";
-import { explain, type Problem } from "@batolin/protocol/rules.ts";
-import type { Caller } from "@batolin/protocol/wire.ts";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { explain, type Problem } from "@fluxvita/batolin-protocol/rules.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import { checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
