@@ -1,0 +1,106 @@
+# The checks of every pull request and of main, as .gitlab-ci.yml runs them (which stays until the
+# move to GitHub): CI calls the scripts in package.json only, so the checks stay the same on
+# another CI platform and match what authors run locally
+# (docs/zh-CN/process/decisions/0002-implementation-baseline.md).
+#
+#   typecheck, lint:  on the oldest supported Node line (24)
+#   test:             on Node 24 and Node 26, on Linux, as the runner's unprivileged user (root
+#                     skips permission checks, so the permission tests refuse to run as root)
+#   dco:              pull requests only: every commit signed off by its author (CONTRIBUTING.md);
+#                     merge commits and commits already on main left out (scripts/check-dco.ts)
+#
+# Runs on pull requests and on pushes to main and to release branches (`release/0.<minor>`): the
+# release workflow publishes a release branch's commit only once this one passed on it
+# (decision record 0017).
+#
+# A newer push to the same pull request cancels the runs of the older one. The actions are pinned
+# to commit SHAs (the tag in the comment beside each); pnpm is installed at the version pinned in
+# package.json (packageManager), since Node 25 and later no longer ship corepack. The token is
+# read-only and checkout does not keep it.
+
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main, "release/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["24", "26"]
+    name: test (Node ${{ matrix.node }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - name: Not root (the permission tests refuse to run as root)
+        run: test "$(id -u)" != 0
+      - run: pnpm test
+
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history and origin/main: the pull request's commits are head's, not base's
+          # nor main's.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Every commit signed off by its author
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-dco.ts "$BASE" "$HEAD" origin/main

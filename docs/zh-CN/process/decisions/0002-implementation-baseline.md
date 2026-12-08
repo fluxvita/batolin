@@ -77,7 +77,7 @@ agentline 本身在第 1 步做完之前继续用（README §2），之后冻结
 
 **检查：`tsc --noEmit`、biome（格式与 lint 一起）。** 编译选项和 biome 规则沿用 agentline 的严格设置（`strict`、`exactOptionalPropertyTypes`、`noUncheckedIndexedAccess`、禁用非空断言和 `any`）。
 
-**流水线：GitLab CI，只调用 `package.json` 里的脚本**，换平台或在本机跑都是同样的检查。合并请求上跑：`typecheck`、`lint`、`test`（Node 24、26 各一次）；`main` 上同样跑一遍。DCO 署名、密钥扫描以后再加。
+（被 [0016](0016-ci-github-actions.md) 取代：流水线改用 GitHub Actions，并加上 DCO 署名检查。）**流水线：GitLab CI，只调用 `package.json` 里的脚本**，换平台或在本机跑都是同样的检查。合并请求上跑：`typecheck`、`lint`、`test`（Node 24、26 各一次）；`main` 上同样跑一遍。DCO 署名、密钥扫描以后再加。
 
 ## 对端识别
 
