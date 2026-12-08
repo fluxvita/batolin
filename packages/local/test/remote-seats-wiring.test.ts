@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import type { CloudLink } from "../src/cloud/cloud-link.ts";
+import { RemoteFollows } from "../src/cloud/remote-follow.ts";
+import { MAX_NOTICE_STREAMS, RemoteSeatNotices } from "../src/cloud/remote-notices.ts";
+import { RemoteSeats } from "../src/cloud/status-link.ts";
 import type { StreamHandlers } from "../src/cloud/streams.ts";
+import type { Store } from "../src/local/store/store.ts";
 import { world } from "./world.ts";
 
 // Seats on other devices through the local process (5.10; 4.14 as !227 gives it): status.get
@@ -212,4 +216,133 @@ it("one remote seat ends while another's stream opens: that one closed once open
   for (let i = 0; i < 100 && !s.streams[1]?.closed; i++)
     await new Promise((r) => setTimeout(r, 10));
   assert.equal(s.streams[1]?.closed, true, "w-3's stream closed once it opened");
+});
+
+/** As setup, with the internal follows the cloud parts give (RemoteSeatNotices, 4.14 + 5.10). */
+async function setupWhole(t: TestContext) {
+  const l = link();
+  const holder: { store: Store | null } = { store: null };
+  const lines = {
+    joined: () => holder.store?.cloudLines.joined() ?? [],
+    get: (line: string) => holder.store?.cloudLines.get(line) ?? null,
+  };
+  const follows = new RemoteFollows({ link: l.cloud, log: () => {} });
+  const remote = {
+    seats: new RemoteSeats({ lines, deviceId: () => ME, channel: l.cloud }),
+    follows,
+    notices: new RemoteSeatNotices({
+      lines,
+      deviceId: () => ME,
+      subscriptions: () => [],
+      follow: (line, seat, listener) => follows.follow(line, seat, listener),
+      log: () => {},
+    }),
+  };
+  const w = await world(t, { version: 1 }, { cloud: l.cloud, remote } as never);
+  holder.store = w.store;
+  const snapshot = (
+    names: { kind: "seat" | "source"; name: string; device: string; holder?: number }[],
+  ) =>
+    w.store.cloudLines.put({
+      line: "ops",
+      version: Math.random(),
+      retention_days: 30,
+      rulesText: JSON.stringify({ version: 1 }),
+      rulesProblem: null,
+      names: names.map((n) => ({ holder: 1, ...n })),
+      subscriptions: [],
+    });
+  w.store.cloudLines.setJoined(["ops"]);
+  snapshot([
+    { kind: "seat", name: "w-2", device: OTHER },
+    { kind: "seat", name: "w-3", device: OTHER },
+  ]);
+  const op = await w.sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply({ line: "ops" }))["ok"], true);
+  return { ...l, w, op, snapshot, notices: remote.notices };
+}
+
+/** `state:<seat>:<state>`, `gone:<seat>:<reason>`, `synced` for a stream's events. */
+const show = (f: Record<string, unknown>) => {
+  const st = f["status"] as Record<string, unknown> | undefined;
+  if (f["event"] === "state") return `state:${st?.["seat"]}:${st?.["state"]}`;
+  if (f["event"] === "gone") return `gone:${f["seat"]}:${f["reason"]}`;
+  return String(f["event"]);
+};
+
+// Fails if a whole-line follow on a line on the cloud leaves out the seats and sources of other
+// devices, does not give unknown until a remote seat's stream gives a state (a source only
+// unknown), misses a state from the cloud's stream, does not give unknown again when that
+// stream ends (offline) while keeping the stream open, does not follow the names of a new
+// snapshot (gone released, new ones), or does not say not_joined when this device leaves.
+it("status.follow of a whole line: the other devices' names, on the shared streams", async (t) => {
+  const s = await setupWhole(t);
+  const opened = await s.op.request("status.follow", {});
+  assert.equal(opened["ok"], true, JSON.stringify(opened));
+  const id = opened["id"];
+  const next = async () => show(await s.op.next((f) => f["stream"] === id));
+  assert.deepEqual(
+    [await next(), await next(), await next()],
+    ["state:w-2:unknown", "state:w-3:unknown", "synced"],
+  );
+  for (let i = 0; i < 100 && s.streams.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(
+    s.streams.map((x) => x.params),
+    [
+      { line: "ops", seat: "w-2" },
+      { line: "ops", seat: "w-3" },
+    ],
+  );
+  s.streams[0]?.h.onEvent({ event: "state", status: STATE });
+  assert.equal(await next(), "state:w-2:working");
+  s.streams[0]?.h.onEnd("offline");
+  assert.equal(await next(), "state:w-2:unknown");
+  s.snapshot([
+    { kind: "seat", name: "w-2", device: OTHER },
+    { kind: "seat", name: "w-4", device: OTHER },
+    { kind: "source", name: "gh", device: OTHER },
+  ]);
+  const changed = [await next(), await next(), await next()];
+  assert.deepEqual(changed, ["gone:w-3:released", "state:w-4:unknown", "state:gh:unknown"]);
+  assert.equal(s.streams[1]?.closed, true, "w-3 no longer followed");
+  // w-2 released and registered again (another holder code) between two pulls: gone, then new.
+  s.snapshot([
+    { kind: "seat", name: "w-2", device: OTHER, holder: 2 },
+    { kind: "seat", name: "w-4", device: OTHER },
+    { kind: "source", name: "gh", device: OTHER },
+  ]);
+  assert.deepEqual([await next(), await next()], ["gone:w-2:released", "state:w-2:unknown"]);
+  s.w.store.cloudLines.setJoined([]);
+  const left = [await next(), await next(), await next()].sort();
+  assert.deepEqual(left, ["gone:gh:not_joined", "gone:w-2:not_joined", "gone:w-4:not_joined"]);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.op.pendingFrames(), 0, "the stream stays open: no end");
+});
+
+// Fails if the remote seats of a whole-line follow do not share the internal budget with the
+// synthesized $sys.seat: over it, a seat is listed as dropped and given unknown without a
+// stream; a slot freed, it is followed.
+it("status.follow of a whole line: over the internal budget, unknown and listed", async (t) => {
+  const s = await setupWhole(t);
+  const names = [];
+  for (let i = 0; i < MAX_NOTICE_STREAMS + 1; i++) {
+    names.push({ kind: "seat" as const, name: `r-${String(i).padStart(2, "0")}`, device: OTHER });
+  }
+  s.snapshot(names);
+  const opened = await s.op.request("status.follow", {});
+  const id = opened["id"];
+  await s.op.next((f) => f["stream"] === id && f["event"] === "synced");
+  for (let i = 0; i < 100 && s.streams.length < MAX_NOTICE_STREAMS; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.streams.length, MAX_NOTICE_STREAMS, "no more streams than the budget");
+  assert.deepEqual(s.notices.dropped(), [{ line: "ops", seat: `r-${MAX_NOTICE_STREAMS}` }]);
+  // One goes: its slot is the left out one's.
+  s.snapshot(names.slice(1));
+  await s.op.next((f) => f["stream"] === id && f["event"] === "gone");
+  for (let i = 0; i < 100 && s.streams.length < MAX_NOTICE_STREAMS + 1; i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(s.streams.at(-1)?.params, { line: "ops", seat: `r-${MAX_NOTICE_STREAMS}` });
+  assert.deepEqual(s.notices.dropped(), []);
 });

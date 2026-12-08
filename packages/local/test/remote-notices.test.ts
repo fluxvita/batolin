@@ -436,3 +436,41 @@ describe("RemoteSeatNotices, after review", () => {
     assert.deepEqual(told, ["idle"]);
   });
 });
+
+describe("RemoteSeatNotices: watchers of a whole-line status.follow (4.14, 5.10)", () => {
+  // Fails if a watched remote seat is not followed, or followed twice when a seat here also
+  // subscribes to it; a watcher misses its states, is not told unknown when its follow is
+  // refused or ends; or the follow is not stopped once neither wants it.
+  it("one follow shared with the notices; states, unknown, stopped when unwanted", async () => {
+    const r = rig();
+    const states: string[] = [];
+    const w = {
+      state: (o: RemoteSeatStatus) => states.push(o.state),
+      unknown: () => states.push("unknown"),
+    };
+    const stop2 = r.n.watch("ops", "w-2", w);
+    r.n.reconcile();
+    await tick();
+    assert.deepEqual(
+      r.follows.map((f) => f.seat),
+      ["w-2"],
+      "w-2 once: subscribed to and watched",
+    );
+    r.say("w-2", "idle");
+    assert.deepEqual(states, ["idle"]);
+    r.refuseNext(new ProtocolError("limit_reached", "full"));
+    const stop3 = r.n.watch("ops", "w-3", w);
+    await tick();
+    assert.deepEqual(states, ["idle", "unknown"], "refused: unknown");
+    stop3();
+    r.follows[0]?.l.end("offline");
+    assert.deepEqual(states, ["idle", "unknown", "unknown"], "ended: unknown");
+    r.n.ready();
+    await tick();
+    r.table.subs = [];
+    stop2();
+    await tick();
+    assert.equal(r.follows.length, 2, "followed again at step 6");
+    assert.equal(r.follows.at(-1)?.stopped, true, "neither wants w-2: stopped");
+  });
+});
