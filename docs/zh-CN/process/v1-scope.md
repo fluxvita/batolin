@@ -107,4 +107,4 @@
 
 ## 7. 还没定的
 
-- 命令行的短名（[#46](https://github.com/fluxvita/batolin/issues/46)）。
+- 命令行的短名。
