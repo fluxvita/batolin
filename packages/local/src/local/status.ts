@@ -139,6 +139,20 @@ export interface StatusOptions {
       timeoutMs: number | undefined,
       signal: AbortSignal,
     ): Promise<unknown>;
+    /**
+     * For a whole-line status.follow (4.14): the names of other devices on a line on the cloud
+     * this user may see (the cache's), or null when the line is not one taken part in. Without
+     * it, a whole-line follow has only this device's names.
+     */
+    names?(line: string): { kind: "seat" | "source"; name: string; holder: number }[] | null;
+    /** Watches a remote seat within the internal budget (5.10); what stops watching. */
+    watch?(
+      line: string,
+      seat: string,
+      watcher: { state(object: unknown): void; unknown(): void },
+    ): () => void;
+    /** The latest state of a remote seat followed now, or null. */
+    latest?(line: string, seat: string): unknown;
   };
   now?: () => number;
 }
@@ -187,8 +201,55 @@ interface LineFollow {
   line: string;
   stream: Stream;
   names: Map<string, Named>;
+  /** The names of other devices it follows (a line on the cloud, 5.10). */
+  remote: Map<string, RemoteName>;
   emit: (object: StatusObject) => void;
   chain: Promise<void>;
+}
+
+/** A name of another device a whole-line follow has given and not said gone since. */
+interface RemoteName {
+  kind: "seat" | "source";
+  /** Its holder code (5.0): another one is the name released and registered again. */
+  holder: number;
+  /** The last object given of it. */
+  last: unknown;
+  /** Stops watching it (a seat); null for a source. */
+  unwatch: (() => void) | null;
+}
+
+/** A name of another device as the cache has it: its kind and holder code. */
+interface RemoteKey {
+  kind: "seat" | "source";
+  holder: number;
+}
+
+/** Whether the cache's name is still the one a follow gives (the same kind and holder code). */
+function sameRemote(now: RemoteKey | undefined, r: RemoteName): boolean {
+  return now !== undefined && now.kind === r.kind && now.holder === r.holder;
+}
+
+/** A seat on another device not followed now, or a source on one (4.14): unknown, all null. */
+function unknownObject(line: string, seat: string, kind: "seat" | "source"): unknown {
+  if (kind === "source") return { line, seat, state: "unknown", since: null, usage: null };
+  return {
+    line,
+    seat,
+    state: "unknown",
+    since: null,
+    instance: null,
+    host: null,
+    session_id: null,
+    last_active: null,
+    capabilities: null,
+    undelivered: null,
+    unconfirmed: null,
+    usage: null,
+    waiting_for: null,
+    same_name: null,
+    launcher: null,
+    open: null,
+  };
 }
 
 const key = (line: string, name: string) => `${line}\u0000${name}`;
@@ -305,6 +366,12 @@ export class Status {
 
   stop(): void {
     this.stopped = true;
+    // Their remote seats unwatched now, while the store is open: the connections close later,
+    // after it (LocalProcess.stop), and an unwatch then would read the closed cache.
+    for (const f of this.lineFollows) {
+      for (const r of f.remote.values()) r.unwatch?.();
+      f.remote.clear();
+    }
     this.lineFollows.clear();
     for (const u of this.unsubscribe.splice(0)) u();
     for (const k of this.known.values()) for (const w of [...k.waiters]) w();
@@ -698,6 +765,7 @@ export class Status {
       line,
       stream,
       names: new Map(),
+      remote: new Map(),
       emit: (object) => {
         if (!stream.closed) stream.emit("state", { status: object });
       },
@@ -708,6 +776,8 @@ export class Status {
       this.lineFollows.delete(f);
       for (const n of f.names.values()) n.k.followers.delete(f.emit);
       f.names.clear();
+      for (const r of f.remote.values()) r.unwatch?.();
+      f.remote.clear();
     });
     stream.onLost(() => this.queue(f, () => this.sendLine(f)));
     await this.queue(f, () => this.sendLine(f));
@@ -775,11 +845,85 @@ export class Status {
       const had = f.names.get(name);
       if (!(await this.give(f, name, had ?? n, had === undefined))) return;
     }
+    const remote = this.remoteOf(f.line, now);
+    for (const [name, r] of [...f.remote]) {
+      if (!sameRemote(remote.get(name), r)) this.dropRemote(f, name, null);
+    }
+    for (const [name, n] of remote) {
+      const r = f.remote.get(name) ?? this.addRemote(f, name, n);
+      this.emitRaw(f, r.last);
+    }
     if (!f.stream.closed) f.stream.emit("synced", {});
   }
 
-  /** `line`'s names may have changed: its whole-line follows look again, after their work. */
-  private namesChanged(line: string): void {
+  /**
+   * The names of other devices on `line` a whole-line follow gives (5.10, 4.14): by name, its
+   * kind and holder code; none of those this device has (`local`).
+   */
+  private remoteOf(line: string, local: ReadonlyMap<string, unknown>): Map<string, RemoteKey> {
+    const out = new Map<string, RemoteKey>();
+    for (const n of this.o.remote?.names?.(line) ?? []) {
+      if (!local.has(n.name) && !out.has(n.name)) {
+        out.set(n.name, { kind: n.kind, holder: n.holder });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Starts giving a name of another device: a seat watched within the internal budget, its
+   * latest state or unknown first; a source unknown, then only whether it is there.
+   */
+  private addRemote(f: LineFollow, name: string, { kind, holder }: RemoteKey): RemoteName {
+    const remote = this.o.remote;
+    const r: RemoteName = {
+      kind,
+      holder,
+      last:
+        (kind === "seat" ? remote?.latest?.(f.line, name) : null) ??
+        unknownObject(f.line, name, kind),
+      unwatch: null,
+    };
+    f.remote.set(name, r);
+    if (kind === "seat" && remote?.watch !== undefined) {
+      r.unwatch = remote.watch(f.line, name, {
+        state: (object) => {
+          if (f.remote.get(name) !== r) return;
+          r.last = object;
+          this.emitRaw(f, object);
+        },
+        unknown: () => {
+          if (f.remote.get(name) !== r) return;
+          // One unknown while it is not followed: not again until a state came between.
+          if ((r.last as { state?: unknown }).state === "unknown") return;
+          r.last = unknownObject(f.line, name, "seat");
+          this.emitRaw(f, r.last);
+        },
+      });
+    }
+    return r;
+  }
+
+  /** Stops giving a name of another device; with a reason, says it is gone. */
+  private dropRemote(f: LineFollow, name: string, reason: string | null): void {
+    const r = f.remote.get(name);
+    if (r === undefined) return;
+    f.remote.delete(name);
+    r.unwatch?.();
+    if (reason !== null && !f.stream.closed) {
+      f.stream.emit("gone", { line: f.line, seat: name, reason });
+    }
+  }
+
+  private emitRaw(f: LineFollow, object: unknown): void {
+    if (!f.stream.closed) f.stream.emit("state", { status: object });
+  }
+
+  /**
+   * `line`'s names may have changed (also: a pull of a line on the cloud landed, or the lines
+   * taken part in changed): its whole-line follows look again, after their work.
+   */
+  namesChanged(line: string): void {
     if (this.stopped || this.namesDirty.has(line)) return;
     let any = false;
     for (const f of this.lineFollows) if (f.line === line) any = true;
@@ -797,6 +941,9 @@ export class Status {
   /** The names that appeared get their current value; those no longer there, `gone`. */
   private async updateLine(f: LineFollow): Promise<void> {
     const now = this.namesOf(f.line);
+    const remote = this.remoteOf(f.line, now);
+    // The gone first, then those that appeared: a name moving between this device and another
+    // is gone from the one before it appears on the other.
     for (const [name, n] of [...f.names]) {
       if (Status.same(now.get(name), n)) continue;
       this.forget(f, name);
@@ -804,9 +951,21 @@ export class Status {
         f.stream.emit("gone", { line: f.line, seat: name, reason: "released" });
       }
     }
+    // Names of other devices: `not_joined` when this device left the line (4.14), else
+    // `released`.
+    const joined = (this.o.remote?.names?.(f.line) ?? null) !== null;
+    for (const [name, r] of [...f.remote]) {
+      if (sameRemote(remote.get(name), r)) continue;
+      // Still there under another holder code: released and registered again (4.14).
+      this.dropRemote(f, name, joined ? "released" : "not_joined");
+    }
     for (const [name, n] of now) {
       if (f.names.has(name)) continue;
       if (!(await this.give(f, name, n, true))) return;
+    }
+    for (const [name, n] of remote) {
+      if (f.remote.has(name) || f.names.has(name)) continue;
+      this.emitRaw(f, this.addRemote(f, name, n).last);
     }
   }
 

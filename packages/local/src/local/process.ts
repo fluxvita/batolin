@@ -330,7 +330,17 @@ export class LocalProcess {
             // Seats on other devices on lines on the cloud (5.10): asked of and followed on the
             // cloud link.
             ...(extra.remote !== undefined
-              ? { remote: remoteOption(extra.remote.seats, extra.remote.follows) }
+              ? {
+                  remote: {
+                    ...remoteOption(extra.remote.seats, extra.remote.follows),
+                    ...wholeLineRemote(
+                      store,
+                      () => this.cloud?.deviceId() ?? null,
+                      extra.remote.notices,
+                      extra.remote.follows,
+                    ),
+                  },
+                }
               : this.cloud === null
                 ? {}
                 : { remote: remoteSeats(this.cloud, store, log) }),
@@ -346,6 +356,11 @@ export class LocalProcess {
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
       extra.statusReporter?.useStatus((line, seat) => status.currentSeat(line, seat));
+    }
+    // A pull landing, or the lines taken part in changing: the names of other devices a
+    // whole-line status.follow gives may have changed (4.14).
+    if (status !== null && store !== null && extra.remote !== undefined) {
+      store.cloudLines.onLineChanged((line) => status.namesChanged(line));
     }
     if (status !== null && messages !== null && store !== null) {
       const remote = extra.remote;
@@ -1424,6 +1439,30 @@ function remoteSeats(
   });
   const follows = new RemoteFollows({ link: cloud, log: (line) => log.write(line) });
   return remoteOption(seats, follows);
+}
+
+/**
+ * What a whole-line status.follow needs of the seats on other devices (4.14, 5.10): the cache's
+ * names of other devices on a line taken part in, and the remote seats watched within the
+ * internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
+ */
+function wholeLineRemote(
+  store: Store,
+  deviceId: () => string | null,
+  notices: RemoteSeatNotices,
+  follows: RemoteFollows,
+): Pick<NonNullable<StatusOptions["remote"]>, "names" | "watch" | "latest"> {
+  return {
+    names: (line) => {
+      const me = deviceId();
+      if (me === null || !store.cloudLines.isJoined(line)) return null;
+      return (store.cloudLines.get(line)?.names ?? [])
+        .filter((n) => n.device !== me)
+        .map((n) => ({ kind: n.kind, name: n.name, holder: n.holder }));
+    },
+    watch: (line, seat, watcher) => notices.watch(line, seat, watcher),
+    latest: (line, seat) => follows.latest(line, seat),
+  };
 }
 
 /** Status's remote option from the remote seats and their shared follows. */
