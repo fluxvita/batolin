@@ -655,6 +655,9 @@ flowchart LR
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
+| 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
+| 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
+| 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`） | `batolin collaborator rm <line> <用户>`、`batolin line leave <line>` |
 | 给会话里的 Agent 看的用法说明（见下） | `batolin guide` |
 | 上手：拉起或更新本机进程，找出这台机器上的账号、确认一次、接入（写进本机配置并装好 hook），选定当前 line，自检（见下）。第一次用、升级之后、加了账号，都是它 | `batolin start` |
 | 换当前 line：不写 line 的命令默认作用于它（见下） | `batolin line use <line>` |
@@ -717,6 +720,11 @@ flowchart LR
   5. 最后给出卸载命令本身的那一行（例如 `npm uninstall -g @fluxvita/batolin`）：命令行不卸载自己。
   - 退出码：都做成了是 `0`；人答了不做是 `0`；吊销没成而放弃了删除时同第 2 步；别的步骤有失败是 `1`，后面的步骤照做，最后汇总（hook 删不掉的目录，提示用设置文件旁边的备份恢复）。
 - **命令行自己判断调用方**：`start`、`account`、`hook install`、`hook uninstall`、`uninstall` 要改设置文件或数据目录，只给操作者用。本机进程在跑时照常经它认定调用方（4.2）；本机进程不在时（例如 `uninstall` 停了它之后、`hook` 两条命令不拉起它时），命令行看自己环境里的宿主会话标记（4.2，由适配器声明是哪几个变量，自带的适配器的清单内置在命令行里），有就当作会话、回 `not_allowed`。这和 4.2 的认定一样是护栏。被拒时说明原因和绕法：在会话里起的终端（例如 `tmux`、新开的终端窗口）会继承这些变量，要在一个不是从会话里起的终端执行，或者先清掉这几个变量。
+- **协作者的几条命令**（`invite create`、`collaborator ls`、`collaborator rm`、`line leave`）：只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
+  - `invite create` 和 `collaborator rm` 经 `cloud.propose` 交提案（5.10 的 `invite.create`、`collaborator.remove`），打印确认地址，之后和 `rules push` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；`rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时 `130`；`--json` 的输出同 `device reset-key`。
+  - `invite create`：`--prefix` 必填；`--bind` 是稳定的用户标识（`<提供方 id>:<账号标识>`），命令行不替人把用户名或邮箱解析成标识，要按名字找人用网页；`--expires` 是时长（例如 `7d`、`12h`），换算成 `expires_in` 的秒数，不写时是网页的默认（7 天）。邀请链接只在确认之后的结果页上出现，命令行拿不到，也不打印（5.10）；确认之后命令行提示去那一页复制链接。邀请的列表和作废只在网页上（5.10 `invite.revoke`）。
+  - `collaborator rm <line> <用户>`：`<用户>` 是稳定的用户标识。`line leave <line>` 是协作者离开的写法，等于用自己的用户标识执行 `collaborator rm`（自己的标识取自 `collaborator ls`，协作者的设备上只有自己那一项）；所有者对自己的 line 执行 `line leave` 回 `bad_request`。
+  - `collaborator ls`：读 `collaborator.list`，文字输出每人一行：显示名、稳定标识、前缀。
 - **`batolin device join`**：
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
@@ -948,6 +956,7 @@ flowchart LR
 | `local.stop` | O | 可选 `instances`（布尔，默认 `false`） | —：回复之后本机进程按 4.13 停止。`instances` 为 `true` 时（4.13 `uninstall`），先停启动器、再经各自的适配器停掉 batolin 启动的全部实例（4.14「停止」），最多等 30 秒（初值），然后不论停没停完都退出；不改任何席位的设置（不同于 `seat.stop`）。回复里带 `{stopping: [{line, seat, instance}]}`；没有适配器在线、到时还没停下的实例写进运行记录，命令行在 `uninstall` 的汇总里逐个列出，提示人自己关掉 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
 | `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `collaborator.list` | O | 可选 `line` | `[{user, name, prefix}]`：本机缓存的这条联网的 line 的协作者名单（5.10 `sync.pull` 的 `collaborators`），所有者的设备是全部，协作者的设备只有他自己。本机的 line 回空数组；没有登记到云端回 `not_found` | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -1756,7 +1765,7 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, view, rules_version, retention_days, rules, names, subscriptions, collaborators}`。`version` 在规则、名字、订阅、保留期限、协作者名单变了时都变，`rules_version` 是不透明的字符串，建 line 时由云端生成，只在规则换了时变（`line.rules` 按它比对，设备原样带回），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`view` 是 `owner` 或 `collaborator`：这台设备的用户是不是这条 line 的所有者；`rules` 是 4.15 格式的规则（解析后的对象）：给所有者的设备是完整的规则，给协作者的设备是他的视图（6.2「协作者看到的规则」），视图里没有 `devices`；由云端裁剪，是边界。有协作者的 line，下发的规则（完整的或视图）`version` 一律写成 `3`，设备不认得时照 4.15 当作版本不支持；没有协作者的 line，给只支持规则 `version` `1` 的设备 `devices` 同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`collaborators` 是这条 line 的协作者名单（6.1），每项 `{user, name, prefix}`（`name` 是显示名）：给所有者的设备是全部，给协作者的设备只有他自己那一项，和 `retention_days` 一样只在第一页；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`view`、`rules_version`、`retention_days`、`rules` 和 `collaborators` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
+| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, view, rules_version, retention_days, rules, names, subscriptions, collaborators}`。`version` 在规则、名字、订阅、保留期限、协作者名单变了时都变，`rules_version` 是不透明的字符串，建 line 时由云端生成，只在规则换了时变（`line.rules` 按它比对，设备原样带回），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`view` 是 `owner` 或 `collaborator`：这台设备的用户是不是这条 line 的所有者；`rules` 是 4.15 格式的规则（解析后的对象）：给所有者的设备是完整的规则，给协作者的设备是他的视图（6.2「协作者看到的规则」），视图里没有 `devices`；由云端裁剪，是边界。有协作者的 line，下发的规则（完整的或视图）`version` 一律写成 `3`，设备不认得时照 4.15 当作版本不支持；没有协作者的 line，给只支持规则 `version` `1` 的设备 `devices` 同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder, user}]`：席位或来源、归属的设备、持有代号、归属的用户（`<提供方 id>:<账号标识>`，4.15 `grants`），只含这个用户看得到的；名字归哪个用户由控制面给出，设备照用，不按协作者的前缀自己推算；别的用户的名字 `device` 为 `null`（协作者看不到所有者有哪些设备，6.2，反过来也一样）；`collaborators` 是这条 line 的协作者名单（6.1），每项 `{user, name, prefix}`（`name` 是显示名）：给所有者的设备是全部，给协作者的设备只有他自己那一项，和 `retention_days` 一样只在第一页；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`view`、`rules_version`、`retention_days`、`rules` 和 `collaborators` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
 | `sync.ready` | — | —。见上面「重连之后的顺序」 |
 | `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed`，包括：名字在某位协作者的前缀里而这台设备不归他，或者这台设备归某位协作者而名字不在他的前缀里（6.1）——这两条先于其余一切检查，包括 `name_taken`，也包括「名字已经归属这台设备」那条成功的路径；协作者的设备被拒时 `message` 不说原因（6.2，边界）；所有者的名字被 `devices` 绑给了别的设备；所有者的来源名（`kind` 为 `source`）没被 `devices` 绑定（只留给入站通道）；协作者的来源名不在他那一项 `grants` 的 `sources` 里；`kind` 为 `seat` 而名字列在规则的 `sources` 或某一项 `grants` 的 `sources` 里（4.2：席位拿不到来源名） |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
