@@ -360,11 +360,32 @@ describe("the current line in the commands (4.13)", () => {
     assert.equal((await cli(["line", "use", "proj"], env)).code, EXIT.ok);
     const status = await cli(["status"], env);
     assert.match(status.stdout, /^line proj\nno seats or sources\n$/);
+    // --follow on the current line: the line it waits on is that one, not default.
+    const stop = new AbortController();
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const following = main(["status", "--follow"], {
+      env,
+      stdin: Readable.from([]),
+      stdout,
+      stderr: new PassThrough(),
+      signal: stop.signal,
+    });
+    for (let i = 0; i < 200 && !out.join("").includes("waiting"); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    stop.abort();
+    await following;
+    assert.equal(out.join(""), "line proj\nwaiting for seats or sources on line proj\n");
     const gone = await cli(["doctor"], env);
-    assert.match(gone.stdout, /the current line proj does not exist/);
+    assert.match(
+      gone.stdout,
+      /line proj has nothing yet: it appears when a seat names it, or with batolin line init/,
+    );
     await cli(["line", "init", "proj"], env);
     const there = await cli(["doctor"], env);
-    assert.doesNotMatch(there.stdout, /the current line proj does not exist/);
+    assert.doesNotMatch(there.stdout, /line proj has nothing yet/);
     assert.match(
       (await cli(["rules", "show"], env)).stdout,
       /^line proj, from lines\/proj\/rules\.json:/,

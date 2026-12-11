@@ -464,7 +464,8 @@ export const doctor: Command = {
           warnings.push({
             kind: "current_line_gone",
             host: current,
-            message: `the current line ${current} does not exist (it was retired, or nothing has appeared on it yet): commands without a line look at it; change it with batolin line use <line>`,
+            // Never there and retired cannot be told apart here: one warning, worded for both.
+            message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
           });
         }
       }
