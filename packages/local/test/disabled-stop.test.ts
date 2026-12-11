@@ -15,8 +15,6 @@ assertNotRoot();
 // local.stop with instances (4.14, 4.13 uninstall) and the disabled mark (4.13 uninstall): what
 // nothing starts while it is there, what a person and a session are told, doctor, the hook.
 
-const SESSION = { host: "claude-code", sessionId: "s1", pid: 4242 };
-
 async function cli(argv: string[], env: NodeJS.ProcessEnv, stdinText = "") {
   const out: string[] = [];
   const err: string[] = [];
@@ -30,32 +28,59 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv, stdinText = "") {
 }
 
 describe("local.stop with instances", () => {
-  // Fails if it does not answer which instances batolin started it stops, stop the process once
-  // they have stopped (without recording them), or, past its wait, record each one left
-  // (degraded instance_not_stopped with line, seat and instance) and stop anyway.
-  it("the instances asked to stop; the ones left recorded; the process stops", async (t) => {
+  // Fails if it does not have the launcher stop everything (Launcher.stopAll), answer the started
+  // instances, record at once the one whose adapter is offline, wait for the others (not
+  // recording one that stops in time, recording one left: degraded instance_not_stopped with
+  // line, seat and instance when it has one), answer a second call the same without recording
+  // twice, or stop the process.
+  it("through the launcher; offline said at once; the ones left recorded; once", async (t) => {
     const w = await world(t);
     const events: RunEvent[] = [];
     w.store.onEvent((e) => events.push(e));
-    const ids = w.store.identities;
-    const a = ids.issueLaunchCredential("default", "dev", null);
-    const dev = ids.bindStarted(a.launch, SESSION).instance;
-    const b = ids.issueLaunchCredential("default", "qa", null);
-    const qa = ids.bindStarted(b.launch, { ...SESSION, sessionId: "s2", pid: 4343 }).instance;
-    const stopping = w.local.stopWithInstances(300);
-    assert.deepEqual(stopping.map((s) => `${s.seat}:${s.instance}`).sort(), [
-      `dev:${dev}`,
-      `qa:${qa}`,
+    // L2 (its adapter offline) runs on: it must not be waited for, nor recorded twice.
+    const running = new Set(["L1", "L2", "L3"]);
+    let stopAll = 0;
+    const fake = {
+      stopAll: () => {
+        stopAll++;
+        return [
+          { launch: "L1", line: "default", seat: "dev", instance: "1.1", online: true },
+          { launch: "L2", line: "default", seat: "qa", instance: "1.2", online: false },
+          { launch: "L3", line: "default", seat: "new", instance: null, online: true },
+        ];
+      },
+      running: (ids: readonly string[]) =>
+        [
+          { launch: "L1", line: "default", seat: "dev", instance: "1.1" },
+          { launch: "L2", line: "default", seat: "qa", instance: "1.2" },
+          { launch: "L3", line: "default", seat: "new", instance: null },
+        ].filter((r) => running.has(r.launch) && ids.includes(r.launch)),
+      stop: () => {},
+    };
+    (w.local as unknown as { launcher: unknown }).launcher = fake;
+    const left = () =>
+      events.filter((e) => e.type === "degraded" && e.reason === "instance_not_stopped");
+    const stopping = w.local.stopWithInstances(400);
+    assert.deepEqual(stopping, [
+      { line: "default", seat: "dev", instance: "1.1" },
+      { line: "default", seat: "qa", instance: "1.2" },
     ]);
-    // dev stops in time; qa does not.
-    const devSeq = ids.seat("default", "dev")?.instance?.seq as number;
-    await new Promise((r) => setTimeout(r, 100));
-    ids.endInstance(devSeq);
-    await w.local.stopped;
-    const left = events.filter((e) => e.type === "degraded" && e.reason === "instance_not_stopped");
     assert.deepEqual(
-      left.map((e) => [e.line, e.seat, e.instance]),
-      [["default", "qa", qa]],
+      left().map((e) => [e.seat, e.instance]),
+      [["qa", "1.2"]],
+      "offline: at once",
+    );
+    assert.deepEqual(w.local.stopWithInstances(400), stopping, "asked again: the same");
+    await new Promise((r) => setTimeout(r, 100));
+    running.delete("L1");
+    await w.local.stopped;
+    assert.equal(stopAll, 1);
+    assert.deepEqual(
+      left().map((e) => [e.seat, e.instance]),
+      [
+        ["qa", "1.2"],
+        ["new", undefined],
+      ],
     );
   });
 
@@ -96,5 +121,17 @@ describe("the disabled mark", () => {
     assert.match(warnings[0] ?? "", /batolin is disabled/, doctor.stdout);
     const hook = await cli(["hook", "claude-code", "SessionStart"], env, "{}");
     assert.deepEqual([hook.code, hook.stdout, hook.stderr], [0, "", ""]);
+  });
+
+  // Fails if doctor, with the mark and no local process running, does not start it and run
+  // (4.13 uninstall: doctor still runs), saying first that batolin is disabled.
+  it("doctor starts the local process with the mark", async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, DISABLED_FILE), "");
+    const env = { BATOLIN_HOME: sb.home, PATH: process.env["PATH"] ?? "" };
+    const doctor = await cli(["doctor"], env);
+    assert.notEqual(doctor.code, EXIT.unreachable, doctor.stderr);
+    assert.match(doctor.stdout, /\nlocal process: pid \d+/, "it ran against a local process");
+    assert.match(doctor.stdout, /batolin is disabled/);
   });
 });

@@ -329,6 +329,53 @@ export class Launcher implements AdapterListener {
     this.launchTimers.clear();
   }
 
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): planning stops (nothing more is started),
+   * and every launch not over, started or still pending, detached or not, is recorded as stopped
+   * by batolin, so its exit is not abnormal and the next start brings an always seat up as
+   * usual. A started one is asked to stop now (while its adapter is online); a pending one is
+   * asked as soon as it starts (started()). Returns them, with whether their adapter is online.
+   */
+  stopAll(): {
+    launch: string;
+    line: string;
+    seat: string;
+    instance: string | null;
+    online: boolean;
+  }[] {
+    this.stop();
+    const out: {
+      launch: string;
+      line: string;
+      seat: string;
+      instance: string | null;
+      online: boolean;
+    }[] = [];
+    for (const l of this.o.records.active()) {
+      if (!l.stoppedByUs) this.o.records.markStopping(l.launch);
+      if (l.result === "started") this.requestStop({ ...l, stoppedByUs: true });
+      out.push({
+        launch: l.launch,
+        line: l.line,
+        seat: l.seat,
+        instance: l.instance,
+        online: this.o.adapters.online(l.kind),
+      });
+    }
+    return out;
+  }
+
+  /** Which of these launches are not over yet (pending, or started and not exited). */
+  running(
+    launches: readonly string[],
+  ): { launch: string; line: string; seat: string; instance: string | null }[] {
+    const ids = new Set(launches);
+    return this.o.records
+      .active()
+      .filter((l) => ids.has(l.launch))
+      .map((l) => ({ launch: l.launch, line: l.line, seat: l.seat, instance: l.instance }));
+  }
+
   /** Plans now (or right after the plan in progress). */
   poke(): void {
     if (this.stopped) return;
@@ -425,6 +472,9 @@ export class Launcher implements AdapterListener {
       instance: bound.instance,
       sessionId: report.session_id,
     });
+    // Asked to stop while it was pending (stopAll): stopped now that it runs.
+    const settled = this.o.records.launch(l.launch);
+    if (settled?.stoppedByUs === true) this.requestStop(settled);
     // The session's first launch, as the launch event named it.
     this.o.records.updateSeat(l.line, l.seat, {
       lastSession: {

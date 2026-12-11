@@ -76,14 +76,6 @@ export interface CallOptions {
 }
 
 /** The local process is not reachable: not running, or the connection was lost. */
-/**
- * The local process is not running and the data directory has the disabled mark (4.13
- * `uninstall`): it is not started. A LocalUnavailable (exit 4).
- */
-export class DisabledError extends Error {
-  override readonly name = "DisabledError";
-}
-
 export class LocalUnavailable extends Error {
   /** The error frame the local process sent before closing (e.g. `caller_changed`), if any. */
   readonly error: ErrorBody | null;
@@ -91,6 +83,14 @@ export class LocalUnavailable extends Error {
     super(message);
     this.error = error;
   }
+}
+
+/**
+ * The local process is not running and the data directory has the disabled mark (4.13
+ * `uninstall`): it is not started. A LocalUnavailable (exit 4) with its own message.
+ */
+export class DisabledError extends LocalUnavailable {
+  override readonly name = "DisabledError";
 }
 
 /** An event on a stream, as sent: `{event, stream, …fields}`. */

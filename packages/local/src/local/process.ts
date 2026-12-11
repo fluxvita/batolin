@@ -77,16 +77,18 @@ import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
-/** The local process: owns the socket and the lock of one data directory. */
-
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
+
+/** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
   private readonly net: Connections;
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
+  /** local.stop with instances under way: what it answered (asked again, the same). */
+  private stoppingInstances: { line: string; seat: string; instance: string }[] | null = null;
 
   /** Who is calling, and registration (4.2, 4.14). */
   readonly callers: Callers;
@@ -805,49 +807,47 @@ export class LocalProcess {
    * instances batolin started keep running: the next local process reclaims them.
    */
   /**
-   * local.stop with instances (4.14, 4.13 uninstall): the launcher stops first (nothing more is
-   * started), then each instance batolin started is asked to stop through its adapter; the
-   * process stops once none is left, or after STOP_INSTANCES_MS whatever is left (each recorded:
-   * its adapter offline, or it did not stop in time). No seat's settings change, unlike
-   * seat.stop: the next start brings the always seats up again. Returns what it asked to stop.
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stops every launch not over
+   * (Launcher.stopAll: recorded as stopped by batolin, so no exit counts as abnormal and the next
+   * start brings the always seats up as usual; no seat's settings change, unlike seat.stop). An
+   * instance whose adapter is offline is recorded at once; the others are waited for, until none
+   * is left or STOP_INSTANCES_MS, those left recorded (degraded instance_not_stopped). Then the
+   * process stops. Asked again meanwhile, the same answer.
    */
   stopWithInstances(
     waitMs = STOP_INSTANCES_MS,
   ): { line: string; seat: string; instance: string }[] {
-    const store = this.store;
-    this.launcher?.stop();
-    const live = store?.identities.liveLaunched() ?? [];
-    for (const l of live) {
-      const host = l.instance.host as string;
-      this.adapters?.stop(host, { line: l.line, seat: l.seat, instance: l.instance.instance });
-    }
-    const stopping = live.map((l) => ({
-      line: l.line,
-      seat: l.seat,
-      instance: l.instance.instance,
-    }));
-    const deadline = Date.now() + waitMs;
-    const left = () => {
-      const seqs = new Set(live.map((l) => l.instance.seq));
-      return (store?.identities.liveLaunched() ?? []).filter((l) => seqs.has(l.instance.seq));
-    };
-    const wait = () => {
-      const still = left();
-      if (still.length > 0 && Date.now() < deadline) {
-        setTimeout(wait, 100).unref();
-        return;
-      }
-      const ts = new Date().toISOString();
-      for (const l of still) {
-        store?.appendEvent({
-          ts,
+    if (this.stoppingInstances !== null) return this.stoppingInstances;
+    const all = this.launcher?.stopAll() ?? [];
+    const stopping = all.flatMap((l) =>
+      l.instance === null ? [] : [{ line: l.line, seat: l.seat, instance: l.instance }],
+    );
+    this.stoppingInstances = stopping;
+    const record = (l: { line: string; seat: string; instance: string | null }) => {
+      try {
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
           type: "degraded",
           reason: "instance_not_stopped",
           line: l.line,
           seat: l.seat,
-          instance: l.instance.instance,
+          ...(l.instance === null ? {} : { instance: l.instance }),
         });
+      } catch (err) {
+        this.log.write(`cannot record an instance not stopped: ${(err as Error).message}`);
       }
+    };
+    // No adapter online: nothing can stop it from here; said at once, not waited for.
+    for (const l of all) if (!l.online) record(l);
+    const waiting = all.filter((l) => l.online).map((l) => l.launch);
+    const deadline = Date.now() + waitMs;
+    const wait = () => {
+      const still = this.launcher?.running(waiting) ?? [];
+      if (still.length > 0 && Date.now() < deadline) {
+        setTimeout(wait, 100).unref();
+        return;
+      }
+      for (const l of still) record(l);
       void this.shutdown();
     };
     // After the reply is written: the caller gets its answer first.

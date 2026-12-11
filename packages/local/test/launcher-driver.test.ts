@@ -1061,3 +1061,49 @@ test("adapter.failed with code host_untrusted: failed with the directory; clear 
   assert.equal(other.store.launcher.seat("default", "dev").failed, null);
   assert.equal(m.reason("default", "dev")?.code, "backoff");
 });
+
+// Fails if stopAll (local.stop with instances, 4.14) leaves the launcher planning (a stopped
+// always seat started again), does not ask a started instance to stop, records its exit as
+// abnormal (the next local process would then back off before bringing the seat up), or does
+// not stop a launch still pending once it starts.
+test("stopAll: planning stops; stops recorded as batolin's; a pending launch stopped once started", (t) => {
+  const w = world(t, { version: 1, seats: [seat("dev"), seat("qa")] });
+  const l = w.launcher();
+  const devLaunch = w.adapters.launches.find((e) => e.seat === "dev") as LaunchEvent;
+  const qaLaunch = w.adapters.launches.find((e) => e.seat === "qa") as LaunchEvent;
+  const { instance } = l.started({
+    launch: devLaunch.launch,
+    host: "claude-code",
+    session_id: "s-dev",
+    pid: 4242,
+  });
+  const all = l.stopAll();
+  assert.deepEqual(all.map((a) => [a.seat, a.instance, a.online]).sort(), [
+    ["dev", instance, true],
+    ["qa", null, true],
+  ]);
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance }]);
+  // qa starts after: asked to stop at once.
+  const qa = l.started({
+    launch: qaLaunch.launch,
+    host: "claude-code",
+    session_id: "s-qa",
+    pid: 4343,
+  });
+  assert.deepEqual(w.adapters.stops.at(-1), { line: "default", seat: "qa", instance: qa.instance });
+  l.exited({ line: "default", seat: "dev", instance });
+  assert.match(w.events().at(-1)?.reason ?? "", /stopped by batolin/);
+  assert.deepEqual(w.store.launcher.seat("default", "dev").lastExit?.abnormal, false);
+  assert.deepEqual(
+    l.running([devLaunch.launch, qaLaunch.launch]).map((r) => r.seat),
+    ["qa"],
+  );
+  // Nothing is launched again by this launcher, however long.
+  const before = w.adapters.launches.length;
+  w.clock.advance(10 * 60_000);
+  assert.equal(w.adapters.launches.length, before);
+  // The next local process brings dev up at once: no backoff after a stop of batolin's.
+  const next = w.launcher();
+  assert.ok(w.adapters.launches.length > before, "dev launched again by the next one");
+  assert.equal(next.reason("default", "dev")?.code === "backoff", false);
+});
