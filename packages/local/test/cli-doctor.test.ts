@@ -90,7 +90,10 @@ describe("batolin doctor: the adapters", () => {
     );
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     assert.deepEqual(
-      json.warnings.map((w: { kind: string; host: string }) => [w.kind, w.host]),
+      // The fixed hook entry (none in this data directory) is hook-entry.test.ts's.
+      json.warnings
+        .filter((w: { kind: string }) => w.kind !== "hook_entry")
+        .map((w: { kind: string; host: string }) => [w.kind, w.host]),
       [
         ["no_adapter", "claude-code"],
         ["no_adapter", "other-host"],

@@ -24,7 +24,7 @@ import { HOOK_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
+import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
@@ -70,7 +70,11 @@ async function serve(t: TestContext, config?: (home: string) => Record<string, u
   if (config !== undefined) {
     writeFileSync(join(sb.home, "config.json"), JSON.stringify(config(home)), { mode: 0o600 });
   }
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  // This test's local process writes the fixed hook entry, as a real one does (4.13).
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    hookEntry: { node: process.execPath, main: CLI_ENTRY },
+  }));
   await local.start(identity(sb.home));
   const dir = join(home, ".claude");
   mkdirSync(dir);
