@@ -712,17 +712,24 @@ test("sub.add: a collaborator's seat by its grants entry", async (t) => {
   );
 });
 
-// Fails if a collaborator's device can be put on the line through a device.lines proposal, or
-// the devices page offers it, before a collaborator's devices are given their view (sync.pull).
-test("device.lines: not yet for a collaborator's devices", async (t) => {
+// Fails if a collaborator's device cannot be put on the line through a device.lines proposal
+// they confirm, or the devices page does not offer the line; if then sync.pull does not give that
+// device their view; or if a user neither owner nor collaborator can put a device on the line.
+test("device.lines: a collaborator's device, through the proposal", async (t) => {
   const s = await team(t);
   await join(s, await invite(s, "b-"));
+  const page = await get(s.r.cloud, "/devices", s.bob.session);
+  assert.match(page.body, /name="lines" value="team"/);
+  const made = await s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] });
+  const done = await confirm(s.r.cloud, made.proposal_id, s.bob.session, s.bob.authenticator);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const part = pulled(s, s.bobs, s.bob.id);
+  assert.equal(part["view"], "collaborator");
+  assert.deepEqual(part["rules"], { version: 3, grants: [], open: [] });
   assert.equal(
-    await refusal(s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] })),
+    await refusal(s.r.submit(s.carols, "device.lines", { device: s.carols.id, lines: ["team"] })),
     "not_allowed",
   );
-  const page = await get(s.r.cloud, "/devices", s.bob.session);
-  assert.doesNotMatch(page.body, /name="lines" value="team"/);
 });
 
 // Fails if an invitation's code is shorter than 128 bits; if logging in on the way to an
@@ -766,4 +773,33 @@ test("accepting as a new user: first trust", async (t) => {
   assert.equal(a.status, 303, a.body);
   const page = await get(s.r.cloud, a.location as string, session);
   assert.match(page.body, /You have no passkey yet/);
+});
+
+// Fails if a provider id is not recorded when an invitation is bound to one of its users, or
+// rules naming one of its users are adopted (each in that write's transaction).
+test("provider ids: recorded by a bound invitation and by rules naming users", async (t) => {
+  const s = await team(t);
+  const db = s.r.cloud.stores.control;
+  const ids = () =>
+    (db.prepare("SELECT id FROM provider_ids").all() as { id: string }[]).map((r) => r.id);
+  db.exec("DELETE FROM provider_ids");
+  await invite(s, "z-", "corp:zed");
+  assert.deepEqual(ids(), ["corp"]);
+  await join(s, await invite(s, "b-"));
+  db.exec("DELETE FROM provider_ids");
+  const base = (
+    db.prepare("SELECT rules_version FROM lines WHERE name = 'team'").get() as {
+      rules_version: string;
+    }
+  ).rules_version;
+  const made = await s.r.submit(s.laptop, "line.rules", {
+    line: "team",
+    base,
+    rules: JSON.stringify({ version: 3, grants: [{ user: "corp:bob" }] }),
+  });
+  assert.equal(
+    (await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator)).status,
+    200,
+  );
+  assert.deepEqual(ids(), ["corp"]);
 });
