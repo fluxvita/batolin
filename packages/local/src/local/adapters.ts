@@ -402,14 +402,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
-   * 4.2, a rename after a claim: an instance claimed by its session's name follows the session's rename,
-   * judged on every session list. Renamed to another valid `<line>:<seat>` the session may take
-   * now (the rules, no live instance or launch out, registered on a line on the cloud): the old
-   * instance exits (4.1: the seat keeps its name, queue and subscriptions), the session is
-   * claimed by the new name, and its adapter gets `assigned` and a new `instances`. One it may
-   * not take: nothing changes (the state object's name_mismatch shows it), judged again next
-   * time. Renamed to a name without a colon: the instance exits and the session is unclaimed.
-   * Instances not claimed by their name (launched, registered, rebound) never follow.
+   * 4.2, a rename after a claim: an instance claimed by its session's name follows the session's
+   * rename, judged on every session list. Renamed to another valid `<line>:<seat>` the session may
+   * take now (the rules, no live instance or launch out, registered on a line on the cloud): the
+   * old instance exits (4.1: the seat keeps its name, queue and subscriptions), the session is
+   * claimed by the new name, and its adapter gets `assigned` and a new `instances`. One it may not
+   * take: nothing changes (the state object's name_mismatch shows it), judged again next time.
+   * Renamed to a name without a colon: the instance exits and the session is unclaimed. Instances
+   * not claimed by their name (launched, registered, rebound) never follow.
    */
   private followRenames(host: string, list: readonly ListedSession[]): void {
     const identities = this.o.store.identities;
@@ -421,7 +421,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const colon = s.name.indexOf(":");
       if (colon < 0) {
         this.o.log?.(`${line}:${seat} renamed to ${s.name}: no seat's name, it leaves the seat`);
-        this.exit(line, seat, instance);
+        this.leave(line, seat, instance);
         changed = true;
         continue;
       }
@@ -438,7 +438,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         continue;
       }
       this.o.log?.(`${line}:${seat} renamed to ${s.name}: it follows`);
-      this.exit(line, seat, instance);
+      this.leave(line, seat, instance);
       const next = this.newClaimed(host, to.line, to.seat, {
         sessionId: instance.sessionId,
         pid: s.pid,
@@ -454,6 +454,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         scan: this.scanSet(host),
       });
     }
+  }
+
+  /**
+   * A renamed session leaves its seat while it still runs: its instance exits, and the
+   * connections that are the old seat (a `batolin wait` in the session, say) get caller_changed,
+   * as when its holder changes: they must not go on speaking as that seat.
+   */
+  private leave(line: string, seat: string, instance: InstanceRecord): void {
+    this.exit(line, seat, instance);
+    this.instanceReplaced(line, seat, "");
   }
 
   /**

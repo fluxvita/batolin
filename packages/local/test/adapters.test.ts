@@ -2331,6 +2331,58 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(live(s, "rev"), null, "not claimed back");
   });
 
+  // Fails if a connection that is the old seat (a batolin wait in the session, say) does not get
+  // caller_changed when its session follows a rename, or when it leaves its seat by a name
+  // without a colon: it would go on speaking as the old seat.
+  it("the old seat's connections get caller_changed", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    const me = process.pid;
+    ok(await claim(a, "rev", "s-r", me));
+    await list(a, session("default:rev", "s-r", me));
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const reply = await conn.hello({ pid: me });
+    assert.equal((reply["caller"] as Record<string, unknown>)["name"], "rev");
+    const changed = conn.next((f) => f["id"] === null && f["ok"] === false);
+    await list(a, session("default:qa", "s-r", me));
+    assert.equal(live(s, "qa")?.sessionId, "s-r", "followed");
+    const frame = await changed;
+    assert.equal((frame["error"] as Record<string, unknown>)["code"], "caller_changed");
+    // A name without a colon: the same.
+    const again = await s.sb.raw();
+    t.after(() => again.close());
+    assert.equal(
+      ((await again.hello({ pid: me }))["caller"] as Record<string, unknown>)["name"],
+      "qa",
+    );
+    const left = again.next((f) => f["id"] === null && f["ok"] === false);
+    await list(a, session("orch", "s-r", me));
+    assert.equal(((await left)["error"] as Record<string, unknown>)["code"], "caller_changed");
+  });
+
+  // Fails if a connection made while its session was unclaimed can register another seat after
+  // the adapter claimed the session by its name (a hook connects, then registers; a scan between
+  // the two): the session would be two seats' instance at once.
+  it("seat.register from a session claimed meanwhile: session_held", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    await list(a, session(null, "s-u", 4700));
+    const u = await s.open({ session_hint: { host: "claude-code", session_id: "s-u" } });
+    ok(await claim(a, "rev", "s-u", 4700));
+    assert.equal(code(await u.request("seat.register", { name: "other" })), "session_held");
+    assert.equal(live(s, "other"), null);
+    assert.deepEqual(
+      s.store.identities
+        .liveInstancesOf("claude-code")
+        .filter((x) => x.instance.sessionId === "s-u")
+        .map((x) => x.seat),
+      ["rev"],
+    );
+  });
+
   // Fails if an instance batolin started follows its session's rename (its seat is the
   // configuration's), or its new name is not shown as name_mismatch.
   it("an instance batolin started: no following, only name_mismatch", async (t) => {

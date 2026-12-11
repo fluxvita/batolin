@@ -816,6 +816,17 @@ export class Callers {
         hostStart: session.hostStart,
       };
     }
+    // 4.2: a session is one seat at a time. Its adapter may have claimed it by its name since
+    // this connection was made (a hook connects, then registers, and a scan can fall between).
+    if (caller.kind === "unclaimed" && session.sessionId !== null) {
+      const held = identities.liveInstanceOfSession(session.sessionId);
+      if (held !== null && (held.line !== line || held.seat !== name)) {
+        throw new ProtocolError(
+          "session_held",
+          `this session is the instance of ${held.seat} on ${held.line} already`,
+        );
+      }
+    }
     this.noInstanceUnregistered(line, name);
     // What the seat's earlier instance was handed and did not finish becomes unconfirmed.
     this.o.beforeNewInstance?.(line, name);

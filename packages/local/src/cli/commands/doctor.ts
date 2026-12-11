@@ -239,7 +239,7 @@ export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
 const SHOWN_MAX = 200;
 
 /** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
-function shown(text: string): string {
+export function shown(text: string): string {
   const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
@@ -279,7 +279,7 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
       found.push({
         kind: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or this instance does not follow renames (batolin started it, or it became the seat by seat register or seat rebind); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {

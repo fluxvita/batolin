@@ -5,10 +5,10 @@
 
 import type { Client } from "../../client.ts";
 import { AbortedError } from "../../client.ts";
-import { UNSEEN } from "../../cloud/join.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { duration, str } from "../text.ts";
+import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -32,12 +32,6 @@ function launcherText(view: unknown): string | null {
 }
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
-/** A session name, as the host gave it: no character that is not seen as it is, cut at 200. */
-function shown(text: string): string {
-  const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
-  return [...clean].length > 200 ? `${[...clean].slice(0, 200).join("")}…` : clean;
-}
-
 function note(o: StateObject): string {
   if (isSource(o)) return "";
   const parts: string[] = [];
