@@ -1287,11 +1287,12 @@ describe("rules version 3 before the control plane keeps collaborators (4.15, 5.
     assert.ok(r.cp.snapshot("three"));
   });
 
-  // Fails if a device is given rules at a version it does not read, or with a key that version
-  // does not have: version 3 to a device reading 1 and 2 must come as 2 (devices kept for the
-  // owner), to one reading 1 as 1 without devices; grants and open never reach a device that does
-  // not read 3.
-  it("rulesFor: each device gets the highest version it reads, without what that lacks", () => {
+  // Fails if rules whose grants and open are empty, on a line without collaborators, are not
+  // given at the highest version the device reads (devices kept for the owner only); or if
+  // grants or open are ever taken out: rules with them, and every line with collaborators, go
+  // at version 3 as they are, which a device reading only 1 and 2 refuses and keeps its cache
+  // (4.15), rather than judge a collaborator's names by the owner's keys.
+  it("rulesFor: lower versions only when nothing of version 3 is in use", () => {
     const text = JSON.stringify({
       version: 3,
       names: ["dev"],
@@ -1313,5 +1314,27 @@ describe("rules version 3 before the control plane keeps collaborators (4.15, 5.
       version: 2,
       names: ["dev"],
     });
+    const granted = JSON.stringify({
+      version: 3,
+      names: ["dev"],
+      grants: [{ user: "corp:bob" }],
+      open: [],
+    });
+    const opened = JSON.stringify({
+      version: 3,
+      open: [{ from: { match: ["dev"] }, to: { user: "corp:bob", match: ["b-x"] } }],
+    });
+    for (const versions of [[1], [1, 2], [1, 2, 3]]) {
+      assert.deepEqual(rulesFor(granted, { owner: true, versions }), JSON.parse(granted));
+      assert.deepEqual(rulesFor(opened, { owner: false, versions }), JSON.parse(opened));
+    }
+    // A line with collaborators: version 3 whatever the text says, nothing taken out.
+    const plain = JSON.stringify({ version: 1, names: ["dev"] });
+    for (const versions of [[1], [1, 2]]) {
+      assert.deepEqual(rulesFor(plain, { owner: true, versions, shared: true }), {
+        version: 3,
+        names: ["dev"],
+      });
+    }
   });
 });

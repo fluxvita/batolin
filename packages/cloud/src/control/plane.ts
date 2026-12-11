@@ -1251,17 +1251,23 @@ export function namesLost<T extends { name: string; kind: NameKind; device: stri
  */
 export function rulesFor(
   text: string,
-  to: { owner: boolean; versions: readonly number[] },
+  /** `shared`: the line has collaborators (6.1). */
+  to: { owner: boolean; versions: readonly number[]; shared?: boolean },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  // Each key goes where the version that added it is not read: grants and open (3), devices
-  // (2, and only the owner's devices see it). The rules this sends carry none of grants and open
-  // until the control plane keeps collaborators (refused by checkCloudRules till then).
+  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
+  // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
+  // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
+  // have them, and every line with collaborators, go out at version 3 as they are; a device that
+  // does not read 3 keeps the rules it had and says so (4.15).
+  const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
+  if (to.shared === true) return { ...doc, version: 3 };
+  if (some("grants") || some("open")) return doc;
   if (!to.versions.includes(3)) {
+    // Both empty, and no collaborators: the same meaning without them.
     delete doc["grants"];
     delete doc["open"];
   }
-  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
   const version = Number(doc["version"]);
   if (!to.versions.includes(version)) {
     // The highest the device reads below it: what is left means the same there.

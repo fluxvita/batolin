@@ -477,11 +477,17 @@ function entryOf(
   }
 }
 
-/** A stable user identifier (4.15 `grants`): `<provider id>:<account>`, both parts non-empty. */
-const USER_RE = /^[^:\s]+:\S+$/;
+/**
+ * A stable user identifier (4.15 `grants`): `<provider id>:<account>`, both non-empty; the
+ * account may hold colons itself (feishu's `tenant_key:open_id`), with no part of it empty. No
+ * white space or control or format character anywhere (these may be shown on a terminal), and
+ * at most USER_MAX bytes.
+ */
+const USER_RE = /^[^\s:\p{C}]+:[^\s:\p{C}]+(?::[^\s:\p{C}]+)*$/u;
+const USER_MAX = 256;
 
 function userOf(c: Checker, value: JsonValue | undefined, path: Path): string | null {
-  if (typeof value !== "string" || !USER_RE.test(value)) {
+  if (typeof value !== "string" || Buffer.byteLength(value) > USER_MAX || !USER_RE.test(value)) {
     c.error(path, "must be a user: <provider id>:<account>, as in grants (4.15)");
     return null;
   }
@@ -641,7 +647,7 @@ export function validateRules(
     if (given !== undefined && !RULES_VERSIONS.includes(given as number)) {
       c.error(
         ["version"],
-        `version ${JSON.stringify(given)} is not supported (this implementation reads versions ${RULES_VERSIONS.join(" and ")})`,
+        `version ${JSON.stringify(given)} is not supported (this implementation reads versions ${RULES_VERSIONS.slice(0, -1).join(", ")} and ${RULES_VERSIONS.at(-1)})`,
       );
       return { rules: null, problems: c.problems, conflictOnly: false };
     }
