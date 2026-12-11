@@ -12,7 +12,6 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { collaboratorsOf } from "../control/collaborators.ts";
 import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
@@ -58,11 +57,13 @@ export class ConfirmPages {
     this.o = options;
   }
 
-  /** How users are shown on a proposal's page: by the line's collaborators as they are now. */
+  /**
+   * How users are shown on a proposal's page: from the proposal's own `users_shown` (5.10), never
+   * looked up as the page is drawn.
+   */
   private usersOf(c: ProposalContent): UserShown {
-    const line = "line" in c.params && typeof c.params.line === "string" ? c.params.line : null;
     const known = new Map(
-      (line === null ? [] : collaboratorsOf(this.o.db, line)).map((k) => [k.user, k.name]),
+      (c.kind === "line.rules" ? c.params.users_shown : []).map((k) => [k.user, k.name]),
     );
     return (user) => {
       if (user === null) return "the owner";

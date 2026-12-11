@@ -399,8 +399,9 @@ test("collaborator.remove: who may propose it, in that order", async (t) => {
 
 // Fails if removing a collaborator leaves them on the list, their devices on the line, their
 // names registered, the rules' grants and open entries for them in place (rules_version kept),
-// the line's version unmoved; if the device names released are shown to the owner (6.2); or if
-// what their devices sent and is still queued unpushed is kept, or what was pushed is dropped.
+// the line's version unmoved, or his seats' subscriptions; if the device names released are shown
+// to the owner (6.2); or if what any device of theirs sent (one that left the line before too) and
+// is still queued unpushed is kept, or what was pushed is dropped.
 test("collaborator.remove: what it takes away", async (t) => {
   const s = await withBob(t);
   const relay = s.r.cloud.stores.relay;
@@ -411,6 +412,13 @@ test("collaborator.remove: what it takes away", async (t) => {
   item.run(s.laptop.id, 9001, "UNPUSHED", s.bobs.id, null);
   item.run(s.laptop.id, 9002, "PUSHED", s.bobs.id, 1);
   item.run(s.laptop.id, 9003, "MINE", s.laptop.id, null);
+  // Sent by a device of bob's that left the line before he is removed.
+  const old = await s.r.device(s.bob.id, "bobs-old");
+  item.run(s.laptop.id, 9004, "FROM-OLD", old.id, null);
+  s.r.cloud.control.subAdd(
+    { device: s.bobs.id, user: s.bob.id, rulesVersions: [1, 2, 3] },
+    { line: "team", seat: "b-dev", subject: "seat.b-dev" },
+  );
   const rv = rulesVersion(s.r);
   const version = s.r.cloud.control.snapshot("team")?.version as number;
   const made = await s.r.submit(s.laptop, "collaborator.remove", {
@@ -437,6 +445,11 @@ test("collaborator.remove: what it takes away", async (t) => {
   assert.deepEqual(collaborators(s.r), []);
   assert.equal(db.prepare("SELECT 1 FROM device_lines WHERE device = ?").get(s.bobs.id), undefined);
   assert.equal(db.prepare("SELECT 1 FROM names WHERE name = 'b-dev'").get(), undefined);
+  assert.equal(
+    db.prepare("SELECT 1 FROM subscriptions WHERE seat = 'b-dev'").get(),
+    undefined,
+    "his seats' subscriptions gone with them",
+  );
   const rules = JSON.parse(
     (db.prepare("SELECT text FROM line_rules WHERE line = 'team'").get() as { text: string }).text,
   );
@@ -468,10 +481,10 @@ test("collaborator.remove: leaving", async (t) => {
 test("collaborator.remove: rewritten rules that do not pass change nothing", async (t) => {
   const s = await withBob(t);
   const db = s.r.cloud.stores.control;
-  // What should never be: rules that no longer pass, here a hub bound to no device.
+  // What should never be: rules that no longer pass 4.15, here with a key it does not have.
   const broken = JSON.stringify({
     version: 3,
-    star: { hub: "orch" },
+    nonsense: true,
     grants: [{ user: "corp:bob" }],
   });
   db.prepare("UPDATE line_rules SET text = ? WHERE line = 'team'").run(broken);
@@ -494,15 +507,37 @@ test("collaborator.remove: rewritten rules that do not pass change nothing", asy
 });
 
 // Fails if a rules change touching grants or open is not listed as one that may give more,
-// with the users it is about: the owner's side as such, a collaborator by name and identifier.
+// with the users it is about: the owner's side as such, a collaborator by name and identifier,
+// the name as it was when proposed (users_shown), not looked up when the page is drawn; or if a
+// device may give users_shown itself.
 test("line.rules page: grants and open changes, with whom", async (t) => {
   const s = await withBob(t);
+  assert.equal(
+    await refusal(
+      s.r.submit(s.laptop, "line.rules", {
+        line: "team",
+        base: rulesVersion(s.r),
+        rules: JSON.stringify({ version: 3 }),
+        users_shown: [],
+      }),
+    ),
+    "bad_request",
+  );
   const made = await s.r.submit(s.laptop, "line.rules", {
     line: "team",
     base: rulesVersion(s.r),
     rules: JSON.stringify({ version: 3, grants: [{ user: "corp:bob" }], open: [] }),
   });
+  assert.deepEqual(
+    (s.r.cloud.proposals.get(made.proposal_id)?.content.params as { users_shown?: unknown })
+      ?.users_shown,
+    [{ user: "corp:bob", name: "User bob" }],
+  );
+  s.r.cloud.stores.control
+    .prepare("UPDATE user_identities SET display_name = 'Robert' WHERE subject = 'bob'")
+    .run();
   const page = await get(s.r.cloud, `/confirm/${made.proposal_id}`, s.alice.session);
+  assert.doesNotMatch(page.body, /Robert/);
   const raising = page.body.slice(
     page.body.indexOf("May give more than before"),
     page.body.indexOf("Names released"),
@@ -802,4 +837,33 @@ test("provider ids: recorded by a bound invitation and by rules naming users", a
     200,
   );
   assert.deepEqual(ids(), ["corp"]);
+});
+
+// Fails if a collaborator with a grants entry cannot leave, or be removed, while the rules still
+// bind a device of the owner's that was revoked since (the rewrite is checked by 4.15 and the
+// list only, not whether the bound devices qualify).
+test("collaborator.remove: a revoked device left in the rules does not stop it", async (t) => {
+  for (const by of ["owner", "collaborator"] as const) {
+    const s = await withBob(t);
+    const spare = await s.r.device(s.alice.id, "spare");
+    const db = s.r.cloud.stores.control;
+    const text = JSON.stringify({
+      version: 3,
+      devices: [{ device: spare.id, match: ["ops"] }],
+      grants: [{ user: "corp:bob" }],
+    });
+    db.prepare("UPDATE line_rules SET text = ? WHERE line = 'team'").run(text);
+    s.r.cloud.control.revokeDevice(spare.id);
+    const [d, who] = by === "owner" ? [s.laptop, s.alice] : [s.bobs, s.bob];
+    const made = await s.r.submit(d, "collaborator.remove", { line: "team", user: "corp:bob" });
+    const done = await confirm(s.r.cloud, made.proposal_id, who.session, who.authenticator);
+    assert.equal(done.status, 200, `${by}: ${JSON.stringify(done.body)}`);
+    assert.deepEqual(collaborators(s.r), []);
+    const rules = JSON.parse(
+      (db.prepare("SELECT text FROM line_rules WHERE line = 'team'").get() as { text: string })
+        .text,
+    );
+    assert.deepEqual(rules.grants, []);
+    assert.deepEqual(rules.devices, [{ device: spare.id, match: ["ops"] }]);
+  }
 });

@@ -584,11 +584,11 @@ export class Relay {
     this.pumpTouched();
   }
 
-  /** A device was revoked: its queue goes whole, and nothing more is pushed to it (5.10). */
   /**
-   * A collaborator removed from `line` (5.10 collaborator.remove): what their devices sent there
-   * and still waits in others' queues, never pushed, goes, without a notice (they are the
-   * sender). What was pushed already is not taken back.
+   * A collaborator removed from `line` (5.10 collaborator.remove): what any of their devices sent
+   * there (one that left the line before, or was revoked, too) and still waits in others' queues,
+   * never pushed, goes, without a notice (they are the sender). What was pushed already is not
+   * taken back.
    */
   private collaboratorRemoved(line: string, devices: readonly string[]): void {
     const drop = this.db.prepare(
@@ -600,6 +600,7 @@ export class Relay {
     });
   }
 
+  /** A device was revoked: its queue goes whole, and nothing more is pushed to it (5.10). */
   private revoked(device: string): void {
     this.db.prepare("DELETE FROM items WHERE device = ?").run(device);
     // Its connection ends with `revoked` (5.10).

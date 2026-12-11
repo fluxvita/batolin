@@ -685,7 +685,9 @@ export class ControlPlane implements ControlView {
     if (rewritten) {
       const next = `${JSON.stringify(doc, null, 2)}\n`;
       try {
-        checkCloudRules(this.db, next, p.line, l.owner);
+        // 4.15 and the checks on the list only: removing entries only narrows, and a revoked device
+        // left in `devices` is a state the rules may be in (5.10).
+        checkRulesAgainstList(this.db, next, p.line);
       } catch (err) {
         this.log(
           `INTERNAL: removing ${p.user} from ${p.line}: the rewritten rules do not pass: ${
@@ -718,6 +720,12 @@ export class ControlPlane implements ControlView {
     }
     const version = this.bump(p.line);
     const after = devices.map((device) => ({ device, lines: this.linesOf(device) }));
+    // What the relay drops is what any of their devices sent, not only those on the line now.
+    const allTheirs = (
+      this.db.prepare("SELECT id FROM devices WHERE user = ? ORDER BY id").all(target) as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
     return () => {
       this.changed(p.line, version, released);
       for (const a of after) {
@@ -726,7 +734,7 @@ export class ControlPlane implements ControlView {
       }
       for (const listener of [...this.removedListeners]) {
         try {
-          listener(p.line, devices);
+          listener(p.line, allTheirs);
         } catch (err) {
           this.log(`a collaborator-removed listener failed: ${String(err)}`);
         }
@@ -1514,24 +1522,7 @@ export function checkCloudRules(
   line: string,
   owner: string,
 ): Rules {
-  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
-    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
-  }
-  const validated = validateRules(text, line, `${line}.json`);
-  if (validated.rules === null) {
-    const first = validated.problems.find((p) => p.severity === "error");
-    throw new ControlError(
-      "bad_request",
-      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
-      { problems: validated.problems },
-    );
-  }
-  const rules = validated.rules;
-  // grants and open name collaborators (4.15): each user must be one of the line's collaborators
-  // now (5.10), and the control plane keeps none yet, so no entry can pass.
-  // The checks that depend on the collaborator list (5.10): the owner's keys keep off their
-  // names; grants and open name collaborators now, and only names within their prefixes.
-  checkPartiesRules(rules, collaboratorsOf(db, line));
+  const rules = checkRulesAgainstList(db, text, line);
   // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
   // supported, so validateRules has refused them already.
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
@@ -1555,6 +1546,30 @@ export function checkCloudRules(
       throw new ControlError("not_allowed", `/devices/${i}/device: the device is revoked`);
     }
   }
+  return rules;
+}
+
+/**
+ * Rules checked by 4.15's format and by what depends on the collaborator list (5.10): the owner's
+ * keys keep off collaborators' names; grants and open name collaborators now, and only names
+ * within their prefixes. Not whether the devices in `devices` qualify: what collaborator.remove
+ * rewrites is checked by this alone (a revoked device left in the rules does not stop it).
+ */
+export function checkRulesAgainstList(db: DatabaseSync, text: string, line: string): Rules {
+  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
+    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
+  }
+  const validated = validateRules(text, line, `${line}.json`);
+  if (validated.rules === null) {
+    const first = validated.problems.find((p) => p.severity === "error");
+    throw new ControlError(
+      "bad_request",
+      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      { problems: validated.problems },
+    );
+  }
+  const rules = validated.rules;
+  checkPartiesRules(rules, collaboratorsOf(db, line));
   return rules;
 }
 
