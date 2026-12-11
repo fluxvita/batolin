@@ -3,7 +3,8 @@
 // documents, so layout and the order of keys are not changes; `$comment` keys are left out (their
 // changes show only in the full texts). Privileges are read broadly, "changed means listed":
 // any change to devices, sources, star, manage or seats; names gaining an entry or losing the
-// key; a limit above what was in effect (an absent one at its initial value) or a limit removed.
+// key; a limit above what was in effect (an absent one at its initial value) or a limit removed;
+// any change to grants (by user) or open (by entry), each with the users it is about.
 // Pure: no database, no HTML.
 
 import { INITIAL_LIMITS, type LimitName } from "@fluxvita/batolin-protocol/rules.ts";
@@ -14,6 +15,8 @@ export interface RulesChange {
   /** A top-level key, or `devices` with the device it is about. */
   key: string;
   device?: string;
+  /** For grants and open: the users it is about, by stable identifier; null is the owner. */
+  users?: (string | null)[];
   /** Said in words for the page: what kind of change it is. */
   what: string;
   before: unknown;
@@ -76,6 +79,48 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   for (const key of ["sources", "star", "manage", "seats"]) {
     if (!same(before[key], after[key])) {
       raising.push({ key, what: `${key} changed`, before: before[key], after: after[key] });
+    }
+  }
+
+  // grants: by user, each entry added, removed or changed.
+  const grantsOf = (d: Doc) =>
+    new Map(((d["grants"] as { user: string }[] | undefined) ?? []).map((g) => [g.user, g]));
+  const gb = grantsOf(before);
+  const ga = grantsOf(after);
+  for (const user of new Set([...gb.keys(), ...ga.keys()])) {
+    const b = gb.get(user);
+    const a = ga.get(user);
+    if (same(b, a)) continue;
+    const what =
+      b === undefined ? "a grant added" : a === undefined ? "a grant removed" : "a grant changed";
+    raising.push({ key: "grants", users: [user], what, before: b, after: a });
+  }
+
+  // open: as a set of entries, each one added or removed.
+  type Opening = { from: { user?: string }; to: { user?: string } };
+  const ob = (before["open"] as Opening[] | undefined) ?? [];
+  const oa = (after["open"] as Opening[] | undefined) ?? [];
+  const sides = (o: Opening) => [o.from.user ?? null, o.to.user ?? null];
+  for (const o of ob) {
+    if (!oa.some((x) => same(x, o))) {
+      raising.push({
+        key: "open",
+        users: sides(o),
+        what: "an opening removed",
+        before: o,
+        after: undefined,
+      });
+    }
+  }
+  for (const o of oa) {
+    if (!ob.some((x) => same(x, o))) {
+      raising.push({
+        key: "open",
+        users: sides(o),
+        what: "an opening added",
+        before: undefined,
+        after: o,
+      });
     }
   }
 

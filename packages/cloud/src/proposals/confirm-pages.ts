@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { collaboratorsOf } from "../control/collaborators.ts";
 import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
@@ -55,6 +56,19 @@ export class ConfirmPages {
 
   constructor(options: ConfirmPagesOptions) {
     this.o = options;
+  }
+
+  /** How users are shown on a proposal's page: by the line's collaborators as they are now. */
+  private usersOf(c: ProposalContent): UserShown {
+    const line = "line" in c.params && typeof c.params.line === "string" ? c.params.line : null;
+    const known = new Map(
+      (line === null ? [] : collaboratorsOf(this.o.db, line)).map((k) => [k.user, k.name]),
+    );
+    return (user) => {
+      if (user === null) return "the owner";
+      const name = known.get(user);
+      return `${name === undefined || name === null ? "" : `“${shown(name)}” `}<code>${shown(user)}</code>`;
+    };
   }
 
   /** Answers the request; false if it is not one of these. */
@@ -166,7 +180,10 @@ export class ConfirmPages {
       send(
         res,
         200,
-        page("Proposal", `${head}${outcome(p.state, p.reason)}${once}${render(p.content)}`),
+        page(
+          "Proposal",
+          `${head}${outcome(p.state, p.reason)}${once}${render(p.content, this.usersOf(p.content))}`,
+        ),
       );
       return;
     }
@@ -176,7 +193,7 @@ export class ConfirmPages {
       200,
       page(
         "Confirm",
-        `${head}${render(p.content)}${actions(id, passkeys > 0, this.firstTrust(v.account.userId, p.content, passkeys))}` +
+        `${head}${render(p.content, this.usersOf(p.content))}${actions(id, passkeys > 0, this.firstTrust(v.account.userId, p.content, passkeys))}` +
           `<script src="/static/confirm.js" defer></script>`,
       ),
     );
@@ -255,7 +272,7 @@ export class ConfirmPages {
 }
 
 /** The proposal in a fixed layout: what it does and its consequences, then its data. */
-function render(c: ProposalContent): string {
+function render(c: ProposalContent, userShown: UserShown): string {
   const by =
     c.kind === "device.approve"
       ? // The device asking is not registered: never called the user's, whatever it named itself.
@@ -316,12 +333,12 @@ function render(c: ProposalContent): string {
           : `<ul>${k.names_released
               .map(
                 (n) =>
-                  `<li>The ${n.kind} <code>${shown(n.name)}</code> of “${shown(n.device_name)}”</li>`,
+                  `<li>The ${n.kind} <code>${shown(n.name)}</code> ${releasedFrom(n.device_name)}</li>`,
               )
               .join("")}</ul>`;
       data =
         `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
-        `<dt>May give more than before</dt><dd>${changeList(changes.raising, k.devices_shown)}</dd>` +
+        `<dt>May give more than before</dt><dd>${changeList(changes.raising, k.devices_shown, userShown)}</dd>` +
         "<dt>Names released</dt><dd><p>Names the new rules no longer let their holders keep: " +
         "they are unregistered when this is confirmed, and an instance using one ends. What is " +
         "released is decided by the names registered then, which may differ from this list " +
@@ -355,6 +372,29 @@ function render(c: ProposalContent): string {
         `<dt>Name prefix for them</dt><dd><code>${shown(k.prefix)}</code></dd>` +
         `<dt>Bound to</dt><dd>${bound}</dd>` +
         `<dt>Valid for</dt><dd>${Math.round(k.expires_in / 3600)} hours</dd>`;
+      break;
+    }
+    case "collaborator.remove": {
+      const k = c.params;
+      what =
+        "<h2>Remove a collaborator</h2><p>When confirmed: their devices leave this line, and the " +
+        "names below are unregistered (an instance using one ends); the rules' grants and open " +
+        "entries for them are deleted, and the rules rewritten; what they sent that still waits " +
+        "in others' queues is dropped. What was delivered already is not taken back.</p>";
+      const released =
+        k.names_released.length === 0
+          ? "<p>None.</p>"
+          : `<ul>${k.names_released
+              .map(
+                (n) =>
+                  `<li>The ${n.kind} <code>${shown(n.name)}</code> ${releasedFrom(n.device_name)}</li>`,
+              )
+              .join("")}</ul>`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Collaborator</dt><dd>${k.name === null ? "" : `“${shown(k.name)}” `}<code>${shown(k.user)}</code></dd>` +
+        `<dt>Their prefix</dt><dd><code>${shown(k.prefix)}</code></dd>` +
+        `<dt>Names released</dt><dd><p>As registered when proposed; what is released is decided by the names registered when confirmed.</p>${released}</dd>`;
       break;
     }
     case "invite.revoke":
@@ -427,7 +467,22 @@ function render(c: ProposalContent): string {
 }
 
 /** A list of rule changes, each with its values before and after; a device by name and code. */
-function changeList(changes: readonly RulesChange[], devicesShown: readonly DeviceShown[]): string {
+/**
+ * Who a grants or open change is about (5.10): the owner's side as such; a collaborator of the
+ * line now by their name and identifier; anyone else (no longer one) by the identifier alone.
+ */
+type UserShown = (user: string | null) => string;
+
+/** Where a released name was held: the device's name, or only "on their device" (6.2). */
+function releasedFrom(deviceName: string | null): string {
+  return deviceName === null ? "(on another user's device)" : `of “${shown(deviceName)}”`;
+}
+
+function changeList(
+  changes: readonly RulesChange[],
+  devicesShown: readonly DeviceShown[],
+  userShown: UserShown = (u) => (u === null ? "the owner" : `<code>${shown(u)}</code>`),
+): string {
   if (changes.length === 0) return "<p>None.</p>";
   const value = (v: unknown) =>
     v === undefined ? "(not written)" : `<code>${visible(JSON.stringify(v))}</code>`;
@@ -438,6 +493,7 @@ function changeList(changes: readonly RulesChange[], devicesShown: readonly Devi
       const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
       who = `: ${device(d?.name ?? "", ch.device)}, check code <strong class="check-code">${checkCode(ch.device)}</strong>${revoked}`;
     }
+    if (ch.users !== undefined) who = `: ${ch.users.map(userShown).join(" → ")}`;
     return `<li>${shown(ch.what)}${who}<br>before: ${value(ch.before)}<br>after: ${value(ch.after)}</li>`;
   });
   return `<ul>${items.join("")}</ul>`;

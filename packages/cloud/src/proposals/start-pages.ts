@@ -5,7 +5,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { collaboratorsOf } from "../control/collaborators.ts";
+import { collaboratorsOf, stableIdOf } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import { MAX_FORM_BYTES, readForm, sameOrigin, send, shown } from "../web/http.ts";
 import { loggedIn, type Pages, page } from "../web/pages.ts";
@@ -66,6 +66,10 @@ export class StartPages {
           bind: this.bindOf(one(f, "bind").trim()),
           expires_in: Number(one(f, "expires_in")),
         },
+      }),
+      "/collaborators/remove": (f) => ({
+        kind: "collaborator.remove",
+        params: { line: one(f, "line"), user: one(f, "user") },
       }),
       "/invites/revoke": (f) => ({
         kind: "invite.revoke",
@@ -156,6 +160,27 @@ export class StartPages {
     return `${r.provider}:${r.subject}`;
   }
 
+  /** The lines the user collaborates on, each with leaving it (6.1, collaborator.remove). */
+  private takingPart(user: string): string {
+    const lines = this.o.db
+      .prepare(
+        `SELECT c.line, c.prefix, l.owner FROM collaborators c JOIN lines l ON l.name = c.line
+         WHERE c.user_id = ? ORDER BY c.line`,
+      )
+      .all(user) as { line: string; prefix: string; owner: string }[];
+    if (lines.length === 0) return "";
+    const self = stableIdOf(this.o.db, user) ?? "";
+    const items = lines
+      .map(
+        (l) =>
+          `<li><code>${shown(l.line)}</code>, owned by <code>${shown(stableIdOf(this.o.db, l.owner) ?? "")}</code> · your prefix <code>${shown(l.prefix)}</code>` +
+          `<form method="post" action="/collaborators/remove"><input type="hidden" name="line" value="${shown(l.line)}">` +
+          `<input type="hidden" name="user" value="${shown(self)}"><button type="submit">Propose leaving it</button></form></li>`,
+      )
+      .join("");
+    return `<h2>Lines you collaborate on</h2><ul>${items}</ul>`;
+  }
+
   /** The owner's lines: their collaborators and open invitations, and inviting (6.1). */
   private collaboration(owned: readonly string[]): string {
     if (owned.length === 0) return "";
@@ -167,9 +192,13 @@ export class StartPages {
           const email = db
             .prepare("SELECT email FROM user_identities WHERE user_id = ? AND email_verified = 1")
             .get(c.userId) as { email: string | null } | undefined;
-          return `<li>${c.name === null ? "" : `“${shown(c.name)}” `}<code>${shown(c.user)}</code>${
-            email?.email ? ` ${shown(email.email)}` : ""
-          } · prefix <code>${shown(c.prefix)}</code></li>`;
+          return (
+            `<li>${c.name === null ? "" : `“${shown(c.name)}” `}<code>${shown(c.user)}</code>${
+              email?.email ? ` ${shown(email.email)}` : ""
+            } · prefix <code>${shown(c.prefix)}</code>` +
+            `<form method="post" action="/collaborators/remove"><input type="hidden" name="line" value="${shown(line)}">` +
+            `<input type="hidden" name="user" value="${shown(c.user)}"><button type="submit">Propose removing them</button></form></li>`
+          );
         })
         .join("");
       const invites = (
@@ -277,6 +306,7 @@ export class StartPages {
           `<label>First rules <textarea name="rules" rows="8" cols="60">{"version": 1}</textarea></label>` +
           `<button type="submit">Propose this line</button></form>` +
           this.collaboration(owned) +
+          this.takingPart(user) +
           `<h2>A join key for an unattended device</h2><form method="post" action="/join-keys/new">` +
           `<label>Bound to the device name (optional) <input name="device_name"></label>` +
           `<label>Valid for <select name="expires_in">${choices}</select></label>` +
