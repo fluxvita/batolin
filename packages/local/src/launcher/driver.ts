@@ -253,6 +253,8 @@ export function describeReason(r: Reason): string {
 }
 
 export class Launcher implements AdapterListener {
+  /** The launches stopAll marked as stopped by batolin (unmarkUnstopped takes it back). */
+  private readonly markedByStopAll = new Set<string>();
   /**
    * Seats a person asked to start with seat start, not started yet only because their adapter
    * is offline: that start, once it goes out, is no wake (4.10). Kept only while the seat waits
@@ -352,17 +354,28 @@ export class Launcher implements AdapterListener {
       online: boolean;
     }[] = [];
     for (const l of this.o.records.active()) {
-      if (!l.stoppedByUs) this.o.records.markStopping(l.launch);
-      if (l.result === "started") this.requestStop({ ...l, stoppedByUs: true });
-      out.push({
-        launch: l.launch,
-        line: l.line,
-        seat: l.seat,
-        instance: l.instance,
-        online: this.o.adapters.online(l.kind),
-      });
+      const online = this.o.adapters.online(l.kind);
+      // Marked only where a stop can be pushed: one whose adapter is offline is left to the
+      // person (4.14), and the next local process must not stop it in their place.
+      if (online && !l.stoppedByUs) {
+        this.o.records.markStopping(l.launch);
+        this.markedByStopAll.add(l.launch);
+      }
+      if (online && l.result === "started") this.requestStop({ ...l, stoppedByUs: true });
+      out.push({ launch: l.launch, line: l.line, seat: l.seat, instance: l.instance, online });
     }
     return out;
+  }
+
+  /**
+   * The launches stopAll marked that did not stop in time: the mark taken back, so the next
+   * local process leaves them running (they are the person's to close, 4.14). A launch marked
+   * before stopAll keeps its mark.
+   */
+  unmarkUnstopped(launches: readonly string[]): void {
+    for (const id of launches) {
+      if (this.markedByStopAll.delete(id)) this.o.records.unmarkStopping(id);
+    }
   }
 
   /** Which of these launches are not over yet (pending, or started and not exited). */
@@ -955,8 +968,10 @@ export class Launcher implements AdapterListener {
     // A resume the adapter refused or that never answered is not tried again; one cut short by
     // the adapter or the local process going away may be.
     const resumeFailed = l.resumeSession !== null && result !== "adapter_gone";
+    // A launch batolin was stopping (stopAll) that fails is not an abnormal exit: the next start
+    // brings the seat up without backing off.
     this.o.records.updateSeat(l.line, l.seat, {
-      lastExit: { at: now, abnormal: true },
+      lastExit: { at: now, abnormal: !l.stoppedByUs },
       ...(resumeFailed ? { resumeFailed: l.resumeSession } : {}),
     });
     this.o.record({

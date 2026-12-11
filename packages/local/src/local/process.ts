@@ -802,11 +802,6 @@ export class LocalProcess {
   }
 
   /**
-   * `local.stop` (4.13): the requests in flight are answered, every stream ends with reason
-   * shutdown, the store is closed, and `stopped` resolves (the entry point exits then). The
-   * instances batolin started keep running: the next local process reclaims them.
-   */
-  /**
    * local.stop with instances (4.14, 4.13 uninstall): the launcher stops every launch not over
    * (Launcher.stopAll: recorded as stopped by batolin, so no exit counts as abnormal and the next
    * start brings the always seats up as usual; no seat's settings change, unlike seat.stop). An
@@ -848,6 +843,8 @@ export class LocalProcess {
         return;
       }
       for (const l of still) record(l);
+      // Left running: not batolin's to stop at the next start (4.14: the person closes them).
+      this.launcher?.unmarkUnstopped(still.map((l) => l.launch));
       void this.shutdown();
     };
     // After the reply is written: the caller gets its answer first.
@@ -855,6 +852,11 @@ export class LocalProcess {
     return stopping;
   }
 
+  /**
+   * `local.stop` (4.13): the requests in flight are answered, every stream ends with reason
+   * shutdown, the store is closed, and `stopped` resolves (the entry point exits then). The
+   * instances batolin started keep running: the next local process reclaims them.
+   */
   shutdown(): Promise<void> {
     if (this.stopping === null) {
       this.stopping = (async () => {

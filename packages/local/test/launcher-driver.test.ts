@@ -1102,8 +1102,64 @@ test("stopAll: planning stops; stops recorded as batolin's; a pending launch sto
   const before = w.adapters.launches.length;
   w.clock.advance(10 * 60_000);
   assert.equal(w.adapters.launches.length, before);
-  // The next local process brings dev up at once: no backoff after a stop of batolin's.
+  // The next local process brings dev up again, as after any exit batolin made (the time above
+  // is past the short backoff any restart has, 4.8).
   const next = w.launcher();
   assert.ok(w.adapters.launches.length > before, "dev launched again by the next one");
   assert.equal(next.reason("default", "dev")?.code === "backoff", false);
+});
+
+// Fails if a launch stopAll is stopping that then fails is recorded as an abnormal exit (a
+// transient seat would be restarted, an on_message one woken as a restart).
+test("stopAll: a launch that fails meanwhile is no abnormal exit", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const pending = w.adapters.last().launch;
+  l.stopAll();
+  l.failed({ launch: pending, reason: "could not start" });
+  assert.equal(w.store.launcher.seat("default", "dev").lastExit?.abnormal, false);
+});
+
+// Fails if stopAll marks a launch whose adapter is offline (the next local process would then
+// stop a session the person may be busy in), or does not take back the mark of one that did not
+// stop in time, or takes back a mark set before stopAll.
+test("stopAll: offline not marked; unstopped unmarked; an earlier mark kept", (t) => {
+  const w = world(t, { version: 1, seats: [seat("dev"), seat("qa")] });
+  const l = w.launcher();
+  const dev = w.adapters.launches.find((e) => e.seat === "dev") as LaunchEvent;
+  const qa = w.adapters.launches.find((e) => e.seat === "qa") as LaunchEvent;
+  l.started({ launch: dev.launch, host: "claude-code", session_id: "s-dev", pid: 1 });
+  l.started({ launch: qa.launch, host: "claude-code", session_id: "s-qa", pid: 2 });
+  // qa is being stopped by the launcher already (as after a rebind).
+  w.store.launcher.markStopping(qa.launch);
+  w.adapters.up.delete("claude-code");
+  const all = l.stopAll();
+  assert.deepEqual(
+    all.map((a) => a.online),
+    [false, false],
+  );
+  assert.equal(w.adapters.stops.length, 0, "nothing pushed to an offline adapter");
+  assert.equal(w.store.launcher.launch(dev.launch)?.stoppedByUs, false, "offline: not marked");
+  l.unmarkUnstopped([dev.launch, qa.launch]);
+  assert.equal(w.store.launcher.launch(qa.launch)?.stoppedByUs, true, "an earlier mark kept");
+  // The next local process, its adapter back: dev is not stopped for the person.
+  w.adapters.up.add("claude-code");
+  w.launcher();
+  assert.ok(!w.adapters.stops.some((s) => s.seat === "dev"), "dev left running");
+});
+
+// Fails if a launch stopAll marked that did not stop in time keeps its mark (the next local
+// process would stop it).
+test("stopAll: one that did not stop in time is unmarked", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const dev = w.adapters.last().launch;
+  l.started({ launch: dev, host: "claude-code", session_id: "s-dev", pid: 1 });
+  l.stopAll();
+  assert.equal(w.store.launcher.launch(dev)?.stoppedByUs, true);
+  l.unmarkUnstopped([dev]);
+  assert.equal(w.store.launcher.launch(dev)?.stoppedByUs, false);
+  const stops = w.adapters.stops.length;
+  w.launcher();
+  assert.equal(w.adapters.stops.length, stops, "not stopped by the next one");
 });

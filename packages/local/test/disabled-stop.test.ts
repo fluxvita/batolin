@@ -40,6 +40,7 @@ describe("local.stop with instances", () => {
     // L2 (its adapter offline) runs on: it must not be waited for, nor recorded twice.
     const running = new Set(["L1", "L2", "L3"]);
     let stopAll = 0;
+    const unmarked: string[] = [];
     const fake = {
       stopAll: () => {
         stopAll++;
@@ -56,6 +57,7 @@ describe("local.stop with instances", () => {
           { launch: "L3", line: "default", seat: "new", instance: null },
         ].filter((r) => running.has(r.launch) && ids.includes(r.launch)),
       stop: () => {},
+      unmarkUnstopped: (ids: readonly string[]) => unmarked.push(...ids),
     };
     (w.local as unknown as { launcher: unknown }).launcher = fake;
     const left = () =>
@@ -75,6 +77,7 @@ describe("local.stop with instances", () => {
     running.delete("L1");
     await w.local.stopped;
     assert.equal(stopAll, 1);
+    assert.deepEqual(unmarked, ["L3"], "the one left unmarked");
     assert.deepEqual(
       left().map((e) => [e.seat, e.instance]),
       [
