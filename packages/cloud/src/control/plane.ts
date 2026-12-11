@@ -444,7 +444,9 @@ export class ControlPlane implements ControlView {
       .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
       .all(p.line) as { name: string; kind: NameKind; device: string }[];
     const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
-    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4).
+    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4); a
+    // collaborator's by their grants entry.
+    const parties = partiesOf(this.db, p.line);
     const subs = this.db
       .prepare("SELECT seat, pattern FROM subscriptions WHERE line = ?")
       .all(p.line) as { seat: string; pattern: string }[];
@@ -452,7 +454,9 @@ export class ControlPlane implements ControlView {
       "DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?",
     );
     for (const s of subs) {
-      if (!maySubscribeByRules(rules, s.seat, s.pattern).ok) drop.run(p.line, s.seat, s.pattern);
+      if (!maySubscribeByRules(rules, s.seat, s.pattern, parties).ok) {
+        drop.run(p.line, s.seat, s.pattern);
+      }
     }
     const version = this.bump(p.line);
     return () => this.changed(p.line, version, released);
@@ -746,10 +750,12 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      const verdict = maySubscribeByRules(rules, p.seat, p.subject);
+      // A collaborator's seat by their grants entry, an owner's by the owner's keys (4.15, 6.2).
+      const parties = partiesOf(this.db, p.line);
+      const verdict = maySubscribeByRules(rules, p.seat, p.subject, parties);
       if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
       // A static subscription (4.15): the same is reported as static, another fallback refused.
-      const fixed = staticOf(rules, p.seat, p.subject);
+      const fixed = staticOf(rules, p.seat, p.subject, parties);
       if (fixed !== null) {
         if (fixed.fallback !== fallback) {
           throw new ControlError(
@@ -784,7 +790,7 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      if (staticOf(rules, p.seat, p.subject) !== null) {
+      if (staticOf(rules, p.seat, p.subject, partiesOf(this.db, p.line)) !== null) {
         throw new ControlError(
           "not_allowed",
           `${p.subject} is a static subscription of ${p.seat}; the rules remove it`,
@@ -967,7 +973,7 @@ export class ControlPlane implements ControlView {
         )
         .all(line) as { seat: string; pattern: string; fallback: number }[]
     )
-      .filter((r) => staticOf(rules.rules, r.seat, r.pattern) === null)
+      .filter((r) => staticOf(rules.rules, r.seat, r.pattern, partiesOf(this.db, line)) === null)
       .map((r) => ({
         seat: r.seat,
         subject: r.pattern,
@@ -1570,7 +1576,14 @@ function decodeCursor(next: unknown): PullCursor {
 }
 
 /** The rules' static subscription of `seat` to `subject` (4.15), or null. */
-function staticOf(rules: Rules, seat: string, subject: string): { fallback: boolean } | null {
+function staticOf(
+  rules: Rules,
+  seat: string,
+  subject: string,
+  parties: Parties,
+): { fallback: boolean } | null {
+  // The rules' subscriptions are the owner's keys: they never reach a collaborator's seat (6.2).
+  if (partyOf(seat, parties) !== null) return null;
   const s = rules.subscriptions.find((x) => x.seat === seat && x.subject === subject);
   return s === undefined ? null : { fallback: s.fallback };
 }

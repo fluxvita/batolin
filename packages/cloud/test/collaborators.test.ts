@@ -86,7 +86,7 @@ test("invite, open the link, accept: a collaborator", async (t) => {
   assert.ok(!JSON.stringify(db.prepare("SELECT * FROM invites").all()).includes(code));
   const anonymous = await get(s.r.cloud, `/invite/${code}`, null);
   assert.equal(anonymous.status, 303);
-  assert.equal(anonymous.headers.get("location"), `/login?next=/invite/${code}`);
+  assert.equal(anonymous.headers.get("location"), "/login?next=/invite");
   const shown = await get(s.r.cloud, `/invite/${code}`, s.bob.session);
   assert.equal(shown.status, 200);
   assert.equal(shown.headers.get("referrer-policy"), "no-referrer");
@@ -333,4 +333,103 @@ test("accepting checks again when confirmed", async (t) => {
   const taken = await join(s, third, s.carol);
   assert.equal(taken.status, 409);
   assert.equal(taken.body["reason"], "name_taken");
+});
+
+// Fails if a collaborator's seat is judged by the owner's keys for subscribing (here no
+// subscriptions key: any subject) instead of its grants entry (t.b.> only); or if rules taking a
+// subscription away from a collaborator's seat leave it in place.
+test("sub.add: a collaborator's seat by its grants entry", async (t) => {
+  const s = await team(t);
+  await join(s, await invite(s, "b-"));
+  s.r.cloud.control.setDeviceLines(s.bobs.id, ["team"]);
+  const bob = { device: s.bobs.id, user: s.bob.id, rulesVersions: [1, 2, 3] };
+  s.r.cloud.control.nameRegister(bob, { line: "team", kind: "seat", name: "b-dev" });
+  const rv = () =>
+    (
+      s.r.cloud.stores.control
+        .prepare("SELECT rules_version FROM lines WHERE name = 'team'")
+        .get() as { rules_version: string }
+    ).rules_version;
+  const setRules = async (rules: object) => {
+    const made = await s.r.submit(s.laptop, "line.rules", {
+      line: "team",
+      base: rv(),
+      rules: JSON.stringify(rules),
+    });
+    const ok = await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  };
+  await setRules({ version: 3, grants: [{ user: "corp:bob", subscribe: { allow: ["t.b.>"] } }] });
+  const add = (subject: string) =>
+    refusal(
+      Promise.resolve().then(() =>
+        s.r.cloud.control.subAdd(bob, { line: "team", seat: "b-dev", subject }),
+      ),
+    );
+  assert.equal(await add("t.secret.>"), "not_allowed");
+  s.r.cloud.control.subAdd(bob, { line: "team", seat: "b-dev", subject: "t.b.x" });
+  await setRules({ version: 3, grants: [{ user: "corp:bob", subscribe: { allow: ["t.c.>"] } }] });
+  assert.deepEqual(
+    s.r.cloud.stores.control
+      .prepare("SELECT pattern FROM subscriptions WHERE seat = 'b-dev'")
+      .all(),
+    [],
+    "taken away with the rules",
+  );
+});
+
+// Fails if a collaborator's device can be put on the line through a device.lines proposal, or
+// the devices page offers it, before a collaborator's devices are given their view (sync.pull).
+test("device.lines: not yet for a collaborator's devices", async (t) => {
+  const s = await team(t);
+  await join(s, await invite(s, "b-"));
+  assert.equal(
+    await refusal(s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] })),
+    "not_allowed",
+  );
+  const page = await get(s.r.cloud, "/devices", s.bob.session);
+  assert.doesNotMatch(page.body, /name="lines" value="team"/);
+});
+
+// Fails if an invitation's code is shorter than 128 bits; if logging in on the way to an
+// invitation puts its code in the login's return address (kept by the cloud) rather than a
+// cookie of the browser's; or if coming back from the login does not lead to the invitation and
+// clear that cookie.
+test("the invitation's code: 128 bits, through the login in a cookie only", async (t) => {
+  const s = await team(t);
+  const code = await invite(s, "b-");
+  assert.ok(Buffer.from(code, "base64url").length >= 16, code);
+  const anonymous = await get(s.r.cloud, `/invite/${code}`, null);
+  assert.equal(anonymous.status, 303);
+  assert.equal(anonymous.headers.get("location"), "/login?next=/invite");
+  const cookie = anonymous.headers.get("set-cookie") ?? "";
+  assert.match(cookie, new RegExp(`^__Host-batolin-invite=${code};`));
+  const back = await fetch(`http://127.0.0.1:${s.r.cloud.port}/invite`, {
+    headers: { cookie: `${SESSION_COOKIE}=${s.bob.session}; __Host-batolin-invite=${code}` },
+    redirect: "manual",
+  });
+  assert.equal(back.status, 303);
+  assert.equal(back.headers.get("location"), `/invite/${code}`);
+  assert.match(back.headers.get("set-cookie") ?? "", /^__Host-batolin-invite=; .*Max-Age=0/);
+});
+
+// Fails if a new user, with no passkey yet, is not offered to register their first one on the
+// page that confirms accepting an invitation (5.10 first trust).
+test("accepting as a new user: first trust", async (t) => {
+  const s = await team(t);
+  const code = await invite(s, "n-");
+  const id = s.r.accounts.login({
+    issuer: "https://idp.example.com",
+    subject: "newcomer",
+    provider: "corp",
+    displayName: "New",
+    email: null,
+    emailVerified: false,
+    orgs: [],
+  });
+  const session = s.r.accounts.createSession(id);
+  const a = await accept(s.r, code, session);
+  assert.equal(a.status, 303, a.body);
+  const page = await get(s.r.cloud, a.location as string, session);
+  assert.match(page.body, /You have no passkey yet/);
 });

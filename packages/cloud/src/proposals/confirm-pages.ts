@@ -245,7 +245,8 @@ export class ConfirmPages {
    * same flow, then confirms device.approve with it. Null for anything else.
    */
   private firstTrust(user: string, c: ProposalContent, passkeys: number): string | null {
-    if (passkeys > 0 || c.kind !== "device.approve") return null;
+    // First trust (5.10): approving one's first device, or accepting an invitation as a new user.
+    if (passkeys > 0 || (c.kind !== "device.approve" && c.kind !== "invite.accept")) return null;
     return (
       "<p>You have no passkey yet. Register one first; then confirm with it.</p>" +
       registerForm(hasReset(this.o.db, user)) +

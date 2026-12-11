@@ -1102,7 +1102,8 @@ export class Proposals {
           const r = this.o.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
             | { owner: string }
             | undefined;
-          // Collaborators come with 6.1; until then a line the user owns.
+          // A line the user owns. A collaborator's devices take part once their devices are given
+          // their view of the line (sync.pull), not before: the control plane would take them.
           if (r === undefined || r.owner !== user) {
             throw new ControlError("not_allowed", `the user does not own the line ${line}`);
           }

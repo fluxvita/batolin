@@ -230,15 +230,9 @@ export class StartPages {
         name: string;
       }[]
     ).map((l) => l.name);
-    // A device takes part in its user's lines and the lines they collaborate on (6.1).
-    const joinable = [
-      ...owned,
-      ...(
-        db.prepare("SELECT line FROM collaborators WHERE user_id = ? ORDER BY line").all(user) as {
-          line: string;
-        }[]
-      ).map((r) => r.line),
-    ];
+    // A device takes part in its user's lines. The lines they collaborate on come with their
+    // view of the line (sync.pull); until then they are not offered.
+    const joinable = owned;
     const linesOf = db.prepare("SELECT line FROM device_lines WHERE device = ? ORDER BY line");
     const rows = devices
       .map((d) => {
