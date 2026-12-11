@@ -22,9 +22,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
-import { collaboratorOn, stableIdOf, userOfStableId } from "../control/collaborators.ts";
+import {
+  collaboratorOn,
+  collaboratorsOf,
+  stableIdOf,
+  userOfStableId,
+} from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import {
   type ConfirmedOps,
@@ -165,6 +170,21 @@ export interface CollaboratorRemoveParams {
   names_released: NameReleased[];
 }
 
+/** A user in a rules change, as shown when it was proposed (5.10 `users_shown`). */
+export interface UserShown {
+  user: string;
+  /** Their display name then, or null if they were not a collaborator or had none. */
+  name: string | null;
+}
+
+/** The users rules' grants and open name (the owner's side, without a user, is not one). */
+function usersNamed(rules: Rules): string[] {
+  return [
+    ...rules.grants.map((g) => g.user),
+    ...rules.open.flatMap((o) => [o.from.user, o.to.user].filter((u) => u !== null)),
+  ];
+}
+
 /** line.rules as the content holds it: the device's three, then the cloud's (5.10). */
 export interface LineRulesParams {
   line: string;
@@ -173,6 +193,7 @@ export interface LineRulesParams {
   /** The rules at `base`, as text. */
   previous: string;
   devices_shown: DeviceShown[];
+  users_shown: UserShown[];
   names_released: NameReleased[];
 }
 
@@ -977,7 +998,8 @@ export class Proposals {
         };
       }
       case "line.rules": {
-        // The cloud adds previous, devices_shown and names_released: given, they are unknown.
+        // The cloud adds previous, devices_shown, users_shown and names_released: given, they are
+        // unknown.
         only(["line", "base", "rules"]);
         const { line, base, rules } = given;
         if (typeof line !== "string" || typeof base !== "string" || typeof rules !== "string") {
@@ -1020,7 +1042,8 @@ export class Proposals {
         }
         // The rules now, only read: a device they still bind may be revoked since (5.10: the new
         // rules must then drop or rebind it, and those were checked above).
-        const previous = validateRules(l.text, line, `${line}.json`).rules?.devices ?? [];
+        const was = validateRules(l.text, line, `${line}.json`).rules;
+        const previous = was?.devices ?? [];
         const held = this.o.db
           .prepare(
             `SELECT n.name, n.kind, n.device, d.name AS device_name, d.user
@@ -1039,6 +1062,10 @@ export class Proposals {
           rules,
           previous: l.text,
           devices_shown: this.devicesShown([...previous, ...next.devices].map((d) => d.device)),
+          users_shown: this.usersShown(line, [
+            ...(was === null ? [] : usersNamed(was)),
+            ...usersNamed(next),
+          ]),
           names_released: namesLost(next, held).map((n) => ({
             name: n.name,
             kind: n.kind,
@@ -1275,6 +1302,15 @@ export class Proposals {
         | undefined;
       return { device: id, name: r?.name ?? "", revoked: r === undefined || r.revoked_at !== null };
     });
+  }
+
+  /**
+   * Each user given, once, with their display name now if they are a collaborator of the line
+   * now, else null (5.10 line.rules `users_shown`).
+   */
+  private usersShown(line: string, users: readonly string[]): UserShown[] {
+    const now = new Map(collaboratorsOf(this.o.db, line).map((c) => [c.user, c.name]));
+    return [...new Set(users)].sort().map((u) => ({ user: u, name: now.get(u) ?? null }));
   }
 
   /** The user owns the line, or not_allowed (a line that is not there too, not told apart). */

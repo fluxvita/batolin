@@ -113,6 +113,7 @@ test("line.rules: what the cloud adds, and the page", async (t) => {
       { device: ids.laptop, name: "laptop", revoked: false },
       { device: ids.phone, name: "phone", revoked: false },
     ],
+    users_shown: [],
     names_released: [{ name: "orch", kind: "seat", device_name: "laptop" }],
   });
   const page = (await get(r.cloud, `/confirm/${made.proposal_id}`, alice.session)).body;
