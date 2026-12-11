@@ -13,6 +13,8 @@ import {
   entryHookSettings,
   type HookOwner,
   ownHook,
+  planHookInstall,
+  planHookUninstall,
   shWords,
 } from "../src/adapters/claude-code/user-settings.ts";
 import { hookChecks, installedHooks } from "../src/cli/hook-check.ts";
@@ -89,6 +91,26 @@ describe("whose hook an entry is", () => {
     assert.equal(e(`'${HOME}/bin/batolin' hook claude-code SessionStart`), null, "another event");
     assert.equal(e(`BATOLIN_HOME=${HOME} /u/bin/notify hook claude-code Stop`), null);
     assert.equal(e("say done"), null);
+  });
+
+  // Fails if, this being the default data directory, another data directory's fixed entry whose
+  // file is not there to read (its local process never ran, it was removed, its volume is not
+  // mounted) is taken for this one's older form: install would replace it, uninstall remove it.
+  // An older form by an absolute path, unquoted, stays this one's.
+  it("another data directory's entry, its file gone: never the default one's", () => {
+    const own: HookOwner = { home: HOME, defaultHome: HOME, isFixedEntry: () => false };
+    const theirs = `'${OTHER}/bin/batolin' hook claude-code Stop`;
+    assert.equal(ownHook(theirs, "Stop", own), null);
+    assert.equal(ownHook("/usr/local/bin/batolin hook claude-code Stop", "Stop", own), "older");
+    const text = JSON.stringify({
+      hooks: { Stop: [{ hooks: [{ type: "command", command: theirs, timeout: 10 }] }] },
+    });
+    assert.deepEqual(planHookUninstall(text, own), { text: null, changes: [] });
+    const installed = JSON.parse(planHookInstall(text, own).text ?? "{}");
+    const stops = installed.hooks.Stop.flatMap((g: { hooks: { command: string }[] }) =>
+      g.hooks.map((h) => h.command),
+    );
+    assert.deepEqual(stops, [theirs, `'${HOME}/bin/batolin' hook claude-code Stop`]);
   });
 
   // Fails if installedHooks finds anything but this data directory's entries, or gives the wrong

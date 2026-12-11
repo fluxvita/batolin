@@ -70,8 +70,23 @@ export function realDirPath(path: string): string {
 /**
  * The first path, of `file` and every directory above it, not owned by `euid` or root or
  * writable by group or other, with why; null when all hold. A file that is not there fails.
+ * When `file` is a symbolic link, the directories of what it points at are checked as well: the
+ * entry runs that file.
  */
 export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): string | null {
+  const walked = unsafeWalk(file, euid);
+  if (walked !== null) return walked;
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch {
+    return `${file} is not there`;
+  }
+  return real === file ? null : unsafeWalk(real, euid);
+}
+
+/** unsafePath along `file`'s own path, as it is written. */
+function unsafeWalk(file: string, euid: number): string | null {
   let path = file;
   for (;;) {
     let st: ReturnType<typeof statSync>;
@@ -108,9 +123,8 @@ export function readHookEntry(home: string): { node: string; main: string } | nu
     return null;
   }
   if (text === null || !text.includes(MARKER)) return null;
-  const exec = text.split("\n").find((l) => l.startsWith("exec "));
-  const m =
-    exec === undefined ? null : /^exec '((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' "\$@"$/.exec(exec);
+  // The last line, read from the whole text: a path may hold a line break.
+  const m = /\nexec '((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' "\$@"\n$/.exec(text);
   if (m === null) return null;
   const un = (s: string) => s.replaceAll(`'\\''`, "'");
   return { node: un(m[1] as string), main: un(m[2] as string) };
@@ -216,16 +230,34 @@ export function hookEntryProblems(
   euid: number = process.geteuid?.() ?? -1,
 ): string[] {
   const path = hookEntryPath(home);
+  // What is at the entry's path: a link, not a regular file, or more than one name cannot be
+  // replaced by batolin start either, while the hooks still run it through sh.
+  let st: ReturnType<typeof lstatSync> | null = null;
+  try {
+    st = lstatSync(path);
+  } catch {
+    // Not there.
+  }
+  if (st !== null) {
+    const wrong = st.isSymbolicLink()
+      ? "is a symbolic link"
+      : !st.isFile()
+        ? "is not a regular file"
+        : st.nlink !== 1
+          ? `has ${st.nlink} hard links`
+          : st.uid !== euid
+            ? `is owned by uid ${st.uid}`
+            : null;
+    if (wrong !== null) {
+      return [
+        `the hook entry ${path} ${wrong}, which batolin will not write over: delete it, then run batolin start`,
+      ];
+    }
+  }
   const target = readHookEntry(home);
   if (target === null) {
-    let there = false;
-    try {
-      there = lstatSync(path) !== undefined;
-    } catch {
-      // Not there.
-    }
     return [
-      there
+      st !== null
         ? `${path} is not batolin's hook entry: run batolin start`
         : `there is no hook entry ${path} yet (the hooks run it): run batolin start`,
     ];
@@ -254,7 +286,7 @@ export function hookEntryProblems(
     );
   }
   const unsafe = unsafePath(target.node, euid) ?? unsafePath(target.main, euid);
-  if (unsafe !== null && found.length === 0) {
+  if (unsafe !== null) {
     found.push(
       `the hook entry's target does not pass the ownership check (others may change it): ${unsafe}`,
     );

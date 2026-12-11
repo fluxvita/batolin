@@ -102,7 +102,11 @@ export function ownHook(command: unknown, event: string, own: HookOwner): "entry
   const program = split.argv[0];
   if (program === undefined) return null;
   if (program === hookEntryPath(own.home)) return "entry";
-  // Another data directory's fixed entry is not this one's older form.
+  // Another data directory's fixed entry is not this one's older form: known by the form batolin
+  // writes it in (the program alone, in single quotes, `…/bin/batolin`, nothing before or after
+  // it), whether or not that entry is there to read now (a data directory whose local process
+  // never ran, removed, on a volume not mounted); or by the entry file itself.
+  if (fixedEntryForm(command as string, split, event)) return null;
   if (own.isFixedEntry?.(program) === true) return null;
   const batolin =
     basename(program) === "batolin" || split.argv.some((a) => /[\\/]cli[\\/]main\.[jt]s$/.test(a));
@@ -113,6 +117,26 @@ export function ownHook(command: unknown, event: string, own: HookOwner): "entry
       ? resolve(own.home) === resolve(own.defaultHome)
       : resolve(home) === resolve(own.home);
   return mine ? "older" : null;
+}
+
+/**
+ * Whether `command` is written as batolin writes a fixed entry's hook: `'<…>/bin/batolin' hook
+ * claude-code <Event>`, the program in single quotes and alone. Older hooks were written with
+ * the program quoted only when it needed it, so an absolute `/usr/local/bin/batolin` stays theirs.
+ */
+function fixedEntryForm(
+  command: string,
+  split: { assignments: Map<string, string>; argv: string[] },
+  event: string,
+): boolean {
+  const program = split.argv[0] ?? "";
+  return (
+    command.startsWith("'") &&
+    split.assignments.size === 0 &&
+    split.argv.length === HOOK_SUBCOMMAND.length + 2 &&
+    split.argv.at(-1) === event &&
+    program.endsWith("/bin/batolin")
+  );
 }
 
 /** The hook command for `event`: this data directory's fixed entry, in single quotes (4.13). */

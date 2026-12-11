@@ -5,12 +5,15 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +28,9 @@ import {
   unsafePath,
   writeHookEntry,
 } from "../src/hook-entry.ts";
+import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
-import { assertNotRoot, writeFileSync } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -146,5 +150,114 @@ describe("doctor's look at the entry", () => {
       inTemporaryPlace("/home/a/.local/share/fnm/node-versions/v26.1.0/installation/bin/node"),
       false,
     );
+  });
+});
+
+describe("after review: links, line breaks, atomic writes", () => {
+  // Fails if a Node.js that is a symbolic link, in a safe directory, to a file in a directory
+  // others may write passes the check (the entry runs that file).
+  it("unsafePath: a link's target directories are checked too", (t) => {
+    const r = rig(t);
+    const open = join(r.root, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const real = join(open, "node");
+    writeFileSync(real, "", { mode: 0o755 });
+    const link = join(r.root, "node-link");
+    symlinkSync(real, link);
+    assert.match(unsafePath(link) ?? "", new RegExp(`^${open} is writable by group or other`));
+  });
+
+  // Fails if paths holding a line break cannot be read back from the entry (doctor, hook print
+  // and hook install would say there is none).
+  it("a path with a line break: read back", (t) => {
+    const r = rig(t);
+    const node = join(r.root, "no\nde");
+    writeFileSync(node, "", { mode: 0o755 });
+    writeHookEntry(r.home, { node, main: r.main }, undefined, safe);
+    assert.deepEqual(readHookEntry(r.home), { node, main: r.main });
+  });
+
+  // Fails if the entry is written over in place rather than as a new file renamed over it (a hook
+  // running meanwhile could read it half-written): its inode must change, no temporary is left.
+  it("rewritten as a new file renamed over it", (t) => {
+    const r = rig(t);
+    writeHookEntry(r.home, r, undefined, safe);
+    const before = statSync(hookEntryPath(r.home)).ino;
+    const other = join(r.root, "node2");
+    writeFileSync(other, "", { mode: 0o755 });
+    writeHookEntry(r.home, { ...r, node: other }, undefined, safe);
+    assert.notEqual(statSync(hookEntryPath(r.home)).ino, before);
+    assert.deepEqual(
+      readdirSync(join(r.home, "bin")).filter((n) => n !== "batolin"),
+      [],
+      "no temporary file left",
+    );
+  });
+
+  // Fails if an entry that is a symbolic link or has another hard link is written through, or
+  // doctor does not say to delete it (batolin start could not write over it either).
+  it("an entry that is a link or hard-linked: not written over; doctor says delete it", (t) => {
+    const r = rig(t);
+    mkdirSync(join(r.home, "bin"), { mode: 0o700 });
+    const elsewhere = join(r.root, "elsewhere");
+    writeFileSync(elsewhere, "#!/bin/sh\n", { mode: 0o700 });
+    symlinkSync(elsewhere, hookEntryPath(r.home));
+    assert.throws(() => writeHookEntry(r.home, r, undefined, safe));
+    assert.equal(readFileSync(elsewhere, "utf8"), "#!/bin/sh\n", "not written through");
+    assert.match(
+      hookEntryProblems(r.home).join("\n"),
+      /is a symbolic link.*delete it, then run batolin start/,
+    );
+    rmSync(hookEntryPath(r.home));
+    writeHookEntry(r.home, r, undefined, safe);
+    linkSync(hookEntryPath(r.home), join(r.root, "second-name"));
+    assert.match(hookEntryProblems(r.home).join("\n"), /has 2 hard links.*delete it/);
+  });
+
+  // Fails if the paths that fail the ownership check are not reported when other problems are
+  // (another version here): 4.13 asks doctor to name the path.
+  it("doctor names the unsafe path alongside other problems", (t) => {
+    const r = rig(t, "0.0.1-other");
+    writeHookEntry(r.home, r, undefined, safe);
+    chmodSync(r.root, 0o777);
+    const found = hookEntryProblems(r.home).join("\n");
+    assert.match(found, /runs batolin 0\.0\.1-other/);
+    assert.match(found, /does not pass the ownership check.*writable by group or other/);
+  });
+});
+
+describe("the local process and the entry (4.13 degraded hook_entry_unsafe)", () => {
+  // Fails if a local process whose Node.js fails the ownership check, or whose entry is a link it
+  // will not write over, does not record degraded hook_entry_unsafe; or one with nothing wrong
+  // does.
+  it("recorded when the target is unsafe or the entry cannot be written", async (t) => {
+    const r = rig(t);
+    const open = join(r.root, "open");
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const node = join(open, "node");
+    writeFileSync(node, "", { mode: 0o755 });
+    const start = async (target: { node: string; main: string }) => {
+      const sb = new Sandbox(t);
+      mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+      const local = inProcessWithStore(t, sb, (store) => ({
+        ...localParts(sb.paths, store, () => {}),
+        hookEntry: target,
+      }));
+      return { sb, local };
+    };
+    const unsafe = await start({ node, main: r.main });
+    await unsafe.local.start(identity(unsafe.sb.home));
+    const degraded = (l: typeof unsafe.local) =>
+      l.store?.events().filter((e) => e.type === "degraded" && e.reason === "hook_entry_unsafe") ??
+      [];
+    assert.equal(degraded(unsafe.local).length, 1);
+    assert.ok(readHookEntry(unsafe.sb.home), "a first entry written all the same");
+    const linked = await start({ node: r.node, main: r.main });
+    mkdirSync(join(linked.sb.home, "bin"), { mode: 0o700 });
+    symlinkSync(join(r.root, "nowhere"), hookEntryPath(linked.sb.home));
+    await linked.local.start(identity(linked.sb.home));
+    assert.equal(degraded(linked.local).length, 1, "the link is not written over: recorded");
   });
 });

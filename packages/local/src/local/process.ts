@@ -817,7 +817,15 @@ export class LocalProcess {
         });
       }
     } catch (error) {
+      // Not written (the entry a link or hard-linked, bin/ not ours): recorded, and doctor
+      // says what to do.
       this.log.write(`hook entry not written: ${(error as Error).message}`);
+      this.store?.appendEvent({
+        ts: new Date().toISOString(),
+        type: "degraded",
+        reason: "hook_entry_unsafe",
+        file: "bin/batolin",
+      });
     }
   }
 
