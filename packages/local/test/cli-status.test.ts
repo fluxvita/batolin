@@ -183,6 +183,7 @@ describe("batolin seat show", () => {
         "usage",
         "waiting for",
         "same-name sessions",
+        "session name",
         "launcher",
         "open",
       ],

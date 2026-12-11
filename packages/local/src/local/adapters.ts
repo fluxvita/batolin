@@ -223,21 +223,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       throw new ProtocolError("taken", `an adapter.attach stream for ${host} is open already`);
     }
     const scan = this.scanSet(host);
-    // Every instance it serves (4.14): the seats' own, and those detached from their seats
-    // that still run (it stops them; it must not claim them back by their names).
-    const detached = (this.launcher?.detached(host) ?? []).flatMap((r) => {
-      const i = this.instanceOf(r.line, r.seat, r.instance);
-      return i === null ? [] : [this.ref(r.line, r.seat, i)];
-    });
-    stream.emit("instances", {
-      instances: [
-        ...this.o.store.identities
-          .liveInstancesOf(host)
-          .map(({ line, seat, instance }) => this.ref(line, seat, instance)),
-        ...detached,
-      ],
-      scan,
-    });
+    stream.emit("instances", { instances: this.servedBy(host), scan });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never
@@ -397,6 +383,101 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return this.listed.has(host);
   }
 
+  /**
+   * Every instance the adapter of `host` serves (4.14 `instances`): the seats' own, and those
+   * detached from their seats that still run (it stops them; it must not claim them back by
+   * their names).
+   */
+  private servedBy(host: string): Record<string, unknown>[] {
+    const detached = (this.launcher?.detached(host) ?? []).flatMap((r) => {
+      const i = this.instanceOf(r.line, r.seat, r.instance);
+      return i === null ? [] : [this.ref(r.line, r.seat, i)];
+    });
+    return [
+      ...this.o.store.identities
+        .liveInstancesOf(host)
+        .map(({ line, seat, instance }) => this.ref(line, seat, instance)),
+      ...detached,
+    ];
+  }
+
+  /**
+   * 4.2, a rename after a claim: an instance claimed by its session's name follows the session's
+   * rename, judged on every session list. Renamed to another valid `<line>:<seat>` the session may
+   * take now (the rules, no live instance or launch out, registered on a line on the cloud): the
+   * old instance exits (4.1: the seat keeps its name, queue and subscriptions), the session is
+   * claimed by the new name, and its adapter gets `assigned` and a new `instances`. One it may not
+   * take: nothing changes (the state object's name_mismatch shows it), judged again next time.
+   * Renamed to a name without a colon: the instance exits and the session is unclaimed. Instances
+   * not claimed by their name (launched, registered, rebound) never follow.
+   */
+  private followRenames(host: string, list: readonly ListedSession[]): void {
+    const identities = this.o.store.identities;
+    let changed = false;
+    for (const { line, seat, instance } of identities.liveInstancesOf(host)) {
+      if (instance.claimedName === null || instance.sessionId === null) continue;
+      const s = list.find((x) => listedAs(instance, x));
+      if (s === undefined || s.name === null || s.name === instance.claimedName) continue;
+      const colon = s.name.indexOf(":");
+      if (colon < 0) {
+        this.o.log?.(`${line}:${seat} renamed to ${s.name}: no seat's name, it leaves the seat`);
+        this.leave(line, seat, instance);
+        changed = true;
+        continue;
+      }
+      const to = { line: s.name.slice(0, colon), seat: s.name.slice(colon + 1) };
+      if (!isName(to.line) || !isName(to.seat)) continue;
+      try {
+        notRegistered(identities, to.line, to.seat);
+        this.mayTake(to.line, to.seat);
+      } catch {
+        continue;
+      }
+      // A launch out, or a launch of batolin's left without a result, is the seat's to bind.
+      if (this.busy(to.line, to.seat) || identities.orphanedLaunch(to.line, to.seat) !== null) {
+        continue;
+      }
+      this.o.log?.(`${line}:${seat} renamed to ${s.name}: it follows`);
+      this.leave(line, seat, instance);
+      const next = this.newClaimed(host, to.line, to.seat, {
+        sessionId: instance.sessionId,
+        pid: s.pid,
+        hostEnv: instance.hostEnv ?? s.host_env,
+        caps: instance.reported ?? { push: [], confirms: false },
+      });
+      this.attached.get(host)?.stream.emit("assigned", this.ref(to.line, to.seat, next));
+      changed = true;
+    }
+    if (changed) {
+      this.attached.get(host)?.stream.emit("instances", {
+        instances: this.servedBy(host),
+        scan: this.scanSet(host),
+      });
+    }
+  }
+
+  /**
+   * A renamed session leaves its seat while it still runs: its instance exits, and the
+   * connections that are the old seat (a `batolin wait` in the session, say) get caller_changed,
+   * as when its holder changes: they must not go on speaking as that seat.
+   */
+  private leave(line: string, seat: string, instance: InstanceRecord): void {
+    this.exit(line, seat, instance);
+    this.instanceReplaced(line, seat, "");
+  }
+
+  /**
+   * The session name of a seat's live instance when it does not match the seat (4.14
+   * `name_mismatch`, 4.2), from the latest session list; null when it matches, or none is known.
+   */
+  nameMismatch(line: string, seat: string): string | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    const s = this.listed.get(instance.host)?.find((x) => listedAs(instance, x));
+    if (s === undefined || s.name === null || s.name === `${line}:${seat}`) return null;
+    return s.name;
+  }
+
   /** A session any adapter listed with this id, with its host kind (seat rebind by id). */
   bySessionAnyHost(sessionId: string): HostSession | null {
     for (const [host, list] of this.listed) {
@@ -507,6 +588,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       if (still.length === 0) this.sameNames.delete(k);
       else this.sameNames.set(k, still);
     }
+    this.followRenames(host, list);
     this.onListed(host);
     return null;
   }
@@ -545,6 +627,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     ) {
       return { instance: current.instance };
     }
+    // 4.2: a session is one seat at a time. Another seat's already (a rename is followed from
+    // the session list, not by claiming again): session_held, which the adapter retries quietly.
+    const held = identities
+      .liveInstancesOf(host)
+      .find((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
+    if (held !== undefined) {
+      throw new ProtocolError(
+        "session_held",
+        `session ${sessionId} is the instance of ${held.seat} on ${held.line}`,
+      );
+    }
     // 4.14 as of !234: on a line on the cloud, not before the name is registered there; the
     // session stays unclaimed, claimed at a scan after it is.
     notRegistered(identities, line, seat);
@@ -556,6 +649,21 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (orphaned !== null) {
       return this.bindStarted(host, orphaned, sessionId, pid, caps, hostEnv, null);
     }
+    this.mayTake(line, seat);
+    if (this.busy(line, seat)) {
+      const k = `${line}\u0000${seat}`;
+      const listed = this.listed.get(host)?.find((s) => s.session_id === sessionId);
+      const same = (this.sameNames.get(k) ?? []).filter((x) => x.session_id !== sessionId);
+      same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host });
+      this.sameNames.set(k, same);
+      throw new ProtocolError("taken", `${seat} has a live instance`);
+    }
+    const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
+    return { instance: instance.instance };
+  }
+
+  /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
+  private mayTake(line: string, seat: string): void {
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
@@ -566,27 +674,44 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (this.o.configInvalid?.() === true) {
       throw new ProtocolError("not_allowed", "the local configuration (config.json) is invalid");
     }
-    const pending = identities.latestLaunch(line, seat);
-    if ((current !== null && current.ended === null) || pending?.state === "pending") {
-      const k = `${line}\u0000${seat}`;
-      const listed = this.listed.get(host)?.find((s) => s.session_id === sessionId);
-      const same = (this.sameNames.get(k) ?? []).filter((x) => x.session_id !== sessionId);
-      same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host });
-      this.sameNames.set(k, same);
-      throw new ProtocolError("taken", `${seat} has a live instance`);
-    }
+  }
+
+  /** The seat has a live instance, or a launch out. */
+  private busy(line: string, seat: string): boolean {
+    const current = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    const pending = this.o.store.identities.latestLaunch(line, seat);
+    return (current !== null && current.ended === null) || pending?.state === "pending";
+  }
+
+  /**
+   * A session becomes the seat's new instance by its name `<line>:<seat>` (4.2): recorded with
+   * that name (it follows a rename), a claimed run log event and notice.
+   */
+  private newClaimed(
+    host: string,
+    line: string,
+    seat: string,
+    s: {
+      sessionId: string;
+      pid: number;
+      hostEnv: HostEnv;
+      caps: { push: Capabilities["push"]; confirms: boolean };
+    },
+  ): InstanceRecord {
+    const identities = this.o.store.identities;
     this.beforeNewInstance(line, seat);
     const instance = identities.newInstance(
       line,
       seat,
       this.o.policy.isDeclared(line, seat) ? "declared" : "session",
-      { push: caps.push, take: [], confirms: caps.confirms },
-      { host, sessionId, hostPid: pid, hostStart: null },
+      { push: s.caps.push, take: [], confirms: s.caps.confirms },
+      { host, sessionId: s.sessionId, hostPid: s.pid, hostStart: null },
     );
-    identities.setHost(instance.seq, { hostEnv });
+    identities.setHost(instance.seq, { hostEnv: s.hostEnv });
+    identities.setClaimedName(instance.seq, `${line}:${seat}`);
     this.instanceReplaced(line, seat, instance.instance);
     // The session may have been one detached before: it is a seat's again, not to be stopped.
-    this.launcher?.release(sessionId);
+    this.launcher?.release(s.sessionId);
     this.o.store.appendEvent({
       ts: new Date(this.now()).toISOString(),
       type: "claimed",
@@ -601,7 +726,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.o.log?.(`claimed notice for ${seat} on ${line}: ${(error as Error).message}`);
     }
     this.rescan();
-    return { instance: instance.instance };
+    return identities.instance(instance.seq) as InstanceRecord;
   }
 
   /** adapter.started (4.8, 4.14): the launch started as this session. */

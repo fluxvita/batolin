@@ -525,6 +525,28 @@ test("a claim refused at every scan is logged once per session", async () => {
   }
 });
 
+// Fails if session_held (the session is another seat's instance, 4.2) is logged at all, or the
+// claim is not tried again at the next scan.
+test("session_held: retried at every scan, never logged", async () => {
+  const host = new FakeHost();
+  host.sessions = [bg(S1, 88327, "default:dev")];
+  const r = await rig({}, host);
+  try {
+    r.link.responders.set("adapter.claim", () => {
+      throw new RequestError("session_held");
+    });
+    const before = r.link.ops("adapter.claim").length;
+    for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+    assert.equal(r.link.ops("adapter.claim").length - before, 3, "tried at each scan");
+    assert.deepEqual(
+      r.logs.filter((l) => l.startsWith("claim default:dev")),
+      [],
+    );
+  } finally {
+    await r.done();
+  }
+});
+
 // Fails if an instance the local process ended (seat.report answered not_found) stays owned (the
 // session is never claimed again), or another error drops it, or the drop is logged at every scan.
 test("an instance ended by the local process is dropped and claimed again", async () => {

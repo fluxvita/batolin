@@ -665,6 +665,10 @@ export class ClaudeCodeAdapter {
       const claimed = this.owned.get(key({ ...c, instance: result.instance }));
       if (claimed) claimed.reportedPush = JSON.stringify(push);
     } catch (error) {
+      // `session_held` (the session is another seat's instance, 4.2) is no fault: retried on the
+      // next scan without a word, claimed once it is no seat's (a rename is followed by the
+      // local process, not by claiming again).
+      if (error instanceof RequestError && error.code === "session_held") return;
       // `taken` (the seat has a live instance) and refusals are retried on the next scan; the
       // same refusal for the same session is logged once.
       const message = (error as Error).message;

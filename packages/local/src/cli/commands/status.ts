@@ -8,6 +8,7 @@ import { AbortedError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { duration, onLine, str } from "../text.ts";
+import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -35,6 +36,10 @@ function note(o: StateObject): string {
   if (isSource(o)) return "";
   const parts: string[] = [];
   if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${o["waiting_for"]}`);
+  // 4.2: the session was renamed and did not follow (or does not follow renames at all).
+  if (typeof o["name_mismatch"] === "string") {
+    parts.push(`its session is named ${shown(o["name_mismatch"])}`);
+  }
   const launcher = launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -238,6 +243,7 @@ function showSeat(o: StateObject): string {
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${String(o["waiting_for"] ?? "-")}`,
     `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}, pid ${s.pid})`))}`,
+    `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
   ].join("\n");

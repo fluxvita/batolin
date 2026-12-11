@@ -57,6 +57,7 @@ interface Warning {
     | "hook_older"
     | "hook_entry"
     | "no_hook"
+    | "name_mismatch"
     | "host_untrusted"
     | "version_differs"
     | "disabled"
@@ -243,7 +244,7 @@ export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
 const SHOWN_MAX = 200;
 
 /** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
-function shown(text: string): string {
+export function shown(text: string): string {
   const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
@@ -257,6 +258,7 @@ interface SeatObject {
   open?: unknown;
   capabilities?: { take?: string[] } | null;
   launcher?: { code?: string; last_error?: string | null; cwd?: string } | null;
+  name_mismatch?: string | null;
 }
 
 /**
@@ -274,6 +276,15 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
         kind: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
+      });
+    }
+    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
+    // of instance does not follow renames.
+    if (typeof o.name_mismatch === "string") {
+      found.push({
+        kind: "name_mismatch",
+        host: o.host ?? o.line,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {

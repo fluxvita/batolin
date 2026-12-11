@@ -437,6 +437,13 @@ const INSTANCE_HOLDER = `
   ALTER TABLE instances ADD COLUMN holder INTEGER NOT NULL DEFAULT 1;
 `;
 
+// The session name an instance was claimed by (4.2, a rename after a claim): only instances
+// claimed by their session's name follow a rename; null for every other, and for instances
+// claimed before this column (not filled in: they do not follow until claimed again).
+const INSTANCE_CLAIMED_NAME = `
+  ALTER TABLE instances ADD COLUMN claimed_name TEXT;
+`;
+
 // When a launch's instance was ended for a stale holder (4.14 `from` as of !245): it is stopped
 // at its next idle, or once STALE_STOP_MAX_MS has passed, and its seat waits for it.
 const LAUNCH_STALE = `
@@ -631,6 +638,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_LINES_RULES_DRAFT,
   LOCAL_SETTINGS,
   EVENTS_INSTANCE,
+  INSTANCE_CLAIMED_NAME,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

@@ -70,6 +70,8 @@ export interface SeatStatus {
   waiting_for: string | null;
   /** Unclaimed sessions of the same name (4.2). */
   same_name: { session_id: string; pid: number; name: string | null }[];
+  /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
+  name_mismatch: string | null;
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
@@ -118,6 +120,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number; name: string | null }[];
+  /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
+  nameMismatch?: (line: string, seat: string) => string | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
   openCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
@@ -249,6 +253,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     waiting_for: null,
     same_name: null,
+    name_mismatch: null,
     launcher: null,
     open: null,
   };
@@ -524,6 +529,7 @@ export class Status {
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
+      name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };

@@ -71,3 +71,23 @@ test("turnChecks: turn not available on the host's version", () => {
   assert.deepEqual(turnChecks([adapter(["now", "turn"])]), []);
   assert.deepEqual(turnChecks([adapter(null)]), []);
 });
+
+// Fails if a seat whose session is named otherwise (4.2 name_mismatch) is not a warning naming
+// the session's name and what moves it (seat rebind, seat unregister), or one that matches is.
+test("seatChecks: a session named otherwise than its seat", () => {
+  const found = seatChecks([
+    seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: "default:qa" }),
+  ]);
+  assert.deepEqual(
+    found.map((w) => w.kind),
+    ["name_mismatch"],
+  );
+  assert.match(
+    found[0]?.message ?? "",
+    /seat orch on line default is a session now named default:qa.*seat rebind.*seat unregister/,
+  );
+  assert.deepEqual(
+    seatChecks([seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: null })]),
+    [],
+  );
+});
