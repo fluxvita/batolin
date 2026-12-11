@@ -29,7 +29,6 @@ import {
   writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { SESSION_ENV as CLAUDE_CODE_SESSION_ENV } from "../../adapters/claude-code/declaration.ts";
 import {
   entryHookSettings,
   type HookOwner,
@@ -44,6 +43,7 @@ import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { sessionVarsInEnv } from "../session-env.ts";
 
 /** Whose hooks these commands work on: this command's data directory. */
 export function hookOwner(ctx: CommandContext): HookOwner {
@@ -401,17 +401,15 @@ async function operatorOnly(ctx: CommandContext, name: string): Promise<Client |
   } catch (e) {
     if (!(e instanceof LocalUnavailable)) throw e;
   }
-  const session =
-    client !== null
-      ? client.caller.kind !== "operator"
-      : CLAUDE_CODE_SESSION_ENV.some((v) => (ctx.env[v] ?? "") !== "");
+  const vars = sessionVarsInEnv(ctx.env);
+  const session = client !== null ? client.caller.kind !== "operator" : vars.length > 0;
   if (session) {
     throw new RequestError({
       code: "not_allowed",
       message:
         client !== null
           ? `${name} is for operators, not sessions`
-          : `${name} is for operators: this environment has a session's variables (${CLAUDE_CODE_SESSION_ENV.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
+          : `${name} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
     });
   }
   return client;

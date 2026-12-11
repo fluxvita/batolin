@@ -8,10 +8,6 @@ import { realpathSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  HOST as CLAUDE_CODE,
-  SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
-} from "../adapters/claude-code/declaration.ts";
 import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
@@ -48,6 +44,9 @@ import { send } from "./commands/send.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { noticesText } from "./notices.ts";
+import { sessionHint } from "./session-env.ts";
+
+export { sessionHint };
 
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
@@ -91,15 +90,6 @@ export const COMMANDS: readonly Command[] = [
   subLs,
   subRm,
   wait,
-];
-
-/**
- * The session variables of the adapters batolin ships (4.14 `session_env`), for the session
- * hint. An external adapter's variables are not known before connecting, so a session of a
- * host only an external adapter serves is identified by its process tree alone.
- */
-const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
-  { host: CLAUDE_CODE, env: CLAUDE_CODE_SESSION_ENV },
 ];
 
 export interface Io {
@@ -367,17 +357,6 @@ function help(commands: readonly Command[]): string {
 
 function commandHelp(command: Command): string {
   return `usage: ${command.usage}\n\n${command.summary}`;
-}
-
-/** The session hint from the built-in adapters' session variables: the first one set. */
-export function sessionHint(env: NodeJS.ProcessEnv): { host: string; session_id: string } | null {
-  for (const { host, env: names } of BUILT_IN_SESSION_ENV) {
-    for (const name of names) {
-      const value = env[name];
-      if (value !== undefined && value !== "") return { host, session_id: value };
-    }
-  }
-  return null;
 }
 
 function isThisFile(path: string): boolean {
