@@ -56,7 +56,7 @@ export function collaboratorsOf(db: DatabaseSync, line: string): Collaborator[] 
       .prepare(
         `SELECT c.user_id, c.prefix, i.provider, i.subject, i.display_name
          FROM collaborators c JOIN user_identities i ON i.user_id = c.user_id
-         WHERE c.line = ? ORDER BY c.added, c.user_id`,
+         WHERE c.line = ? ORDER BY c.added, c.rowid`,
       )
       .all(line) as {
       user_id: string;
