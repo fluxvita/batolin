@@ -5,6 +5,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Identity } from "../admission.ts";
+import type { ProviderConfig } from "../config.ts";
+import { recordProviderId } from "../provider-ids.ts";
 
 /** How long a web session lasts (5.10: initial value 12 hours). */
 export const WEB_SESSION_MS = 12 * 60 * 60 * 1000;
@@ -29,9 +31,16 @@ export class Accounts {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
-  constructor(db: DatabaseSync, now: () => number = Date.now) {
+  private readonly providers: readonly ProviderConfig[];
+
+  constructor(
+    db: DatabaseSync,
+    now: () => number = Date.now,
+    providers: readonly ProviderConfig[] = [],
+  ) {
     this.db = db;
     this.now = now;
+    this.providers = providers;
   }
 
   /**
@@ -51,6 +60,8 @@ export class Accounts {
         this.db
           .prepare("INSERT INTO users (id, created) VALUES (?, ?)")
           .run(userId, new Date(now).toISOString());
+        // The provider is bound from its first user on (5.10 providers).
+        recordProviderId(this.db, this.providers, identity.provider);
       }
       this.db
         .prepare(

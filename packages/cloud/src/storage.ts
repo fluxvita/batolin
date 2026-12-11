@@ -430,6 +430,20 @@ const COLLABORATORS = `
   CREATE INDEX invites_by_line ON invites (line);
 `;
 
+/**
+ * The identity providers once used (5.10 configuration, providers): an id is bound to its kind,
+ * issuer and, for Feishu and OIDC, client id from its first use on; startup checks them.
+ */
+const PROVIDER_IDS = `
+  CREATE TABLE provider_ids (
+    id        TEXT PRIMARY KEY,
+    kind      TEXT NOT NULL,
+    issuer    TEXT NOT NULL,
+    client_id TEXT,
+    recorded  TEXT NOT NULL
+  ) STRICT;
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -444,6 +458,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   PROPOSAL_ANNOUNCED,
   RULES_VERSION,
   COLLABORATORS,
+  PROVIDER_IDS,
 ];
 
 /**

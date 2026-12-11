@@ -19,12 +19,16 @@ import {
   boundDevice,
   maySubscribeByRules,
   nameListed,
+  nameMatches,
+  type OpenSide,
   type Parties,
   partyOf,
   type Rules,
   rulesFor as rulesOfName,
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
+import type { ProviderConfig } from "../config.ts";
+import { recordProviderIdsOf } from "../provider-ids.ts";
 import {
   checkPartiesRules,
   collaboratorOn,
@@ -209,6 +213,8 @@ export interface ControlPlaneOptions {
   log?: (line: string) => void;
   /** Whether a user is on the admission list now (5.1); everyone by default. */
   admits?: (user: string) => boolean;
+  /** The configured identity providers: their ids are recorded when first used (5.10). */
+  providers?: readonly ProviderConfig[];
 }
 
 /**
@@ -220,11 +226,38 @@ export interface ControlPlaneOptions {
 export interface SnapshotPart {
   line: string;
   version: number;
+  view?: "owner" | "collaborator";
+  owner?: string;
   rules_version?: string;
   retention_days?: number;
   rules?: unknown;
-  names: NameRecord[];
+  collaborators?: { user: string; name: string | null; prefix: string }[];
+  names: PulledName[];
   subscriptions: SubscriptionRecord[];
+}
+
+/** A name as a device is given it (5.10 sync.pull): another user's without its device. */
+export interface PulledName {
+  kind: NameKind;
+  name: string;
+  device: string | null;
+  holder: number;
+  /** The stable identifier of the user it belongs to. */
+  user: string;
+}
+
+/** A line's snapshot as one user sees it, before it is paged. */
+interface PulledSnapshot {
+  line: string;
+  version: number;
+  retention_days: number;
+  view: "owner" | "collaborator";
+  owner: string;
+  rules_version: string;
+  rulesDoc: unknown;
+  names: PulledName[];
+  subscriptions: SubscriptionRecord[];
+  collaborators: { user: string; name: string | null; prefix: string }[];
 }
 
 /** Where a paged sync.pull goes on (the opaque `next`, decoded). */
@@ -240,6 +273,35 @@ const PAGE_OVERHEAD = 1024;
 
 /** The longest rules text the control plane takes (5.10, rules given to it; initial value). */
 export const RULES_TEXT_MAX = 256 * 1024;
+
+/**
+ * A collaborator's view of the rules (6.2 协作者看到的规则): version (3), the top-level limits,
+ * their own grants entry, and the open entries that name them. Nothing else of the owner's.
+ */
+export function collaboratorView(text: string, user: string): Record<string, unknown> {
+  const doc = JSON.parse(text) as Record<string, unknown>;
+  const view: Record<string, unknown> = { version: 3 };
+  if (doc["limits"] !== undefined) view["limits"] = doc["limits"];
+  const theirs = (side: unknown) => (side as { user?: unknown } | undefined)?.user === user;
+  view["grants"] = ((doc["grants"] as unknown[] | undefined) ?? []).filter(theirs);
+  view["open"] = ((doc["open"] as { from?: unknown; to?: unknown }[] | undefined) ?? []).filter(
+    (o) => theirs(o.from) || theirs(o.to),
+  );
+  return view;
+}
+
+/** stableIdOf, looked up once per user within one call. */
+function memoStable(db: DatabaseSync): (userId: string) => string {
+  const seen = new Map<string, string>();
+  return (userId) => {
+    let s = seen.get(userId);
+    if (s === undefined) {
+      s = stableIdOf(db, userId) ?? userId;
+      seen.set(userId, s);
+    }
+    return s;
+  };
+}
 
 /** How an invitation's code is kept: its SHA-256, base64url (the code itself never is). */
 export function inviteCodeHash(code: string): string {
@@ -258,6 +320,7 @@ export class ControlPlane implements ControlView {
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
   private readonly admits: (user: string) => boolean;
+  private readonly providers: readonly ProviderConfig[];
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -274,6 +337,7 @@ export class ControlPlane implements ControlView {
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
     this.admits = o.admits ?? (() => true);
+    this.providers = o.providers ?? [];
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -444,6 +508,11 @@ export class ControlPlane implements ControlView {
       }
       throw err;
     }
+    // The providers the rules name are bound from now on (5.10 providers).
+    recordProviderIdsOf(this.db, this.providers, [
+      ...rules.grants.map((g) => g.user),
+      ...rules.open.flatMap((o) => [o.from.user, o.to.user].filter((u) => u !== null)),
+    ]);
     this.db
       .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
       .run(p.rules, this.ts(), p.line);
@@ -492,6 +561,7 @@ export class ControlPlane implements ControlView {
     const now = this.now();
     const clash = prefixClash(this.db, p.line, p.prefix, this.rulesOf(p.line).rules, now);
     if (clash !== null) throw new ControlError("name_taken", `the prefix ${p.prefix}: ${clash}`);
+    if (p.bind !== null) recordProviderIdsOf(this.db, this.providers, [p.bind]);
     const code = randomBytes(16).toString("base64url");
     this.db
       .prepare(
@@ -999,7 +1069,7 @@ export class ControlPlane implements ControlView {
     for (; li < cursor.lines.length; li++, item = 0) {
       const [line] = cursor.lines[li] as [string, number];
       const full = this.visibleSnapshot(c, line);
-      const items: ({ names: NameRecord } | { subscriptions: SubscriptionRecord })[] = [
+      const items: ({ names: PulledName } | { subscriptions: SubscriptionRecord })[] = [
         ...full.names.map((n) => ({ names: n })),
         ...full.subscriptions.map((s) => ({ subscriptions: s })),
       ];
@@ -1008,9 +1078,12 @@ export class ControlPlane implements ControlView {
         version: full.version,
         ...(item === 0
           ? {
+              view: full.view,
+              owner: full.owner,
               rules_version: full.rules_version,
               retention_days: full.retention_days,
               rules: full.rulesDoc,
+              collaborators: full.collaborators,
             }
           : {}),
         names: [],
@@ -1023,7 +1096,7 @@ export class ControlPlane implements ControlView {
       }
       out.push(part);
       for (; item < items.length; item++) {
-        const it = items[item] as { names: NameRecord } | { subscriptions: SubscriptionRecord };
+        const it = items[item] as { names: PulledName } | { subscriptions: SubscriptionRecord };
         const add = byteSize("names" in it ? it.names : it.subscriptions) + 1;
         if (size + add > budget) {
           return { snapshots: out, next: encodeCursor({ lines: cursor.lines, at: [li, item] }) };
@@ -1146,33 +1219,60 @@ export class ControlPlane implements ControlView {
    * The line as `c`'s user sees it (5.8, 6.2): the rules (as written), and of names and
    * subscriptions only those of this user's devices.
    */
-  private visibleSnapshot(
-    c: Caller,
-    line: string,
-  ): LineSnapshot & { rulesDoc: unknown; rules_version: string } {
+  /**
+   * The line as the caller's user sees it (5.10 sync.pull, 6.2): their own names, with their
+   * devices; another user's names only where an `open` entry with this user on one side matches
+   * them on the other (their device then null); each name with its user. The owner's devices get
+   * the full rules (version 3 when there are collaborators) and the whole collaborator list; a
+   * collaborator's get their view of the rules and their own entry of the list (a boundary: cut
+   * here).
+   */
+  private visibleSnapshot(c: Caller, line: string): PulledSnapshot {
     const full = this.snapshotNow(line) as LineSnapshot;
     const l = this.db
       .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
       .get(line) as { owner: string; rules_version: string };
-    const mine = new Set(
-      (
-        this.db
-          .prepare(
-            "SELECT n.name FROM names n JOIN devices d ON d.id = n.device WHERE n.line = ? AND d.user = ?",
-          )
-          .all(line, c.user) as { name: string }[]
-      ).map((r) => r.name),
-    );
+    const stable = memoStable(this.db);
+    const owner = stable(l.owner);
+    const me = stable(c.user);
+    const isOwner = c.user === l.owner;
+    const all = collaboratorsOf(this.db, line);
+    const sideOf = (s: OpenSide) => s.user ?? owner;
+    const opened = (name: string, user: string): boolean =>
+      user === me ||
+      full.rules.open.some(
+        (o) =>
+          (sideOf(o.from) === me && sideOf(o.to) === user && nameMatches(o.to.match, name)) ||
+          (sideOf(o.to) === me && sideOf(o.from) === user && nameMatches(o.from.match, name)),
+      );
+    const userOfDevice = this.db.prepare("SELECT user FROM devices WHERE id = ?");
+    const names: PulledName[] = [];
+    for (const n of full.names) {
+      const user = stable((userOfDevice.get(n.device) as { user: string }).user);
+      if (!opened(n.name, user)) continue;
+      names.push({ ...n, device: user === me ? n.device : null, user });
+    }
+    const mine = new Set(names.filter((n) => n.user === me).map((n) => n.name));
     return {
-      ...full,
-      names: full.names.filter((n) => mine.has(n.name)),
-      subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
+      line,
+      version: full.version,
+      retention_days: full.retention_days,
+      view: isOwner ? "owner" : "collaborator",
+      owner,
       rules_version: l.rules_version,
-      rulesDoc: rulesFor(full.rules_text, {
-        owner: c.user === l.owner,
-        versions: c.rulesVersions ?? [1],
-        shared: collaboratorsOf(this.db, line).length > 0,
-      }),
+      rulesDoc: isOwner
+        ? rulesFor(full.rules_text, {
+            owner: true,
+            versions: c.rulesVersions ?? [1],
+            shared: all.length > 0,
+          })
+        : collaboratorView(full.rules_text, me),
+      names,
+      // Only the subscriptions of this user's own seats.
+      subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
+      collaborators: all
+        .filter((k) => isOwner || k.userId === c.user)
+        .map((k) => ({ user: k.user, name: k.name, prefix: k.prefix })),
     };
   }
 

@@ -4,8 +4,13 @@
 // rules checks that depend on the collaborator list.
 
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join as joinPath } from "node:path";
 import { test } from "node:test";
-import { inviteCodeHash } from "../src/control/plane.ts";
+import { CloudStartError, startCloud } from "../src/cloud.ts";
+import { parseConfig } from "../src/config.ts";
+import { ControlPlane, inviteCodeHash } from "../src/control/plane.ts";
+import { openStores } from "../src/storage.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { confirm, get, ORIGIN, refusal, rig } from "./proposal-rig.ts";
 
@@ -520,4 +525,146 @@ test("collaborator.remove: carried out only for the owner or the one leaving", a
     );
   assert.equal(await remove(s.carol.id), "not_allowed");
   assert.deepEqual(collaborators(s.r), [{ user_id: s.bob.id, prefix: "b-" }]);
+});
+
+/** What a device of `user` is given by sync.pull for team, its pages put together. */
+function pulled(s: Awaited<ReturnType<typeof team>>, device: { id: string }, user: string) {
+  const part = s.r.cloud.control.syncPull(
+    { device: device.id, user, rulesVersions: [1, 2, 3] },
+    { lines: ["team"] },
+  ).snapshots[0] as unknown as Record<string, unknown>;
+  return part;
+}
+
+// Fails if the owner's devices are not given view owner, the owner's identifier, the full rules
+// and every collaborator; if a collaborator's are given more than their view (6.2: version,
+// limits, their grant, the open entries naming them), anyone else on the list, or names they do
+// not see; or if a name of another user comes with its device, or without its user.
+test("sync.pull: the owner's view and a collaborator's", async (t) => {
+  const s = await withBob(t);
+  await join(s, await invite(s, "c-"), s.carol);
+  s.r.cloud.control.setDeviceLines(s.carols.id, ["team"]);
+  const reg = (d: { id: string }, user: string, name: string) =>
+    s.r.cloud.control.nameRegister(
+      { device: d.id, user, rulesVersions: [1, 2, 3] },
+      { line: "team", kind: "seat", name },
+    );
+  reg(s.laptop, s.alice.id, "orch");
+  reg(s.laptop, s.alice.id, "hidden");
+  reg(s.carols, s.carol.id, "c-dev");
+  const owner = pulled(s, s.laptop, s.alice.id);
+  assert.equal(owner["view"], "owner");
+  assert.equal(owner["owner"], "corp:alice");
+  assert.deepEqual(owner["collaborators"], [
+    { user: "corp:bob", name: "User bob", prefix: "b-" },
+    { user: "corp:carol", name: "User carol", prefix: "c-" },
+  ]);
+  assert.deepEqual((owner["rules"] as { grants: unknown[] }).grants.length, 1);
+  assert.deepEqual(owner["names"], [
+    { kind: "seat", name: "b-dev", device: null, holder: 1, user: "corp:bob" },
+    { kind: "seat", name: "hidden", device: s.laptop.id, holder: 1, user: "corp:alice" },
+    { kind: "seat", name: "orch", device: s.laptop.id, holder: 1, user: "corp:alice" },
+  ]);
+  const bobs = pulled(s, s.bobs, s.bob.id);
+  assert.equal(bobs["view"], "collaborator");
+  assert.equal(bobs["owner"], "corp:alice");
+  assert.deepEqual(bobs["collaborators"], [{ user: "corp:bob", name: "User bob", prefix: "b-" }]);
+  assert.deepEqual(bobs["rules"], {
+    version: 3,
+    grants: [{ user: "corp:bob", publish: { allow: ["seat.*", "t.b.>"] } }],
+    open: [{ from: { match: ["orch"] }, to: { user: "corp:bob", match: [{ prefix: "b-" }] } }],
+  });
+  assert.deepEqual(bobs["names"], [
+    { kind: "seat", name: "b-dev", device: s.bobs.id, holder: 1, user: "corp:bob" },
+    { kind: "seat", name: "orch", device: null, holder: 1, user: "corp:alice" },
+  ]);
+  const carols = pulled(s, s.carols, s.carol.id);
+  assert.deepEqual(carols["rules"], { version: 3, grants: [], open: [] });
+  assert.deepEqual(carols["names"], [
+    { kind: "seat", name: "c-dev", device: s.carols.id, holder: 1, user: "corp:carol" },
+  ]);
+});
+
+// Fails if view, owner or collaborators come on a page other than a line's first, or are
+// missing from it.
+test("sync.pull: view, owner and collaborators on a line's first page only", async (t) => {
+  const s = await withBob(t);
+  for (let i = 0; i < 30; i++) {
+    s.r.cloud.control.nameRegister(
+      { device: s.laptop.id, user: s.alice.id, rulesVersions: [1, 2, 3] },
+      { line: "team", kind: "seat", name: `seat-${String(i).padStart(2, "0")}` },
+    );
+  }
+  const small = new ControlPlane({ db: s.r.cloud.stores.control, frameLimit: 2600 });
+  const caller = { device: s.laptop.id, user: s.alice.id, rulesVersions: [1, 2, 3] };
+  const parts: Record<string, unknown>[] = [];
+  let next: string | undefined;
+  do {
+    const page = small.syncPull(caller, next === undefined ? { lines: ["team"] } : { next });
+    parts.push(...(page.snapshots as unknown as Record<string, unknown>[]));
+    next = page.next;
+  } while (next !== undefined);
+  assert.ok(parts.length > 1, "paged");
+  for (const [i, part] of parts.entries()) {
+    for (const key of ["view", "owner", "collaborators"]) {
+      assert.equal(key in part, i === 0, `${key} in part ${i}`);
+    }
+  }
+});
+
+// Fails if a provider id is not recorded (kind, issuer, and the client id for OIDC) when its
+// first user is created; if a recorded id changed in the configuration (issuer, client id, kind,
+// or gone) does not keep the cloud from starting, saying which; or if a deployment with users
+// and no records refuses to start instead of recording them as configured.
+test("provider ids: recorded when first used, checked at startup", async (t) => {
+  const s = await team(t);
+  const db = s.r.cloud.stores.control;
+  const recorded = () =>
+    (db.prepare("SELECT id, kind, issuer, client_id FROM provider_ids").all() as object[]).map(
+      (r) => ({ ...r }),
+    );
+  const corp = { id: "corp", kind: "oidc", issuer: "https://idp.example.com", client_id: "c" };
+  assert.deepEqual(recorded(), [corp]);
+  const file = joinPath(s.r.dir, "cloud.json");
+  const original = readFileSync(file, "utf8");
+  await s.r.cloud.close();
+  const startWith = async (change: (p: Record<string, unknown>) => void) => {
+    const doc = JSON.parse(original) as { providers: Record<string, unknown>[] };
+    change(doc.providers[0] as Record<string, unknown>);
+    writeFileSync(file, JSON.stringify(doc));
+    try {
+      const c = await startCloud(parseConfig(readFileSync(file, "utf8"), file), {
+        configFile: file,
+        log: () => {},
+        secrets: new Map([
+          ["corp", "s"],
+          ["other", "s"],
+        ]),
+      });
+      await c.close();
+      return "started";
+    } catch (err) {
+      assert.ok(err instanceof CloudStartError, String(err));
+      return err.message;
+    }
+  };
+  assert.match(await startWith((p) => (p["issuer"] = "https://idp.example.org")), /corp: issuer/);
+  assert.match(await startWith((p) => (p["client_id"] = "d")), /corp: client_id/);
+  assert.match(await startWith((p) => (p["id"] = "other")), /corp has been used and is no longer/);
+  assert.equal(await startWith(() => {}), "started");
+  // Users and no records yet: recorded as configured, then started.
+  const again = openStores(joinPath(s.r.dir, "data"));
+  again.control.exec("DELETE FROM provider_ids");
+  again.close();
+  assert.equal(await startWith(() => {}), "started");
+  const after = openStores(joinPath(s.r.dir, "data"));
+  t.after(() => after.close());
+  assert.deepEqual(
+    (
+      after.control
+        .prepare("SELECT id, kind, issuer, client_id FROM provider_ids")
+        .all() as object[]
+    ).map((r) => ({ ...r })),
+    [corp],
+  );
 });

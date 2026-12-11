@@ -1,0 +1,98 @@
+// The identity providers' ids, bound once used (5.10 configuration, `providers`). A stable user
+// identifier is `<provider id>:<account>` (4.15), written in rules, invitations and sync.pull: if
+// an id came to mean another identity source, `github:123` would land on someone else. So the
+// first use of an id (a user created, an invitation bound to it, rules naming it) records its
+// kind, issuer and, for Feishu and OIDC (whose account identifiers are per client), its client
+// id, in the same transaction as that write; at startup each recorded id must still be
+// configured, the same, compared as strings exactly. A deployment with users and no records yet
+// gets them from the configuration as it is, the first time. A self-check against the deployer's
+// slips: a guardrail.
+
+import type { DatabaseSync } from "node:sqlite";
+import type { ProviderConfig } from "./config.ts";
+
+/** The client id is part of the binding for these kinds only. */
+const PER_CLIENT = new Set(["feishu", "oidc"]);
+
+const clientIdOf = (p: ProviderConfig): string | null =>
+  PER_CLIENT.has(p.kind) ? p.clientId : null;
+
+/**
+ * Records the provider `id` as configured, if it is configured and not recorded yet; to be
+ * called inside the transaction of the write that uses it. An id not configured is left alone
+ * (nothing can match it).
+ */
+export function recordProviderId(
+  db: DatabaseSync,
+  providers: readonly ProviderConfig[],
+  id: string,
+): void {
+  const p = providers.find((q) => q.id === id);
+  if (p === undefined) return;
+  db.prepare(
+    `INSERT INTO provider_ids (id, kind, issuer, client_id, recorded) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO NOTHING`,
+  ).run(p.id, p.kind, p.issuer, clientIdOf(p), new Date().toISOString());
+}
+
+/** The provider id of each stable identifier given (the part before the first colon). */
+export function recordProviderIdsOf(
+  db: DatabaseSync,
+  providers: readonly ProviderConfig[],
+  users: Iterable<string>,
+): void {
+  for (const u of users) {
+    const colon = u.indexOf(":");
+    if (colon > 0) recordProviderId(db, providers, u.slice(0, colon));
+  }
+}
+
+/**
+ * At startup: records what was used before records were kept (users' providers, invitations'
+ * bindings), then checks every record against the configuration. Returns what is wrong, one
+ * line each; empty when nothing is.
+ */
+export function checkProviderIds(db: DatabaseSync, providers: readonly ProviderConfig[]): string[] {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const used = new Set<string>();
+    for (const r of db.prepare("SELECT DISTINCT provider FROM user_identities").all() as {
+      provider: string;
+    }[]) {
+      used.add(r.provider);
+    }
+    for (const r of db.prepare("SELECT bind FROM invites WHERE bind IS NOT NULL").all() as {
+      bind: string;
+    }[]) {
+      used.add(r.bind.slice(0, Math.max(0, r.bind.indexOf(":"))));
+    }
+    for (const id of used) if (id !== "") recordProviderId(db, providers, id);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  const wrong: string[] = [];
+  const rows = db
+    .prepare("SELECT id, kind, issuer, client_id FROM provider_ids ORDER BY id")
+    .all() as { id: string; kind: string; issuer: string; client_id: string | null }[];
+  for (const r of rows) {
+    const p = providers.find((q) => q.id === r.id);
+    if (p === undefined) {
+      wrong.push(`the provider ${r.id} has been used and is no longer configured`);
+      continue;
+    }
+    if (p.kind !== r.kind) {
+      wrong.push(`the provider ${r.id}: kind is ${p.kind}, was ${r.kind} when first used`);
+    }
+    if (p.issuer !== r.issuer) {
+      wrong.push(`the provider ${r.id}: issuer is ${p.issuer}, was ${r.issuer} when first used`);
+    }
+    if (r.client_id !== null && clientIdOf(p) !== r.client_id) {
+      wrong.push(
+        `the provider ${r.id}: client_id is ${p.clientId}, was ${r.client_id} when first used`,
+      );
+    }
+  }
+  return wrong;
+}
