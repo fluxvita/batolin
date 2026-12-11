@@ -1,0 +1,422 @@
+// `batolin start` (4.13; decision record 0021): getting started is this one command, the first
+// time, after an upgrade, after adding an account; run again it comes to the same. In order:
+//
+// 1. The local process: started if it is not running; one of another version than this command
+//    line is replaced (the fixed hook entry pointed at this command line first, so a hook firing
+//    between the stop and the start does not bring the old version back), and its version
+//    checked once more. The disabled mark uninstall left is taken away.
+// 2. The accounts: those taken in (the default one, scan) and new ones found (the accounts the
+//    host's resident processes run as, directories under the home directory that look like the
+//    host's account directories; no symbolic links, each once by its real path). Listed once,
+//    confirmed once; taking one in is account add (scan) and hook install together.
+// 3. The current line: asked for, its default rules file written when it is a line here without
+//    one (line init), set as the current line (line use).
+// 4. doctor.
+// 5. What next: rename each session to <line>:<name>.
+//
+// Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
+
+import { lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
+import { CLI_ENTRY, writeHookEntry } from "../../hook-entry.ts";
+import { VERSION } from "../../version.ts";
+import {
+  type Command,
+  type CommandContext,
+  EXIT,
+  type OptionValues,
+  UsageError,
+} from "../command.ts";
+import { sessionVarsInEnv } from "../session-env.ts";
+import { doctor } from "./doctor.ts";
+import { hookInstall } from "./hook-setup.ts";
+
+/** How an account was found (4.13 start --json `found_by`). */
+export type FoundBy = "default" | "scan" | "resident" | "home" | "given";
+
+export interface Account {
+  host: string;
+  config_dir: string;
+  found_by: FoundBy;
+  selected: boolean;
+  /** What taking it in did to scan: added, unchanged, absent, failed; null when not selected. */
+  scan: string | null;
+  /** hook install's result for its directory (or absent); null when not selected. */
+  hook: string | null;
+}
+
+/** What the command uses that tests replace. */
+export interface StartDeps {
+  /** How long to wait for an old local process to go (ms). */
+  stopWaitMs?: number;
+}
+
+const HOST = "claude-code";
+
+/** A path as compared: its real path, or as resolved when it is not there. */
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function isDir(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `dir` looks like a Claude Code account directory: projects/ or .claude.json in it. */
+function looksLikeAccount(dir: string): boolean {
+  try {
+    if (statSync(join(dir, "projects")).isDirectory()) return true;
+  } catch {
+    // No projects/.
+  }
+  try {
+    return statSync(join(dir, ".claude.json")).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Directories under `home` that look like Claude Code account directories (4.13 start, as the
+ * adapter declares: ~/.claude, directories whose name starts with .claude and those one level
+ * below them, with projects/ or .claude.json). Symbolic links are not followed.
+ */
+export function homeAccounts(home: string): string[] {
+  const out: string[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(home);
+  } catch {
+    return out;
+  }
+  for (const name of names.filter((n) => n.startsWith(".claude")).sort()) {
+    const dir = join(home, name);
+    if (!isDir(dir)) continue;
+    if (looksLikeAccount(dir)) out.push(dir);
+    let inner: string[];
+    try {
+      inner = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const sub of inner.sort()) {
+      const child = join(dir, sub);
+      if (isDir(child) && looksLikeAccount(child)) out.push(child);
+    }
+  }
+  return out;
+}
+
+/** Runs `command` with its output taken: --json, results kept, nothing written. */
+async function quietly(
+  ctx: CommandContext,
+  command: Command,
+  values: OptionValues,
+): Promise<{ code: number; result: unknown }> {
+  let result: unknown = null;
+  const sink = new PassThrough();
+  sink.resume();
+  const sub: CommandContext = {
+    ...ctx,
+    json: true,
+    stdout: sink,
+    emit: (r) => {
+      result = r;
+    },
+  };
+  const code = (await command.run(sub, { values, positionals: [] })) ?? EXIT.ok;
+  return { code, result };
+}
+
+/** Reads one line from standard input (null at its end or on interruption). */
+function readLine(ctx: CommandContext): Promise<string | null> {
+  return new Promise((done) => {
+    let text = "";
+    const finish = (answer: string | null) => {
+      ctx.stdin.off("data", onData);
+      ctx.stdin.off("end", onEnd);
+      ctx.signal.removeEventListener("abort", onAbort);
+      ctx.stdin.pause();
+      done(answer);
+    };
+    const onData = (chunk: Buffer | string) => {
+      text += chunk.toString();
+      const nl = text.indexOf("\n");
+      if (nl >= 0) finish(text.slice(0, nl).trim());
+    };
+    const onEnd = () => finish(text === "" ? null : text.trim());
+    const onAbort = () => finish(null);
+    ctx.stdin.on("data", onData);
+    ctx.stdin.on("end", onEnd);
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    ctx.stdin.resume();
+  });
+}
+
+/** The connection to a local process of this command line's version (step 1). */
+export async function localProcess(
+  ctx: CommandContext,
+  home: string,
+  deps: StartDeps,
+  say: (text: string) => void,
+): Promise<{ client: Client; replaced: boolean }> {
+  let client = await ctx.connect({ ignoreDisabled: true });
+  const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    version: string;
+  };
+  if (status.version === VERSION) return { client, replaced: false };
+  say(`the local process runs version ${status.version}; replacing it with ${VERSION}`);
+  // The fixed entry first: a hook firing before the new one is up starts this version.
+  writeHookEntry(home, { node: process.execPath, main: CLI_ENTRY });
+  await client.request("local.stop", {}, { signal: ctx.signal });
+  client.close();
+  const deadline = Date.now() + (deps.stopWaitMs ?? 15_000);
+  for (;;) {
+    try {
+      const probe = await ctx.connect({ autospawn: false, ignoreDisabled: true });
+      probe.close();
+    } catch (err) {
+      if (err instanceof LocalUnavailable) break;
+      throw err;
+    }
+    if (Date.now() > deadline) {
+      throw new RequestError({ code: "internal", message: "the old local process did not stop" });
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  client = await ctx.connect({ ignoreDisabled: true });
+  const after = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    version: string;
+  };
+  if (after.version !== VERSION) {
+    throw new RequestError({
+      code: "internal",
+      message: `the local process started runs version ${after.version}, not ${VERSION}`,
+    });
+  }
+  return { client, replaced: true };
+}
+
+export function startCommand(deps: StartDeps = {}): Command {
+  return {
+    name: "start",
+    summary: "get started: the local process, your accounts, the current line, a check",
+    usage: "batolin start [--yes] [--account <config directory>]... [--line <line>]",
+    options: {
+      yes: { type: "boolean" },
+      account: { type: "string", multiple: true },
+    },
+    async run(ctx, { values, positionals }) {
+      if (positionals.length > 0) throw new UsageError("takes no arguments");
+      // Operators only (4.13): told before anything is started, also with no local process.
+      const vars = sessionVarsInEnv(ctx.env);
+      if (vars.length > 0) {
+        throw new RequestError({
+          code: "not_allowed",
+          message: `batolin start is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
+        });
+      }
+      const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
+      const yes = values["yes"] === true;
+      if (!interactive && !yes) {
+        throw new UsageError("batolin start needs --yes when not run in a terminal");
+      }
+      const given = ((values["account"] as string[] | undefined) ?? []).map((d) => real(d));
+      // --line is a global option (it also names the connection's line): taken from there.
+      const lineGiven = ctx.line;
+      if (lineGiven !== undefined && !isName(lineGiven)) {
+        throw new UsageError("--line takes a line name: [a-z0-9_-]+, at most 64 bytes");
+      }
+      const say = (text: string) => {
+        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+      };
+      let failed = false;
+
+      // 1. The local process (the disabled mark goes first: start enables batolin again).
+      const home = prepareHome(resolveHome(ctx.env)).path;
+      try {
+        unlinkSync(join(home, DISABLED_FILE));
+        say("batolin was disabled: enabled again");
+      } catch {
+        // Not there.
+      }
+      const { client, replaced } = await localProcess(ctx, home, deps, say);
+      if (client.caller.kind !== "operator") {
+        throw new RequestError({ code: "not_allowed", message: "batolin start is for operators" });
+      }
+      const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+        pid: number;
+        version: string;
+        current_line?: string;
+        configured_accounts?: { host: string; env: Record<string, string> }[] | null;
+        resident_processes?: { host: string; host_env: Record<string, string> | null }[];
+      };
+      say(
+        `local process: pid ${status.pid}, version ${status.version}${replaced ? " (replaced)" : ""}`,
+      );
+
+      // 2. The accounts.
+      const homeDir = ctx.env["HOME"] ?? "";
+      const dirOf = (env: Record<string, string>) =>
+        env["CLAUDE_CONFIG_DIR"] ?? (homeDir === "" ? "" : join(homeDir, ".claude"));
+      const accounts: Account[] = [];
+      const seen = new Set<string>();
+      const add = (dir: string, found_by: FoundBy, selected: boolean) => {
+        if (dir === "") return;
+        const key = real(dir);
+        if (seen.has(key)) return;
+        seen.add(key);
+        accounts.push({ host: HOST, config_dir: key, found_by, selected, scan: null, hook: null });
+      };
+      const configured = (status.configured_accounts ?? []).filter((a) => a.host === HOST);
+      (configured.length > 0 ? configured : [{ host: HOST, env: {} }]).forEach((a, i) => {
+        add(dirOf(a.env), i === 0 ? "default" : "scan", true);
+      });
+      if (given.length > 0) {
+        for (const d of given) add(d, "given", true);
+      } else {
+        for (const r of (status.resident_processes ?? []).filter((p) => p.host === HOST)) {
+          if (r.host_env !== null) add(dirOf(r.host_env), "resident", true);
+        }
+        if (homeDir !== "") for (const d of homeAccounts(homeDir)) add(d, "home", false);
+      }
+      if (interactive && !yes) {
+        for (;;) {
+          say("Accounts batolin looks for sessions in ([x] to take in):");
+          accounts.forEach((a, i) => {
+            const there = isDir(a.config_dir) ? "" : " (not used yet)";
+            say(`  ${i + 1}. [${a.selected ? "x" : " "}] ${a.config_dir}  (${a.found_by})${there}`);
+          });
+          ctx.stderr.write(
+            "Enter to go on; numbers to change (e.g. 2 3); or the path of one not found: ",
+          );
+          const answer = await readLine(ctx);
+          if (answer === null || answer === "") break;
+          if (/^[\d\s,]+$/.test(answer)) {
+            for (const n of answer.split(/[\s,]+/).filter(Boolean)) {
+              const a = accounts[Number(n) - 1];
+              if (a !== undefined && a.found_by !== "default") a.selected = !a.selected;
+            }
+          } else {
+            add(real(answer), "given", true);
+          }
+        }
+      }
+      for (const a of accounts.filter((x) => x.selected)) {
+        if (!isDir(a.config_dir)) {
+          a.scan = "absent";
+          a.hook = "absent";
+          if (a.found_by === "default") {
+            say(
+              `${a.config_dir} is not used yet: open Claude Code once with this account, then run batolin start again`,
+            );
+          }
+          continue;
+        }
+        if (a.found_by === "default" || a.found_by === "scan") {
+          a.scan = "unchanged";
+        } else {
+          try {
+            const r = (await client.request(
+              "account.add",
+              { host: HOST, env: { CLAUDE_CONFIG_DIR: a.config_dir } },
+              { signal: ctx.signal },
+            )) as { changed: boolean };
+            a.scan = r.changed ? "added" : "unchanged";
+          } catch (err) {
+            a.scan = "failed";
+            failed = true;
+            say(`${a.config_dir}: not taken in: ${(err as Error).message}`);
+            continue;
+          }
+        }
+        const hook = await quietly(ctx, hookInstall, { "config-dir": [a.config_dir], yes: true });
+        const results = Array.isArray(hook.result) ? (hook.result as { result: string }[]) : [];
+        a.hook = results[0]?.result ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
+        if (a.hook === "failed" || a.hook === "skipped") failed = true;
+        say(`${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}`);
+      }
+
+      // 3. The current line.
+      let line = lineGiven ?? status.current_line ?? "default";
+      if (lineGiven === undefined && interactive && !yes) {
+        for (;;) {
+          ctx.stderr.write(`The line for this project [${line}]: `);
+          const answer = await readLine(ctx);
+          if (answer === null || answer === "") break;
+          if (isName(answer)) {
+            line = answer;
+            break;
+          }
+          say("a line name is [a-z0-9_-]+, at most 64 bytes");
+        }
+      }
+      let rulesFile: string | null = null;
+      try {
+        const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
+          path: string;
+        };
+        rulesFile = init.path;
+      } catch (err) {
+        // On the cloud: its rules are the control plane's; nothing to write here.
+        if (!(err instanceof RequestError && err.code === "not_allowed")) {
+          failed = true;
+          say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
+        }
+      }
+      await client.request("line.use", { line }, { signal: ctx.signal });
+      say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
+
+      // 4. doctor.
+      const check = await quietly(ctx, doctor, {});
+      const found = doctorFindings(check.result);
+      if (found.length === 0) say("check: no problems");
+      else for (const f of found) say(`check: ${f}`);
+
+      // 5. What next.
+      say(
+        `Next: in each session (other accounts' too), rename it to ${line}:<name> (in Claude Code, /rename ${line}:<name>); in a session, batolin guide shows how to use batolin.`,
+      );
+      const json = {
+        local: { pid: status.pid, version: status.version, replaced },
+        accounts,
+        line,
+        doctor: check.result,
+      };
+      if (ctx.json) ctx.emit(json, () => "");
+      if (failed) return EXIT.error;
+      return check.code === EXIT.problems ? EXIT.problems : EXIT.ok;
+    },
+  };
+}
+
+export const start: Command = startCommand();
+
+/** doctor's errors and warnings, as lines. */
+function doctorFindings(result: unknown): string[] {
+  if (result === null || typeof result !== "object") return [];
+  const r = result as {
+    rules?: { problems?: { severity: string; file: string; message: string }[] };
+    warnings?: { message: string }[];
+    cloud?: { severity: string; message: string }[];
+    builtin_adapters?: { severity: string; message: string }[];
+  };
+  return [
+    ...(r.rules?.problems ?? []).map((p) => `${p.severity}: ${p.file}: ${p.message}`),
+    ...(r.cloud ?? []).map((f) => `${f.severity}: ${f.message}`),
+    ...(r.builtin_adapters ?? []).map((f) => `${f.severity}: ${f.message}`),
+    ...(r.warnings ?? []).map((w) => `warning: ${w.message}`),
+  ];
+}

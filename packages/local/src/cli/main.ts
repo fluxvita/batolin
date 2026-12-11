@@ -42,6 +42,7 @@ import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
+import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { noticesText } from "./notices.ts";
@@ -90,6 +91,7 @@ export const COMMANDS: readonly Command[] = [
   seatStart,
   seatStop,
   send,
+  start,
   status,
   subAdd,
   subLs,
@@ -198,6 +200,7 @@ export async function main(
     stderr: io.stderr,
     signal,
     json: globals.json,
+    ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
       const line = options.line ?? globals.line;

@@ -61,6 +61,8 @@ export interface CommandContext {
   signal: AbortSignal;
   /** The global `--json`: output the 4.14 results as they are. */
   json: boolean;
+  /** The global --line, when given (a command that takes a line name itself reads it here). */
+  line?: string;
   /**
    * Connects as the caller this environment describes: the endpoint from BATOLIN_SOCKET,
    * BATOLIN_HOME or ~/.batolin (starting the local process if nothing answers, unless
