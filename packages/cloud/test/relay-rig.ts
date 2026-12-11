@@ -16,7 +16,8 @@ export const NOW = Date.parse("2026-12-05T10:00:00.000Z");
 
 /**
  * A control plane and a relay on fresh stores. alice has a1 (seat dev) and a2 (seat ops); bob's
- * b1 (seat bobs) is on the line too, as a collaborator will be (6.1).
+ * b1 (seat bobs) is on the line too: bob is a collaborator with the prefix bobs (6.1), nothing
+ * opened to or from him.
  */
 export function rig(
   t: TestContext,
@@ -51,6 +52,18 @@ export function rig(
   cp.createLine("alice", { name: "team", rules: JSON.stringify(rules) });
   cp.setDeviceLines("a1", ["team"]);
   cp.setDeviceLines("a2", ["team"]);
+  // bob a collaborator of team with the prefix bobs (6.1), his b1 on the line.
+  stores.control
+    .prepare(
+      `INSERT INTO user_identities (user_id, issuer, subject, provider, email_verified, orgs, last_login)
+       VALUES ('bob', 'https://idp.example.com', 'bob', 'corp', 0, '[]', 0)`,
+    )
+    .run();
+  stores.control
+    .prepare(
+      "INSERT INTO collaborators (line, user_id, prefix, added) VALUES ('team', 'bob', 'bobs', 'x')",
+    )
+    .run();
   stores.control.prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
   cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
   cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });

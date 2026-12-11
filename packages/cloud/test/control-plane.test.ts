@@ -70,6 +70,22 @@ const A2 = { device: "a2", user: "alice" };
 const B1 = { device: "b1", user: "bob" };
 
 /** `line` owned by alice, a1 and a2 taking part. */
+/** bob a collaborator of team with the prefix bobs (6.1), his b1 on the line. */
+function bobJoins(r: ReturnType<typeof rig>): void {
+  r.db()
+    .prepare(
+      `INSERT INTO user_identities (user_id, issuer, subject, provider, email_verified, orgs, last_login)
+       VALUES ('bob', 'https://idp.example.com', 'bob', 'corp', 0, '[]', 0)`,
+    )
+    .run();
+  r.db()
+    .prepare(
+      "INSERT INTO collaborators (line, user_id, prefix, added) VALUES ('team', 'bob', 'bobs', 'x')",
+    )
+    .run();
+  r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+}
+
 function team(r: ReturnType<typeof rig>, rules: object = { version: 1 }, line = "team") {
   r.cp.createLine("alice", { name: line, rules: JSON.stringify(rules) });
   r.cp.setDeviceLines("a1", [line]);
@@ -131,14 +147,15 @@ describe("names and their holders (5.0, 5.10 name.register)", () => {
       assert.equal(err.code, "name_taken");
       assert.equal(err.extra["device"], "laptop");
     }
-    // bob's device on the line (a collaborator, as 6.1 will allow): not told whose.
-    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    // bob, a collaborator: the owner's name is refused before it is found taken, not told whose
+    // or by which device (5.10: whose the name is goes first).
+    bobJoins(r);
     try {
       r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "dev" });
-      assert.fail("taken");
+      assert.fail("refused");
     } catch (err) {
       assert.ok(err instanceof ControlError);
-      assert.equal(err.code, "name_taken");
+      assert.equal(err.code, "not_allowed");
       assert.equal("device" in err.extra, false);
     }
     // The same name as another kind on the holding device (a source, as a later step may
@@ -621,7 +638,7 @@ describe("sync.pull (5.10)", () => {
     r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });
     r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "t.a.>" });
     // bob's device on the line, as a collaborator will be (6.1), with a name and a subscription.
-    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    bobJoins(r);
     r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
     r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "t.b.>" });
     const pulled = r.cp.syncPull(A1);
@@ -635,10 +652,11 @@ describe("sync.pull (5.10)", () => {
         owner: "alice",
         rules_version: rulesVersion(r),
         retention_days: 14,
-        rules,
-        collaborators: [],
+        // A line with collaborators: its rules at version 3 (4.15).
+        rules: { ...rules, version: 3 },
+        collaborators: [{ user: "corp:bob", name: null, prefix: "bobs" }],
         names: [
-          { kind: "seat", name: "bobs", device: null, holder: 1, user: "bob" },
+          { kind: "seat", name: "bobs", device: null, holder: 1, user: "corp:bob" },
           { kind: "seat", name: "dev", device: "a1", holder: 1, user: "alice" },
           { kind: "seat", name: "ops", device: "a2", holder: 1, user: "alice" },
         ],
@@ -787,14 +805,15 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     const r = rig(t);
     team(r, { version: 1, names: ["dev", "bobs"] });
     r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
-    r.db().prepare("INSERT INTO device_lines (device, line) VALUES ('b1', 'team')").run();
+    bobJoins(r);
     r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
     return r;
   }
 
   // Fails if a device reports a seat not its own, a field outside 4.7 is taken, a seat nothing
-  // was reported for is not unknown, or another user's seat (or none) is shown.
-  it("reported by its device; seen by the same user only", (t) => {
+  // was reported for is not unknown, or another user's seat (or none) is shown to someone not
+  // the owner (6.2: the owner sees them all).
+  it("reported by its device; seen by its user and the owner", (t) => {
     const r = seated(t);
     const at = { line: "team", seat: "dev" };
     assert.deepEqual(r.cp.statusGet(A2, at), unknown());
@@ -867,10 +886,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
       "not_found",
       "another user's seat",
     );
-    assert.equal(
-      code(() => r.cp.statusGet(A1, { line: "team", seat: "bobs" })),
-      "not_found",
-    );
+    // The owner sees every seat of the line (6.2), bob's too.
+    assert.equal(r.cp.statusGet(A1, { line: "team", seat: "bobs" }).state, "unknown");
     assert.equal(
       code(() => r.cp.statusGet(A1, { line: "team", seat: "nobody" })),
       "not_found",
