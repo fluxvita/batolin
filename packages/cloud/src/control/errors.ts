@@ -13,6 +13,7 @@ export const CONTROL_ERROR_CODES = [
   "snapshot_changed",
   "line_taken",
   "rules_changed",
+  "invite_invalid",
   "token_expired",
   "revoked",
   "reregister_required",

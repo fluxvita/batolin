@@ -212,7 +212,7 @@ export function boundDevice(rules: Rules, name: string): string | null {
  * Whether some name could be matched by both `a` and `b` (4.15 `devices`): two equal exact
  * names, an exact name the other's prefix matches, or one prefix starting with the other.
  */
-function entriesOverlap(a: NameEntry, b: NameEntry): boolean {
+export function entriesOverlap(a: NameEntry, b: NameEntry): boolean {
   if ("exact" in a && "exact" in b) return a.exact === b.exact;
   if ("exact" in a && "prefix" in b) return a.exact.startsWith(b.prefix);
   if ("prefix" in a && "exact" in b) return b.exact.startsWith(a.prefix);
@@ -486,8 +486,13 @@ function entryOf(
 const USER_RE = /^[^\s:\p{C}]+:[^\s:\p{C}]+(?::[^\s:\p{C}]+)*$/u;
 const USER_MAX = 256;
 
+/** Whether `value` is a stable user identifier as the rules write it (4.15 `grants`). */
+export function isStableUser(value: unknown): value is string {
+  return typeof value === "string" && Buffer.byteLength(value) <= USER_MAX && USER_RE.test(value);
+}
+
 function userOf(c: Checker, value: JsonValue | undefined, path: Path): string | null {
-  if (typeof value !== "string" || Buffer.byteLength(value) > USER_MAX || !USER_RE.test(value)) {
+  if (!isStableUser(value)) {
     c.error(path, "must be a user: <provider id>:<account>, as in grants (4.15)");
     return null;
   }

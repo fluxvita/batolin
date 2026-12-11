@@ -70,9 +70,23 @@
       code.textContent = key;
       out.after(code);
     };
+    // An invitation link likewise: shown once, here only.
+    const showLink = (url) => {
+      done("Confirmed. The invitation link, shown this once; give it to the person you invite:");
+      const code = document.createElement("code");
+      code.id = "invite-url";
+      code.textContent = url;
+      out.after(code);
+    };
     document.getElementById("confirm-proposal")?.addEventListener("click", () => {
       confirm(id)
-        .then((j) => (j.join_key ? showKey(j.join_key) : done("Confirmed. It is done.")))
+        .then((j) =>
+          j.join_key
+            ? showKey(j.join_key)
+            : j.invite_url
+              ? showLink(j.invite_url)
+              : done("Confirmed. It is done."),
+        )
         .catch((err) => {
           out.textContent = `Not confirmed: ${err.message}`;
         });

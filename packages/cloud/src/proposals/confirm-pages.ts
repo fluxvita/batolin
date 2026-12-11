@@ -217,13 +217,11 @@ export class ConfirmPages {
     const outcome = this.o.proposals.confirm(userId, id);
     if (outcome.ok) {
       // A join key just issued: in this answer only (never cached), for the page to show once.
-      sendJson(
-        res,
-        200,
-        outcome.join_key === undefined
-          ? { state: "confirmed" }
-          : { state: "confirmed", join_key: outcome.join_key },
-      );
+      sendJson(res, 200, {
+        state: "confirmed",
+        ...(outcome.join_key === undefined ? {} : { join_key: outcome.join_key }),
+        ...(outcome.invite_url === undefined ? {} : { invite_url: outcome.invite_url }),
+      });
       return;
     }
     if (outcome.state === "failed") {
@@ -247,7 +245,8 @@ export class ConfirmPages {
    * same flow, then confirms device.approve with it. Null for anything else.
    */
   private firstTrust(user: string, c: ProposalContent, passkeys: number): string | null {
-    if (passkeys > 0 || c.kind !== "device.approve") return null;
+    // First trust (5.10): approving one's first device, or accepting an invitation as a new user.
+    if (passkeys > 0 || (c.kind !== "device.approve" && c.kind !== "invite.accept")) return null;
     return (
       "<p>You have no passkey yet. Register one first; then confirm with it.</p>" +
       registerForm(hasReset(this.o.db, user)) +
@@ -332,6 +331,50 @@ function render(c: ProposalContent): string {
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>New rules</dt><dd><pre>${visible(k.rules)}</pre></dd>` +
         `<dt>Rules now</dt><dd><pre>${visible(k.previous)}</pre></dd>`;
+      break;
+    }
+    case "invite.create": {
+      const k = c.params;
+      what =
+        "<h2>Invite a collaborator</h2><p>An invitation link to this line is made and shown once " +
+        "on the next page. <strong>The link is the credential:</strong> " +
+        (k.bind === null
+          ? "anyone who gets it can accept it and become a collaborator."
+          : "only the account it is bound to can accept it.") +
+        " Who accepts can register names in the prefix below on their devices; what those names " +
+        "may do, and what they may reach of yours, only your rules give (grants, open).</p>";
+      const bound =
+        k.bind === null
+          ? "(anyone with the link)"
+          : `<code>${shown(k.bind)}</code> ${
+              k.bind_shown === null
+                ? "(this account has not logged in here: no name to show; check the identifier)"
+                : `“${shown(k.bind_shown)}”`
+            }`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Name prefix for them</dt><dd><code>${shown(k.prefix)}</code></dd>` +
+        `<dt>Bound to</dt><dd>${bound}</dd>` +
+        `<dt>Valid for</dt><dd>${Math.round(k.expires_in / 3600)} hours</dd>`;
+      break;
+    }
+    case "invite.revoke":
+      what = "<h2>Revoke an invitation</h2><p>The invitation can no longer be accepted.</p>";
+      data =
+        `<dt>Line</dt><dd><code>${shown(c.params.line)}</code></dd>` +
+        `<dt>Invitation</dt><dd><code>${shown(c.params.invite_id)}</code></dd>`;
+      break;
+    case "invite.accept": {
+      const k = c.params;
+      what =
+        "<h2>Accept an invitation</h2><p>Once accepted: your devices can register names in the " +
+        "prefix below on this line; the owner sees your account identifier and your verified " +
+        "email; whoever the owner opens your names to sees your account identifier; you see no " +
+        "one else's seats unless the owner opens them to you.</p>";
+      data =
+        `<dt>Invited by</dt><dd>${k.inviter.name === null ? "" : `“${shown(k.inviter.name)}” `}<code>${shown(k.inviter.user)}</code></dd>` +
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Your name prefix</dt><dd><code>${shown(k.prefix)}</code></dd>`;
       break;
     }
     case "device.lines": {

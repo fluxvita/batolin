@@ -10,7 +10,7 @@
 // The checks done here for a device (taking part in the line, owning a name, the rules) are
 // boundaries (section 8): a compromised device is held by them.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { type Capabilities, parseCapabilities } from "@fluxvita/batolin/src/protocol/hello.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
@@ -19,9 +19,20 @@ import {
   boundDevice,
   maySubscribeByRules,
   nameListed,
+  type Parties,
+  partyOf,
   type Rules,
+  rulesFor as rulesOfName,
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
+import {
+  checkPartiesRules,
+  collaboratorOn,
+  collaboratorsOf,
+  partiesOf,
+  prefixClash,
+  stableIdOf,
+} from "./collaborators.ts";
 import { ControlError } from "./errors.ts";
 
 /**
@@ -36,6 +47,19 @@ export interface ConfirmedOps {
   changeRules(user: string, p: { line: string; base: string; rules: string }): void;
   setDeviceLines(device: string, lines: string[]): void;
   revokeDevice(device: string): void;
+  /**
+   * `invite.create`, confirmed by `user` (5.10): an open invitation; its code, to be shown once
+   * on the result page.
+   */
+  createInvite(
+    user: string,
+    p: { line: string; prefix: string; bind: string | null; expires_in: number },
+    proposalId: string,
+  ): string;
+  /** `invite.revoke`, confirmed by `user` (5.10): an open invitation revoked. */
+  revokeInvite(user: string, p: { line: string; invite_id: string }): void;
+  /** `invite.accept`, confirmed by `user` (5.10): they become a collaborator of the line. */
+  acceptInvite(user: string, p: { line: string; invite_id: string }): void;
   /**
    * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
    * nothing), the transaction goes on, and the error is thrown on.
@@ -175,6 +199,8 @@ export interface ControlPlaneOptions {
   now?: () => number;
   /** Where a listener's or a delivery's failure is written (stderr by default). */
   log?: (line: string) => void;
+  /** Whether a user is on the admission list now (5.1); everyone by default. */
+  admits?: (user: string) => boolean;
 }
 
 /**
@@ -207,6 +233,11 @@ const PAGE_OVERHEAD = 1024;
 /** The longest rules text the control plane takes (5.10, rules given to it; initial value). */
 export const RULES_TEXT_MAX = 256 * 1024;
 
+/** How an invitation's code is kept: its SHA-256, base64url (the code itself never is). */
+export function inviteCodeHash(code: string): string {
+  return createHash("sha256").update(code).digest("base64url");
+}
+
 /** A new opaque rules version (5.10 sync.pull `rules_version`): changes only with the rules. */
 export function newRulesVersion(): string {
   return randomBytes(16).toString("base64url");
@@ -218,6 +249,7 @@ export class ControlPlane implements ControlView {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
+  private readonly admits: (user: string) => boolean;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -232,6 +264,7 @@ export class ControlPlane implements ControlView {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
+    this.admits = o.admits ?? (() => true);
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -315,6 +348,9 @@ export class ControlPlane implements ControlView {
       addDevice: (d) => after.push(this.addDeviceIn(d)),
       createLine: (user, line) => after.push(this.createLineIn(user, line)),
       changeRules: (user, p) => after.push(this.changeRulesIn(user, p)),
+      createInvite: (user, p, proposalId) => this.createInviteIn(user, p, proposalId),
+      revokeInvite: (user, p) => this.revokeInviteIn(user, p),
+      acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
       attempt: (fn) => {
@@ -387,7 +423,17 @@ export class ControlPlane implements ControlView {
     if (l.owner !== user) {
       throw new ControlError("not_allowed", `the confirming user does not own the line ${p.line}`);
     }
-    const rules = checkCloudRules(this.db, p.rules, p.line, l.owner);
+    let rules: Rules;
+    try {
+      rules = checkCloudRules(this.db, p.rules, p.line, l.owner);
+    } catch (err) {
+      // The text was taken when proposed: what fails now is what changed since, the collaborator
+      // list (someone accepted or left) or the bound devices (5.10: not_allowed).
+      if (err instanceof ControlError && err.code === "bad_request") {
+        throw new ControlError("not_allowed", err.message);
+      }
+      throw err;
+    }
     this.db
       .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
       .run(p.rules, this.ts(), p.line);
@@ -398,7 +444,9 @@ export class ControlPlane implements ControlView {
       .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
       .all(p.line) as { name: string; kind: NameKind; device: string }[];
     const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
-    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4).
+    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4); a
+    // collaborator's by their grants entry.
+    const parties = partiesOf(this.db, p.line);
     const subs = this.db
       .prepare("SELECT seat, pattern FROM subscriptions WHERE line = ?")
       .all(p.line) as { seat: string; pattern: string }[];
@@ -406,10 +454,113 @@ export class ControlPlane implements ControlView {
       "DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?",
     );
     for (const s of subs) {
-      if (!maySubscribeByRules(rules, s.seat, s.pattern).ok) drop.run(p.line, s.seat, s.pattern);
+      if (!maySubscribeByRules(rules, s.seat, s.pattern, parties).ok) {
+        drop.run(p.line, s.seat, s.pattern);
+      }
     }
     const version = this.bump(p.line);
     return () => this.changed(p.line, version, released);
+  }
+
+  /** The line's owner is `user` still, or not_allowed. */
+  private ownerOnly(user: string, line: string): void {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+      | { owner: string }
+      | undefined;
+    if (l === undefined || l.owner !== user) {
+      throw new ControlError("not_allowed", `only the owner of ${line} does this`);
+    }
+  }
+
+  /**
+   * `invite.create`, in the confirmation's transaction (5.10): the owner still, the prefix still
+   * not overlapping (name_taken otherwise); an open invitation, its code at least 128 random bits
+   * kept by its hash only and given back once.
+   */
+  private createInviteIn(
+    user: string,
+    p: { line: string; prefix: string; bind: string | null; expires_in: number },
+    proposalId: string,
+  ): string {
+    this.ownerOnly(user, p.line);
+    const now = this.now();
+    const clash = prefixClash(this.db, p.line, p.prefix, this.rulesOf(p.line).rules, now);
+    if (clash !== null) throw new ControlError("name_taken", `the prefix ${p.prefix}: ${clash}`);
+    const code = randomBytes(16).toString("base64url");
+    this.db
+      .prepare(
+        `INSERT INTO invites (id, code_hash, line, inviter, prefix, bind, proposal_id, created, expires, state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`,
+      )
+      .run(
+        randomBytes(12).toString("base64url"),
+        inviteCodeHash(code),
+        p.line,
+        user,
+        p.prefix,
+        p.bind,
+        proposalId,
+        now,
+        now + p.expires_in * 1000,
+      );
+    return code;
+  }
+
+  /** `invite.revoke` (5.10): an open invitation revoked; any other left as it is. */
+  private revokeInviteIn(user: string, p: { line: string; invite_id: string }): void {
+    this.ownerOnly(user, p.line);
+    this.db
+      .prepare("UPDATE invites SET state = 'revoked' WHERE id = ? AND line = ? AND state = 'open'")
+      .run(p.invite_id, p.line);
+  }
+
+  /**
+   * `invite.accept`, in the confirmation's transaction (5.10): the invitation open and not
+   * expired (invite_invalid); bound to this user if bound (a boundary); the user neither owner
+   * nor collaborator already (not_allowed); the prefix still not overlapping (name_taken). Then
+   * it is used, the user a collaborator, the line's version on.
+   */
+  private acceptInviteIn(user: string, p: { line: string; invite_id: string }): () => void {
+    const now = this.now();
+    const inv = this.db
+      .prepare("SELECT line, prefix, bind, expires, state FROM invites WHERE id = ?")
+      .get(p.invite_id) as
+      | { line: string; prefix: string; bind: string | null; expires: number; state: string }
+      | undefined;
+    const lineOwner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
+      owner: string;
+    };
+    if (
+      inv === undefined ||
+      inv.line !== p.line ||
+      inv.state !== "open" ||
+      inv.expires <= now ||
+      // A suspended owner's invitations are not accepted meanwhile (6.1).
+      !this.admits(lineOwner.owner)
+    ) {
+      throw new ControlError("invite_invalid", "the invitation is not valid");
+    }
+    if (inv.bind !== null && inv.bind !== stableIdOf(this.db, user)) {
+      throw new ControlError("not_allowed", "the invitation is for another account");
+    }
+    if (lineOwner.owner === user || collaboratorOn(this.db, p.line, user) !== null) {
+      throw new ControlError("not_allowed", "you take part in this line already");
+    }
+    const clash = prefixClash(
+      this.db,
+      p.line,
+      inv.prefix,
+      this.rulesOf(p.line).rules,
+      now,
+      p.invite_id,
+    );
+    if (clash !== null) throw new ControlError("name_taken", `the prefix ${inv.prefix}: ${clash}`);
+    this.db.prepare("UPDATE invites SET state = 'used' WHERE id = ?").run(p.invite_id);
+    this.db
+      .prepare("INSERT INTO collaborators (line, user_id, prefix, added) VALUES (?, ?, ?, ?)")
+      .run(p.line, user, inv.prefix, this.ts());
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, []);
   }
 
   private setDeviceLinesIn(device: string, lines: string[]): () => void {
@@ -422,8 +573,14 @@ export class ControlPlane implements ControlView {
       const owner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
         | { owner: string }
         | undefined;
-      if (owner === undefined || owner.owner !== d.user) {
-        throw new ControlError("not_allowed", `the device's user does not own the line ${line}`);
+      if (
+        owner === undefined ||
+        (owner.owner !== d.user && collaboratorOn(this.db, line, d.user) === null)
+      ) {
+        throw new ControlError(
+          "not_allowed",
+          `the device's user is neither the owner nor a collaborator of the line ${line}`,
+        );
       }
     }
     const before = this.linesOf(device);
@@ -504,7 +661,17 @@ export class ControlPlane implements ControlView {
     let result: { holder: number; version: number | null } = { holder: 0, version: null };
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
-      registrable(rules, c.device, p);
+      // Whose the name is goes first (5.10, 6.2), before name_taken and before the path of a
+      // name this device holds already: a collaborator's device registers only in its prefix,
+      // and no other device there. Refused without a reason: a collaborator must not learn the
+      // owner's names by registering.
+      const parties = partiesOf(this.db, p.line);
+      const nameOf = partyOf(p.name, parties);
+      const deviceOf = collaboratorOn(this.db, p.line, c.user)?.user ?? null;
+      if (nameOf !== deviceOf) {
+        throw new ControlError("not_allowed", `${p.name} cannot be registered from this device`);
+      }
+      registrable(rules, c.device, p, parties);
       const held = this.db
         .prepare("SELECT kind, device, holder FROM names WHERE line = ? AND name = ?")
         .get(p.line, p.name) as { kind: NameKind; device: string; holder: number } | undefined;
@@ -583,10 +750,12 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      const verdict = maySubscribeByRules(rules, p.seat, p.subject);
+      // A collaborator's seat by their grants entry, an owner's by the owner's keys (4.15, 6.2).
+      const parties = partiesOf(this.db, p.line);
+      const verdict = maySubscribeByRules(rules, p.seat, p.subject, parties);
       if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
       // A static subscription (4.15): the same is reported as static, another fallback refused.
-      const fixed = staticOf(rules, p.seat, p.subject);
+      const fixed = staticOf(rules, p.seat, p.subject, parties);
       if (fixed !== null) {
         if (fixed.fallback !== fallback) {
           throw new ControlError(
@@ -621,7 +790,7 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      if (staticOf(rules, p.seat, p.subject) !== null) {
+      if (staticOf(rules, p.seat, p.subject, partiesOf(this.db, p.line)) !== null) {
         throw new ControlError(
           "not_allowed",
           `${p.subject} is a static subscription of ${p.seat}; the rules remove it`,
@@ -804,7 +973,7 @@ export class ControlPlane implements ControlView {
         )
         .all(line) as { seat: string; pattern: string; fallback: number }[]
     )
-      .filter((r) => staticOf(rules.rules, r.seat, r.pattern) === null)
+      .filter((r) => staticOf(rules.rules, r.seat, r.pattern, partiesOf(this.db, line)) === null)
       .map((r) => ({
         seat: r.seat,
         subject: r.pattern,
@@ -902,6 +1071,7 @@ export class ControlPlane implements ControlView {
       rulesDoc: rulesFor(full.rules_text, {
         owner: c.user === l.owner,
         versions: c.rulesVersions ?? [1],
+        shared: collaboratorsOf(this.db, line).length > 0,
       }),
     };
   }
@@ -1153,14 +1323,9 @@ export function checkCloudRules(
   const rules = validated.rules;
   // grants and open name collaborators (4.15): each user must be one of the line's collaborators
   // now (5.10), and the control plane keeps none yet, so no entry can pass.
-  for (const key of ["grants", "open"] as const) {
-    if (rules[key].length > 0) {
-      throw new ControlError(
-        "bad_request",
-        `/${key}/0: the line has no collaborators: ${key} can name none (5.10)`,
-      );
-    }
-  }
+  // The checks that depend on the collaborator list (5.10): the owner's keys keep off their
+  // names; grants and open name collaborators now, and only names within their prefixes.
+  checkPartiesRules(rules, collaboratorsOf(db, line));
   // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
   // supported, so validateRules has refused them already.
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
@@ -1197,7 +1362,27 @@ function registrable(
   rules: Rules,
   device: string,
   p: { line: string; kind: NameKind; name: string },
+  parties: Parties,
 ) {
+  // Every source name, the owner's and the collaborators': no seat takes one (4.2).
+  const sourceNames = new Set([
+    ...rules.sources.keys(),
+    ...rules.grants.flatMap((g) => [...g.sources.keys()]),
+  ]);
+  if (partyOf(p.name, parties) !== null) {
+    // A collaborator's name: their grants entry alone (4.15 grants).
+    const mine = rulesOfName(rules, p.name, parties);
+    if (p.kind === "source" && !mine.sources.has(p.name)) {
+      throw new ControlError(
+        "not_allowed",
+        `the rules of ${p.line} list no source ${p.name} of yours`,
+      );
+    }
+    if (p.kind === "seat" && sourceNames.has(p.name)) {
+      throw new ControlError("not_allowed", `${p.name} is a source of ${p.line}, not a seat`);
+    }
+    return;
+  }
   const bound = boundDevice(rules, p.name);
   if (bound !== null && bound !== device) {
     throw new ControlError(
@@ -1217,7 +1402,7 @@ function registrable(
     }
     return;
   }
-  if (rules.sources.has(p.name)) {
+  if (sourceNames.has(p.name)) {
     throw new ControlError("not_allowed", `${p.name} is a source of ${p.line}, not a seat`);
   }
   if (!nameListed(rules, p.name)) {
@@ -1391,7 +1576,14 @@ function decodeCursor(next: unknown): PullCursor {
 }
 
 /** The rules' static subscription of `seat` to `subject` (4.15), or null. */
-function staticOf(rules: Rules, seat: string, subject: string): { fallback: boolean } | null {
+function staticOf(
+  rules: Rules,
+  seat: string,
+  subject: string,
+  parties: Parties,
+): { fallback: boolean } | null {
+  // The rules' subscriptions are the owner's keys: they never reach a collaborator's seat (6.2).
+  if (partyOf(seat, parties) !== null) return null;
   const s = rules.subscriptions.find((x) => x.seat === seat && x.subject === subject);
   return s === undefined ? null : { fallback: s.fallback };
 }
