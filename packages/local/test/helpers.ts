@@ -272,7 +272,11 @@ export function inProcessWithStore(
   extra: Partial<Registry> | ((store: Store) => Partial<Registry>) = {},
 ): LocalProcess {
   const cwd = ORIGINAL_CWD;
-  const store = Store.open(sb.paths.store);
+  // Without macOS's fullfsync: it flushes the whole drive's cache on every commit, and with
+  // test files run side by side those flushes queue behind each other (#90). It guards against
+  // power loss only, which no test here simulates; the tests of the store's settings and of
+  // what survives a crash open their stores with the default.
+  const store = Store.open(sb.paths.store, { fullfsync: false });
   const parts = typeof extra === "function" ? extra(store) : extra;
   // As inProcess: the fixed hook entry only when a test asks for it.
   const local = new LocalProcess(
@@ -306,7 +310,8 @@ export function connect(
 /** A bare NDJSON connection to the local process, for protocol-level checks. */
 export class RawConn {
   readonly socket: Socket;
-  private buffer = "";
+  /** The pieces of the frame being received (no newline among them yet). */
+  private parts: string[] = [];
   private frames: Record<string, unknown>[] = [];
   private waiting: (() => void) | null = null;
   private nextId = 1;
@@ -316,12 +321,21 @@ export class RawConn {
     this.socket = socket;
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      let nl = this.buffer.indexOf("\n");
-      while (nl !== -1) {
-        this.frames.push(JSON.parse(this.buffer.slice(0, nl)) as Record<string, unknown>);
-        this.buffer = this.buffer.slice(nl + 1);
-        nl = this.buffer.indexOf("\n");
+      // A newline is looked for in the new chunk only: what came before has none (a frame of
+      // megabytes, arriving in many chunks, is not scanned again for each).
+      let nl = chunk.indexOf("\n");
+      if (nl === -1) {
+        this.parts.push(chunk);
+      } else {
+        let start = 0;
+        while (nl !== -1) {
+          this.parts.push(chunk.slice(start, nl));
+          this.frames.push(JSON.parse(this.parts.join("")) as Record<string, unknown>);
+          this.parts = [];
+          start = nl + 1;
+          nl = chunk.indexOf("\n", start);
+        }
+        if (start < chunk.length) this.parts.push(chunk.slice(start));
       }
       this.waiting?.();
     });
