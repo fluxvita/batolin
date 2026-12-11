@@ -416,7 +416,10 @@ async function operatorOnly(ctx: CommandContext, name: string): Promise<Client |
 }
 
 /** The default directories of `hook uninstall`: config.json read directly (4.13 step 1). */
-function uninstallDirs(ctx: CommandContext, home: string): { dirs: string[]; note: string | null } {
+export function uninstallDirs(
+  ctx: CommandContext,
+  home: string,
+): { dirs: string[]; note: string | null } {
   const read = configFileAccounts(home);
   if ("why" in read) return hookDirs(ctx, undefined, read.why);
   const dirs = [configDir(ctx, undefined), ...accountDirs(ctx, read.accounts)];
