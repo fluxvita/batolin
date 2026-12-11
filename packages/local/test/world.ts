@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import { identity, inProcessWithStore, type RawConn, Sandbox, writeFileSync } from "./helpers.ts";
 
@@ -16,7 +17,8 @@ const RULES = "lines/default/rules.json";
 export async function world(
   t: TestContext,
   rules: Record<string, unknown> = { version: 1 },
-  extra: Partial<Registry> = {},
+  /** More of the process's parts, or a function of its store giving them. */
+  extra: Partial<Registry> | ((store: Store) => Partial<Registry>) = {},
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -31,7 +33,7 @@ export async function world(
   writeRules(rules);
   const local = inProcessWithStore(t, sb, (store) => ({
     ...fileParts(openFileStores(sb.home, store, () => {})),
-    ...extra,
+    ...(typeof extra === "function" ? extra(store) : extra),
   }));
   await local.start(identity(sb.home));
   const store = local.store;
