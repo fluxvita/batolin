@@ -54,6 +54,7 @@ interface Warning {
     | "hook_broken"
     | "hook_node_bound"
     | "no_hook"
+    | "name_mismatch"
     | "host_untrusted"
     | "version_differs";
   /** The host kind; for not_registered the line; for version_differs `local`. */
@@ -252,6 +253,7 @@ interface SeatObject {
   open?: unknown;
   capabilities?: { take?: string[] } | null;
   launcher?: { code?: string; last_error?: string | null; cwd?: string } | null;
+  name_mismatch?: string | null;
 }
 
 /**
@@ -269,6 +271,15 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
         kind: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
+      });
+    }
+    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
+    // of instance does not follow renames.
+    if (typeof o.name_mismatch === "string") {
+      found.push({
+        kind: "name_mismatch",
+        host: o.host ?? o.line,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or this instance does not follow renames (batolin started it, or it became the seat by seat register or seat rebind); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {

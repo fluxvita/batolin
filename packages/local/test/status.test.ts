@@ -128,6 +128,7 @@ describe("the state object (4.14)", () => {
         usage: [],
         waiting_for: null,
         same_name: [],
+        name_mismatch: null,
         launcher: null,
         open: null,
       },

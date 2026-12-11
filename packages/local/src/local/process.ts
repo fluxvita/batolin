@@ -383,6 +383,8 @@ export class LocalProcess {
               : {
                   sameName: (line: string, seat: string) =>
                     this.adapters?.sameName(line, seat) ?? [],
+                  nameMismatch: (line: string, seat: string) =>
+                    this.adapters?.nameMismatch(line, seat) ?? null,
                 }),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
