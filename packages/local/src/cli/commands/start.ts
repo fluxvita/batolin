@@ -140,29 +140,69 @@ async function quietly(
   return { code, result };
 }
 
-/** Reads one line from standard input (null at its end or on interruption). */
-function readLine(ctx: CommandContext): Promise<string | null> {
-  return new Promise((done) => {
-    let text = "";
-    const finish = (answer: string | null) => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", onEnd);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      done(answer);
+/**
+ * Lines from standard input, one at a time: what comes after a line in the same chunk (pasted,
+ * or piped) is kept for the next. Null at its end or on interruption.
+ */
+class Lines {
+  private buffer = "";
+  private ended = false;
+  private waiting: (() => void) | null = null;
+  private listening = false;
+
+  private readonly ctx: CommandContext;
+
+  constructor(ctx: CommandContext) {
+    this.ctx = ctx;
+  }
+
+  private listen(): void {
+    if (this.listening) return;
+    this.listening = true;
+    const wake = () => {
+      const w = this.waiting;
+      this.waiting = null;
+      w?.();
     };
-    const onData = (chunk: Buffer | string) => {
-      text += chunk.toString();
-      const nl = text.indexOf("\n");
-      if (nl >= 0) finish(text.slice(0, nl).trim());
-    };
-    const onEnd = () => finish(text === "" ? null : text.trim());
-    const onAbort = () => finish(null);
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", onEnd);
-    ctx.signal.addEventListener("abort", onAbort, { once: true });
-    ctx.stdin.resume();
-  });
+    this.ctx.stdin.on("data", (chunk: Buffer | string) => {
+      this.buffer += chunk.toString();
+      wake();
+    });
+    this.ctx.stdin.on("end", () => {
+      this.ended = true;
+      wake();
+    });
+    this.ctx.signal.addEventListener("abort", () => {
+      this.ended = true;
+      wake();
+    });
+  }
+
+  async next(): Promise<string | null> {
+    this.listen();
+    for (;;) {
+      const nl = this.buffer.indexOf("\n");
+      if (nl >= 0) {
+        const line = this.buffer.slice(0, nl).trim();
+        this.buffer = this.buffer.slice(nl + 1);
+        return line;
+      }
+      if (this.ended || this.ctx.signal.aborted) {
+        if (this.buffer === "") return null;
+        const rest = this.buffer.trim();
+        this.buffer = "";
+        return rest;
+      }
+      await new Promise<void>((r) => {
+        this.waiting = r;
+      });
+    }
+  }
+
+  /** Stops reading (so the process can exit). */
+  close(): void {
+    this.ctx.stdin.pause();
+  }
 }
 
 /** The connection to a local process of this command line's version (step 1). */
@@ -239,6 +279,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (lineGiven !== undefined && !isName(lineGiven)) {
         throw new UsageError("--line takes a line name: [a-z0-9_-]+, at most 64 bytes");
       }
+      const lines = new Lines(ctx);
       const say = (text: string) => {
         if (!ctx.json) ctx.stdout.write(`${text}\n`);
       };
@@ -302,7 +343,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           ctx.stderr.write(
             "Enter to go on; numbers to change (e.g. 2 3); or the path of one not found: ",
           );
-          const answer = await readLine(ctx);
+          const answer = await lines.next();
           if (answer === null || answer === "") break;
           if (/^[\d\s,]+$/.test(answer)) {
             for (const n of answer.split(/[\s,]+/).filter(Boolean)) {
@@ -354,7 +395,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (lineGiven === undefined && interactive && !yes) {
         for (;;) {
           ctx.stderr.write(`The line for this project [${line}]: `);
-          const answer = await readLine(ctx);
+          const answer = await lines.next();
           if (answer === null || answer === "") break;
           if (isName(answer)) {
             line = answer;
@@ -378,6 +419,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       }
       await client.request("line.use", { line }, { signal: ctx.signal });
       say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
+
+      lines.close();
 
       // 4. doctor.
       const check = await quietly(ctx, doctor, {});

@@ -178,3 +178,37 @@ describe("batolin start: a local process of another version", () => {
     assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {})).replaced, false);
   });
 });
+
+describe("batolin start in a terminal", () => {
+  // Fails if, asked once, a number does not change whether that account is taken in, a path does
+  // not add one, Enter does not go on, or the line answered is not the current line.
+  it("numbers change the selection, a path adds one; the line asked for", async (t) => {
+    const s = await serve(t);
+    const stdin = new PassThrough();
+    (stdin as unknown as { isTTY: boolean }).isTTY = true;
+    // 2: the guessed .claude-accounts/work; then a path not found; Enter; the line.
+    stdin.end(`2\n${s.elsewhere}\n\nproj2\n`);
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(["start", "--json"], {
+      env: s.env,
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.ok(code === EXIT.ok || code === EXIT.problems, String(code));
+    const json = JSON.parse(out.join("").trim().split("\n").at(-1) as string);
+    const pick = (dir: string) =>
+      json.accounts.find((a: { config_dir: string }) => a.config_dir === dir) as Record<
+        string,
+        unknown
+      >;
+    assert.deepEqual(
+      [pick(join(s.home, ".claude-accounts", "work"))["selected"], pick(s.elsewhere)["found_by"]],
+      [true, "given"],
+    );
+    assert.equal(json.line, "proj2");
+  });
+});
