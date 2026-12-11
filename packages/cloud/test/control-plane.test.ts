@@ -610,8 +610,9 @@ describe("static subscriptions (4.15, 5.10 sync.pull as of !223)", () => {
 });
 
 describe("sync.pull (5.10)", () => {
-  // Fails if a pull shows another user's names or subscriptions (6.2: not in step 3), leaves
-  // out the rules as written, or pulls a line the device does not take part in.
+  // Fails if a pull shows another user's subscriptions, or their names with their device (6.2:
+  // the owner sees every name, a device only its user's devices), leaves out the rules as
+  // written, or pulls a line the device does not take part in.
   it("what the user sees: its own names and subscriptions, the rules", (t) => {
     const r = rig(t);
     const rules = { version: 1, names: ["dev", "ops", "bobs"] };
@@ -629,12 +630,17 @@ describe("sync.pull (5.10)", () => {
       {
         line: "team",
         version: version(r),
+        // Users here have no identity: their stable identifier falls back to their id.
+        view: "owner",
+        owner: "alice",
         rules_version: rulesVersion(r),
         retention_days: 14,
         rules,
+        collaborators: [],
         names: [
-          { kind: "seat", name: "dev", device: "a1", holder: 1 },
-          { kind: "seat", name: "ops", device: "a2", holder: 1 },
+          { kind: "seat", name: "bobs", device: null, holder: 1, user: "bob" },
+          { kind: "seat", name: "dev", device: "a1", holder: 1, user: "alice" },
+          { kind: "seat", name: "ops", device: "a2", holder: 1, user: "alice" },
         ],
         subscriptions: [{ seat: "dev", subject: "t.a.>", fallback: false, static: false }],
       },
@@ -1190,7 +1196,8 @@ describe("rules given to the control plane, names bound to devices (5.10, 4.15 d
     assert.equal(r.cp.nameRegister(C2, { line: "team", kind: "seat", name: "dev" }).holder, 1);
   });
 
-  // Fails if sync.pull gives devices to a device of another user (6.2), or to one that reads
+  // Fails if sync.pull gives devices to a device of another user (6.2: it gets a view, never the
+  // owner's rules), or to one that reads
   // version 1 only (which must get the rules at version 1 instead), or leaves it out for the
   // owner's device that reads version 2; or the rules version is not in the snapshot, or
   // changes when only the names do.
@@ -1210,8 +1217,9 @@ describe("rules given to the control plane, names bound to devices (5.10, 4.15 d
     });
     assert.deepEqual(first({ device: K2, user: "alice" }).rules, { version: 1, names: ["dev"] });
     assert.deepEqual(first({ device: KB, user: "bob", rulesVersions: [1, 2] }).rules, {
-      version: 2,
-      names: ["dev"],
+      version: 3,
+      grants: [],
+      open: [],
     });
     const rv = first(C1).rules_version;
     assert.equal(rv, rulesVersion(r));

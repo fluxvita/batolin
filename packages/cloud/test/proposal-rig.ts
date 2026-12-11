@@ -50,7 +50,8 @@ export async function rig(t: T, o: { clientIpHeader?: string; graceMs?: number }
   admit(undefined);
   let now = Date.now();
   const logs: string[] = [];
-  const cloud = await startCloud(parseConfig(readFileSync(file, "utf8"), file), {
+  const config = parseConfig(readFileSync(file, "utf8"), file);
+  const cloud = await startCloud(config, {
     configFile: file,
     log: (l) => logs.push(l),
     now: () => now,
@@ -59,7 +60,7 @@ export async function rig(t: T, o: { clientIpHeader?: string; graceMs?: number }
   });
   t.after(() => cloud.close());
   const clock = () => now;
-  const accounts = new Accounts(cloud.stores.control, clock);
+  const accounts = new Accounts(cloud.stores.control, clock, config.providers);
   const store = new PasskeyStore(cloud.stores.control, clock);
   const decided: string[] = [];
   const devices = new Map<string, string>();
