@@ -12,6 +12,7 @@ import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { SESSION_VARIABLES } from "../src/env.ts";
+import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
 import {
@@ -98,7 +99,9 @@ describe("batolin local status", () => {
         adapters: [],
         builtin_adapters: [],
         declared_hosts: [],
-        configured_accounts: [{ host: "claude-code", env: {} }],
+        configured_accounts: [
+          { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
+        ],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",
           name,

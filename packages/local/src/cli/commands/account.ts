@@ -10,6 +10,7 @@ import { RequestError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
+import { sessionVarsInEnv } from "../session-env.ts";
 import { str } from "../text.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
@@ -34,8 +35,18 @@ function realDir(dir: string): string {
   }
 }
 
-/** The connection, for an operator only (4.13). */
+/**
+ * The connection, for an operator only (4.13). A session is told so from its own environment
+ * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
+ */
 async function operator(ctx: CommandContext, what: string) {
+  const vars = sessionVarsInEnv(ctx.env);
+  if (vars.length > 0) {
+    throw new RequestError({
+      code: "not_allowed",
+      message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
+    });
+  }
   const client = await ctx.connect();
   if (client.caller.kind !== "operator") {
     throw new RequestError({
@@ -44,6 +55,14 @@ async function operator(ctx: CommandContext, what: string) {
     });
   }
   return client;
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** Whether batolin's hooks are in a configuration directory's settings.json. */
@@ -71,7 +90,9 @@ export const accountLs: Command = {
     const { host, variable } = hostOf(values);
     const client = await operator(ctx, "account ls");
     const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      configured_accounts?: { host: string; env: Record<string, string> }[] | null;
+      configured_accounts?:
+        | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+        | null;
       adapters?: { host: string; unlisted?: Record<string, string>[] }[];
     };
     if (local.configured_accounts === null || local.configured_accounts === undefined) {
@@ -81,9 +102,9 @@ export const accountLs: Command = {
       });
     }
     const mine = local.configured_accounts.filter((a) => a.host === host);
-    const accounts = (mine.length > 0 ? mine : [{ host, env: {} }]).map((a, i) => {
-      const home = ctx.env["HOME"] ?? "";
-      const dir = a.env[variable] ?? (home === "" ? "" : join(home, ".claude"));
+    const accounts = mine.map((a, i) => {
+      // The local process's view (its home directory for the default account), not this one's.
+      const dir = a.config_dir ?? a.env[variable] ?? "";
       const unlisted = (local.adapters ?? [])
         .filter((ad) => ad.host === host)
         .some((ad) =>
@@ -116,6 +137,12 @@ export const accountAdd: Command = {
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);
+    // Nothing written for a directory that is not there (a mistyped path stays out of scan).
+    if (!isDirectory(dir)) {
+      throw new UsageError(
+        `this directory does not exist: ${dir}: open Claude Code once with this account first`,
+      );
+    }
     const client = await operator(ctx, "account add");
     const r = (await client.request(
       "account.add",
@@ -130,10 +157,16 @@ export const accountAdd: Command = {
       );
     }
     // The other half of taking it in: its hook (as hook install --config-dir).
-    return hookInstall.run(ctx, {
+    const hook = await hookInstall.run(ctx, {
       values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
       positionals: [],
     });
+    if (hook !== EXIT.ok) {
+      ctx.stderr.write(
+        `batolin: the account is in scan, its hook is not installed: fix that, then run batolin account add ${dir} again\n`,
+      );
+    }
+    return hook ?? EXIT.ok;
   },
 };
 
@@ -160,9 +193,17 @@ export const accountRm: Command = {
       );
     }
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
-    return hookUninstall.run(ctx, {
+    // A directory that is not there has no hook to take out.
+    if (!isDirectory(dir)) return EXIT.ok;
+    const hook = await hookUninstall.run(ctx, {
       values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
       positionals: [],
     });
+    if (hook !== EXIT.ok) {
+      ctx.stderr.write(
+        `batolin: the account is out of scan, its hook is still there: fix that, then run batolin account rm ${dir} again\n`,
+      );
+    }
+    return hook ?? EXIT.ok;
   },
 };

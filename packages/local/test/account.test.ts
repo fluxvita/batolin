@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { accountHandlers } from "../src/local/accounts.ts";
+import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
@@ -36,6 +46,14 @@ const result = (r: Record<string, unknown>) => {
 };
 const code = (r: Record<string, unknown>) => (r["error"] as Record<string, unknown>)?.["code"];
 const env = (dir: string) => ({ host: "claude-code", env: { CLAUDE_CONFIG_DIR: dir } });
+/** A path's real path, or itself when it is not there. */
+const realpathOr = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
 const fileOf = (home: string) => JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
 
 describe("account.add and account.remove", () => {
@@ -55,8 +73,8 @@ describe("account.add and account.remove", () => {
     });
     const status = result(await s.op.request("local.status"));
     assert.deepEqual(status["configured_accounts"], [
-      { host: "claude-code", env: {} },
-      { host: "claude-code", env: { CLAUDE_CONFIG_DIR: work } },
+      { host: "claude-code", env: {}, config_dir: realpathOr(join(homedir(), ".claude")) },
+      { host: "claude-code", env: { CLAUDE_CONFIG_DIR: work }, config_dir: work },
     ]);
     const link = join(s.accounts, "link");
     symlinkSync(work, link);
@@ -123,6 +141,7 @@ describe("account.add and account.remove", () => {
     t.after(() => session.close());
     await session.helloReply({ pid: 999_999_999 });
     assert.equal(code(await session.request("account.add", env(work))), "not_allowed");
+    assert.equal(code(await session.request("account.remove", env(work))), "not_allowed");
   });
 });
 
@@ -159,7 +178,9 @@ describe("batolin account", () => {
     const ls = await cli(["account", "ls"], e);
     assert.equal(ls.code, EXIT.ok, ls.stderr);
     assert.match(ls.stdout, new RegExp(`${work} +installed +listed`));
-    assert.match(ls.stdout, /\.claude +default +not installed/);
+    // The default account as the local process sees it (its home directory), not this HOME.
+    const dflt = realpathOr(join(homedir(), ".claude")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(ls.stdout, new RegExp(`${dflt} +default `));
     const rm = await cli(["account", "rm", work, "--yes"], e);
     assert.equal(rm.code, EXIT.ok, rm.stderr);
     assert.equal(fileOf(s.sb.home).adapters["claude-code"].scan, undefined);
@@ -167,5 +188,100 @@ describe("batolin account", () => {
       !readFileSync(join(work, "settings.json"), "utf8").includes("hook claude-code"),
       "its hook taken out",
     );
+  });
+});
+
+describe("batolin account: what goes wrong", () => {
+  async function cli(argv: string[], e: NodeJS.ProcessEnv) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const c = await main(argv, { env: e, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+    await new Promise((r) => setImmediate(r));
+    return { code: c, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  // Fails if add writes anything for a directory that is not there (or is not a usage error),
+  // rm of one not there does not take it out of scan with exit 0, a hook that cannot be
+  // installed or removed is not said with what to do next, or a session is not refused from its
+  // own environment.
+  it("a directory not there; a hook that fails; a session", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const e = { BATOLIN_HOME: s.sb.home, HOME: s.accounts, PATH: "/usr/bin:/bin" };
+    const config = readFileSync(join(s.sb.home, "config.json"), "utf8");
+    const gone = join(s.accounts, "typo");
+    const missing = await cli(["account", "add", gone, "--yes"], e);
+    assert.equal(missing.code, EXIT.usage);
+    assert.match(missing.stderr, /this directory does not exist: .*open Claude Code once/);
+    assert.equal(readFileSync(join(s.sb.home, "config.json"), "utf8"), config, "nothing written");
+    assert.equal(existsSync(join(s.sb.home, "config.json.bak")), false);
+
+    // settings.json a symbolic link: hook install skips it.
+    const work = join(s.accounts, "work");
+    mkdirSync(work);
+    writeFileSync(join(s.accounts, "elsewhere.json"), "{}");
+    symlinkSync(join(s.accounts, "elsewhere.json"), join(work, "settings.json"));
+    const added = await cli(["account", "add", work, "--yes"], e);
+    assert.equal(added.code, EXIT.error);
+    assert.match(added.stderr, /the account is in scan, its hook is not installed: .*account add/);
+    assert.deepEqual(fileOf(s.sb.home).adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: work }]);
+    const rmFailed = await cli(["account", "rm", work, "--yes"], e);
+    assert.match(rmFailed.stderr, /the account is out of scan, its hook is still there/);
+
+    const later = join(s.accounts, "later");
+    mkdirSync(later);
+    assert.equal((await cli(["account", "add", later, "--yes"], e)).code, EXIT.ok);
+    rmSync(later, { recursive: true });
+    const rm = await cli(["account", "rm", later, "--yes"], e);
+    assert.equal(rm.code, EXIT.ok, rm.stderr);
+    assert.equal(fileOf(s.sb.home).adapters["claude-code"].scan, undefined);
+
+    const session = await cli(["account", "ls"], { ...e, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(session.code, EXIT.error);
+    assert.match(
+      session.stderr,
+      /not_allowed: account ls is for operators: .*CLAUDE_CODE_SESSION_ID/,
+    );
+  });
+});
+
+describe("account.add: checks before writing", () => {
+  // Fails if config.json changed between its reading and its writing is written over (the
+  // check again before writing), or a relative path is taken (it would be resolved against the
+  // local process's working directory).
+  it("changed meanwhile: not written over; a relative path refused", async (t) => {
+    const sb = new Sandbox(t, { config: true });
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
+    let parts: ReturnType<typeof localParts> | null = null;
+    const local = inProcessWithStore(t, sb, (store) => {
+      parts = localParts(sb.paths, store, () => {});
+      return parts;
+    });
+    await local.start(identity(sb.home));
+    const p = parts as unknown as ReturnType<typeof localParts>;
+    const someoneElse = `${JSON.stringify({ version: 1, $comment: "theirs" })}\n`;
+    const handlers = new Map(
+      accountHandlers({
+        home: sb.home,
+        config: p.config,
+        adoption: (p.rules as NonNullable<typeof p.rules>).adoption,
+        accountEnv: () => undefined,
+        beforeWrite: () => writeFileSync(join(sb.home, "config.json"), someoneElse),
+      }),
+    );
+    const add = handlers.get("account.add") as (ctx: RequestContext) => unknown;
+    const request = (env: Record<string, string>) =>
+      ({
+        caller: { kind: "operator" },
+        request: { frame: { host: "claude-code", env } },
+      }) as unknown as RequestContext;
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "bl-acct-")));
+    t.after(() => rmSync(work, { recursive: true, force: true }));
+    assert.throws(() => add(request({ CLAUDE_CONFIG_DIR: work })), /changed meanwhile/);
+    assert.equal(readFileSync(join(sb.home, "config.json"), "utf8"), someoneElse);
+    assert.throws(() => add(request({ CLAUDE_CONFIG_DIR: "rel/dir" })), /must be an absolute path/);
   });
 });
