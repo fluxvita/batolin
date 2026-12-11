@@ -199,6 +199,8 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
+      // 4.13 "当前 line": where an operator's hello without a line goes.
+      currentLine: () => store?.currentLine() ?? "default",
       ...(cloudNames === undefined ? {} : { cloudNames }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       ...(this.builtin === null ? {} : { builtin: this.builtin }),
@@ -556,6 +558,7 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
+              current_line: store?.currentLine() ?? "default",
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
@@ -604,6 +607,9 @@ export class LocalProcess {
             }),
             stop: () => void this.shutdown(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+            ...(store === null
+              ? {}
+              : { setCurrentLine: (line: string) => store.setCurrentLine(line) }),
             // 4.15: forgotten, a line here that still exists gets its default rules file again.
             forgotten: (line) => {
               if (this.lineExists(line)) this.defaultRules?.appeared(line);

@@ -3,7 +3,7 @@
 // gets no bodies, and none are printed.
 
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { count, type From, fromText, str } from "../text.ts";
+import { count, type From, fromText, onLine, str } from "../text.ts";
 
 interface Message {
   id: string;
@@ -31,16 +31,19 @@ export const msgRecent: Command = {
       next: string | null;
     };
     ctx.emit(r, () =>
-      r.messages.length === 0
-        ? "no messages"
-        : r.messages
-            .map((m) => {
-              const head = `${m.id}  ${m.ts}  ${fromText(m.from)}  ${m.subject}`;
-              if (m.body === undefined) return head;
-              const body = m.body.endsWith("\n") ? m.body.slice(0, -1) : m.body;
-              return `${head}\n${body.replace(/^/gm, "  ")}`;
-            })
-            .join("\n"),
+      onLine(
+        client,
+        r.messages.length === 0
+          ? "no messages"
+          : r.messages
+              .map((m) => {
+                const head = `${m.id}  ${m.ts}  ${fromText(m.from)}  ${m.subject}`;
+                if (m.body === undefined) return head;
+                const body = m.body.endsWith("\n") ? m.body.slice(0, -1) : m.body;
+                return `${head}\n${body.replace(/^/gm, "  ")}`;
+              })
+              .join("\n"),
+      ),
     );
     if (!ctx.json && r.next !== null) {
       ctx.stderr.write(

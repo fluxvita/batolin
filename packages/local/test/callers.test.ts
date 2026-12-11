@@ -907,3 +907,41 @@ describe("wiring with the rules and the local configuration", () => {
     });
   });
 });
+
+describe("the current line (4.13, 4.14 line.use)", () => {
+  /** Sends `op` on a new connection with these hello fields; the reply. */
+  async function ask(sb: Sandbox, fields: Record<string, unknown>, op: string, params = {}) {
+    const { conn, reply } = await hello(sb, fields);
+    assert.equal(reply["ok"], true, JSON.stringify(reply));
+    const r = await conn.request(op, params);
+    conn.close();
+    return r;
+  }
+
+  // Fails if line.use does not set where an operator's hello without a line goes (kept in the
+  // store, so across a restart), an operator naming a line is not on it, an unclaimed session
+  // without a line is not still on default, or line.use takes a bad name or a session caller.
+  it("an operator without a line is on it; an unclaimed session stays on default", async (t) => {
+    // 400: another user's process (cannot be checked); 300: inside a host session here.
+    const { sb, local } = await serve(t, {
+      snapshots: table({ 400: [1, "x", EUID + 1], 300: [200, "s300"], 200: [1, "s200"] }),
+      hostSessions: hosts([{ host: "claude-code", sessionId: "s", pid: 200, claimed: null }]),
+    });
+    assert.deepEqual(await callerOf(sb), { kind: "operator", line: "default" }, "never set");
+    assert.equal((await ask(sb, {}, "line.use", { line: "proj" }))["ok"], true);
+    assert.deepEqual(await callerOf(sb), { kind: "operator", line: "proj" });
+    assert.deepEqual(await callerOf(sb, { line: "other" }), { kind: "operator", line: "other" });
+    assert.deepEqual(await callerOf(sb, { pid: 400 }), { kind: "unclaimed", line: "default" });
+    assert.deepEqual(
+      await callerOf(sb, { pid: 300 }),
+      { kind: "unclaimed", line: "default" },
+      "a session's registration is not moved by the current line",
+    );
+    assert.equal(local.store?.currentLine(), "proj", "kept in the store");
+    const status = (await ask(sb, {}, "local.status"))["result"] as Record<string, unknown>;
+    assert.equal(status["current_line"], "proj");
+    assert.equal(errorCode(await ask(sb, {}, "line.use", { line: "Bad Name" })), "bad_request");
+    assert.equal(errorCode(await ask(sb, { pid: 400 }, "line.use", { line: "x" })), "not_allowed");
+    assert.equal(local.store?.currentLine(), "proj");
+  });
+});

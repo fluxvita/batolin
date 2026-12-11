@@ -489,6 +489,23 @@ export class Store {
     ).map((r) => r.name);
   }
 
+  /** The current line (4.13 "当前 line"): set by line.use; null while never set. */
+  currentLine(): string | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'current_line'")
+      .get() as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  setCurrentLine(line: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('current_line', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(line);
+  }
+
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */
   settings(): Record<string, unknown> {
     const get = (name: string) =>

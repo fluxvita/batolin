@@ -4,6 +4,7 @@ import {
   writeFileSync as fsWrite,
   mkdirSync,
   readFileSync,
+  rmSync,
   unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -93,7 +94,11 @@ describe("rules.show", () => {
     assert.equal(ok(await bot.request("rules.show", {}))["line"], "default");
     assert.equal(code(await op.request("rules.show", { line: "nowhere" })), "unknown_name");
     mkdirSync(join(w.sb.home, "lines", "empty"), { mode: 0o700 });
-    assert.equal(ok(await op.request("rules.show", { line: "empty" }))["source"], "file");
+    assert.equal(
+      ok(await op.request("rules.show", { line: "empty" }))["source"],
+      "default",
+      "no file",
+    );
     w.writeRules({ version: 1, nope: 1 });
     const stale = ok(await op.request("rules.show", {}));
     assert.equal(stale["source"], "stale");
@@ -236,14 +241,17 @@ describe("the commands", () => {
     assert.match(init.stdout, /made line ops: its default rules are in .*lines\/ops\/rules\.json/);
     const show = await cli(["rules", "show", "ops"], env);
     assert.equal(show.code, EXIT.ok);
-    assert.match(show.stdout, /^line ops, from lines\/ops\/rules\.json .*:\n\{/);
+    assert.match(show.stdout, /^line ops, from lines\/ops\/rules\.json:\n\{/);
     assert.match(
       show.stdout,
       /\/names: names is not set: any seat name may register or be claimed/,
     );
+    // A line whose directory has no rules file, never adopted: the defaults (source default).
+    mkdirSync(join(w.sb.home, "lines", "fresh"), { mode: 0o700 });
+    const none = await cli(["rules", "show", "fresh"], env);
     assert.match(
-      show.stdout,
-      /from lines\/ops\/rules\.json \(or the defaults, where there is no such file\)/,
+      none.stdout,
+      /^line fresh, from the defaults \(there is no lines\/fresh\/rules\.json\):/,
     );
     assert.doesNotMatch(show.stdout, /initial values filled in/, "the default file writes them");
     w.store.identities.newInstance("qa", "dev", "operator", DEFAULT_SEAT_CAPABILITIES, session);
@@ -324,6 +332,42 @@ describe("after review", () => {
     assert.throws(
       call("rules.show", { kind: "source", line: "default", name: "gh" }),
       /cannot read rules/,
+    );
+  });
+});
+
+describe("the current line in the commands (4.13)", () => {
+  async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(argv, {
+      env,
+      stdin: Readable.from([]),
+      stdout,
+      stderr: new PassThrough(),
+    });
+    await new Promise((r) => setImmediate(r));
+    return { code, stdout: out.join("") };
+  }
+
+  // Fails if line use does not make the commands without a line act on it, their first line does
+  // not name it, or doctor does not warn while the current line does not exist (and stops once
+  // it does).
+  it("line use; the line named first; doctor while it does not exist", async (t) => {
+    const w = await world(t);
+    const env = { BATOLIN_HOME: w.sb.home } as NodeJS.ProcessEnv;
+    assert.equal((await cli(["line", "use", "proj"], env)).code, EXIT.ok);
+    const status = await cli(["status"], env);
+    assert.match(status.stdout, /^line proj\nno seats or sources\n$/);
+    const gone = await cli(["doctor"], env);
+    assert.match(gone.stdout, /the current line proj does not exist/);
+    await cli(["line", "init", "proj"], env);
+    const there = await cli(["doctor"], env);
+    assert.doesNotMatch(there.stdout, /the current line proj does not exist/);
+    assert.match(
+      (await cli(["rules", "show"], env)).stdout,
+      /^line proj, from lines\/proj\/rules\.json:/,
     );
   });
 });

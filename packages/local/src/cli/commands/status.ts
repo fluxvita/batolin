@@ -7,7 +7,7 @@ import type { Client } from "../../client.ts";
 import { AbortedError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { duration, str } from "../text.ts";
+import { duration, onLine, str } from "../text.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -104,7 +104,10 @@ export const status: Command = {
       },
     )) as StateObject[];
     ctx.emit(objects, () =>
-      objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      onLine(
+        client,
+        objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      ),
     );
     return EXIT.ok;
   },
@@ -179,6 +182,7 @@ export function followPrinter(
  * prints is followPrinter's.
  */
 async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+  if (!ctx.json) ctx.stdout.write(onLine(client, ""));
   const stream = await client.stream("status.follow", {}, followPrinter(ctx, line), {
     signal: ctx.signal,
   });
@@ -268,7 +272,7 @@ export const seatShow: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
-    ctx.emit(objects, () => objects.map(showSeat).join("\n\n"));
+    ctx.emit(objects, () => onLine(client, objects.map(showSeat).join("\n\n")));
     return EXIT.ok;
   },
 };
