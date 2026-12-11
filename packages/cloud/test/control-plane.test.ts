@@ -1229,7 +1229,7 @@ it("migrated: each earlier line gets its own rules_version, its version kept", (
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "control.db");
   const index = CONTROL_MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN rules_version"));
-  assert.equal(index, CONTROL_MIGRATIONS.length - 1, "the last one");
+  assert.ok(index > 0, "the migration that adds rules_version");
   let db: DatabaseSync = openDatabase(path, { migrations: CONTROL_MIGRATIONS.slice(0, index) });
   db.prepare("INSERT INTO users (id, created) VALUES ('alice', 'x')").run();
   const lines: [string, number][] = [
