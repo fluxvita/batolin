@@ -22,6 +22,8 @@ export interface LocalStatus {
   protocols: number[];
   data_dir: string;
   started_at: string;
+  /** The current line (4.13 "当前 line"): `default` while never set. */
+  current_line: string;
   /** The host kinds the adopted config.json declares seats of, each once. */
   declared_hosts: string[];
   /**
@@ -60,6 +62,8 @@ export interface AdminOptions {
   stop: () => void;
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+  /** Sets the current line (line.use, 4.13); absent without a store. */
+  setCurrentLine?: (line: string) => void;
   /**
    * After rules.forget: a line only here that still exists gets its default rules file written
    * again when it has none (4.15 "撤掉一个 line"). Absent: nothing more.
@@ -191,6 +195,22 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
           };
         }
         return { text: explain(view.rules, line, seat) };
+      },
+    ],
+    [
+      "line.use",
+      ({ caller, request }: RequestContext) => {
+        operatorOnly(caller, "line.use");
+        const line = request.frame["line"];
+        if (!isName(line)) {
+          throw new ProtocolError(
+            "bad_request",
+            "line must be a name: [a-z0-9_-]+, at most 64 bytes",
+          );
+        }
+        if (o.setCurrentLine === undefined) throw new ProtocolError("internal", "no store");
+        o.setCurrentLine(line);
+        return {};
       },
     ],
     [

@@ -93,6 +93,11 @@ const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
   identities: Identities | null;
+  /**
+   * The current line (4.13 "当前 line"): an operator's hello without `line` goes to it; never an
+   * unclaimed session's (it stays on `default`). Absent: `default`.
+   */
+  currentLine?: () => string;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
   cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
@@ -307,7 +312,13 @@ export class Callers {
     if (where.session !== null) {
       return { caller: { kind: "unclaimed", line }, session: where.session };
     }
-    return { caller: { kind: "operator", line } };
+    // 4.14 hello `line`: an operator without one is on the current line.
+    return {
+      caller: {
+        kind: "operator",
+        line: hello.line ?? this.o.currentLine?.() ?? DEFAULT_LINE,
+      },
+    };
   }
 
   private async byCredential(hello: Hello, credential: string, conn: Conn): Promise<Identity> {

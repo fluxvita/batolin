@@ -79,3 +79,17 @@ export const lineInit: Command = {
     return EXIT.ok;
   },
 };
+
+export const lineUse: Command = {
+  name: "line use",
+  summary: "set the current line: the one commands without a line act on (4.13)",
+  usage: "batolin line use <line>",
+  async run(ctx, { positionals }) {
+    if (positionals.length !== 1) throw new UsageError("takes one line");
+    const line = positionals[0] as string;
+    const client = await ctx.connect();
+    const r = await client.request("line.use", { line }, { signal: ctx.signal });
+    ctx.emit(r, () => `the current line is ${line} now: commands without a line act on it`);
+    return EXIT.ok;
+  },
+};

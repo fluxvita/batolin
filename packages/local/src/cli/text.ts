@@ -2,6 +2,7 @@
 // header. What the local process leaves out (a session caller sees envelopes only, 4.14) is
 // simply not printed; the CLI filters nothing itself.
 
+import type { Client } from "../client.ts";
 import { UsageError } from "./command.ts";
 
 export type From =
@@ -68,4 +69,13 @@ export function duration(value: unknown, name: string): number {
   if (m === null) throw new UsageError(`${name} must be a duration such as 90s, 30m or 0`);
   const unit = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }[m[2] ?? "s"] as number;
   return Number(m[1]) * unit;
+}
+
+/**
+ * A command's text output on a line, its first line naming that line (4.13 "当前 line": an
+ * operator without --line looks at the current line, which must not be taken for another).
+ */
+export function onLine(client: Pick<Client, "caller">, text: string): string {
+  const c = client.caller;
+  return "line" in c ? `line ${c.line}\n${text}` : text;
 }

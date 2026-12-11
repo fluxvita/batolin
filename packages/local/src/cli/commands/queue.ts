@@ -3,7 +3,7 @@
 
 import { table } from "../../render.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { type From, fromText } from "../text.ts";
+import { type From, fromText, onLine } from "../text.ts";
 
 interface Entry {
   message: { id: string; ts: string; subject: string; from?: From };
@@ -26,19 +26,22 @@ export const queue: Command = {
       },
     )) as Entry[];
     ctx.emit(r, () =>
-      r.length === 0
-        ? "no messages"
-        : table(
-            ["ID", "STAGE", "MODE", "FROM", "SUBJECT", "TIME"],
-            r.map((e) => [
-              e.message.id,
-              e.stage,
-              e.mode ?? "-",
-              fromText(e.message.from),
-              e.message.subject,
-              e.message.ts,
-            ]),
-          ),
+      onLine(
+        client,
+        r.length === 0
+          ? "no messages"
+          : table(
+              ["ID", "STAGE", "MODE", "FROM", "SUBJECT", "TIME"],
+              r.map((e) => [
+                e.message.id,
+                e.stage,
+                e.mode ?? "-",
+                fromText(e.message.from),
+                e.message.subject,
+                e.message.ts,
+              ]),
+            ),
+      ),
     );
     return EXIT.ok;
   },

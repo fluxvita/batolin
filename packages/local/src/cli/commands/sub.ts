@@ -4,7 +4,7 @@
 
 import { table } from "../../render.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { str } from "../text.ts";
+import { onLine, str } from "../text.ts";
 
 interface Subscription {
   seat: string;
@@ -31,17 +31,21 @@ export const subLs: Command = {
       signal: ctx.signal,
     })) as Subscription[];
     ctx.emit(r, () =>
-      r.length === 0
-        ? "no subscriptions"
-        : table(
-            ["SEAT", "SUBJECT", "KIND"],
-            r.map((s) => [
-              s.seat,
-              s.subject,
-              [s.fallback ? "fallback" : "", s.static ? "static" : ""].filter(Boolean).join(", ") ||
-                "-",
-            ]),
-          ),
+      onLine(
+        client,
+        r.length === 0
+          ? "no subscriptions"
+          : table(
+              ["SEAT", "SUBJECT", "KIND"],
+              r.map((s) => [
+                s.seat,
+                s.subject,
+                [s.fallback ? "fallback" : "", s.static ? "static" : ""]
+                  .filter(Boolean)
+                  .join(", ") || "-",
+              ]),
+            ),
+      ),
     );
     return EXIT.ok;
   },

@@ -6,6 +6,7 @@
 // their initial values, and the defaults only leaving a key out can say listed with what they
 // mean; for a broken file, the last valid version; for a line on the cloud, the control plane's.
 
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -186,9 +187,28 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
         if (v.rules === null || v.state === "invalid" || v.state === "pending") {
           return { line, source: "invalid", rules: null, defaulted: [] };
         }
-        const source = v.state === "stale" ? "stale" : o.isJoined(line) ? "cloud" : "file";
+        // file: an adopted rules file; default: a line here without one (4.14, 0021). view, a
+        // collaborator's device's view of a line on the cloud (6.2), comes with collaborators.
+        const source =
+          v.state === "stale"
+            ? "stale"
+            : o.isJoined(line)
+              ? "cloud"
+              : hasFile(o.home, line)
+                ? "file"
+                : "default";
         return { line, source, ...rulesDocument(v.rules) };
       },
     ],
   ];
+}
+
+/** Whether something is at the line's rules file path (a valid file, when the rules are ok). */
+function hasFile(home: string, line: string): boolean {
+  try {
+    lstatSync(join(home, rulesFileOf(line)));
+    return true;
+  } catch {
+    return false;
+  }
 }

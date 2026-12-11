@@ -7,7 +7,7 @@ import type { Client } from "../../client.ts";
 import { AbortedError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { duration, str } from "../text.ts";
+import { duration, onLine, str } from "../text.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -86,7 +86,7 @@ const HEADER = [
 export const status: Command = {
   name: "status",
   summary:
-    "show the seats and sources of a line (the default one unless given), or follow their states (one seat: seat show)",
+    "show the seats and sources of a line (the current line unless given), or follow their states (one seat: seat show)",
   usage:
     "batolin status [<line>] [--follow]   (--follow keeps following, seats and sources that appear later too)",
   options: { follow: { type: "boolean" } },
@@ -95,7 +95,11 @@ export const status: Command = {
     // The line is the connection's (hello `line`): seats and sources may only name their own.
     const line = positionals[0];
     const client = await ctx.connect(line === undefined ? {} : { line });
-    if (values["follow"] === true) return follow(ctx, client, line ?? "default");
+    // The connection's line: the one given, else (an operator) the current line (4.13).
+    if (values["follow"] === true) {
+      const on = "line" in client.caller ? client.caller.line : (line ?? "default");
+      return follow(ctx, client, on);
+    }
     const objects = (await client.request(
       "status.get",
       {},
@@ -104,7 +108,10 @@ export const status: Command = {
       },
     )) as StateObject[];
     ctx.emit(objects, () =>
-      objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      onLine(
+        client,
+        objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      ),
     );
     return EXIT.ok;
   },
@@ -179,6 +186,7 @@ export function followPrinter(
  * prints is followPrinter's.
  */
 async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+  if (!ctx.json) ctx.stdout.write(onLine(client, ""));
   const stream = await client.stream("status.follow", {}, followPrinter(ctx, line), {
     signal: ctx.signal,
   });
@@ -268,7 +276,7 @@ export const seatShow: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
-    ctx.emit(objects, () => objects.map(showSeat).join("\n\n"));
+    ctx.emit(objects, () => onLine(client, objects.map(showSeat).join("\n\n")));
     return EXIT.ok;
   },
 };

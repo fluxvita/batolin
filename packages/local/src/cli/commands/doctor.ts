@@ -17,6 +17,7 @@
 // (a problem, a last_error) is shown without characters that are not seen as they are, and cut.
 
 import { join } from "node:path";
+import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
@@ -55,7 +56,8 @@ interface Warning {
     | "hook_node_bound"
     | "no_hook"
     | "host_untrusted"
-    | "version_differs";
+    | "version_differs"
+    | "current_line_gone";
   /** The host kind; for not_registered the line; for version_differs `local`. */
   host: string;
   message: string;
@@ -449,6 +451,24 @@ export const doctor: Command = {
         host: "local",
         message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
       });
+    }
+
+    // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
+    // setting stays, and commands without a line look at a line with nothing on it.
+    const current = (local as { current_line?: unknown }).current_line;
+    if (typeof current === "string" && current !== "default") {
+      try {
+        await client.request("rules.show", { line: current });
+      } catch (err) {
+        if (err instanceof RequestError && err.code === "unknown_name") {
+          warnings.push({
+            kind: "current_line_gone",
+            host: current,
+            // Never there and retired cannot be told apart here: one warning, worded for both.
+            message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
+          });
+        }
+      }
     }
 
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
