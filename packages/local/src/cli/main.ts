@@ -12,7 +12,7 @@ import {
   HOST as CLAUDE_CODE,
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
-import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.ts";
+import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } from "../client.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
@@ -211,6 +211,7 @@ export async function main(
         client: { kind: "cli", version: VERSION },
         env: io.env,
         autospawn: options.autospawn ?? true,
+        ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
         ...(credential === undefined || credential === "" ? {} : { credential }),
@@ -287,6 +288,17 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson(e.code, e.message, e.details);
     else err(`batolin: ${e.code}: ${e.message}`);
     return e.code === "timeout" ? EXIT.timeout : EXIT.error;
+  }
+  if (e instanceof DisabledError) {
+    // 4.13 uninstall: a session is told only that batolin is disabled; a person also how to
+    // enable it again (a session is not advised to start things, as 4.14 "适配器").
+    const message =
+      sessionHint(io.env) === null
+        ? "batolin is disabled (batolin uninstall left it so): run batolin start to enable it again"
+        : "batolin is disabled";
+    if (json) asJson("unreachable", message);
+    else err(`batolin: unreachable: ${message}`);
+    return EXIT.unreachable;
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
     if (json) asJson("unreachable", e.message);

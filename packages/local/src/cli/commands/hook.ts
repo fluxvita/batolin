@@ -7,6 +7,7 @@ import { performance } from "node:perf_hooks";
 import { hintCommand, selfCommand } from "../../adapters/claude-code/hook/output.ts";
 import { runHook } from "../../adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
+import { isDisabled, resolveEndpoint } from "../../home.ts";
 import { onPath } from "../../path-lookup.ts";
 import type { Command } from "../command.ts";
 
@@ -19,6 +20,10 @@ export const hookClaudeCode: Command = {
     // A closed pipe (the host stopped reading) must not turn into a crash and a nonzero exit.
     ctx.stdout.on("error", () => {});
     ctx.stderr.on("error", () => {});
+    // 4.13 uninstall: with the disabled mark the hook says nothing and succeeds, so the host
+    // does not show a failing hook every turn.
+    const home = resolveEndpoint(ctx.env).home;
+    if (home !== null && isDisabled(home)) return 0;
     const out = await runHook({
       event: positionals.at(-1) ?? "",
       stdin: ctx.stdin,

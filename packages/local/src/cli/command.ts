@@ -68,7 +68,11 @@ export interface CommandContext {
    * built-in adapters' session variables, and the line: `line` if the command gives one (a
    * command whose argument is a line), else `--line`. Closed when the command ends.
    */
-  connect(options?: { autospawn?: boolean; line?: string }): Promise<Client>;
+  connect(options?: {
+    autospawn?: boolean;
+    line?: string;
+    ignoreDisabled?: boolean;
+  }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
    * as `text()` (a final LF is added when missing).

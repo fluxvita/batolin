@@ -28,6 +28,7 @@ import {
   checkEndpoint,
   checkHome,
   HOME_ENV,
+  isDisabled,
   type Paths,
   pathsFor,
   prepareHome,
@@ -75,6 +76,14 @@ export interface CallOptions {
 }
 
 /** The local process is not reachable: not running, or the connection was lost. */
+/**
+ * The local process is not running and the data directory has the disabled mark (4.13
+ * `uninstall`): it is not started. A LocalUnavailable (exit 4).
+ */
+export class DisabledError extends Error {
+  override readonly name = "DisabledError";
+}
+
 export class LocalUnavailable extends Error {
   /** The error frame the local process sent before closing (e.g. `caller_changed`), if any. */
   readonly error: ErrorBody | null;
@@ -114,6 +123,11 @@ export interface ConnectOptions {
    * only connected to.
    */
   autospawn?: boolean;
+  /**
+   * Start the local process even with the disabled mark (4.13: start, uninstall and doctor do);
+   * default false: with the mark nothing is started (DisabledError).
+   */
+  ignoreDisabled?: boolean;
   /** Sent as `pid` (default: this process's pid; `null` to leave it out). */
   pid?: number | null;
   /** Sent as `session_hint`. */
@@ -491,6 +505,10 @@ async function openEndpoint(options: ConnectOptions, signal?: AbortSignal): Prom
     if (!autospawn) {
       throw new LocalUnavailable(`the local process is not running (no answer on ${paths.socket})`);
     }
+  }
+  // 4.13 uninstall: with the disabled mark nothing starts the local process by itself.
+  if (options.ignoreDisabled !== true && isDisabled(paths.home)) {
+    throw new DisabledError("batolin is disabled");
   }
   return spawnAndConnect(paths, signal);
 }

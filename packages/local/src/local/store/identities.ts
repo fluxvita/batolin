@@ -466,6 +466,23 @@ export class Identities {
     }));
   }
 
+  /** The live instances the launcher started (local.stop with instances, 4.14), by host. */
+  liveLaunched(): { line: string; seat: string; instance: InstanceRecord }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT i.seq, s.line, s.name FROM seats s JOIN instances i ON i.seq = s.instance_seq
+         WHERE i.ended IS NULL AND i.host IS NOT NULL
+           AND EXISTS (SELECT 1 FROM launches l WHERE l.instance_seq = i.seq AND l.state = 'started')
+         ORDER BY i.seq`,
+      )
+      .all() as { seq: number; line: string; name: string }[];
+    return rows.map((r) => ({
+      line: r.line,
+      seat: r.name,
+      instance: this.instance(r.seq) as InstanceRecord,
+    }));
+  }
+
   /** Whether the instance was started by the launcher (a launch bound to it, 4.14). */
   launched(seq: number): boolean {
     return (

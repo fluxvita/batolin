@@ -78,6 +78,9 @@ import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
 /** The local process: owns the socket and the lock of one data directory. */
+
+/** local.stop with instances: how long the instances batolin started get to stop (4.14). */
+export const STOP_INSTANCES_MS = 30_000;
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
@@ -606,6 +609,7 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
             ...(store === null
               ? {}
@@ -800,6 +804,57 @@ export class LocalProcess {
    * shutdown, the store is closed, and `stopped` resolves (the entry point exits then). The
    * instances batolin started keep running: the next local process reclaims them.
    */
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stops first (nothing more is
+   * started), then each instance batolin started is asked to stop through its adapter; the
+   * process stops once none is left, or after STOP_INSTANCES_MS whatever is left (each recorded:
+   * its adapter offline, or it did not stop in time). No seat's settings change, unlike
+   * seat.stop: the next start brings the always seats up again. Returns what it asked to stop.
+   */
+  stopWithInstances(
+    waitMs = STOP_INSTANCES_MS,
+  ): { line: string; seat: string; instance: string }[] {
+    const store = this.store;
+    this.launcher?.stop();
+    const live = store?.identities.liveLaunched() ?? [];
+    for (const l of live) {
+      const host = l.instance.host as string;
+      this.adapters?.stop(host, { line: l.line, seat: l.seat, instance: l.instance.instance });
+    }
+    const stopping = live.map((l) => ({
+      line: l.line,
+      seat: l.seat,
+      instance: l.instance.instance,
+    }));
+    const deadline = Date.now() + waitMs;
+    const left = () => {
+      const seqs = new Set(live.map((l) => l.instance.seq));
+      return (store?.identities.liveLaunched() ?? []).filter((l) => seqs.has(l.instance.seq));
+    };
+    const wait = () => {
+      const still = left();
+      if (still.length > 0 && Date.now() < deadline) {
+        setTimeout(wait, 100).unref();
+        return;
+      }
+      const ts = new Date().toISOString();
+      for (const l of still) {
+        store?.appendEvent({
+          ts,
+          type: "degraded",
+          reason: "instance_not_stopped",
+          line: l.line,
+          seat: l.seat,
+          instance: l.instance.instance,
+        });
+      }
+      void this.shutdown();
+    };
+    // After the reply is written: the caller gets its answer first.
+    setImmediate(wait);
+    return stopping;
+  }
+
   shutdown(): Promise<void> {
     if (this.stopping === null) {
       this.stopping = (async () => {
