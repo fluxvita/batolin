@@ -736,7 +736,7 @@ test("a later version: not supported, whatever keys it has", () => {
     e.map((p) => p.path),
     ["/version"],
   );
-  assert.match(e[0]?.message ?? "", /version 4 is not supported .*reads versions 1 and 2 and 3/);
+  assert.match(e[0]?.message ?? "", /version 4 is not supported .*reads versions 1, 2 and 3\)/);
 });
 
 // ---- grants and open (version 3, 4.15, 6.2) ----
@@ -808,6 +808,12 @@ test("rejected: malformed grants and open", () => {
     [{ version: 3, grants: [{}] }, "/grants/0"],
     [{ version: 3, grants: [{ user: "583231" }] }, "/grants/0/user"],
     [{ version: 3, grants: [{ user: "github: 1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:1\u0000" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:\u001b[31m1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:1\u202e" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: `github:${"1".repeat(300)}` }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "feishu::ou_1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "feishu:t1:" }] }, "/grants/0/user"],
     [{ version: 3, grants: [{ user: ALICE }, { user: ALICE }] }, "/grants/1/user"],
     [{ version: 3, grants: [{ user: ALICE, star: {} }] }, "/grants/0/star"],
     [
@@ -865,6 +871,20 @@ test("rulesFor: a collaborator's name by its grants entry; the owner's by the ow
   // bob's entry gives him one Thread.
   assert.equal(pub("b-dev", "t.b.x"), true);
   assert.equal(pub("b-dev", "t.x.y"), false);
+  // An entry's deny is kept: allow t.>, deny t.a.>.
+  const denied = rules({
+    version: 3,
+    grants: [{ user: BOB, publish: { allow: ["t.>"], deny: ["t.a.>"] } }],
+  });
+  assert.equal(
+    mayPublishByRules(denied, { kind: "seat", name: "b-dev" }, "t.x.y", PARTIES).ok,
+    true,
+  );
+  assert.equal(
+    mayPublishByRules(denied, { kind: "seat", name: "b-dev" }, "t.a.b", PARTIES).ok,
+    false,
+    "the grant's deny",
+  );
   // The owner's names: the owner's keys (the star, the seats entry matching "a…").
   assert.equal(pub("archive", "t.x.y"), true);
   assert.equal(pub("worker", "seat.other"), false, "the star");

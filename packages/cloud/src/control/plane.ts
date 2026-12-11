@@ -199,6 +199,8 @@ export interface ControlPlaneOptions {
   now?: () => number;
   /** Where a listener's or a delivery's failure is written (stderr by default). */
   log?: (line: string) => void;
+  /** Whether a user is on the admission list now (5.1); everyone by default. */
+  admits?: (user: string) => boolean;
 }
 
 /**
@@ -247,6 +249,7 @@ export class ControlPlane implements ControlView {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
+  private readonly admits: (user: string) => boolean;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -261,6 +264,7 @@ export class ControlPlane implements ControlView {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
+    this.admits = o.admits ?? (() => true);
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -519,16 +523,23 @@ export class ControlPlane implements ControlView {
       .get(p.invite_id) as
       | { line: string; prefix: string; bind: string | null; expires: number; state: string }
       | undefined;
-    if (inv === undefined || inv.line !== p.line || inv.state !== "open" || inv.expires <= now) {
+    const lineOwner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
+      owner: string;
+    };
+    if (
+      inv === undefined ||
+      inv.line !== p.line ||
+      inv.state !== "open" ||
+      inv.expires <= now ||
+      // A suspended owner's invitations are not accepted meanwhile (6.1).
+      !this.admits(lineOwner.owner)
+    ) {
       throw new ControlError("invite_invalid", "the invitation is not valid");
     }
     if (inv.bind !== null && inv.bind !== stableIdOf(this.db, user)) {
       throw new ControlError("not_allowed", "the invitation is for another account");
     }
-    const owner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
-      owner: string;
-    };
-    if (owner.owner === user || collaboratorOn(this.db, p.line, user) !== null) {
+    if (lineOwner.owner === user || collaboratorOn(this.db, p.line, user) !== null) {
       throw new ControlError("not_allowed", "you take part in this line already");
     }
     const clash = prefixClash(
@@ -1054,6 +1065,7 @@ export class ControlPlane implements ControlView {
       rulesDoc: rulesFor(full.rules_text, {
         owner: c.user === l.owner,
         versions: c.rulesVersions ?? [1],
+        shared: collaboratorsOf(this.db, line).length > 0,
       }),
     };
   }
@@ -1418,17 +1430,23 @@ export function namesLost<T extends { name: string; kind: NameKind; device: stri
  */
 export function rulesFor(
   text: string,
-  to: { owner: boolean; versions: readonly number[] },
+  /** `shared`: the line has collaborators (6.1). */
+  to: { owner: boolean; versions: readonly number[]; shared?: boolean },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  // Each key goes where the version that added it is not read: grants and open (3), devices
-  // (2, and only the owner's devices see it). The rules this sends carry none of grants and open
-  // until the control plane keeps collaborators (refused by checkCloudRules till then).
+  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
+  // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
+  // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
+  // have them, and every line with collaborators, go out at version 3 as they are; a device that
+  // does not read 3 keeps the rules it had and says so (4.15).
+  const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
+  if (to.shared === true) return { ...doc, version: 3 };
+  if (some("grants") || some("open")) return doc;
   if (!to.versions.includes(3)) {
+    // Both empty, and no collaborators: the same meaning without them.
     delete doc["grants"];
     delete doc["open"];
   }
-  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
   const version = Number(doc["version"]);
   if (!to.versions.includes(version)) {
     // The highest the device reads below it: what is left means the same there.
