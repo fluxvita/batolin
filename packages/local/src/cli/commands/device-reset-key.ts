@@ -157,7 +157,11 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
 export const deviceResetKey: Command = deviceResetKeyCommand();
 
 /** Whether local.status says this device (cloud.json's) is revoked. */
-async function revoked(ctx: CommandContext, client: Client, file: CloudFile): Promise<boolean> {
+export async function revoked(
+  ctx: CommandContext,
+  client: Client,
+  file: CloudFile,
+): Promise<boolean> {
   const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
     cloud?: CloudStatus;
   };
