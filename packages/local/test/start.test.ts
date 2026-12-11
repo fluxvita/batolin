@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { homeAccounts, localProcess } from "../src/cli/commands/start.ts";
+import {
+  candidates,
+  expandHome,
+  homeAccounts,
+  localProcess,
+  startCommand,
+} from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { LocalUnavailable } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
@@ -29,6 +43,11 @@ async function serve(t: TestContext) {
   // A second account in a usual place (found, not taken in by default) and one elsewhere.
   mkdirSync(join(home, ".claude-accounts", "work", "projects"), { recursive: true });
   mkdirSync(join(home, ".claude-notes"), { recursive: true });
+  // Links to account-like directories: never followed.
+  const linked = join(home, "linked-account");
+  mkdirSync(join(linked, "projects"), { recursive: true });
+  symlinkSync(linked, join(home, ".claude-link"));
+  symlinkSync(linked, join(home, ".claude-accounts", "via-link"));
   const elsewhere = join(home, "accounts", "side");
   mkdirSync(elsewhere, { recursive: true });
   writeFileSync(join(elsewhere, ".claude.json"), "{}");
@@ -129,7 +148,8 @@ describe("batolin start", () => {
 
 describe("batolin start: a local process of another version", () => {
   /** A ctx whose connections answer local.status with the versions given, in turn. */
-  function ctxWith(t: TestContext, versions: string[], gone = true) {
+  /** `probe`: the version a connection that starts nothing finds (null: none running). */
+  function ctxWith(t: TestContext, versions: string[], probe: string | null = null) {
     const sb = new Sandbox(t);
     const asked: string[] = [];
     let n = 0;
@@ -146,8 +166,8 @@ describe("batolin start: a local process of another version", () => {
       signal: new AbortController().signal,
       connect: async (o: { autospawn?: boolean } = {}) => {
         if (o.autospawn === false) {
-          if (gone) throw new LocalUnavailable("not running");
-          return client("x");
+          if (probe === null) throw new LocalUnavailable("not running");
+          return client(probe);
         }
         return client(versions[Math.min(n++, versions.length - 1)] as string);
       },
@@ -158,6 +178,57 @@ describe("batolin start: a local process of another version", () => {
   // Fails if one of another version is not stopped and started again from this command line,
   // the fixed hook entry not pointed at this command line before the stop, or a version still
   // different afterwards not an error.
+  // Fails if the hook entry is pointed at this command line after local.stop rather than
+  // before, a version a hook started meanwhile (through that entry) is waited out until the
+  // deadline, or an entry left unpointed (unsafe) is not said.
+  it("the entry before the stop; one a hook started meanwhile; an unsafe entry", async (t) => {
+    const race = ctxWith(t, ["0.0.1"], VERSION);
+    const deps = {
+      stopWaitMs: 10_000,
+      writeEntry: () => {
+        race.asked.push("writeEntry");
+        return { unsafe: null };
+      },
+    };
+    const started = Date.now();
+    const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
+    assert.equal(r.replaced, true);
+    assert.ok(Date.now() - started < 5_000, "not waited out");
+    assert.deepEqual(race.asked.slice(0, 3), ["local.status", "writeEntry", "local.stop"]);
+    const unsafe = ctxWith(t, ["0.0.1", VERSION]);
+    const said: string[] = [];
+    await localProcess(
+      unsafe.ctx,
+      unsafe.sb.home,
+      { stopWaitMs: 1000, writeEntry: () => ({ unsafe: "/tmp/x is writable by others" }) },
+      (x) => said.push(x),
+    );
+    assert.ok(said.some((x) => /hook entry was not pointed at this batolin \(\/tmp\/x/.test(x)));
+  });
+
+  // Fails if the disabled mark is taken away before the local process is up: one that cannot
+  // be started (exit 4) must leave batolin disabled.
+  it("no local process: the disabled mark stays", async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, "disabled"), "");
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: false,
+      signal: new AbortController().signal,
+      connect: async () => {
+        throw new LocalUnavailable("cannot start");
+      },
+    } as unknown as CommandContext;
+    await assert.rejects(
+      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<number>,
+      LocalUnavailable,
+    );
+    assert.ok(existsSync(join(sb.home, "disabled")));
+  });
+
   it("replaced; the hook entry first; still different: an error", async (t) => {
     const ok = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
@@ -210,5 +281,71 @@ describe("batolin start in a terminal", () => {
       [true, "given"],
     );
     assert.equal(json.line, "proj2");
+  });
+});
+
+describe("batolin start: the accounts listed", () => {
+  // Fails if the accounts the resident processes run as are not selected by default, the
+  // guessed ones are, --account does not replace looking, or ~ is not the home directory.
+  it("resident selected, guessed not; --account instead; ~", async (t) => {
+    const s = await serve(t);
+    const resident = join(s.home, "elsewhere-resident");
+    mkdirSync(resident);
+    const status = {
+      configured_accounts: [{ host: "claude-code", env: {} }],
+      resident_processes: [{ host: "claude-code", host_env: { CLAUDE_CONFIG_DIR: resident } }],
+    };
+    const found = candidates(status, [], s.home).accounts.map((a) => [a.found_by, a.selected]);
+    assert.deepEqual(found, [
+      ["default", true],
+      ["resident", true],
+      ["home", false],
+    ]);
+    const given = candidates(status, [s.elsewhere], s.home).accounts.map((a) => a.found_by);
+    assert.deepEqual(given, ["default", "given"]);
+    assert.equal(expandHome("~/x", "/h"), "/h/x");
+    assert.equal(expandHome("a/~", "/h"), "a/~");
+  });
+
+  // Fails if --account takes in a directory that is not there (it must be a usage error with
+  // nothing done), or one that does not look like an account is not marked.
+  it("--account: not there refused; not account-like marked", async (t) => {
+    const s = await serve(t);
+    const r = await cli(
+      ["start", "--yes", "--account", join(s.home, "typo"), "--line", "p"],
+      s.env,
+    );
+    assert.equal(r.code, EXIT.usage);
+    assert.match(r.stderr, /this directory does not exist/);
+    const plain = join(s.home, "plain");
+    mkdirSync(plain);
+    const ok = await cli(["start", "--yes", "--account", "~/plain", "--line", "p"], s.env);
+    assert.match(
+      ok.stdout,
+      new RegExp(`${plain}: taken in; hook \\w+ \\(does not look like an account directory\\)`),
+    );
+  });
+});
+
+describe("batolin start in a terminal: paths typed", () => {
+  // Fails if a typed ~ is not the home directory, a directory not there is taken in, or one that
+  // does not look like an account is taken in without a second yes (or refused with one).
+  it("~ expanded; not there refused; not account-like asked again", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, "plain"));
+    mkdirSync(join(s.home, "plain2"));
+    const stdin = new PassThrough();
+    (stdin as unknown as { isTTY: boolean }).isTTY = true;
+    stdin.end("~/nope\n~/plain\ny\n~/plain2\n\n\nproj\n");
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    await main(["start", "--json"], { env: s.env, stdin, stdout, stderr: new PassThrough() });
+    await new Promise((r) => setImmediate(r));
+    const json = JSON.parse(out.join("").trim().split("\n").at(-1) as string);
+    const dirs = json.accounts.map((a: { config_dir: string }) => a.config_dir);
+    assert.ok(dirs.includes(join(s.home, "plain")), "taken in after a second yes");
+    assert.ok(!dirs.includes(join(s.home, "plain2")), "not without it");
+    assert.ok(!dirs.includes(join(s.home, "nope")), "not there");
   });
 });
