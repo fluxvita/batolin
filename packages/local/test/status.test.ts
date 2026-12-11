@@ -570,6 +570,32 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
 });
 
 describe("seat.wait (4.14)", () => {
+  // Fails if a step before the seat's state now counts as a change since, when both share a
+  // millisecond (here a clock that does not move): waiting for working, just after working then
+  // idle were reported, must not return at once with that working (#90).
+  it("from the state now: an earlier step at the same time is not a change since", async (t) => {
+    // Now, and staying there (not a fixed date: the history is pruned by the real clock).
+    const at = Date.now();
+    const w = await world(t, { version: 1 }, (store) => ({
+      states: new States({ store, declarations: new AdapterDeclarations([]), now: () => at }),
+    }));
+    const op = await w.open();
+    const bot = await w.seat("bot");
+    ok(await report(bot, "working"));
+    // Read in between, so that working is a step of the history (as the earlier test does).
+    await stateIs(op, "bot", "working");
+    ok(await report(bot, "idle"));
+    await stateIs(op, "bot", "idle");
+    assert.equal(
+      code(await op.request("seat.wait", { seat: "bot", until: ["working"], timeout_ms: 30 })),
+      "timeout",
+    );
+    // A change after the wait began is still seen.
+    const waiting = op.request("seat.wait", { seat: "bot", until: ["working"] });
+    ok(await report(bot, "working"));
+    assert.equal(ok(await waiting)["state"], "working");
+  });
+
   // Fails if a state already met does not return at once, a later one is not waited for, or
   // timeout_ms and until are not checked.
   it("now, or the next change into until; timeout", async (t) => {

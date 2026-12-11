@@ -1029,6 +1029,9 @@ export class Status {
     const now = await this.current(k);
     if (now === null) throw new ProtocolError("not_found", `no seat or source ${k.name}`);
     let start: number | null = after === undefined ? Date.parse(now.since) : null;
+    // Without `after`, the step the seat is in now, as an entry: a step before it with the same
+    // time (two changes within one millisecond) is history, not a change since (#90).
+    const from = after === undefined ? k.history.at(-1) : undefined;
     return new Promise((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       const finish = () => {
@@ -1061,7 +1064,7 @@ export class Status {
           }
           if (start === null) return;
         }
-        const met = this.met(k, start, wanted);
+        const met = this.met(k, start, wanted, from);
         if (met === null) return;
         finish();
         resolve({ ...(k.object as StatusObject), state: met.state, since: iso(met.ts) });
@@ -1203,8 +1206,14 @@ export class Status {
    * The first step at or after `start` whose state is in `wanted`. A state the seat was already
    * in before `start` does not count: after a message's turn started, only what came after.
    */
-  private met(k: Known, start: number, wanted: ReadonlySet<string>): Entry | null {
-    return k.history.find((e) => e.ts >= start && wanted.has(e.state)) ?? null;
+  /**
+   * The first step from `start` on in one of `wanted`; from the entry `from` on when given and
+   * still in the history (by place, not time: steps may share a millisecond).
+   */
+  private met(k: Known, start: number, wanted: ReadonlySet<string>, from?: Entry): Entry | null {
+    const at = from === undefined ? -1 : k.history.indexOf(from);
+    const steps = at === -1 ? k.history.filter((e) => e.ts >= start) : k.history.slice(at);
+    return steps.find((e) => wanted.has(e.state)) ?? null;
   }
 }
 
