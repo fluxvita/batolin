@@ -157,14 +157,26 @@ describe("after review: links, line breaks, atomic writes", () => {
   // Fails if a Node.js that is a symbolic link, in a safe directory, to a file in a directory
   // others may write passes the check (the entry runs that file).
   it("unsafePath: a link's target directories are checked too", (t) => {
-    const r = rig(t);
-    const open = join(r.root, "open");
+    // The link must sit on a path that passes by itself, or that is what is reported: a base
+    // that does (the temporary directory is 1777 on Linux, so it may not).
+    const base = [tmpdir(), process.cwd()]
+      .map((d) => realpathSync(d))
+      .find((d) => unsafePath(d) === null);
+    if (base === undefined) {
+      t.skip("no directory here passes the ownership check by itself");
+      return;
+    }
+    const root = realpathSync(mkdtempSync(join(base, ".bl-entry-link-")));
+    chmodSync(root, 0o700);
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const open = join(root, "open");
     mkdirSync(open);
     chmodSync(open, 0o777);
     const real = join(open, "node");
     writeFileSync(real, "", { mode: 0o755 });
-    const link = join(r.root, "node-link");
+    const link = join(root, "node-link");
     symlinkSync(real, link);
+    assert.equal(unsafePath(root), null, "the link's own path passes");
     assert.match(unsafePath(link) ?? "", new RegExp(`^${open} is writable by group or other`));
   });
 
