@@ -31,6 +31,13 @@ async function serve(t: TestContext) {
   await local.start(identity(sb.home));
   const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-unhome-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The in-process local process takes the default account from its own home directory
+  // (4.14 config_dir): the same throwaway one as the command line's here.
+  const before = process.env["HOME"];
+  process.env["HOME"] = home;
+  t.after(() => {
+    process.env["HOME"] = before;
+  });
   mkdirSync(join(home, ".claude", "projects"), { recursive: true });
   const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
   return { sb, local, home, env };
