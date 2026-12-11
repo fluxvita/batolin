@@ -16,7 +16,7 @@ Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`).
 npm install --global @fluxvita/batolin@next
 ```
 
-Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. npm puts `batolin` in its global `bin` directory, which is on your `PATH` when npm's global commands are. Under a Node.js version manager (fnm, nvm), that directory belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `batolin hook install` again (section 3). To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. npm puts `batolin` in its global `bin` directory, which is on your `PATH` when npm's global commands are. Under a Node.js version manager (fnm, nvm), that directory belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `batolin local stop` (the hooks of section 3 need no reinstalling). To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
 Then:
 
@@ -51,7 +51,7 @@ The hook tells a session at its start how to use batolin, and lets messages wait
 batolin hook install
 ```
 
-It lists each directory's `settings.json` with what it would do there, then asks once (Enter installs them all); each file is backed up and written on its own, and a directory that is not there yet is skipped (open Claude Code once with that account first). To install into some directories only, name them: `batolin hook install --config-dir /home/alice/.claude-work`, repeated for more. `batolin doctor` warns about any of these directories without the hook. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the `batolin` found on your `PATH` when you install it, written down by its full path (with npm, the `batolin` in npm's global `bin` directory). If that `batolin` is inside one Node.js version's own directory, as under fnm or nvm, `hook install` says so: the hook stops working when that version goes. `batolin doctor` warns if the hook's `batolin` is gone.
+It lists each directory's `settings.json` with what it would do there, then asks once (Enter installs them all); each file is backed up and written on its own, and a directory that is not there yet is skipped (open Claude Code once with that account first). To install into some directories only, name them: `batolin hook install --config-dir /home/alice/.claude-work`, repeated for more. `batolin doctor` warns about any of these directories without the hook. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the data directory's own entry, `~/.batolin/bin/batolin`, which the local process points at the Node.js and batolin running it each time it starts: changing Node.js versions or upgrading batolin needs no reinstalling of the hook. `batolin doctor` warns if that entry is missing or points at a batolin that is gone, of another version, or in a temporary place. `batolin hook uninstall` takes the hooks out again.
 
 ## 4. Before the sessions: trust and permissions
 

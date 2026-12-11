@@ -78,7 +78,7 @@ describe("batolin sub add / sub ls / sub rm", () => {
     });
     const ls = await cli(["sub", "ls"], operator);
     assert.equal(ls.code, EXIT.ok);
-    assert.match(ls.stdout, /^SEAT +SUBJECT +KIND\n/);
+    assert.match(ls.stdout, /^line default\nSEAT +SUBJECT +KIND\n/);
     assert.match(ls.stdout, /\ndev +t\.gh\.> +-\n/);
     assert.match(ls.stdout, /\ndev +t\.ci\.> +fallback\n/);
     const json = JSON.parse((await cli(["sub", "ls", "--seat", "dev", "--json"], operator)).stdout);
@@ -196,10 +196,11 @@ describe("batolin msg recent / queue", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.match(
       r.stdout,
-      /^\S+ {2}\S+ {2}source gh {2}t\.gh\.a\.b\n {2}second\n {2}more\n\S+ {2}\S+ {2}source gh {2}t\.gh\.a\.b\n {2}first\n$/,
+      /^line default\n\S+ {2}\S+ {2}source gh {2}t\.gh\.a\.b\n {2}second\n {2}more\n\S+ {2}\S+ {2}source gh {2}t\.gh\.a\.b\n {2}first\n$/,
     );
     const one = await cli(["msg", "recent", "t.gh.>", "--limit", "1"], operator);
-    assert.equal(one.stdout.split("\n").filter((l) => !l.startsWith("  ")).length - 1, 1);
+    // The line named first, then one message's head (its body lines are indented).
+    assert.equal(one.stdout.split("\n").filter((l) => !l.startsWith("  ")).length - 2, 1);
     const next = /--before (\S+)/.exec(one.stderr)?.[1];
     assert.ok(next, one.stderr);
     const older = await cli(["msg", "recent", "t.gh.>", "--before", next], operator);
@@ -221,7 +222,7 @@ describe("batolin msg recent / queue", () => {
     const id = pub.stdout.split("\n")[0] as string;
     const r = await cli(["queue", "dev"], operator);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.match(r.stdout, /^ID +STAGE +MODE +FROM +SUBJECT +TIME\n/);
+    assert.match(r.stdout, /^line default\nID +STAGE +MODE +FROM +SUBJECT +TIME\n/);
     assert.match(r.stdout, new RegExp(`\\n${id} +\\S+ +\\S+ +source gh +t\\.gh\\.a\\.b +\\S+\\n`));
     const json = JSON.parse((await cli(["queue", "dev", "--json"], operator)).stdout);
     assert.equal(json[0].message.id, id);
@@ -239,7 +240,8 @@ describe("batolin log", () => {
     await cli(["publish", "t.gh.a.b", "--dedup-key", "1", "-"], gh, "x");
     const r = await cli(["log", "--subject", "t.gh.>"], operator);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    const lines = r.stdout.trimEnd().split("\n");
+    const [head, ...lines] = r.stdout.trimEnd().split("\n");
+    assert.equal(head, "line default", "the line named first");
     assert.ok(lines.length > 0);
     for (const l of lines) assert.match(l, /^\S+ {2}\S+ {2}.*subject=t\.gh\.a\.b/);
     assert.ok(
@@ -247,9 +249,9 @@ describe("batolin log", () => {
       r.stdout,
     );
     const none = await cli(["log", "--seat", "nobody"], operator);
-    assert.equal(none.stdout, "no events\n");
+    assert.equal(none.stdout, "line default\nno events\n");
     const page = await cli(["log", "--limit", "1"], operator);
-    assert.equal(page.stdout.trimEnd().split("\n").length, 1);
+    assert.equal(page.stdout.trimEnd().split("\n").length, 2, "the line named, then one event");
     assert.match(page.stderr, /^batolin: more events: batolin log --before \d+\n$/);
     const json = JSON.parse((await cli(["log", "--json", "--limit", "1"], operator)).stdout);
     assert.deepEqual(Object.keys(json).sort(), ["events", "next"]);

@@ -25,6 +25,7 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
+import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
@@ -77,6 +78,9 @@ import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 
+/** local.stop with instances: how long the instances batolin started get to stop (4.14). */
+export const STOP_INSTANCES_MS = 30_000;
+
 /** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
   private readonly paths: Paths;
@@ -84,6 +88,8 @@ export class LocalProcess {
   private readonly net: Connections;
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
+  /** local.stop with instances under way: what it answered (asked again, the same). */
+  private stoppingInstances: { line: string; seat: string; instance: string }[] | null = null;
 
   /** Who is calling, and registration (4.2, 4.14). */
   readonly callers: Callers;
@@ -125,6 +131,8 @@ export class LocalProcess {
   private isStopped = false;
   /** The adapters that come with batolin, started and stopped with this process (4.13). */
   private readonly builtin: BuiltinAdapters | null;
+  /** What the fixed hook entry is pointed at when this process starts (4.13). */
+  private readonly hookEntry: { node: string; main: string } | null;
   /** The socket this process bound: only that one is removed when it stops. */
   private socketIdentity: { dev: bigint; ino: bigint } | null = null;
 
@@ -165,6 +173,8 @@ export class LocalProcess {
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
     this.builtin = extra.builtin ?? null;
+    this.hookEntry =
+      extra.hookEntry === undefined ? { node: process.execPath, main: CLI_ENTRY } : extra.hookEntry;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -199,6 +209,8 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
+      // 4.13 "当前 line": where an operator's hello without a line goes.
+      currentLine: () => store?.currentLine() ?? "default",
       ...(cloudNames === undefined ? {} : { cloudNames }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       ...(this.builtin === null ? {} : { builtin: this.builtin }),
@@ -558,6 +570,7 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
+              current_line: store?.currentLine() ?? "default",
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
@@ -605,7 +618,11 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+            ...(store === null
+              ? {}
+              : { setCurrentLine: (line: string) => store.setCurrentLine(line) }),
             // 4.15: forgotten, a line here that still exists gets its default rules file again.
             forgotten: (line) => {
               if (this.lineExists(line)) this.defaultRules?.appeared(line);
@@ -783,12 +800,98 @@ export class LocalProcess {
     }
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    this.pointHookEntry();
     this.launcher?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
+  }
+
+  /**
+   * The fixed hook entry pointed at this process's Node.js and entry file (4.13). A target whose
+   * paths fail the ownership check is recorded (degraded hook_entry_unsafe); a failure to write
+   * is logged and does not stop the local process.
+   */
+  private pointHookEntry(): void {
+    if (this.hookEntry === null) return;
+    try {
+      const done = writeHookEntry(this.paths.home, this.hookEntry);
+      if (done.written) this.log.write(`hook entry points at ${this.hookEntry.main}`);
+      if (done.unsafe !== null) {
+        this.log.write(
+          `hook entry: ${done.unsafe}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
+        );
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
+          type: "degraded",
+          reason: "hook_entry_unsafe",
+          file: "bin/batolin",
+        });
+      }
+    } catch (error) {
+      // Not written (the entry a link or hard-linked, bin/ not ours): recorded, and doctor
+      // says what to do.
+      this.log.write(`hook entry not written: ${(error as Error).message}`);
+      this.store?.appendEvent({
+        ts: new Date().toISOString(),
+        type: "degraded",
+        reason: "hook_entry_unsafe",
+        file: "bin/batolin",
+      });
+    }
+  }
+
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stops every launch not over
+   * (Launcher.stopAll: recorded as stopped by batolin, so no exit counts as abnormal and the next
+   * start brings the always seats up as usual; no seat's settings change, unlike seat.stop). An
+   * instance whose adapter is offline is recorded at once; the others are waited for, until none
+   * is left or STOP_INSTANCES_MS, those left recorded (degraded instance_not_stopped). Then the
+   * process stops. Asked again meanwhile, the same answer.
+   */
+  stopWithInstances(
+    waitMs = STOP_INSTANCES_MS,
+  ): { line: string; seat: string; instance: string }[] {
+    if (this.stoppingInstances !== null) return this.stoppingInstances;
+    const all = this.launcher?.stopAll() ?? [];
+    const stopping = all.flatMap((l) =>
+      l.instance === null ? [] : [{ line: l.line, seat: l.seat, instance: l.instance }],
+    );
+    this.stoppingInstances = stopping;
+    const record = (l: { line: string; seat: string; instance: string | null }) => {
+      try {
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
+          type: "degraded",
+          reason: "instance_not_stopped",
+          line: l.line,
+          seat: l.seat,
+          ...(l.instance === null ? {} : { instance: l.instance }),
+        });
+      } catch (err) {
+        this.log.write(`cannot record an instance not stopped: ${(err as Error).message}`);
+      }
+    };
+    // No adapter online: nothing can stop it from here; said at once, not waited for.
+    for (const l of all) if (!l.online) record(l);
+    const waiting = all.filter((l) => l.online).map((l) => l.launch);
+    const deadline = Date.now() + waitMs;
+    const wait = () => {
+      const still = this.launcher?.running(waiting) ?? [];
+      if (still.length > 0 && Date.now() < deadline) {
+        setTimeout(wait, 100).unref();
+        return;
+      }
+      for (const l of still) record(l);
+      // Left running: not batolin's to stop at the next start (4.14: the person closes them).
+      this.launcher?.unmarkUnstopped(still.map((l) => l.launch));
+      void this.shutdown();
+    };
+    // After the reply is written: the caller gets its answer first.
+    setImmediate(wait);
+    return stopping;
   }
 
   /**
@@ -931,6 +1034,11 @@ export interface Registry {
   cloud: CloudLink;
   /** The adapters that come with batolin (4.13); none unless given (runLocalProcess does). */
   builtin: BuiltinAdapters;
+  /**
+   * What the fixed hook entry runs (4.13): by default this Node.js and this package's command
+   * line entry file; null leaves the entry alone.
+   */
+  hookEntry: { node: string; main: string } | null;
   /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */

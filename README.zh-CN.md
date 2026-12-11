@@ -61,7 +61,7 @@ npm install --global @fluxvita/batolin@next
 
 装完什么都还没在跑。batolin 的本机进程（它在你这个用户下的后台进程）在第一次执行需要它的 `batolin` 命令时才启动，例如 `batolin doctor`；它停下之后、电脑重启之后，下一条这样的命令会再把它拉起来。
 
-用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再跑一次 `batolin hook install`。
+用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再执行 `batolin local stop`。hook 不用重装：它跑的是数据目录里自己的入口（`~/.batolin/bin/batolin`），本机进程每次启动时都把它指向正在运行的这一份 batolin。
 
 **升级：**
 
@@ -73,11 +73,12 @@ batolin local stop        # 正在跑的本机进程停下之前，用的还是�
 **卸载：**
 
 ```sh
+batolin hook uninstall    # 把 batolin 的 hook 从 Claude Code 的 settings.json 里删掉，删之前会先问你
 batolin local stop
 npm uninstall --global @fluxvita/batolin
 ```
 
-数据目录（`~/.batolin`）原样保留；`batolin hook install` 加进 Claude Code `settings.json` 的 hook 也还在，要手动删掉（安装时留了这个文件的备份）。
+数据目录（`~/.batolin`）原样保留。
 
 ## 文档
 

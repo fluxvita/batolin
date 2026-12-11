@@ -5,6 +5,7 @@ import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import { onLine } from "../text.ts";
 
 export interface CheckResult {
   ok: boolean;
@@ -58,7 +59,7 @@ export const rulesExplain: Command = {
     const seat = one(positionals, "seat");
     const client = await ctx.connect();
     const r = (await client.request("rules.explain", { seat })) as { text: string };
-    ctx.emit(r, () => r.text);
+    ctx.emit(r, () => onLine(client, r.text));
     return EXIT.ok;
   },
 };
@@ -204,13 +205,16 @@ export const rulesShow: Command = {
       if (r.rules === null) {
         return `line ${r.line} has no valid rules: everything on it is refused (see batolin rules check)`;
       }
-      // source file is also a line without its rules file (4.14 has no value for it): said so.
       const from =
         r.source === "cloud"
           ? "the cloud's rules"
-          : r.source === "stale"
-            ? "the last valid version (the current rules cannot be used; see batolin rules check)"
-            : `lines/${r.line}/rules.json (or the defaults, where there is no such file)`;
+          : r.source === "view"
+            ? "the view of the cloud's rules you get as a collaborator (the rest is not visible to you)"
+            : r.source === "stale"
+              ? "the last valid version (the current rules cannot be used; see batolin rules check)"
+              : r.source === "default"
+                ? `the defaults (there is no lines/${r.line}/rules.json)`
+                : `lines/${r.line}/rules.json`;
       const filled = r.defaulted.filter((d) => d.written).map((d) => d.path);
       const absent = r.defaulted.filter((d) => !d.written);
       return [

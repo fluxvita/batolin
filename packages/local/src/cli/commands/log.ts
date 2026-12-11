@@ -3,7 +3,7 @@
 // see is decided by the local process.
 
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { count, eventText, str } from "../text.ts";
+import { count, eventText, onLine, str } from "../text.ts";
 
 export const log: Command = {
   name: "log",
@@ -44,7 +44,9 @@ export const log: Command = {
       events: Record<string, unknown>[];
       next: string | null;
     };
-    ctx.emit(r, () => (r.events.length === 0 ? "no events" : r.events.map(eventText).join("\n")));
+    ctx.emit(r, () =>
+      onLine(client, r.events.length === 0 ? "no events" : r.events.map(eventText).join("\n")),
+    );
     if (!ctx.json && r.next !== null) {
       ctx.stderr.write(`batolin: more events: batolin log --before ${r.next}\n`);
     }
@@ -62,6 +64,7 @@ async function follow(
   filter: Record<string, unknown>,
 ): Promise<number> {
   const client = await ctx.connect();
+  if (!ctx.json) ctx.stdout.write(onLine(client, ""));
   const stream = await client.stream(
     "log.follow",
     filter,
