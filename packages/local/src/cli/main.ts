@@ -12,6 +12,7 @@ import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } f
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
 import { capSet } from "./commands/cap.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
@@ -50,6 +51,9 @@ export { sessionHint };
 
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
+  accountAdd,
+  accountLs,
+  accountRm,
   capSet,
   deviceJoin,
   deviceResetKey,
