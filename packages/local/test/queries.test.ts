@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { ENVELOPE_FIELDS, MSG_GET_ID, QUEUE_STAGES } from "../src/local/queries.ts";
+import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { DEFAULT_RULES_SOURCE } from "../src/local/messages.ts";
+import {
+  ENVELOPE_FIELDS,
+  FRAME_MARGIN,
+  MSG_GET_ID,
+  QUEUE_STAGES,
+  Queries,
+} from "../src/local/queries.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, type RawConn } from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
@@ -17,6 +25,27 @@ interface RunEventLike {
 }
 
 const raw = (store: Store) => (store as unknown as { db: DatabaseSync }).db;
+
+/** The frame the paging tests page against: small, so that a page is a few hundred KiB. */
+const SMALL_FRAME = 256 * 1024;
+
+// Fails if a page's budget is not the frame limit (4.14) less the reply's own room when no other
+// frame is given: the paging tests run against a smaller one.
+it("a page's budget: the frame limit by default", () => {
+  const q = new Queries({
+    store: {} as Store,
+    rules: DEFAULT_RULES_SOURCE,
+    sync: () => {},
+  });
+  assert.equal(q.pageBudget(), LIMITS.frame - FRAME_MARGIN);
+  const small = new Queries({
+    store: {} as Store,
+    rules: DEFAULT_RULES_SOURCE,
+    sync: () => {},
+    frameBytes: SMALL_FRAME,
+  });
+  assert.equal(small.pageBudget(), SMALL_FRAME - FRAME_MARGIN);
+});
 const message = (r: Record<string, unknown>) =>
   String((r["error"] as Record<string, unknown> | undefined)?.["message"] ?? "");
 
@@ -282,13 +311,15 @@ describe("msg.recent (4.12, 4.15)", () => {
     assert.ok(env.messages.every((m) => m["body"] === undefined));
   });
 
-  // Fails if a page can exceed the frame limit instead of stopping with next.
+  // Fails if a page can exceed the frame limit instead of stopping with next. Against a small
+  // frame (SMALL_FRAME), with messages as large against it as 256 KiB ones against 4 MiB:
+  // the same paging, without writing megabytes (#90).
   it("a page stops before the frame limit", async (t) => {
-    const w = await world(t);
+    const w = await world(t, { version: 1 }, { frameBytes: SMALL_FRAME });
     await w.seat("dev");
     const orch = await w.seat("orch");
     const op = await w.open();
-    const big = "x".repeat(256 * 1024);
+    const big = "x".repeat(12 * 1024);
     for (let n = 0; n < 17; n++)
       ok(await orch.request("msg.publish", { subject: "seat.dev", body: big }));
     const r = ok(await op.request("msg.recent", { subject: "seat.dev", limit: 200 })) as {
@@ -541,11 +572,11 @@ describe("probing, line scope, read receipts and paging", () => {
     );
   });
 
-  // Fails if log.query's page can exceed the frame limit.
+  // Fails if log.query's page can exceed the frame limit. Against a small frame, as above.
   it("log.query stops before the frame limit", async (t) => {
-    const w = await world(t);
+    const w = await world(t, { version: 1 }, { frameBytes: SMALL_FRAME });
     const op = await w.open();
-    const reason = "r".repeat(10 * 1024);
+    const reason = "r".repeat(400);
     w.store.transaction(() => {
       for (let k = 0; k < 600; k++)
         w.store.appendEvent({

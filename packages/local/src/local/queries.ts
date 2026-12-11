@@ -43,12 +43,17 @@ const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
 /** Room left in a frame for the reply around the listed items. */
-const FRAME_MARGIN = 64 * 1024;
+export const FRAME_MARGIN = 64 * 1024;
 /** Rows read at a time when msg.recent scans a line for a pattern. */
 const SCAN_PAGE = 500;
 
 export interface QueriesOptions {
   store: Store;
+  /**
+   * The frame a page of msg.recent or log.query fits in, reply included (4.14: the frame
+   * limit). LIMITS.frame by default; tests give less, to page without writing megabytes.
+   */
+  frameBytes?: number;
   rules: RulesSource;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
@@ -70,6 +75,11 @@ export class Queries {
   constructor(options: QueriesOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+  }
+
+  /** How many bytes of listed items a page takes at most: the frame less the reply's own. */
+  pageBudget(): number {
+    return (this.o.frameBytes ?? LIMITS.frame) - FRAME_MARGIN;
   }
 
   handlers(): [string, (ctx: RequestContext) => unknown][] {
@@ -179,7 +189,7 @@ export class Queries {
     const out: unknown[] = [];
     let bytes = 0;
     let next: string | null = null;
-    const budget = LIMITS.frame - FRAME_MARGIN;
+    const budget = this.pageBudget();
     const take = (m: StoredMessage): boolean => {
       const seen = this.sight(caller, m);
       if (seen === "none" || seen === "foreign") return true;
@@ -260,7 +270,7 @@ export class Queries {
     const events: RunEvent[] = [];
     let next: string | null = null;
     let bytes = 0;
-    const budget = LIMITS.frame - FRAME_MARGIN;
+    const budget = this.pageBudget();
     scan: for (;;) {
       const page = this.o.store.queryEvents({
         line: caller.line,

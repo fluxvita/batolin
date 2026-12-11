@@ -319,6 +319,7 @@ export class LocalProcess {
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
+            ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
@@ -1019,6 +1020,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
+  /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */
+  frameBytes: number;
   /**
    * The usage limits (4.10; none until they are counted), shared with the launcher's
    * WakeSource.
