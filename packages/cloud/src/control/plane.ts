@@ -32,6 +32,7 @@ import {
   partiesOf,
   prefixClash,
   stableIdOf,
+  userOfStableId,
 } from "./collaborators.ts";
 import { ControlError } from "./errors.ts";
 
@@ -60,6 +61,8 @@ export interface ConfirmedOps {
   revokeInvite(user: string, p: { line: string; invite_id: string }): void;
   /** `invite.accept`, confirmed by `user` (5.10): they become a collaborator of the line. */
   acceptInvite(user: string, p: { line: string; invite_id: string }): void;
+  /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
+  removeCollaborator(user: string, p: { line: string; user: string }): void;
   /**
    * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
    * nothing), the transaction goes on, and the error is thrown on.
@@ -181,6 +184,11 @@ export interface ControlView {
   onReleased(listener: (line: string, released: ReleasedName[]) => void): () => void;
   /** A device was revoked: the relay drops its queue (5.10 "设备被吊销之后"). */
   onRevoked(listener: (device: string) => void): () => void;
+  /**
+   * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
+   * devices sent there and is still queued, not pushed, goes (no notice: they are the sender).
+   */
+  onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -253,6 +261,7 @@ export class ControlPlane implements ControlView {
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
+  private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** The follows, by line and seat (statusKey). */
@@ -351,6 +360,7 @@ export class ControlPlane implements ControlView {
       createInvite: (user, p, proposalId) => this.createInviteIn(user, p, proposalId),
       revokeInvite: (user, p) => this.revokeInviteIn(user, p),
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
+      removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
       attempt: (fn) => {
@@ -561,6 +571,105 @@ export class ControlPlane implements ControlView {
       .run(p.line, user, inv.prefix, this.ts());
     const version = this.bump(p.line);
     return () => this.changed(p.line, version, []);
+  }
+
+  /**
+   * `collaborator.remove`, in the confirmation's transaction (5.10): the confirming user the
+   * owner or the one leaving (not_allowed), then still a collaborator (not_found). Off the list;
+   * their devices leave the line as with device.lines (names released, lines.changed); the rules'
+   * grants and open entries for them go, the rules rewritten and checked whole against the list
+   * without them (internal if that fails: nothing changes, and it is logged loudly). The line's
+   * version always moves. Their inbound channels: none yet (5.7 is not built).
+   */
+  private removeCollaboratorIn(user: string, p: { line: string; user: string }): () => void {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as
+      | { owner: string }
+      | undefined;
+    const target = userOfStableId(this.db, p.user)?.userId ?? null;
+    if (l === undefined || (l.owner !== user && target !== user)) {
+      throw new ControlError("not_allowed", "only the owner removes a collaborator");
+    }
+    if (target === null || collaboratorOn(this.db, p.line, target) === null) {
+      throw new ControlError("not_found", `${p.user} is not a collaborator of ${p.line}`);
+    }
+    this.db.prepare("DELETE FROM collaborators WHERE line = ? AND user_id = ?").run(p.line, target);
+    // The rules without their entries, checked whole against the list without them.
+    const text = (
+      this.db.prepare("SELECT text FROM line_rules WHERE line = ?").get(p.line) as { text: string }
+    ).text;
+    const doc = JSON.parse(text) as Record<string, unknown>;
+    const theirs = (side: unknown) => (side as { user?: unknown } | undefined)?.user === p.user;
+    let rewritten = false;
+    if (Array.isArray(doc["grants"])) {
+      const kept = (doc["grants"] as unknown[]).filter((g) => !theirs(g));
+      rewritten ||= kept.length !== (doc["grants"] as unknown[]).length;
+      doc["grants"] = kept;
+    }
+    if (Array.isArray(doc["open"])) {
+      const kept = (doc["open"] as { from?: unknown; to?: unknown }[]).filter(
+        (o) => !theirs(o.from) && !theirs(o.to),
+      );
+      rewritten ||= kept.length !== (doc["open"] as unknown[]).length;
+      doc["open"] = kept;
+    }
+    if (rewritten) {
+      const next = `${JSON.stringify(doc, null, 2)}\n`;
+      try {
+        // 4.15 and the checks on the list only: removing entries only narrows, and a revoked device
+        // left in `devices` is a state the rules may be in (5.10).
+        checkRulesAgainstList(this.db, next, p.line);
+      } catch (err) {
+        this.log(
+          `INTERNAL: removing ${p.user} from ${p.line}: the rewritten rules do not pass: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        throw new ControlError("internal", "the rules could not be rewritten without them");
+      }
+      this.db
+        .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+        .run(next, this.ts(), p.line);
+      this.db
+        .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+        .run(newRulesVersion(), p.line);
+    }
+    // Their devices leave the line, as with device.lines.
+    const devices = (
+      this.db
+        .prepare(
+          `SELECT dl.device FROM device_lines dl JOIN devices d ON d.id = dl.device
+           WHERE dl.line = ? AND d.user = ? ORDER BY dl.device`,
+        )
+        .all(p.line, target) as { device: string }[]
+    ).map((r) => r.device);
+    const released: ReleasedName[] = [];
+    const leave = this.db.prepare("DELETE FROM device_lines WHERE device = ? AND line = ?");
+    for (const device of devices) {
+      leave.run(device, p.line);
+      released.push(...this.releaseNames(p.line, device));
+    }
+    const version = this.bump(p.line);
+    const after = devices.map((device) => ({ device, lines: this.linesOf(device) }));
+    // What the relay drops is what any of their devices sent, not only those on the line now.
+    const allTheirs = (
+      this.db.prepare("SELECT id FROM devices WHERE user = ? ORDER BY id").all(target) as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
+    return () => {
+      this.changed(p.line, version, released);
+      for (const a of after) {
+        this.endFollowsOf(a.device, a.lines, "not_joined");
+        this.deliver(a.device, { event: "lines.changed", lines: a.lines });
+      }
+      for (const listener of [...this.removedListeners]) {
+        try {
+          listener(p.line, allTheirs);
+        } catch (err) {
+          this.log(`a collaborator-removed listener failed: ${String(err)}`);
+        }
+      }
+    };
   }
 
   private setDeviceLinesIn(device: string, lines: string[]): () => void {
@@ -1023,6 +1132,11 @@ export class ControlPlane implements ControlView {
     return () => this.revokeListeners.delete(listener);
   }
 
+  onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void {
+    this.removedListeners.add(listener);
+    return () => this.removedListeners.delete(listener);
+  }
+
   // ---- helpers ----
 
   /** The lines the device takes part in. */
@@ -1308,24 +1422,7 @@ export function checkCloudRules(
   line: string,
   owner: string,
 ): Rules {
-  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
-    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
-  }
-  const validated = validateRules(text, line, `${line}.json`);
-  if (validated.rules === null) {
-    const first = validated.problems.find((p) => p.severity === "error");
-    throw new ControlError(
-      "bad_request",
-      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
-      { problems: validated.problems },
-    );
-  }
-  const rules = validated.rules;
-  // grants and open name collaborators (4.15): each user must be one of the line's collaborators
-  // now (5.10), and the control plane keeps none yet, so no entry can pass.
-  // The checks that depend on the collaborator list (5.10): the owner's keys keep off their
-  // names; grants and open name collaborators now, and only names within their prefixes.
-  checkPartiesRules(rules, collaboratorsOf(db, line));
+  const rules = checkRulesAgainstList(db, text, line);
   // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
   // supported, so validateRules has refused them already.
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
@@ -1349,6 +1446,30 @@ export function checkCloudRules(
       throw new ControlError("not_allowed", `/devices/${i}/device: the device is revoked`);
     }
   }
+  return rules;
+}
+
+/**
+ * Rules checked by 4.15's format and by what depends on the collaborator list (5.10): the owner's
+ * keys keep off collaborators' names; grants and open name collaborators now, and only names
+ * within their prefixes. Not whether the devices in `devices` qualify: what collaborator.remove
+ * rewrites is checked by this alone (a revoked device left in the rules does not stop it).
+ */
+export function checkRulesAgainstList(db: DatabaseSync, text: string, line: string): Rules {
+  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
+    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
+  }
+  const validated = validateRules(text, line, `${line}.json`);
+  if (validated.rules === null) {
+    const first = validated.problems.find((p) => p.severity === "error");
+    throw new ControlError(
+      "bad_request",
+      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      { problems: validated.problems },
+    );
+  }
+  const rules = validated.rules;
+  checkPartiesRules(rules, collaboratorsOf(db, line));
   return rules;
 }
 

@@ -22,9 +22,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
-import { stableIdOf, userOfStableId } from "../control/collaborators.ts";
+import {
+  collaboratorOn,
+  collaboratorsOf,
+  stableIdOf,
+  userOfStableId,
+} from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import {
   type ConfirmedOps,
@@ -86,6 +91,7 @@ export const PROPOSAL_KINDS = [
   "invite.create",
   "invite.revoke",
   "invite.accept",
+  "collaborator.remove",
   "passkey.add",
   "passkey.remove",
 ] as const;
@@ -101,6 +107,7 @@ const DEVICE_KINDS: readonly string[] = [
   "device.lines",
   "join_key.issue",
   "invite.create",
+  "collaborator.remove",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -148,7 +155,34 @@ export interface DeviceShown {
 export interface NameReleased {
   name: string;
   kind: NameKind;
-  device_name: string;
+  /** null when the device is another user's (6.2: a device's name is its user's to see). */
+  device_name: string | null;
+}
+
+/** collaborator.remove as the content holds it: line and user, then the cloud's (5.10). */
+export interface CollaboratorRemoveParams {
+  line: string;
+  /** The collaborator's stable identifier. */
+  user: string;
+  /** Their name as their provider last gave it, when proposed. */
+  name: string | null;
+  prefix: string;
+  names_released: NameReleased[];
+}
+
+/** A user in a rules change, as shown when it was proposed (5.10 `users_shown`). */
+export interface UserShown {
+  user: string;
+  /** Their display name then, or null if they were not a collaborator or had none. */
+  name: string | null;
+}
+
+/** The users rules' grants and open name (the owner's side, without a user, is not one). */
+function usersNamed(rules: Rules): string[] {
+  return [
+    ...rules.grants.map((g) => g.user),
+    ...rules.open.flatMap((o) => [o.from.user, o.to.user].filter((u) => u !== null)),
+  ];
 }
 
 /** line.rules as the content holds it: the device's three, then the cloud's (5.10). */
@@ -159,6 +193,7 @@ export interface LineRulesParams {
   /** The rules at `base`, as text. */
   previous: string;
   devices_shown: DeviceShown[];
+  users_shown: UserShown[];
   names_released: NameReleased[];
 }
 
@@ -198,6 +233,7 @@ export type ProposalRequest =
     }
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: { invite_id: string } }
+  | { kind: "collaborator.remove"; params: { line: string; user: string } }
   | { kind: "device.lines"; params: { device: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -215,6 +251,7 @@ export type ProposalParams =
   | { kind: "invite.create"; params: InviteCreateParams }
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: InviteAcceptParams }
+  | { kind: "collaborator.remove"; params: CollaboratorRemoveParams }
   | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
@@ -791,6 +828,9 @@ export class Proposals {
       case "invite.accept":
         ops.acceptInvite(user, content.params);
         return undefined;
+      case "collaborator.remove":
+        ops.removeCollaborator(user, content.params);
+        return undefined;
       case "device.lines":
         ops.setDeviceLines(content.params.device, content.params.lines);
         return undefined;
@@ -958,7 +998,8 @@ export class Proposals {
         };
       }
       case "line.rules": {
-        // The cloud adds previous, devices_shown and names_released: given, they are unknown.
+        // The cloud adds previous, devices_shown, users_shown and names_released: given, they are
+        // unknown.
         only(["line", "base", "rules"]);
         const { line, base, rules } = given;
         if (typeof line !== "string" || typeof base !== "string" || typeof rules !== "string") {
@@ -1001,23 +1042,77 @@ export class Proposals {
         }
         // The rules now, only read: a device they still bind may be revoked since (5.10: the new
         // rules must then drop or rebind it, and those were checked above).
-        const previous = validateRules(l.text, line, `${line}.json`).rules?.devices ?? [];
+        const was = validateRules(l.text, line, `${line}.json`).rules;
+        const previous = was?.devices ?? [];
         const held = this.o.db
           .prepare(
-            `SELECT n.name, n.kind, n.device, d.name AS device_name
+            `SELECT n.name, n.kind, n.device, d.name AS device_name, d.user
              FROM names n JOIN devices d ON d.id = n.device WHERE n.line = ? ORDER BY n.name`,
           )
-          .all(line) as { name: string; kind: NameKind; device: string; device_name: string }[];
+          .all(line) as {
+          name: string;
+          kind: NameKind;
+          device: string;
+          device_name: string;
+          user: string;
+        }[];
         return {
           line,
           base,
           rules,
           previous: l.text,
           devices_shown: this.devicesShown([...previous, ...next.devices].map((d) => d.device)),
+          users_shown: this.usersShown(line, [
+            ...(was === null ? [] : usersNamed(was)),
+            ...usersNamed(next),
+          ]),
           names_released: namesLost(next, held).map((n) => ({
             name: n.name,
             kind: n.kind,
-            device_name: n.device_name,
+            device_name: n.user === user ? n.device_name : null,
+          })),
+        };
+      }
+      case "collaborator.remove": {
+        // name, prefix and names_released are the cloud's to add: given, they are unknown.
+        only(["line", "user"]);
+        const { line } = given;
+        const target = given["user"];
+        if (typeof line !== "string" || !isName(line)) {
+          throw new ControlError("bad_request", "params.line is not a line name");
+        }
+        if (!isStableUser(target)) {
+          throw new ControlError("bad_request", "params.user is <provider id>:<account>");
+        }
+        if (by.device !== null) this.joined(by.device, line);
+        // Who asks first, then whether they are a collaborator: a collaborator cannot learn who
+        // else is one from the answer (5.10).
+        const l = this.o.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+          | { owner: string }
+          | undefined;
+        const them = userOfStableId(this.o.db, target);
+        if (l === undefined || (l.owner !== user && them?.userId !== user)) {
+          throw new ControlError("not_allowed", "only the owner removes a collaborator");
+        }
+        const c = them === null ? null : collaboratorOn(this.o.db, line, them.userId);
+        if (them === null || c === null) {
+          throw new ControlError("not_found", `${target} is not a collaborator of ${line}`);
+        }
+        const held = this.o.db
+          .prepare(
+            `SELECT n.name, n.kind, d.name AS device_name FROM names n
+             JOIN devices d ON d.id = n.device WHERE n.line = ? AND d.user = ? ORDER BY n.name`,
+          )
+          .all(line, them.userId) as { name: string; kind: NameKind; device_name: string }[];
+        return {
+          line,
+          user: target,
+          name: them.name,
+          prefix: c.prefix,
+          names_released: held.map((n) => ({
+            name: n.name,
+            kind: n.kind,
+            device_name: them.userId === user ? n.device_name : null,
           })),
         };
       }
@@ -1209,6 +1304,15 @@ export class Proposals {
     });
   }
 
+  /**
+   * Each user given, once, with their display name now if they are a collaborator of the line
+   * now, else null (5.10 line.rules `users_shown`).
+   */
+  private usersShown(line: string, users: readonly string[]): UserShown[] {
+    const now = new Map(collaboratorsOf(this.o.db, line).map((c) => [c.user, c.name]));
+    return [...new Set(users)].sort().map((u) => ({ user: u, name: now.get(u) ?? null }));
+  }
+
   /** The user owns the line, or not_allowed (a line that is not there too, not told apart). */
   private owned(user: string, line: string): void {
     const r = this.o.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
@@ -1221,11 +1325,16 @@ export class Proposals {
 
   /** From a device: it takes part in the line (not_joined), its user owns it (not_allowed). */
   private joinedAndOwned(device: string, user: string, line: string): void {
+    this.joined(device, line);
+    this.owned(user, line);
+  }
+
+  /** The device takes part in the line, or not_joined. */
+  private joined(device: string, line: string): void {
     const joined = this.o.db
       .prepare("SELECT 1 FROM device_lines WHERE device = ? AND line = ?")
       .get(device, line);
     if (joined === undefined) throw new ControlError("not_joined", `not taking part in ${line}`);
-    this.owned(user, line);
   }
 
   /** The device, the user's and not revoked: its name now. */
