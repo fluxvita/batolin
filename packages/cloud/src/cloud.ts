@@ -152,6 +152,10 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     db: stores.control,
     log,
     toDevice: (device, event) => devices?.deliver(device, event),
+    admits: (user) => {
+      const account = accounts.account(user);
+      return account !== null && admission.admits(account);
+    },
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const notices = new Notices(stores.control, options.now, log);

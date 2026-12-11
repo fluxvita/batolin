@@ -22,7 +22,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import { stableIdOf, userOfStableId } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
@@ -185,8 +185,6 @@ export interface InviteAcceptParams {
 export const INVITE_MIN_S = 3600;
 export const INVITE_MAX_S = 30 * 24 * 3600;
 export const INVITE_DEFAULT_S = 7 * 24 * 3600;
-/** A stable user identifier, `<provider id>:<account>` (4.15 grants). */
-const STABLE_USER = /^[^:\s]+:\S+$/;
 
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
@@ -1035,7 +1033,7 @@ export class Proposals {
         if (typeof prefix !== "string" || !isName(prefix)) {
           throw new ControlError("bad_request", "params.prefix is a name prefix: [a-z0-9_-]+");
         }
-        if (bind !== null && (typeof bind !== "string" || !STABLE_USER.test(bind))) {
+        if (bind !== null && !isStableUser(bind)) {
           throw new ControlError("bad_request", "params.bind is null or <provider id>:<account>");
         }
         if (

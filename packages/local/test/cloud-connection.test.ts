@@ -218,7 +218,7 @@ describe("connecting", () => {
       {
         op: "hello",
         v: 1,
-        device: { version: "0.0.0-test", rules_versions: [1, 2, 3] },
+        device: { version: "0.0.0-test", rules_versions: [1, 2] },
         queue: { id: "q-1", seq: 7 },
       },
     ]);

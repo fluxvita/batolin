@@ -83,6 +83,7 @@ test("invite, open the link, accept: a collaborator", async (t) => {
   };
   assert.deepEqual({ ...row }, { code_hash: inviteCodeHash(code), state: "open" });
   assert.ok(!JSON.stringify(db.prepare("SELECT * FROM proposals").all()).includes(code));
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM invites").all()).includes(code));
   const anonymous = await get(s.r.cloud, `/invite/${code}`, null);
   assert.equal(anonymous.status, 303);
   assert.equal(anonymous.headers.get("location"), `/login?next=/invite/${code}`);
@@ -266,4 +267,70 @@ test("rules that depend on the collaborator list", async (t) => {
   const done = await confirm(s.r.cloud, later.proposal_id, s.alice.session, s.alice.authenticator);
   assert.equal(done.status, 409);
   assert.equal(done.body["reason"], "not_allowed");
+});
+
+// Fails if an invitation can be accepted while the line's owner is off the admission list (6.1:
+// suspended is not removed; invite_invalid), or stays unusable once the owner is back on it.
+test("a suspended owner's invitation is not accepted meanwhile", async (t) => {
+  const s = await team(t);
+  const code = await invite(s, "b-");
+  s.r.admit([
+    { provider: "corp", account: "bob" },
+    { provider: "corp", account: "carol" },
+  ]);
+  const meanwhile = await join(s, code);
+  assert.equal(meanwhile.status, 409, JSON.stringify(meanwhile.body));
+  assert.equal(meanwhile.body["reason"], "invite_invalid");
+  assert.deepEqual(collaborators(s.r), []);
+  s.r.admit(undefined);
+  const back = await join(s, code);
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.deepEqual(collaborators(s.r), [{ user_id: s.bob.id, prefix: "b-" }]);
+});
+
+// Fails if a line with collaborators gives a device its rules below version 3 (one reading only
+// 1 and 2 would judge a collaborator's names by the owner's keys), or a line without them stops
+// being given the version the device reads.
+test("a line with collaborators: its rules at version 3 for every device", async (t) => {
+  const s = await team(t, { version: 1, names: ["dev"] });
+  const pull = (rulesVersions: number[]) =>
+    (
+      s.r.cloud.control.syncPull(
+        { device: s.laptop.id, user: s.alice.id, rulesVersions },
+        { lines: ["team"] },
+      ).snapshots[0] as { rules: { version: number } }
+    ).rules.version;
+  assert.equal(pull([1, 2]), 1);
+  await join(s, await invite(s, "b-"));
+  assert.equal(pull([1, 2]), 3);
+  assert.equal(pull([1]), 3);
+});
+
+// Fails if accepting does not check again, when confirmed, that the user is not a collaborator
+// already (two invitations accepted one after the other: not_allowed), or that the prefix still
+// overlaps nothing (a name the owner registered after the invitation: name_taken).
+test("accepting checks again when confirmed", async (t) => {
+  const s = await team(t);
+  const first = await invite(s, "b-");
+  const second = await invite(s, "c-");
+  const pending = await accept(s.r, second, s.bob.session);
+  assert.equal(pending.status, 303, pending.body);
+  assert.equal((await join(s, first)).status, 200);
+  const twice = await confirm(
+    s.r.cloud,
+    (pending.location as string).slice("/confirm/".length),
+    s.bob.session,
+    s.bob.authenticator,
+  );
+  assert.equal(twice.status, 409);
+  assert.equal(twice.body["reason"], "not_allowed");
+  assert.deepEqual(collaborators(s.r), [{ user_id: s.bob.id, prefix: "b-" }]);
+  const third = await invite(s, "d-");
+  s.r.cloud.control.nameRegister(
+    { device: s.laptop.id, user: s.alice.id, rulesVersions: [1, 2, 3] },
+    { line: "team", kind: "seat", name: "d-x" },
+  );
+  const taken = await join(s, third, s.carol);
+  assert.equal(taken.status, 409);
+  assert.equal(taken.body["reason"], "name_taken");
 });
