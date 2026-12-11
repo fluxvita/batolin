@@ -22,6 +22,9 @@ import {
   deliverable,
   limitsFor,
   mayPublishByRules,
+  openedFor,
+  type Parties,
+  partyOf,
   type Rules,
   route,
 } from "@fluxvita/batolin-protocol/rules.ts";
@@ -298,13 +301,15 @@ export class Relay {
         throw new Refused("stale_holder", `holder ${holder} is not the current ${own.holder}`);
       }
     }
+    const parties = this.view.parties(env.line);
     const verdict = mayPublishByRules(
       snap.rules,
       { kind: env.from.kind, name: env.from.name },
       env.subject,
+      parties,
     );
     if (!verdict.ok) throw new Refused("not_allowed", verdict.reason);
-    const seats = this.recipients(c, snap, env);
+    const seats = this.recipients(snap, env, parties);
     // 4.6 (after the rules and the recipient's name, 4.15's order): a source's dedup_key seen
     // within the retention is taken as accepted and goes nowhere again.
     if (this.sourceDuplicate(env, at) !== null) return { accepted: true, duplicate: true };
@@ -314,7 +319,7 @@ export class Relay {
     const sender = `${env.from.name}#${own.holder}`;
     const limited: string[] = [];
     const room = seats.filter((s) => {
-      const full = this.queueFull(snap.rules, env.line, s.name, sender);
+      const full = this.queueFull(snap.rules, env.line, s.name, sender, parties);
       if (full) limited.push(s.name);
       return !full;
     });
@@ -326,33 +331,37 @@ export class Relay {
   }
 
   /**
-   * The seats a message goes to (5.3, 4.10): `seat.<x>`'s holder; a Thread's subscribers by the
-   * subscription table (fallback included), never the publishing seat itself (its own message
-   * is not delivered to it; another seat on the sending device is). Another user's seats are
-   * not reached (6.2: nothing is opened across users before step 5), and whether a message
-   * matched a normal subscription is worked out among this user's subscriptions only (6.2), so
-   * another user's subscription cannot take a fallback's message away. `seat.<x>` not
-   * registered, or another user's: not_allowed, without telling which; the sender's own seat:
-   * nowhere, as the local process does.
+   * The seats a message goes to (5.3, 4.10, 6.2): `seat.<x>`'s holder; a Thread's subscribers by
+   * the subscription table (fallback included). Across users only where an `open` entry lets the
+   * sender reach the seat (6.2, a boundary): `seat.<x>` not registered, or another user's not
+   * opened to this sender, is not_allowed without telling which. For a Thread, the publishing
+   * seat's own subscriptions and the seats it cannot reach are taken out first; then, for each
+   * user, their normal subscriptions that match (not filtered by `deny`) get it, or if there is
+   * none their fallback ones: one user's subscriptions never take another's fallback's message.
    */
-  private recipients(c: Caller, snap: LineSnapshot, env: Envelope): NameRecord[] {
+  private recipients(snap: LineSnapshot, env: Envelope, parties: Parties): NameRecord[] {
     const seatOf = (name: string) => snap.names.find((n) => n.kind === "seat" && n.name === name);
-    const sameUser = (n: NameRecord | undefined) =>
-      n !== undefined && this.view.deviceInfo(n.device)?.user === c.user;
     const publisher = env.from.kind === "seat" ? env.from.name : null;
+    const reaches = (seat: string) => reachable(snap.rules, parties, env.from.name, seat);
     const parsed = parseSubject(env.subject);
     if (parsed.ok && parsed.value.kind === "seat") {
       const to = seatOf(parsed.value.seat);
-      if (to === undefined || !sameUser(to)) {
+      if (to === undefined || !reaches(to.name)) {
         throw new Refused("not_allowed", `no seat ${parsed.value.seat} this sender may reach`);
       }
       return to.name === publisher ? [] : [to];
     }
-    const ours = snap.subscriptions.filter((s) => sameUser(seatOf(s.seat)));
-    return route(snap.rules, env.subject, ours, publisher)
-      .filter((name) => name !== publisher)
-      .map(seatOf)
-      .filter((n): n is NameRecord => n !== undefined);
+    const byUser = new Map<string | null, typeof snap.subscriptions>();
+    for (const s of snap.subscriptions) {
+      if (s.seat === publisher || seatOf(s.seat) === undefined || !reaches(s.seat)) continue;
+      const user = partyOf(s.seat, parties);
+      byUser.set(user, [...(byUser.get(user) ?? []), s]);
+    }
+    const seats = new Set<string>();
+    for (const subs of byUser.values()) {
+      for (const name of route(snap.rules, env.subject, subs, null, parties)) seats.add(name);
+    }
+    return [...seats].map(seatOf).filter((n): n is NameRecord => n !== undefined);
   }
 
   /**
@@ -360,8 +369,14 @@ export class Relay {
    * queue already is at its count or byte limit, or the sender already holds half of either.
    * What counts is every unacknowledged `msg.deliver` for the seat; bytes are the envelope's.
    */
-  private queueFull(rules: Rules, line: string, seat: string, sender: string): boolean {
-    const limits = limitsFor(rules, seat);
+  private queueFull(
+    rules: Rules,
+    line: string,
+    seat: string,
+    sender: string,
+    parties: Parties,
+  ): boolean {
+    const limits = limitsFor(rules, seat, parties);
     const use = this.db
       .prepare(
         `SELECT count(*) AS n, coalesce(sum(bytes), 0) AS b,
@@ -842,10 +857,9 @@ export class Relay {
 
   /**
    * A `msg.deliver` checked again before it is pushed (inside a transaction): what is left of
-   * it, or null when nothing is (the item is then gone). Users are not checked again: in this
-   * version a recipient name can only pass to another user by being released and registered
-   * again, which the holder number check already catches (look again when step 5 opens
-   * messages across users).
+   * it, or null when nothing is (the item is then gone). The rules as they are now, with the
+   * line's collaborators: the sender may still publish it, each seat may still take it, and one
+   * of another user's is still reached by an `open` entry (6.2); otherwise not_allowed.
    */
   private recheck(
     device: string,
@@ -862,16 +876,26 @@ export class Relay {
           .all(device, seq) as { seat: string; holder: number }[]
       ).map((r) => [r.seat, Number(r.holder)]),
     );
+    const parties = this.view.parties(row.line);
     const publishOk =
       snap !== null &&
-      mayPublishByRules(snap.rules, { kind: env.from.kind, name: env.from.name }, env.subject).ok;
+      mayPublishByRules(
+        snap.rules,
+        { kind: env.from.kind, name: env.from.name },
+        env.subject,
+        parties,
+      ).ok;
     const keep: string[] = [];
     for (const seat of payload.to) {
       const held = snap?.names.find((n) => n.kind === "seat" && n.name === seat);
       let why: RejectReason | null = null;
       if (held === undefined || held.device !== device || held.holder !== queued.get(seat)) {
         why = "unregistered";
-      } else if (!publishOk || !deliverable((snap as LineSnapshot).rules, seat, env.subject)) {
+      } else if (
+        !publishOk ||
+        !deliverable((snap as LineSnapshot).rules, seat, env.subject, parties) ||
+        !reachable((snap as LineSnapshot).rules, parties, env.from.name, seat)
+      ) {
         why = "not_allowed";
       }
       if (why === null) {
@@ -928,6 +952,17 @@ export class Relay {
  * 4.14 (`messageFields`), `sig`. Not `$sys.` subjects, not `system`, `origin` matching
  * `from.kind`. `redelivered` is the relay's own (5.4) and not taken; unknown keys are dropped.
  */
+/**
+ * Whether a message from the name `from` may reach the seat `to` (6.2): both the same user's, or
+ * an `open` entry from `from`'s user and name to `to`'s. The delivery mode's cap is the
+ * recipient device's to apply.
+ */
+function reachable(rules: Rules, parties: Parties, from: string, to: string): boolean {
+  const a = partyOf(from, parties);
+  const b = partyOf(to, parties);
+  return a === b || openedFor(rules, { user: a, name: from }, { user: b, name: to }) !== null;
+}
+
 function envelopeOf(p: Record<string, unknown>): Envelope {
   try {
     return parseEnvelope(p);

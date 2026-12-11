@@ -1,0 +1,195 @@
+// Across users (6.2, decision 0019), the relay's and the control plane's side: a message reaches
+// another user's seat only where `open` lets it, for `seat.<x>` and Threads alike; fallback
+// subscriptions are worked out for each user apart, after the publisher's own seat and the
+// seats it cannot reach are taken out; a collaborator's names publish by their grants entry; the
+// check before a push looks at all of this again; and a user sees another user's seat (its
+// status, its follows, `$sys.seat.<x>`) only where they may (the owner every one).
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ulid } from "@fluxvita/batolin/src/ulid.ts";
+import { ControlError } from "../src/control/errors.ts";
+import type { DeliverPayload, QueueEvent } from "../src/relay/relay.ts";
+import { A1, A2, B1, env, NOW, reason, rig } from "./relay-rig.ts";
+
+type Rig = ReturnType<typeof rig>;
+
+/** team's rules replaced, as a confirmed line.rules would (the checks included). */
+function setRules(r: Rig, rules: object): void {
+  const base = (
+    r.control().prepare("SELECT rules_version FROM lines WHERE name = 'team'").get() as {
+      rules_version: string;
+    }
+  ).rules_version;
+  r.cp.inTransaction((ops) =>
+    ops.changeRules("alice", { line: "team", base, rules: JSON.stringify(rules) }),
+  );
+}
+
+/** bob's grant: his seats publish to seats and to t.b.> (the default is seat.* only). */
+const BOB = { user: "corp:bob", publish: { allow: ["seat.*", "t.b.>", "t.c.>"] } };
+/** dev may reach bobs, and bobs may reach dev. */
+const OPEN = [
+  { from: { match: ["dev"] }, to: { user: "corp:bob", match: ["bobs"] } },
+  { from: { user: "corp:bob", match: ["bobs"] }, to: { match: ["dev"] } },
+];
+
+const send = (r: Rig, over: Record<string, unknown>, c = A1) =>
+  r.relay.send(c, env({ id: ulid(NOW), ...over }));
+const fromBob = { from: { kind: "seat", name: "bobs", instance: "1.1" } };
+const to = (r: Rig, device: string) =>
+  r.items(device).map((i) => (i as unknown as DeliverPayload).to);
+
+const code = (f: () => unknown) => {
+  try {
+    f();
+  } catch (err) {
+    if (err instanceof ControlError) return err.code;
+    throw err;
+  }
+  assert.fail("no error");
+};
+
+describe("msg.send across users (6.2)", () => {
+  // Fails if seat.<x> of another user is reached without an open entry from the sender to it, or
+  // not reached with one; or if the refusal tells a seat not opened from one not registered.
+  it("seat.<x>: only where open lets it", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [BOB] });
+    const closed = send(r, { subject: "seat.bobs" });
+    assert.equal(reason(closed), "not_allowed");
+    const none = send(r, { subject: "seat.nobody" });
+    assert.equal(
+      (closed as { message?: string }).message?.replace("bobs", "x"),
+      (none as { message?: string }).message?.replace("nobody", "x"),
+    );
+    assert.equal(reason(send(r, { subject: "seat.dev", ...fromBob }, B1)), "not_allowed");
+    setRules(r, { version: 3, grants: [BOB], open: OPEN });
+    assert.equal(reason(send(r, { subject: "seat.bobs" })), "accepted");
+    assert.deepEqual(to(r, "b1"), [["bobs"]]);
+    assert.equal(reason(send(r, { subject: "seat.dev", ...fromBob }, B1)), "accepted");
+    assert.deepEqual(to(r, "a1"), [["dev"]]);
+    // ops is not opened to bob: still not reached.
+    assert.equal(reason(send(r, { subject: "seat.ops", ...fromBob }, B1)), "not_allowed");
+  });
+
+  // Fails if a Thread reaches another user's subscriber without an open entry; if one user's
+  // normal subscription keeps another user's fallback from getting it (each user apart); if the
+  // publisher's own subscription counts as a normal one; or if a seat it cannot reach counts.
+  it("a Thread: reached seats only, fallback for each user apart", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [BOB] });
+    r.cp.subAdd(A2, { line: "team", seat: "ops", subject: "t.c.>" });
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "t.c.>", fallback: true });
+    send(r, { subject: "t.c.x" });
+    assert.deepEqual(to(r, "a2"), [["ops"]]);
+    assert.deepEqual(to(r, "b1"), [], "not opened: bob's fallback does not get it");
+    setRules(r, { version: 3, grants: [BOB], open: OPEN });
+    send(r, { subject: "t.c.y" });
+    assert.deepEqual(to(r, "a2").at(-1), ["ops"]);
+    assert.deepEqual(to(r, "b1"), [["bobs"]], "alice's normal one does not take bob's fallback");
+    // From bob: ops is not reached; dev is, but dev's normal subscription comes after; bob's own
+    // seat never counts for itself.
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "t.b.>", fallback: true });
+    r.cp.subAdd(A2, { line: "team", seat: "ops", subject: "t.b.>" });
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "t.b.>" });
+    const a1 = to(r, "a1").length;
+    const a2 = to(r, "a2").length;
+    const b1 = to(r, "b1").length;
+    assert.equal(reason(send(r, { subject: "t.b.x", ...fromBob }, B1)), "accepted");
+    assert.deepEqual(to(r, "a1").slice(a1), [["dev"]], "ops not reachable: dev's fallback gets it");
+    assert.equal(to(r, "a2").length, a2, "ops not opened to bob");
+    assert.equal(to(r, "b1").length, b1, "not to bob's own seat");
+  });
+
+  // Fails if a collaborator's seat publishes to a Thread their grants entry does not list (the
+  // owner's keys, here none, would let anything), or cannot to one it does.
+  it("a collaborator's names publish by their grants entry", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [{ user: "corp:bob" }] });
+    assert.equal(reason(send(r, { subject: "t.b.x", ...fromBob }, B1)), "not_allowed");
+    setRules(r, { version: 3, grants: [BOB] });
+    assert.equal(reason(send(r, { subject: "t.b.x", ...fromBob }, B1)), "accepted");
+  });
+
+  // Fails if the check before a push does not look at open again: a message queued for bob while
+  // dev was opened to him, and the opening taken away before it is pushed, still reaches him.
+  it("before the push: open looked at again", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [BOB], open: OPEN });
+    assert.equal(reason(send(r, { subject: "seat.bobs" })), "accepted");
+    setRules(r, { version: 3, grants: [BOB] });
+    const got: QueueEvent[] = [];
+    const link = r.relay.connect("b1", null, { push: (e) => got.push(e), end: () => {} });
+    r.relay.ready(link);
+    assert.deepEqual(
+      got.filter((e) => e.event === "msg.deliver"),
+      [],
+      "not delivered",
+    );
+    assert.deepEqual(r.items("a1").at(-1)?.kind, "rejected", "the sender told");
+  });
+});
+
+describe("seeing another user's seats (6.2)", () => {
+  // Fails if the owner does not see a collaborator's seat; if a collaborator sees one of the
+  // owner's without an open entry between them, or is told it exists; or does not see it with
+  // one.
+  it("status.get: the owner every seat, a collaborator theirs and what is opened", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [BOB] });
+    assert.equal(r.cp.statusGet(A1, { line: "team", seat: "bobs" }).state, "unknown");
+    assert.equal(
+      code(() => r.cp.statusGet(B1, { line: "team", seat: "dev" })),
+      "not_found",
+    );
+    assert.equal(
+      code(() => r.cp.statusGet(B1, { line: "team", seat: "nobody" })),
+      "not_found",
+    );
+    setRules(r, { version: 3, grants: [BOB], open: OPEN });
+    assert.equal(r.cp.statusGet(B1, { line: "team", seat: "dev" }).state, "unknown");
+    assert.equal(
+      code(() => r.cp.statusGet(B1, { line: "team", seat: "ops" })),
+      "not_found",
+    );
+  });
+
+  // Fails if a follow of a seat the follower no longer sees (the opening taken away) goes on, or
+  // ends otherwise than a released seat's (unknown, then released), telling it apart.
+  it("status.follow: ended as if gone when no longer seen", (t) => {
+    const r = rig(t);
+    setRules(r, { version: 3, grants: [BOB], open: OPEN });
+    const seen: string[] = [];
+    r.cp.statusFollow(
+      B1,
+      { line: "team", seat: "dev" },
+      { status: (s) => seen.push(s.state), end: (why) => seen.push(`end:${why}`) },
+    );
+    setRules(r, { version: 3, grants: [BOB] });
+    assert.deepEqual(seen.slice(-2), ["unknown", "end:released"]);
+  });
+
+  // Fails if a collaborator subscribes to the state of a seat they do not see (not telling
+  // whether it exists), or cannot to one they see or to a name in their own range, registered
+  // or not; or if the owner cannot to any.
+  it("sub.add $sys.seat.<x>: seats the user sees, and their own names", (t) => {
+    const r = rig(t);
+    setRules(r, {
+      version: 3,
+      grants: [{ ...BOB, subscribe: { allow: ["$sys.seat.*"] } }],
+    });
+    const add = (c: typeof A1, seat: string, subject: string) =>
+      code(() => r.cp.subAdd(c, { line: "team", seat, subject }));
+    assert.equal(add(B1, "bobs", "$sys.seat.dev"), "not_allowed");
+    assert.equal(add(B1, "bobs", "$sys.seat.nobody"), "not_allowed");
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "$sys.seat.bobs-2" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "$sys.seat.bobs" });
+    setRules(r, {
+      version: 3,
+      grants: [{ ...BOB, subscribe: { allow: ["$sys.seat.*"] } }],
+      open: OPEN,
+    });
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "$sys.seat.dev" });
+  });
+});

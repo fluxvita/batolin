@@ -793,8 +793,9 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
   }
 
   // Fails if a device reports a seat not its own, a field outside 4.7 is taken, a seat nothing
-  // was reported for is not unknown, or another user's seat (or none) is shown.
-  it("reported by its device; seen by the same user only", (t) => {
+  // was reported for is not unknown, or another user's seat (or none) is shown to someone not
+  // the owner (6.2: the owner sees them all).
+  it("reported by its device; seen by its user and the owner", (t) => {
     const r = seated(t);
     const at = { line: "team", seat: "dev" };
     assert.deepEqual(r.cp.statusGet(A2, at), unknown());
@@ -867,10 +868,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
       "not_found",
       "another user's seat",
     );
-    assert.equal(
-      code(() => r.cp.statusGet(A1, { line: "team", seat: "bobs" })),
-      "not_found",
-    );
+    // The owner sees every seat of the line (6.2), bob's too.
+    assert.equal(r.cp.statusGet(A1, { line: "team", seat: "bobs" }).state, "unknown");
     assert.equal(
       code(() => r.cp.statusGet(A1, { line: "team", seat: "nobody" })),
       "not_found",

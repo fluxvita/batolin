@@ -28,6 +28,7 @@ import {
   rulesFor as rulesOfName,
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
+import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { ProviderConfig } from "../config.ts";
 import { recordProviderIdsOf } from "../provider-ids.ts";
 import {
@@ -178,6 +179,8 @@ export interface ControlView {
   devicesOf(line: string): string[];
   /** A device's user and whether it is revoked, or null if there is no such device. */
   deviceInfo(device: string): { user: string; revoked: boolean } | null;
+  /** A line's collaborators, as the rules functions take them (6.1): whose names are whose. */
+  parties(line: string): Parties;
   /** A line's version changed (rules, names, subscriptions, retention). */
   onChange(listener: (line: string, version: number) => void): () => void;
   /**
@@ -950,6 +953,23 @@ export class ControlPlane implements ControlView {
       const parties = partiesOf(this.db, p.line);
       const verdict = maySubscribeByRules(rules, p.seat, p.subject, parties);
       if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
+      // Another user's seat's state only if this user sees that seat (6.2): not told whether it
+      // exists. A name in this user's own range is theirs, registered or not.
+      const sys = parseSubject(p.subject);
+      if (sys.ok && sys.value.kind === "sys_seat") {
+        const watched = sys.value.seat;
+        const me = stableIdOf(this.db, c.user);
+        const owner = (
+          this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
+            owner: string;
+          }
+        ).owner;
+        const theirs = partyOf(watched, parties);
+        const own = c.user === owner ? theirs === null : theirs === me;
+        if (!own && !this.seesSeat(c.user, p.line, watched)) {
+          throw new ControlError("not_allowed", `${p.subject} is not one this seat may follow`);
+        }
+      }
       // A static subscription (4.15): the same is reported as static, another fallback refused.
       const fixed = staticOf(rules, p.seat, p.subject, parties);
       if (fixed !== null) {
@@ -1200,6 +1220,10 @@ export class ControlPlane implements ControlView {
     ).map((r) => r.device);
   }
 
+  parties(line: string): Parties {
+    return partiesOf(this.db, line);
+  }
+
   deviceInfo(device: string): { user: string; revoked: boolean } | null {
     const d = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(device) as
       | { user: string; revoked_at: string | null }
@@ -1269,17 +1293,7 @@ export class ControlPlane implements ControlView {
     const me = stable(c.user);
     const isOwner = c.user === l.owner;
     const all = collaboratorsOf(this.db, line);
-    const sideOf = (s: OpenSide) => s.user ?? owner;
-    // The owner sees every name of the line (6.2: theirs to open); a collaborator their own and
-    // what an open entry lets them see.
-    const opened = (name: string, user: string): boolean =>
-      isOwner ||
-      user === me ||
-      full.rules.open.some(
-        (o) =>
-          (sideOf(o.from) === me && sideOf(o.to) === user && nameMatches(o.to.match, name)) ||
-          (sideOf(o.to) === me && sideOf(o.from) === user && nameMatches(o.from.match, name)),
-      );
+    const opened = this.seer(c.user, l.owner, full.rules, stable);
     const userOfDevice = this.db.prepare("SELECT user FROM devices WHERE id = ?");
     const names: PulledName[] = [];
     for (const n of full.names) {
@@ -1311,17 +1325,72 @@ export class ControlPlane implements ControlView {
     };
   }
 
-  /** The seat as the caller's user sees it: not_joined, or not_found when it is not seen. */
+  /**
+   * Which names `user` sees on a line whose owner is `owner` (6.2), as a test of a name and the
+   * stable identifier of its user: the owner every one (the line is theirs to open); anyone
+   * their own, and another user's where an `open` entry with them on one side matches that
+   * name on the other (the owner's side is the one without a user).
+   */
+  private seer(
+    user: string,
+    owner: string,
+    rules: Rules,
+    stable: (userId: string) => string = memoStable(this.db),
+  ): (name: string, nameUser: string) => boolean {
+    if (user === owner) return () => true;
+    const me = stable(user);
+    const ownerId = stable(owner);
+    const sideOf = (s: OpenSide) => s.user ?? ownerId;
+    return (name, nameUser) =>
+      nameUser === me ||
+      rules.open.some(
+        (o) =>
+          (sideOf(o.from) === me && sideOf(o.to) === nameUser && nameMatches(o.to.match, name)) ||
+          (sideOf(o.to) === me && sideOf(o.from) === nameUser && nameMatches(o.from.match, name)),
+      );
+  }
+
+  /** Whether `user` sees the seat `seat` of `line` now (registered, and seen by 6.2). */
+  private seesSeat(user: string, line: string, seat: string): boolean {
+    const r = this.db
+      .prepare(
+        `SELECT d.user AS holder, l.owner FROM names n JOIN devices d ON d.id = n.device
+         JOIN lines l ON l.name = n.line WHERE n.line = ? AND n.name = ? AND n.kind = 'seat'`,
+      )
+      .get(line, seat) as { holder: string; owner: string } | undefined;
+    if (r === undefined) return false;
+    const stable = memoStable(this.db);
+    const rules = this.rulesOf(line).rules;
+    return this.seer(user, r.owner, rules, stable)(seat, stable(r.holder));
+  }
+
+  /**
+   * The seat as the caller's user sees it: not_joined, or not_found when it is not seen (not
+   * registered, or another user's not opened to them: told apart from nothing, 6.2).
+   */
   private visibleSeat(c: Caller, line: string, seat: string): void {
     this.joinedRules(c, line);
     if (!isName(seat)) throw new ControlError("bad_request", "seat must be a name");
-    const seen = this.db
-      .prepare(
-        `SELECT 1 FROM names n JOIN devices d ON d.id = n.device
-         WHERE n.line = ? AND n.name = ? AND n.kind = 'seat' AND d.user = ?`,
-      )
-      .get(line, seat, c.user);
-    if (seen === undefined) throw new ControlError("not_found", `no seat ${seat} in ${line}`);
+    if (!this.seesSeat(c.user, line, seat)) {
+      throw new ControlError("not_found", `no seat ${seat} in ${line}`);
+    }
+  }
+
+  /**
+   * Follows of `line`'s seats whose followers no longer see them (the rules changed, 6.2): ended
+   * as a released seat's are, an unknown status first, so that it looks as if it were gone.
+   */
+  private endUnseenFollows(line: string): void {
+    for (const set of [...this.follows.values()]) {
+      for (const f of [...set]) {
+        if (f.line !== line) continue;
+        const user = this.deviceInfo(f.device)?.user;
+        if (user !== undefined && this.seesSeat(user, line, f.seat)) continue;
+        const gone = unknownStatus(line, f.seat, this.ts());
+        this.guard(`a status follow (${line} ${f.seat})`, () => f.listener.status(gone));
+        this.endFollow(f, "released");
+      }
+    }
   }
 
   private statusOf(line: string, seat: string): SeatStatus {
@@ -1458,6 +1527,7 @@ export class ControlPlane implements ControlView {
         this.endFollow(f, "released");
       }
     }
+    this.endUnseenFollows(line);
     if (released.length > 0) {
       for (const l of [...this.releaseListeners]) {
         this.guard(`a released listener (${line})`, () => l(line, released));
