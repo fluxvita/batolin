@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import { EXIT } from "../src/cli/command.ts";
+import {
+  claimedLeft,
+  notStopped,
+  type UninstallResult,
+  uninstallCommand,
+} from "../src/cli/commands/uninstall.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import { AbortedError, LocalUnavailable } from "../src/client.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { localParts } from "../src/local/process.ts";
+import { Store } from "../src/local/store/store.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+
+assertNotRoot();
+
+// batolin uninstall (4.13; 0021), with a temporary HOME: the hooks taken out, the disabled mark,
+// the local process stopped, the data directory kept or purged; refusals.
+
+async function serve(t: TestContext) {
+  const sb = new Sandbox(t);
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-unhome-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The in-process local process takes the default account from its own home directory
+  // (4.14 config_dir): the same throwaway one as the command line's here.
+  const before = process.env["HOME"];
+  process.env["HOME"] = home;
+  t.after(() => {
+    process.env["HOME"] = before;
+  });
+  mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+  return { sb, local, home, env };
+}
+
+async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  await new Promise((r) => setImmediate(r));
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+describe("batolin uninstall", () => {
+  // Fails if, not in a terminal and without --yes, it is not a usage error, or a session may
+  // run it.
+  it("refused: no terminal without --yes, a session", async (t) => {
+    const s = await serve(t);
+    assert.equal((await cli(["uninstall"], s.env)).code, EXIT.usage);
+    const session = await cli(["uninstall", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(session.code, EXIT.error);
+    assert.match(session.stderr, /for operators, not sessions/);
+  });
+
+  // Fails if the hook start installed is not taken out, the disabled mark not written, the local
+  // process not stopped, the data directory not kept, or the last step not said.
+  it("--yes: hooks out, the mark, stopped, the data kept", async (t) => {
+    const s = await serve(t);
+    assert.ok(
+      ([EXIT.ok, EXIT.problems] as number[]).includes((await cli(["start", "--yes"], s.env)).code),
+    );
+    const settings = join(s.home, ".claude", "settings.json");
+    assert.ok(readFileSync(settings, "utf8").includes("hook claude-code"));
+    const r = await cli(["uninstall", "--yes"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.ok(!readFileSync(settings, "utf8").includes("hook claude-code"), "the hook taken out");
+    assert.ok(existsSync(join(s.sb.home, "disabled")), "the mark");
+    await s.local.stopped;
+    assert.ok(existsSync(join(s.sb.home, "config.json")), "the data directory kept");
+    assert.match(r.stdout, /batolin start enables it again/);
+    assert.match(r.stdout, /npm uninstall --global @fluxvita\/batolin/);
+    const again = await cli(["status"], s.env);
+    assert.equal(again.code, EXIT.unreachable, "nothing starts it now");
+  });
+
+  // Fails if --purge does not delete the data directory, or, with cloud.json and a revocation
+  // that cannot be submitted (and no --force), deletes it anyway or does not end with 1.
+  it("--purge: deleted; not revoked: kept", async (t) => {
+    const s = await serve(t);
+    assert.equal((await cli(["uninstall", "--yes", "--purge"], s.env)).code, EXIT.ok);
+    assert.equal(existsSync(s.sb.home), false);
+    const joined = await serve(t);
+    writeCloudFile(joined.sb.home, {
+      origin: "https://cloud.example.test",
+      device_id: deviceKey(joined.sb.home).thumbprint,
+      device_name: "box",
+    });
+    const r = await cli(["uninstall", "--yes", "--purge"], joined.env);
+    assert.equal(r.code, EXIT.error, r.stdout);
+    assert.match(r.stdout, /the data directory is kept: the device is not revoked/);
+    assert.ok(existsSync(join(joined.sb.home, "cloud.json")));
+    assert.ok(existsSync(join(joined.sb.home, "disabled")));
+  });
+});
+
+describe("batolin uninstall: sessions a person opened", () => {
+  // Fails if a seat whose instance local.stop is stopping is named as still claimed, or one it
+  // is not stopping (a session a person opened) is not.
+  it("claimedLeft: those not being stopped", () => {
+    const live = [
+      { line: "default", seat: "orch", session_id: "s1" },
+      { line: "default", seat: "tester", session_id: "s2" },
+      { line: "proj", seat: "orch", session_id: "s3" },
+    ];
+    assert.deepEqual(
+      claimedLeft(live, [{ line: "default", seat: "tester" }]).map((l) => l.session_id),
+      ["s1", "s3"],
+    );
+  });
+});
+
+describe("batolin uninstall: the stop step, with a fake local process", () => {
+  /**
+   * A ctx whose local process answers as given: two seats with live instances on default (one
+   * batolin started, one a person opened), stopping when asked unless `sticks`.
+   */
+  function fake(t: TestContext, o: { sticks?: boolean; propose?: () => never } = {}) {
+    const sb = new Sandbox(t);
+    const asked: { op: string; params: unknown }[] = [];
+    let stopped = false;
+    const client = (line: string) => ({
+      caller: { kind: "operator", line },
+      request: async (op: string, params: unknown = {}) => {
+        asked.push({ op, params });
+        if (op === "line.list") return [{ line: "default" }, { line: "proj" }];
+        if (op === "status.get") {
+          return line === "default"
+            ? [
+                { seat: "me", instance: "1.1", session_id: "s1" },
+                { seat: "bot", instance: "1.2", session_id: "s2" },
+              ]
+            : [{ seat: "src", instance: null, session_id: null }];
+        }
+        if (op === "local.stop") {
+          if (!o.sticks) stopped = true;
+          return { stopping: [{ line: "default", seat: "bot", instance: "1.2" }] };
+        }
+        if (op === "cloud.propose" && o.propose !== undefined) o.propose();
+        return {};
+      },
+      close: () => {},
+    });
+    let result: unknown = null;
+    const stderr: string[] = [];
+    const err = new PassThrough();
+    err.on("data", (d: Buffer) => stderr.push(d.toString()));
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough().resume(),
+      stderr: err,
+      json: true,
+      signal: new AbortController().signal,
+      emit: (r: unknown) => {
+        result = r;
+      },
+      connect: async (c: { line?: string; autospawn?: boolean } = {}) => {
+        if (stopped && c.autospawn === false) throw new LocalUnavailable("gone");
+        return client(c.line ?? "default");
+      },
+    } as unknown as CommandContext;
+    return { sb, ctx, asked, result: () => result as UninstallResult, stderr };
+  }
+
+  // Fails if local.stop is not asked with instances, the session a person opened is not named
+  // as still claimed (or the one batolin stops is), or --json does not give each step.
+  it("instances asked for; still claimed named; --json", async (t) => {
+    const f = fake(t);
+    await uninstallCommand({ stopWaitMs: 1000 }).run(f.ctx, {
+      values: { yes: true },
+      positionals: [],
+    });
+    const stop = f.asked.find((a) => a.op === "local.stop");
+    assert.deepEqual(stop?.params, { instances: true });
+    const r = f.result();
+    assert.deepEqual(r.stop.still_claimed, [{ line: "default", seat: "me", session_id: "s1" }]);
+    assert.deepEqual(r.stop.stopping, [{ line: "default", seat: "bot", instance: "1.2" }]);
+    assert.equal(r.stop.ok, true);
+    assert.deepEqual(r.data_dir, { path: f.sb.home, deleted: false });
+    assert.equal(r.revoke, null);
+  });
+
+  // Fails if, the local process still running after the wait, --purge deletes the data
+  // directory anyway or the command does not fail.
+  it("not stopped: the data directory kept even with --purge", async (t) => {
+    const f = fake(t, { sticks: true });
+    const code = await uninstallCommand({ stopWaitMs: 300 }).run(f.ctx, {
+      values: { yes: true, purge: true },
+      positionals: [],
+    });
+    assert.equal(code, EXIT.error);
+    assert.equal(f.result().stop.ok, false);
+    assert.equal(f.result().data_dir.deleted, false);
+    assert.ok(existsSync(f.sb.home));
+  });
+
+  // Fails if an interruption while submitting the revocation is taken for a failure to submit
+  // (exit 1) rather than going on as an interruption (130).
+  it("interrupted while submitting: an interruption", async (t) => {
+    const f = fake(t, {
+      propose: () => {
+        throw new AbortedError("cloud.propose", null);
+      },
+    });
+    writeCloudFile(f.sb.home, {
+      origin: "https://cloud.example.test",
+      device_id: deviceKey(f.sb.home).thumbprint,
+      device_name: "box",
+    });
+    await assert.rejects(
+      uninstallCommand().run(f.ctx, {
+        values: { yes: true, purge: true },
+        positionals: [],
+      }) as Promise<number>,
+      AbortedError,
+    );
+  });
+
+  // Fails if the instances recorded as not stopped (since the stop) are not read back.
+  it("notStopped: read from the store", (t) => {
+    const sb = new Sandbox(t);
+    const store = Store.open(join(sb.home, "local.db"));
+    const at = (ts: string) => ({
+      ts,
+      type: "degraded" as const,
+      reason: "instance_not_stopped",
+      line: "default",
+      seat: "bot",
+      instance: "1.2",
+    });
+    store.appendEvent(at("2026-01-01T00:00:00.000Z"));
+    store.appendEvent(at("2026-06-01T00:00:00.000Z"));
+    store.close();
+    assert.deepEqual(notStopped(sb.home, "2026-03-01T00:00:00.000Z"), ["default:bot (1.2)"]);
+  });
+});
+
+describe("batolin uninstall: what it says", () => {
+  // Fails if a config.json that cannot be read is skipped without a word, --force does not go
+  // on without the revocation (warning loudly, deleting), or --purge in a terminal is done on
+  // Enter (its default must be no).
+  it("config.json unreadable said; --force; --purge asks with no as the default", async (t) => {
+    const s = await serve(t);
+    writeFileSync(join(s.sb.home, "config.json"), "{ not json");
+    const bad = await cli(["uninstall", "--yes"], s.env);
+    assert.match(bad.stderr, /batolin: warning: .*config\.json/);
+
+    const joined = await serve(t);
+    writeCloudFile(joined.sb.home, {
+      origin: "https://cloud.example.test",
+      device_id: deviceKey(joined.sb.home).thumbprint,
+      device_name: "box",
+    });
+    const forced = await cli(["uninstall", "--yes", "--purge", "--force"], joined.env);
+    assert.equal(forced.code, EXIT.ok, forced.stdout);
+    assert.match(forced.stderr, /WARNING: this device is not revoked/);
+    assert.equal(existsSync(joined.sb.home), false);
+
+    const asked = await serve(t);
+    const stdin = new PassThrough();
+    (stdin as unknown as { isTTY: boolean }).isTTY = true;
+    stdin.end("\n");
+    const out: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const code = await main(["uninstall", "--purge"], {
+      env: asked.env,
+      stdin,
+      stdout,
+      stderr: new PassThrough(),
+    });
+    assert.equal(code, EXIT.ok);
+    assert.match(out.join(""), /nothing done/);
+    assert.ok(existsSync(join(asked.sb.home, "config.json")));
+  });
+});

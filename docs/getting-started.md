@@ -8,7 +8,7 @@ Words used below:
 
 Run the `batolin` commands below in your own terminal, not inside a Claude Code session: some of them are for you only, and batolin refuses them from a session.
 
-## 1. Install and check
+## 1. Install
 
 Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`).
 
@@ -16,44 +16,26 @@ Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`).
 npm install --global @fluxvita/batolin@next
 ```
 
-Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. npm puts `batolin` in its global `bin` directory, which is on your `PATH` when npm's global commands are. Under a Node.js version manager (fnm, nvm), that directory belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `batolin local stop` (the hooks of section 3 need no reinstalling). To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
+Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
-Then:
-
-```sh
-batolin doctor
-```
-
-Installing starts nothing: the local process is not running until a command needs it, and `batolin doctor` is the first here that does. It starts the local process if needed and checks the data directory (`~/.batolin`), the local process, `config.json` and the rules, and the adapters. Expect `built-in adapter: claude-code running` and no `error:` lines; the exit code is 0 when nothing is wrong. Right after the local process starts, the adapter may show `starting` for a few seconds: run `batolin doctor` again.
-
-## 2. Your second Claude account
-
-batolin looks for sessions in your default Claude configuration directory. To have it look in another one as well (a second account), list it in `~/.batolin/config.json`:
-
-```json
-{
-  "version": 1,
-  "adapters": {
-    "claude-code": { "scan": [{ "CLAUDE_CONFIG_DIR": "/home/alice/.claude-work" }] }
-  }
-}
-```
-
-Each entry is one account's environment; `CLAUDE_CONFIG_DIR` is the variable that picks the account.
-
-After changing `config.json`, run `batolin status`: the local process takes the new configuration up at once (otherwise within 60 seconds). `batolin rules check` reports a problem in the file.
-
-## 3. Install batolin's hook in Claude Code
-
-The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. One command installs it for every account batolin looks for sessions in: your default configuration directory, and those `config.json` lists (section 2):
+## 2. `btl start`
 
 ```sh
-batolin hook install
+btl start
 ```
 
-It lists each directory's `settings.json` with what it would do there, then asks once (Enter installs them all); each file is backed up and written on its own, and a directory that is not there yet is skipped (open Claude Code once with that account first). To install into some directories only, name them: `batolin hook install --config-dir /home/alice/.claude-work`, repeated for more. `batolin doctor` warns about any of these directories without the hook. To add it by hand instead, `batolin hook print` prints what to paste. The hook runs the data directory's own entry, `~/.batolin/bin/batolin`, which the local process points at the Node.js and batolin running it each time it starts: changing Node.js versions or upgrading batolin needs no reinstalling of the hook. `batolin doctor` warns if that entry is missing or points at a batolin that is gone, of another version, or in a temporary place. `batolin hook uninstall` takes the hooks out again.
+Installing starts nothing; `btl start` does the rest, and running it again comes to the same (after an upgrade, after adding a Claude account):
 
-## 4. Before the sessions: trust and permissions
+1. It starts batolin's local process, or replaces one of another version.
+2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Type the numbers to change the selection, or the path of an account it did not find, then Enter. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it.
+3. It asks which line this project is on (Enter keeps the current one, `default` the first time), writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`), and makes it the current line: the commands you run without a line act on it.
+4. It checks everything (`btl doctor`) and says what to do next.
+
+Not in a terminal, it asks nothing: `btl start --yes` takes in what it would select, `--account <config directory>` (repeated) names the accounts, `--line <line>` the line.
+
+Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
+
+## 3. Before the sessions: trust and permissions
 
 **Trust.** Claude Code refuses to start a session in a directory nobody has accepted yet, and remembers this per project (a git repository counts as its own project, even inside one you trusted) and per configuration directory. In each directory your sessions will work in, run `claude` once with each account you will use there, and accept the trust prompt.
 
@@ -67,7 +49,7 @@ or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools"
 
 **Background sessions and `PATH`.** Claude Code runs background sessions in a background service, and every background session gets the environment of the command that first started that service, not the environment of the command you start it with. If `batolin` is not on that `PATH`, the hint a session gets at its start names the command by its full path instead (with npm, Node.js followed by batolin's script). To have `batolin` there, stop your background sessions (the service exits once none is left) and start the next one from a terminal where `batolin` is on your `PATH`.
 
-## 5. Open two sessions and name them
+## 4. Open two sessions and name them
 
 In two terminals:
 
@@ -84,11 +66,11 @@ batolin status
 
 lists `orch` and `review` with their state (`idle` while waiting for you).
 
-The hint a session gets at its start cannot know its name yet, so it says: if this session's name has the form `<line>:<seat>`, it is that seat. Once it is taken, it is told which seat it is, at the start of the turn its first message begins (with the hook installed, section 3).
+The hint a session gets at its start cannot know its name yet, so it says: if this session's name has the form `<line>:<seat>`, it is that seat. Once it is taken, it is told which seat it is, at the start of the turn its first message begins (with the hook installed, section 2).
 
-**The line's rules.** The first time a seat appears on a line, batolin writes the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here. Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>`: it writes the default file again.
+**The line's rules.** `btl start` wrote the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here (for a line not set up with `btl start`, batolin writes it the first time a seat appears on it). Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>`: it writes the default file again.
 
-## 6. Hand work over and wait for it
+## 5. Hand work over and wait for it
 
 The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for example:
 
@@ -100,9 +82,9 @@ A message arrives wrapped twice: batolin's own block (with a note that it is not
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
 
-## 7. A seat started by a message
+## 6. A seat started by a message
 
-First trust its working directory, with the account the seat will use (section 4):
+First trust its working directory, with the account the seat will use (section 3):
 
 ```sh
 cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
@@ -139,6 +121,6 @@ If its directory was not trusted, `tester` shows as failed and `batolin doctor` 
 
 - `batolin doctor` first. `built-in adapter: claude-code unavailable` means `claude` is not on the local process's `PATH`; `backoff` means the adapter keeps exiting (its output is in `~/.batolin/adapter-claude-code.log`). `batolin doctor --verbose` also lists what Claude Code's background service carries in its environment.
 - After upgrading Claude Code, if `batolin doctor` warns that `turn` is not available, run `batolin doctor --probe`.
-- A session not listed by `batolin status`: check its name is exactly `default:<seat>`, and that its configuration directory is the default one or listed in `adapters.claude-code.scan`.
+- A session not listed by `batolin status`: check its name is exactly `default:<seat>`, and that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
 - `batolin log --seat <seat>` shows what happened to that seat's messages.
-- To stop everything: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process.
+- To stop the local process for a while: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process. To stop everything, including those sessions, and take the hooks out: `btl uninstall` (`btl start` enables batolin again).
