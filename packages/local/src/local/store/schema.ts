@@ -363,6 +363,20 @@ const CLOUD_LINES_RULES_DRAFT = `
   ALTER TABLE cloud_lines ADD COLUMN draft_pushed TEXT;
 `;
 
+// The run log's instance (4.14 degraded instance_not_stopped: which instance local.stop with
+// instances could not stop).
+const EVENTS_INSTANCE = `
+  ALTER TABLE events ADD COLUMN instance TEXT;
+`;
+
+// The local process's own settings that outlive it, by key (4.13 "当前 line": `current_line`).
+const LOCAL_SETTINGS = `
+  CREATE TABLE local_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT;
+`;
+
 // The names this device registered on the cloud as seats declared in config.json (5.10 "重连之后
 // 的顺序" step 3): only these are unregistered once the declaration is gone, never a seat
 // registered for the moment, which the cache alone cannot tell apart.
@@ -615,6 +629,8 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_OUTBOX,
   CLOUD_INBOX,
   CLOUD_LINES_RULES_DRAFT,
+  LOCAL_SETTINGS,
+  EVENTS_INSTANCE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

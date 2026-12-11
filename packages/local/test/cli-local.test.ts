@@ -93,6 +93,7 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        current_line: "default",
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
         builtin_adapters: [],
@@ -240,7 +241,10 @@ describe("batolin rules explain / rules forget", () => {
     const { env } = await serve(t, { "lines/ops/rules.json": { version: 1, names: ["dev"] } });
     const r = await run(["rules", "explain", "dev", "--line", "ops"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.match(r.stdout, /^Rules for seat dev on line ops:\n- names: this name is allowed/);
+    assert.match(
+      r.stdout,
+      /^line ops\nRules for seat dev on line ops:\n- names: this name is allowed/,
+    );
     assert.equal((await run(["rules", "explain"], env)).code, EXIT.usage);
     assert.equal((await run(["rules", "explain", "Bad Name"], env)).code, EXIT.error);
   });

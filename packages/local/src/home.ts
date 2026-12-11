@@ -379,3 +379,19 @@ function effectiveUid(): number {
   }
   return process.geteuid();
 }
+
+/**
+ * The mark `batolin uninstall` leaves in the data directory (4.13): while it is there nothing
+ * starts the local process by itself (start, uninstall and doctor may), and hooks keep quiet.
+ */
+export const DISABLED_FILE = "disabled";
+
+/** Whether the data directory `home` has the disabled mark. */
+export function isDisabled(home: string): boolean {
+  try {
+    lstatSync(join(home, DISABLED_FILE));
+    return true;
+  } catch {
+    return false;
+  }
+}
