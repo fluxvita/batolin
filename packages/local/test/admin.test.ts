@@ -11,6 +11,7 @@ import { CloudLink, type Link } from "../src/cloud/cloud-link.ts";
 import { SESSION_VARIABLES } from "../src/env.ts";
 import { testHooks, UnsafeHomeError } from "../src/home.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
+import { accountDir } from "../src/local/accounts.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import { acquireLock } from "../src/local/lock.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
@@ -105,7 +106,9 @@ describe("local.status (4.14)", () => {
         adapters: [],
         builtin_adapters: [],
         declared_hosts: [],
-        configured_accounts: [{ host: "claude-code", env: {} }],
+        configured_accounts: [
+          { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
+        ],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",
           name,

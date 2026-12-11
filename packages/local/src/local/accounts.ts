@@ -25,7 +25,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
@@ -51,6 +51,8 @@ export interface AccountsOptions {
   adoption: AdoptionRecord;
   /** The account variables an adapter of `host` declared (4.14 `account_env`), if one did. */
   accountEnv: (host: string) => readonly string[] | undefined;
+  /** Called between reading config.json and checking it again before writing (tests). */
+  beforeWrite?: () => void;
 }
 
 type Env = Record<string, string>;
@@ -64,15 +66,31 @@ function real(path: string): string {
   }
 }
 
+/** A Claude Code account environment completed: without CLAUDE_CONFIG_DIR it is ~/.claude. */
+function completed(host: string, env: Env): Env {
+  const full: Env = { ...env };
+  if (host === "claude-code" && (full["CLAUDE_CONFIG_DIR"] ?? "") === "") {
+    full["CLAUDE_CONFIG_DIR"] = join(homedir(), ".claude");
+  }
+  return full;
+}
+
+/**
+ * An account's configuration directory as the local process sees it (4.14 local.status
+ * `configured_accounts`): its real path, ~/.claude being this process's home directory's; null
+ * for a host whose directory variable batolin does not know.
+ */
+export function accountDir(host: string, env: Env): string | null {
+  if (host !== "claude-code") return null;
+  return real(completed(host, env)["CLAUDE_CONFIG_DIR"] as string);
+}
+
 /**
  * An account environment as compared (4.13: by real path): each variable's value made real; a
  * Claude Code account without CLAUDE_CONFIG_DIR is ~/.claude.
  */
 function key(host: string, env: Env): string {
-  const full: Env = { ...env };
-  if (host === "claude-code" && (full["CLAUDE_CONFIG_DIR"] ?? "") === "") {
-    full["CLAUDE_CONFIG_DIR"] = join(homedir(), ".claude");
-  }
+  const full = completed(host, env);
   return JSON.stringify(
     Object.keys(full)
       .sort()
@@ -130,6 +148,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         throw bad(`the ${host} adapter takes only its account variables here (${vars.join(", ")})`);
       }
       if (typeof v !== "string" || v === "") throw bad(`env.${k} must be a non-empty string`);
+      // Resolved here it would be against the local process's working directory, not the caller's.
+      if (!isAbsolute(v)) throw bad(`env.${k} must be an absolute path`);
     }
     return { host, env: env as Env };
   };
@@ -167,11 +187,17 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
         `${FILE} is not adopted as it is (batolin rules check says why): fix it first; batolin does not change it then`,
       );
     }
-    const settings = view.config.adapters.get(host);
-    const next = change(settings?.scan ?? [], settings?.env ?? {});
-    if (next === null) return { changed: false, backup: null };
     const before = readOwnFile(join(o.home, FILE));
     if (before === null) throw bad(`${FILE} went meanwhile: try again`);
+    // The list changed is the file's as read now, not the adopted one: an entry someone added
+    // since it was adopted is kept.
+    const read = validateConfig(before, FILE).config;
+    if (read === null) {
+      throw bad(`${FILE} is not valid as it is now (batolin rules check says why): fix it first`);
+    }
+    const settings = read.adapters.get(host);
+    const next = change(settings?.scan ?? [], settings?.env ?? {});
+    if (next === null) return { changed: false, backup: null };
     const doc = JSON.parse(before) as Record<string, unknown>;
     const adapters = (doc["adapters"] ?? {}) as Record<string, Record<string, unknown>>;
     const mine = { ...(adapters[host] ?? {}) };
@@ -183,6 +209,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (checked.config === null) {
       throw bad(`the changed ${FILE} would not be valid: ${checked.problems[0]?.message ?? ""}`);
     }
+    o.beforeWrite?.();
     // Changed by someone else since it was read: not written over.
     if (readOwnFile(join(o.home, FILE)) !== before)
       throw bad(`${FILE} changed meanwhile: try again`);

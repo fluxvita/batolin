@@ -1151,6 +1151,16 @@ export function checkCloudRules(
     );
   }
   const rules = validated.rules;
+  // grants and open name collaborators (4.15): each user must be one of the line's collaborators
+  // now (5.10), and the control plane keeps none yet, so no entry can pass.
+  for (const key of ["grants", "open"] as const) {
+    if (rules[key].length > 0) {
+      throw new ControlError(
+        "bad_request",
+        `/${key}/0: the line has no collaborators: ${key} can name none (5.10)`,
+      );
+    }
+  }
   // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
   // supported, so validateRules has refused them already.
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
@@ -1241,11 +1251,28 @@ export function namesLost<T extends { name: string; kind: NameKind; device: stri
  */
 export function rulesFor(
   text: string,
-  to: { owner: boolean; versions: readonly number[] },
+  /** `shared`: the line has collaborators (6.1). */
+  to: { owner: boolean; versions: readonly number[]; shared?: boolean },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
   if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
-  if (!to.versions.includes(Number(doc["version"]))) doc["version"] = 1;
+  // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
+  // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
+  // have them, and every line with collaborators, go out at version 3 as they are; a device that
+  // does not read 3 keeps the rules it had and says so (4.15).
+  const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
+  if (to.shared === true) return { ...doc, version: 3 };
+  if (some("grants") || some("open")) return doc;
+  if (!to.versions.includes(3)) {
+    // Both empty, and no collaborators: the same meaning without them.
+    delete doc["grants"];
+    delete doc["open"];
+  }
+  const version = Number(doc["version"]);
+  if (!to.versions.includes(version)) {
+    // The highest the device reads below it: what is left means the same there.
+    doc["version"] = Math.max(1, ...to.versions.filter((v) => v < version));
+  }
   return doc;
 }
 
