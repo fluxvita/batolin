@@ -68,7 +68,7 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 
 The hint a session gets at its start cannot know its name yet, so it says: if this session's name has the form `<line>:<seat>`, it is that seat. Once it is taken, it is told which seat it is, at the start of the turn its first message begins (with the hook installed, section 2).
 
-**The line's rules.** The first time a seat appears on a line, batolin writes the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here. Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>`: it writes the default file again.
+**The line's rules.** `btl start` wrote the line's rules file with the default rules: `~/.batolin/lines/default/rules.json` here (for a line not set up with `btl start`, batolin writes it the first time a seat appears on it). Open it to see the limits in effect; change it to change them (`batolin rules check` reports a problem). `batolin rules show` prints the rules a line goes by now, with the defaults that only leaving a key out can say explained. To set a line's rules before any session is on it, `batolin line init <line>` writes its default file first. To go back to the defaults, delete the file, then run `batolin rules forget <line>`: it writes the default file again.
 
 ## 5. Hand work over and wait for it
 
@@ -121,6 +121,6 @@ If its directory was not trusted, `tester` shows as failed and `batolin doctor` 
 
 - `batolin doctor` first. `built-in adapter: claude-code unavailable` means `claude` is not on the local process's `PATH`; `backoff` means the adapter keeps exiting (its output is in `~/.batolin/adapter-claude-code.log`). `batolin doctor --verbose` also lists what Claude Code's background service carries in its environment.
 - After upgrading Claude Code, if `batolin doctor` warns that `turn` is not available, run `batolin doctor --probe`.
-- A session not listed by `batolin status`: check its name is exactly `default:<seat>`, and that its configuration directory is the default one or listed in `adapters.claude-code.scan`.
+- A session not listed by `batolin status`: check its name is exactly `default:<seat>`, and that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
 - `batolin log --seat <seat>` shows what happened to that seat's messages.
-- To stop everything: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process.
+- To stop the local process for a while: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process. To stop everything, including those sessions, and take the hooks out: `btl uninstall` (`btl start` enables batolin again).
