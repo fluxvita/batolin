@@ -914,7 +914,7 @@ flowchart LR
 
 | 请求 | 谁能用 | 参数 | 结果 | 见 |
 |---|---|---|---|---|
-| `seat.register` | U、O | `name`；可选 `capabilities` | `seat`、`instance`、`credential` | 4.1、4.2 |
+| `seat.register` | U、O | `name`；可选 `capabilities` | `seat`、`instance`、`credential`。调用方所在的宿主会话已经是另一个席位的实例时（例如这条连接建立时还是未认领的会话，之后被适配器按名字认领了），回 `session_held`：一个会话同一时刻只是一个席位（4.2）；要换席位用改名跟随或 `seat rebind` | 4.1、4.2 |
 | `source.register` | O | `name`（必须在规则里写明） | `credential` | 4.1、4.2 |
 | `seat.report` | S、A | `seq`；`state` 或 `observed`（见下面「状态上报」）；可选 `waiting_for`、`session_id`、`capabilities`；A 另带 `line`、`seat`、`instance` | — | 4.7、4.11 |
 | `seat.leave` | S、A | A 另带 `line`、`seat`、`instance` | — | 4.11 |
@@ -1074,7 +1074,7 @@ flowchart LR
 | `not_registered` | 联网的 line 上事先声明、控制面还没登记的席位发消息（5.0、5.10） |
 | `not_found` | 按 `id` 找的消息不存在或已经过了保留期；或者要找的东西对调用方不可见（例如协作者的设备上 `rules.explain` 问别人的名字，6.2） |
 | `taken` | 名字已经有活着的实例，或这种宿主已经有适配器在线 |
-| `session_held` | 认领的会话已经是另一个席位的实例（4.2：一个会话同一时刻只是一个席位）；适配器照常再试，不当作故障 |
+| `session_held` | 认领的会话已经是另一个席位的实例（4.2：一个会话同一时刻只是一个席位）。`adapter.claim` 回它时，适配器照常再试，不当作故障；`seat.register` 回它时，调用方要换席位，用改名跟随或 `seat rebind` |
 | `name_taken` | 联网的 line 上，名字归另一台设备（5.0）；占用者是同一个用户时 `error` 里另带 `device`（那台设备的名字） |
 | `queue_full` | 收件席位的未送达队列满了（4.10） |
 | `limit_reached` | 本机进程的某项数量上限到了：启动器的并发实例数或单位时间启动次数（4.8），挂起的 `hello` 数（见上面「调用方」）；在设备与云端之间是一条连接上在途的 `msg.send` 超过了 `inflight_sends`（5.10）。`message` 说明是哪一项 |
