@@ -12,7 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { collaboratorOn, stableIdOf, userOfStableId } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import { inviteCodeHash } from "../control/plane.ts";
-import { sameOrigin, send, shown } from "../web/http.ts";
+import { cookieOf, sameOrigin, send, setCookie, shown } from "../web/http.ts";
 import { loggedIn, type Pages, page } from "../web/pages.ts";
 import type { Proposals } from "./proposals.ts";
 
@@ -28,6 +28,10 @@ export interface InvitePagesOptions {
 const NO_REFERRER = { "referrer-policy": "no-referrer", "cache-control": "no-store" };
 
 const INVALID = "<p>This invitation is not valid.</p>";
+
+/** Where an invitation's code waits while its visitor logs in (as long as a login may take). */
+const INVITE_COOKIE = "__Host-batolin-invite";
+const INVITE_COOKIE_S = 10 * 60;
 
 interface Invite {
   id: string;
@@ -47,6 +51,10 @@ export class InvitePages {
   /** Answers the request; false if it is not one of these. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const path = new URL(req.url ?? "/", this.o.origin).pathname;
+    if (path === "/invite") {
+      this.back(req, res);
+      return true;
+    }
     const m = /^\/invite\/([A-Za-z0-9_-]{1,64})(\/accept)?$/.exec(path);
     if (m === null) return false;
     const code = m[1] as string;
@@ -70,8 +78,13 @@ export class InvitePages {
     }
     const v = this.o.pages.visitor(req);
     if (v.kind === "anonymous") {
-      // The login flow keeps where to come back on the cloud's side only.
-      send(res, 303, "", { ...NO_REFERRER, location: `/login?next=/invite/${code}` });
+      // Through the login, the code stays in a cookie of the browser's, never in the login's
+      // stored return address nor in the provider's (5.10): back at /invite, it is taken out.
+      send(res, 303, "", {
+        ...NO_REFERRER,
+        location: "/login?next=/invite",
+        "set-cookie": setCookie(INVITE_COOKIE, code, { maxAge: INVITE_COOKIE_S }),
+      });
       return true;
     }
     if (v.kind === "not_admitted") {
@@ -132,6 +145,24 @@ export class InvitePages {
       send(res, 200, page("Invitation", INVALID), NO_REFERRER);
     }
     return true;
+  }
+
+  /** Back from logging in: to the invitation the cookie holds, the cookie cleared. */
+  private back(req: IncomingMessage, res: ServerResponse): void {
+    const code = cookieOf(req, INVITE_COOKIE);
+    if (code === null) {
+      send(res, 200, page("Invitation", INVALID), NO_REFERRER);
+      return;
+    }
+    if (this.o.pages.visitor(req).kind === "anonymous") {
+      send(res, 303, "", { ...NO_REFERRER, location: "/login?next=/invite" });
+      return;
+    }
+    send(res, 303, "", {
+      ...NO_REFERRER,
+      location: `/invite/${code}`,
+      "set-cookie": setCookie(INVITE_COOKIE, "", { maxAge: 0 }),
+    });
   }
 
   /** The open, unexpired invitation with this code, or null for anything else. */
