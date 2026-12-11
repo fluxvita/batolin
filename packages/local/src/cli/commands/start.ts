@@ -132,7 +132,9 @@ export function expandHome(path: string, home: string): string {
 
 /** What local.status says that step 2 uses. */
 export interface StartStatus {
-  configured_accounts?: { host: string; env: Record<string, string> }[] | null;
+  configured_accounts?:
+    | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+    | null;
   resident_processes?: { host: string; host_env: Record<string, string> | null }[];
 }
 
@@ -159,8 +161,12 @@ export function candidates(
     accounts.push({ host: HOST, config_dir: key, found_by, selected, scan: null, hook: null });
   };
   const configured = (status.configured_accounts ?? []).filter((a) => a.host === HOST);
-  (configured.length > 0 ? configured : [{ host: HOST, env: {} }]).forEach((a, i) => {
-    add(dirOf(a.env), i === 0 ? "default" : "scan", true);
+  // The directories the local process gives (4.14 config_dir: the default account by its home
+  // directory, not this command line's).
+  const listed: { env: Record<string, string>; config_dir?: string | null }[] =
+    configured.length > 0 ? configured : [{ env: {} }];
+  listed.forEach((a, i) => {
+    add(a.config_dir ?? dirOf(a.env), i === 0 ? "default" : "scan", true);
   });
   if (given.length > 0) {
     for (const d of given) add(d, "given", true);
@@ -383,7 +389,9 @@ export function startCommand(deps: StartDeps = {}): Command {
         pid: number;
         version: string;
         current_line?: string;
-        configured_accounts?: { host: string; env: Record<string, string> }[] | null;
+        configured_accounts?:
+          | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+          | null;
         resident_processes?: { host: string; host_env: Record<string, string> | null }[];
       };
       say(

@@ -39,6 +39,13 @@ async function serve(t: TestContext) {
   await local.start(identity(sb.home));
   const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-starthome-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
+  // The in-process local process takes the default account from its own home directory
+  // (4.14 config_dir): the same throwaway one as the command line's here.
+  const before = process.env["HOME"];
+  process.env["HOME"] = home;
+  t.after(() => {
+    process.env["HOME"] = before;
+  });
   mkdirSync(join(home, ".claude", "projects"), { recursive: true });
   // A second account in a usual place (found, not taken in by default) and one elsewhere.
   mkdirSync(join(home, ".claude-accounts", "work", "projects"), { recursive: true });
@@ -303,6 +310,13 @@ describe("batolin start: the accounts listed", () => {
     ]);
     const given = candidates(status, [s.elsewhere], s.home).accounts.map((a) => a.found_by);
     assert.deepEqual(given, ["default", "given"]);
+    // The default account is the local process's (config_dir), not this HOME's.
+    const theirs = candidates(
+      { configured_accounts: [{ host: "claude-code", env: {}, config_dir: s.elsewhere }] },
+      [],
+      s.home,
+    ).accounts[0];
+    assert.deepEqual([theirs?.found_by, theirs?.config_dir], ["default", s.elsewhere]);
     assert.equal(expandHome("~/x", "/h"), "/h/x");
     assert.equal(expandHome("a/~", "/h"), "a/~");
   });
