@@ -1151,6 +1151,16 @@ export function checkCloudRules(
     );
   }
   const rules = validated.rules;
+  // grants and open name collaborators (4.15): each user must be one of the line's collaborators
+  // now (5.10), and the control plane keeps none yet, so no entry can pass.
+  for (const key of ["grants", "open"] as const) {
+    if (rules[key].length > 0) {
+      throw new ControlError(
+        "bad_request",
+        `/${key}/0: the line has no collaborators: ${key} can name none (5.10)`,
+      );
+    }
+  }
   // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
   // supported, so validateRules has refused them already.
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
@@ -1244,8 +1254,19 @@ export function rulesFor(
   to: { owner: boolean; versions: readonly number[] },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
+  // Each key goes where the version that added it is not read: grants and open (3), devices
+  // (2, and only the owner's devices see it). The rules this sends carry none of grants and open
+  // until the control plane keeps collaborators (refused by checkCloudRules till then).
+  if (!to.versions.includes(3)) {
+    delete doc["grants"];
+    delete doc["open"];
+  }
   if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
-  if (!to.versions.includes(Number(doc["version"]))) doc["version"] = 1;
+  const version = Number(doc["version"]);
+  if (!to.versions.includes(version)) {
+    // The highest the device reads below it: what is left means the same there.
+    doc["version"] = Math.max(1, ...to.versions.filter((v) => v < version));
+  }
   return doc;
 }
 

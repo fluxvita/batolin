@@ -6,7 +6,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { ControlError } from "../src/control/errors.ts";
-import { ControlPlane, type DeviceEvent, type ReleasedName } from "../src/control/plane.ts";
+import {
+  ControlPlane,
+  type DeviceEvent,
+  type ReleasedName,
+  rulesFor,
+} from "../src/control/plane.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
@@ -1260,4 +1265,53 @@ it("migrated: each earlier line gets its own rules_version, its version kept", (
     "each has one",
   );
   assert.equal(new Set(versions).size, versions.length, "each its own");
+});
+
+describe("rules version 3 before the control plane keeps collaborators (4.15, 5.10)", () => {
+  // Fails if a line's rules may name collaborators (grants, open) while the control plane keeps
+  // none: no user they name can be a collaborator now (5.10), so none may pass; or version 3
+  // itself, without them, is refused.
+  it("grants and open refused; version 3 without them taken", (t) => {
+    const r = rig(t);
+    const create = (name: string, rules: object) =>
+      code(() => r.cp.createLine("alice", { name, rules: JSON.stringify(rules) }));
+    assert.equal(create("g", { version: 3, grants: [{ user: "github:1" }] }), "bad_request");
+    assert.equal(
+      create("o", {
+        version: 3,
+        open: [{ from: { match: ["orch"] }, to: { user: "github:1", match: ["x-a"] } }],
+      }),
+      "bad_request",
+    );
+    r.cp.createLine("alice", { name: "three", rules: '{"version": 3, "names": ["dev"]}' });
+    assert.ok(r.cp.snapshot("three"));
+  });
+
+  // Fails if a device is given rules at a version it does not read, or with a key that version
+  // does not have: version 3 to a device reading 1 and 2 must come as 2 (devices kept for the
+  // owner), to one reading 1 as 1 without devices; grants and open never reach a device that does
+  // not read 3.
+  it("rulesFor: each device gets the highest version it reads, without what that lacks", () => {
+    const text = JSON.stringify({
+      version: 3,
+      names: ["dev"],
+      devices: [{ device: "D".repeat(43), match: ["dev"] }],
+      grants: [],
+      open: [],
+    });
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1, 2, 3] }), JSON.parse(text));
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1, 2] }), {
+      version: 2,
+      names: ["dev"],
+      devices: [{ device: "D".repeat(43), match: ["dev"] }],
+    });
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1] }), {
+      version: 1,
+      names: ["dev"],
+    });
+    assert.deepEqual(rulesFor(text, { owner: false, versions: [1, 2] }), {
+      version: 2,
+      names: ["dev"],
+    });
+  });
 });
