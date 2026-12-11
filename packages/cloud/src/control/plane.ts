@@ -866,8 +866,15 @@ export class ControlPlane implements ControlView {
       // owner's names by registering.
       const parties = partiesOf(this.db, p.line);
       const nameOf = partyOf(p.name, parties);
-      const deviceOf = collaboratorOn(this.db, p.line, c.user)?.user ?? null;
-      if (nameOf !== deviceOf) {
+      // The device's user: the owner (null), or a collaborator of the line now. Anyone else (a
+      // collaborator removed while still connected, a race with a removal) registers nothing,
+      // whatever keeps their devices off the line elsewhere.
+      const owner = (
+        this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as { owner: string }
+      ).owner;
+      const collaborator = collaboratorOn(this.db, p.line, c.user);
+      const deviceOf = collaborator?.user ?? null;
+      if ((c.user !== owner && collaborator === null) || nameOf !== deviceOf) {
         throw new ControlError("not_allowed", `${p.name} cannot be registered from this device`);
       }
       registrable(rules, c.device, p, parties);
@@ -957,16 +964,8 @@ export class ControlPlane implements ControlView {
       // exists. A name in this user's own range is theirs, registered or not.
       const sys = parseSubject(p.subject);
       if (sys.ok && sys.value.kind === "sys_seat") {
-        const watched = sys.value.seat;
-        const me = stableIdOf(this.db, c.user);
-        const owner = (
-          this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
-            owner: string;
-          }
-        ).owner;
-        const theirs = partyOf(watched, parties);
-        const own = c.user === owner ? theirs === null : theirs === me;
-        if (!own && !this.seesSeat(c.user, p.line, watched)) {
+        // By the name's range, registered or not: one may follow a seat before it is there.
+        if (!this.seesName(c.user, p.line, sys.value.seat)) {
           throw new ControlError("not_allowed", `${p.subject} is not one this seat may follow`);
         }
       }
@@ -1350,18 +1349,31 @@ export class ControlPlane implements ControlView {
       );
   }
 
-  /** Whether `user` sees the seat `seat` of `line` now (registered, and seen by 6.2). */
-  private seesSeat(user: string, line: string, seat: string): boolean {
-    const r = this.db
-      .prepare(
-        `SELECT d.user AS holder, l.owner FROM names n JOIN devices d ON d.id = n.device
-         JOIN lines l ON l.name = n.line WHERE n.line = ? AND n.name = ? AND n.kind = 'seat'`,
-      )
-      .get(line, seat) as { holder: string; owner: string } | undefined;
-    if (r === undefined) return false;
-    const stable = memoStable(this.db);
+  /**
+   * Whether `user` sees the name `name` of `line` (6.2), registered or not: by whose range it is
+   * in (a collaborator's prefix, else the owner's), as registration keeps them.
+   */
+  private seesName(user: string, line: string, name: string): boolean {
+    const owner = (
+      this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+    ).owner;
     const rules = this.rulesOf(line).rules;
-    return this.seer(user, r.owner, rules, stable)(seat, stable(r.holder));
+    const stable = memoStable(this.db);
+    const whose = partyOf(name, partiesOf(this.db, line)) ?? stable(owner);
+    return this.seer(user, owner, rules, stable)(name, whose);
+  }
+
+  /**
+   * Whether `user` sees the seat `seat` of `line` now: in their view and registered. Both looked
+   * at every time, in that order, so that how long it takes does not tell one from the other.
+   */
+  private seesSeat(user: string, line: string, seat: string): boolean {
+    const seen = this.seesName(user, line, seat);
+    const registered =
+      this.db
+        .prepare("SELECT 1 FROM names WHERE line = ? AND name = ? AND kind = 'seat'")
+        .get(line, seat) !== undefined;
+    return seen && registered;
   }
 
   /**

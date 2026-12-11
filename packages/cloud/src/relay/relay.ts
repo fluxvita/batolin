@@ -948,11 +948,6 @@ export class Relay {
 }
 
 /**
- * The envelope a device sent, checked (5.10): `line`, `ts`, `from`, `origin`, the fields of
- * 4.14 (`messageFields`), `sig`. Not `$sys.` subjects, not `system`, `origin` matching
- * `from.kind`. `redelivered` is the relay's own (5.4) and not taken; unknown keys are dropped.
- */
-/**
  * Whether a message from the name `from` may reach the seat `to` (6.2): both the same user's, or
  * an `open` entry from `from`'s user and name to `to`'s. The delivery mode's cap is the
  * recipient device's to apply.
@@ -963,6 +958,11 @@ function reachable(rules: Rules, parties: Parties, from: string, to: string): bo
   return a === b || openedFor(rules, { user: a, name: from }, { user: b, name: to }) !== null;
 }
 
+/**
+ * The envelope a device sent, checked (5.10): `line`, `ts`, `from`, `origin`, the fields of
+ * 4.14 (`messageFields`), `sig`. Not `$sys.` subjects, not `system`, `origin` matching
+ * `from.kind`. `redelivered` is the relay's own (5.4) and not taken; unknown keys are dropped.
+ */
 function envelopeOf(p: Record<string, unknown>): Envelope {
   try {
     return parseEnvelope(p);

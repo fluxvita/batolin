@@ -40,6 +40,17 @@ const fromBob = { from: { kind: "seat", name: "bobs", instance: "1.1" } };
 const to = (r: Rig, device: string) =>
   r.items(device).map((i) => (i as unknown as DeliverPayload).to);
 
+/** The ControlError's message `f` throws. */
+const message = (f: () => unknown) => {
+  try {
+    f();
+  } catch (err) {
+    if (err instanceof ControlError) return err.message;
+    throw err;
+  }
+  assert.fail("no error");
+};
+
 const code = (f: () => unknown) => {
   try {
     f();
@@ -147,6 +158,11 @@ describe("seeing another user's seats (6.2)", () => {
       code(() => r.cp.statusGet(B1, { line: "team", seat: "nobody" })),
       "not_found",
     );
+    // Said alike, but for the name asked about.
+    assert.equal(
+      message(() => r.cp.statusGet(B1, { line: "team", seat: "dev" })).replace("dev", "X"),
+      message(() => r.cp.statusGet(B1, { line: "team", seat: "nobody" })).replace("nobody", "X"),
+    );
     setRules(r, { version: 3, grants: [BOB], open: OPEN });
     assert.equal(r.cp.statusGet(B1, { line: "team", seat: "dev" }).state, "unknown");
     assert.equal(
@@ -172,7 +188,7 @@ describe("seeing another user's seats (6.2)", () => {
 
   // Fails if a collaborator subscribes to the state of a seat they do not see (not telling
   // whether it exists), or cannot to one they see or to a name in their own range, registered
-  // or not; or if the owner cannot to any.
+  // or not (one may follow a seat before it is registered); or if the owner cannot to any.
   it("sub.add $sys.seat.<x>: seats the user sees, and their own names", (t) => {
     const r = rig(t);
     setRules(r, {
@@ -185,11 +201,35 @@ describe("seeing another user's seats (6.2)", () => {
     assert.equal(add(B1, "bobs", "$sys.seat.nobody"), "not_allowed");
     r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "$sys.seat.bobs-2" });
     r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "$sys.seat.bobs" });
+    r.cp.subAdd(A1, { line: "team", seat: "dev", subject: "$sys.seat.bobs-9" });
+    assert.equal(add(B1, "bobs", "$sys.seat.dex"), "not_allowed");
     setRules(r, {
       version: 3,
       grants: [{ ...BOB, subscribe: { allow: ["$sys.seat.*"] } }],
-      open: OPEN,
+      open: [...OPEN, { from: { user: "corp:bob", match: ["bobs"] }, to: { match: ["dex"] } }],
     });
     r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "$sys.seat.dev" });
+    // Opened and not registered yet: followed ahead of it.
+    r.cp.subAdd(B1, { line: "team", seat: "bobs", subject: "$sys.seat.dex" });
+  });
+});
+
+describe("name.register: only the owner's and collaborators' devices (5.10)", () => {
+  // Fails if a device on the line whose user is neither the owner nor a collaborator now (one
+  // put there past device.lines, or a collaborator removed while still connected) registers a
+  // name, any name: as the owner's, outside every prefix, or within their former prefix.
+  it("anyone else registers nothing, told as any refusal", (t) => {
+    const r = rig(t);
+    r.cp.addUser("carol");
+    r.cp.addDevice({ id: "c1", user: "carol", name: "carols" });
+    r.control().prepare("INSERT INTO device_lines (device, line) VALUES ('c1', 'team')").run();
+    const C1 = { device: "c1", user: "carol", rulesVersions: [1, 2, 3] };
+    const reg = (c: typeof C1, name: string) =>
+      code(() => r.cp.nameRegister(c, { line: "team", kind: "seat", name }));
+    assert.equal(reg(C1, "carol-dev"), "not_allowed");
+    // bob off the list, his device still on the line.
+    r.control().prepare("DELETE FROM collaborators WHERE user_id = 'bob'").run();
+    assert.equal(reg({ ...B1, rulesVersions: [1, 2, 3] }, "bobs-2"), "not_allowed");
+    assert.equal(reg({ ...B1, rulesVersions: [1, 2, 3] }, "elsewhere"), "not_allowed");
   });
 });
