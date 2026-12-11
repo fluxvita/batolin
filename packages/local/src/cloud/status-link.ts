@@ -306,6 +306,7 @@ export function remoteObject(
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
     same_name: [],
+    name_mismatch: null,
     launcher: null,
     open: null,
   };

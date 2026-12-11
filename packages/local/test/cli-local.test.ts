@@ -4,14 +4,7 @@
 // output, and the exit codes of 4.13.
 
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -19,9 +12,17 @@ import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { SESSION_VARIABLES } from "../src/env.ts";
+import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
-import { assertNotRoot, identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  removeTree,
+  Sandbox,
+  writeFileSync,
+} from "./helpers.ts";
 
 assertNotRoot();
 
@@ -40,7 +41,7 @@ async function run(argv: string[], env: NodeJS.ProcessEnv) {
 /** A local process over `files`, wired as runLocalProcess wires it; env reaches only it. */
 async function serve(t: TestContext, files: Record<string, unknown> = {}) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   for (const [path, doc] of Object.entries(files)) {
     writeFileSync(join(sb.home, path), typeof doc === "string" ? doc : JSON.stringify(doc), {
       mode: 0o600,
@@ -93,11 +94,14 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        current_line: "default",
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
         builtin_adapters: [],
         declared_hosts: [],
-        configured_accounts: [{ host: "claude-code", env: {} }],
+        configured_accounts: [
+          { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
+        ],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",
           name,
@@ -194,7 +198,7 @@ describe("batolin rules check", () => {
   // the path otherwise), the count line is wrong, or --json differs from rules.check's result.
   it("lists each problem of the rules files and config.json", async (t) => {
     const { env } = await serve(t, {
-      "rules/default.json": { version: 1, nope: 1 },
+      "lines/default/rules.json": { version: 1, nope: 1 },
       "config.json": '{"version": 1,\n "seats": [}',
     });
     const r = await run(["rules", "check"], env);
@@ -205,7 +209,7 @@ describe("batolin rules check", () => {
       r.stdout,
     );
     assert.ok(
-      lines.some((l) => l.startsWith("rules/default.json: error: /nope: ")),
+      lines.some((l) => l.startsWith("lines/default/rules.json: error: /nope: ")),
       r.stdout,
     );
     assert.match(lines.at(-1) ?? "", /^\d+ errors?, \d+ warnings?$/);
@@ -216,7 +220,7 @@ describe("batolin rules check", () => {
 
   // Fails if warnings alone make rules check exit nonzero.
   it("warnings only: exit 0", async (t) => {
-    const { env } = await serve(t, { "rules/Not A Line.json": { version: 1 } });
+    const { env } = await serve(t, { "lines/Not A Line/rules.json": { version: 1 } });
     const r = await run(["rules", "check"], env);
     assert.equal(r.code, EXIT.ok, r.stdout);
     assert.match(r.stdout, /: warning: /);
@@ -224,7 +228,7 @@ describe("batolin rules check", () => {
   });
 
   it("valid files: ok", async (t) => {
-    const { env } = await serve(t, { "rules/default.json": { version: 1 } });
+    const { env } = await serve(t, { "lines/default/rules.json": { version: 1 } });
     const r = await run(["rules", "check"], env);
     assert.deepEqual(
       [r.code, r.stdout],
@@ -237,10 +241,13 @@ describe("batolin rules explain / rules forget", () => {
   // Fails if the explanation is not printed, the line is not passed, or a missing argument is
   // not a usage error.
   it("explain prints the explanation for the seat, on --line", async (t) => {
-    const { env } = await serve(t, { "rules/ops.json": { version: 1, names: ["dev"] } });
+    const { env } = await serve(t, { "lines/ops/rules.json": { version: 1, names: ["dev"] } });
     const r = await run(["rules", "explain", "dev", "--line", "ops"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.match(r.stdout, /^Rules for seat dev on line ops:\n- names: this name is allowed/);
+    assert.match(
+      r.stdout,
+      /^line ops\nRules for seat dev on line ops:\n- names: this name is allowed/,
+    );
     assert.equal((await run(["rules", "explain"], env)).code, EXIT.usage);
     assert.equal((await run(["rules", "explain", "Bad Name"], env)).code, EXIT.error);
   });
@@ -248,7 +255,10 @@ describe("batolin rules explain / rules forget", () => {
   it("forget says what it forgot", async (t) => {
     const { env } = await serve(t);
     const r = await run(["rules", "forget", "ops"], env);
-    assert.deepEqual([r.code, r.stdout], [EXIT.ok, "forgot that rules/ops.json was adopted\n"]);
+    assert.deepEqual(
+      [r.code, r.stdout],
+      [EXIT.ok, "forgot that lines/ops/rules.json was adopted\n"],
+    );
   });
 });
 
@@ -293,19 +303,20 @@ describe("batolin seat unregister", () => {
 describe("batolin doctor", () => {
   // Fails if a part is missing from the report, or --json is not {local, rules}.
   it("reports the data directory, the local process, and the files", async (t) => {
-    const { sb, env } = await serve(t, { "rules/default.json": { version: 1, nope: 1 } });
+    const { sb, env } = await serve(t, { "lines/default/rules.json": { version: 1, nope: 1 } });
     const r = await run(["doctor"], env);
     assert.equal(r.code, EXIT.problems, r.stderr);
     assert.match(r.stdout, new RegExp(`^data directory: ${sb.home} \\(checks passed\\)\n`));
     assert.match(r.stdout, new RegExp(`\nlocal process: pid ${process.pid}, version `));
     assert.match(
       r.stdout,
-      /\nrules and config\.json: problems\n {2}rules\/default\.json: error: \/nope: /,
+      /\nrules and config\.json: problems\n {2}lines\/default\/rules\.json: error: \/nope: /,
     );
     const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json).sort(), [
       "builtin_adapters",
       "cloud",
+      "command_line",
       "device_key",
       "local",
       "rules",
@@ -328,7 +339,7 @@ describe("batolin doctor", () => {
 
   // Fails if doctor exits nonzero with nothing wrong.
   it("nothing wrong: exit 0", async (t) => {
-    const { env } = await serve(t, { "rules/default.json": { version: 1 } });
+    const { env } = await serve(t, { "lines/default/rules.json": { version: 1 } });
     const r = await run(["doctor"], env);
     assert.equal(r.code, EXIT.ok, r.stdout);
     assert.match(r.stdout, /\nrules and config\.json: ok\n/);

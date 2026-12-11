@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { CloudNames } from "../src/cloud/names.ts";
 import { CloudSubs } from "../src/cloud/subscriptions.ts";
 import type { CachedSubscription } from "../src/local/store/cloud-lines.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -18,6 +19,7 @@ async function joined(
   answer: (op: string, p: Record<string, unknown>) => Record<string, unknown>,
   subscriptions: CachedSubscription[] = [],
   rules: Record<string, unknown> = { version: 1, sources: GH },
+  o: { cloudNames?: boolean } = {},
 ) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let store: Store | null = null;
@@ -40,7 +42,15 @@ async function joined(
     },
     log: () => {},
   });
-  const w = await world(t, rules, { cloudSubs: subs });
+  const names = new CloudNames({
+    lines: lines as never,
+    deviceId: () => ME,
+    request: async () => OK,
+  });
+  const w = await world(t, rules, {
+    cloudSubs: subs,
+    ...(o.cloudNames === true ? { cloudNames: names } : {}),
+  });
   store = w.store;
   w.store.cloudLines.setJoined(["default"]);
   w.store.cloudLines.put({
@@ -205,5 +215,55 @@ describe("subscriptions on a line on the cloud", () => {
     const op = await w.open();
     ok(await op.request("seat.unregister", { seat: "dev" }));
     assert.deepEqual(w.store.cloudLines.queued(), []);
+  });
+});
+
+describe("subscriptions a rule change on the cloud removed (5.10 line.rules)", () => {
+  // Fails if a seat of this device whose dynamic subscription a pull no longer has, and the new
+  // rules no longer allow, is not told (subscription_removed); or one is told whose subscription
+  // went by its own sub.remove (still allowed), or that is another device's seat.
+  it("told when the new rules no longer allow it; not for an unsubscribe or another device", async (t) => {
+    const sub = (seat: string, subject: string): CachedSubscription => ({
+      seat,
+      subject,
+      fallback: false,
+      static: false,
+    });
+    const { w } = await joined(
+      t,
+      () => OK,
+      [
+        sub("dev", "t.x.a"),
+        sub("dev", "t.y.b"),
+        sub("w-9", "t.x.c"),
+        // From the rules (static): the control plane's to keep, never a dynamic one removed.
+        { ...sub("dev", "t.x.s"), static: true },
+      ],
+      { version: 1 },
+      { cloudNames: true },
+    );
+    const tightened = {
+      version: 1,
+      seats: [{ match: ["dev", "w-9"], subscribe: { deny: ["t.x.>"] } }],
+    };
+    w.store.cloudLines.put({
+      line: "default",
+      version: 2,
+      retention_days: 14,
+      rulesText: JSON.stringify(tightened),
+      rulesProblem: null,
+      names: [
+        { kind: "seat", name: "dev", device: ME, holder: 1 },
+        { kind: "seat", name: "w-9", device: "B".repeat(43), holder: 1 },
+      ],
+      subscriptions: [],
+    });
+    const bodies = w.store.messaging
+      .deliveriesIn("default", ["queued"])
+      .filter((d) => d.subject.startsWith("$sys.notice."))
+      .map((d) => `${d.seat}: ${w.store.getMessage(d.messageId)?.body ?? ""}`);
+    assert.deepEqual(bodies, [
+      "dev: the rules no longer allow seat dev to subscribe to t.x.a; the subscription was removed\n",
+    ]);
   });
 });

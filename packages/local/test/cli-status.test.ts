@@ -4,7 +4,7 @@
 // the changes here; a source is connected while a connection uses its credential.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -13,7 +13,14 @@ import { followPrinter, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 import { GH, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -67,7 +74,7 @@ describe("batolin status", () => {
     assert.equal(all.code, EXIT.ok, all.stderr);
     assert.match(
       all.stdout,
-      /^SEAT +KIND +STATE +SINCE +INSTANCE +UNDELIVERED +USAGE +SAME +NOTE\n/,
+      /^line default\nSEAT +KIND +STATE +SINCE +INSTANCE +UNDELIVERED +USAGE +SAME +NOTE\n/,
     );
     assert.match(all.stdout, /\nbot +seat +idle +\S+ +1\.\d+ +0 +- +-/);
     assert.match(all.stdout, /\ngh +source +connected +\S+ +- +- +- +-/);
@@ -90,7 +97,7 @@ describe("batolin status", () => {
     const other = await cli(["status", "ops"], env);
     assert.deepEqual(
       [other.code, other.stdout],
-      [EXIT.ok, "no seats or sources\n"],
+      [EXIT.ok, "line ops\nno seats or sources\n"],
       "an operator may look",
     );
     const credential = w.store.identities.issueCredential("seat", "default", "bot").credential;
@@ -158,7 +165,8 @@ describe("batolin seat show", () => {
     const { env } = await setup(t);
     const seat = await cli(["seat", "show", "bot"], env);
     assert.equal(seat.code, EXIT.ok, seat.stderr);
-    const lines = seat.stdout.trimEnd().split("\n");
+    const [head, ...lines] = seat.stdout.trimEnd().split("\n");
+    assert.equal(head, "line default");
     assert.deepEqual(
       lines.map((l) => l.split(":")[0]),
       [
@@ -175,6 +183,7 @@ describe("batolin seat show", () => {
         "usage",
         "waiting for",
         "same-name sessions",
+        "session name",
         "launcher",
         "open",
       ],
@@ -191,12 +200,13 @@ describe("batolin seat show", () => {
       source.stdout
         .trimEnd()
         .split("\n")
+        .slice(1)
         .map((l) => l.split(":")[0]),
       ["source", "line", "state", "usage"],
     );
     assert.match(
       source.stdout,
-      /^source: gh\nline: default\nstate: connected \(since \S+\)\nusage: none\n$/,
+      /^line default\nsource: gh\nline: default\nstate: connected \(since \S+\)\nusage: none\n$/,
     );
     const json = JSON.parse((await cli(["seat", "show", "gh", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json[0]).sort(), ["line", "seat", "since", "state", "usage"]);
@@ -209,7 +219,7 @@ describe("the launcher's account", () => {
   // and in seat show, with its parameters.
   it("is shown with its parameters in status and seat show", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     const seat = {
       line: "default",
       name: "dev",

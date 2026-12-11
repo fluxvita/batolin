@@ -8,14 +8,11 @@ import { realpathSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  HOST as CLAUDE_CODE,
-  SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
-} from "../adapters/claude-code/declaration.ts";
-import { AbortedError, Client, LocalUnavailable, RequestError } from "../client.ts";
+import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } from "../client.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
+import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
 import { capSet } from "./commands/cap.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
@@ -23,8 +20,8 @@ import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
 import { guide } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
-import { hookInstall, hookPrint } from "./commands/hook-setup.ts";
-import { lineLs } from "./commands/line.ts";
+import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
+import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -32,18 +29,33 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
-import { rulesCheck, rulesExplain, rulesForget } from "./commands/rules.ts";
+import {
+  rulesCheck,
+  rulesExplain,
+  rulesForget,
+  rulesPull,
+  rulesPush,
+  rulesShow,
+} from "./commands/rules.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
+import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
+import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
+import { sessionHint } from "./session-env.ts";
+
+export { sessionHint };
 
 /** Every command. A new command adds its module here. */
 export const COMMANDS: readonly Command[] = [
+  accountAdd,
+  accountLs,
+  accountRm,
   capSet,
   deviceJoin,
   deviceResetKey,
@@ -54,7 +66,10 @@ export const COMMANDS: readonly Command[] = [
   hookClaudeCode,
   hookInstall,
   hookPrint,
+  hookUninstall,
+  lineInit,
   lineLs,
+  lineUse,
   localStatus,
   localStop,
   log,
@@ -66,6 +81,9 @@ export const COMMANDS: readonly Command[] = [
   rulesCheck,
   rulesExplain,
   rulesForget,
+  rulesPull,
+  rulesPush,
+  rulesShow,
   seatClear,
   seatRebind,
   seatRegister,
@@ -74,20 +92,13 @@ export const COMMANDS: readonly Command[] = [
   seatStart,
   seatStop,
   send,
+  start,
   status,
+  uninstall,
   subAdd,
   subLs,
   subRm,
   wait,
-];
-
-/**
- * The session variables of the adapters batolin ships (4.14 `session_env`), for the session
- * hint. An external adapter's variables are not known before connecting, so a session of a
- * host only an external adapter serves is identified by its process tree alone.
- */
-const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
-  { host: CLAUDE_CODE, env: CLAUDE_CODE_SESSION_ENV },
 ];
 
 export interface Io {
@@ -101,6 +112,8 @@ export interface Io {
 interface Globals {
   json: boolean;
   help: boolean;
+  /** --version: the command line's own version, nothing else (4.13). */
+  version: boolean;
   line?: string;
   rest: string[];
 }
@@ -148,6 +161,11 @@ export async function main(
     err(`batolin: usage: ${(e as Error).message}`);
     return EXIT.usage;
   }
+  // The command line's own version (4.13): before anything else, never reaching the local process.
+  if (globals.version) {
+    out(globals.json ? JSON.stringify({ version: VERSION }) : `batolin ${VERSION}`);
+    return EXIT.ok;
+  }
   const words = globals.rest;
   if (words.length === 0 || (words[0] === "help" && words.length === 1)) {
     out(help(commands));
@@ -184,6 +202,7 @@ export async function main(
     stderr: io.stderr,
     signal,
     json: globals.json,
+    ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
       const line = options.line ?? globals.line;
@@ -192,6 +211,7 @@ export async function main(
         client: { kind: "cli", version: VERSION },
         env: io.env,
         autospawn: options.autospawn ?? true,
+        ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
         ...(credential === undefined || credential === "" ? {} : { credential }),
@@ -269,6 +289,17 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     else err(`batolin: ${e.code}: ${e.message}`);
     return e.code === "timeout" ? EXIT.timeout : EXIT.error;
   }
+  if (e instanceof DisabledError) {
+    // 4.13 uninstall: a session is told only that batolin is disabled; a person also how to
+    // enable it again (a session is not advised to start things, as 4.14 "适配器").
+    const message =
+      sessionHint(io.env) === null
+        ? "batolin is disabled (batolin uninstall left it so): run batolin start to enable it again"
+        : "batolin is disabled";
+    if (json) asJson("unreachable", message);
+    else err(`batolin: unreachable: ${message}`);
+    return EXIT.unreachable;
+  }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
     if (json) asJson("unreachable", e.message);
     else err(`batolin: unreachable: ${e.message}`);
@@ -284,10 +315,10 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
 
 /**
  * Takes the global flags out of `argv`, wherever they are before `--`: `--json`, `--help` (or
- * `-h`), `--line <line>` (or `--line=<line>`). The rest keeps its order.
+ * `-h`), `--version`, `--line <line>` (or `--line=<line>`). The rest keeps its order.
  */
 function takeGlobals(argv: readonly string[]): Globals {
-  const g: Globals = { json: false, help: false, rest: [] };
+  const g: Globals = { json: false, help: false, version: false, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
     if (a === "--") {
@@ -296,6 +327,7 @@ function takeGlobals(argv: readonly string[]): Globals {
     }
     if (a === "--json") g.json = true;
     else if (a === "--help" || a === "-h") g.help = true;
+    else if (a === "--version") g.version = true;
     else if (a === "--line") {
       const v = argv[i + 1];
       if (v === undefined || v.startsWith("-")) throw new Error("--line needs a line name");
@@ -337,7 +369,7 @@ function help(commands: readonly Command[]): string {
       .map((c) => `  ${c.name.padEnd(width)}  ${c.summary}`),
     `  ${"help".padEnd(width)}  show the commands, or one command's usage`,
     "",
-    "global options: --json (output the results as they are), --line <line>, --help",
+    "global options: --json (output the results as they are), --line <line>, --help, --version",
     "exit codes: 0 ok, 1 the local process replied with an error, 2 usage,",
     "            3 timed out, 4 the local process cannot be reached,",
     "            5 a check found errors (rules check, doctor)",
@@ -347,17 +379,6 @@ function help(commands: readonly Command[]): string {
 
 function commandHelp(command: Command): string {
   return `usage: ${command.usage}\n\n${command.summary}`;
-}
-
-/** The session hint from the built-in adapters' session variables: the first one set. */
-export function sessionHint(env: NodeJS.ProcessEnv): { host: string; session_id: string } | null {
-  for (const { host, env: names } of BUILT_IN_SESSION_ENV) {
-    for (const name of names) {
-      const value = env[name];
-      if (value !== undefined && value !== "") return { host, session_id: value };
-    }
-  }
-  return null;
 }
 
 function isThisFile(path: string): boolean {

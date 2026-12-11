@@ -1,7 +1,11 @@
-// `batolin rules check`, `rules explain <seat>`, `rules forget <line>` (4.13; 4.14 rules.*).
+// `batolin rules check`, `rules explain <seat>`, `rules forget <line>`, and on a line on the
+// cloud `rules pull <line>` and `rules push <line>` (4.13; 4.14 rules.*).
 
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { RequestError } from "../../client.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import { onLine } from "../text.ts";
 
 export interface CheckResult {
   ok: boolean;
@@ -55,7 +59,7 @@ export const rulesExplain: Command = {
     const seat = one(positionals, "seat");
     const client = await ctx.connect();
     const r = (await client.request("rules.explain", { seat })) as { text: string };
-    ctx.emit(r, () => r.text);
+    ctx.emit(r, () => onLine(client, r.text));
     return EXIT.ok;
   },
 };
@@ -68,7 +72,158 @@ export const rulesForget: Command = {
     const line = one(positionals, "line");
     const client = await ctx.connect();
     const r = await client.request("rules.forget", { line });
-    ctx.emit(r, () => `forgot that rules/${line}.json was adopted`);
+    ctx.emit(r, () => `forgot that lines/${line}/rules.json was adopted`);
+    return EXIT.ok;
+  },
+};
+
+export const rulesPull: Command = {
+  name: "rules pull",
+  summary: "on a line on the cloud: write the cloud's current rules into the draft",
+  usage: "batolin rules pull <line>",
+  async run(ctx, { positionals }) {
+    const line = one(positionals, "line");
+    const client = await ctx.connect();
+    const r = (await client.request("rules.pull", { line }, { signal: ctx.signal })) as {
+      rules_version: string;
+      backup: string | null;
+    };
+    ctx.emit(r, () =>
+      [
+        `wrote the cloud's rules of ${line} into lines/${line}/rules.json (rules version ${r.rules_version})`,
+        ...(r.backup === null
+          ? []
+          : [`the draft there before is in ${r.backup} (an earlier one there is replaced)`]),
+      ].join("\n"),
+    );
+    return EXIT.ok;
+  },
+};
+
+/** `rules push`, its wait replaceable by tests. */
+export function rulesPushCommand(deps: WaitDeps = {}): Command {
+  return {
+    name: "rules push",
+    summary: "on a line on the cloud: submit the draft as a rule change, and wait for it",
+    usage: "batolin rules push <line> [--timeout <seconds>]",
+    options: { timeout: { type: "string" } },
+    async run(ctx, { values, positionals }) {
+      const line = one(positionals, "line");
+      // 0, the default: until it is decided (the proposal expires by itself in 15 minutes).
+      const timeoutS = values["timeout"] === undefined ? 0 : Number(values["timeout"]);
+      if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
+        throw new UsageError("--timeout is whole seconds");
+      }
+      const client = await ctx.connect();
+      let submitted: { proposal_id: string; confirm_url: string };
+      try {
+        submitted = (await client.request("rules.push", { line }, { signal: ctx.signal })) as {
+          proposal_id: string;
+          confirm_url: string;
+        };
+      } catch (err) {
+        showProblems(ctx, err);
+        throw err;
+      }
+      if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+        throw new RequestError({
+          code: "internal",
+          message: "the local process's answer to rules.push cannot be shown",
+        });
+      }
+      ctx.emit({ state: "pending", ...submitted }, () =>
+        [
+          `To change the rules of ${line}, confirm at:`,
+          `  ${submitted.confirm_url}`,
+          "Waiting for the confirmation… (the rules in effect stay until then)",
+        ].join("\n"),
+      );
+      await waitForProposal(
+        ctx,
+        client,
+        submitted.proposal_id,
+        {
+          what: "the rule change",
+          unchanged: "the rules in effect stay",
+          ms: timeoutS * 1000,
+          timeoutMessage:
+            "the rule change is not confirmed yet; the rules in effect stay (the proposal can " +
+            "still be confirmed: once it is, the draft can be changed again without a pull)",
+        },
+        deps,
+      );
+      ctx.emit(
+        { state: "confirmed", proposal_id: submitted.proposal_id },
+        () => `the rules of ${line} are changed (confirmed); they take effect here once pulled`,
+      );
+      return EXIT.ok;
+    },
+  };
+}
+
+export const rulesPush: Command = rulesPushCommand();
+
+/** A draft refused for its problems (bad_request with `problems`): shown as rules check does. */
+function showProblems(ctx: CommandContext, err: unknown): void {
+  if (ctx.json || !(err instanceof RequestError) || !Array.isArray(err.details["problems"])) return;
+  const problems = err.details["problems"] as CheckResult["problems"];
+  ctx.stderr.write(`${formatProblems({ ok: false, problems })}\n`);
+}
+
+/**
+ * What a default that only leaving the key out can say means (4.15 "不写时"), for rules show. Said
+ * as "not set": a key written empty ("seats": []) means the same as one left out.
+ */
+const ABSENT_MEANS: Record<string, string> = {
+  "/names": "names is not set: any seat name may register or be claimed",
+  "/sources": "sources is not set: no source may publish",
+  "/star": "star is not set: no hub",
+  "/seats":
+    "seats is not set: every seat may publish to seat.* and t.> and subscribe to t.> and $sys.seat.*",
+  "/subscriptions": "subscriptions is not set: no static subscriptions",
+  "/manage": "manage is not set: no seat manages others",
+  "/devices": "devices is not set: no name is bound to a device",
+};
+
+export const rulesShow: Command = {
+  name: "rules show",
+  summary: "show the rules a line goes by now, its defaults filled in and explained",
+  usage: "batolin rules show [<line>]",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 1) throw new UsageError("takes at most one line");
+    const line = positionals[0];
+    const client = await ctx.connect(line === undefined ? {} : { line });
+    const r = (await client.request("rules.show", line === undefined ? {} : { line }, {
+      signal: ctx.signal,
+    })) as {
+      line: string;
+      source: string;
+      rules: Record<string, unknown> | null;
+      defaulted: { path: string; written: boolean }[];
+    };
+    ctx.emit(r, () => {
+      if (r.rules === null) {
+        return `line ${r.line} has no valid rules: everything on it is refused (see batolin rules check)`;
+      }
+      const from =
+        r.source === "cloud"
+          ? "the cloud's rules"
+          : r.source === "view"
+            ? "the view of the cloud's rules you get as a collaborator (the rest is not visible to you)"
+            : r.source === "stale"
+              ? "the last valid version (the current rules cannot be used; see batolin rules check)"
+              : r.source === "default"
+                ? `the defaults (there is no lines/${r.line}/rules.json)`
+                : `lines/${r.line}/rules.json`;
+      const filled = r.defaulted.filter((d) => d.written).map((d) => d.path);
+      const absent = r.defaulted.filter((d) => !d.written);
+      return [
+        `line ${r.line}, from ${from}:`,
+        JSON.stringify(r.rules, null, 2),
+        ...(filled.length === 0 ? [] : [`initial values filled in: ${filled.join(", ")}`]),
+        ...absent.map((d) => `${d.path}: ${ABSENT_MEANS[d.path] ?? "not written: its default"}`),
+      ].join("\n");
+    });
     return EXIT.ok;
   },
 };

@@ -3,12 +3,12 @@
 // planning reads the file again, which must find it adopted already.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -21,11 +21,11 @@ const SEAT = {
 
 async function serve(t: TestContext) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [SEAT] }), {
     mode: 0o600,
   });
-  writeFileSync(join(sb.home, "rules/default.json"), JSON.stringify({ version: 1 }), {
+  writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
     mode: 0o600,
   });
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
@@ -63,14 +63,14 @@ it("config.json changed once: one files adopted", async (t) => {
 it("a rules file changed once: one files adopted", async (t) => {
   const s = await serve(t);
   await s.op.request("line.list", {});
-  const before = s.adopted("rules/default.json").length;
+  const before = s.adopted("lines/default/rules.json").length;
   writeFileSync(
-    join(s.sb.home, "rules/default.json"),
+    join(s.sb.home, "lines/default/rules.json"),
     JSON.stringify({ version: 1, limits: { seat_hour: 20 } }),
     { mode: 0o600 },
   );
   await s.op.request("line.list", {});
   await s.op.request("status.get", {});
   await new Promise((r) => setTimeout(r, 200));
-  assert.deepEqual(s.adopted("rules/default.json").slice(before), ["adopted"]);
+  assert.deepEqual(s.adopted("lines/default/rules.json").slice(before), ["adopted"]);
 });

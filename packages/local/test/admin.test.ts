@@ -3,15 +3,7 @@
 // with its store and files, over the real socket.
 
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -19,6 +11,7 @@ import { CloudLink, type Link } from "../src/cloud/cloud-link.ts";
 import { SESSION_VARIABLES } from "../src/env.ts";
 import { testHooks, UnsafeHomeError } from "../src/home.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
+import { accountDir } from "../src/local/accounts.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import { acquireLock } from "../src/local/lock.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
@@ -32,6 +25,7 @@ import {
   Sandbox,
   testDeclaration,
   until,
+  writeFileSync,
 } from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
@@ -50,7 +44,7 @@ async function serve(
   adapters?: AdapterPort,
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   for (const [path, doc] of Object.entries(files)) write(sb, path, doc);
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}, adapters),
@@ -95,7 +89,7 @@ describe("local.status (4.14)", () => {
   // Fails if a field is missing or wrong, or a caller outside S, U, O gets it.
   it("reports the pid, version, protocols, data directory and start time", async (t) => {
     const { sb } = await serve(t, {
-      "rules/default.json": { version: 1, sources: { gh: { publish: ["t.gh.>"] } } },
+      "lines/default/rules.json": { version: 1, sources: { gh: { publish: ["t.gh.>"] } } },
     });
     const op = await operator(t, sb);
     const r = result(await op.request("local.status"));
@@ -107,11 +101,14 @@ describe("local.status (4.14)", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        current_line: "default",
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
         builtin_adapters: [],
         declared_hosts: [],
-        configured_accounts: [{ host: "claude-code", env: {} }],
+        configured_accounts: [
+          { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
+        ],
         session_only_env: SESSION_VARIABLES.map((name) => ({
           host: "claude-code",
           name,
@@ -351,20 +348,20 @@ describe("rules.check (4.14)", () => {
   // Fails if either file's problems are missing, or ok is true with an error.
   it("checks every rules file and the local configuration", async (t) => {
     const { sb } = await serve(t, {
-      "rules/default.json": { version: 1, nope: 1 },
+      "lines/default/rules.json": { version: 1, nope: 1 },
       "config.json": '{"version": 1, "seats": [}',
     });
     const r = result(await (await unclaimed(t, sb)).request("rules.check"));
     assert.equal(r["ok"], false);
     const files = new Set((r["problems"] as { file: string }[]).map((p) => p.file));
-    assert.deepEqual([...files].sort(), ["config.json", "rules/default.json"]);
+    assert.deepEqual([...files].sort(), ["config.json", "lines/default/rules.json"]);
     assert.ok((r["problems"] as { path: string }[]).some((p) => p.path === "/nope"));
   });
 
   // Fails if valid files are reported as problems.
   it("valid files: ok, no problems", async (t) => {
     const { sb } = await serve(t, {
-      "rules/default.json": { version: 1 },
+      "lines/default/rules.json": { version: 1 },
       "config.json": { version: 1 },
     });
     assert.deepEqual(result(await (await operator(t, sb)).request("rules.check")), {
@@ -438,12 +435,12 @@ describe("rules.explain (4.14)", () => {
   // accepted, or rules with no valid version are explained as if they allowed something.
   it("explains what the rules let a seat do, on the caller's line", async (t) => {
     const { sb } = await serve(t, {
-      "rules/default.json": {
+      "lines/default/rules.json": {
         version: 1,
         names: ["dev"],
         seats: [{ match: ["dev"], publish: { allow: ["t.a.>"] } }],
       },
-      "rules/ops.json": { version: 1, nope: 1 },
+      "lines/ops/rules.json": { version: 1, nope: 1 },
     });
     const op = await operator(t, sb);
     const text = result(await op.request("rules.explain", { seat: "dev" }))["text"] as string;
@@ -479,10 +476,10 @@ describe("rules.forget (4.14, 4.15)", () => {
   // (checked through what the rules allow, not only through rules.check), a bad line is
   // accepted, or a seat or a session can forget.
   it("an operator forgets that a line's rules file was adopted", async (t) => {
-    const { sb } = await serve(t, { "rules/default.json": { version: 1, names: ["only"] } });
+    const { sb } = await serve(t, { "lines/default/rules.json": { version: 1, names: ["only"] } });
     const op = await operator(t, sb);
     const keeper = await seat(t, sb, op, "only"); // the line has a seat: no retiring
-    unlinkSync(join(sb.home, "rules", "default.json"));
+    unlinkSync(join(sb.home, "lines", "default", "rules.json"));
     const explainDev = async () =>
       result(await op.request("rules.explain", { seat: "dev" }))["text"] as string;
     assert.match(await explainDev(), /this name is not allowed/, "the adopted version still holds");
@@ -520,13 +517,13 @@ describe("rules.check after a restart (4.15)", () => {
     // A seat is declared on ops, so deleting its rules file does not retire the line (4.15).
     const declared = { line: "ops", name: "dev", kind: "claude-code", run: "manual" };
     const { sb } = await serve(t, {
-      "adopted.json": { version: 1, files: ["config.json", "rules/ops.json"] },
+      "adopted.json": { version: 1, files: ["config.json", "lines/ops/rules.json"] },
       "config.json": { version: 1, seats: [declared] },
     });
     const r = result(await (await operator(t, sb)).request("rules.check"));
     assert.equal(r["ok"], false);
     assert.ok(
-      (r["problems"] as { file: string }[]).some((p) => p.file === "rules/ops.json"),
+      (r["problems"] as { file: string }[]).some((p) => p.file === "lines/ops/rules.json"),
       JSON.stringify(r),
     );
   });

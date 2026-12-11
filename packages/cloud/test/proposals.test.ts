@@ -213,13 +213,35 @@ test("a device's submission: the JWS and its payload checked", async (t) => {
       "not_found",
     ],
     [
-      "first rules that give more",
+      "first rules with a hub bound to no device",
       async () =>
         r.submit(laptop, "line.create", {
           name: "team",
           rules: JSON.stringify({ version: 1, star: { hub: "orch" } }),
         }),
+      "bad_request",
+    ],
+    [
+      "first rules binding a device that is not the user's",
+      async () =>
+        r.submit(laptop, "line.create", {
+          name: "team",
+          rules: JSON.stringify({
+            version: 2,
+            devices: [{ device: "Z".repeat(43), match: ["a"] }],
+          }),
+        }),
       "not_allowed",
+    ],
+    [
+      "devices_shown given by the device (the cloud adds it)",
+      async () =>
+        r.submit(laptop, "line.create", {
+          name: "team",
+          rules: '{"version": 1}',
+          devices_shown: [],
+        }),
+      "bad_request",
     ],
     [
       "a line not the user's",

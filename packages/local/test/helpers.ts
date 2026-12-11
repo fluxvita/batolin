@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   lstatSync,
@@ -8,11 +9,10 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
@@ -223,6 +223,13 @@ export class Sandbox {
 
 /** Removes a directory tree, first dropping ACLs (a deny-delete entry would block it on macOS). */
 export function removeTree(path: string): void {
+  // A test may leave a directory without write or search permission (a write meant to fail):
+  // given back first, or what is in it stays behind.
+  try {
+    execFileSync("/bin/chmod", ["-R", "u+rwx", path], { stdio: "ignore" });
+  } catch {
+    // Gone already.
+  }
   if (process.platform === "darwin") {
     try {
       execFileSync("/bin/chmod", ["-RN", path], { stdio: "ignore" });
@@ -245,7 +252,12 @@ export function inProcess(
   extra: Partial<Registry> = {},
 ): LocalProcess {
   const cwd = ORIGINAL_CWD;
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra);
+  // The fixed hook entry is left alone unless a test asks for it: whether this machine's Node.js
+  // passes its ownership check (4.13) is not the test's to depend on.
+  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), {
+    hookEntry: null,
+    ...extra,
+  });
   t.after(() => {
     local.stop();
     process.chdir(cwd);
@@ -262,7 +274,13 @@ export function inProcessWithStore(
   const cwd = ORIGINAL_CWD;
   const store = Store.open(sb.paths.store);
   const parts = typeof extra === "function" ? extra(store) : extra;
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), parts, store);
+  // As inProcess: the fixed hook entry only when a test asks for it.
+  const local = new LocalProcess(
+    sb.paths,
+    new LocalLog(sb.paths.log),
+    { hookEntry: null, ...parts },
+    store,
+  );
   t.after(() => {
     local.stop();
     process.chdir(cwd);
@@ -550,4 +568,18 @@ export function testDeclaration(
     open_command: null,
     ...over,
   };
+}
+
+/**
+ * node:fs writeFileSync, the parent directory made first (owner only): rules files live in a
+ * directory per line (lines/<line>/rules.json, 4.15), which a test writing one would otherwise
+ * have to make each time.
+ */
+export function writeFileSync(
+  path: string,
+  data: string | NodeJS.ArrayBufferView,
+  options?: Parameters<typeof fs.writeFileSync>[2],
+): void {
+  fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path, data, options);
 }

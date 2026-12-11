@@ -353,6 +353,30 @@ const CLOUD_LINES_GOOD_AT = `
   ALTER TABLE cloud_lines ADD COLUMN good_at INTEGER;
 `;
 
+// A cloud line's rules version (5.10 sync.pull `rules_version`, opaque, compared only for
+// equality), and its rules draft (4.14 rules.pull, rules.push): `draft_base` the rules version
+// rules.pull wrote the draft from (moved on when a pull brings the rules last submitted), and
+// `draft_pushed` the rules last submitted, as canonical JSON. Gone with the line's row.
+const CLOUD_LINES_RULES_DRAFT = `
+  ALTER TABLE cloud_lines ADD COLUMN rules_version TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN draft_base TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN draft_pushed TEXT;
+`;
+
+// The run log's instance (4.14 degraded instance_not_stopped: which instance local.stop with
+// instances could not stop).
+const EVENTS_INSTANCE = `
+  ALTER TABLE events ADD COLUMN instance TEXT;
+`;
+
+// The local process's own settings that outlive it, by key (4.13 "当前 line": `current_line`).
+const LOCAL_SETTINGS = `
+  CREATE TABLE local_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT;
+`;
+
 // The names this device registered on the cloud as seats declared in config.json (5.10 "重连之后
 // 的顺序" step 3): only these are unregistered once the declaration is gone, never a seat
 // registered for the moment, which the cache alone cannot tell apart.
@@ -411,6 +435,13 @@ const CLOUD_SUB_QUEUE = `
 // name on a line on the cloud, fixed when the instance is made; 1 on a line only here.
 const INSTANCE_HOLDER = `
   ALTER TABLE instances ADD COLUMN holder INTEGER NOT NULL DEFAULT 1;
+`;
+
+// The session name an instance was claimed by (4.2, a rename after a claim): only instances
+// claimed by their session's name follow a rename; null for every other, and for instances
+// claimed before this column (not filled in: they do not follow until claimed again).
+const INSTANCE_CLAIMED_NAME = `
+  ALTER TABLE instances ADD COLUMN claimed_name TEXT;
 `;
 
 // When a launch's instance was ended for a stale holder (4.14 `from` as of !245): it is stopped
@@ -604,6 +635,10 @@ export const MIGRATIONS: readonly string[] = [
   LAUNCH_STALE,
   CLOUD_OUTBOX,
   CLOUD_INBOX,
+  CLOUD_LINES_RULES_DRAFT,
+  LOCAL_SETTINGS,
+  EVENTS_INSTANCE,
+  INSTANCE_CLAIMED_NAME,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

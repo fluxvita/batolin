@@ -1,11 +1,11 @@
-// What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say
-// about names. Callers and registration (4.1, 4.2) ask through this interface; the rules
-// and the local configuration implement it. Until then DEFAULT_POLICY applies: what 4.5
-// says holds when nothing is written.
+// What the rules (4.15 lines/<line>/rules.json) and the local configuration (4.15
+// config.json) say about names. Callers and registration (4.1, 4.2) ask through this
+// interface; the rules and the local configuration implement it. Until then DEFAULT_POLICY
+// applies: what 4.5 says holds when nothing is written.
 
 /**
- * What the rules (4.15 rules/<line>.json) and the local configuration (4.15 config.json) say about
- * names.
+ * What the rules (4.15 lines/<line>/rules.json) and the local configuration (4.15 config.json)
+ * say about names.
  */
 export interface NamePolicy {
   /**

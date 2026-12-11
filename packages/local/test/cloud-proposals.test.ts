@@ -307,3 +307,19 @@ describe("without a cloud link", () => {
     }
   });
 });
+
+describe("cloud.propose and line.rules", () => {
+  // Fails if cloud.propose takes a line.rules proposal: rules change only through rules.push,
+  // the draft checked with its base (4.14), or it refuses with another code than bad_request.
+  it("refused: rules.push submits it", async (t) => {
+    const r = rig(t);
+    await assert.rejects(
+      r.call("cloud.propose", {
+        kind: "line.rules",
+        params: { line: "ops", base: "x", rules: "{}" },
+      }),
+      refusedWith("bad_request", /rules push/),
+    );
+    assert.equal(r.sent.length, 0);
+  });
+});

@@ -99,6 +99,7 @@ describe("a released name (5.0, 5.10)", () => {
       onChange: (f) => cp.onChange(f),
       onReleased: (f) => cp.onReleased((l, rel) => late.push(() => f(l, rel))),
       onRevoked: (f) => cp.onRevoked(f),
+      onCollaboratorRemoved: (f) => cp.onCollaboratorRemoved(f),
     });
     const r = rig(t, { version: 1 }, { view: deferred });
     send(r);

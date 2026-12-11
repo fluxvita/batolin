@@ -1,33 +1,36 @@
 # batolin 还没定的和还没有依据的
 
 > 章节编号在几个文件之间是连续的：§1–§8 在 `spec/spec.md`，§9 在 `process/decisions/0001-initial-design.md`，§10–§12 在 `process/open-questions.md`，§13 在 `process/walkthroughs/initial.md`。「实测记录」指 `research/claude-code-probes.md`。路径都相对 `docs/zh-CN/`。
+> 这里只是索引，每一条的内容和进展以 GitHub issue 为准。新的问题直接开 issue，不再往这里加。挂在 0.1.0 到 1.0.0 某个里程碑上的 issue 挡第一版（`v1-scope.md` §4）。
 
 ## 10. 以后再说
 
-- **云端读不到正文、伪造不了成员。长期需要，第一版不做。** 做法是新设备、新协作者、规则和席位换设备都由所有者的设备签名，其他设备验了签名才采用；正文只加密给签过名的设备（参照 Tailscale 的做法）。届时要另外解决所有者唯一的设备丢失后怎么恢复。
-- 由 batolin 持有 Agent 进程的适配器（经 ACP）。它能给出明确的一轮起止回执，适合没人看的会话；但它没有宿主原生的界面，还要 batolin 按策略替人答复权限请求，和「不做壳」「不做远程批准」冲突，要做时得先把例外写清楚。
-- 转手计数，或者别的能认出并终止循环的办法。前提是宿主能可靠地给出「这一轮是人提交的」。
-- 管理席位在别的用户的设备上生成席位。生成方的实例停止时（不是席位被注销时）连带停止它生成的席位。
-- 设备失联后的自动补位。
-- 设备之间不经中继直连；多个云端之间互通；中继多实例。
+- 所有者的设备签名成员与规则，正文只加密给签过名的设备，云端读不到正文、伪造不了成员：[#23](https://github.com/fluxvita/batolin/issues/23)
+- 由 batolin 持有 Agent 进程的适配器（经 ACP）：[#24](https://github.com/fluxvita/batolin/issues/24)
+- 认出并终止席位之间的循环：[#25](https://github.com/fluxvita/batolin/issues/25)
+- 管理席位在别的用户的设备上生成席位：[#26](https://github.com/fluxvita/batolin/issues/26)
+- 设备失联后的自动补位：[#27](https://github.com/fluxvita/batolin/issues/27)
+- 设备之间不经中继直连：[#28](https://github.com/fluxvita/batolin/issues/28)
+- 多个云端之间互通：[#29](https://github.com/fluxvita/batolin/issues/29)
 
 ## 11. 待定
 
-- 别的设备上的席位的 `seat.wait --after`：第一版回 `not_allowed`（5.10）。要做的话，持有设备上报每条消息的投递历史，或者控制面把等待转给持有设备。
-- 多人的 line 里，协作者之间目前没有共同可读的 saveslot 数据；任务状态放哪由上层决定。
-- 控制面与中继拆成不同进程之后怎么同步规则和订阅表。第一版是同一个进程、共用存储，中继经一个接口读（5.2，决定记录 0009）。
-- 5.9 的请求走的控制通道具体长什么样；远程生成的并发上限初值；生成的席位名里设备区分段的写法。
-- 多个调度方同时用同一个席位时要不要有「占用」。现在没有：两个调度方可以同时给一个空闲的席位派活，只有按发送方分摊的用量上限在限制它们。
+- 别的设备上的席位的 `seat.wait --after`：[#30](https://github.com/fluxvita/batolin/issues/30)
+- 多人的 line 里协作者之间共同可读的数据：[#31](https://github.com/fluxvita/batolin/issues/31)
+- 控制面与中继拆成不同进程、中继多实例：[#32](https://github.com/fluxvita/batolin/issues/32)
+- 5.9 的控制通道、远程生成的并发上限、生成的席位名里设备区分段的写法：[#33](https://github.com/fluxvita/batolin/issues/33)
+- 多个调度方同时用同一个席位时要不要有「占用」：[#34](https://github.com/fluxvita/batolin/issues/34)
 
 ## 12. 还没有依据的地方
 
-- 除 Claude Code、dsh 之外各宿主的入口，都只有二手材料。
-- 所有标「初值」的数字。
-- Claude Code 2.1.326 与 2.1.330 上的状态、续接、跳过权限确认、收件 socket 的 `priority` 这些行为，大多只测了一次，随版本可能变；适配器按实测过的宿主版本启用（4.11）。
-- Claude Code 2.1.330 的权限模式里，只有 `bypassPermissions` 实测过会扣住经收件 socket 送入的消息（实测记录 §9.4），所以自带适配器的 `skip_permission_modes` 只声明了它。`acceptEdits`、`dontAsk` 会不会扣住没有测，现在靠 4.11 的运行时判据兜底：第一次推送后席位立刻变成 `blocked`，就认定为跳过确认，不再推送。
-- Claude Code 还没测的：宿主提前报 `idle` 的窗口（见过一次，之后 6 次没有复现，实测记录 §10.3）；收件 socket 行里 `priority` 在后台会话上的行为；交互式会话上人拒绝批准时排队的消息怎么处理（后台会话已测，实测记录 §13.3）；宿主的消息队列上限（约 30 条已查清，带 `priority` 的行、空闲时、交互式会话上的没测，实测记录 §13）；跳过权限确认模式下文档提到的两个放行办法；宿主侧对 socket 消息的限速与去重（实测记录 §9.6）。
-- Claude Code 的后台会话拿到的是拉起常驻进程的那条命令的环境（实测记录 §12.3），4.11 改为经设置文件的 `env` 交实例的环境；常驻进程带进来的、不在会话变量清单里的多余变量挡不住。不同配置目录是不是各有一个常驻进程，只读程序得出、没有实测。
-- 会话能不能驱动同一台设备上的浏览器、读到它的登录态、让已解锁的密码管理器或软件认证器替它完成通行密钥验证。5.1 按「都能」来设计，没有实测。
-- 飞书的登录接口，读了文档、没有对真实服务验证：授权端点的 PKCE 默认是 `plain`，要显式送 `S256`；令牌端点文档自相矛盾（一处说 v2 已不推荐、用 v3，授权页又说 PKCE 目前配 v2），v2 还要求 JSON 请求体，实现先按 v3；邮箱由管理员导入、不经用户验证。GitHub 的组织成员关系要 `read:org`，私有的成员关系可能看不到。这些在真机验收时对真实服务核对，结果写进 `research/`。
-- 收到 batolin 送入的消息后，会话会不会照做。早先的实测里 haiku 多次以「来自另一个会话」为由拒绝（实测记录 §10.7）；包装里写明发件席位和回复命令、会话开始时有提示、认领时有通知之后，新用户实测里 haiku 照做了（实测记录 §13.5 那一次）。别的模型、宿主给 socket 消息加的那句提醒会不会让模型变得过于谨慎，都还要看。
-- 4.16 需要人接入的依据只有一部分是实测的：`StopFailure` 只测到 `server_error`，会话提问测过一次（实测记录 §12.1、§12.2）。用量额度用尽、认证失败时 `StopFailure` 报哪个值，`rate_limit` 是额度用尽还是一时的限流，宿主在额度上会不会自己等（程序里有相关的环境变量），给不给得出恢复时刻（4.16 的 `retry_at`），都没测。4.16 的归类表按程序文件里的列表定，测到之后可能要改。宿主报 `idle`、`state: blocked` 在出错结束（`server_error`）和正常结束时都见过（实测记录 §12.1、§13.5），所以 4.11 只认 hook 报的错误。出错之后续接会不会重做那一轮，会话收到 4.16 恢复的通知后会不会接着做（实测记录 §10.7 里 haiku 拒绝过来自另一个会话的消息），都没测。
+- Codex 的入口实测（Claude Code、dsh 之外的宿主都只有二手材料）：[#35](https://github.com/fluxvita/batolin/issues/35)
+- 所有标「初值」的数字：[#36](https://github.com/fluxvita/batolin/issues/36)
+- Claude Code 的行为大多只在 2.1.326、2.1.330 上测过一次，1.0 之前在当时的版本上重测：[#37](https://github.com/fluxvita/batolin/issues/37)
+- `acceptEdits`、`dontAsk` 会不会扣住经收件 socket 送入的消息：[#38](https://github.com/fluxvita/batolin/issues/38)
+- Claude Code 还没测的几项行为：[#39](https://github.com/fluxvita/batolin/issues/39)
+- 后台会话拿到常驻进程的环境；不同配置目录是不是各有一个常驻进程：[#40](https://github.com/fluxvita/batolin/issues/40)
+- 会话能不能驱动同一台设备上的浏览器、替人完成通行密钥验证：[#41](https://github.com/fluxvita/batolin/issues/41)
+- 飞书和 GitHub 的登录接口对真实服务核对：[#42](https://github.com/fluxvita/batolin/issues/42)
+- 收到 batolin 送入的消息后，会话会不会照做：[#43](https://github.com/fluxvita/batolin/issues/43)
+- 4.16 需要人接入的依据：[#44](https://github.com/fluxvita/batolin/issues/44)
+- dsh 的入口实测：[#45](https://github.com/fluxvita/batolin/issues/45)

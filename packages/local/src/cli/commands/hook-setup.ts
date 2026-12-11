@@ -1,23 +1,19 @@
-// `batolin hook print` and `batolin hook install` (4.13 `batolin hook`): batolin's hooks for the
-// sessions a person opens themselves (batolin's own instances get theirs from the adapter). The
-// hooks are the instances' (launch.ts hookSettings, hook/command.ts), with one difference (4.13
-// as of !268): they run the batolin entry installed on PATH (`pnpm cli:install`'s, which stays
-// when Node.js is upgraded), by its absolute path there, not this Node.js and this checkout's
-// file; with BATOLIN_HOME set before it when the data directory is not the default one (a
-// background session's environment is its host's resident process's, which may lack it).
-// Without a batolin on PATH both refuse: a hook bound to one Node.js version stops working
-// unnoticed when that version goes (a hook fails silently).
+// `batolin hook print`, `hook install` and `hook uninstall` (4.13 `batolin hook`): batolin's hooks
+// for the sessions a person opens themselves (batolin's own instances get theirs from the
+// adapter). The hooks run the data directory's fixed entry, `<data directory>/bin/batolin`
+// (hook-entry.ts), which the local process points at the Node.js and batolin running it: once
+// installed, changing Node.js or upgrading batolin needs no reinstalling.
 //
-// `hook install` writes them into the host's user settings files, the one change batolin makes
-// to a person's settings, and only when asked (4.11). By default into every account batolin looks
-// for sessions in (the command's own configuration directory, and config.json's
-// adapters.claude-code env and scan), or into the --config-dir ones given: it shows what each
-// file gets first and asks once (or needs --yes outside a terminal). Each file on its own: a copy
-// kept beside it, a temporary file renamed over, everything else in it kept, a failure leaving
-// the others be. Operators only.
+// `hook install` writes them into the host's user settings files and `hook uninstall` takes them
+// out again, the changes batolin makes to a person's settings, and only when asked (4.11). By
+// default into every account batolin looks for sessions in, or the --config-dir ones given: each
+// file's change is shown first and asked once (or needs --yes outside a terminal). Each file on
+// its own: a copy kept beside it, a temporary file renamed over, everything else in it kept, a
+// failure leaving the others be. Only this data directory's hooks are touched. Operators only;
+// neither starts the local process: without one, the caller is judged by the host session
+// variables in its environment (4.13 "命令行自己判断调用方").
 
 import {
-  accessSync,
   closeSync,
   constants,
   copyFileSync,
@@ -32,86 +28,30 @@ import {
   statSync,
   writeSync,
 } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { hookCommand } from "../../adapters/claude-code/hook/command.ts";
-import { hookSettings } from "../../adapters/claude-code/launch.ts";
-import { planHookInstall, SettingsShapeError } from "../../adapters/claude-code/user-settings.ts";
-import { RequestError } from "../../client.ts";
+import { join, resolve } from "node:path";
+import {
+  entryHookSettings,
+  type HookOwner,
+  type HookPlan,
+  planHookInstall,
+  planHookUninstall,
+  SettingsShapeError,
+} from "../../adapters/claude-code/user-settings.ts";
+import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
+import { validateConfig } from "../../protocol/config.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { sessionVarsInEnv } from "../session-env.ts";
 
-/**
- * The batolin entry on `path` (a PATH value): the first executable file named batolin in one of
- * its absolute directories, or null. Its directory is resolved to its real path (4.13 as of !286:
- * some Node.js version managers put a directory of one shell's own on PATH, gone with that
- * shell); the file itself is not followed if it is a link: it is the entry.
- */
-export function entryOnPath(path: string): string | null {
-  for (const dir of path.split(delimiter)) {
-    if (dir === "" || !isAbsolute(dir)) continue;
-    const candidate = join(dir, "batolin");
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      accessSync(candidate, constants.X_OK);
-      return join(realpathSync(dir), "batolin");
-    } catch {
-      // Not there, or not executable.
-    }
-  }
-  return null;
-}
-
-/**
- * Whether `entryDir` (a real path) is inside the installation of the Node.js whose executable's
- * real path is `nodeReal`, version `version`: that installation's root (two levels above the
- * executable, as `<root>/bin/node`) holds the version in its path, as the version managers' do
- * (fnm's `…/node-versions/v26.1.0/installation`, nvm's `…/versions/node/v26.1.0`). A system or
- * Homebrew Node.js has no version in its root, or keeps its packages' commands elsewhere
- * (`/usr/local/bin`, `/opt/homebrew/bin`): no hint for those.
- */
-export function inNodeVersionDir(entryDir: string, nodeReal: string, version: string): boolean {
-  const root = dirname(dirname(nodeReal));
-  if (!root.includes(version)) return false;
-  return entryDir === root || entryDir.startsWith(`${root}${sep}`);
-}
-
-/** The Node.js the hint is about (tests set another). */
-export const hookSetupTestHooks: { node: { path: string; version: string } | null } = {
-  node: null,
-};
-
-/** The hint when the entry goes with this Node.js version (4.13 as of !286), or null. */
-function nodeBoundHint(entry: string): string | null {
-  let node = hookSetupTestHooks.node;
-  if (node === null) {
-    try {
-      node = { path: realpathSync(process.execPath), version: process.versions.node };
-    } catch {
-      return null;
-    }
-  }
-  if (!inNodeVersionDir(dirname(entry), node.path, node.version)) return null;
-  // A global npm install under a version manager (fnm, nvm) is such an entry by nature: its
-  // commands live in that Node.js version's own directory (decision record 0017).
-  return `${entry} is inside the installation of Node.js ${node.version}: the hooks stop working when that version goes. A global npm install goes with the Node.js version under a version manager (fnm, nvm): after changing Node.js, install batolin again and run batolin hook install again; or install batolin where it stays (pnpm cli:install from a checkout puts it in ~/.local/bin)`;
-}
-
-/** Why there are no hooks to give: no batolin entry on PATH. */
-const NO_ENTRY =
-  "there is no batolin on PATH: install it with npm install --global @fluxvita/batolin@next (or, from a checkout, pnpm install && pnpm cli:install), or put its directory on PATH";
-
-/**
- * The hook program's argv (the entry, then `hook claude-code`) and the assignments before it:
- * BATOLIN_HOME when this command's data directory is not the default one. Null without an entry.
- */
-function batolinHook(
-  ctx: CommandContext,
-): { argv: string[]; env: Record<string, string>; hint: string | null } | null {
-  const entry = entryOnPath(ctx.env["PATH"] ?? "");
-  if (entry === null) return null;
-  const home = resolveHome(ctx.env);
-  const env = home === resolveHome({}) ? {} : { BATOLIN_HOME: home };
-  return { argv: hookCommand([entry]), env, hint: nodeBoundHint(entry) };
+/** Whose hooks these commands work on: this command's data directory. */
+export function hookOwner(ctx: CommandContext): HookOwner {
+  return {
+    home: resolveHome(ctx.env),
+    defaultHome: resolveHome({}),
+    isFixedEntry: isHookEntryFile,
+  };
 }
 
 /** The hosts `hook print` knows. */
@@ -126,21 +66,28 @@ export const hookPrint: Command = {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const host = (values["host"] as string | undefined) ?? "claude-code";
     if (!HOSTS.includes(host)) throw new UsageError(`no hooks for host ${host}`);
-    const hook = batolinHook(ctx);
-    if (hook === null) throw new RequestError({ code: "not_found", message: NO_ENTRY });
-    const settings = { hooks: hookSettings(hook.argv, undefined, hook.env) };
+    const own = hookOwner(ctx);
+    const settings = { hooks: entryHookSettings(own.home) };
     // On standard error: what is printed is to be pasted as it is.
-    if (hook.hint !== null) ctx.stderr.write(`batolin: warning: ${hook.hint}\n`);
+    const note = entryNote(own.home);
+    if (note !== null) ctx.stderr.write(`batolin: warning: ${note}\n`);
     ctx.emit(settings, () => JSON.stringify(settings, null, 2));
     return EXIT.ok;
   },
 };
 
-/** What `hook install` did with one configuration directory (4.13). */
+/** A warning when the fixed entry the hooks run is not there yet, or null. */
+function entryNote(home: string): string | null {
+  return readHookEntry(home) === null
+    ? `there is no hook entry ${hookEntryPath(home)} yet, so these hooks cannot run: run batolin start`
+    : null;
+}
+
+/** What `hook install` or `hook uninstall` did with one configuration directory (4.13). */
 interface DirResult {
   config_dir: string;
   settings: string;
-  result: "added" | "replaced" | "unchanged" | "skipped" | "failed" | "declined";
+  result: "added" | "replaced" | "removed" | "unchanged" | "skipped" | "failed" | "declined";
   message: string;
   /** The copy of the file as it was, or null (nothing written, or no file before). */
   backup: string | null;
@@ -170,36 +117,65 @@ function accountDir(ctx: CommandContext, dir: string | undefined): string | null
   return home !== undefined && home !== "" ? join(home, ".claude") : null;
 }
 
+type Account = { host: string; env: Record<string, string> };
+
 /** local.status's configured_accounts (4.14): undefined from an older local process. */
-export type ConfiguredAccounts = { host: string; env: Record<string, string> }[] | null | undefined;
+export type ConfiguredAccounts = Account[] | null | undefined;
+
+/** The configuration directories of the Claude Code accounts (none listed: the default one). */
+function accountDirs(ctx: CommandContext, accounts: readonly Account[]): (string | null)[] {
+  const mine = accounts.filter((a) => a.host === "claude-code");
+  return (mine.length > 0 ? mine : [{ env: {} as Record<string, string> }]).map((a) =>
+    accountDir(ctx, a.env["CLAUDE_CONFIG_DIR"]),
+  );
+}
 
 /**
  * The configuration directories batolin's hooks go into by default (4.13 `hook install`), each
  * once by its real path: this command's own, then the accounts the adopted config.json has
  * batolin look for Claude Code sessions in (adapters.claude-code env, then scan; not written,
  * ~/.claude). Accounts only in a declared seat's start.env are not among them: those instances
- * get their hooks from the adapter (4.11). Without an adopted config.json, only the first, and
- * `note` says why.
+ * get their hooks from the adapter (4.11). Without the accounts, only the first, and `note` says
+ * why (`why`, when the caller knows it).
  */
 export function hookDirs(
   ctx: CommandContext,
   accounts: ConfiguredAccounts,
+  why?: string,
 ): { dirs: string[]; note: string | null } {
   const found: (string | null)[] = [configDir(ctx, undefined)];
   let note: string | null = null;
   if (accounts === undefined) {
-    note =
-      "the local process is older than this command and does not say which accounts config.json lists: only this command's own configuration directory (run batolin local stop, then again)";
+    note = `${why ?? "the local process is older than this command and does not say which accounts config.json lists"}: only this command's own configuration directory`;
   } else if (accounts === null) {
     note =
       "config.json is not adopted (batolin rules check says why): only this command's own configuration directory";
   } else {
-    const mine = accounts.filter((a) => a.host === "claude-code");
-    for (const a of mine.length > 0 ? mine : [{ env: {} as Record<string, string> }]) {
-      found.push(accountDir(ctx, a.env["CLAUDE_CONFIG_DIR"]));
-    }
+    found.push(...accountDirs(ctx, accounts));
   }
   return { dirs: distinct(found.filter((d): d is string => d !== null)), note };
+}
+
+/**
+ * The accounts of this data directory's config.json, read directly, not through the local
+ * process (4.13 `uninstall` step 1); why not, when it cannot be read.
+ */
+function configFileAccounts(home: string): { accounts: Account[] } | { why: string } {
+  let text: string | null;
+  try {
+    text = readOwnFile(join(home, "config.json"));
+  } catch (e) {
+    return { why: `config.json cannot be read (${(e as Error).message})` };
+  }
+  if (text === null) return { accounts: [] };
+  const v = validateConfig(text);
+  if (v.config === null) return { why: "config.json is not valid (batolin rules check says why)" };
+  return {
+    accounts: [...v.config.adapters.entries()].flatMap(([host, s]) => [
+      { host, env: s.env },
+      ...s.scan.map((env) => ({ host, env })),
+    ]),
+  };
 }
 
 /** Each directory once, by its real path (as given when it is not there); the first kept. */
@@ -272,8 +248,10 @@ async function confirm(ctx: CommandContext, question: string): Promise<boolean> 
   return line !== null && /^\s*(y(es)?)?\s*$/i.test(line);
 }
 
+type Mode = "install" | "uninstall";
+
 /** What one directory gets, read now; nothing is written here. */
-function planDir(dir: string, hook: { argv: string[]; env: Record<string, string> }): DirPlan {
+function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
   const file = join(dir, "settings.json");
   const out: DirResult = {
     config_dir: dir,
@@ -293,42 +271,57 @@ function planDir(dir: string, hook: { argv: string[]; env: Record<string, string
   } catch {
     return end(
       "skipped",
-      `there is no directory ${dir}: open Claude Code once with this account first`,
+      mode === "install"
+        ? `there is no directory ${dir}: open Claude Code once with this account first`
+        : `there is no directory ${dir}`,
     );
   }
   let original: string | null = null;
-  let mode = 0o600;
+  let fileMode = 0o600;
   try {
     const st = lstatSync(file);
     if (st.isSymbolicLink()) {
       return end(
         "skipped",
-        "it is a symbolic link; replacing it would break the link. Add the hooks yourself: `batolin hook print`",
+        mode === "install"
+          ? "it is a symbolic link; replacing it would break the link. Add the hooks yourself: `batolin hook print`"
+          : "it is a symbolic link; replacing it would break the link. Take batolin's hooks out yourself",
       );
     }
     if (!st.isFile()) return end("failed", "it is not a regular file");
-    mode = st.mode & 0o777;
+    fileMode = st.mode & 0o777;
     original = readFileSync(file, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
       return end("failed", `it cannot be read: ${(e as Error).message}`);
     }
   }
-  let planned: ReturnType<typeof planHookInstall>;
+  let planned: HookPlan;
   try {
-    planned = planHookInstall(original, hook.argv, hook.env);
+    planned =
+      mode === "install" ? planHookInstall(original, own) : planHookUninstall(original, own);
   } catch (e) {
     if (e instanceof SettingsShapeError) {
       return end(
         "failed",
-        `${e.message}; fix it, or add the hooks yourself: \`batolin hook print\``,
+        mode === "install"
+          ? `${e.message}; fix it, or add the hooks yourself: \`batolin hook print\``
+          : `${e.message}; fix it, or take batolin's hooks out yourself`,
       );
     }
     throw e;
   }
   plan.changes = planned.changes;
-  if (planned.text === null) return end("unchanged", "batolin's hooks are already there");
-  plan.write = { original, mode, text: planned.text };
+  if (planned.text === null) {
+    return end(
+      "unchanged",
+      mode === "install"
+        ? "batolin's hooks are already there"
+        : "there are no hooks of this data directory",
+    );
+  }
+  plan.write = { original, mode: fileMode, text: planned.text };
+  if (mode === "uninstall") return end("removed", "batolin's hooks taken out");
   const replacing = planned.changes.some((c) => c.startsWith("replace "));
   return end(
     replacing ? "replaced" : "added",
@@ -396,6 +389,146 @@ function writeDir(plan: DirPlan): void {
   }
 }
 
+/**
+ * The local process if it is running (never started here), after checking the caller is an
+ * operator; null when it is not running, after checking by this command's environment that the
+ * caller is not a session (4.13). Throws not_allowed for a session.
+ */
+async function operatorOnly(ctx: CommandContext, name: string): Promise<Client | null> {
+  let client: Client | null = null;
+  try {
+    client = await ctx.connect({ autospawn: false });
+  } catch (e) {
+    if (!(e instanceof LocalUnavailable)) throw e;
+  }
+  const vars = sessionVarsInEnv(ctx.env);
+  const session = client !== null ? client.caller.kind !== "operator" : vars.length > 0;
+  if (session) {
+    throw new RequestError({
+      code: "not_allowed",
+      message:
+        client !== null
+          ? `${name} is for operators, not sessions`
+          : `${name} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
+    });
+  }
+  return client;
+}
+
+/** The default directories of `hook uninstall`: config.json read directly (4.13 step 1). */
+export function uninstallDirs(
+  ctx: CommandContext,
+  home: string,
+): { dirs: string[]; note: string | null } {
+  const read = configFileAccounts(home);
+  if ("why" in read) return hookDirs(ctx, undefined, read.why);
+  const dirs = [configDir(ctx, undefined), ...accountDirs(ctx, read.accounts)];
+  return { dirs: distinct(dirs.filter((d): d is string => d !== null)), note: null };
+}
+
+/** `hook install` and `hook uninstall`: the same steps, the opposite change (4.13). */
+async function runHooks(
+  ctx: CommandContext,
+  mode: Mode,
+  values: Record<string, unknown>,
+): Promise<number> {
+  const name = `hook ${mode}`;
+  const client = await operatorOnly(ctx, name);
+  const own = hookOwner(ctx);
+  if (mode === "install") {
+    const note = entryNote(own.home);
+    if (note !== null) ctx.stderr.write(`batolin: warning: ${note}\n`);
+  }
+
+  // The directories: those given (and only those), else every account batolin looks in.
+  const given = (values["config-dir"] as string[] | undefined) ?? [];
+  let dirs: string[];
+  if (given.length > 0) {
+    dirs = distinct(given.map((d) => resolve(d)));
+  } else {
+    let found: { dirs: string[]; note: string | null };
+    if (mode === "install") {
+      // The accounts of the config.json the local process adopted (4.14 configured_accounts).
+      const local =
+        client === null
+          ? null
+          : ((await client.request("local.status")) as {
+              configured_accounts?: ConfiguredAccounts;
+            });
+      found =
+        local === null
+          ? hookDirs(
+              ctx,
+              undefined,
+              "the local process is not running (batolin start installs into every account)",
+            )
+          : hookDirs(ctx, local.configured_accounts);
+    } else {
+      found = uninstallDirs(ctx, own.home);
+    }
+    if (found.note !== null) ctx.stderr.write(`batolin: warning: ${found.note}\n`);
+    dirs = found.dirs;
+    if (dirs.length === 0) {
+      throw new UsageError("HOME is not set: give the configuration directory with --config-dir");
+    }
+  }
+
+  const plans = dirs.map((d) => planDir(d, mode, own));
+  const out = (text: string) => {
+    if (!ctx.json) ctx.stdout.write(`${text}\n`);
+  };
+  const toWrite = plans.filter((p) => p.write !== null);
+  for (const p of plans) {
+    const nothing =
+      mode === "install"
+        ? "already installed, nothing to write"
+        : "no hooks of this data directory, nothing to write";
+    const what =
+      p.write === null
+        ? p.out.result === "unchanged"
+          ? nothing
+          : `${p.out.result === "skipped" ? "skip" : "cannot"}: ${p.out.message}`
+        : p.write.original === null
+          ? "create"
+          : "change";
+    out(`${p.out.settings}: ${what}`);
+    if (p.write !== null) for (const c of p.changes) out(`  ${c}`);
+  }
+
+  if (toWrite.length > 0 && values["yes"] !== true) {
+    const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
+    if (!interactive) throw new UsageError(`${name} needs --yes when not run in a terminal`);
+    const files = toWrite.length === 1 ? "this file" : `these ${toWrite.length} files`;
+    const question =
+      mode === "install"
+        ? `Write batolin's hooks into ${files}?`
+        : `Take batolin's hooks out of ${files}?`;
+    if (!(await confirm(ctx, question))) {
+      for (const p of toWrite) {
+        p.write = null;
+        p.out.result = "declined";
+        p.out.message = "nothing written: you said no";
+      }
+    }
+  }
+  for (const p of plans) if (p.write !== null) writeDir(p);
+
+  const results = plans.map((p) => p.out);
+  ctx.emit(results, () =>
+    results
+      .map((r) =>
+        [
+          `${r.settings}: ${r.result}: ${r.message}`,
+          ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+        ].join("\n"),
+      )
+      .join("\n"),
+  );
+  return results.some((r) => r.result === "failed" || r.result === "skipped")
+    ? EXIT.error
+    : EXIT.ok;
+}
+
 export const hookInstall: Command = {
   name: "hook install",
   summary: "add batolin's hooks to your Claude Code settings, for sessions you open yourself",
@@ -403,80 +536,17 @@ export const hookInstall: Command = {
   options: { "config-dir": { type: "string", multiple: true }, yes: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    // Operators only (4.13): the local process identifies the caller.
-    const client = await ctx.connect();
-    if (client.caller.kind !== "operator") {
-      throw new RequestError({
-        code: "not_allowed",
-        message: "hook install is for operators, not sessions",
-      });
-    }
-    const hook = batolinHook(ctx);
-    if (hook === null) throw new RequestError({ code: "not_found", message: NO_ENTRY });
-    if (hook.hint !== null) ctx.stderr.write(`batolin: warning: ${hook.hint}\n`);
+    return runHooks(ctx, "install", values);
+  },
+};
 
-    // The directories: those given (and only those), else every account batolin looks in.
-    const given = (values["config-dir"] as string[] | undefined) ?? [];
-    let dirs: string[];
-    if (given.length > 0) {
-      dirs = distinct(given.map((d) => resolve(d)));
-    } else {
-      const local = (await client.request("local.status")) as {
-        configured_accounts?: ConfiguredAccounts;
-      };
-      const found = hookDirs(ctx, local.configured_accounts);
-      if (found.note !== null) ctx.stderr.write(`batolin: warning: ${found.note}\n`);
-      dirs = found.dirs;
-      if (dirs.length === 0) {
-        throw new UsageError("HOME is not set: give the configuration directory with --config-dir");
-      }
-    }
-
-    const plans = dirs.map((d) => planDir(d, hook));
-    const out = (text: string) => {
-      if (!ctx.json) ctx.stdout.write(`${text}\n`);
-    };
-    const toWrite = plans.filter((p) => p.write !== null);
-    for (const p of plans) {
-      const what =
-        p.write === null
-          ? p.out.result === "unchanged"
-            ? "already installed, nothing to write"
-            : `${p.out.result === "skipped" ? "skip" : "cannot"}: ${p.out.message}`
-          : p.write.original === null
-            ? "create"
-            : "change";
-      out(`${p.out.settings}: ${what}`);
-      if (p.write !== null) for (const c of p.changes) out(`  ${c}`);
-    }
-
-    if (toWrite.length > 0 && values["yes"] !== true) {
-      const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
-      if (!interactive) throw new UsageError("hook install needs --yes when not run in a terminal");
-      const files = toWrite.length === 1 ? "this file" : `these ${toWrite.length} files`;
-      if (!(await confirm(ctx, `Write batolin's hooks into ${files}?`))) {
-        for (const p of toWrite) {
-          p.write = null;
-          p.out.result = "declined";
-          p.out.message = "nothing written: you said no";
-        }
-      }
-    }
-    for (const p of plans) if (p.write !== null) writeDir(p);
-
-    const results = plans.map((p) => p.out);
-    ctx.emit(results, () =>
-      results
-        .map((r) =>
-          [
-            `${r.settings}: ${r.result}: ${r.message}`,
-            ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
-          ].join("\n"),
-        )
-        .join("\n"),
-    );
-    return results.some((r) => r.result === "failed" || r.result === "skipped")
-      ? EXIT.error
-      : EXIT.ok;
+export const hookUninstall: Command = {
+  name: "hook uninstall",
+  summary: "take this data directory's hooks out of your Claude Code settings",
+  usage: "batolin hook uninstall [--config-dir <directory>]... [--yes]",
+  options: { "config-dir": { type: "string", multiple: true }, yes: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    return runHooks(ctx, "uninstall", values);
   },
 };

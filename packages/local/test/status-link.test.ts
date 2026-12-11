@@ -60,6 +60,7 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     usage: [],
     waiting_for: null,
     same_name: [],
+    name_mismatch: null,
     launcher: null,
     open: null,
     ...extra,
@@ -428,6 +429,7 @@ describe("seats on other devices", () => {
       usage: [],
       waiting_for: "approval",
       same_name: [],
+      name_mismatch: null,
       launcher: null,
       open: null,
     });

@@ -7,7 +7,8 @@ import type { Client } from "../../client.ts";
 import { AbortedError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { duration, str } from "../text.ts";
+import { duration, onLine, str } from "../text.ts";
+import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -35,6 +36,10 @@ function note(o: StateObject): string {
   if (isSource(o)) return "";
   const parts: string[] = [];
   if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${o["waiting_for"]}`);
+  // 4.2: the session was renamed and did not follow (or does not follow renames at all).
+  if (typeof o["name_mismatch"] === "string") {
+    parts.push(`its session is named ${shown(o["name_mismatch"])}`);
+  }
   const launcher = launcherText(o["launcher"]);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -86,7 +91,7 @@ const HEADER = [
 export const status: Command = {
   name: "status",
   summary:
-    "show the seats and sources of a line (the default one unless given), or follow their states (one seat: seat show)",
+    "show the seats and sources of a line (the current line unless given), or follow their states (one seat: seat show)",
   usage:
     "batolin status [<line>] [--follow]   (--follow keeps following, seats and sources that appear later too)",
   options: { follow: { type: "boolean" } },
@@ -95,7 +100,11 @@ export const status: Command = {
     // The line is the connection's (hello `line`): seats and sources may only name their own.
     const line = positionals[0];
     const client = await ctx.connect(line === undefined ? {} : { line });
-    if (values["follow"] === true) return follow(ctx, client, line ?? "default");
+    // The connection's line: the one given, else (an operator) the current line (4.13).
+    if (values["follow"] === true) {
+      const on = "line" in client.caller ? client.caller.line : (line ?? "default");
+      return follow(ctx, client, on);
+    }
     const objects = (await client.request(
       "status.get",
       {},
@@ -104,7 +113,10 @@ export const status: Command = {
       },
     )) as StateObject[];
     ctx.emit(objects, () =>
-      objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      onLine(
+        client,
+        objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+      ),
     );
     return EXIT.ok;
   },
@@ -179,6 +191,7 @@ export function followPrinter(
  * prints is followPrinter's.
  */
 async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+  if (!ctx.json) ctx.stdout.write(onLine(client, ""));
   const stream = await client.stream("status.follow", {}, followPrinter(ctx, line), {
     signal: ctx.signal,
   });
@@ -230,6 +243,7 @@ function showSeat(o: StateObject): string {
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${String(o["waiting_for"] ?? "-")}`,
     `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}, pid ${s.pid})`))}`,
+    `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
   ].join("\n");
@@ -268,7 +282,7 @@ export const seatShow: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
-    ctx.emit(objects, () => objects.map(showSeat).join("\n\n"));
+    ctx.emit(objects, () => onLine(client, objects.map(showSeat).join("\n\n")));
     return EXIT.ok;
   },
 };

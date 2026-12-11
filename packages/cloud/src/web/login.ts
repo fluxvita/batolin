@@ -153,13 +153,13 @@ export class Login {
     const clearLogin = setCookie(LOGIN_COOKIE, "", { maxAge: 0 });
     const state = url.searchParams.get("state");
     const binding = cookieOf(req, LOGIN_COOKIE);
-    // Taken back once: the same cookie, the same provider, not expired, not used.
+    // Taken back once, and gone: the same cookie, the same provider, not expired.
     const flow =
       state === null || binding === null
         ? undefined
         : (this.o.db
             .prepare(
-              `UPDATE login_flows SET used = 1
+              `DELETE FROM login_flows
                WHERE state_hash = ? AND binding_hash = ? AND provider = ? AND used = 0 AND expires > ?
                RETURNING pkce_verifier, nonce, return_to`,
             )

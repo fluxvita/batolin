@@ -1,0 +1,116 @@
+// Waiting for the person to decide on a proposal the command line submitted (4.13: `device
+// reset-key`, `rules push`): cloud.proposal polled until the proposal is no longer pending.
+
+import { type Client, RequestError } from "../client.ts";
+import { abortableSleep } from "../cloud/join.ts";
+import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
+import type { CommandContext } from "./command.ts";
+
+/** How often cloud.proposal is asked while the person decides. */
+const PROPOSAL_POLL_MS = 2_000;
+/** The longest wait between two asks while the local process answers offline. */
+const OFFLINE_BACKOFF_MAX_MS = 30_000;
+/** Past the proposal's own expiry, how long an offline answer is still waited out. */
+const EXPIRY_GRACE_MS = 60_000;
+
+/** What the wait uses that tests replace. */
+export interface WaitDeps {
+  now?: () => number;
+  pollMs?: number;
+  /** Waits `ms`, or rejects with AbortedError when `signal` aborts. */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+export interface WaitOptions {
+  /** What the proposal does, for the messages ("the revocation", "the rule change"). */
+  what: string;
+  /** Said after a state other than confirmed, or a timeout ("the old key stays in use"). */
+  unchanged: string;
+  /** --timeout in ms; 0 waits until it is decided. */
+  ms: number;
+  /**
+   * Asked when the local process answers offline: true when the outcome is known to be
+   * confirmed anyway (reset-key: the device seen revoked). Absent: never.
+   */
+  confirmedWhenOffline?: () => Promise<boolean>;
+  /** The message for --timeout running out, with what to do next; a generic one by default. */
+  timeoutMessage?: string;
+  /** The message for the proposal expired while offline, with what to do next. */
+  expiredMessage?: string;
+}
+
+/**
+ * Polls cloud.proposal until the proposal is decided. Returns when it is confirmed; throws
+ * RequestError: its state (rejected, expired, failed, cancelled) with the reason, timeout, or
+ * offline. cloud.proposal only reads, so offline is asked again, the wait doubling up to 30 s;
+ * but not past the proposal's own expiry (15 minutes from its submission, and a minute's grace):
+ * by then it can no longer be confirmed, and the outcome is all that is unknown.
+ */
+export async function waitForProposal(
+  ctx: CommandContext,
+  client: Client,
+  id: string,
+  o: WaitOptions,
+  deps: WaitDeps = {},
+): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? abortableSleep;
+  const pollMs = deps.pollMs ?? PROPOSAL_POLL_MS;
+  const deadline = o.ms === 0 ? Number.POSITIVE_INFINITY : now() + o.ms;
+  const expired = now() + SUBMISSION_MAX_S * 1000 + EXPIRY_GRACE_MS;
+  let wait = pollMs;
+  for (;;) {
+    let state = "pending";
+    let reason: string | null = null;
+    try {
+      const r = (await client.request(
+        "cloud.proposal",
+        { proposal_id: id },
+        { signal: ctx.signal },
+      )) as { state: string; reason?: string };
+      state = r.state;
+      // Shown only as a code: the cloud's text is not printed as it is.
+      reason = typeof r.reason === "string" && /^[a-z_]+$/.test(r.reason) ? r.reason : null;
+      wait = pollMs;
+    } catch (err) {
+      if (!(err instanceof RequestError && err.code === "offline")) throw err;
+      if ((await o.confirmedWhenOffline?.()) === true) return;
+      if (now() >= expired) {
+        throw new RequestError({
+          code: "offline",
+          message:
+            o.expiredMessage ??
+            `the cloud cannot be reached and the proposal for ${o.what} has expired; nothing ` +
+              `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
+        });
+      }
+      wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
+    }
+    if (state === "confirmed") return;
+    if (state !== "pending") {
+      throw new RequestError({
+        code: state,
+        message:
+          `${o.what} is ${state}${reason === null ? "" : ` (${reason})`}; nothing changed, ` +
+          o.unchanged,
+        ...(reason === null ? {} : { reason }),
+      });
+    }
+    if (now() >= deadline) {
+      throw new RequestError({
+        code: "timeout",
+        message:
+          o.timeoutMessage ??
+          `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
+            "still be confirmed)",
+      });
+    }
+    // Not past --timeout: the last wait is cut to what is left of it.
+    await sleep(Math.max(0, Math.min(wait, deadline - now())), ctx.signal);
+  }
+}
+
+/** Text that can go to a terminal as it is: no whitespace, no control characters. */
+export function printable(text: unknown): boolean {
+  return typeof text === "string" && text !== "" && !/[\s\p{Cc}\p{Cf}]/u.test(text);
+}

@@ -17,13 +17,17 @@
 // (a problem, a last_error) is shown without characters that are not seen as they are, and cut.
 
 import { join } from "node:path";
+import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
+import { isDisabled, resolveEndpoint } from "../../home.ts";
+import { hookEntryProblems } from "../../hook-entry.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import { VERSION } from "../../version.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
-import { type ConfiguredAccounts, hookDirs } from "./hook-setup.ts";
+import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -50,11 +54,15 @@ interface Warning {
     | "remote_follow_limit"
     | "turn_unavailable"
     | "hook_missing"
-    | "hook_broken"
-    | "hook_node_bound"
+    | "hook_older"
+    | "hook_entry"
     | "no_hook"
-    | "host_untrusted";
-  /** The host kind, or for not_registered the line. */
+    | "name_mismatch"
+    | "host_untrusted"
+    | "version_differs"
+    | "disabled"
+    | "current_line_gone";
+  /** The host kind; for not_registered the line; for version_differs `local`. */
   host: string;
   message: string;
 }
@@ -236,7 +244,7 @@ export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
 const SHOWN_MAX = 200;
 
 /** Text from elsewhere, shown: no character that is not seen as it is, at most SHOWN_MAX. */
-function shown(text: string): string {
+export function shown(text: string): string {
   const clean = text.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?");
   return [...clean].length > SHOWN_MAX ? `${[...clean].slice(0, SHOWN_MAX).join("")}…` : clean;
 }
@@ -250,6 +258,7 @@ interface SeatObject {
   open?: unknown;
   capabilities?: { take?: string[] } | null;
   launcher?: { code?: string; last_error?: string | null; cwd?: string } | null;
+  name_mismatch?: string | null;
 }
 
 /**
@@ -267,6 +276,15 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
         kind: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
+      });
+    }
+    // 4.2: renamed, and still this seat: the new name could not be taken (yet), or this kind
+    // of instance does not follow renames.
+    if (typeof o.name_mismatch === "string") {
+      found.push({
+        kind: "name_mismatch",
+        host: o.host ?? o.line,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {
@@ -330,7 +348,8 @@ export const doctor: Command = {
     }
     // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
     // reason. It starts the local process if needed: whether it can start is part of the check.
-    const client = await ctx.connect();
+    // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall).
+    const client = await ctx.connect({ ignoreDisabled: true });
     // A local process older than this command line may lack the newer fields: doctor still
     // reports what it has.
     const local = (await client.request("local.status")) as Omit<
@@ -344,6 +363,16 @@ export const doctor: Command = {
     const rules = (await client.request("rules.check")) as CheckResult;
     const adapters = local.adapters ?? [];
     const warnings: Warning[] = [];
+    // First: batolin uninstall left it disabled (4.13), until batolin start.
+    const dataDir = resolveEndpoint(ctx.env).home;
+    if (dataDir !== null && isDisabled(dataDir)) {
+      warnings.push({
+        kind: "disabled",
+        host: "local",
+        message:
+          "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+      });
+    }
 
     // The hosts of declared seats with no adapter online: those seats are not started (4.14).
     const online = new Set(adapters.map((a) => a.host));
@@ -398,10 +427,16 @@ export const doctor: Command = {
     // The hooks in the person's Claude Code settings (4.13): in each directory hook install
     // writes by default, there and runnable. Directories that are not there are not reported.
     const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
+    const own = hookOwner(ctx);
     for (const dir of hookDirs(ctx, accounts).dirs) {
-      for (const w of hookChecks(dir, ctx.env["PATH"] ?? "")) {
+      for (const w of hookChecks(dir, own)) {
         warnings.push({ ...w, host: "claude-code" });
       }
+    }
+    // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
+    // temporary place, this command line's version, paths that pass the ownership check.
+    for (const message of hookEntryProblems(own.home)) {
+      warnings.push({ kind: "hook_entry", host: "claude-code", message });
     }
 
     // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
@@ -439,12 +474,41 @@ export const doctor: Command = {
       });
     }
 
+    // The local process started by another version than this command line's (4.13): after an
+    // upgrade it runs its old code until it is stopped.
+    if (local.version !== VERSION) {
+      warnings.push({
+        kind: "version_differs",
+        host: "local",
+        message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
+      });
+    }
+
+    // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
+    // setting stays, and commands without a line look at a line with nothing on it.
+    const current = (local as { current_line?: unknown }).current_line;
+    if (typeof current === "string" && current !== "default") {
+      try {
+        await client.request("rules.show", { line: current });
+      } catch (err) {
+        if (err instanceof RequestError && err.code === "unknown_name") {
+          warnings.push({
+            kind: "current_line_gone",
+            host: current,
+            // Never there and retired cannot be told apart here: one warning, worded for both.
+            message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
+          });
+        }
+      }
+    }
+
     // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
     const builtins = local.builtin_adapters ?? [];
     const builtinFound = builtinChecks(builtins, local.declared_hosts ?? []);
 
     const device = deviceKeyIn(ctx.env);
     const json = {
+      command_line: { version: VERSION },
       local,
       rules,
       warnings,
@@ -456,6 +520,7 @@ export const doctor: Command = {
       [
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
+        `command line: version ${VERSION}`,
         deviceKeyText(device),
         `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
         ...cloudFound.map((f) => `  ${f.severity}: ${f.message}`),

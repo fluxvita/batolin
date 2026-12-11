@@ -392,6 +392,44 @@ const PROPOSAL_ANNOUNCED = `
     WHERE announced = 0 AND state != 'pending' AND initiator_device IS NOT NULL;
 `;
 
+/**
+ * A line's rules version (5.10 sync.pull `rules_version`): opaque, changed only when its rules
+ * are. Lines from before get one now.
+ */
+const RULES_VERSION = `
+  ALTER TABLE lines ADD COLUMN rules_version TEXT NOT NULL DEFAULT '';
+  UPDATE lines SET rules_version = lower(hex(randomblob(16)));
+`;
+
+/**
+ * A line's collaborators (6.1): each a user with the name prefix that is theirs, written when
+ * they accept an invitation, removed when they leave or are removed. And the invitations
+ * (5.10 invite.create): the code kept by its hash only, a state of open, used, revoked or
+ * expired.
+ */
+const COLLABORATORS = `
+  CREATE TABLE collaborators (
+    line    TEXT NOT NULL REFERENCES lines (name),
+    user_id TEXT NOT NULL REFERENCES users (id),
+    prefix  TEXT NOT NULL,
+    added   TEXT NOT NULL,
+    PRIMARY KEY (line, user_id)
+  ) STRICT;
+  CREATE TABLE invites (
+    id          TEXT PRIMARY KEY,
+    code_hash   TEXT NOT NULL UNIQUE,
+    line        TEXT NOT NULL REFERENCES lines (name),
+    inviter     TEXT NOT NULL REFERENCES users (id),
+    prefix      TEXT NOT NULL,
+    bind        TEXT,
+    proposal_id TEXT NOT NULL,
+    created     INTEGER NOT NULL,
+    expires     INTEGER NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('open', 'used', 'revoked'))
+  ) STRICT;
+  CREATE INDEX invites_by_line ON invites (line);
+`;
+
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
@@ -404,6 +442,8 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NOTICE_SEQ,
   DEVICE_CODES,
   PROPOSAL_ANNOUNCED,
+  RULES_VERSION,
+  COLLABORATORS,
 ];
 
 /**

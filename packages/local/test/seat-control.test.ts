@@ -4,7 +4,7 @@
 // process run in-process as runLocalProcess wires it, with an adapter port that is online.
 
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -14,7 +14,14 @@ import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driv
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { identity, inProcessWithStore, type RawConn, Sandbox, testDeclaration } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  writeFileSync,
+} from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const OPS = ["seat.start", "seat.stop", "seat.clear"] as const;
@@ -31,11 +38,11 @@ const declared = (name: string, over: Record<string, unknown> = {}) => ({
 
 async function serve(t: TestContext) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const write = (path: string, doc: unknown) =>
     writeFileSync(join(sb.home, path), JSON.stringify(doc), { mode: 0o600 });
   write("config.json", { version: 1, seats: [declared("dev")] });
-  write("rules/default.json", { version: 1, sources: { gh: { publish: ["t.gh.>"] } } });
+  write("lines/default/rules.json", { version: 1, sources: { gh: { publish: ["t.gh.>"] } } });
   const launches: LaunchEvent[] = [];
   const stops: InstanceRef[] = [];
   const port: AdapterPort = {

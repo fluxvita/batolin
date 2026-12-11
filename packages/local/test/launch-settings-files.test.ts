@@ -2,14 +2,14 @@
 // local process running it after a plan, against its own records.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { launchSettingsPath } from "../src/launch-settings.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
 import { sweepLaunchSettings } from "../src/local/launch-settings-files.ts";
 import { localParts } from "../src/local/process.ts";
-import { identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 
 describe("removing the sessions' settings files (4.11)", () => {
   // Fails if a file of a live session goes, a file of another session stays, or anything that
@@ -41,7 +41,7 @@ describe("removing the sessions' settings files (4.11)", () => {
   // still pending.
   it("the local process removes them after a plan", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     writeFileSync(
       join(sb.home, "config.json"),
       JSON.stringify({
@@ -85,7 +85,7 @@ describe("removing the sessions' settings files (4.11)", () => {
   // config.json (it will not be resumed), or goes while the seat is still declared.
   it("a seat removed from config.json: its last session's file goes", async (t) => {
     const sb = new Sandbox(t);
-    mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
     let generation = 0;
     const writeSeats = (seats: unknown[]) => {
       const path = join(sb.home, "config.json");

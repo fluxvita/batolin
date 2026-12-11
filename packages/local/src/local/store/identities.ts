@@ -58,6 +58,12 @@ export interface InstanceRecord extends RecordedSession {
   created: string;
   /** The holder its name carries, fixed when it was made (4.14 `from`). */
   holder: number;
+  /**
+   * The session name it was claimed by (4.2, a rename after a claim); null when it was not
+   * claimed by its session's name (launched, registered, rebound, or claimed before this was
+   * recorded), and then it never follows a rename.
+   */
+  claimedName: string | null;
 }
 
 export interface SeatRecord {
@@ -281,6 +287,7 @@ export class Identities {
           ? null
           : { at: Number(r["host_error_at"]), error: String(r["host_error"]) },
       created: r["created"] as string,
+      claimedName: (r["claimed_name"] as string | null | undefined) ?? null,
     };
   }
 
@@ -303,6 +310,11 @@ export class Identities {
     if (part.hostId !== undefined) {
       this.db.prepare("UPDATE instances SET host_id = ? WHERE seq = ?").run(part.hostId, seq);
     }
+  }
+
+  /** The session name the instance was claimed by (4.2), or null. */
+  setClaimedName(seq: number, name: string | null): void {
+    this.db.prepare("UPDATE instances SET claimed_name = ? WHERE seq = ?").run(name, seq);
   }
 
   /** What the instance's adapter reports it can push and confirm (4.14), part by part. */
@@ -453,6 +465,19 @@ export class Identities {
   }
 
   /** The instances of `host` that have not ended, with their seats (an adapter going away). */
+  /** The live instance a host session is, of any host kind (4.2: one seat at a time), or null. */
+  liveInstanceOfSession(
+    sessionId: string,
+  ): { line: string; seat: string; instance: InstanceRecord } | null {
+    const r = this.db
+      .prepare(
+        "SELECT seq, line, seat FROM instances WHERE session_id = ? AND ended IS NULL ORDER BY seq LIMIT 1",
+      )
+      .get(sessionId) as { seq: number; line: string; seat: string } | undefined;
+    if (r === undefined) return null;
+    return { line: r.line, seat: r.seat, instance: this.instance(r.seq) as InstanceRecord };
+  }
+
   liveInstancesOf(host: string): { line: string; seat: string; instance: InstanceRecord }[] {
     const rows = this.db
       .prepare(

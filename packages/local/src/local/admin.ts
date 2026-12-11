@@ -8,6 +8,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
+import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { BuiltinState } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
@@ -22,6 +23,8 @@ export interface LocalStatus {
   protocols: number[];
   data_dir: string;
   started_at: string;
+  /** The current line (4.13 "当前 line"): `default` while never set. */
+  current_line: string;
   /** The host kinds the adopted config.json declares seats of, each once. */
   declared_hosts: string[];
   /**
@@ -29,7 +32,9 @@ export interface LocalStatus {
    * 4.15 `adapters`): for each host it names, its `env`, then each `scan` entry. Null when no
    * config.json is adopted (it is invalid).
    */
-  configured_accounts: { host: string; env: Record<string, string> }[] | null;
+  configured_accounts:
+    | { host: string; env: Record<string, string>; config_dir: string | null }[]
+    | null;
   /**
    * Every session-only variable the local process keeps (4.11): from its built-in list
    * (`builtin`), or declared by an adapter of `host`, online or not.
@@ -58,19 +63,31 @@ export interface AdminOptions {
   status: () => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stopped and the instances
+   * batolin started asked to stop now; returns them. The process stops once they have, or after
+   * at most 30 s. Absent: instances true stops like false.
+   */
+  stopWithInstances?: () => { line: string; seat: string; instance: string }[];
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+  /** Sets the current line (line.use, 4.13); absent without a store. */
+  setCurrentLine?: (line: string) => void;
+  /**
+   * After rules.forget: a line only here that still exists gets its default rules file written
+   * again when it has none (4.15 "撤掉一个 line"). Absent: nothing more.
+   */
+  forgotten?: (line: string) => void;
 }
 
 /** local.status's configured_accounts (4.14) from the adopted config.json, or null. */
 export function configuredAccounts(
   config: Config | null,
-): { host: string; env: Record<string, string> }[] | null {
+): { host: string; env: Record<string, string>; config_dir: string | null }[] | null {
   if (config === null) return null;
-  return [...config.adapters.entries()].flatMap(([host, s]) => [
-    { host, env: { ...s.env } },
-    ...s.scan.map((env) => ({ host, env: { ...env } })),
-  ]);
+  return [...config.adapters.entries()].flatMap(([host, s]) =>
+    [s.env, ...s.scan].map((env) => ({ host, env: { ...env }, config_dir: accountDir(host, env) })),
+  );
 }
 
 /** Seats, unclaimed sessions and operators: "S、U、O" in 4.14's table. */
@@ -112,8 +129,15 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     ],
     [
       "local.stop",
-      ({ caller }: RequestContext) => {
+      ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "local.stop");
+        const instances = request.frame["instances"];
+        if (instances !== undefined && typeof instances !== "boolean") {
+          throw new ProtocolError("bad_request", "instances must be true or false");
+        }
+        if (instances === true && o.stopWithInstances !== undefined) {
+          return { stopping: o.stopWithInstances() };
+        }
         // After the reply is written: the caller gets its answer before the streams end.
         setImmediate(o.stop);
         return {};
@@ -189,6 +213,22 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
       },
     ],
     [
+      "line.use",
+      ({ caller, request }: RequestContext) => {
+        operatorOnly(caller, "line.use");
+        const line = request.frame["line"];
+        if (!isName(line)) {
+          throw new ProtocolError(
+            "bad_request",
+            "line must be a name: [a-z0-9_-]+, at most 64 bytes",
+          );
+        }
+        if (o.setCurrentLine === undefined) throw new ProtocolError("internal", "no store");
+        o.setCurrentLine(line);
+        return {};
+      },
+    ],
+    [
       "rules.forget",
       ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "rules.forget");
@@ -205,6 +245,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
           // The record of adopted files cannot be read (adopted.json): nothing was forgotten.
           throw new ProtocolError("internal", (error as Error).message);
         }
+        o.forgotten?.(line);
         return {};
       },
     ],

@@ -61,6 +61,8 @@ export interface CommandContext {
   signal: AbortSignal;
   /** The global `--json`: output the 4.14 results as they are. */
   json: boolean;
+  /** The global --line, when given (a command that takes a line name itself reads it here). */
+  line?: string;
   /**
    * Connects as the caller this environment describes: the endpoint from BATOLIN_SOCKET,
    * BATOLIN_HOME or ~/.batolin (starting the local process if nothing answers, unless
@@ -68,7 +70,11 @@ export interface CommandContext {
    * built-in adapters' session variables, and the line: `line` if the command gives one (a
    * command whose argument is a line), else `--line`. Closed when the command ends.
    */
-  connect(options?: { autospawn?: boolean; line?: string }): Promise<Client>;
+  connect(options?: {
+    autospawn?: boolean;
+    line?: string;
+    ignoreDisabled?: boolean;
+  }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
    * as `text()` (a final LF is added when missing).

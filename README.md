@@ -27,15 +27,16 @@ You need Node.js 24 or later and Claude Code (`claude` on your `PATH`). In your 
 
 ```sh
 npm install --global @fluxvita/batolin@next   # a prerelease for now, hence @next
-batolin doctor                                # expect: built-in adapter: claude-code running
-batolin hook install                          # asks before changing Claude Code's settings.json
+btl start                                     # btl is batolin's short name
 ```
 
-Open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `batolin status` lists both as seats. Then, in `orch`, ask:
+`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
 `orch` sends the request to `review`, which does the work and replies; `orch` waits for the reply and tells you. Allow the `batolin` commands when Claude Code asks.
+
+The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`; `btl rules show` prints what is in effect.
 
 The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
 
@@ -57,25 +58,25 @@ Only a prerelease is published so far, hence `@next`; once a stable version is o
 
 The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
 
-Installing starts nothing. batolin's local process (its background process for your user) starts the first time a `batolin` command needs it, such as `batolin doctor`; after it stops, or after the computer restarts, the next such command starts it again.
+Then run `btl start`: it is all getting started takes, and running it again comes to the same. Run it again after an upgrade (it replaces a local process of the old version) and after adding a Claude account. To add or remove an account later on its own: `btl account add <config directory>`, `btl account rm <config directory>`, `btl account ls`.
 
-Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin hook install` again.
+Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `btl start`. The hooks need no reinstalling: they run the data directory's own entry (`~/.batolin/bin/batolin`), which the local process points at the batolin running it.
 
 **Upgrade:**
 
 ```sh
 npm install --global @fluxvita/batolin@next
-batolin local stop        # the running local process keeps its old code until stopped
+btl start
 ```
 
 **Uninstall:**
 
 ```sh
-batolin local stop
+btl uninstall             # takes the hooks out and stops batolin, asking first
 npm uninstall --global @fluxvita/batolin
 ```
 
-Your data directory (`~/.batolin`) is left as it is, and so are the hooks `batolin hook install` added to Claude Code's `settings.json`: remove those by hand (the install kept a backup of the file).
+`btl uninstall` keeps your data directory (`~/.batolin`); `btl start` carries on from it. `btl uninstall --purge` deletes it too (a device joined to a cloud is revoked first).
 
 ## Documents
 
@@ -107,13 +108,13 @@ The `batolin` it writes is a small script that runs this checkout's command line
 git pull
 pnpm install
 pnpm cli:install          # again; required after changing Node.js versions
-batolin local stop        # the running local process keeps its old code until stopped
+batolin start             # replaces the local process running the old code
 ```
 
 **Uninstall:**
 
 ```sh
-batolin local stop
+batolin uninstall         # takes the hooks out and stops batolin, asking first
 pnpm cli:uninstall        # removes only the batolin and btl that cli:install wrote; --bin-dir as above
 ```
 

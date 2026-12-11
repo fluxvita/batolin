@@ -200,6 +200,10 @@ describe("hello (5.10)", () => {
       [hello({ id: "", seq: 1 }), "bad_request"],
       [{ ...hello(), v: 1.5 }, "bad_request"],
       [{ ...hello(), device: { version: "" } }, "bad_request"],
+      // 5.10 rules_versions: a non-empty list of positive integers when given.
+      [{ ...hello(), device: { version: "1", rules_versions: [] } }, "bad_request"],
+      [{ ...hello(), device: { version: "1", rules_versions: [0] } }, "bad_request"],
+      [{ ...hello(), device: { version: "1", rules_versions: "2" } }, "bad_request"],
     ];
     for (const [frame, code] of cases) {
       const c = await client(r, "a1");

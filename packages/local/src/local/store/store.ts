@@ -69,6 +69,8 @@ export interface RunEvent {
   device?: string;
   /** `registration` events: what failed, register or unregister (4.14 as of !216). */
   action?: string;
+  /** `degraded` instance_not_stopped: the instance not stopped (4.14 local.stop). */
+  instance?: string;
 }
 
 export interface StoreOptions {
@@ -152,8 +154,8 @@ export class Store {
          ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
       ),
       insertEvent: db.prepare(
-        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action, instance)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       history: db.prepare(
         `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
@@ -489,6 +491,23 @@ export class Store {
     ).map((r) => r.name);
   }
 
+  /** The current line (4.13 "当前 line"): set by line.use; null while never set. */
+  currentLine(): string | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'current_line'")
+      .get() as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  setCurrentLine(line: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('current_line', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(line);
+  }
+
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */
   settings(): Record<string, unknown> {
     const get = (name: string) =>
@@ -554,6 +573,7 @@ export class Store {
       e.file ?? null,
       e.device ?? null,
       e.action ?? null,
+      e.instance ?? null,
     );
     if (this.inTransaction) this.pendingEvents.push(e);
     else this.notify(e);
@@ -573,6 +593,7 @@ function toEvent(r: Record<string, unknown>): RunEvent {
     "file",
     "device",
     "action",
+    "instance",
   ] as const) {
     if (r[k] !== null) e[k] = r[k] as string;
   }

@@ -2,7 +2,7 @@
 
 > 状态：讨论稿，尚未定稿。标「初值」的数字是起点，要靠实测调整。图里的名字都是示例。
 > 章节编号在几个文件之间是连续的：§1–§8 在 `spec/spec.md`，§9 在 `process/decisions/0001-initial-design.md`，§10–§12 在 `process/open-questions.md`，§13 在 `process/walkthroughs/initial.md`。「实测记录」指 `research/claude-code-probes.md`。路径都相对 `docs/zh-CN/`。
-> 第一版只做其中一部分，见 `process/v1-scope.md`。规格写的是设计，不表示都已经实现：现在实现到哪一步，见 `v1-scope.md` §4 的「现状」。联网层（第 5 章）和多人层（第 6 章）还没有可以使用的版本。
+> 第一版只做其中一部分，见 `process/v1-scope.md`。规格写的是设计，不表示都已经实现：现在实现到哪一步，见 `v1-scope.md` §4 步骤表的「现状」列。联网层（第 5 章）和多人层（第 6 章）还没有可以使用的版本。
 
 ## 1. 定位
 
@@ -164,6 +164,12 @@ flowchart LR
 1. batolin 启动的实例：启动时记下宿主给它的会话 ID，并发给它一个凭据。凭据绑定的是宿主的会话 ID，不是某一次运行。同一个会话的前后两次运行算两个实例，靠宿主会话列表里的进程号区分；每次续接，本机进程发一个新凭据，经 4.11 的设置文件交给续接后的那次运行（Claude Code 续接时重新读这个文件，实测记录 §12.3）。旧凭据不在发新凭据时吊销，等新凭据绑到续接起来的那次运行上（`adapter.started`，或超时后的认领，4.14「启动」）时才吊销：续接没成的会话可能其实还在跑，或者之后又被认领回来，它要照常用旧凭据。续接确定没成（`adapter.failed`，或者被下一次启动取代）时吊销新发的那张；只是超时的，新凭据留到被认领绑上或者被下一次启动取代为止，不留一张没有着落的凭据。凭据出现在会话 ID 对不上的会话里时（例如宿主另起的副本）拒绝。
 2. 人手动打开的会话，两种声明方式：
    - 会话名是 `<line>:<席位>`，两段都符合名字的格式（4.14）。只认这一种写法：不带冒号的会话名（例如人用 `/rename` 起的 `orch`）不当作声明，不认领。
+   - **认领之后改名，跟随**：只对按会话名认领来的实例（本机进程记下认领时的会话名）。本机进程每次拿到适配器报的会话列表（4.14 `adapter.sessions` 的 `name`），拿每个这样的实例的会话名和认领时记下的比，变了就是改名：
+     - 新名字是另一个合格的 `<line>:<席位>`：先检查新名字能不能认领（规则允许、席位没有活着的实例、联网的 line 上登记得了）。能，才把原来的实例按「实例退出」处理（联网的 line 上「认领得了」就是先在控制面登记新名字，5.0，登记成了才动旧的）（4.1：名字、未送达的队列、订阅都保留，事先声明的席位只是失去这个实例，`run` 为 `always` 的照常由启动器再拉起），再按新名字认领，给新席位发一次 `claimed` 通知，记下新的会话名，并给负责这个会话的适配器推 `assigned`（新的 `line`、`seat`、`instance`，4.14「适配器」），旧实例从它负责的列表里去掉（再推一次 `instances`）。不能（规则不允许、`taken`、联网的 line 上离线回 `offline`），就什么都不动：会话照旧是原来的席位，状态对象的 `name_mismatch` 标出来，之后每次拿到会话列表时再判断一次（例如新席位的实例退出了、连上云端了）。改回原来的名字，`name_mismatch` 消失。
+     - 新名字不带冒号：原来的实例按「实例退出」处理，不再认领，它成了未认领的会话；给适配器再推一次 `instances`，旧实例不在其中。
+     - 跟随的代价，和实例退出一样：改名前已经交给会话、还没确认的消息标为未确认，发件方的 `wait --after` 回 `delivery_unconfirmed`（4.14）；旧的临时登记席位的名字和队列留着，等下一个拿到这个名字的会话；从事先声明的席位改名离开，按 4.8 算一次退出，启动器再拉起来算一次重启，计入退避和每小时的上限，反复改名可能把它推到 `failed`。
+   - **不跟随**的：batolin 启动的实例（名字是 batolin 起的，席位由本机配置决定）、按环境变量声明的会话、经 `seat register` 或 `seat rebind` 成为席位的会话。它们的会话名变了，只在状态对象的 `name_mismatch` 标出来，`status` 和 `doctor` 提示（`warning`）；要换席位用 `seat rebind` 或 `seat unregister`。
+   - **一个会话同一时刻只是一个席位**：本机进程按宿主的会话 ID 判断。适配器为一个已经是别的席位的会话认领时，本机进程回 `session_held`（4.14「认领」），不会让它同时挂在两个席位上；换席位只经上面的改名跟随，或者 `seat rebind`。
    - 环境变量里有席位名，可以再有 line 名（4.14）。只有席位名、没有 line 名的，算进这台设备的默认 line。从外面连的适配器读不到别的进程的环境变量，所以这种声明由会话里的 hook 在会话开始时登记（4.14 的 `seat.register`）。
 
    每台设备的默认 line 名为 `default`。
@@ -259,12 +265,12 @@ flowchart LR
 - 订阅属于席位，实例更换后仍在。
 - 建立订阅：规则里静态写明，或者席位自己订阅规则允许的主题。订阅从建立的那一刻起生效，之前的消息不补发。
 - 一条消息投给哪些订阅，只由一处决定：本机层是本机进程；联网后见 5.3。
-- **兜底订阅**（可选）：一条消息没有匹配到任何普通订阅时，才投给匹配的兜底订阅；匹配到多个兜底订阅时都投。判断只看订阅表，与订阅者在不在线无关；发布者自己的订阅不算。
+- **兜底订阅**（可选）：一条消息没有匹配到任何普通订阅时，才投给匹配的兜底订阅；匹配到多个兜底订阅时都投。判断只看订阅表，与订阅者在不在线无关；发布者自己的订阅不算。有协作者的 line 上按用户分别判断，见 6.2。
 - 规则收紧后，不再被允许的订阅被删除，已经排队但不再被允许的消息被丢弃，相关席位收到一条系统通知。
 
 ### 4.5 规则
 
-每个 line 一份，本机层从本机的规则文件读，改了立即生效。文件的格式见 4.15。
+每个 line 一份，放在 `<数据目录>/lines/<line>/rules.json`，本机层从这份文件读，改了立即生效。line 第一次出现时，本机进程把完整的默认规则写成这份文件，人打开就看得到实际生效的是什么。文件的格式见 4.15。
 
 - 允许的席位名（可用前缀）；来源的名字和各自可以发布的 Thread 前缀。
 - 按席位写「允许发布」「拒绝发布」「允许订阅」「拒绝订阅」四个主题列表，拒绝优先。不写时，line 内任意席位可以互发、可以订阅任何 Thread。
@@ -547,7 +553,7 @@ stateDiagram-v2
   - 设置文件里有实例凭据和 `env_pass` 取到的值，都是明文：只有属主能读写，同一个操作系统用户之下这是护栏，不是边界（8.1 前提 1）。数据目录不进同步盘、仓库和备份（8.3）。
   - 续接（4.8）时宿主沿用第一次启动时的设置文件路径；`start` 改了就按 `start` 重新开始。
 - hook 认定自己属于哪个实例，用宿主交给 hook 的会话 ID（实测记录 §8.2），不靠进程关系；会话 ID 同样是调用方提供的，是护栏。
-- batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook。
+- batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook：由人执行的 `start`、`account add`、`hook install` 替人写进设置文件，`account rm`、`hook uninstall`、`uninstall` 替人删掉（4.13），这几条是人明确要求的例外，此外 batolin 不改用户的设置文件。
 
 **给 harness 作者的接入约定**（参照 herdr 的同类约定）：
 
@@ -636,6 +642,10 @@ flowchart LR
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
+| 看一条 line 实际生效的规则：有值的键都写出来（没写的上限补上初值），只能靠不写表达的默认逐项说明（4.14 `rules.show`） | `batolin rules show [<line>]` |
+| 让本机进程忘掉一份采用过的规则文件；line 还在时重新写出默认规则文件，这也是回到默认规则的办法（4.15） | `batolin rules forget <line>` |
+| 还没有席位时先建一条 line，生成它的默认规则文件，供人先改规则再开会话 | `batolin line init <line>` |
+| 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
@@ -645,27 +655,79 @@ flowchart LR
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
+| 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
+| 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
+| 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`） | `batolin collaborator rm <line> <用户>`、`batolin line leave <line>` |
 | 给会话里的 Agent 看的用法说明（见下） | `batolin guide` |
-| 给人自己打开的会话装上 batolin 的 hook（见下） | `batolin hook install`、`batolin hook print` |
+| 上手：拉起或更新本机进程，找出这台机器上的账号、确认一次、接入（写进本机配置并装好 hook），选定当前 line，自检（见下）。第一次用、升级之后、加了账号，都是它 | `batolin start` |
+| 换当前 line：不写 line 的命令默认作用于它（见下） | `batolin line use <line>` |
+| 卸载：删掉 batolin 加的 hook，停掉 batolin 拉起的会话和本机进程；数据目录默认保留（见下） | `batolin uninstall` |
+| 看、加、删 batolin 去找会话的账号（见下） | `batolin account ls`、`batolin account add <配置目录>`、`batolin account rm <配置目录>` |
+| 高级：只装或只删 hook，不动账号列表（见下；`start`、`account add`、`account rm` 已经包含它） | `batolin hook install`、`batolin hook uninstall`、`batolin hook print` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
+| 看命令行自己的版本（见下） | `batolin --version` |
 
 表里只列「看和管」。发消息、发布、等待、订阅、从模板生成和回收这些命令在各自的小节里（4.4、4.6、4.7、4.9）。
 
-- **本机进程的启停**：没有单独的启动命令，任何客户端连不上时会拉起它（4.14）。`batolin local stop` 只有操作者能用：本机进程回完正在处理的请求，给所有流发 `end`（`reason` 为 `shutdown`），把存储写好再退出。batolin 启动的实例不随之停止，它们是宿主的会话，手上的活不该因为换本机进程而中断；本机进程下次启动后按记录重新认领（4.14 的「启动」）。停下之后，下一个连进来的客户端又会拉起它，所以这是「重启一次」的办法，不是关掉 batolin。
+- **本机进程的启停**：不必单独启动，任何客户端连不上时会拉起它（4.14）；`batolin start` 也会拉起它，并在版本不同时换成命令行这一份（见下）。数据目录里有 `disabled` 标记时（`uninstall` 留下的）不自动拉起，见下面 `uninstall`。`batolin local stop` 只有操作者能用：本机进程回完正在处理的请求，给所有流发 `end`（`reason` 为 `shutdown`），把存储写好再退出。batolin 启动的实例不随之停止，它们是宿主的会话，手上的活不该因为换本机进程而中断；本机进程下次启动后按记录重新认领（4.14 的「启动」）。停下之后，下一个连进来的客户端又会拉起它，所以这是「重启一次」的办法，不是关掉 batolin。
 - **会话怎么知道 batolin**：
   - `batolin guide` 输出一份给会话里的 Agent 看的用法说明，随 batolin 的版本固定，不读配置、不连本机进程也能输出。内容：batolin 是什么；怎么看有哪些席位和状态（`status`）、怎么派活（`send`）、怎么等别的席位做完（`wait`，带 `--after`）、怎么读送进来的消息和回复（4.6 的两条命令）、怎么把自己登记成席位（`seat register`）。它不写出任何可以解除限制、改规则、改配置的命令（和 4.6 的 `system` 通知同样的限制），也不含具体的席位名、主题或凭据。
   - 指向它的地方只放一行固定的提示，不复制说明本身：`seat register` 成功时的输出；batolin 带给实例的 hook 和人自己装的 hook 在会话开始时给会话的上下文（Claude Code 是 `SessionStart`），写明这个会话是哪个 line 的哪个席位，以及用 `batolin guide` 看用法。按环境变量声明了席位的（包括 batolin 启动的实例：它带着席位名和凭据，4.11），提示直接说它是那个席位，不等认领完成：认领发生在会话起来之后（实测几百毫秒到几秒），按当时的认领状态说「还不是席位」会让会话一直以为自己不是。hook 在会话开始时不知道会话名（宿主不给，实测记录 §8.1、§8.2），人也可能之后才改名，所以别的会话的提示只说：会话名是 `<line>:<席位>` 的形式时，它就是那个席位，可以用 `batolin status` 确认；否则怎么登记。被认领的那一刻，会话另外收到一条 `claimed` 的系统通知（4.6），写明它现在是哪个 line 的哪个席位。提示里另写会话里该用的 `batolin` 命令：会话的 `PATH` 里找得到 `batolin` 时就写 `batolin`，找不到时写 hook 自己用的那个绝对路径（后台会话的环境来自宿主的常驻进程，不一定有 `PATH` 上的 batolin，4.11）。只代入有固定语法的值（名字、路径），和 4.6 一样。
   - 启动文案（4.8 的 `start.prompt`）是人写的，batolin 不往里加东西。人想让会话一开始就读用法，可以在启动文案或者自己的 `CLAUDE.md` 里写「先执行 `batolin guide`」。batolin 不改用户的说明文件和设置（4.11）。
   - 这些都只是告诉会话怎么用，不是限制：会话照样能不理它们，规则和上限照常由本机进程执行。
-- **`batolin hook`**：人自己打开的会话要用到 hook 的几样（会话开始时的提示、`passive` 送达、按环境变量声明席位，4.2、4.11）都要先装好 hook；batolin 启动的实例由适配器带上，不用装。
-  - `batolin hook print [--host claude-code]` 输出这段 hook 的配置，人自己贴进宿主的设置文件。hook 的命令指向装在 `PATH` 上的 `batolin` 入口（安装时放的那个，Node 换了版本它还在，找不到 Node 时给出明确的提示），不指向某个具体 Node 版本下的路径；数据目录不是默认的时，命令里带上 `BATOLIN_HOME`（后台会话的环境来自常驻进程，不一定有它）。细节：入口按执行 `hook print` 或 `install` 的那个进程自己的 `PATH` 去找，命令里写它的绝对路径（不写裸的 `batolin`）：它所在的目录解析成真实路径，文件名本身不跟着符号链接解析，不论它是不是安装时放的那个（有的 Node 版本管理器在 `PATH` 上放的是每个 shell 一个的临时目录，关掉那个 shell 就没了）；解析出来的路径落在某个 Node 版本自己的目录下时，照样写，但提示 Node 换了版本 hook 就会失效，建议改用不随 Node 版本变的安装方式；`PATH` 上找不到时两条命令都拒绝（退出码 `1`，提示先把 batolin 装到 `PATH` 上），不退回到某个 Node 版本下的路径。`BATOLIN_HOME` 作为命令前面的环境变量赋值写进去；认「已装过」仍然看命令的结尾，所以旧的写法重跑 `install` 时原地换掉。`~/.claude` 里的 `~` 取命令自己环境里的 `HOME`，没有 `HOME` 的那几项不进候选，一项都不剩时 `install` 按用法错误处理。`batolin doctor` 检查的配置目录和 `install` 默认的候选一样，候选里不存在的目录不报：每个没装 hook（缺任何一个事件的都算）、或 hook 已失效的目录各报一条 `warning`，写明设置文件的路径，建议的命令是 `batolin hook install`（一次装全部）；`install` 修不了的两种另给提示：设置文件是符号链接的，改用 `hook print` 自己加；设置文件 `install` 读不懂的（不是 JSON、`hooks` 的形状不对、读不了），先修好文件；对每个目录都查装好的 hook 里的命令还在不在、能不能执行（hook 失败时不出声，失效了没人发现）：入口在不在、能不能执行，入口是安装时放的那个时再查它里面指向的 Node 和入口文件；还在用指向具体 Node 版本路径的旧写法的，同样给 `warning`。
-  - `batolin hook install [--config-dir <目录>]… [--yes]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`），一次装进几个账号的配置目录。只有操作者能用，会话里执行回 `not_allowed`。batolin 平时不改用户的设置文件（4.11），这条命令是人明确要求的例外。
-    - **装进哪些目录**：不给 `--config-dir` 时是下面这组候选，按真实路径去重：命令自己环境里的配置目录（`CLAUDE_CONFIG_DIR`，没有就用 `~/.claude`）；本机配置 `adapters.claude-code.env` 里的 `CLAUDE_CONFIG_DIR`（不写就是 `~/.claude`）；`adapters.claude-code.scan` 每一项的 `CLAUDE_CONFIG_DIR`（同样，不写就是 `~/.claude`）。`env` 和 `scan` 列的是 batolin 去找人打开的会话的账号（4.11、4.14 的 `scan`），所以要装 hook 的就是这些账号。只出现在声明的席位 `start.env` 里的账号不进候选：batolin 启动的实例由适配器经 `--settings` 带上 hook（4.11），不靠用户设置文件。本机配置取本机进程采用的那一份（`local.status` 的 `configured_accounts`，4.14）；拿不到时（本机配置不合格、没有采用过）只用第一项，并提示。`--config-dir` 可以重复，给了它就只装给出的这些，不再合并候选。
+- **`batolin hook`**：人自己打开的会话要用到 hook 的几样（会话开始时的提示、`passive` 送达、按环境变量声明席位，4.2、4.11）都要先装好 hook；batolin 启动的实例由适配器带上，不用装。上手时由 `start` 装（见下），这里的几条是高级用法。
+  - `batolin hook print [--host claude-code]` 输出这段 hook 的配置，人自己贴进宿主的设置文件。hook 的命令指向数据目录里固定的入口（见下一条），形如 `'<数据目录>/bin/batolin' hook claude-code <事件>`，不指向 `PATH` 上的 `batolin`，也不指向某个 Node 版本下的路径：装好之后，换 Node 版本、升级都不用重装 hook。路径按 POSIX shell 的单引号写法加引号，路径里的单引号写成 `'\''`；写进 JSON 时再按 JSON 转义。认「这一项是 batolin 的」看两样：命令以 `hook claude-code <事件>` 结尾，而且执行的是本数据目录的入口（旧写法：执行的是一个 `batolin` 入口，`BATOLIN_HOME` 是本数据目录，或者没写 `BATOLIN_HOME` 而本数据目录是默认的）。别的数据目录装的 hook 不算本数据目录的，`install`、`uninstall` 都不动它。
+  - **固定的入口** `<数据目录>/bin/batolin` 是 batolin 自己写的一个很短的 shell 脚本：设好 `BATOLIN_HOME`（它所在的数据目录；后台会话的环境来自常驻进程，不一定有它），再用绝对路径执行一个具体的 Node 和 batolin 的入口文件。
+    - 指向哪一个：本机进程每次启动时，把它改成指向运行自己的那个 Node 和入口文件，所以 hook 跑的总是和本机进程同一份 batolin。只有本机进程写它，例外是 `start` 第 1 步（见下）。路径写真实路径：所在的目录解析成真实路径（有的 Node 版本管理器在 `PATH` 上放的是每个 shell 一个、关掉就没了的临时目录），文件名本身不跟着符号链接解析。
+    - 写之前核对 Node 和入口文件：这两个文件本身，以及它们所在的每一级目录，属主是自己或 root，组和其他人不可写；入口文件加载的依赖（包里的 `node_modules`）不核对。不符时：已经有入口的，不改，保留原来的；还没有入口的（第一次），照样写，免得 hook 一开始就不能用。两种情形都写一条 `degraded` 运行记录（`hook_entry_unsafe`），`doctor` 报 `warning`，写明是哪一级路径。`start` 第 1 步自己写入口时做同样的核对。这道核对只是护栏：同一个操作系统用户之下，能写这些路径的本来就能改别的（8.1 前提 1）；它挡的是别的用户能写的路径（例如共享的安装目录）混进来，有的系统上包管理器的目录允许管理员组写，这时会一直报这条 `warning`。
+    - 内容没变时不写；写的时候写到临时文件再改名；`bin/` 目录和脚本都只有属主能访问，按 4.2 建和核对。
+    - `doctor` 检查：入口在不在；指向的 Node 和入口文件还在不在（例如那个 Node 版本被卸载了）；指向的是不是临时目录或 `npx` 一类的缓存（例如会话里用项目自带的 batolin 把本机进程拉起来了）；和命令行自己的版本同不同。哪一样不对都给 `warning`，建议执行 `batolin start`。
+  - `batolin hook install [--config-dir <目录>]… [--yes]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`），一次装进几个账号的配置目录，不动账号列表。只有操作者能用，会话里执行回 `not_allowed`（下面「命令行自己判断调用方」）。batolin 平时不改用户的设置文件（4.11），这几条命令（`start`、`account add`、`account rm`、`hook install`、`hook uninstall`、`uninstall`）是人明确要求的例外。
+    - **装进哪些目录**：不给 `--config-dir` 时是下面这组候选，按真实路径去重：命令自己环境里的配置目录（`CLAUDE_CONFIG_DIR`，没有就用 `~/.claude`）；本机配置 `adapters.claude-code.env` 里的 `CLAUDE_CONFIG_DIR`（不写就是 `~/.claude`）；`adapters.claude-code.scan` 每一项的 `CLAUDE_CONFIG_DIR`（同样，不写就是 `~/.claude`）。`env` 和 `scan` 列的是 batolin 去找人打开的会话的账号（4.11、4.14 的 `scan`），所以要装 hook 的就是这些账号。只出现在声明的席位 `start.env` 里的账号不进候选：batolin 启动的实例由适配器经 `--settings` 带上 hook（4.11），不靠用户设置文件。本机配置取本机进程采用的那一份（`local.status` 的 `configured_accounts`，4.14）；拿不到时（本机配置不合格、没有采用过）只用第一项，并提示。`~/.claude` 里的 `~` 取命令自己环境里的 `HOME`，没有 `HOME` 的那几项不进候选，一项都不剩时按用法错误处理。`--config-dir` 可以重复，给了它就只装给出的这些，不再合并候选。
     - **先列出再问一次**：逐个列出每个目录的设置文件最终路径和要做的事：要加、要原地替换（附改动）、已经装好（什么都不写）、跳过（目录不存在，提示先用这个账号打开一次 Claude Code；设置文件是符号链接，提示改用 `hook print`）、做不了（设置文件读不懂等，写明原因）。然后问一次，回车即全部都装（`[Y/n]`），答别的、输入在一行结束之前就断了、Ctrl-C 都是不装；要只装其中几个，用 `--config-dir` 列出它们。不在交互终端里要带 `--yes`。没有要写的（都已经装好、跳过或做不了）时不问。
     - **每个目录各自独立**：各自判断是否已装、各自在写之前复查文件有没有被改过、各自备份；一个失败不影响别的，最后汇总每个目录的结果。退出码：都装好了（包括本来就装好的、人答了不装的）是 `0`；有任何一个失败或跳过是 `1`。`--json` 时输出一个数组，每个目录一项 `{config_dir, settings, result, message, backup}`：`result` 取 `added`、`replaced`、`unchanged`、`skipped`、`failed`，人答了不装的是 `declined`；`backup` 是原文件的备份路径，没写或原来没有文件时为 `null`。
-    - 细节：每个目录写之前把原文件备份到同一目录，写到临时文件再改名；已经装过时不重复加。命令以 `hook claude-code <事件>` 结尾的 hook 项算 batolin 的，完全相同的不动，命令变了（例如换了安装位置）原地替换，缺哪个事件补哪个，全都一样时什么都不写、也不备份，别的 hook 和别的键不动、保持顺序；设置文件是符号链接时跳过，提示改用 `hook print`（改名会把链接换成普通文件，写到链接指向的文件又会把备份留在别人管理的目录里）；写之前复查文件在问人的这段时间里有没有被改过，改过就不写这一个；写回时内容和顺序不变，排版可能变成 2 空格缩进。
-  - `batolin doctor` 指出：被认领的、人打开的会话没有 hook（它的 `take` 一直是空的）；Claude Code 的版本不在实测过 `later` 的表里（4.11），这时 `turn` 不可用，按 4.6 第 4 项退到 `passive`（要 hook）或 `now`，提示可以执行 `batolin doctor --probe`；席位因为 `host_untrusted` 停在 `failed` 时，提示先在那个目录里手动打开一次宿主、接受信任，再 `seat clear`。都是 `warning`。
+    - 细节：每个目录写之前把原文件备份到同一目录，写到临时文件再改名；已经装过时不重复加。本数据目录的 hook 项（上面 `hook print` 那一条的认法）完全相同的不动，命令变了（例如旧写法）原地替换，缺哪个事件补哪个，全都一样时什么都不写、也不备份，别的 hook 和别的键不动、保持顺序；设置文件是符号链接时跳过，提示改用 `hook print`（改名会把链接换成普通文件，写到链接指向的文件又会把备份留在别人管理的目录里）；写之前复查文件在问人的这段时间里有没有被改过，改过就不写这一个；写回时内容和顺序不变，排版可能变成 2 空格缩进。
+  - `batolin hook uninstall [--config-dir <目录>]… [--yes]`：和 `hook install` 对称，只删 hook 项，不动账号列表。只有操作者能用，会话里执行回 `not_allowed`。不给 `--config-dir` 时的目录同下面 `uninstall` 第 1 步；先列出再问一次、每个目录各自独立和备份，都同 `hook install`。只删本数据目录的 hook 项，别的 hook 和键不动；删完 `hooks` 里某个事件下空了的，连那个空项一起删。`--json` 的 `result` 取 `removed`、`unchanged`（本来就没有）、`skipped`、`failed`、`declined`。
+  - `batolin doctor` 指出：被认领的、人打开的会话没有 hook（它的 `take` 一直是空的）；Claude Code 的版本不在实测过 `later` 的表里（4.11），这时 `turn` 不可用，按 4.6 第 4 项退到 `passive`（要 hook）或 `now`，提示可以执行 `batolin doctor --probe`；席位因为 `host_untrusted` 停在 `failed` 时，提示先在那个目录里手动打开一次宿主、接受信任，再 `seat clear`；候选的配置目录里没装 hook（缺任何一个事件的都算）或 hook 已失效的，各报一条，写明设置文件的路径，建议执行 `batolin start`；`install` 修不了的两种另给提示：设置文件是符号链接的，改用 `hook print` 自己加；设置文件读不懂的（不是 JSON、`hooks` 的形状不对、读不了），先修好文件；还在用旧写法的 hook。都是 `warning`。
+- **`batolin start`**：上手只要它。第一次用、升级之后、加了账号，都执行它，重复执行结果一样。只有操作者能用，会话里执行回 `not_allowed`。按顺序：
+  1. **本机进程**：没在跑就拉起来。在跑的版本和命令行自己的不同（4.14 `local.status` 的 `version`，升级之后常见）时，说一声，先把固定的入口改成指向命令行自己这一份（真实路径，同上），免得停下到拉起之间有 hook 触发、按旧入口把旧版本拉起来；再停掉旧的（`local stop`），用命令行这一份拉起来；等旧的退出时，如果已经有 hook 按改好的入口把命令行这一份拉起来了（连上的就是这个版本），就当作完成。固定的入口没通过属主和权限的核对、没改成时，说明原因，提示看 `doctor`。拉起之后再核对一次版本，还不同就报错（退出码 `1`）。拉不起来，退出码 `4`。`uninstall` 留下的 `disabled` 标记在本机进程起来之后才去掉，拉不起来时标记留着。
+  2. **账号**：列出已经接入的（默认账号和 `scan` 里的），加上找到的新账号。找的地方：
+     - 正在运行的宿主常驻进程用的账号（`local.status` 的 `resident_processes`）：账号目录可以放在任何地方，只有这样找得到放在别处的，前提是那个账号这时开着会话。
+     - 主目录下看起来是这种宿主账号目录的，由适配器声明怎么认：Claude Code 是 `~/.claude`、名字以 `.claude` 开头的目录和它们下面一层的子目录里，有 `projects/` 子目录或 `.claude.json` 文件的（初值，按实测调整）。不跟随符号链接；按真实路径去重。
+
+     逐个显示：配置目录、怎么找到的、是否已接入、hook 装了没有。默认勾选已经接入的和从常驻进程找到的；从主目录里猜到的列出来但不勾选。问一次（回车即照勾选的做），可以改勾选，也可以补一个没找到的路径（`~` 展开成主目录；目录不存在的不接入，提示先用这个账号打开一次 Claude Code；存在但不像账号目录的，要人再确认一次）。「接入」一个账号就是两件事一起做：写进本机配置的 `adapters.<宿主>.scan`（同 `account add`），给它的配置目录装 hook（同 `hook install`）。默认账号的目录还不存在时（新机器上还没用过 Claude Code），不算失败，显示「还没用过」，提示用它打开一次 Claude Code 之后再执行 `batolin start`。
+  3. **当前 line**：问这个项目的 line 叫什么，回车用现在的当前 line（第一次是 `default`）。选定后，它是本机的 line 而且还没有规则文件的，照 `line init` 写出默认规则文件（4.15）；设成当前 line（同 `line use`）。
+  4. **自检**：跑 `doctor`。没有问题时一行；有问题时列出那几条。
+  5. **下一步**：一两行：在每个会话里把会话名改成 `<当前 line>:<名字>`（Claude Code 用 `/rename`），别的账号的会话也一样；规则文件的路径；会话里用 `batolin guide` 看用法。
+  - 不在交互终端里时不问，用参数代替：`--yes`（照默认的勾选做：已经接入的和从常驻进程找到的；从主目录里猜到的不接入，要用 `--account` 写明），`--account <配置目录>`（可以重复；给了它就只接入这些加上已经接入的，不再去找；目录不存在时是用法错误，什么都不做；存在但不像账号目录的照样接入，在汇总里标出），`--line <名字>`。不在交互终端里、又没带 `--yes` 时，是用法错误（退出码 `2`）。`--json` 时输出 `{local, accounts: [{host, config_dir, found_by, selected, scan, hook}], line, doctor}`：`found_by` 是 `default`、`scan`、`resident`、`home` 或 `given`；`scan`、`hook` 是这一步的结果（同 `hook install` 的 `result`，另有 `absent`：目录还不存在）。
+  - 退出码：都做成了（或者本来就不用做）是 `0`；人答了不做是 `0`；有任何一步失败是 `1`（目录还不存在不算失败；`doctor` 自己没跑成，即退出码既不是 `0` 也不是 `5`，算失败）；没有失败而 `doctor` 有 `error` 级的问题是 `5`；两种都有时是 `1`；拉不起本机进程是 `4`。
+- **`batolin account`**：batolin 去找人打开的会话的账号，就是本机配置里的默认账号（`adapters.<宿主>.env`）加 `adapters.<宿主>.scan` 列出的那些（4.14 的 `scan`）。只有操作者能用，会话里执行回 `not_allowed`。`--host` 不写时是 `claude-code`。
+  - `account ls`：列出这些账号、各自的配置目录（本机进程认定的，4.14 `configured_accounts` 的 `config_dir`）、hook 装了没有、现在列不列得出会话（4.14 `unlisted`）。
+  - `account add <配置目录>`：目录不存在时是用法错误（退出码 `2`），提示先用这个账号打开一次 Claude Code，什么都不写（免得打错的路径留在 `scan` 里）。一步做完：写进 `scan`、给这个目录装 hook（同 `hook install --config-dir`，一样先列出、问一次）、本机进程立即采用新的配置。和 `start` 第 2 步做的一样，只是不问别的。目录按当前目录解析成绝对路径，再解析成真实路径；写进 `scan` 的是真实路径。和默认账号或 `scan` 里已有的某一项真实路径相同的，算已经在了，不重复写，照样补装 hook。
+  - `account rm <配置目录>`：从 `scan` 里删掉（按真实路径和每一项的真实路径比较），并从这个目录的设置文件里删掉本数据目录的 hook 项（同 `hook uninstall --config-dir`，先列出、问一次，同样备份）：batolin 不再去这个账号找会话，留着 hook 也没用。默认账号删不了（回 `bad_request`，它是 `adapters.<宿主>.env`，要改就改本机配置）。目录已经不存在时照样从 `scan` 删掉，没有 hook 可删，不算失败。
+  - `add`、`rm` 的 hook 那一步失败时，`scan` 的改动不撤回（重新执行是幂等的）：说明 `scan` 已经改了、hook 没装上或没删掉，修好后重新执行同一条命令。
+  - 改本机配置由本机进程做（4.14 `account.add`、`account.remove`）：
+    - 本机配置当前合格时：读出、只改 `adapters.<宿主>.scan` 这一处、写回 2 空格缩进的 JSON（排版和键的顺序可能变，`$comment` 照样保留），写之前把原文件备份成 `config.json.bak`，写到临时文件再改名，写之前复查文件在这段时间里没被改过（改过就回 `bad_request`，让人重试）；写完立即重读、采用。
+    - 文件不存在、也从没采用过（新机器上第一次 `start`）：新建 `{"version": 1, "adapters": {"<宿主>": {"scan": […]}}}`，用 4.15 默认规则文件那种不覆盖的放置方式，`backup` 为 `null`。
+    - 不合格，或者采用过又不见了（4.15）：回 `bad_request`，说明先修好哪一处；不替人修。
+    - 只能用适配器 `account_env` 里的变量，这道校验和本机配置的其余校验一样，是护栏（4.15）。
+- **当前 line**：本机进程记着一条「当前 line」，和规则文件的采用记录一样存在本机进程自己的状态里，重启后照旧；由 `start` 第 3 步或 `batolin line use <line>` 设定，没设过时是 `default`。它只对操作者生效：操作者连本机进程时不带 `line` 的，就用它（4.14 `hello` 的 `line`）；所以操作者执行 `status`、`log`、`queue`、`rules show` 这类命令不写 line 时，看的是当前 line。未认领的会话不写 line 时照旧是 `default`，会话的登记（`seat register`、hook 按环境变量登记）不受当前 line 影响；席位和来源的连接只用它自己的 line。作用于一条 line 的命令，文字输出的第一行写明是哪一条（例如 `line xyz`），免得人以为看的是另一条。`line use` 只有操作者能用；line 名不合语法回 `bad_request`；还不存在的 line 也可以设（之后第一个席位出现时它就存在了，4.15）；设成本机没参加的、别人在控制面建的 line 名，它在本机就是一条本机的 line。当前 line 后来被撤掉了（4.15「撤掉一个 line」），设定照旧保留，`doctor` 给一条 `warning`。
+- **`batolin uninstall`**：和 `start` 对称，拿掉 batolin 加的东西。只有操作者能用，会话里执行回 `not_allowed`。先列出要做的事（按实际要做的步骤编号），问一次，带 `--purge` 时回车是「不做」；不在交互终端里要带 `--yes`（没带是用法错误，退出码 `2`）。按顺序：
+  1. **删 hook**：从这些目录的设置文件里删掉本数据目录的 hook 项（同 `hook uninstall`）：本机配置里的账号（直接读 `config.json`，不经本机进程，读不出来时跳过这一来源并提示），加上 `start` 第 2 步找账号的那几处（常驻进程、主目录下认得出的目录），按真实路径去重。只删本数据目录的项（上面 `hook print` 那一条的认法），别的数据目录装的不动。放在最前面：之后会话就不会再去执行一个正在被拿掉的程序。
+  2. **吊销**（只在带 `--purge`、而且有 `cloud.json` 时）：先吊销这台设备，同 `device reset-key` 的第一步：经本机进程交 `device.revoke` 提案、打印确认地址、等结果，退出码同它（超时 `3`、被中断 `130`、`rejected`、`expired`、`failed`、`cancelled` 为 `1`）。没确认也没带 `--force` 时，第 4 步不删数据目录，其余步骤照做，最后说明。带 `--force` 时不等确认，大声说明后果：云端会一直留着这台设备，它占着的名字也放不出来，拿到旧私钥的一方仍能以它的身份连云端。
+  3. **停**：先在数据目录里写下 `disabled` 标记（下面第 4 步），之后除了 `start`、`--version`、`guide`、`uninstall`、`doctor`，任何命令和 hook 都不自动拉起本机进程，已经在跑的不受影响；再让本机进程停启动器（不再拉起任何实例）、停掉 batolin 启动的实例（逐个列出），然后退出（4.14 `local.stop` 带 `instances`）。不改席位的设置：和 `seat stop` 不同，下次 `start` 时 `run` 为 `always` 的席位照常拉起。人自己打开的会话不动；还有被认领的，逐个列出，提示关掉或改名。
+  4. **数据目录**：默认保留：本机配置、规则、运行记录、设备密钥都在，`disabled` 标记也留着，下次 `start` 去掉标记、原样接上。有标记时：命令拉不起本机进程，以退出码 `4` 结束；调用方是会话时只说 batolin 已停用，调用方是操作者时另说用 `batolin start` 重新启用（同 4.14「适配器」只写事实、不建议会话去起东西的先例）；hook 不输出、以 `0` 结束，免得宿主每一轮都显示 hook 出错；`doctor` 照常运行，第一条报出「已停用」（`warning`）。带 `--purge` 才删掉整个数据目录（标记、固定的入口也在里面）；第 2 步的吊销没成时，或者第 3 步之后本机进程还在跑时，只放弃删除，标记照样留着。删了之后再执行任何会拉起本机进程的命令，会按 4.2 新建一个空的数据目录，所以最后一步提示卸载命令本身。`--yes` 不代替 `--purge`、`--force`，它们要明写。
+  5. 最后给出卸载命令本身的那一行（例如 `npm uninstall -g @fluxvita/batolin`）：命令行不卸载自己。
+  - `--json` 时输出每一步的结果：`{hooks: {dirs, ok, note}, revoke, stop: {ok, stopping, still_claimed, not_stopped}, data_dir: {path, deleted}}`。`note` 是第 1 步跳过 `config.json` 这一来源的原因（没跳过为 `null`）；`revoke` 是 `confirmed`、`forced`、`failed`、`timeout`，没做这一步时为 `null`；`stopping` 同 4.14 `local.stop` 的回复，`still_claimed` 是 `[{line, seat, session_id}]`，`not_stopped` 是到时没停下的实例。
+  - 退出码：都做成了是 `0`；人答了不做是 `0`；吊销没成而放弃了删除时同第 2 步；提交吊销时被中断是 `130`；别的步骤有失败是 `1`，后面的步骤照做，最后汇总（hook 删不掉的目录，提示用设置文件旁边的备份恢复）。
+- **命令行自己判断调用方**：`start`、`account`、`hook install`、`hook uninstall`、`uninstall` 要改设置文件或数据目录，只给操作者用。本机进程在跑时照常经它认定调用方（4.2）；本机进程不在时（例如 `uninstall` 停了它之后、`hook` 两条命令不拉起它时），命令行看自己环境里的宿主会话标记（4.2，由适配器声明是哪几个变量，自带的适配器的清单内置在命令行里），有就当作会话、回 `not_allowed`。这和 4.2 的认定一样是护栏。被拒时说明原因和绕法：在会话里起的终端（例如 `tmux`、新开的终端窗口）会继承这些变量，要在一个不是从会话里起的终端执行，或者先清掉这几个变量。
+- **协作者的几条命令**（`invite create`、`collaborator ls`、`collaborator rm`、`line leave`）：只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写；这道限制和 4.2 的认定一样是护栏。真正拦住这些提案的，是人在网页上用通行密钥确认（5.1），以及云端对提案的检查（5.10），后者是边界。
+  - `invite create` 和 `collaborator rm` 经 `cloud.propose` 交提案（5.10 的 `invite.create`、`collaborator.remove`），打印确认地址，之后和 `rules push` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；`rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时 `130`；`--json` 的输出同 `device reset-key`。
+  - `invite create`：`--prefix` 必填，要合名字的语法；`--bind` 是稳定的用户标识（`<提供方 id>:<账号标识>`，第一个冒号两边都不能为空），命令行不替人把用户名或邮箱解析成标识，要按名字找人用网页；`--expires` 是时长，写成整数加单位 `h` 或 `d`（例如 `12h`、`7d`），换算成 `expires_in` 的秒数，要在 1 小时到 30 天之间（5.10 `invite.create`），不写时是网页的默认（7 天）。这几项不合格都是用法错误（退出码 `2`），不交给云端，和 `device join` 的 `--name` 一样。打印确认地址时，绑定的用户只打印稳定标识，不把人输入的东西说成核实过的名字；名字由确认页按 `bind_shown` 显示。邀请链接只在确认之后的结果页上出现，命令行拿不到，也不打印（5.10）；确认之后命令行提示去那一页复制链接。邀请的列表和作废只在网页上（5.10 `invite.revoke`）。
+  - `collaborator rm <line> <用户>`：`<用户>` 是稳定的用户标识。`line leave <line>` 是协作者离开的写法：先读 `collaborator.list`，`view` 为 `owner` 时回 `bad_request`（所有者不能离开自己的 line），否则用其中的 `self` 交 `collaborator.remove`。
+  - 离开或移除自己之后，提案一落成，这台设备就退出了这条 line（`lines.changed`）；`proposal.get` 不要求设备还在那条 line 上（它只查本设备交的提案），所以照常等到结果，命令行最后输出「已离开」。
+  - `collaborator ls`：读 `collaborator.list`，文字输出每人一行：显示名、稳定标识、前缀。
 - **`batolin device join`**：
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
@@ -678,18 +740,20 @@ flowchart LR
   - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
-- **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `rules/<line>.json`）。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
-- **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来，或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`）。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
+- **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
+- **命令行自己的版本**：`--version` 是全局参数（和 `--json`、`--help` 一样，放在 `--` 之前的任何位置都行），输出命令行自己的版本，退出码 `0`；不连本机进程，也不拉起它。带 `--json` 时输出 `{version}`。升级之后，旧版本拉起的本机进程还在跑旧代码，`batolin local status` 和 `doctor` 里本机进程的版本因此可能和命令行的不同。
+- **`batolin doctor` 的版本检查**：同时显示命令行的版本和本机进程的版本（`--json` 时命令行的在 `command_line.version`，本机进程的在 `local.version`）；两者不同时给一条 `warning`，提示执行 `batolin start`：它会停掉旧的、用装好的版本拉起来，并更新 hook 的入口。
+- **退出码**：会话会在自己的一轮里调用命令行、按退出码分支（例如 `batolin wait`），所以退出码是对外的约定：`0` 成功；`1` 本机进程回了错误（错误码见 4.14，`--json` 时原样输出）；`2` 命令行用法不对；`3` 等待超时（4.14 的 `timeout`）；`4` 连不上本机进程，也拉不起来（包括数据目录里有 `disabled` 标记、不自动拉起，见 `uninstall`），或者 4.2 的核对不通过，或者跟随类的命令（`--follow`）连上之后连接被断开（本机进程退出，或者 `caller_changed`），不重连；`5` 检查类命令（`rules check`、`doctor`）发现了 `error` 级的问题（只有 `warning` 时仍是 `0`），`start` 最后的自检同样。`local status` 和 `local stop` 不拉起本机进程：本机进程没在跑时，`local status` 返回 `4`，`local stop` 返回 `0`（要的结果已经是这样）。读输出的一方先关掉了（例如 `batolin log | head`）：命令自己已经正常结束的，保留它的退出码；因此被中止的（例如 `--follow`），退出码 `0`，不用 `141`（它不在这张表里，读的一方主动不读了这边也没有失败）；别的写出错（例如磁盘满）是 `1`，打一行说明。文字输出的格式由实现定；加 `--json` 时输出 4.14 的结果原样（`doctor --probe` 没有 4.14 的结果，形状见 4.11）。
 - **等待的默认上限**：`batolin wait` 默认最多等 10 分钟（初值），可以用选项改（例如 `--timeout 30m`，`0` 表示一直等）；命令行把它换算成 `seat.wait` 的 `timeout_ms`，为 `0` 时不传。超时的退出码是 `3`。
 
-- 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释。
+- 规则和声明仍然是文件，用编辑器改，改了立即生效。命令行不提供另一套修改入口，只负责检查和解释；例外是账号列表（本机配置的 `adapters.<宿主>.scan`），由 `start` 和 `account add`、`account rm` 替人改（见下）。
 - **调用者是会话时收紧**（护栏）。本机进程认得出调用来自哪个会话（4.2）。这时：
   - `seat clear`、`seat start`、`seat stop` 只有管理席位能用，范围见 4.9；`seat rebind` 和 `doctor --probe`（它会起测试会话、花用量）会话不能用。否则一个好心的会话会循环清除 `failed`，把重启的熔断解除掉。
   - `queue` 和 `log` 对别的席位的消息只给信封，不给正文；Thread 上的消息还要按调用方的订阅规则过滤。范围见 4.15「调用方是会话时看得到什么」。
   - 未认领的会话（4.2）同样受这两条限制。操作者不受：调用链上没有宿主会话进程的、请求里不带进程号的调用，都会被当成操作者；会话里的程序以适配器的身份连接会被拒绝，但脱离了进程树、不带进程号的照样能连上（4.14）。所以这是护栏。
 - 联网后同样的命令照常可用，范围有两处变化：
   - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
-  - 规则以控制面为准，本机文件只是待提交的草稿。`batolin rules check` 检查的是草稿；`batolin rules push` 把它作为一份提案交上去（5.1），带着它所基于的规则版本，版本对不上就被拒绝，要先拉取再改。确认页把提权的改动单列在最前：管理权限、可用的模板、跨用户的放开、新获得权限的名字和它们绑定的设备。人确认后生效。
+  - 规则以控制面为准，本机文件只是待提交的草稿（所有者的设备上；协作者的设备上本机文件什么都不是，6.2）。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。`rules pull`、`rules push` 和本机的 `line init`、`rules forget` 只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
 
 ### 4.14 本机协议
 
@@ -736,7 +800,7 @@ flowchart LR
 | `pid` | 可选。调用方自己的进程号，用来沿进程关系认定调用方（4.2）。只是提示。 |
 | `session_hint` | 可选。调用方环境里的宿主会话标记（4.2）：`host` 和 `session_id`。哪几个环境变量算标记由适配器声明。只是提示。 |
 | `credential` | 可选。实例或来源的凭据（4.2）。命令行在环境里有 `BATOLIN_CREDENTIAL` 时自动带上。 |
-| `line` | 可选。操作者和未认领的会话用它选 line，不写时用这台设备的默认 line。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
+| `line` | 可选。操作者和未认领的会话用它选 line。不写时：操作者用本机进程记着的当前 line（4.13「当前 line」，没设过时是 `default`），未认领的会话用这台设备的默认 line `default`。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
 | `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…],"resident_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的后台进程（不是会话的那些）；`resident_args` 认出其中托管会话、环境会传给会话的常驻进程（4.11「常驻进程带进来的环境」），每一项也要在 `exclude_args` 里，宿主没有这种进程时为空数组；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个 batolin 启动的会话的命令的模板。这些字段都必填，`host_process` 里的 `exe`、`exclude_args`、`resident_args` 也都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 和 `{host_id}` 两者合起来在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`resident_args` 必须是 `exclude_args` 的子集，`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。`account_env`、`session_env`、`session_only_env` 的每一项必须是变量名（`[A-Za-z_][A-Za-z0-9_]*`，和本机配置 4.15 的规则一样）；`session_only_env` 还不能含 4.11 实例环境里的基础变量（`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`LC_*`、`TERM`、`TMPDIR`），也不能含 `BATOLIN` 和 `BATOLIN_` 开头的变量（包括 `BATOLIN_HOME`）。不合格回 `bad_request`。这是护栏：本机进程按记下的会话变量清掉自己和实例环境里的变量，而且记录只增不减，一个写错的声明会让本机进程和所有实例从此缺了这些变量。 |
 
 成功时的回复：
@@ -769,7 +833,7 @@ flowchart LR
 - `client.kind` 为 `adapter` 时不能带凭据，带了回 `bad_request`。
 - `client.kind` 为 `adapter` 时，如果进程号或会话标记按 4.2 指向任何一个宿主会话，回 `not_allowed`：会话里的命令不能以适配器的身份连接。每种宿主同一时刻只有一个适配器，后来的回 `taken`。适配器的身份仍是自报的：不带进程号、脱离了进程树的程序挡不住，同一个操作系统用户之下这是护栏（8.1 前提 1、4.13）。
 - **沿进程关系查不了时**（例如列进程失败）：带凭据的照常按凭据认定，适配器照常接入，只是「进程号指向另一个宿主会话」「会话里的命令不能以适配器身份连接」这两项核对做不了；不带凭据的按未认领的会话处理。三种都写运行记录，`batolin doctor` 指出。这是护栏在失败时往宽里退，理由是同一个操作系统用户之下这些核对本来只防无意的情形（8.1 前提 1），而因为列进程偶尔失败就拒绝一切实例和适配器，代价更大。
-- 认定的结果变化时（实例被替换、席位被改绑、规则收紧删掉了席位、未认领的会话登记成了席位或被认领、适配器被停止），本机进程先回完正在处理的请求，再发一帧 `{"id":null,"ok":false,"error":{"code":"caller_changed"}}` 并断开。客户端重新连接，重新认定。
+- 认定的结果变化时（实例被替换、席位被改绑、席位被注销或释放（例如联网的 line 上改规则释放了它的名字，5.10 `line.rules`）、未认领的会话登记成了席位或被认领、适配器被停止），本机进程先回完正在处理的请求，再发一帧 `{"id":null,"ok":false,"error":{"code":"caller_changed"}}` 并断开。客户端重新连接，重新认定。
 
 **请求、回复与事件**
 
@@ -815,6 +879,7 @@ flowchart LR
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
+- `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
 - 别的设备上的席位（联网的 line，5.10），状态对象里只有云端给的几项有值：`line`、`seat`、`state`、`since`、`instance`、`waiting_for`、`capabilities`；其余字段照样出现，都是 `null`（数组字段为空数组），客户端按同一个形状解析。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。
 - `usage` 是这个席位或来源的余量：席位给 `seat_hour`、`line_day`、`queue_messages`、`queue_bytes`；来源给 `line_external_day`、`line_day`。按发送方的那几档（`sender_seat_hour`、按发送方分摊的队列）不放，太多。`left` 是剩多少；`resets_at` 是下一份额度回来的时刻（窗口里最早被扣的那次加上窗口长度），额度满着时为 `null`；队列两档按条数和字节算，不按时间回补，`resets_at` 总是 `null`。`usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`；以及只出现在 `limited_by` 里的 `sender_queue_messages`、`sender_queue_bytes`（这个发送方在收件队列里已经占了一半，4.10）。
@@ -851,7 +916,7 @@ flowchart LR
 
 | 请求 | 谁能用 | 参数 | 结果 | 见 |
 |---|---|---|---|---|
-| `seat.register` | U、O | `name`；可选 `capabilities` | `seat`、`instance`、`credential` | 4.1、4.2 |
+| `seat.register` | U、O | `name`；可选 `capabilities` | `seat`、`instance`、`credential`。调用方所在的宿主会话已经是另一个席位的实例时（例如这条连接建立时还是未认领的会话，之后被适配器按名字认领了），回 `session_held`：一个会话同一时刻只是一个席位（4.2）；要换席位用改名跟随或 `seat rebind` | 4.1、4.2 |
 | `source.register` | O | `name`（必须在规则里写明） | `credential` | 4.1、4.2 |
 | `seat.report` | S、A | `seq`；`state` 或 `observed`（见下面「状态上报」）；可选 `waiting_for`、`session_id`、`capabilities`；A 另带 `line`、`seat`、`instance` | — | 4.7、4.11 |
 | `seat.leave` | S、A | A 另带 `line`、`seat`、`instance` | — | 4.11 |
@@ -875,8 +940,14 @@ flowchart LR
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
-| `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15） | 4.15 |
-| `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明 | 4.13 |
+| `line.use` | O | `line` | —：设定当前 line（4.13「当前 line」）。之后不带 `line` 的 `hello` 用它，已经连着的连接不变 | 4.13 |
+| `account.add`、`account.remove` | O | `host`、`env`（同 `adapters.<宿主>.scan` 的一项，例如 `{"CLAUDE_CONFIG_DIR": "/home/alice/.claude-work"}`） | `{changed, backup}`：在本机配置的 `adapters.<host>.scan` 里加上或删掉这一项，做法见 4.13「`batolin account`」。`changed` 为 `false` 表示本来就在（加）或本来就不在（删）；`backup` 是 `config.json.bak` 的路径，没写时为 `null`。只能用适配器 `account_env` 里的变量，值必须是绝对路径（本机进程不按自己的工作目录解析相对路径），删默认账号、本机配置不合格时回 `bad_request`。要改的 `scan` 按写之前读出的文件内容算，不按已采用的那份 | 4.13 |
+| `rules.forget` | O | `line` | —：本机进程忘掉这个 line 的规则文件采用过（4.15）；这个 line 是本机的、而且还存在时，随即重新写出默认规则文件（4.15「默认规则文件」）。联网的 line 只忘记，不生成 | 4.15 |
+| `rules.show` | S、U、O | 可选 `line` | `{line, source, rules, defaulted}`：这个 line 实际生效的规则。`line` 不写时用这条连接的 line，范围同 `hello` 的 `line`（上面「版本与握手」）：调用方是席位或来源时只能是它自己的 line，否则回 `bad_request`；未认领的会话和操作者可以选任何 line。line 不存在（4.15）回 `unknown_name`。`rules` 是 4.15 格式的对象，只含有值的键；`limits` 里没写的项补上初值写进去。`defaulted` 是 `[{path, written}]`：`path` 是 JSON Pointer；`written` 为 `true` 表示补上的初值已经写进了 `rules`（例如 `/limits/seat_hour`）；为 `false` 表示这个键的默认只能靠不写表达，`rules` 里没有它，含义是 4.15 这个键的「不写时」（例如 `/names` 是任意名字，`/sources` 是没有来源）。`source` 是 `file`（本机的、采用中的规则文件）、`default`（本机的 line 没有规则文件、按「不写时」的默认，例如默认规则文件写不出来时，4.15）、`cloud`（联网的 line，所有者的设备拿到的完整规则，5.10 `sync.pull`）、`view`（联网的 line，协作者的设备拿到的视图，6.2「协作者看到的规则」）、`stale`（文件改坏了，用的是上一次合格的版本，4.15）或 `invalid`（没有可用的规则，这时 `rules` 为 `null`、`defaulted` 为空）。`view` 时 `rules` 只含视图里的东西，`defaulted` 只列视图范围内的键（`limits`、他自己那一项 `grants` 里没写的），视图之外的键不算「不写时」，不出现在 `defaulted` 里，文字输出写明其余部分对他不可见 | 4.13、4.15 |
+| `line.init` | O | `line` | `{path, created, reason}`：在 `lines/<line>/` 写出默认规则文件（4.15「默认规则文件」），line 由此存在。名字不合 line 名的语法回 `bad_request`；联网的 line 回 `not_allowed`（规则在控制面，见 `rules.pull`）；文件已经存在时什么都不写，`created` 为 `false`、`reason` 为 `exists`；文件采用过又不见了时同样不写，`created` 为 `false`、`reason` 为 `adopted_missing`（要回到默认用 `rules forget`）；写成了的 `created` 为 `true`、`reason` 为 `null`；写不出来（磁盘、4.2 的核对）回 `internal`，`message` 说明 | 4.13、4.15 |
+| `rules.pull` | O | `line` | `{rules_version, backup}`：只给所有者的设备，`sync.pull` 的 `view` 是 `collaborator` 时回 `not_allowed`（协作者拿到的只是视图，不能拿来改）。本机进程先对这条 line 做一次 `sync.pull`（5.10），把拉到的规则写进 `lines/<line>/rules.json`（2 空格缩进的 JSON，按 4.2 打开，写到临时文件再改名），并在数据目录里记下这一版的 `rules_version`，作为这份草稿的基础版本。原来的文件存在、而且和要写的内容不同时，先把它复制成同一目录下的 `rules.json.bak`（只留一代，不是规则文件），`backup` 是它的路径，没有备份时为 `null`。联网的 line 上规则文件只是草稿（5.0），写它不改变正在生效的规则。这台设备没有登记到云端、或者没有参加这条 line（包括 `default`）回 `not_found`，连不上回 `offline` | 4.13、5.10 |
+| `rules.push` | O | `line` | `{proposal_id, confirm_url}`：`view` 是 `collaborator` 时回 `not_allowed`。把 `lines/<line>/rules.json` 的原文作为一份 `line.rules` 提案（5.10）签好交给云端，`base` 用 `rules.pull` 记下的基础版本，没有记下的回 `bad_request`（先 `rules pull`）。交之前按 4.15 校验这份原文，只查规则文件本身（跨文件的冲突是设备本机的事）：有 `error` 级的问题回 `bad_request`，`error` 里另带 `problems`（形状同 `rules.check`），只有 `warning` 照常交；原文超过 256 KiB（初值）回 `bad_request`。基础版本已经不是云端当前的，回 `rules_changed`。没有登记到云端、或者没有参加这条 line 回 `not_found`，连不上回 `offline`。云端拒绝的：`not_joined` 换成 `not_found`（4.14 没有它），`bad_request`、`not_allowed`、`rules_changed`、`limit_reached` 连同 `message` 原样返回。本机进程每次 `sync.pull` 拉到这条 line 的规则时，如果它和最近一次交上去的那份解析后相同（提案确认了），就把基础版本换成新的 `rules_version`，接着改不必再拉。交之前的检查是护栏：设备可以不经它直接交提案，云端照样全部再查 | 4.13、5.10 |
+| `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明。联网的 line 上，协作者的设备只说明这个用户自己的名字，别人的名字回 `not_found`（6.2） | 4.13 |
 | `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）、`invalid`（4.15）或 `pending`（联网的 line 还没从云端拉到规则，按无效处理，5.0） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
 | `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的。另有必填的 `listed`：这一次成功列出的环境（`host_env` 的数组）；某个环境这次没列出来（例如宿主的命令超时），就不放进 `listed`，其余环境照常报 | — | 4.2 |
@@ -884,10 +955,11 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason`（给人看的说明）；可选 `code`：有固定语法的失败类别，本机进程据此决定怎么处理，现在只有 `host_untrusted`（宿主要求人先在这个工作目录里接受信任，启动器把席位标为 `failed`，`launcher` 为 `host_untrusted`，不计入退避的重试）；没有 `code` 或者不认识的，按普通的启动失败处理 | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, adapters, builtin_adapters, declared_hosts, configured_accounts, session_only_env, paused_accounts, resident_processes, cloud}`：`builtin_adapters` 是自带的适配器，每种宿主一项 `{host, state, pid, last_exit, next_start_at}`：`state` 是 `running`（连着）、`starting`（拉起了还没 `hello`）、`backoff`（退出了，等 `next_start_at` 再拉）、`unavailable`（宿主的可执行文件不在 `PATH` 上）、`disabled`（`builtin` 为 `false`）、`waiting_external`（`builtin` 刚改成 `true`，还有外部适配器连着，等它断开再拉）、`stopping` 之一；`last_exit` 是上一次退出的退出码或信号名，拉起本身失败（找不到或执行不了可执行文件）时为 `spawn_failed`，没退出过为 `null`；`cloud` 是 `{state, origin, device_id, problem, skew_ms, remote_follow_dropped}`：`remote_follow_dropped` 是因为到了上限、本机进程没有为它们合成 `$sys.seat` 的远端席位（5.10），`[{line, seat}]`，没有时为空数组；`problem` 是 `cloud.json` 或设备密钥为什么用不了（字符串，没有问题时为 `null`）；`skew_ms` 是最近一次从云端拿到的 `server_time` 和本机时钟的差（毫秒，还没拿到时为 `null`）；`state` 是 `none`（没有 `cloud.json`）、`unusable`（有 `cloud.json`，但它或设备密钥用不了，这时 `problem` 不为 `null`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10）；`none` 时其余四项都为 `null`，`unusable` 时 `origin`、`device_id` 是从 `cloud.json` 读得出的值，读不出为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`configured_accounts` 是采用的本机配置里 `adapters` 列出的账号环境，每种宿主先是它的 `env`、再是 `scan` 的每一项，每项 `{host, env}`（`batolin hook install` 据此决定装进哪些配置目录，4.13），没有采用过本机配置（不合格）时为 `null`，`env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
-| `local.stop` | O | — | —：回复之后本机进程按 4.13 停止 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, current_line, adapters, builtin_adapters, declared_hosts, configured_accounts, session_only_env, paused_accounts, resident_processes, cloud}`：`builtin_adapters` 是自带的适配器，每种宿主一项 `{host, state, pid, last_exit, next_start_at}`：`state` 是 `running`（连着）、`starting`（拉起了还没 `hello`）、`backoff`（退出了，等 `next_start_at` 再拉）、`unavailable`（宿主的可执行文件不在 `PATH` 上）、`disabled`（`builtin` 为 `false`）、`waiting_external`（`builtin` 刚改成 `true`，还有外部适配器连着，等它断开再拉）、`stopping` 之一；`last_exit` 是上一次退出的退出码或信号名，拉起本身失败（找不到或执行不了可执行文件）时为 `spawn_failed`，没退出过为 `null`；`cloud` 是 `{state, origin, device_id, problem, skew_ms, remote_follow_dropped}`：`remote_follow_dropped` 是因为到了上限、本机进程没有为它们合成 `$sys.seat` 的远端席位（5.10），`[{line, seat}]`，没有时为空数组；`problem` 是 `cloud.json` 或设备密钥为什么用不了（字符串，没有问题时为 `null`）；`skew_ms` 是最近一次从云端拿到的 `server_time` 和本机时钟的差（毫秒，还没拿到时为 `null`）；`state` 是 `none`（没有 `cloud.json`）、`unusable`（有 `cloud.json`，但它或设备密钥用不了，这时 `problem` 不为 `null`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10）；`none` 时其余四项都为 `null`，`unusable` 时 `origin`、`device_id` 是从 `cloud.json` 读得出的值，读不出为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`current_line` 是当前 line（4.13）；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`configured_accounts` 是采用的本机配置里 `adapters` 列出的账号环境，每种宿主先是它的 `env`、再是 `scan` 的每一项，每项 `{host, env, config_dir}`，`config_dir` 是本机进程认定的这个账号的配置目录（真实路径；默认账号按本机进程自己的主目录算），batolin 不认识这种宿主的目录变量时为 `null`，`batolin account ls` 显示的就是它（`batolin hook install` 据此决定装进哪些配置目录，4.13），没有采用过本机配置（不合格）时为 `null`，`env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
+| `local.stop` | O | 可选 `instances`（布尔，默认 `false`） | —：回复之后本机进程按 4.13 停止。`instances` 为 `true` 时（4.13 `uninstall`），先停启动器、再经各自的适配器停掉 batolin 启动的全部实例（4.14「停止」），最多等 30 秒（初值），然后不论停没停完都退出；不改任何席位的设置（不同于 `seat.stop`）。回复里带 `{stopping: [{line, seat, instance}]}`；没有适配器在线、到时还没停下的实例写进运行记录（`degraded`，`reason` 为 `instance_not_stopped`），命令行在 `uninstall` 的汇总里逐个列出，提示人自己关掉 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
-| `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `collaborator.list` | O | 可选 `line` | `{line, view, owner, self, collaborators, stale}`：`line` 不写时是当前 line（4.13「当前 line」）。`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；`owner` 是所有者的稳定标识（同 `sync.pull`）；`self` 是这台设备的用户的稳定标识（`hello` 回复里的 `user`，5.10）；`collaborators` 是本机缓存的协作者名单 `[{user, name, prefix}]`（`sync.pull` 的 `collaborators`：所有者的设备是全部，协作者的设备只有他自己）；`stale` 为 `true` 表示这台设备现在连不上云端，名单可能已经过时。没有登记到云端回 `not_found`；这条 line 是本机的（没有参加，包括 `default`）回 `not_found`，`message` 说明它不是联网的 line、没有协作者；参加了但还没拉到过这条 line 的快照（刚参加、一直连不上）回 `offline`。名单里有协作者的显示名、稳定标识和前缀，只给操作者，会话里调用回 `not_allowed`：这是护栏（同 4.2 的认定）；协作者的设备上本来就只缓存他自己那一项，那是云端裁的，是边界（6.2） | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -909,8 +981,8 @@ flowchart LR
   - 事先声明的席位、有管理权限的席位都可以改绑（4.2）；来源不能。
 - **注销**（`seat.unregister`）：只能注销登记来的席位；本机配置里事先声明的回 `not_allowed`（从配置里删掉它，4.8）。联网的 line 上先经控制面注销（5.10 的 `name.unregister`），离线时回 `offline`（5.0）。注销时：凭据吊销，用它认定的连接收到 `caller_changed`；还有实例的，人打开的会话成为未认领的会话；它的动态订阅（`sub.add` 加的）删掉，规则里的静态订阅不受影响：那是规则对这个名字的声明，名字没有了就对谁都不生效，同名重新登记时照规则重新生效；队列里还没结束的消息（排队中的、`hold` 的、交出了还没结束的、未确认的、停在 `failed` 的）清掉，各写一条 `expired` 运行记录（`reason` 是 `unregistered`）；名字释放，之后可以重新登记。
 - 带凭据连接的 harness，`hello` 就是登记，不用再调用 `seat.register`。
-- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent` 之一。
-  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
+- 运行记录事件：`{ts, type, line?, seat?, subject?, message_id?, from?, mode?, limited_by?, reason?, file?, device?, action?, instance?}`。`line` 只在整台设备的事件上不写（本机配置的 `files` 事件、启动器每小时启动次数和并发实例数的 `degraded` 事件）；`log.query`、`log.follow` 按 `line` 筛时，结果里也包括这些不属于任何 line 的事件，因为它们影响每个 line。`type` 是 `accepted`、`handed`、`confirmed`、`failed`、`rejected`、`limited`、`state`、`claimed`、`started`、`exited` 、`degraded`、`files`、`expired`、`attention`、`registration`、`notice`、`subscription`、`not_sent` 之一。
+  - `degraded`：一项核对或能力在运行中退化了，但照常运行，`reason` 是 `remote_follow_limit`（合成远端席位状态的云端流到了上限，5.10）、`notify_failed`（通知命令没跑成，4.16）、`process_lookup_failed`（沿进程关系查不了，4.14「调用方」）、`take_expired`（`take` 能力失效，见下面「能力」）、`launcher_instances`（启动器到了并发实例数上限，4.8）、`launcher_starts`（启动器到了每小时启动次数上限，4.8）、`rules_file_write_failed`（没能写出一个 line 的默认规则文件，带 `line`，4.15「默认规则文件」）、`instance_not_stopped`（`local.stop` 带 `instances` 时，到时还没停下的 batolin 启动的实例，带 `line`、`seat`、`instance`）、`hook_entry_unsafe`（固定的入口要指向的 Node 或入口文件所在的路径没通过属主和权限的核对，没有改入口，4.13）、`skip_permission_declared`、`skip_permission_hook`、`skip_permission_blocked`（认定席位处于跳过确认的模式、不再推送，4.11；三个值分别对应认出来的依据：本机配置声明的 `start.permission_mode`、hook 报的 `permission_mode`、第一次推送后立刻变成 `blocked`）、`host_list_failed`（适配器这一次没能列出 `scan` 里的某个环境，见下面「适配器」）之一。
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
@@ -953,7 +1025,7 @@ flowchart LR
 
 - 适配器连接后用 `adapter.attach` 开流，定时用 `adapter.sessions` 报宿主会话列表的全量。本机进程用这份列表认定调用方（4.2）、发现异常退出（4.8）。
 - **账号环境**：`host_env` 是一个实例执行宿主命令时要用的环境变量，只含适配器在 `account_env` 里声明的那几个，值为空表示用默认。batolin 启动的实例，由本机进程从它按 4.11 拼好的环境里取出；认领到的会话，由适配器在 `adapter.claim` 里报回它是在哪个环境下列出来的。本机进程把它记在实例上，在 `instances`、`assigned`、`deliver`、`stop` 里都带上，适配器原样使用，重启之后也不必自己记。`scan` 是要扫描的环境的集合：默认环境、本机配置里 `adapters.<宿主>.scan` 列出的、这种宿主所有事先声明的席位的 `host_env`、现有实例的 `host_env`，去重；集合变了（声明改了、有了新实例）时推一个 `scan` 事件给出新的全集。适配器在每个环境下各列一次会话，合在一起报。
-- 认领：适配器按 4.2 的约定发现会话，用 `adapter.claim` 认领。可以认领到事先声明的席位上（人打开的会话，被认领后 batolin 不停它，4.8）；正在启动中（发出了 `launch` 还没有结果）的席位算有活着的实例。名字从没登记过时按 4.1 临时登记，受规则和 4.2「哪些名字会话拿不到」的限制。同一个 `session_id` 再认领一次返回原来的实例。席位已经有活着的实例时回 `taken`，本机进程把这个会话记为同名会话；适配器每次扫描都对符合约定、还没认领的会话重试，原来的实例退出后就能认领上。
+- 认领：适配器按 4.2 的约定发现会话，用 `adapter.claim` 认领。可以认领到事先声明的席位上（人打开的会话，被认领后 batolin 不停它，4.8）；正在启动中（发出了 `launch` 还没有结果）的席位算有活着的实例。名字从没登记过时按 4.1 临时登记，受规则和 4.2「哪些名字会话拿不到」的限制。同一个 `session_id` 再认领同一个（`line`，`seat`）返回原来的实例。这个会话已经是另一个席位的实例时，回 `session_held`：一个会话同一时刻只是一个席位，改名跟不跟随由本机进程按会话列表判断（4.2「认领之后改名」），不靠适配器再认领；`session_held` 不是故障：适配器不写运行记录、不报警，之后照常按会话列表再试，这个会话不再是那个席位的实例时（`seat unregister`、改绑给了别的会话），下一次就认领得上。席位已经有活着的实例时回 `taken`，本机进程把这个会话记为同名会话；适配器每次扫描都对符合约定、还没认领的会话重试，原来的实例退出后就能认领上。
 - 启动：本机进程推 `launch` 事件：`{"event":"launch","stream":…,"launch":"<编号>","line":"default","seat":"dev","start":{…},"resume":"<会话 ID>"|null,"first_launch":"<编号>"}`。`first_launch` 是这个会话第一次启动时的那个 `launch` 编号，首次启动时等于它自己的 `launch`，本机进程从启动记录里取；设置文件按它命名（4.11）。`start` 是 `{argv, cwd, permission_mode, prompt, env}`：`argv` 是声明里的命令和参数，`prompt` 是固定的启动文案，`env` 已经由本机进程按 4.11 拼好（`env_pass` 已经取了值，含实例凭据），适配器不并入自己的环境，按 4.11「实例的环境怎么交给宿主」交给这一个实例。宿主专有的选项由适配器按宿主加：后台运行、带 hook 的设置（文件放在数据目录里，4.2）、权限模式与启动文案在这种宿主上的写法、续接、会话名。batolin 启动的实例，会话名一律是 `<line>:<席位>`，适配器重启之后能按约定重新认领它们。
 - 适配器用宿主自带的机制启动或续接，成功后回 `adapter.started`，本机进程把凭据绑到回报的会话 ID 上（4.2）；失败回 `adapter.failed`。宿主已经起了会话、适配器却要回 `adapter.failed`（例如在时限内没等到它出现在会话列表里）时，适配器先停掉这个会话，再回 `adapter.failed`；是第一次启动的，停掉之后从宿主里移除；是续接的，只停不移除，会话照旧可以续接。只按宿主给出的标识（例如 `claude --bg` 打出的短 id）认这个会话，认不出时不按会话名去找、不去停，只在 `reason` 里写明可能留下了会话。否则留下的会话合约定却没有实例负责，适配器每次扫描都去认领、被回 `taken`，启动器退避后又起一个。超过启动的时限（初值 60 秒）没有结果，或者适配器在这之前断开，都按失败算，计入退避；实例其实起来了的，适配器重连后按约定认领它，本机进程把这次启动的凭据绑上去。这种宿主没有适配器在线时不发 `launch`，席位保持 `stopped` 并写明原因（只写事实，不建议会话去起适配器），不计入退避。
 - 停止：本机进程推 `stop` 事件 `{line, seat, instance, session_id, pid, host_env}`；适配器停掉它。实例的进程不在了（不论谁停的）时，适配器回 `adapter.exited`。实例从会话列表的全量里消失、又没有收到 `adapter.exited` 的，本机进程同样认定它退出了；只对这一次 `listed` 里的环境下的实例这样判，没列出来的环境下的实例这次不算缺席，一个环境读失败不会被当成里面的实例都退出了。`scan` 里的一个环境从列得出来变成没进 `listed` 时，写一条 `degraded` 运行记录；它一直列不出来时不重复写，恢复时也不写，和 `take_expired` 一样。哪些环境现在列不出来，`batolin doctor` 指出。是不是异常退出由本机进程按 4.8 判断。
@@ -998,19 +1070,21 @@ flowchart LR
 | `body_too_large` | 正文超过上限，只拒收这一条 |
 | `bad_credential` | 凭据无效，或者与进程号、会话标记认出的会话不符 |
 | `caller_changed` | 这条连接认定的调用方已经变了，随后断开 |
-| `not_allowed` | 规则不允许，或调用方的种类不能用这个请求；`message` 说明是哪条规则 |
-| `unknown_name` | 席位、来源、line 的名字不存在，或从没登记过（4.1） |
+| `not_allowed` | 规则不允许，或调用方的种类不能用这个请求，或者联网的 line 上这台设备的用户不是所有者而请求只给所有者（`rules.pull`、`rules.push`）；`message` 说明是哪条规则，另有规定不说原因的除外（5.10 `name.register`；看不到的名字按不存在回答，6.2） |
+| `unknown_name` | 席位、来源、line 的名字不存在，或从没登记过（4.1）。有协作者的联网 line 上，名字不在本机缓存的 `names` 里时回 `not_allowed`，不回它（6.2） |
 | `offline` | 要云端判定的操作，而设备此刻连不上云端；哪些请求会回它见 5.10「离线时」 |
 | `not_registered` | 联网的 line 上事先声明、控制面还没登记的席位发消息（5.0、5.10） |
-| `not_found` | 按 `id` 找的消息不存在或已经过了保留期 |
+| `not_found` | 按 `id` 找的消息不存在或已经过了保留期；或者要找的东西对调用方不可见（例如协作者的设备上 `rules.explain` 问别人的名字；联网的 line 上看不到的席位的 `status.get`、`status.follow`、`seat.wait`，6.2） |
 | `taken` | 名字已经有活着的实例，或这种宿主已经有适配器在线 |
+| `session_held` | 认领的会话已经是另一个席位的实例（4.2：一个会话同一时刻只是一个席位）。`adapter.claim` 回它时，适配器照常再试，不当作故障；`seat.register` 回它时，调用方要换席位，用改名跟随或 `seat rebind` |
 | `name_taken` | 联网的 line 上，名字归另一台设备（5.0）；占用者是同一个用户时 `error` 里另带 `device`（那台设备的名字） |
 | `queue_full` | 收件席位的未送达队列满了（4.10） |
 | `limit_reached` | 本机进程的某项数量上限到了：启动器的并发实例数或单位时间启动次数（4.8），挂起的 `hello` 数（见上面「调用方」）；在设备与云端之间是一条连接上在途的 `msg.send` 超过了 `inflight_sends`（5.10）。`message` 说明是哪一项 |
 | `timeout` | `seat.wait` 超时 |
 | `delivery_failed` | `seat.wait` 等的那条消息停在送入失败 |
 | `delivery_unconfirmed` | `seat.wait` 等的那条消息被标为未确认 |
-| `internal` | 本机进程自己的错误 |
+| `rules_changed` | 联网的 line 上，改规则的提案所基于的规则版本已经不是云端当前的（5.10 `line.rules`）；先 `rules pull` 再改 |
+| `internal` | 本机进程或云端自己的错误 |
 
 **接入约定的环境变量**（4.11）
 
@@ -1027,31 +1101,57 @@ flowchart LR
 
 ### 4.15 本机文件
 
-规则文件和本机配置是人用编辑器改的公开格式。两者都是 JSON（UTF-8），放在数据目录里。打开时按 4.2 核对（不跟随符号链接、属主是自己、只有一个硬链接），那一步属于 4.2 的边界；这一节其余的校验与不合格时的处理都是**护栏**：会话本来就能改这些文件（8.1 前提 1），它们防的是笔误和失控，不防有意的改写。改了立即生效。
+规则文件和本机配置是人用编辑器改的公开格式。例外：本机进程会新建默认规则文件（下面「默认规则文件」），会替人改本机配置里的账号列表（`adapters.<宿主>.scan`，4.13 `batolin account`）；别的地方 batolin 不写这两种文件。两者都是 JSON（UTF-8），放在数据目录里。打开时按 4.2 核对（不跟随符号链接、属主是自己、只有一个硬链接），那一步属于 4.2 的边界；这一节其余的校验与不合格时的处理都是**护栏**：会话本来就能改这些文件（8.1 前提 1），它们防的是笔误和失控，不防有意的改写。改了立即生效。
 
 **共同的规定**
 
-- 顶层必须有 `"version": 1`。
+- 顶层必须有 `version`：本机配置是 `1`；规则文件是 `1`、`2` 或 `3`：`2` 比 `1` 多一个 `devices` 键，`3` 再多 `grants`、`open` 两个键（见下）；没用到这些键的规则文件写哪个都行。
 - **严格校验**：下面「拒收清单」里的任何一项，整份文件不采用。一个拼错或重复的 `deny` 被悄悄忽略，等于把限制放宽了，所以宁可不用。唯一例外：任何对象里以 `$comment` 开头的键，值是字符串，一律忽略，供写注释。
 - **拒收清单**（封闭的，没列的不拒收）：JSON 语法错误；重复的键；不认识的键；缺了必填的键；类型不对；取值不在列举范围内；数字超出范围；名字或主题不合语法；主题写法匹配不到 4.3 四种形状中任何一种；下文写明的格式约束（非空、绝对路径、变量名的写法、不含 NUL、同一项不能重复声明）；下文各处标明「拒收」的情形；跨文件的冲突（见下）。唯一的例外是本机配置里依赖宿主、要等适配器接入才能校验的几项（见本机配置一节末尾）：它们只让那种宿主的声明不采用，在 `rules check` 里报成 `error`，`path` 指向那一项，整份文件照常采用。
 - **提示**：只在 `rules check` 和 `doctor` 里指出、不影响采用的情形，下文各处标明「提示」。4.14 `rules.check` 的 `problems` 每项带 `severity`：`error`（拒收）或 `warning`（提示）。
 - **出错的位置**用 JSON Pointer 指明（例如 `/seats/0/publish/deny`）；只有 JSON 语法错误才给行和列。`rules check`、`doctor` 和运行记录都不回显 `env` 里的值。
 - **文件的三种状态**：存在且合格；不存在；不合格。打开时只有「文件不存在」这一种错误算不存在；符号链接、属主不对、多个硬链接、读不了，都算不合格。
-- **不存在时**：这个文件从没被采用过，就按下面各项的「不写时」处理。本机进程在数据目录里记下每个规则文件和本机配置是否被采用过；采用过的文件后来不存在了（有的编辑器保存时先改名再写新文件，人也可能误删），不论是在运行中还是重启之后，都按不合格处理。要回到「不写时」的默认，写一份只有 `{"version": 1}` 的文件。
+- **不存在时**：这个文件从没被采用过，就按下面各项的「不写时」处理。本机进程在数据目录里记下每个规则文件和本机配置是否被采用过；采用过的文件后来不存在了（有的编辑器保存时先改名再写新文件，人也可能误删），不论是在运行中还是重启之后，都按不合格处理。要回到「不写时」的默认，写一份只有 `{"version": 1}` 的文件，或者用 `batolin rules forget <line>` 重新生成默认规则文件（见下面「撤掉一个 line」）。
 - **不合格时**：
   - 运行中改坏了，继续用上一次合格的版本（只在内存里，不存盘），并显示「已过期，用的是某个时刻的版本」：规则文件在 `line.list` 的 `rules` 里，两份都在 `doctor` 里。免得人以为改动已经生效。
   - 本机进程启动时不合格（重启之后没有上一次合格的版本可用）：
     - 规则文件：这个 line 拒绝一切发布、订阅、临时登记、认领和来源取凭据（回 `not_allowed`，说明是哪个文件哪一处）；启动器不启动这个 line 的席位。batolin 自己启动过、记录在案的实例照样认领，免得启动器以为它们缺了而再起一份。
     - 本机配置：启动器不启动任何实例；会话的一切临时登记（包括再登记）和适配器按命名约定的认领一律拒绝（batolin 自己启动过、记录在案的实例照样认领），因为这时不知道哪些名字是事先声明的，4.2「哪些名字会话拿不到」无法判断。操作者照常可以看、可以查、可以登记。
-  - 都写运行记录。`doctor` 另外指出两种可能写错名字的情形：文件名对不上任何 line 的规则文件，以及有席位却没有规则文件的 line。一个 line 存在，是指它有声明的席位、登记过的席位，或登记过的来源（规则文件本身不算）。
-- **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的规则文件就是撤掉，不按「采用过又消失」处理。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理。
+  - 都写运行记录。`doctor` 另外给出这几条 `warning`：有席位或来源、却没有规则文件的 line（生成失败，或者文件后来被移走了）；一个 line 只有规则文件、没有任何席位和来源，而另一个有席位的 line 的名字和它只差一个字符（编辑距离为 1），或者较短的那个名字至少 3 个字符、而且是另一个的前缀（可能写错了名字）；`lines/` 下名字不合 line 名语法的目录（被忽略）；数据目录里还有旧的 `rules/` 目录（不再读取，0020）。一个 line 存在，是指它有声明的席位、登记过的席位、登记过的来源，或者 `lines/` 下有它的目录。
+- **撤掉一个 line**：这个 line 没有声明的席位、没有登记过的席位时，删掉它的目录 `lines/<line>/` 就是撤掉，不按「采用过又消失」处理；本机进程随之清掉这个 line 的采用记录，同名的 line 以后再出现时，按从没采用过处理、重新生成默认规则文件。否则操作者用 `batolin rules forget <line>`（4.14 的 `rules.forget`）让本机进程忘掉这份文件采用过，之后按从没采用过处理：line 还在，所以随即重新写出默认规则文件。要回到默认规则，这就是办法。
 - **跨文件的冲突**：规则文件和本机配置互相牵涉的校验（来源名与声明的席位同名），运行中哪一份后改就那一份不采用（按文件的修改时间比，相同时规则文件不采用）；启动时两份都在且冲突，规则文件不采用。任一份变化时两份都重新判断，消掉了冲突，被搁置的那份就重新采用。规则里新写的来源和已经登记的席位同名，也是冲突。
 - **名字的写法**：凡是列名字的地方，元素是确切的名字（字符串），或 `{"prefix": "<前缀>"}`，前缀非空。前缀只用这种对象写法，不用 `*`。一个名字「被某项匹配」，指等于确切的名字，或以前缀开头。
 - **主题的写法**：凡是列主题的地方，元素是 4.3 的订阅写法，可以带 `*` 和 `>`。
 - **数字**：上限和次数是非负整数，`0` 表示一次也不允许；天数、秒数、字节数是正整数。
 - **初值**：这里没有给出键的初值（例如 4.8 的退避参数、4.14 的连续失败次数）不由文件设置。
 
-**规则文件**：`<数据目录>/rules/<line>.json`，每个 line 一份（4.5）。
+**规则文件**：`<数据目录>/lines/<line>/rules.json`，每个 line 一个目录、目录里一份（4.5）。目录 `lines/` 和 `lines/<line>/` 由本机进程按 4.2 建（只有属主能访问），打开时和文件一样按 4.2 核对；目录名就是 line 名，不合 line 名语法（4.3）的目录忽略，`doctor` 提示。
+
+**默认规则文件**：一个本机的 line 第一次出现（本机配置里声明了它的席位、有席位或来源在它上面登记或被认领，或者操作者执行 `batolin line init <line>`），而它的规则文件不存在、也从没被采用过时，本机进程把默认规则写成这份文件，写出之后记为采用过，照常采用，和人写的文件一样（之后删掉它就按「采用过又消失」处理）。
+
+- 写什么：`version` 和 `limits` 的各项按初值写出来；只能靠不写来表达的默认，用 `$comment` 写明：`names` 不写是任意名字；`seats` 不写时每个席位按默认发布和订阅；`sources` 不写是没有来源；`star`、`subscriptions`、`manage`、`devices` 不写就是没有。写出来的效果和没有文件时完全一样。
+- 怎么写：写到同一目录的临时文件，再用不覆盖的方式放到位（以硬链接或「只在不存在时创建」的语义），目标已经存在时放弃：这一瞬间人新建的文件不会被覆盖，监视文件的一方也读不到半截。目标已经存在（不论合不合格）、目录或文件是符号链接、属主不对（4.2）时都不写。
+- 哪些 line：只写本机的 line。一条 line 是不是联网的，按本机记下的参加记录判断（5.10 `hello` 的 `lines`、`lines.changed`），在生成之前判断；本机进程启动时，先读参加记录，再处理生成。已经生成过文件的 line 后来联网了，这份文件就成了草稿（5.0「第一次参加一条 line」），`rules pull` 照常先备份再覆盖。
+- 写不出来时（磁盘满、`lines/` 的属主或权限不对、4.2 的核对不过）：不挡席位登记和认领，这个 line 按「从没被采用过、文件不存在」处理，用默认规则；写一条 `degraded` 运行记录（`rules_file_write_failed`，带 `line`），`doctor` 报 `warning`；之后这个 line 每次有席位出现时再试一次。
+- 这些目录不会自动清理：`names` 不写时，会话改名成任意 `<line>:<席位>` 都会建出一个 line 和它的目录，写错的名字也一样，要撤掉用下面「撤掉一个 line」的办法。
+
+例如：
+
+```json
+{
+  "version": 1,
+  "$comment-names": "No names key: any seat name may register or be claimed on this line.",
+  "$comment-seats": "No seats key: every seat may publish to seat.* and t.> and subscribe to t.> and $sys.seat.*.",
+  "$comment-sources": "No sources key: no source may publish.",
+  "$comment-other": "No star, subscriptions, manage or devices keys: none of them apply.",
+  "limits": {
+    "seat_hour": 30, "sender_seat_hour": 10, "line_external_day": 200, "line_day": 1000,
+    "queue_messages": 1000, "queue_bytes": 33554432
+  }
+}
+```
+
+`$comment` 的说明由实现写，用英文；数字是生成那一刻的初值，写进文件之后就固定了，以后的版本改了初值也不跟着变（要跟着变，删掉那个键）。
 
 ```json
 {
@@ -1093,6 +1193,9 @@ flowchart LR
 | `subscriptions` | 否 | 静态订阅（4.4）：`{seat, subject, fallback}`，`seat`、`subject` 必填，`fallback` 默认 `false`。它也要通过下面「订阅的判断」，过不了的拒收。订阅按（席位，写法）认：席位不能用 `sub.remove` 删除静态订阅（回 `not_allowed`）；对同一个写法 `sub.add`，`fallback` 相同时不新建、返回 `static: true`，不同时回 `not_allowed`；文件里同一个（席位，写法）写了两条，拒收；从文件里删掉一条，这个订阅就删除。`seat` 写的席位还不存在时，等它出现时生效；它既不在 `names` 范围内、也不是声明的席位时，提示。 |
 | `limits` | 否 | 4.10 的用量上限：`seat_hour`（每个席位每小时被唤醒次数）、`sender_seat_hour`（每个发送方到每个席位每小时）、`line_external_day`（这台设备上这个 line 里 `external` 来源合计每天）、`line_day`（这台设备上这个 line 合计每天）、`queue_messages` 和 `queue_bytes`（每个席位的未送达队列的条数和字节数）。4.14 里 `usage[].limit` 和 `limited_by` 用同样的名字。不写的取初值。 |
 | `manage` | 否 | 4.9 的管理权限：`[{"seat": "<确切名字>", "start_stop": [确切名字…], "templates": [模板名…]}]`。4.2 说的「规则里给了管理权限的名字」就是这里的 `seat`。不支持 4.9 的实现见到这个键，拒收并说明不支持。 |
+| `devices` | 否 | 名字与设备的绑定（5.0），`version` 为 `2` 才能写：`[{"device": "<设备标识>", "match": [名字…]}]`，两项都必填。`device` 是设备标识（5.10：设备公钥的 JWK 指纹，43 个 base64url 字符，`batolin device show` 显示本设备的），`match` 是非空的名字列表。在联网的 line 上，被某一项的 `match` 匹配到的名字（席位和来源都算）只有那一项的设备登记得了，别的设备登记时回 `not_allowed`；没被匹配到的席位名先到先得，没被匹配到的来源名任何设备都登记不了（只留给入站通道，5.10「交给控制面的规则」）。同一台设备写了两项，或者同一个名字能被两台不同设备的项匹配到（两个确切的名字相同、确切的名字被另一项的前缀匹配到、一个前缀以另一个前缀开头），拒收。它只在控制面登记名字时起作用，不影响设备上的任何检查；控制面按设备指纹执行，是边界。只在本机的 line 上写了它，没有作用，提示。哪些名字必须绑定、不绑定的来源名怎么算、能绑哪些设备，见 5.10「交给控制面的规则」。 |
+| `grants` | 否 | 协作者的名字能做什么（6.1、6.2），`version` 为 `3` 才能写：`[{"user": "<用户>", "publish": …, "subscribe": …, "caps": …, "limits": …, "sources": …}]`，`user` 必填，其余可以不写。`user` 写成 `<身份提供方的 id>:<账号标识>`：提供方的 id 是部署配置 `providers[].id`，账号标识见 5.10「部署配置」：GitHub 是数字 ID（例如 `github:583231`），飞书是 `tenant_key:open_id`（本身带冒号，按第一个冒号分开），OIDC 是 `sub`（提供方的 id 已经确定了 `iss`）。`user` 必须是这条 line 当前的协作者，同一个用户只能写一项。这一项管这位协作者名字前缀（6.1）里的全部名字：`publish`、`subscribe`、`caps`、`limits` 的写法和意思同 `seats[]` 里的同名键，只是不写 `publish.allow` 时默认是 `["seat.*"]`，不含 `t.>`：协作者往 Thread 发布要所有者在这里写明（6.2）；`sources` 的写法同顶层的 `sources`，名字必须在他的前缀里，由他名下的任一台设备登记。没写这一项的协作者按全部默认（发布的默认也照上面不含 `t.>`）。跨用户的消息另要 `open` 放开。这条 line 有协作者时（控制面的协作者名单非空，6.1，和规则里有没有写 `grants` 无关，规则是哪个 `version` 也一样），`names`、`sources`、`star`、`seats`、`subscriptions`、`manage`、`devices` 以及它们「不写时」的默认，都只作用于所有者的名字；协作者的名字只按他那一项（6.2）。顶层 `limits` 两边都管，和这一项的 `limits` 取小。「`user` 是当前的协作者」「名字在那个用户的范围里」这两条要对照协作者名单，只由控制面检查（5.10「交给控制面的规则」），设备上不查；所有者的设备上 `rules check` 对照 `sync.pull` 给的 `collaborators` 查草稿，不符的只作提示。 |
+| `open` | 否 | 跨用户的放开（6.2），`version` 为 `3` 才能写：`[{"from": {"user": …, "match": [名字…]}, "to": {"user": …, "match": [名字…]}, "deliver": "passive"}]`。`from`、`to` 必填；其中 `user` 不写表示所有者，写了就必须是当前的协作者，两边不能是同一个用户；`match` 必填、非空，名字都要在那个用户的范围里：协作者一侧只能写以他的前缀开头的确切名字，或者以他的前缀开头的前缀；所有者一侧写的名字和前缀不能与任何协作者的前缀重叠（重叠的判法同 `devices`）。匹配时先按发件方、收件席位归属的用户认出是哪一侧，再比 `match`，不单按名字比。意思是：`from` 那个用户被匹配到的席位和来源发出的消息，可以送到 `to` 那个用户被匹配到的席位，`seat.` 和 Thread 都算，状态订阅（`$sys.seat.<席位>`）也算。只是单向的，反过来要另写一项。`deliver` 是这一路的送达上限，取 `now`、`turn`、`passive`、`hold` 之一，默认 `passive`。一条消息匹配到几项时取其中最打扰的那个（每一项各放开一部分，合起来是并集），再参加下面「送达上限」的计算。两边被匹配到的名字和状态，对方的用户看得到（6.2）。 |
 
 **订阅的判断**。一个订阅写法 S（可能带通配）：
 
@@ -1104,7 +1207,7 @@ flowchart LR
 - **拒绝**：S 被某条 `deny` 包含时，订阅被拒。S 只是和某条 `deny` 有交集（至少有一个具体主题被两者都匹配）时，订阅照样建立，命中 `deny` 的消息投递时不投给这个席位。例：允许 `t.github.acme.>`、拒绝 `t.github.acme.app.secrets.>`，订阅 `t.github.acme.>` 能建立，`t.github.acme.app.secrets.x` 上的消息不会送给它；订阅 `t.github.acme.app.secrets.>` 被拒。
 - 订阅写法要能匹配到 4.3 四种形状之一的主题，否则回 `bad_request`。任何订阅都收不到别的席位的 `seat.` 和 `$sys.notice.` 主题；`seat.<自己>`、`$sys.notice.<自己>` 不经过这些列表（4.3）。
 - **被 `deny` 滤掉的不算匹配**：一条消息命中某个席位的普通订阅、却被它的 `deny` 滤掉时，对这个席位不算「匹配到普通订阅」；兜底订阅（4.4）照此判断。
-- **`sub.exists`**：来源问的写法必须被它的某条 `publish` 包含，否则回 `not_allowed`。问的是具体主题时，被 `deny` 滤掉的订阅不算；问的是带通配的写法时，答的是有没有一条普通订阅和它有交集，不考虑 `deny`，可能多报。
+- **`sub.exists`**：来源问的写法必须被它的某条 `publish` 包含，否则回 `not_allowed`。问的是具体主题时，被 `deny` 滤掉的订阅不算；问的是带通配的写法时，答的是有没有一条普通订阅和它有交集，不考虑 `deny`，可能多报。有协作者的 line 上只数这个来源发的消息到达得了的席位（6.2），免得来源借它探出别人有没有订阅。
 - **调用方是会话时看得到什么**（护栏）。一条消息对调用方是「看得到正文」「只看得到信封」还是「看不到」，只按这一条判断，`msg.get`、`msg.recent`、`queue.list`、`log.*` 都一样：
   - 调用方是这条消息的发件方或收件方：看得到正文。
   - Thread 上的消息：调用方按自己的订阅规则（上面「订阅的判断」，包括 `deny`）能收到这个具体主题的，看得到正文；否则**看不到**，在 `queue.list`、`log.*` 里不出现，`msg.get` 回 `not_found`。规则把某些 Thread 对某些席位藏起来，运行记录和队列不能绕过它，连主题名和 `id` 都不给。
@@ -1113,9 +1216,9 @@ flowchart LR
   - 操作者不受这些限制。
 - **`msg.recent`**：调用方是席位时，写法先按它过一遍「订阅的判断」，返回的每条再按上一条过滤。
 
-**送达上限**。4.6 的第 2、3 项这样算：规则里的 `caps` 只是上限，不会放宽。实际的上限是下面几项里最不打扰的：发件方的 `deliver`（第 1 项）；规则里匹配到这个主题的 `caps`；席位自己用 `cap.set` 设的、匹配到这个主题的条目里最不打扰的那条，没有时用 4.6 第 3 项的默认上限。只有 `cap.set` 能越过默认上限（第 3 项说的收件方明确放宽，4.11）；它越不过规则里匹配到的 `caps`。规则里的 `caps` 比这个 `origin` 的默认上限更打扰时，不起作用，提示。
+**送达上限**。4.6 的第 2、3 项这样算：规则里的 `caps` 只是上限，不会放宽。实际的上限是下面几项里最不打扰的：发件方的 `deliver`（第 1 项）；规则里匹配到这个主题的 `caps`（收件席位是协作者的，用他那一项 `grants` 的 `caps`）；跨用户的消息，`open` 给的上限；席位自己用 `cap.set` 设的、匹配到这个主题的条目里最不打扰的那条，没有时用 4.6 第 3 项的默认上限。只有 `cap.set` 能越过默认上限（第 3 项说的收件方明确放宽，4.11）；它越不过规则里匹配到的 `caps`。规则里的 `caps` 比这个 `origin` 的默认上限更打扰时，不起作用，提示。
 
-**发布的判断顺序**：主题形状（`bad_request`）、正文大小（`body_too_large`）、规则（`not_allowed`）、收件的名字存不存在（`unknown_name`）、去重（命中时返回原来那条的 `id`、`duplicate: true`）、收件队列（`queue_full`）。
+**发布的判断顺序**：主题形状（`bad_request`）、正文大小（`body_too_large`）、有协作者的联网 line 上（协作者的设备，或者所有者的设备上协作者名单非空时），收件的名字在不在本机缓存的 `names` 里（不在回 `not_allowed`，6.2；本机持有的名字、本机配置里事先声明的名字不受这一步影响）、规则（`not_allowed`）、收件的名字存不存在（`unknown_name`）、去重（命中时返回原来那条的 `id`、`duplicate: true`）、收件队列（`queue_full`）。
 
 **本机配置**：`<数据目录>/config.json`，每台设备一份。它在 5.2 里属于「只在设备本机」的那一类，控制面不保存、不下发。
 
@@ -1189,8 +1292,8 @@ flowchart LR
 
 **保留的键名与版本**
 
-- 保留的键名：规则文件的 `grants`（6.2 的逐项放开，带用户、席位、送达上限）、`devices`（5.1、5.2 的名字与设备的绑定）。它们和 `names` 分开：协作者的前缀、名字绑定的设备都不进 `names`，`names` 不写时「任意名字」的含义不变；授给协作者的前缀不在所有者的 `names` 范围内（6.1）。`line_day`、`line_external_day` 始终是这台设备上的计数（5.2：计数只在设备本机）。
-- 加键就升 `version`；新加的键不改已有键的含义。规则文件和本机配置都先看 `version`：比本机支持的更高时，报「版本不支持」，不按「不认识的键」拒收。联网后设备上报自己支持的版本，控制面按设备支持的版本下发规则；设备收到不支持的版本时，继续用缓存里上一次合格的版本，并报告。
+- `grants`、`open`、`devices` 都与 `names` 分开：协作者的前缀记在控制面的协作者名单里（6.1），不进规则，也不进 `names`；名字绑定的设备也不进 `names`；`names` 不写时「任意名字」的含义不变，只管所有者的名字；协作者的前缀不在所有者的 `names` 范围内（6.1）。`line_day`、`line_external_day` 始终是这台设备上的计数（5.2：计数只在设备本机）。
+- 加键就升 `version`；新加的键不改已有键的含义。规则文件和本机配置都先看 `version`：比本机支持的更高时，报「版本不支持」，不按「不认识的键」拒收。联网后设备上报自己支持的版本（5.10 `hello` 的 `rules_versions`），控制面按设备支持的版本下发规则；设备收到不支持的版本时，继续用缓存里上一次合格的版本，并报告。规则文件的 `2` 只多一个 `devices`，而它不影响设备上的检查，所以控制面给只支持 `1` 的设备下发时去掉它、`version` 写成 `1`，意思不变。`3` 加的 `grants`、`open` 影响设备上的检查（收件设备要按它们再查），不能去掉：规则里有它们时，只支持到 `2` 的设备拿不到这份规则，照上面继续用缓存并报告；没有它们时，照样按 `2` 或 `1` 下发；但有协作者的 line（6.1）不降版本，下发的规则（完整的或视图）`version` 一律写成 `3`，只认 `1`、`2` 的设备照上面当作版本不支持：它不懂「所有者的键只管所有者的名字」，按旧的意思读会放宽。这是「新加的键不改已有键的含义」的例外，见 `grants` 一行和决定记录 0019。
 
 ### 4.16 需要人接入
 
@@ -1292,14 +1395,14 @@ flowchart LR
 - 席位和来源不能再临时登记：它们在控制面登记，并归属到一台设备。在哪台设备上登记，就归哪台。名字在一条 line 里唯一，席位和来源（包括入站通道和托管连接器起的来源）共用一个名字空间。
   - 另一台设备再登记同一个名字会被拒绝。占用者是同一个用户时告知归哪台设备；是别的用户时只说「已被占用」。
   - 同一个席位要在几台设备上都能用，走候选设备和换设备（5.4），不是登记两次。
-  - **名字和设备的绑定写在规则里。** 规则凡是按名字或前缀给出默认之外的任何东西（管理权限、中枢、发布或订阅的许可、来源的发布前缀、模板的接受名单、跨用户的放开），同时写明这个名字或前缀归哪台设备登记。别的设备登记不了。否则一台较不可信的设备可以抢先登记这个名字，拿到它的权限；规则认的是名字，不是设备。规则里没提到的名字只有默认的权限，先到先得。
+  - **名字和设备的绑定写在规则里**（4.15 的 `devices`）。规则凡是按名字给出默认之外的东西，同时写明这个名字归哪台设备登记，别的设备登记不了。否则一台较不可信的设备可以抢先登记这个名字，拿到它的权限；规则认的是名字，不是设备。规则文件里按名字给出默认之外的东西的，只有 `sources` 列的来源（来源的发布权）、`star` 的中枢、`manage` 的管理席位（管理权限和可用的模板）：控制面要求中枢和管理席位绑定，来源名不绑定时任何设备都登记不了、只能由入站通道（5.7）用（5.10「交给控制面的规则」）；`seats` 里的各项只会收紧（发布和订阅的默认已经是能写的全部），静态订阅也不给席位它自己订不到的东西，所以不要求绑定。跨用户的放开（6.2）绑定的是用户，不是设备。别的名字也可以绑定；没绑定的只有默认的权限，先到先得。
   - 名字注销时，它的订阅一并删除，中继里发给它的排队消息清空。之后再被登记时持有代号接着往上加，不会收到旧持有者的东西。
   - 从模板生成的席位，名字里带设备的区分段，不同设备上的同名模板不会撞名。
 - 订阅和退订要经控制面：在线时立即生效；离线时先排在上行队列里，重连后提交，被拒绝时席位收到系统通知（`subscription_rejected`，4.6）。设备离开一条 line 之后，这条 line 回到本机，本机的动态订阅表是空的，规则文件里的静态订阅照常生效：参加时本机的动态订阅已经交给了控制面，离开时控制面那份随名字注销而去，没有可以恢复的依据。
 - **离线时登记**：一个新名字的临时登记（`seat.register`）要控制面判它在 line 里唯一，离线时直接拒绝，回 `offline`，不排队：排队的话，这个名字离线期间收发的消息在被拒之后收不回来。本机配置里事先声明、控制面还没登记过的席位，连上之前不启动、不收消息（`launcher` 为 `not_registered`），连上后自动登记。已经登记过的席位和来源照缓存继续工作。注销同样要控制面判定：离线时注销（`seat.unregister` 等）回 `offline`，不在本机先注销、排队等重连：那样这段时间本机和控制面对「名字归谁」的看法不一致，别的设备会把消息投给一个本机已经没有的席位。本机配置里删掉的事先声明席位不是请求，回不了 `offline`：它照旧归这台设备，连上后再注销（5.10「重连之后的顺序」）。
 - **哪些 line 联网**：line 的名字在一个部署里唯一，由建它的用户所有（6.1）。设备只把它的用户选了参加的 line 联网（5.1，要人确认）；其余的 line 照旧只在本机，规则以本机的规则文件为准。默认 line `default` 是每台设备自己的，不能在控制面里建，永远只在本机。
 - **建 line**：建 line 的提案里带这条 line 的第一份规则，确认后成为控制面里的权威版本；之后再改按 5.1「改规则」。
-- **第一次参加一条 line**：设备上本来就有同名的本机 line 时，本机的规则文件不上报、不再对它生效（规则改动要人确认，不能由设备自动上传）；本机配置里声明的席位和来源按上面「离线时登记」登记；本机的订阅作为订阅请求提交，被拒的给席位发系统通知；`batolin doctor` 指出本机规则文件与控制面规则的差异。设备参加了一条 line、还没从云端拉到它的规则时（刚参加、`sync.pull` 还没完成或失败了），这条 line 按规则无效处理（4.15），一切检查都拒绝，不退回本机的规则文件，也不按「不写时」的默认放行。
+- **第一次参加一条 line**：设备上本来就有同名的本机 line 时，本机的规则文件（包括本机进程生成的默认规则文件，4.15）不上报、不再对它生效，成为草稿（规则改动要人确认，不能由设备自动上传）；本机配置里声明的席位和来源按上面「离线时登记」登记；本机的订阅作为订阅请求提交，被拒的给席位发系统通知；`batolin doctor` 指出本机规则文件与控制面规则的差异。设备参加了一条 line、还没从云端拉到它的规则时（刚参加、`sync.pull` 还没完成或失败了），这条 line 按规则无效处理（4.15），一切检查都拒绝，不退回本机的规则文件，也不按「不写时」的默认放行。
 - 发到 Thread 的消息由中继决定投给谁（5.3），即使订阅者就在本机。
 - 运行记录里的信封部分上报给控制面（5.8）。
 - 管理席位可以请求别的设备从它的模板生成席位（5.9）。这是唯一一处由设备之外触发本机启动的地方。
@@ -1326,7 +1429,7 @@ batolin 不做注册和登录。
   - **谁能登录这个部署**由部署级的准入名单决定：账号、组织或企业。开了 GitHub 这样人人都有账号的提供方而没设名单时，任何人都能登记设备、建 line、占用中继的存储；控制面启动时对此给出警告。
   - 自己部署的人要在提供方那边登记自己的应用，把得到的客户端凭据配进控制面。
 - **人在场由控制面自己验，不依赖身份提供方。** 用的是通行密钥：登记时要求带用户验证，之后每一次确认都验它，并以通行密钥对应的用户为准，再检查这个用户有没有权做这件事。
-  - **第一把是首次信任。** 账号第一次登录时在同一个流程里登记第一把通行密钥和第一台设备。在这之前，账号只有身份提供方的登录态这一层保护：机器上如果已经有被注入的会话，它可以抢先登记一把自己的。所以登记之后，控制面在这个用户所有已登记设备的命令行里显著提示「某时登记了一把通行密钥」。
+  - **第一把是首次信任。** 账号第一次登录时在同一个流程里登记第一把通行密钥和第一台设备（或者接受第一份邀请，6.1）。在这之前，账号只有身份提供方的登录态这一层保护：机器上如果已经有被注入的会话，它可以抢先登记一把自己的。所以登记之后，控制面在这个用户所有已登记设备的命令行里显著提示「某时登记了一把通行密钥」。
   - 没有通行密钥的账号做不了任何要人确认的操作，也接受不了邀请。
   - 再加一把要先用已有的一把确认。**建议至少两把，放在不同的硬件上**，其中一把不在日常用的电脑上（手机，或一把安全钥匙）。
   - 通行密钥绑定控制面的域名：自己部署必须有域名和证书，换域名等于全部失效。
@@ -1472,7 +1575,7 @@ sequenceDiagram
 
 **入站通道**：给「我在任何地方写个脚本，想把数据发进来」用。
 
-- line 的所有者开一个通道：起一个来源名，指定一个 Thread 前缀，得到一个地址和一个密钥。
+- line 的所有者开一个通道：起一个来源名，指定一个 Thread 前缀，得到一个地址和一个密钥。来源名必须是规则 `sources` 里列出、没被 `devices` 绑定的名字（这样的名字设备登记不了，见 5.10「交给控制面的规则」），前缀不能超出它的 `publish`。开通道时名字已被占用、改规则把通道正在用的来源名绑给设备、通道作废后名字的释放，以及协作者的来源用的通道（6.1），在第 6 步定。
 - 任何拿到密钥的程序（另一台机器上的脚本、流水线里的一步、别的系统的回调）向这个地址提交一段文本，就成为这个来源发到该前缀下的一条消息。提交时可以在前缀之下再指定后面几段主题。
 - 通道不预先规定收什么。发什么、发多细由写脚本的人决定；收不收、唤不唤醒由订阅它的席位决定。
 - 提交方给出事件自己的标识时它就是 `dedup_key`；没给时用内容的摘要。提交可以带签名（密钥对「标识、时间、内容」的摘要），入口校验并拒绝时间偏差过大的提交。
@@ -1565,7 +1668,7 @@ sequenceDiagram
 | 键 | 含义 |
 |---|---|
 | `origin` | 云端的地址，必须是 `https://`；WebAuthn 的依赖方标识、`aud`、`htu` 都按它。 |
-| `providers` | 身份提供方的列表，每项 `{id, kind, issuer, client_id, client_secret_env, org_claim}`：`kind` 是 `oidc`、`github`、`feishu` 之一；`issuer` 必须是 `https://`（回环地址例外），GitHub 固定为 `https://github.com`，飞书固定为 `https://open.feishu.cn`；客户端密钥不写进文件，`client_secret_env` 是放它的环境变量名，启动时取不到就不启动；`org_claim` 只用于 `oidc`，是表示组织的声明名。 |
+| `providers` | 身份提供方的列表，每项 `{id, kind, issuer, client_id, client_secret_env, org_claim}`：`kind` 是 `oidc`、`github`、`feishu` 之一；`issuer` 必须是 `https://`（回环地址例外），GitHub 固定为 `https://github.com`，飞书固定为 `https://open.feishu.cn`；客户端密钥不写进文件，`client_secret_env` 是放它的环境变量名，启动时取不到就不启动；`org_claim` 只用于 `oidc`，是表示组织的声明名。`id` 是稳定的用户标识的一部分（`<提供方 id>:<账号标识>`，写在规则的 `grants`、`open`、邀请的绑定和 `sync.pull` 里，4.15），合名字的语法（`[a-z0-9_-]+`，不含冒号），不能为空，同一份配置里不重复。它一经用过就和它的 `kind`、`issuer` 绑在一起；飞书和 OIDC 还和 `client_id` 绑在一起：飞书的 `open_id` 是按应用分配的，OIDC 提供方也可能按客户端给不同的 `sub`，换了 `client_id`，同一个人的账号标识就变了。云端第一次用到一个提供方 `id`（有了这个提供方的用户、有邀请绑定到它、规则里写了它）时，在存储里记下（`id`，`kind`，`issuer`，以及飞书和 OIDC 的 `client_id`），和触发它的那次写入（建用户、建邀请、确认规则）在同一个事务里。启动时，记下过的每一个 `id` 都要还在配置里，而且这几项和记下的一样（按字符串精确比较，不做规范化：写法改了也算改了），否则不启动，说明是哪个 `id`、哪一项不同：同一个 `id` 指到另一个身份源，`github:123` 这样的标识就会落到另一个人身上。已经有用户、还没有这份记录的部署，第一次照这一条启动时按当时的配置补记，不因为缺记录而拒绝启动。`admission` 里引用了配置里没有的提供方，同样不启动。不想再接受某个提供方的登录，用准入名单，或者保留这一项、换掉它的客户端密钥（`client_secret_env` 指向的值；飞书和 OIDC 的 `client_id` 不能换，见上）。这些都是启动时的自检，挡的是部署者的笔误，是护栏。 |
 | `admission` | 准入名单，每项是 `{provider, account}`、`{provider, org}`（GitHub 的组织数字 ID、OIDC 的 `org_claim` 的值）、`{provider, tenant}`（飞书的 `tenant_key`）或 `{email, provider?}`（不写 `provider` 时匹配任何提供方，但只在那个提供方声明邮箱已验证时；飞书的邮箱由管理员导入、不声明已验证，所以飞书的用户不能靠邮箱条目准入，只能按账号或企业）。没有这个键时任何能登录的人都能用，启动时警告；写成 `[]` 时谁都登不上，同样警告。 |
 | `client_ip_header` | 可选。云端在反向代理（TLS 终结）后面时，从哪个请求头取来源地址，例如 `x-forwarded-for`，取最后一个值（离云端最近的那一层代理写入的）。不写时用连接的地址；这时如果云端在代理后面，所有请求看起来都来自代理，按来源地址的锁定和限速就成了全局的，启动时警告。这个头只有代理会改写时才可信，是部署者的责任。 |
 
@@ -1576,7 +1679,7 @@ sequenceDiagram
 **人那一侧：网页、登录与确认**
 
 - 人登录走身份提供方的授权码流程，带 PKCE 和 `state`；`state` 绑定登录前设下的浏览器 Cookie，只能用一次，短时过期。OIDC 的提供方另带 `nonce`，并校验 ID 令牌的签名（按提供方的 JWKS）、`iss`、`aud`、`exp`、`nonce`。GitHub、飞书是普通 OAuth，身份取自它们用户接口里不会变的标识（GitHub 的数字 ID，飞书的 `open_id` 加 `tenant_key`）。
-- **准入名单**（5.1）按稳定的标识匹配：账号是（签发方，账号标识）；GitHub 的组织按数字 ID（要 `read:org` 授权，私有的成员关系可能看不到）；飞书的企业按 `tenant_key`；OIDC 的组织按部署配置里写明的声明。邮箱条目只在提供方声明邮箱已验证时才匹配。名单在登录、续期、连接握手、每次使用网页会话时都查。一个用户被移出名单是暂停，不是吊销：他的续期、握手、每个网页请求都以 `not_admitted` 失败，开着的连接以 `not_admitted` 结束；设备记录、名字、中继队列都保留，加回名单后照常恢复。名单本身的改动立即生效，由云端执行，是边界；按组织、企业匹配的，成员关系取自这个用户最近一次登录时身份提供方给的，离开组织在他下次登录之前不生效（设备续期不需要登录），这一部分是护栏。
+- **准入名单**（5.1）按稳定的标识匹配：账号是（签发方，账号标识）；GitHub 的组织按数字 ID（要 `read:org` 授权，私有的成员关系可能看不到）；飞书的企业按 `tenant_key`；OIDC 的组织按部署配置里写明的声明。邮箱条目只在提供方声明邮箱已验证时才匹配。名单在登录、续期、连接握手、每次使用网页会话时都查。一个用户被移出名单是暂停，不是吊销：他的续期、握手、每个网页请求都以 `not_admitted` 失败，开着的连接以 `not_admitted` 结束；设备记录、名字、中继队列都保留，加回名单后照常恢复。他是协作者或所有者时，对他的 line 的影响见 6.1「被暂停不是被移除」。名单本身的改动立即生效，由云端执行，是边界；按组织、企业匹配的，成员关系取自这个用户最近一次登录时身份提供方给的，离开组织在他下次登录之前不生效（设备续期不需要登录），这一部分是护栏。
 - 登录之后云端给一个网页会话：Cookie 名带 `__Host-` 前缀，`HttpOnly`、`Secure`、`SameSite=Lax`，有效期初值 12 小时。网页会话只用来显示页面和发起确认，本身不能完成任何要人确认的操作。改变状态的请求只用 `POST`，并核对 `Origin` 是云端自己。例外是身份提供方的登录回调：它按 OAuth 的做法是一个 `GET`，在这里建立网页会话，靠绑定浏览器 Cookie 的 `state` 保护。登出是 `POST /logout`，结束这个网页会话。通行密钥被重置时，他的网页会话一并失效；用户被移出名单时网页会话和设备一样只是暂停，每个请求回 `not_admitted`，加回名单后原来的会话照常可用（到期照旧）。
 - 页面醒目地显示当前登录的是哪个账号。发起方给的文本（设备名、line 名、规则里的文本）去掉控制字符和改变书写方向的字符，放在和核对码、按钮视觉上分开的框里，当数据显示。
 - 通行密钥用 WebAuthn，依赖方标识是云端的域名。
@@ -1592,16 +1695,42 @@ sequenceDiagram
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
-| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | line 名、第一份规则 |
+| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` |
+| `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`（`base` 那一版规则的原文）、`devices_shown`、`users_shown` 和 `names_released` |
 | `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
+| `invite.create` | 网页，或设备的 `proposal.submit` | 这条 line 的所有者 | `{line, prefix, bind, expires_in}`：line 名；给对方的名字前缀（非空，合名字的语法）；`bind` 是绑定的用户（`<提供方 id>:<账号标识>`，4.15 `grants`）或 `null`；有效期（整数秒，3600 到 2592000，网页上默认 604800 即 7 天，初值）。网页上填的是用户名或邮箱时，页面先解析成稳定的标识、显示出来，再建提案；设备交的要直接写稳定的标识。云端创建提案时加上 `bind_shown` |
+| `invite.revoke` | 只能在网页上（邀请只列在所有者的网页上，设备拿不到 `invite_id`） | 这条 line 的所有者 | `{line, invite_id}` |
+| `invite.accept` | 只能在网页上：登录的用户打开邀请链接、按「接受」时建 | 这个登录的用户 | `{line, invite_id, prefix, inviter}`：`inviter` 是 `{user, name}`，都由云端从邀请里取 |
+| `collaborator.remove` | 网页，或设备的 `proposal.submit` | 这条 line 的所有者；或者被移除的协作者自己（离开） | 设备交 `{line, user}`；云端创建提案时加上 `name`（那一刻他的显示名）、`prefix` 和 `names_released`（同 `line.rules`），设备自己带了这几项回 `bad_request` |
 
 - `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带上表 `passkey.add` 那一行的各项；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
-- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按 4.15 校验，还不能给某个名字或前缀默认之外的权限：5.0 要求这样的规则同时写明名字归哪台设备登记，而写明它的 `devices` 键（4.15 保留）还没有定义。所以第一份规则只能有 `version`、`names`、`limits`，以及 `seats` 里只写 `match`、`publish.deny`、`subscribe.deny`、`limits` 的项（都只收紧）；有 `sources`、`star`、`subscriptions`、`manage`、`grants`、`devices`，或者 `seats` 里有 `allow`、`caps` 的，提交时拒绝。因此在 `devices` 定义之前，联网的 line 上没有来源：来源要在规则的 `sources` 里列出才能登记（4.1），`name.register` 的 `kind` 为 `source` 一律回 `not_allowed`。
+- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。云端创建提案时加上 `devices_shown`（见下）。确认页先列这份规则按名字授出的东西：每个来源、中枢、管理席位，和它绑定的设备（名字和核对码，取自 `devices_shown`）。执行时在同一个事务里复查 `devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。
+- **交给控制面的规则**（`line.create` 的第一份规则、`line.rules` 的新规则）：
+  - 是规则文件的原文，一个字符串，和本机的规则文件一样按 4.15 严格校验，只是不查跨文件的冲突（那是规则文件和本机配置之间的事，云端没有本机配置）。用原文而不是 JSON 对象：重复的键要拒收，而对象在解析时已经丢掉了重复的键，校验就和 `rules check` 对不上了。原文最长 256 KiB（初值）。控制面存原文，`sync.pull` 下发解析后的对象。
+  - 4.15 之外，控制面还查：`star` 的 `hub`、`manage` 里每项的 `seat` 都要被 `devices` 的某一项匹配到（5.0）；`sources` 里的来源名可以绑定，不绑定的任何设备都登记不了，只能由入站通道（5.7）用；`devices` 里的每台设备都要是这条 line 的所有者名下、没被吊销的设备，不要求它已经参加了这条 line；规则里 `grants`、`open` 之外的键引用到的名字和前缀，都不能与协作者的前缀重叠（判法同下面「前缀不重叠」；「引用到」也包括这些键的主题里写出的席位名，即 `seat.`、`$sys.seat.`、`$sys.notice.` 后面那一段是字面名字的），这样所有者的键只管所有者的名字；`grants` 和 `open` 里写的 `user` 都要是这条 line 当前的协作者，名字都要在那个用户的范围里（4.15）；这几项不合格的回 `bad_request`，`message` 用 JSON Pointer 指出是哪一项；不支持 4.9 的实现见到 `manage` 拒收（4.15）。
+  - 不合格的在提交时就拒绝：4.15 的问题和缺了绑定回 `bad_request`；`devices` 里的设备不合格回 `not_allowed`。两种都在 `message` 里用 JSON Pointer 指出是哪一项；不合格的设备是所有者自己名下被吊销的，可以说明「已吊销」，其余不说它是不存在还是别人的。所以规则里还留着一台被吊销的设备时，下一次改规则必须同时删掉或改绑它。
+  - 绑定的设备被吊销后，绑给它的名字谁也登记不了（被吊销的指纹不能再登记，见上面「设备的密钥」），直到规则改绑；绑定的设备退出了这条 line，别的设备同样登记不了，它重新参加后照常可以。
+  - 绑定只认 `devices` 写的那台设备：5.4 的换设备不进第一版，到时被绑定的名字也只能由绑定的设备持有，要换设备就改规则改绑。
+  - 名字的绑定由控制面在登记时按设备指纹执行，挡的是别的设备（包括被攻破的），是边界。
+- **`devices_shown`**：人读不懂指纹，确认页又只从提案对象渲染（上面「提案」），所以 `line.create` 和 `line.rules` 的提案在创建时由云端加上 `devices_shown`：`[{device, name, revoked}]`，覆盖提案里新旧规则的 `devices` 出现的每台设备，`name`（字符串）和 `revoked`（布尔值）取创建提案那一刻的（和 `device.revoke` 的设备名一样）。`line.create` 里的 `revoked` 总是 `false`：被吊销的设备在提交时就被拒了。设备交的提案自己带了它，回 `bad_request`。
+- **`names_released`**：`line.rules` 的提案在创建时由云端再加上 `names_released`：`[{name, kind, device_name}]`，是按创建那一刻的登记、确认后会被释放的名字（见下面「执行时」）：名字、`seat` 或 `source`、归属设备的名字（设备归别的用户时为 `null`，6.2）。确认页把它列在提权的改动里，并写明实际释放的以确认时的登记为准（这期间有名字新登记或注销，可能多出或少了几个）。设备交的提案自己带了它，回 `bad_request`。
+- **`users_shown`**：`line.rules` 的提案在创建时由云端加上 `users_shown`：`[{user, name}]`，覆盖新旧规则的 `grants`、`open` 里出现的每个用户（所有者一侧不写 `user`，不在其中），`name` 是创建提案那一刻这个用户的显示名，已经不是协作者、拿不到时为 `null`。确认页上的用户名只从它取，不在渲染时现查（同 `devices_shown`）。设备交的提案自己带了它，回 `bad_request`。
+- `line.rules`（5.1「改规则」）：
+  - 提交时：交它的设备要参加了这条 line，否则回 `not_joined`；设备归属的用户要是所有者，否则回 `not_allowed`；`base` 不是当前的 `rules_version` 回 `rules_changed`；新规则按上面「交给控制面的规则」校验；新规则和当前的规则解析之后按 JCS 规范化相同（只改了排版、键的顺序）回 `bad_request`；设备自己带了 `previous`、`devices_shown`、`users_shown` 或 `names_released` 回 `bad_request`。都通过后云端把当前规则的原文放进 `previous`、加上 `devices_shown`、`users_shown` 和 `names_released`，再建提案：确认页要列出提权的改动就需要旧规则，由云端放进提案内容，页面和执行都只用这份对象，设备也报不了一份假的旧规则。
+  - 确认页先列提权的改动，再列其余的改动，最后给新旧两份原文的全文。改动按解析后的规则比较，排版、键的顺序不算改动，`$comment` 的变化只在全文里看得到。提权按「变了就列」从宽认定：`devices` 的任何一项加、删、改（每台设备显示 `devices_shown` 里的名字、核对码，被吊销的标出来）；`sources`、`star`、`manage`、`seats` 的任何变化（一个席位的 `allow` 是它匹配到的各项的并集，加一项可能放宽也可能收紧，不逐项推算）；`names` 加了项或去掉了这个键；`limits`（顶层的和 `seats` 里的）里有一个数比原来实际生效的高（原来不写的按初值算），或者去掉了一个键；`grants`、`open` 的任何变化（每一项显示涉及的用户：所有者一侧写「所有者」；协作者显示 `users_shown` 里的显示名和稳定标识，显示名为 `null` 的只显示稳定标识）。其余的（`names` 只删了项、`limits` 只调低、`subscriptions` 的变化）列在后面。页面列出 `names_released`：确认之后，新规则不再允许它的持有者持有的名字会被释放，正在用它的实例随之结束（见下面「执行时」）。确认页列出提权的改动是护栏：它帮人看清自己确认的是什么，这道确认本身是不是边界按 5.1 看通行密钥放在哪。
+  - 执行时，在确认的同一个事务里：当前的 `rules_version` 仍是 `base`，否则落成 `failed`，`reason` 为 `rules_changed`；确认的人仍是所有者、`devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`；对照此刻的协作者名单再查一遍「交给控制面的规则」里依赖名单的几项（前缀不重叠、`grants` 和 `open` 里的 `user` 是当前的协作者、名字在那个用户的范围里），不符的落成 `failed`，`reason` 为 `not_allowed`（提交之后可能有人接受了邀请或离开了）。然后换上新规则，`rules_version` 和 line 的 `version` 都变。新规则不再允许持有者持有的已登记名字，按 5.0 注销：按 `devices` 绑给了别的设备的；没绑定、只能由入站通道用的来源名，却被某台设备登记着的；新规则列成来源、却被登记成席位的。注销时订阅一并删除，中继里发给它的按下面「中继队列」清掉并通知发件方（`unregistered`），持有代号接着往上加，那台设备上的实例按持有代号不符结束。新规则下不再允许的动态订阅删掉，和本机的规则收紧时一样（4.4）；持有设备拉到新的订阅表后，给席位发系统通知。中继里已经排着的，按推送前的重查处理。`names` 收窄不注销已经登记的名字，只挡以后的登记（云端不知道哪些是设备本机配置里声明的席位，而声明的席位不受 `names` 限制）；来源从 `sources` 里删掉了，名字照旧登记着，只是什么都发不了（4.15）。
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
-- **首次信任**（5.1）：还没有通行密钥的用户第一次登录时，在同一个流程里先登记第一把通行密钥，再用它确认 `device.approve`。登记第一把时，提交那一刻这个用户的通行密钥数必须是 0，否则失败（两个并发的流程只有一个成功）。这时还没有已登记的设备，没人收得到通知；页面列出这个用户已有的通行密钥和登记时间，正当的用户回来时据此发现。之后再登记的（`passkey.add`），给这个用户的所有设备推通知。
+- **同一条 line 上的这几种执行互斥**：`line.rules`、`invite.accept`、`collaborator.remove` 执行时都要读协作者名单和规则、再改其中之一，同一条 line 上的这些执行必须一个接一个（例如都放在同一时刻只允许一个的写事务里，或者都先锁住同一行 line 记录），免得两个都通过检查、都提交（写偏斜）。
+- **前缀不重叠**：「重叠」同 4.15 `devices` 的判断（两个确切的名字相同、确切的名字被前缀匹配到、一个前缀以另一个开头）。一位协作者的前缀不能与这条 line 上已经登记的名字、别的协作者的前缀、还有效的邀请的前缀、规则里 `grants` 和 `open` 之外引用到的名字和前缀（包括主题里写出的字面席位名，见「交给控制面的规则」）、`open` 里所有者一侧的名字和前缀重叠。`invite.create` 和 `invite.accept` 执行时都对照当时的规则和名单查，不符时落成 `failed`，`reason` 为 `name_taken`；`line.rules` 执行时也对照当时的名单再查一遍（见 `line.rules`）。
+- `invite.create`：从设备交时，设备要参加了这条 line，否则回 `not_joined`；设备归属的用户要是所有者，否则 `not_allowed`；`prefix` 不合名字的语法、`expires_in` 越界、`bind` 格式不对，回 `bad_request`。云端创建提案时加上 `bind_shown`：绑定的用户在这个部署登录过的，是身份提供方最近一次给的登录名或显示名，没登录过的为 `null`；设备自己带了它回 `bad_request`。确认页显示 line、前缀、有效期、绑定的用户（稳定标识，加上 `bind_shown`，为 `null` 时写明「这个账号还没登录过，无法显示名字，请核对标识」），并写明：链接就是凭据，没绑定账号时拿到它的任何人都能接受。确认之后，结果页上显示邀请链接 `<origin>/invite/<代号>`。代号至少 128 位随机，云端只存哈希，只显示这一次；和入网密钥一样，不经控制通道回给设备、不进任何事件。云端记下邀请：`invite_id`、line、前缀、绑定、过期时刻、状态（`open`、`used`、`revoked`、`expired`）。所有者在网页上看得到这条 line 的邀请和协作者名单，别人看不到。
+- **邀请链接**：用 `GET` 打开只显示邀请（邀请人的显示名和稳定标识、line 名、前缀、过期时刻），要先登录，不建提案、不消耗邀请（聊天软件的预览会去抓它）。代号不对、已经用掉、作废、过期，一律只显示「邀请无效」，不区分（护栏：减少可以试探的东西，代号本身的长度才是防猜的那道）。登录的用户已经是这条 line 的所有者或协作者时，说明这一点，不给接受的按钮。按「接受」（`POST`，核对 `Origin`）才建 `invite.accept` 提案。代号在地址的路径里，所以邀请页带 `Referrer-Policy: no-referrer`；没登录时跳去身份提供方，代号只留在云端自己这边（登录前的 Cookie 里），不放进给身份提供方的地址。
+- `invite.accept`：确认页显示邀请人（显示名和稳定标识）、line、前缀，并写明接受之后：你的设备可以在这个前缀里登记名字；所有者会看到你的账号标识和已验证的邮箱（6.1）；所有者把你的名字放开给谁，谁就看得到你的账号标识（6.2）；你看不到别人有哪些席位，除非所有者放开（6.2）。执行时在同一个事务里：邀请仍是 `open` 而且没过期，所有者仍在准入名单里（6.1「被暂停不是被移除」），否则落成 `failed`，`reason` 为 `invite_invalid`；邀请绑定了用户的，确认的就要是那个用户（由控制面执行，是边界），确认的用户也还不能是这条 line 的所有者或协作者，否则 `not_allowed`；前缀仍不重叠，否则 `name_taken`。然后邀请变成 `used`，（用户，前缀）记进这条 line 的协作者名单，line 的 `version` 变。没有通行密钥的用户在这一步按首次信任登记第一把（5.1、下面「首次信任」）。之后这位协作者在网页上选自己哪些设备参加这条 line（`device.lines`）。
+- `invite.revoke`：邀请还是 `open` 时变成 `revoked`；已经不是 `open` 的，照样算成功，不改什么。
+- `collaborator.remove`：从设备交时，设备要参加了这条 line，否则回 `not_joined`。不论从网页还是设备发起，先查发起的用户：不是所有者、`user` 又不是他本人的，回 `not_allowed`；之后才查 `user` 是不是这条 line 当前的协作者，不是回 `not_found`。这个顺序让协作者不能拿返回的错误去试探别人是不是协作者（他只看得到自己那一项，`sync.pull`）。确认页显示被移除的人（显示名、稳定标识、前缀）和后果：他的设备退出这条 line，`names_released` 里的名字被注销、正在用它们的实例结束；规则里针对他的 `grants`、`open` 项被删掉，规则被重写、`rules_version` 变；排在别人队列里、还没送出的他的消息被丢掉；已经送到的收不回。执行时在同一个事务里：从协作者名单删掉他；他的设备退出这条 line，和 `device.lines` 退出一样（他的名字按 5.0 注销，订阅一并删除，中继里发给这些名字的清掉并通知发件方 `unregistered`），并给这些设备推 `lines.changed`；中继丢掉他发出、还排在别人队列里、还没推过的项，不通知（发件方就是他）；为他的来源开的入站通道作废（5.7）；规则里有 `user` 是他的 `grants` 项、`open` 项时，删掉这几项，换成新规则：云端解析当前规则、去掉这几项、重新写成 2 空格缩进的 JSON 当作原文存下（排版和键的顺序会变），`rules_version` 变；没有这样的项时规则和 `rules_version` 不变。重写后的规则要对照删掉他之后的协作者名单校验一遍：4.15 的格式，以及「交给控制面的规则」里依赖协作者名单的几项（前缀不重叠、`grants` 和 `open` 里的 `user` 是当前的协作者、名字在那个用户的范围里），不查 `devices` 里设备的合格性：删掉 `grants`、`open` 项只会收紧，规则里留着一台被吊销的设备是允许的状态（见上），不该挡住移除和离开；通不过时整个移除落成 `failed`，`reason` 为 `internal`，什么都不改，并大声记进云端日志。line 的 `version` 总是变。已经推到别人设备上、来自他的消息不收回：中继已经推过的项按「重查只对还没推过的项做」处理，不另设事件；收件设备照常按 4.4、4.6 的规则收紧处理（拉到新规则后，不再允许的排队消息照样丢弃）。
+- **首次信任**（5.1）：还没有通行密钥的用户第一次登录时，在同一个流程里先登记第一把通行密钥，再用它确认 `device.approve`，或者确认 `invite.accept`（接受邀请的新用户）。登记第一把时，提交那一刻这个用户的通行密钥数必须是 0，否则失败（两个并发的流程只有一个成功）。这时还没有已登记的设备，没人收得到通知；页面列出这个用户已有的通行密钥和登记时间，正当的用户回来时据此发现。之后再登记的（`passkey.add`），给这个用户的所有设备推通知。
 - **通行密钥全丢了**（5.1）：管理命令按（身份提供方，账号标识）认用户，删掉这个用户全部的通行密钥（攻击者加的那把也一起没了），打印一个重置码，至少 128 位，云端只存哈希，绑定这个用户，只能用一次，初值 1 小时过期，输错 5 次（初值）作废。重置后登记第一把通行密钥要身份提供方登录加这个码，不需要待批的设备码。重置时这个用户所有还在 `pending` 的提案（不论是哪台设备或网页发起的）一并落成 `cancelled`，`reason` 为 `passkey_reset`：重置意味着之前的一切都不可信，否则攻击者在重置前建的 `passkey.add` 还能骗人用新登记的那把去确认。重置时给这个用户的所有设备推 `passkey.reset`；重置后登记的那一把同样推 `passkey.added`，攻击者赢了这个窗口时，设备看得到。
 - 设备交的提案（`proposal.submit`）由设备私钥签名（JWS，`ES256`，头部的 `typ` 必须是 `batolin-proposal+jwt`，免得这台设备签的别的 JWT 被当成提案），签名的密钥必须是这条连接认定的设备的密钥，否则回 `bad_credential`；载荷是 `{kind, params, aud, iat, exp, jti}`：`aud` 是云端的地址，`exp` 不晚于 `iat` 加 15 分钟，`jti` 只能用一次、记到 `exp` 为止，免得同一把密钥登记在两个部署时提案被拿到另一边重放。只有在网页上确认之后才生效。命令行把确认页的地址给人，人去浏览器里确认；设备经 `proposal.get` 或事件得知结果，结果里不带入网密钥这类秘密。
 - 吊销一台设备时，它交的还在 `pending` 的提案一并作废。
@@ -1612,7 +1741,7 @@ sequenceDiagram
 - 设备主动连 `wss://<云端>/v1/device`，握手请求带 `Authorization: DPoP <访问令牌>` 和 `DPoP: <证明>`（`htm` 是 `GET`，`htu` 是这个地址，按上面「令牌」里的规范形式，带访问令牌的 `ath`）。证明的公钥指纹必须等于令牌的 `cnf.jkt`。令牌无效、过期、设备已吊销、用户不在准入名单里，回 HTTP 401，带 `WWW-Authenticate: DPoP error="…"`，响应体是 `{"batolin_error": …, "server_time": …}`（`token_expired`、`revoked`、`reregister_required`、`not_admitted`、`bad_credential` 之一），不升级。
 - 每条 WebSocket 文本消息是一帧，一个 JSON 对象，UTF-8，结尾的换行可有可无。请求、回复的形状和本机协议一样（4.14：`op`、`id`、`ok`、`error`，`hello` 的回复字段在顶层）；这条连接上的事件（`auth_expiring`、`msg.deliver`、`sync.changed` 等）属于整条连接，不带 `stream`，只有 `status.follow` 开的流带。帧与正文的上限和本机协议相同，云端可以在 `hello` 的 `limits` 里给出更小的正文上限。二进制消息、超过上限的帧，云端回 `frame_too_large` 并断开；远远超出上限的帧，云端可以不发错误帧，直接以 WebSocket 关闭码 `1009` 关闭。
 - 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced` 等），再以 WebSocket 关闭码 `1008` 关闭。
-- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…"},"queue":{"id":"…","seq":…}|null}`，`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
+- 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…","rules_versions":[1,2]},"queue":{"id":"…","seq":…}|null}`，`rules_versions` 是设备认得的规则文件版本（4.15），不写按 `[1]`；`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
 - 访问令牌到期前 5 分钟，云端发 `{"event":"auth_expiring"}`；设备续期后发 `auth.renew`，参数 `access_token` 和一个新的 DPoP 证明（`htm` 为 `GET`，`htu` 和握手相同，带新令牌的 `ath`，`jti` 进同一张防重放表）。新令牌的 `cnf.jkt` 和 `sub` 必须等于这条连接认定的设备，否则回 `bad_credential` 并断开。到期时还没换上的，云端以 `token_expired` 结束连接。
 - 心跳：云端每 30 秒发一次 WebSocket 的 ping，连续两次没有 pong 就认为断了。设备超过 75 秒没收到 ping，或者一个请求 30 秒没有回复，也认为断了，立即重连（合上盖子再打开时，连接可能看着还在，实际早就不通了）。设备醒来或网络变化时立即重连，并把退避复位。断开之后云端那边的宽限期（初值 60 秒）和 `unknown` 见 5.5。设备断线后按退避重连（初值 1 秒，每次加倍，上限 5 分钟，加随机抖动）。
 - 同一台设备同一时刻只有一条连接：新连接的 `hello` 被接受时，旧连接以 `replaced` 结束，旧连接上还没处理的帧丢掉，中继在途的下行回到新 `hello` 带的位置。被 `replaced` 的设备不自动重连，`batolin doctor` 报告，人执行 `batolin device connect` 或者本机进程下次启动时再连；本机进程自己已经放弃了的旧连接上收到的 `replaced` 忽略（例如醒来时已经开了新连接、旧的还没断）。拿到私钥的一方可以反复把真设备挤下去、收下并确认它的下行（8.2 被盗的设备）；所以 `replaced` 每次都记下，短时间里反复发生时云端在这个用户所有设备的命令行里提示，并显示在网页上。同一个数据目录被复制到另一台机器（5.1 不允许）时也会这样来回挤。这些都只是提示，是护栏。
@@ -1640,9 +1769,9 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, retention_days, rules, names, subscriptions}`。`retention_days` 是这条 line 在中继的保留期限；`rules` 是 4.15 格式的规则；`names` 是 `[{kind, name, device, holder}]`：席位或来源、归属的设备、持有代号，只含这个用户看得到的；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`retention_days` 和 `rules` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
+| `sync.pull` | 可选 `lines`（不写是全部参加的）；可选 `next` | 每条 line 一份全量快照：`{line, version, view, owner, rules_version, retention_days, rules, names, subscriptions, collaborators}`。`version` 在规则、名字、订阅、保留期限、协作者名单变了时都变，`rules_version` 是不透明的字符串，建 line 时由云端生成，只在规则换了时变（`line.rules` 按它比对，设备原样带回），两者都只比较相等；`retention_days` 是这条 line 在中继的保留期限；`view` 是 `owner` 或 `collaborator`：这台设备的用户是不是这条 line 的所有者；`owner` 是这条 line 所有者的稳定标识，对所有者的设备就是它自己的用户；`view` 为 `owner` 当且仅当 `owner` 等于这台设备的用户。规则里 `open` 所有者一侧不写 `user`，设备判断一个名字归不归所有者，拿 `names[].user` 和 `owner` 比，不按「缺了 `user`」推断；`names[].user` 只会是 `owner`、`collaborators` 里的用户，或者视图里 `open` 出现的用户；`rules` 是 4.15 格式的规则（解析后的对象）：给所有者的设备是完整的规则，给协作者的设备是他的视图（6.2「协作者看到的规则」），视图里没有 `devices`；由云端裁剪，是边界。有协作者的 line，下发的规则（完整的或视图）`version` 一律写成 `3`，设备不认得时照 4.15 当作版本不支持；没有协作者的 line，给只支持规则 `version` `1` 的设备 `devices` 同样去掉、`version` 写成 `1`（4.15）；`names` 是 `[{kind, name, device, holder, user}]`：席位或来源、归属的设备的标识（5.10「设备的密钥」，设备据此认出哪些名字归自己）、持有代号、归属的用户（`<提供方 id>:<账号标识>`，4.15 `grants`），只含这个用户看得到的；名字归哪个用户由控制面给出，设备照用，不按协作者的前缀自己推算；别的用户的名字 `device` 为 `null`（协作者看不到所有者有哪些设备，6.2，反过来也一样）；`collaborators` 是这条 line 的协作者名单（6.1），每项 `{user, name, prefix}`（`name` 是显示名）：给所有者的设备是全部，给协作者的设备只有他自己那一项，和 `retention_days` 一样只在第一页；`subscriptions` 是订阅表里这个用户看得到的部分，每项 `{seat, subject, fallback, static}`，`static` 表示来自规则的静态订阅（4.15），由控制面给出，设备不自己推算。一帧装不下时按帧的上限分页，带 `next`：一条 line 的快照可以分在几页里，每页都带这条 line 的 `line` 和同一个 `version`，`view`、`owner`、`rules_version`、`retention_days`、`rules` 和 `collaborators` 只在它的第一页，`names`、`subscriptions` 按字节切开，设备按顺序拼起来。`next` 对设备是不透明的，原样带回；它固定了快照的版本，翻页期间版本变了回 `snapshot_changed`，设备从头重拉；翻页之间设备退出了这条 line 回 `not_joined`；`next` 不合格回 `bad_request`。设备整份替换缓存（5.5：全量拉取是唯一的路径）。拉完之后，如果拉取期间收到的最后一个 `sync.changed` 的版本和快照的版本不同，再拉一次 |
 | `sync.ready` | — | —。见上面「重连之后的顺序」 |
-| `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed` |
+| `name.register` | `line`、`kind`（`seat` 或 `source`）、`name` | `{holder}`。名字已经归属这台设备时照样成功，回原来的持有代号，不往上加：断线后重试不会让在跑的实例失效。已被别的设备占用时回 `name_taken`，占用者是同一个用户时带 `device`（归属的设备名），别的用户时不带（5.0）；规则不允许时回 `not_allowed`，包括：名字在某位协作者的前缀里而这台设备不归他，或者这台设备归某位协作者而名字不在他的前缀里（6.1）——这两条先于其余一切检查，包括 `name_taken`，也包括「名字已经归属这台设备」那条成功的路径；协作者的设备被拒时 `message` 不说原因（6.2，边界）；所有者的名字被 `devices` 绑给了别的设备；所有者的来源名（`kind` 为 `source`）没被 `devices` 绑定（只留给入站通道）；协作者的来源名不在他那一项 `grants` 的 `sources` 里；`kind` 为 `seat` 而名字列在规则的 `sources` 或某一项 `grants` 的 `sources` 里（4.2：席位拿不到来源名） |
 | `name.unregister` | `line`、`kind`、`name` | —。只能注销归属本设备的，否则回 `not_owner`；订阅一并删除，中继里发给它的消息清空（5.0） |
 | `sub.add`、`sub.remove` | 本机协议的订阅参数，另带 `line` 和 `seat` | 和本机协议相同，重复做结果一样。`seat` 必须归属本设备，否则回 `not_owner`：信任的单位是设备（8.1） |
 | `status.report` | `line`、`seat`、状态对象里给别的设备看的部分：`state`、`since`、`instance`、`waiting_for`、`capabilities` | —。只能报归属本设备的席位。各字段按 4.14 校验（`capabilities` 的规则、状态和实例标识的格式），`waiting_for` 最长 256 字节，别的字段丢掉；`instance` 里的持有代号必须是云端记的这个席位当前的持有代号；不合格回 `bad_request` |
@@ -1652,10 +1781,10 @@ sequenceDiagram
 | `msg.reject` | `message_id`、`seat`、`reason` | —。中继先把拒收持久化，再回 `ok`；同一个（`message_id`，`seat`）只算一次 |
 | `notice.ack` | `seq` | —。见下面给用户所有设备推的通知 |
 | `proposal.submit` | `proposal`：设备私钥签名的 JWS，载荷见上面「提案」 | `{proposal_id, confirm_url}`。只接受写明可以由设备发起的种类 |
-| `proposal.get` | `proposal_id` | `{state, reason}`：状态见上面「提案」，`reason` 只在 `failed`、`cancelled` 时有。只能查本设备交的，别的回 `not_found` |
+| `proposal.get` | `proposal_id` | `{state, reason}`：状态见上面「提案」，`reason` 只在 `failed`、`cancelled` 时有。只能查本设备交的，别的回 `not_found`；不要求设备还参加着提案里的 line（例如它刚因为这份提案离开了那条 line） |
 
 - 规则、订阅表、名字或保留期限变了，云端给参加这条 line 的设备推 `{"event":"sync.changed","line":…,"version":…}`，设备收到后对这条 line 做一次 `sync.pull`。版本只比较相等，不比较大小。
-- 设备参加的 line 变了（`device.lines` 确认之后），云端推 `{"event":"lines.changed","lines":[…]}`。
+- 设备参加的 line 变了（`device.lines` 确认之后，或者 `collaborator.remove` 让它退出了一条 line），云端推 `{"event":"lines.changed","lines":[…]}`。
 - 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…,"reason":…}`，只推给交这份提案的设备。
 - 给这个用户的所有设备推、离线时放进下一次 `hello` 的 `notices` 的通知：`{"event":"passkey.added","at":…}`、`{"event":"device.added","at":…,"device_name":…,"method":"device_code"|"join_key"}`、`{"event":"passkey.reset","at":…}`、`{"event":"passkey.removed","at":…}`、`{"event":"passkey.counter_regressed","at":…}`。本机进程写进运行记录（`notice`，4.14），命令行下一次以操作者身份运行时显著提示（4.14 `hello` 的 `cloud_notices`）。这些通知是护栏：那台设备上被注入的会话可以压下本地的提示。
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
@@ -1713,7 +1842,7 @@ sequenceDiagram
 | 代码 | 含义 |
 |---|---|
 | `not_joined` | 设备没有参加请求里的 line，或者这条 line 不存在 |
-| `name_taken` | 名字在这条 line 里已被别的设备占用 |
+| `name_taken` | 名字在这条 line 里已被别的设备占用；`invite.create`、`invite.accept` 执行时前缀与别的名字重叠（`failed` 的 `reason`，5.10「前缀不重叠」） |
 | `not_owner` | 名字或席位不归属这台设备 |
 | `token_expired` | 访问令牌到期，连接结束 |
 | `revoked` | 设备已被吊销，连接结束，之后续期也失败 |
@@ -1722,6 +1851,9 @@ sequenceDiagram
 | `replaced` | 同一台设备的新连接取代了这一条 |
 | `snapshot_changed` | 分页的 `sync.pull` 翻页期间版本变了，从头重拉 |
 | `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
+| `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
+| `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
+| `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。4.14 里也有它 |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
@@ -1734,18 +1866,21 @@ sequenceDiagram
 
 ### 6.1 加入与离开
 
-- **邀请**：所有者在云端的网页上生成一个邀请链接（5.1），同时写明给对方的席位名前缀。前缀记进规则里专门的一项（4.15 保留的 `grants`，不进 `names`），归这位协作者；控制面在这时检查它不与已有的名字、别人的前缀、规则里引用到的名字重叠。
+- **邀请**：所有者生成一个邀请链接（5.1，提案 `invite.create`：在网页上，或从设备发起再到网页上确认），同时写明给对方的名字前缀。对方接受之后，前缀记进控制面这条 line 的协作者名单，归这位协作者（不进规则，也不进 `names`）；控制面在建邀请和接受时都检查它不与已有的名字、别人的前缀、规则里引用到的名字重叠（5.10「前缀不重叠」）。
   - 链接只能用一次，会过期（初值 7 天），用掉之前可以作废。只是打开链接不算用掉（聊天软件的预览会去抓它），确认接受才算。
   - 链接只显示在网页上，不回传给发起的命令行。所有者用自己的方式把它交给对方；batolin 不发邮件。
   - 所有者知道对方的账号时，可以把邀请绑定到这个账号（提供方加账号；页面把所有者填的用户名或邮箱解析成稳定的标识并显示出来），别人拿到链接也接受不了。
   - 链接里只有一个随机的代号，line 是哪条由控制面按代号查出。
-- **接受**：对方在浏览器里打开链接，用这个部署开启的任一身份提供方登录，看到是谁邀请、哪条 line、给了什么名字前缀，用通行密钥确认后成为协作者。新用户在这一步登记第一把通行密钥（5.1）。
-- **链接泄露的后果**：拿到的人看得到邀请人和 line 的名字；没有绑定账号时，他可以抢先接受成为协作者。这时他到达不了任何别人的席位，也看不到别人有哪些席位（6.2），前提是下面这条。
+- **接受**：对方在浏览器里打开链接，用这个部署开启的任一身份提供方登录，看到是谁邀请、哪条 line、给了什么名字前缀，用通行密钥确认后成为协作者（提案 `invite.accept`）。新用户在这一步登记第一把通行密钥（5.1）。
+- **链接泄露的后果**：链接本身就是凭据。拿到的人看得到邀请人和 line 的名字；没有绑定账号时，他可以抢先接受成为协作者（第 8 章）。绑定了账号的邀请只有那个账号接受得了，由控制面执行，是边界。这时他到达不了任何别人的席位，也看不到别人有哪些席位（6.2），前提是下面这条。
 - **跨用户的放开只能在接受之后建立，绑定的是用户的身份（身份提供方加其中的账号标识），不是前缀或显示名。** 协作者列表显示这个稳定的标识和已验证的邮箱，所有者放开之前据此核对是不是本人。移除协作者时这些放开一并删除，同一个前缀再给别人也不会继承。
 - **之后在自己的设备上**：登记设备（5.1，已登记过的不必再做）；在网页上选自己的哪些设备参加这条 line（设备参加哪些 line 由设备的用户决定，不由所有者决定）；在名字前缀内登记自己的席位和来源；想让 batolin 启动它们，就在本机配置里写启动方式。
-- **所有者还要做一步**：核对身份之后，在规则里放开跨用户的消息（6.2）。不做这一步，协作者加入后收发不到任何别人的东西。
+- **所有者还要做一步**：核对身份之后，在规则里放开跨用户的消息（4.15 的 `open`，改规则按 5.10 `line.rules`），需要的话在 `grants` 里给他的名字定规则（例如往哪些 Thread 发布）。不做这一步，协作者加入后收发不到任何别人的东西。
 - 启动方式只在席位所在的设备上（5.2），所以所有者不能决定别人的设备上启动什么。
-- 移除协作者时，控制面删除他的席位、来源和订阅、规则里针对他的放开和名字前缀，以及所有者为他的来源开的入站通道；中继拒绝他的设备在这个 line 里收发，丢弃还没转发给他的消息，也丢弃来自他、还在别人队列里的消息。已经送到别人设备上的由那些设备在收到通知后丢弃；已经送到他设备上的收不回来。
+- **被暂停不是被移除**：用户被移出准入名单是暂停（5.1、5.10「人那一侧」）。
+  - 暂停的协作者：协作者身份、他的 `grants`、`open` 项、名字和队列都保留；他的设备在别人看来按设备失联处理（5.5，席位变成 `unknown`），发给他的消息照常在中继排队、照常过期，过期时发件方照常收到 `msg.expired`（带这个席位的名字：放开了才发得到他，名字本来就看得到）。要真正拿掉他，所有者用 `collaborator.remove`。
+  - 暂停的所有者：他的 line 照常存在，别人照常收发；要他确认的事都做不成：`line.rules`、`invite.create` 他确认不了，已经发出的邀请也接受不了（`invite.accept` 执行时查所有者还在准入名单里，5.10）。协作者在这期间仍能离开：`collaborator.remove` 由协作者本人确认，云端随之重写规则删掉他的项，这是收紧，不算所有者改规则。
+- **移除与离开**：所有者可以移除协作者，协作者也可以自己离开，都是提案 `collaborator.remove`（5.10）。移除时，控制面删除他的席位、来源和订阅、规则里针对他的 `grants` 和 `open` 项、名单里他的前缀，以及所有者为他的来源开的入站通道；中继拒绝他的设备在这个 line 里收发，丢弃还没转发给他的消息，也丢弃来自他、还在别人队列里的消息。已经送到别人设备上的、已经送到他设备上的，都不收回（5.10 `collaborator.remove`）。
 - 一个 line 的所有参与者连同一个云端。不同云端之间互通不做。
 
 ### 6.2 默认隔离
@@ -1753,11 +1888,21 @@ sequenceDiagram
 跨用户的消息默认全部不允许，由所有者在规则里逐项放开。这些检查由中继执行，是边界。
 
 - 「跨用户」看的是发件方归属的用户和收件席位归属的用户是否相同，不论走的是 `seat.` 还是 Thread，也包括状态订阅。
-- 放开时写明：哪个用户的哪些席位或来源，可以到达哪个用户的哪些席位，送达方式的上限是什么。上限默认是 `passive`。
-- Thread 前缀的发布权一律由所有者批准。
-- 兜底订阅只在同一个用户的订阅之间判断：一条消息有没有匹配到普通订阅，对每个用户分别算。
+- 放开时写明：哪个用户的哪些席位或来源，可以到达哪个用户的哪些席位，送达方式的上限是什么。上限默认是 `passive`。写法是规则里的 `open`（4.15）。
+- Thread 前缀的发布权一律由所有者批准：协作者的名字默认不能往 Thread 发布，要所有者在他那一项 `grants` 的 `publish.allow` 里写明（4.15）。
+- 兜底订阅只在同一个用户的订阅之间判断：一条消息有没有匹配到普通订阅，对每个用户分别算。对一条 Thread 消息，先去掉发布者自己的席位（4.4：发布者自己的订阅不算），再去掉它到达不了的席位：发件方和收件席位归同一用户时到达得了；归不同用户时，要有一条 `open` 的 `from` 匹配到发件方、`to` 匹配到收件席位（发件方是入站通道的来源时，按这个来源归属的用户算）；`deliver` 的上限、队列满不影响「到达得了」。到达不了的订阅既不算「匹配到」，也收不到；然后对每个用户 U：U 的席位里有到达得了、匹配到（被 `deny` 滤掉的不算，4.15）的普通订阅，就送给这些普通订阅，U 的兜底订阅不收；没有，就送给 U 那些到达得了、匹配到的兜底订阅；两种都没有，U 什么都不收。各个用户之间互不影响：所有者有普通订阅，不会让协作者的兜底订阅落空，反过来也一样。
 - 用量上限按「来源用户」再分一层，并且每个用户有自己的每日合计，互不占用。
+- **看不到的名字一律按不存在回答**：对一台设备，云端的回复、事件和错误信息里，不出现这个用户看不到的名字，也不让人区分「存在但看不到」和「不存在」：`status.get`、`status.follow`、`seat.wait` 回 `not_found`；跟随整条 line 的 `status.follow`，名字变得看不到时发 `gone`（4.14）；发到 `seat.<名字>` 回 `not_allowed`（5.10），设备上也一样：有协作者的联网 line 上，收件的名字不在本机缓存的 `names` 里时，本机进程回 `not_allowed`，不回 `unknown_name`（4.15「发布的判断顺序」里这一步排在规则之前；本机持有的名字、事先声明的名字照旧，后者还没登记时回 `not_registered`）；没有协作者的 line 不受影响，照旧回 `unknown_name`；订阅 `$sys.seat.<名字>` 这类写出了别人的名字的，名字不在这个用户看得到的范围里时，不论存在与否都按规则不允许，回 `not_allowed`，同一用户自己的名字不受影响；离线时排着的订阅改动之后被拒，经 `subscription_rejected` 系统通知回报（4.6），通知里只有调用方自己写的订阅写法和错误码；`msg.deliver` 的 `to` 只有这台设备上的收件席位；`msg.expired` 的 `seats`、`limited` 的席位、`msg.rejected` 的 `seat` 只含发件方的用户在发出时看得到的名字；`name.register` 的拒绝不说原因（5.10）；`sync.pull` 只给看得到的（5.10）；`collaborator.remove` 的 `names_released` 里，别的用户的设备不给设备名（`device_name` 为 `null`）。`message` 里只写调用方自己给的名字，不补别的名字。这是云端执行的，是边界。
 - 协作者默认看不到别人有哪些席位，也看不到它们的状态。所有者放开某一对席位之间的消息时，连带放开的是那个席位的名字和状态这一个词；席位因设备离线而变成 `unknown` 这件事，被放开的协作者看得到。
+
+**协作者看到的规则**
+
+- **所有者的键只管所有者的名字，协作者的名字归 `grants`。** 协作者的前缀不与规则里别处引用到的名字和前缀重叠（控制面在建邀请、接受和改规则时都查，5.10「前缀不重叠」「交给控制面的规则」），所以 `names`、`sources`、`star`、`seats`、`subscriptions`、`manage`、`devices` 都碰不到协作者的名字，它们「不写时」的默认也只作用于所有者的名字（4.15 `grants`）。协作者的席位和来源能发什么、能订什么，由 `grants` 里归他的那一项定；用量上限是那一项的 `limits` 和顶层 `limits` 取小；跨用户的消息另要 `open` 放开。
+- **名字归谁由控制面在登记时执行**（5.10 `name.register`）：协作者前缀里的名字只有这位协作者的设备登记得了，协作者的设备也只能登记自己前缀里的名字，这两条先于别的检查，被拒时只回 `not_allowed`、不说原因，协作者不能拿登记去试探所有者有哪些名字。这是控制面执行的边界。
+- **协作者的设备拿到的是视图**（`sync.pull` 的 `view` 为 `collaborator`，5.10），只含：`version`；顶层的 `limits`（line 一级的数字，不含名字）；`grants` 里归这个用户的那一项；`open` 里涉及这个用户的名字的项。视图不按 4.15 的「不写时」解读：缺的那些键不是「不写所以取默认」，而是看不到；协作者的设备只按这一节检查，不会因为视图里没有 `names`、`seats` 就放宽。所有者别的名字、来源、中枢、按席位的规则和 `devices` 都不在其中。放开本来就连带放开了对方那个席位的名字（上一条），所以视图里出现它不算多给；放开同样连带让对方看到这些名字归属的用户的稳定标识（`open` 里写的就是它，`sync.pull` 的 `names[].user` 也给），两位协作者之间被放开时也一样；所有者自己写进协作者那一项的东西（例如在他的 `allow` 里写了某个所有者席位的收件主题），协作者同样看得到。
+- **协作者的设备照视图检查。** 它自己的席位按 `grants` 里那一项查发布、订阅和送达上限；收到别的用户发来的消息时，发件那一侧只查有没有对应的放开，不查发件席位自己的规则（它看不到，中继已经查过，5.3）。所有者的设备拿着完整的规则，两侧都照常查。收件设备再查一遍本来就是护栏，跨用户的检查由中继执行，是边界（上面开头）。
+- 视图不能拿来改规则：改规则只有所有者能交（5.10 `line.rules`），所以协作者的设备上 `rules pull`、`rules push` 回 `not_allowed`，确认页也只给所有者看完整的规则。`rules explain` 在协作者的设备上只说明他自己的名字，问到别人的名字时回 `not_found`，不因为视图里没有就说出它存不存在。
+- 有协作者的 line，规则只按 `version` `3` 下发（4.15、5.10 `sync.pull`）：只认 `1`、`2` 的设备，所有者的也一样，照 4.15「设备收到不支持的版本」继续用缓存并报告，没有缓存可用时这条 line 按规则无效处理，一切检查都拒绝，失败时是关上的。
 
 ---
 
@@ -1846,6 +1991,7 @@ flowchart LR
 | 被注入的管理席位 | 同上一行；不改配置时，在模板的上限内生成会话并给它们发消息 | 同上。固定的首轮文案限制的是「没有去改配置的」情形 |
 | 被注入的会话对别的设备 | 以本设备名下的席位和来源的身份向别的设备发消息；读到整条 line 里本用户的席位和模板的名字与状态（5.8）；本设备持有的席位被别的设备的模板接受时，在那台设备上按模板的上限生成会话，并给它们任意的任务（5.9）；**不能**改 line 的规则、不能把席位换到自己的设备上、不能登记带权限的名字、不能签发入网密钥（都要人用通行密钥确认，5.1） | 云端的规则检查；收件方的送达上限；用量上限。对远程生成，起作用的只有目标设备本机的接受名单和模板上限，以及云端对管理权限和同一用户的检查。确认只有在通行密钥放在会话够不着的地方时才是边界（5.1）；会话改写确认页、哄人去确认，挡不住 |
 | 协作者或他被注入的会话 | 向所有者明确放开的席位发消息，在放开的上限和他自己的用量之内 | 中继执行的默认隔离（6.2） |
+| 一个没绑定账号的邀请链接落到了别人手里 | 抢先接受，成为协作者：在给定的前缀里登记名字，按默认在自己的名字之间收发；看得到邀请人和 line 的名字 | 链接只用一次、会过期、可以作废；绑定账号的邀请只有那个账号接受得了（边界）；接受后到达不了别人、看不到别人，直到所有者放开（6.2）；所有者放开之前核对协作者的稳定标识和已验证的邮箱（6.1） |
 | 托管的连接器被攻破，或入站通道的密钥泄露 | 向授权过它的 line 的指定 Thread 前缀发布任意外部内容；用掉这些 line 里 `external` 的用量 | 前缀限制；`external` 默认不唤醒；所有者撤销授权或作废密钥 |
 | 云端被攻破 | 5.6 里列的全部 | **不能**让设备启动本机没有声明的东西、不能改启动方式（5.2）。能在写了接受名单的模板上按模板的上限生成会话，并给它们任意的第一条消息：这时管理权限、同一用户、名字归谁都由云端说了算，只剩模板上限和固定的启动方式。其余挡不住 |
 | 设备被偷或被攻破 | 那个本机进程名下的全部席位和来源；本机日志里的消息全文；上一行列的全部 | 吊销设备。吊销前它仍能收发、仍能在接受它的模板上生成。要人确认的操作它做不了，前提是通行密钥不在这台设备上，或者对方过不了它的用户验证；唯一的一把就在被偷的电脑上、对方又知道开机密码时，这一条不成立，所以要有第二把放在别处（5.1）。吊销时别的设备回收它生成的席位（5.9） |

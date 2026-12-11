@@ -3,7 +3,7 @@
 // that follow the identities' semantics, and a manual clock.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -20,7 +20,7 @@ import {
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-02T10:00:00.000Z");
 
@@ -120,7 +120,7 @@ class FakeCredentials implements LaunchCredentials {
 function home(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bld-")));
   chmodSync(dir, 0o700);
-  mkdirSync(join(dir, "rules"), { mode: 0o700 });
+  mkdirSync(join(dir, "lines"), { mode: 0o700 });
   t.after(() => removeTree(dir));
   return dir;
 }
@@ -556,7 +556,9 @@ test("nothing starts while config.json or the line's rules have no valid version
   assert.equal(broken.adapters.launches.length, 0);
 
   const w = world(t, ONE);
-  writeFileSync(join(w.dir, "rules", "default.json"), '{"version": 1, "nope": 1}', { mode: 0o600 });
+  writeFileSync(join(w.dir, "lines", "default", "rules.json"), '{"version": 1, "nope": 1}', {
+    mode: 0o600,
+  });
   const l = w.launcher();
   assert.equal(w.adapters.launches.length, 0);
   assert.equal(l.reason("default", "dev")?.code, "rules_invalid");
@@ -812,7 +814,7 @@ test("with the real launch credentials of the identities", (t) => {
 // stopping the local process leaves the launcher running over a closed store.
 test("the local process runs the launcher: with no adapter online, declared seats wait", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeConfig(sb.home, ONE);
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
@@ -833,7 +835,7 @@ test("the local process runs the launcher: with no adapter online, declared seat
 // online, so checked here with one.
 test("the local process's launcher issues credentials from the store's identities", async (t) => {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeConfig(sb.home, ONE);
   const adapters = new FakeAdapters();
   const local = inProcessWithStore(t, sb, (store) =>
@@ -1058,4 +1060,106 @@ test("adapter.failed with code host_untrusted: failed with the directory; clear 
   m.failed({ launch: other.adapters.last().launch, reason: "x", code: "some_new_code" });
   assert.equal(other.store.launcher.seat("default", "dev").failed, null);
   assert.equal(m.reason("default", "dev")?.code, "backoff");
+});
+
+// Fails if stopAll (local.stop with instances, 4.14) leaves the launcher planning (a stopped
+// always seat started again), does not ask a started instance to stop, records its exit as
+// abnormal (the next local process would then back off before bringing the seat up), or does
+// not stop a launch still pending once it starts.
+test("stopAll: planning stops; stops recorded as batolin's; a pending launch stopped once started", (t) => {
+  const w = world(t, { version: 1, seats: [seat("dev"), seat("qa")] });
+  const l = w.launcher();
+  const devLaunch = w.adapters.launches.find((e) => e.seat === "dev") as LaunchEvent;
+  const qaLaunch = w.adapters.launches.find((e) => e.seat === "qa") as LaunchEvent;
+  const { instance } = l.started({
+    launch: devLaunch.launch,
+    host: "claude-code",
+    session_id: "s-dev",
+    pid: 4242,
+  });
+  const all = l.stopAll();
+  assert.deepEqual(all.map((a) => [a.seat, a.instance, a.online]).sort(), [
+    ["dev", instance, true],
+    ["qa", null, true],
+  ]);
+  assert.deepEqual(w.adapters.stops, [{ line: "default", seat: "dev", instance }]);
+  // qa starts after: asked to stop at once.
+  const qa = l.started({
+    launch: qaLaunch.launch,
+    host: "claude-code",
+    session_id: "s-qa",
+    pid: 4343,
+  });
+  assert.deepEqual(w.adapters.stops.at(-1), { line: "default", seat: "qa", instance: qa.instance });
+  l.exited({ line: "default", seat: "dev", instance });
+  assert.match(w.events().at(-1)?.reason ?? "", /stopped by batolin/);
+  assert.deepEqual(w.store.launcher.seat("default", "dev").lastExit?.abnormal, false);
+  assert.deepEqual(
+    l.running([devLaunch.launch, qaLaunch.launch]).map((r) => r.seat),
+    ["qa"],
+  );
+  // Nothing is launched again by this launcher, however long.
+  const before = w.adapters.launches.length;
+  w.clock.advance(10 * 60_000);
+  assert.equal(w.adapters.launches.length, before);
+  // The next local process brings dev up again, as after any exit batolin made (the time above
+  // is past the short backoff any restart has, 4.8).
+  const next = w.launcher();
+  assert.ok(w.adapters.launches.length > before, "dev launched again by the next one");
+  assert.equal(next.reason("default", "dev")?.code === "backoff", false);
+});
+
+// Fails if a launch stopAll is stopping that then fails is recorded as an abnormal exit (a
+// transient seat would be restarted, an on_message one woken as a restart).
+test("stopAll: a launch that fails meanwhile is no abnormal exit", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const pending = w.adapters.last().launch;
+  l.stopAll();
+  l.failed({ launch: pending, reason: "could not start" });
+  assert.equal(w.store.launcher.seat("default", "dev").lastExit?.abnormal, false);
+});
+
+// Fails if stopAll marks a launch whose adapter is offline (the next local process would then
+// stop a session the person may be busy in), or does not take back the mark of one that did not
+// stop in time, or takes back a mark set before stopAll.
+test("stopAll: offline not marked; unstopped unmarked; an earlier mark kept", (t) => {
+  const w = world(t, { version: 1, seats: [seat("dev"), seat("qa")] });
+  const l = w.launcher();
+  const dev = w.adapters.launches.find((e) => e.seat === "dev") as LaunchEvent;
+  const qa = w.adapters.launches.find((e) => e.seat === "qa") as LaunchEvent;
+  l.started({ launch: dev.launch, host: "claude-code", session_id: "s-dev", pid: 1 });
+  l.started({ launch: qa.launch, host: "claude-code", session_id: "s-qa", pid: 2 });
+  // qa is being stopped by the launcher already (as after a rebind).
+  w.store.launcher.markStopping(qa.launch);
+  w.adapters.up.delete("claude-code");
+  const all = l.stopAll();
+  assert.deepEqual(
+    all.map((a) => a.online),
+    [false, false],
+  );
+  assert.equal(w.adapters.stops.length, 0, "nothing pushed to an offline adapter");
+  assert.equal(w.store.launcher.launch(dev.launch)?.stoppedByUs, false, "offline: not marked");
+  l.unmarkUnstopped([dev.launch, qa.launch]);
+  assert.equal(w.store.launcher.launch(qa.launch)?.stoppedByUs, true, "an earlier mark kept");
+  // The next local process, its adapter back: dev is not stopped for the person.
+  w.adapters.up.add("claude-code");
+  w.launcher();
+  assert.ok(!w.adapters.stops.some((s) => s.seat === "dev"), "dev left running");
+});
+
+// Fails if a launch stopAll marked that did not stop in time keeps its mark (the next local
+// process would stop it).
+test("stopAll: one that did not stop in time is unmarked", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  const dev = w.adapters.last().launch;
+  l.started({ launch: dev, host: "claude-code", session_id: "s-dev", pid: 1 });
+  l.stopAll();
+  assert.equal(w.store.launcher.launch(dev)?.stoppedByUs, true);
+  l.unmarkUnstopped([dev]);
+  assert.equal(w.store.launcher.launch(dev)?.stoppedByUs, false);
+  const stops = w.adapters.stops.length;
+  w.launcher();
+  assert.equal(w.adapters.stops.length, stops, "not stopped by the next one");
 });

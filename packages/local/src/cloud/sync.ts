@@ -525,6 +525,10 @@ export class CloudSync {
       throw bad("no version, or not a number or string");
     }
     const version = JSON.stringify(v);
+    const rulesVersion = first["rules_version"];
+    if (rulesVersion !== undefined && typeof rulesVersion !== "string") {
+      throw bad(`rules_version ${show(rulesVersion)} is not a string`);
+    }
     const retention = first["retention_days"];
     if (typeof retention !== "number" || !Number.isSafeInteger(retention) || retention < 0) {
       throw bad(`retention_days ${show(retention)} is not a whole number of days`);
@@ -561,6 +565,7 @@ export class CloudSync {
         retention_days: retention,
         rulesText,
         rulesProblem,
+        rulesVersion: rulesVersion ?? null,
         names,
         subscriptions,
       },

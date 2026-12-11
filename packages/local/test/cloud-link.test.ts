@@ -9,7 +9,6 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -33,7 +32,7 @@ import {
 import type { ConnectionState } from "../src/cloud/connection.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import { deviceKey } from "../src/device-key.ts";
-import { assertNotRoot, Sandbox } from "./helpers.ts";
+import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 

@@ -27,15 +27,16 @@ batolin 不调用模型，也不决定谁做什么：由调度方（一个担任
 
 ```sh
 npm install --global @fluxvita/batolin@next   # 现在是预发布版，所以带 @next
-batolin doctor                                # 应当看到：built-in adapter: claude-code running
-batolin hook install                          # 改 Claude Code 的 settings.json 之前会先问你
+btl start                                     # btl 是 batolin 的短名
 ```
 
-在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `batolin status` 会把两个都列成席位。然后在 `orch` 里说：
+`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。然后在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `btl status` 会把两个都列成席位。然后在 `orch` 里说：
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
 `orch` 把请求发给 `review`，`review` 做完后回复；`orch` 等到回复，再告诉你。Claude Code 问是否允许 `batolin` 命令时，选允许。
+
+这个 line 的规则（默认值）在 `~/.batolin/lines/<line>/rules.json`；`btl rules show` 打出实际生效的规则。
 
 完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/getting-started.md`](docs/getting-started.md)（英文）。
 
@@ -57,25 +58,25 @@ npm install --global @fluxvita/batolin@next
 
 同时装上的还有 `btl`，它是 `batolin` 的短名：`btl status` 就是 `batolin status`。batolin 替你和会话写出的命令（用法说明、提示、装的 hook）一律写 `batolin`。
 
-装完什么都还没在跑。batolin 的本机进程（它在你这个用户下的后台进程）在第一次执行需要它的 `batolin` 命令时才启动，例如 `batolin doctor`；它停下之后、电脑重启之后，下一条这样的命令会再把它拉起来。
+装好之后运行 `btl start`：上手只要这一条，再运行一次结果也一样。升级之后（它会替换掉旧版本的本机进程）、加了 Claude 账号之后，再运行一次。以后单独加、减账号：`btl account add <配置目录>`、`btl account rm <配置目录>`、`btl account ls`。
 
-用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再跑一次 `batolin hook install`。
+用 Node.js 版本管理工具（fnm、nvm）时，npm 全局安装的包属于安装时的那个 Node.js 版本。换了 Node.js 版本之后，要重新安装 batolin，再运行 `btl start`。hook 不用重装：它跑的是数据目录里自己的入口（`~/.batolin/bin/batolin`），本机进程把它指向正在运行的这一份 batolin。
 
 **升级：**
 
 ```sh
 npm install --global @fluxvita/batolin@next
-batolin local stop        # 正在跑的本机进程停下之前，用的还是旧代码
+btl start
 ```
 
 **卸载：**
 
 ```sh
-batolin local stop
+btl uninstall             # 删掉 hook、停下 batolin，动手前会先问你
 npm uninstall --global @fluxvita/batolin
 ```
 
-数据目录（`~/.batolin`）原样保留；`batolin hook install` 加进 Claude Code `settings.json` 的 hook 也还在，要手动删掉（安装时留了这个文件的备份）。
+`btl uninstall` 保留数据目录（`~/.batolin`），下次 `btl start` 接着用。`btl uninstall --purge` 连它一起删（加入了云端的设备会先吊销）。
 
 ## 文档
 
@@ -107,13 +108,13 @@ pnpm cli:install          # 写入 ~/.local/bin/batolin 和 btl；要放别处�
 git pull
 pnpm install
 pnpm cli:install          # 再跑一次；换了 Node.js 版本之后必须重跑
-batolin local stop        # 正在跑的本机进程停下之前，用的还是旧代码
+batolin start             # 替换掉还在跑旧代码的本机进程
 ```
 
 **卸载：**
 
 ```sh
-batolin local stop
+batolin uninstall         # 删掉 hook、停下 batolin，动手前会先问你
 pnpm cli:uninstall        # 只删 cli:install 写的 batolin 和 btl；--bin-dir 同上
 ```
 

@@ -10,16 +10,30 @@
 // The checks done here for a device (taking part in the line, owning a name, the rules) are
 // boundaries (section 8): a compromised device is held by them.
 
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { type Capabilities, parseCapabilities } from "@fluxvita/batolin/src/protocol/hello.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
+  boundDevice,
   maySubscribeByRules,
   nameListed,
+  type Parties,
+  partyOf,
   type Rules,
+  rulesFor as rulesOfName,
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
+import {
+  checkPartiesRules,
+  collaboratorOn,
+  collaboratorsOf,
+  partiesOf,
+  prefixClash,
+  stableIdOf,
+  userOfStableId,
+} from "./collaborators.ts";
 import { ControlError } from "./errors.ts";
 
 /**
@@ -30,8 +44,25 @@ export interface ConfirmedOps {
   /** Records a device of a user (as addDevice: again for the same user changes nothing). */
   addDevice(d: { id: string; user: string; name: string }): void;
   createLine(user: string, line: { name: string; rules: string }): void;
+  /** `line.rules`, confirmed by `user` (5.10): the new rules in place of those at `base`. */
+  changeRules(user: string, p: { line: string; base: string; rules: string }): void;
   setDeviceLines(device: string, lines: string[]): void;
   revokeDevice(device: string): void;
+  /**
+   * `invite.create`, confirmed by `user` (5.10): an open invitation; its code, to be shown once
+   * on the result page.
+   */
+  createInvite(
+    user: string,
+    p: { line: string; prefix: string; bind: string | null; expires_in: number },
+    proposalId: string,
+  ): string;
+  /** `invite.revoke`, confirmed by `user` (5.10): an open invitation revoked. */
+  revokeInvite(user: string, p: { line: string; invite_id: string }): void;
+  /** `invite.accept`, confirmed by `user` (5.10): they become a collaborator of the line. */
+  acceptInvite(user: string, p: { line: string; invite_id: string }): void;
+  /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
+  removeCollaborator(user: string, p: { line: string; user: string }): void;
   /**
    * Runs `fn` under a savepoint: if it throws, what it did is rolled back (and announces
    * nothing), the transaction goes on, and the error is thrown on.
@@ -43,6 +74,8 @@ export interface ConfirmedOps {
 export interface Caller {
   device: string;
   user: string;
+  /** The rules file versions it reads (5.10 hello `rules_versions`); not given: [1]. */
+  rulesVersions?: readonly number[];
 }
 
 export type NameKind = "seat" | "source";
@@ -151,6 +184,11 @@ export interface ControlView {
   onReleased(listener: (line: string, released: ReleasedName[]) => void): () => void;
   /** A device was revoked: the relay drops its queue (5.10 "设备被吊销之后"). */
   onRevoked(listener: (device: string) => void): () => void;
+  /**
+   * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
+   * devices sent there and is still queued, not pushed, goes (no notice: they are the sender).
+   */
+  onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -169,16 +207,20 @@ export interface ControlPlaneOptions {
   now?: () => number;
   /** Where a listener's or a delivery's failure is written (stderr by default). */
   log?: (line: string) => void;
+  /** Whether a user is on the admission list now (5.1); everyone by default. */
+  admits?: (user: string) => boolean;
 }
 
 /**
  * One part of a line's snapshot in a sync.pull page (5.10). A line that does not fit in one
- * page goes on in the next ones, in order, with the same line and version: `retention_days`
- * and `rules` only in its first part; the device appends `names` and `subscriptions`.
+ * page goes on in the next ones, in order, with the same line and version: `rules_version`,
+ * `retention_days` and `rules` only in its first part; the device appends `names` and
+ * `subscriptions`.
  */
 export interface SnapshotPart {
   line: string;
   version: number;
+  rules_version?: string;
   retention_days?: number;
   rules?: unknown;
   names: NameRecord[];
@@ -196,14 +238,18 @@ interface PullCursor {
 /** Room left in a frame for the reply's own fields (id, ok, result, next). */
 const PAGE_OVERHEAD = 1024;
 
-/**
- * The keys a line's first rules may have (5.10 `line.create`): only ones that tighten. Giving a
- * name or prefix more than the default needs `devices` (4.15, reserved), which step 3 does not
- * define yet.
- */
-const FIRST_RULES_TOP = new Set(["version", "names", "limits", "seats"]);
-const FIRST_RULES_SEAT = new Set(["match", "publish", "subscribe", "limits"]);
-const FIRST_RULES_LISTS = new Set(["deny"]);
+/** The longest rules text the control plane takes (5.10, rules given to it; initial value). */
+export const RULES_TEXT_MAX = 256 * 1024;
+
+/** How an invitation's code is kept: its SHA-256, base64url (the code itself never is). */
+export function inviteCodeHash(code: string): string {
+  return createHash("sha256").update(code).digest("base64url");
+}
+
+/** A new opaque rules version (5.10 sync.pull `rules_version`): changes only with the rules. */
+export function newRulesVersion(): string {
+  return randomBytes(16).toString("base64url");
+}
 
 export class ControlPlane implements ControlView {
   private readonly db: DatabaseSync;
@@ -211,9 +257,11 @@ export class ControlPlane implements ControlView {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
+  private readonly admits: (user: string) => boolean;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
+  private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** The follows, by line and seat (statusKey). */
@@ -225,6 +273,7 @@ export class ControlPlane implements ControlView {
     this.now = o.now ?? Date.now;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
+    this.admits = o.admits ?? (() => true);
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -307,6 +356,11 @@ export class ControlPlane implements ControlView {
     const ops: ConfirmedOps = {
       addDevice: (d) => after.push(this.addDeviceIn(d)),
       createLine: (user, line) => after.push(this.createLineIn(user, line)),
+      changeRules: (user, p) => after.push(this.changeRulesIn(user, p)),
+      createInvite: (user, p, proposalId) => this.createInviteIn(user, p, proposalId),
+      revokeInvite: (user, p) => this.revokeInviteIn(user, p),
+      acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
+      removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
       revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
       attempt: (fn) => {
@@ -334,7 +388,9 @@ export class ControlPlane implements ControlView {
   }
 
   private createLineIn(user: string, line: { name: string; rules: string }): () => void {
-    checkNewLine(line);
+    // Checked again here, in the confirmation's transaction: a device it binds may have been
+    // revoked since the proposal was made (5.10 line.create).
+    checkNewLine(this.db, line, user);
     const ts = this.ts();
     if (this.db.prepare("SELECT 1 FROM users WHERE id = ?").get(user) === undefined) {
       throw new ControlError("not_found", `no user ${user}`);
@@ -343,12 +399,277 @@ export class ControlPlane implements ControlView {
     // In use: whose is not said (5.10).
     if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
     this.db
-      .prepare("INSERT INTO lines (name, owner, version, created) VALUES (?, ?, 1, ?)")
-      .run(line.name, user, ts);
+      .prepare(
+        "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, 1, ?, ?)",
+      )
+      .run(line.name, user, newRulesVersion(), ts);
     this.db
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);
     return () => {};
+  }
+
+  /**
+   * `line.rules`, confirmed (5.10), in the confirmation's transaction: the rules still at `base`
+   * (rules_changed otherwise), the confirming user still the owner and the bound devices still
+   * the owner's, not revoked (not_allowed otherwise). Then the new rules, a new rules_version and
+   * line version; the names the new rules no longer let their holders keep are unregistered
+   * (namesLost), and the dynamic subscriptions they no longer allow are removed.
+   */
+  private changeRulesIn(
+    user: string,
+    p: { line: string; base: string; rules: string },
+  ): () => void {
+    const l = this.db
+      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
+      .get(p.line) as { owner: string; rules_version: string } | undefined;
+    if (l === undefined) throw new ControlError("not_allowed", `there is no line ${p.line}`);
+    if (l.rules_version !== p.base) {
+      throw new ControlError(
+        "rules_changed",
+        `the rules of ${p.line} changed since this was based on them`,
+      );
+    }
+    if (l.owner !== user) {
+      throw new ControlError("not_allowed", `the confirming user does not own the line ${p.line}`);
+    }
+    let rules: Rules;
+    try {
+      rules = checkCloudRules(this.db, p.rules, p.line, l.owner);
+    } catch (err) {
+      // The text was taken when proposed: what fails now is what changed since, the collaborator
+      // list (someone accepted or left) or the bound devices (5.10: not_allowed).
+      if (err instanceof ControlError && err.code === "bad_request") {
+        throw new ControlError("not_allowed", err.message);
+      }
+      throw err;
+    }
+    this.db
+      .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+      .run(p.rules, this.ts(), p.line);
+    this.db
+      .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+      .run(newRulesVersion(), p.line);
+    const held = this.db
+      .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
+      .all(p.line) as { name: string; kind: NameKind; device: string }[];
+    const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
+    // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4); a
+    // collaborator's by their grants entry.
+    const parties = partiesOf(this.db, p.line);
+    const subs = this.db
+      .prepare("SELECT seat, pattern FROM subscriptions WHERE line = ?")
+      .all(p.line) as { seat: string; pattern: string }[];
+    const drop = this.db.prepare(
+      "DELETE FROM subscriptions WHERE line = ? AND seat = ? AND pattern = ?",
+    );
+    for (const s of subs) {
+      if (!maySubscribeByRules(rules, s.seat, s.pattern, parties).ok) {
+        drop.run(p.line, s.seat, s.pattern);
+      }
+    }
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, released);
+  }
+
+  /** The line's owner is `user` still, or not_allowed. */
+  private ownerOnly(user: string, line: string): void {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+      | { owner: string }
+      | undefined;
+    if (l === undefined || l.owner !== user) {
+      throw new ControlError("not_allowed", `only the owner of ${line} does this`);
+    }
+  }
+
+  /**
+   * `invite.create`, in the confirmation's transaction (5.10): the owner still, the prefix still
+   * not overlapping (name_taken otherwise); an open invitation, its code at least 128 random bits
+   * kept by its hash only and given back once.
+   */
+  private createInviteIn(
+    user: string,
+    p: { line: string; prefix: string; bind: string | null; expires_in: number },
+    proposalId: string,
+  ): string {
+    this.ownerOnly(user, p.line);
+    const now = this.now();
+    const clash = prefixClash(this.db, p.line, p.prefix, this.rulesOf(p.line).rules, now);
+    if (clash !== null) throw new ControlError("name_taken", `the prefix ${p.prefix}: ${clash}`);
+    const code = randomBytes(16).toString("base64url");
+    this.db
+      .prepare(
+        `INSERT INTO invites (id, code_hash, line, inviter, prefix, bind, proposal_id, created, expires, state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`,
+      )
+      .run(
+        randomBytes(12).toString("base64url"),
+        inviteCodeHash(code),
+        p.line,
+        user,
+        p.prefix,
+        p.bind,
+        proposalId,
+        now,
+        now + p.expires_in * 1000,
+      );
+    return code;
+  }
+
+  /** `invite.revoke` (5.10): an open invitation revoked; any other left as it is. */
+  private revokeInviteIn(user: string, p: { line: string; invite_id: string }): void {
+    this.ownerOnly(user, p.line);
+    this.db
+      .prepare("UPDATE invites SET state = 'revoked' WHERE id = ? AND line = ? AND state = 'open'")
+      .run(p.invite_id, p.line);
+  }
+
+  /**
+   * `invite.accept`, in the confirmation's transaction (5.10): the invitation open and not
+   * expired (invite_invalid); bound to this user if bound (a boundary); the user neither owner
+   * nor collaborator already (not_allowed); the prefix still not overlapping (name_taken). Then
+   * it is used, the user a collaborator, the line's version on.
+   */
+  private acceptInviteIn(user: string, p: { line: string; invite_id: string }): () => void {
+    const now = this.now();
+    const inv = this.db
+      .prepare("SELECT line, prefix, bind, expires, state FROM invites WHERE id = ?")
+      .get(p.invite_id) as
+      | { line: string; prefix: string; bind: string | null; expires: number; state: string }
+      | undefined;
+    const lineOwner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as {
+      owner: string;
+    };
+    if (
+      inv === undefined ||
+      inv.line !== p.line ||
+      inv.state !== "open" ||
+      inv.expires <= now ||
+      // A suspended owner's invitations are not accepted meanwhile (6.1).
+      !this.admits(lineOwner.owner)
+    ) {
+      throw new ControlError("invite_invalid", "the invitation is not valid");
+    }
+    if (inv.bind !== null && inv.bind !== stableIdOf(this.db, user)) {
+      throw new ControlError("not_allowed", "the invitation is for another account");
+    }
+    if (lineOwner.owner === user || collaboratorOn(this.db, p.line, user) !== null) {
+      throw new ControlError("not_allowed", "you take part in this line already");
+    }
+    const clash = prefixClash(
+      this.db,
+      p.line,
+      inv.prefix,
+      this.rulesOf(p.line).rules,
+      now,
+      p.invite_id,
+    );
+    if (clash !== null) throw new ControlError("name_taken", `the prefix ${inv.prefix}: ${clash}`);
+    this.db.prepare("UPDATE invites SET state = 'used' WHERE id = ?").run(p.invite_id);
+    this.db
+      .prepare("INSERT INTO collaborators (line, user_id, prefix, added) VALUES (?, ?, ?, ?)")
+      .run(p.line, user, inv.prefix, this.ts());
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, []);
+  }
+
+  /**
+   * `collaborator.remove`, in the confirmation's transaction (5.10): the confirming user the
+   * owner or the one leaving (not_allowed), then still a collaborator (not_found). Off the list;
+   * their devices leave the line as with device.lines (names released, lines.changed); the rules'
+   * grants and open entries for them go, the rules rewritten and checked whole against the list
+   * without them (internal if that fails: nothing changes, and it is logged loudly). The line's
+   * version always moves. Their inbound channels: none yet (5.7 is not built).
+   */
+  private removeCollaboratorIn(user: string, p: { line: string; user: string }): () => void {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as
+      | { owner: string }
+      | undefined;
+    const target = userOfStableId(this.db, p.user)?.userId ?? null;
+    if (l === undefined || (l.owner !== user && target !== user)) {
+      throw new ControlError("not_allowed", "only the owner removes a collaborator");
+    }
+    if (target === null || collaboratorOn(this.db, p.line, target) === null) {
+      throw new ControlError("not_found", `${p.user} is not a collaborator of ${p.line}`);
+    }
+    this.db.prepare("DELETE FROM collaborators WHERE line = ? AND user_id = ?").run(p.line, target);
+    // The rules without their entries, checked whole against the list without them.
+    const text = (
+      this.db.prepare("SELECT text FROM line_rules WHERE line = ?").get(p.line) as { text: string }
+    ).text;
+    const doc = JSON.parse(text) as Record<string, unknown>;
+    const theirs = (side: unknown) => (side as { user?: unknown } | undefined)?.user === p.user;
+    let rewritten = false;
+    if (Array.isArray(doc["grants"])) {
+      const kept = (doc["grants"] as unknown[]).filter((g) => !theirs(g));
+      rewritten ||= kept.length !== (doc["grants"] as unknown[]).length;
+      doc["grants"] = kept;
+    }
+    if (Array.isArray(doc["open"])) {
+      const kept = (doc["open"] as { from?: unknown; to?: unknown }[]).filter(
+        (o) => !theirs(o.from) && !theirs(o.to),
+      );
+      rewritten ||= kept.length !== (doc["open"] as unknown[]).length;
+      doc["open"] = kept;
+    }
+    if (rewritten) {
+      const next = `${JSON.stringify(doc, null, 2)}\n`;
+      try {
+        // 4.15 and the checks on the list only: removing entries only narrows, and a revoked device
+        // left in `devices` is a state the rules may be in (5.10).
+        checkRulesAgainstList(this.db, next, p.line);
+      } catch (err) {
+        this.log(
+          `INTERNAL: removing ${p.user} from ${p.line}: the rewritten rules do not pass: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        throw new ControlError("internal", "the rules could not be rewritten without them");
+      }
+      this.db
+        .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+        .run(next, this.ts(), p.line);
+      this.db
+        .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+        .run(newRulesVersion(), p.line);
+    }
+    // Their devices leave the line, as with device.lines.
+    const devices = (
+      this.db
+        .prepare(
+          `SELECT dl.device FROM device_lines dl JOIN devices d ON d.id = dl.device
+           WHERE dl.line = ? AND d.user = ? ORDER BY dl.device`,
+        )
+        .all(p.line, target) as { device: string }[]
+    ).map((r) => r.device);
+    const released: ReleasedName[] = [];
+    const leave = this.db.prepare("DELETE FROM device_lines WHERE device = ? AND line = ?");
+    for (const device of devices) {
+      leave.run(device, p.line);
+      released.push(...this.releaseNames(p.line, device));
+    }
+    const version = this.bump(p.line);
+    const after = devices.map((device) => ({ device, lines: this.linesOf(device) }));
+    // What the relay drops is what any of their devices sent, not only those on the line now.
+    const allTheirs = (
+      this.db.prepare("SELECT id FROM devices WHERE user = ? ORDER BY id").all(target) as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
+    return () => {
+      this.changed(p.line, version, released);
+      for (const a of after) {
+        this.endFollowsOf(a.device, a.lines, "not_joined");
+        this.deliver(a.device, { event: "lines.changed", lines: a.lines });
+      }
+      for (const listener of [...this.removedListeners]) {
+        try {
+          listener(p.line, allTheirs);
+        } catch (err) {
+          this.log(`a collaborator-removed listener failed: ${String(err)}`);
+        }
+      }
+    };
   }
 
   private setDeviceLinesIn(device: string, lines: string[]): () => void {
@@ -361,8 +682,14 @@ export class ControlPlane implements ControlView {
       const owner = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
         | { owner: string }
         | undefined;
-      if (owner === undefined || owner.owner !== d.user) {
-        throw new ControlError("not_allowed", `the device's user does not own the line ${line}`);
+      if (
+        owner === undefined ||
+        (owner.owner !== d.user && collaboratorOn(this.db, line, d.user) === null)
+      ) {
+        throw new ControlError(
+          "not_allowed",
+          `the device's user is neither the owner nor a collaborator of the line ${line}`,
+        );
       }
     }
     const before = this.linesOf(device);
@@ -443,16 +770,17 @@ export class ControlPlane implements ControlView {
     let result: { holder: number; version: number | null } = { holder: 0, version: null };
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
-      // Sources are named in the rules (4.1), and a line's first rules cannot name any (5.10).
-      if (p.kind === "source") {
-        throw new ControlError("not_allowed", "sources cannot be registered on this line yet");
+      // Whose the name is goes first (5.10, 6.2), before name_taken and before the path of a
+      // name this device holds already: a collaborator's device registers only in its prefix,
+      // and no other device there. Refused without a reason: a collaborator must not learn the
+      // owner's names by registering.
+      const parties = partiesOf(this.db, p.line);
+      const nameOf = partyOf(p.name, parties);
+      const deviceOf = collaboratorOn(this.db, p.line, c.user)?.user ?? null;
+      if (nameOf !== deviceOf) {
+        throw new ControlError("not_allowed", `${p.name} cannot be registered from this device`);
       }
-      if (!nameListed(rules, p.name)) {
-        throw new ControlError(
-          "not_allowed",
-          `the rules of ${p.line} do not allow the name ${p.name}`,
-        );
-      }
+      registrable(rules, c.device, p, parties);
       const held = this.db
         .prepare("SELECT kind, device, holder FROM names WHERE line = ? AND name = ?")
         .get(p.line, p.name) as { kind: NameKind; device: string; holder: number } | undefined;
@@ -531,10 +859,12 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      const verdict = maySubscribeByRules(rules, p.seat, p.subject);
+      // A collaborator's seat by their grants entry, an owner's by the owner's keys (4.15, 6.2).
+      const parties = partiesOf(this.db, p.line);
+      const verdict = maySubscribeByRules(rules, p.seat, p.subject, parties);
       if (!verdict.ok) throw new ControlError(verdict.code, verdict.reason);
       // A static subscription (4.15): the same is reported as static, another fallback refused.
-      const fixed = staticOf(rules, p.seat, p.subject);
+      const fixed = staticOf(rules, p.seat, p.subject, parties);
       if (fixed !== null) {
         if (fixed.fallback !== fallback) {
           throw new ControlError(
@@ -569,7 +899,7 @@ export class ControlPlane implements ControlView {
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
       this.ownSeat(c, p.line, p.seat);
-      if (staticOf(rules, p.seat, p.subject) !== null) {
+      if (staticOf(rules, p.seat, p.subject, partiesOf(this.db, p.line)) !== null) {
         throw new ControlError(
           "not_allowed",
           `${p.subject} is a static subscription of ${p.seat}; the rules remove it`,
@@ -690,7 +1020,13 @@ export class ControlPlane implements ControlView {
       const part: SnapshotPart = {
         line,
         version: full.version,
-        ...(item === 0 ? { retention_days: full.retention_days, rules: full.rulesDoc } : {}),
+        ...(item === 0
+          ? {
+              rules_version: full.rules_version,
+              retention_days: full.retention_days,
+              rules: full.rulesDoc,
+            }
+          : {}),
         names: [],
         subscriptions: [],
       };
@@ -746,7 +1082,7 @@ export class ControlPlane implements ControlView {
         )
         .all(line) as { seat: string; pattern: string; fallback: number }[]
     )
-      .filter((r) => staticOf(rules.rules, r.seat, r.pattern) === null)
+      .filter((r) => staticOf(rules.rules, r.seat, r.pattern, partiesOf(this.db, line)) === null)
       .map((r) => ({
         seat: r.seat,
         subject: r.pattern,
@@ -796,6 +1132,11 @@ export class ControlPlane implements ControlView {
     return () => this.revokeListeners.delete(listener);
   }
 
+  onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void {
+    this.removedListeners.add(listener);
+    return () => this.removedListeners.delete(listener);
+  }
+
   // ---- helpers ----
 
   /** The lines the device takes part in. */
@@ -819,8 +1160,14 @@ export class ControlPlane implements ControlView {
    * The line as `c`'s user sees it (5.8, 6.2): the rules (as written), and of names and
    * subscriptions only those of this user's devices.
    */
-  private visibleSnapshot(c: Caller, line: string): LineSnapshot & { rulesDoc: unknown } {
+  private visibleSnapshot(
+    c: Caller,
+    line: string,
+  ): LineSnapshot & { rulesDoc: unknown; rules_version: string } {
     const full = this.snapshotNow(line) as LineSnapshot;
+    const l = this.db
+      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
+      .get(line) as { owner: string; rules_version: string };
     const mine = new Set(
       (
         this.db
@@ -834,7 +1181,12 @@ export class ControlPlane implements ControlView {
       ...full,
       names: full.names.filter((n) => mine.has(n.name)),
       subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
-      rulesDoc: JSON.parse(full.rules_text) as unknown,
+      rules_version: l.rules_version,
+      rulesDoc: rulesFor(full.rules_text, {
+        owner: c.user === l.owner,
+        versions: c.rulesVersions ?? [1],
+        shared: collaboratorsOf(this.db, line).length > 0,
+      }),
     };
   }
 
@@ -1041,51 +1393,193 @@ export class ControlPlane implements ControlView {
 }
 
 /**
- * Whether `line` may be created as far as it alone goes (5.0, 5.10 `line.create`): a name, not
- * `default`, rules valid by 4.15 with only the keys that tighten. Throws ControlError
- * (bad_request, not_allowed); whether the name is free is the database's to say.
+ * Whether `line` may be created by `owner` (5.0, 5.10 `line.create`): a name, not `default`, and
+ * first rules the control plane takes (checkCloudRules). Throws ControlError (bad_request,
+ * not_allowed); whether the name is free is the database's to say.
  */
-export function checkNewLine(line: { name: string; rules: string }): void {
+export function checkNewLine(
+  db: DatabaseSync,
+  line: { name: string; rules: string },
+  owner: string,
+): Rules {
   if (!isName(line.name)) throw new ControlError("bad_request", "the line name is not a name");
   if (line.name === DEFAULT_LINE) {
     throw new ControlError("not_allowed", "the default line is every device's own");
   }
-  const validated = validateRules(line.rules, line.name, `${line.name}.json`);
-  if (validated.rules === null) {
-    throw new ControlError("bad_request", "the rules are not valid (4.15)", {
-      problems: validated.problems,
-    });
+  return checkCloudRules(db, line.rules, line.name, owner);
+}
+
+/**
+ * Rules given to the control plane (5.10) for a line of `owner`: the text of a
+ * rules file, at most RULES_TEXT_MAX bytes, valid by 4.15 (no cross-file checks: there is no
+ * config.json here); the hub and each managing seat bound by `devices`; every device in
+ * `devices` one of the owner's, not revoked. Throws ControlError: bad_request for the first
+ * three, not_allowed for a device, each naming the place by JSON Pointer. Returns the rules.
+ */
+export function checkCloudRules(
+  db: DatabaseSync,
+  text: string,
+  line: string,
+  owner: string,
+): Rules {
+  const rules = checkRulesAgainstList(db, text, line);
+  // Rights given by name need the name bound (5.0): the hub; managing seats (4.9) are not
+  // supported, so validateRules has refused them already.
+  if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
+    throw new ControlError(
+      "bad_request",
+      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices (5.0)`,
+    );
   }
-  const beyond = firstRulesBeyond(line.rules);
-  if (beyond !== null) {
+  for (const [i, d] of rules.devices.entries()) {
+    const r = db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(d.device) as
+      | { user: string; revoked_at: string | null }
+      | undefined;
+    // Whether another's or none at all is not said; the owner's own revoked one is.
+    if (r === undefined || r.user !== owner) {
+      throw new ControlError(
+        "not_allowed",
+        `/devices/${i}/device: not a device of the line's owner`,
+      );
+    }
+    if (r.revoked_at !== null) {
+      throw new ControlError("not_allowed", `/devices/${i}/device: the device is revoked`);
+    }
+  }
+  return rules;
+}
+
+/**
+ * Rules checked by 4.15's format and by what depends on the collaborator list (5.10): the owner's
+ * keys keep off collaborators' names; grants and open name collaborators now, and only names
+ * within their prefixes. Not whether the devices in `devices` qualify: what collaborator.remove
+ * rewrites is checked by this alone (a revoked device left in the rules does not stop it).
+ */
+export function checkRulesAgainstList(db: DatabaseSync, text: string, line: string): Rules {
+  if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
+    throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
+  }
+  const validated = validateRules(text, line, `${line}.json`);
+  if (validated.rules === null) {
+    const first = validated.problems.find((p) => p.severity === "error");
+    throw new ControlError(
+      "bad_request",
+      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      { problems: validated.problems },
+    );
+  }
+  const rules = validated.rules;
+  checkPartiesRules(rules, collaboratorsOf(db, line));
+  return rules;
+}
+
+/**
+ * Whether the rules let `device` register the name (5.10 name.register), else not_allowed: a
+ * name bound by `devices` only by its device; a source only when it is listed in `sources` and
+ * bound to this device (an unbound one is left to inbound channels); a seat not by a source's
+ * name (4.2) and only within `names`.
+ */
+function registrable(
+  rules: Rules,
+  device: string,
+  p: { line: string; kind: NameKind; name: string },
+  parties: Parties,
+) {
+  // Every source name, the owner's and the collaborators': no seat takes one (4.2).
+  const sourceNames = new Set([
+    ...rules.sources.keys(),
+    ...rules.grants.flatMap((g) => [...g.sources.keys()]),
+  ]);
+  if (partyOf(p.name, parties) !== null) {
+    // A collaborator's name: their grants entry alone (4.15 grants).
+    const mine = rulesOfName(rules, p.name, parties);
+    if (p.kind === "source" && !mine.sources.has(p.name)) {
+      throw new ControlError(
+        "not_allowed",
+        `the rules of ${p.line} list no source ${p.name} of yours`,
+      );
+    }
+    if (p.kind === "seat" && sourceNames.has(p.name)) {
+      throw new ControlError("not_allowed", `${p.name} is a source of ${p.line}, not a seat`);
+    }
+    return;
+  }
+  const bound = boundDevice(rules, p.name);
+  if (bound !== null && bound !== device) {
     throw new ControlError(
       "not_allowed",
-      `a line's first rules may only tighten: ${beyond} is not allowed yet (5.10)`,
+      `the rules of ${p.line} bind the name ${p.name} to another device`,
     );
+  }
+  if (p.kind === "source") {
+    if (!rules.sources.has(p.name)) {
+      throw new ControlError("not_allowed", `the rules of ${p.line} list no source ${p.name}`);
+    }
+    if (bound === null) {
+      throw new ControlError(
+        "not_allowed",
+        `the source ${p.name} is bound to no device in the rules of ${p.line}: only an inbound channel can use it`,
+      );
+    }
+    return;
+  }
+  if (sourceNames.has(p.name)) {
+    throw new ControlError("not_allowed", `${p.name} is a source of ${p.line}, not a seat`);
+  }
+  if (!nameListed(rules, p.name)) {
+    throw new ControlError("not_allowed", `the rules of ${p.line} do not allow the name ${p.name}`);
   }
 }
 
 /**
- * The first key of a line's first rules beyond what 5.10 allows, as a JSON Pointer-like path,
- * or null. Only `version`, `names`, `limits`, and `seats` entries with `match`, `publish.deny`,
- * `subscribe.deny` and `limits` ($comment keys aside): everything that only tightens.
+ * The registered names `rules` no longer let their holders keep (5.10 line.rules): one bound by
+ * `devices` to another device; a source listed in `sources` but bound to no device (left to
+ * inbound channels); a seat under a name `sources` lists. Narrower `names` and a source taken
+ * out of `sources` release nothing.
  */
-function firstRulesBeyond(text: string): string | null {
+export function namesLost<T extends { name: string; kind: NameKind; device: string }>(
+  rules: Rules,
+  held: readonly T[],
+): T[] {
+  return held.filter((n) => {
+    const bound = boundDevice(rules, n.name);
+    if (bound !== null && bound !== n.device) return true;
+    if (n.kind === "source") return rules.sources.has(n.name) && bound === null;
+    return rules.sources.has(n.name);
+  });
+}
+
+/**
+ * The rules as a device is given them (5.10 sync.pull, 4.15): the parsed document, `devices`
+ * only for the owner's devices (6.2: a collaborator does not see the owner's devices) and, for a
+ * device that reads version 1 only, without `devices` and at version 1 (the same meaning: devices
+ * plays no part on a device).
+ */
+export function rulesFor(
+  text: string,
+  /** `shared`: the line has collaborators (6.1). */
+  to: { owner: boolean; versions: readonly number[]; shared?: boolean },
+): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  const keys = (o: object) => Object.keys(o).filter((k) => !k.startsWith("$comment"));
-  for (const k of keys(doc)) if (!FIRST_RULES_TOP.has(k)) return `/${k}`;
-  const seats = Array.isArray(doc["seats"]) ? (doc["seats"] as Record<string, unknown>[]) : [];
-  for (const [i, seat] of seats.entries()) {
-    for (const k of keys(seat)) {
-      if (!FIRST_RULES_SEAT.has(k)) return `/seats/${i}/${k}`;
-      if (k === "publish" || k === "subscribe") {
-        for (const l of keys(seat[k] as object)) {
-          if (!FIRST_RULES_LISTS.has(l)) return `/seats/${i}/${k}/${l}`;
-        }
-      }
-    }
+  if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
+  // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
+  // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
+  // have them, and every line with collaborators, go out at version 3 as they are; a device that
+  // does not read 3 keeps the rules it had and says so (4.15).
+  const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
+  if (to.shared === true) return { ...doc, version: 3 };
+  if (some("grants") || some("open")) return doc;
+  if (!to.versions.includes(3)) {
+    // Both empty, and no collaborators: the same meaning without them.
+    delete doc["grants"];
+    delete doc["open"];
   }
-  return null;
+  const version = Number(doc["version"]);
+  if (!to.versions.includes(version)) {
+    // The highest the device reads below it: what is left means the same there.
+    doc["version"] = Math.max(1, ...to.versions.filter((v) => v < version));
+  }
+  return doc;
 }
 
 const statusKey = (line: string, seat: string) => `${line}\n${seat}`;
@@ -1203,7 +1697,14 @@ function decodeCursor(next: unknown): PullCursor {
 }
 
 /** The rules' static subscription of `seat` to `subject` (4.15), or null. */
-function staticOf(rules: Rules, seat: string, subject: string): { fallback: boolean } | null {
+function staticOf(
+  rules: Rules,
+  seat: string,
+  subject: string,
+  parties: Parties,
+): { fallback: boolean } | null {
+  // The rules' subscriptions are the owner's keys: they never reach a collaborator's seat (6.2).
+  if (partyOf(seat, parties) !== null) return null;
   const s = rules.subscriptions.find((x) => x.seat === seat && x.subject === subject);
   return s === undefined ? null : { fallback: s.fallback };
 }

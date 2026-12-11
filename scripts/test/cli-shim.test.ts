@@ -53,7 +53,7 @@ test("install: the shim in ~/.local/bin, runnable, with the PATH hint", (t) => {
   assert.ok(text.includes(process.execPath) && text.includes(CLI_MAIN));
   assert.match(r.stdout, /is not on your PATH/);
   assert.ok(r.stdout.includes(`export PATH='${s.bin}':"$PATH"`));
-  assert.match(r.stdout, /batolin local stop/, "the upgrade note");
+  assert.match(r.stdout, /run `batolin start`: it replaces/, "the upgrade note");
   // btl, the short name: the same shim beside it.
   const short = join(s.bin, "btl");
   assert.equal(statSync(short).mode & 0o777, 0o755);
@@ -106,6 +106,7 @@ test("someone else's btl: left as it is and said; batolin installed and removed"
   const u = s.run("cli-uninstall.ts");
   assert.equal(u.status, 0, u.stderr);
   assert.ok(u.stdout.includes(`${short} was not written by this script`));
+  assert.match(u.stdout, /`batolin uninstall`\s+does that, before this/, "the uninstall note");
   assert.equal(existsSync(join(s.bin, "batolin")), false);
   assert.equal(readFileSync(short, "utf8"), "#!/bin/sh\necho theirs\n");
   // A link to a shim of ours is not ours either.

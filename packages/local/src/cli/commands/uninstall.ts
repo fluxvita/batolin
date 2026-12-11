@@ -1,0 +1,463 @@
+// `batolin uninstall` (4.13; decision record 0021): start's other side, taking out what batolin
+// added. What it will do is listed first and asked once (--yes when not in a terminal). In order:
+//
+// 1. The hooks: this data directory's entries taken out of the settings files of the accounts
+//    config.json lists (read directly, not through the local process), and those start looks for
+//    (the resident processes', directories under the home directory that look like accounts),
+//    each once by real path. First, so no session runs a program that is being taken away.
+// 2. Revoking (only with --purge and cloud.json): the device revoked first, as device reset-key's
+//    first step, through the local process. Not confirmed and no --force: the data directory is
+//    not deleted, the rest goes on. --force: not waited for, its consequences said loudly.
+// 3. Stopping: the disabled mark written first (from then on nothing starts the local process by
+//    itself, and hooks keep quiet), then local.stop with instances: the launcher, then the
+//    instances batolin started, then the local process; no seat's settings change. Sessions a
+//    person opened are not touched; those still claimed are named.
+// 4. The data directory: kept (config, rules, run log, device key, the mark) unless --purge; the
+//    next start takes the mark away and carries on.
+//
+// Operators only, also while no local process is running.
+
+import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
+import { Store } from "../../local/store/store.ts";
+import {
+  type Command,
+  type CommandContext,
+  EXIT,
+  type OptionValues,
+  UsageError,
+} from "../command.ts";
+import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import { sessionVarsInEnv } from "../session-env.ts";
+import { revoked } from "./device-reset-key.ts";
+import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
+import { homeAccounts } from "./start.ts";
+
+/** What the command uses that tests replace. */
+export interface UninstallDeps extends WaitDeps {
+  /** How long to wait for the local process to go after local.stop (ms). */
+  stopWaitMs?: number;
+}
+
+/** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
+const UNREVOKED =
+  "batolin: WARNING: this device is not revoked. The cloud keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed (8.2).";
+
+/** Asks on the terminal; Enter is `byDefault`. */
+async function confirm(
+  ctx: CommandContext,
+  question: string,
+  byDefault: boolean,
+): Promise<boolean> {
+  ctx.stderr.write(`${question} ${byDefault ? "[Y/n]" : "[y/N]"} `);
+  const answer = await new Promise<string>((done) => {
+    let text = "";
+    const onData = (chunk: Buffer | string) => {
+      text += chunk.toString();
+      if (text.includes("\n")) finish(text.slice(0, text.indexOf("\n")));
+    };
+    const onEnd = () => finish(text);
+    const finish = (a: string) => {
+      ctx.stdin.off("data", onData);
+      ctx.stdin.off("end", onEnd);
+      ctx.stdin.pause();
+      done(a.trim().toLowerCase());
+    };
+    ctx.stdin.on("data", onData);
+    ctx.stdin.on("end", onEnd);
+    ctx.stdin.resume();
+  });
+  return answer === "" ? byDefault : answer === "y" || answer === "yes";
+}
+
+/** The local process if it is running (never started: the disabled mark may be there). */
+async function running(ctx: CommandContext): Promise<Client | null> {
+  try {
+    return await ctx.connect({ autospawn: false, ignoreDisabled: true });
+  } catch (err) {
+    if (err instanceof LocalUnavailable) return null;
+    throw err;
+  }
+}
+
+/** A seat of this device with a live instance in a host session (from status.get). */
+export interface LiveSeat {
+  line: string;
+  seat: string;
+  session_id: string;
+}
+
+/** The seats of this device with a live instance in a host session, on every line. */
+export async function liveSeats(ctx: CommandContext, client: Client): Promise<LiveSeat[]> {
+  const out: LiveSeat[] = [];
+  const lines = (await client.request("line.list", {}, { signal: ctx.signal })) as {
+    line: string;
+  }[];
+  for (const { line } of lines) {
+    const c = await ctx.connect({ line, autospawn: false, ignoreDisabled: true });
+    try {
+      const objects = (await c.request("status.get", {}, { signal: ctx.signal })) as Record<
+        string,
+        unknown
+      >[];
+      for (const o of objects) {
+        if (typeof o["instance"] === "string" && typeof o["session_id"] === "string") {
+          out.push({ line, seat: o["seat"] as string, session_id: o["session_id"] });
+        }
+      }
+    } finally {
+      c.close();
+    }
+  }
+  return out;
+}
+
+/**
+ * The seats left claimed once local.stop has stopped what batolin started (4.13 uninstall step
+ * 3): those with a live instance that local.stop is not stopping, sessions a person opened.
+ */
+export function claimedLeft(
+  live: readonly LiveSeat[],
+  stopping: readonly { line: string; seat: string }[],
+): LiveSeat[] {
+  const stopped = new Set(stopping.map((s) => `${s.line}:${s.seat}`));
+  return live.filter((l) => !stopped.has(`${l.line}:${l.seat}`));
+}
+
+/** Whether the local process is still there (one that is stopping answers with an error). */
+async function stillRunning(ctx: CommandContext): Promise<boolean> {
+  try {
+    (await ctx.connect({ autospawn: false, ignoreDisabled: true })).close();
+    return true;
+  } catch (err) {
+    return !(err instanceof LocalUnavailable);
+  }
+}
+
+/** What `--json` gives (4.13 uninstall): each step's result, in order. */
+export interface UninstallResult {
+  hooks: { dirs: string[]; ok: boolean; note: string | null };
+  /** Step 2: null when not done (no --purge, or no cloud.json). */
+  revoke: "confirmed" | "forced" | "failed" | "timeout" | null;
+  stop: {
+    ok: boolean;
+    stopping: { line: string; seat: string; instance: string }[];
+    still_claimed: LiveSeat[];
+    not_stopped: string[];
+  };
+  data_dir: { path: string; deleted: boolean };
+}
+
+/** Distinct by real path (the first spelling kept). */
+function distinctReal(dirs: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of dirs) {
+    let key: string;
+    try {
+      key = realpathSync(d);
+    } catch {
+      key = resolve(d);
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+export function uninstallCommand(deps: UninstallDeps = {}): Command {
+  return {
+    name: "uninstall",
+    summary: "take out what batolin added: hooks, the local process; --purge the data too",
+    usage: "batolin uninstall [--yes] [--purge] [--force]",
+    options: {
+      yes: { type: "boolean" },
+      purge: { type: "boolean" },
+      force: { type: "boolean" },
+    },
+    async run(ctx, { values, positionals }) {
+      if (positionals.length > 0) throw new UsageError("takes no arguments");
+      const vars = sessionVarsInEnv(ctx.env);
+      if (vars.length > 0) {
+        throw new RequestError({
+          code: "not_allowed",
+          message: `batolin uninstall is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
+        });
+      }
+      const purge = values["purge"] === true;
+      const force = values["force"] === true;
+      const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
+      if (!interactive && values["yes"] !== true) {
+        throw new UsageError("batolin uninstall needs --yes when not run in a terminal");
+      }
+      const home = prepareHome(resolveHome(ctx.env)).path;
+      const say = (text: string) => {
+        if (!ctx.json) ctx.stdout.write(`${text}\n`);
+      };
+      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${text}\n`);
+      let client = await running(ctx);
+      if (client !== null && client.caller.kind !== "operator") {
+        throw new RequestError({
+          code: "not_allowed",
+          message: "batolin uninstall is for operators",
+        });
+      }
+
+      // The directories whose hooks go: config.json's accounts (read directly; when it cannot
+      // be read that source is skipped, and said), the resident processes', and what start
+      // finds under the home directory.
+      const found = uninstallDirs(ctx, home);
+      if (found.note !== null) warn(found.note);
+      const all = [...found.dirs];
+      if (client !== null) {
+        try {
+          const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+            resident_processes?: { host: string; host_env: Record<string, string> | null }[];
+          };
+          for (const r of status.resident_processes ?? []) {
+            const dir = r.host_env?.["CLAUDE_CONFIG_DIR"];
+            if (dir !== undefined && dir !== "") all.push(dir);
+          }
+        } catch (err) {
+          if (err instanceof AbortedError) throw err;
+          warn(`the resident processes' accounts are not known: ${(err as Error).message}`);
+        }
+      }
+      const homeDir = ctx.env["HOME"] ?? "";
+      if (homeDir !== "") all.push(...homeAccounts(homeDir));
+      const dirs = distinctReal(all);
+      const cloud = readCloudFile(home);
+      const revoke = purge && cloud.kind === "present";
+
+      // Numbered as they will be done.
+      const steps = [
+        "take this data directory's hooks out of the settings files of these accounts:",
+        ...(revoke ? ["revoke this device on its cloud (you confirm it in the browser)"] : []),
+        "stop the local process and the instances batolin started",
+        purge
+          ? `delete the data directory ${home}`
+          : `keep the data directory ${home} (batolin start carries on from it)`,
+      ];
+      say("batolin uninstall will:");
+      steps.forEach((step, i) => {
+        say(`  ${i + 1}. ${step}`);
+        if (i === 0) for (const d of dirs) say(`     ${d}`);
+      });
+      // Deleting the data directory is not undone: asked with no as the default.
+      if (interactive && values["yes"] !== true && !(await confirm(ctx, "Go on?", !purge))) {
+        say("nothing done");
+        return EXIT.ok;
+      }
+      const result: UninstallResult = {
+        hooks: { dirs, ok: true, note: found.note },
+        revoke: null,
+        stop: { ok: true, stopping: [], still_claimed: [], not_stopped: [] },
+        data_dir: { path: home, deleted: false },
+      };
+
+      // 1. The hooks.
+      const hooks = await hookUninstall.run(
+        { ...ctx, json: false, ...(ctx.json ? { stdout: quiet() } : {}) },
+        { values: { "config-dir": dirs, yes: true } as OptionValues, positionals: [] },
+      );
+      result.hooks.ok = hooks === EXIT.ok;
+      let failed = !result.hooks.ok;
+
+      // 2. Revoking.
+      let keep = !purge;
+      let exit: number = EXIT.ok;
+      if (revoke && cloud.kind === "present") {
+        const outcome = await revokeDevice(ctx, client, cloud.file, force, deps, say);
+        result.revoke =
+          outcome === "confirmed" || outcome === "forced"
+            ? outcome
+            : outcome === EXIT.timeout
+              ? "timeout"
+              : "failed";
+        if (outcome !== "confirmed" && outcome !== "forced") {
+          keep = true;
+          exit = outcome;
+          say("the data directory is kept: the device is not revoked");
+        }
+      }
+
+      // 3. Stopping: the mark first, then the local process (with the instances it started).
+      // A step that fails is said and the next ones still done (4.13).
+      writeFileSync(join(home, DISABLED_FILE), "");
+      client = client ?? (await running(ctx).catch(() => null));
+      if (client !== null) {
+        let live: LiveSeat[] = [];
+        try {
+          live = await liveSeats(ctx, client);
+        } catch (err) {
+          if (err instanceof AbortedError) throw err;
+          warn(`the sessions you opened are not known: ${(err as Error).message}`);
+        }
+        const since = new Date().toISOString();
+        let asked = false;
+        try {
+          const r = (await client.request(
+            "local.stop",
+            { instances: true },
+            { signal: ctx.signal },
+          )) as { stopping?: { line: string; seat: string; instance: string }[] };
+          asked = true;
+          result.stop.stopping = r.stopping ?? [];
+        } catch (err) {
+          if (err instanceof AbortedError) throw err;
+          say(`the local process could not be asked to stop: ${(err as Error).message}`);
+          result.stop.ok = false;
+        }
+        for (const s of result.stop.stopping) say(`stopping ${s.line}:${s.seat} (${s.instance})`);
+        // Sessions a person opened are not touched: those still claimed are named.
+        result.stop.still_claimed = asked ? claimedLeft(live, result.stop.stopping) : [];
+        for (const c of result.stop.still_claimed) {
+          say(
+            `still claimed: ${c.line}:${c.seat} (a session you opened, ${c.session_id}): close it or rename it`,
+          );
+        }
+        client.close();
+        const deadline = Date.now() + (deps.stopWaitMs ?? 40_000);
+        while (await stillRunning(ctx)) {
+          if (!asked || Date.now() > deadline) {
+            say("the local process has not stopped");
+            result.stop.ok = false;
+            break;
+          }
+          await new Promise((t) => setTimeout(t, 200));
+        }
+        if (result.stop.ok) result.stop.not_stopped = notStopped(home, since);
+        for (const l of result.stop.not_stopped) say(`not stopped: ${l}: close it yourself`);
+      }
+      if (!result.stop.ok) failed = true;
+      say(
+        result.stop.ok
+          ? "batolin is stopped and disabled: batolin start enables it again"
+          : "batolin is disabled, but its local process is still running: batolin local stop, then this again",
+      );
+
+      // 4. The data directory: not deleted under a local process still running.
+      if (!keep && !result.stop.ok) {
+        keep = true;
+        say("the data directory is kept: the local process has not stopped");
+      }
+      if (!keep) {
+        rmSync(home, { recursive: true, force: true });
+        result.data_dir.deleted = true;
+        say(`deleted ${home}`);
+      }
+      say("to remove the command itself: npm uninstall --global @fluxvita/batolin");
+      if (ctx.json) ctx.emit(result, () => "");
+      if (exit !== EXIT.ok) return exit;
+      return failed ? EXIT.error : EXIT.ok;
+    },
+  };
+}
+
+export const uninstall: Command = uninstallCommand();
+
+/** A sink for a step's own output under --json. */
+function quiet(): PassThrough {
+  const sink = new PassThrough();
+  sink.resume();
+  return sink;
+}
+
+/**
+ * Step 2: device.revoke through the local process, waited for as device reset-key waits.
+ * Returns confirmed, forced, or the exit code to end with (1, 3 as 4.13); interrupted, the
+ * AbortedError goes on (130).
+ */
+async function revokeDevice(
+  ctx: CommandContext,
+  client: Client | null,
+  file: CloudFile,
+  force: boolean,
+  deps: WaitDeps,
+  say: (text: string) => void,
+): Promise<"confirmed" | "forced" | number> {
+  const unrevoked = (why: string): "forced" | number => {
+    if (force) {
+      ctx.stderr.write(`batolin: ${why}\n${UNREVOKED}\n`);
+      return "forced";
+    }
+    say(why);
+    return EXIT.error;
+  };
+  let c: Client;
+  let submitted: { proposal_id: string; confirm_url: string };
+  try {
+    c = client ?? (await ctx.connect({ ignoreDisabled: true }));
+    submitted = (await c.request(
+      "cloud.propose",
+      { kind: "device.revoke", params: { device: file.device_id } },
+      { signal: ctx.signal },
+    )) as typeof submitted;
+  } catch (err) {
+    if (err instanceof AbortedError) throw err;
+    const why = (err as Error).message;
+    // Offline after the request went out: the proposal may be on the cloud already.
+    const maybe = err instanceof RequestError && err.details["sent"] === true;
+    return unrevoked(
+      maybe
+        ? `the revocation of ${file.device_id} may have been submitted already, but no answer came: ${why}; look on the cloud's pages`
+        : `the revocation of ${file.device_id} could not be submitted: ${why}`,
+    );
+  }
+  if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+    return unrevoked("the local process's answer to cloud.propose cannot be shown");
+  }
+  say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
+  say(`  ${submitted.confirm_url}`);
+  if (force) {
+    ctx.stderr.write(`${UNREVOKED}\n`);
+    return "forced";
+  }
+  try {
+    await waitForProposal(
+      ctx,
+      c,
+      submitted.proposal_id,
+      {
+        what: "the revocation",
+        unchanged: "the data directory is kept",
+        ms: 0,
+        confirmedWhenOffline: () => revoked(ctx, c, file),
+      },
+      deps,
+    );
+    return "confirmed";
+  } catch (err) {
+    if (err instanceof RequestError) {
+      say(err.message);
+      return err.code === "timeout" ? EXIT.timeout : EXIT.error;
+    }
+    throw err;
+  }
+}
+
+/**
+ * The instances local.stop could not stop (degraded instance_not_stopped since `since`), read
+ * from the store once the local process is gone.
+ */
+export function notStopped(home: string, since: string): string[] {
+  const path = join(home, "local.db");
+  if (!existsSync(path)) return [];
+  let store: Store | null = null;
+  try {
+    store = Store.open(path);
+    return store
+      .events()
+      .filter((e) => e.type === "degraded" && e.reason === "instance_not_stopped" && e.ts >= since)
+      .map((e) => `${e.line}:${e.seat}${e.instance === undefined ? "" : ` (${e.instance})`}`);
+  } catch {
+    return [];
+  } finally {
+    store?.close();
+  }
+}

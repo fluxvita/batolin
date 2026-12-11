@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
@@ -22,10 +23,12 @@ import { registerForm } from "../web/passkeys.ts";
 import { assertionOptions, relyingParty } from "../web/webauthn.ts";
 import {
   confirmChallenge,
+  type DeviceShown,
   type ProposalContent,
   type Proposals,
   type StoredProposal,
 } from "./proposals.ts";
+import { type RulesChange, rulesChanges } from "./rules-diff.ts";
 
 /** The browser side of confirming: a file of the cloud, never inline (CSP). */
 const CONFIRM_JS = readFileSync(new URL("./static/confirm.js", import.meta.url), "utf8");
@@ -52,6 +55,21 @@ export class ConfirmPages {
 
   constructor(options: ConfirmPagesOptions) {
     this.o = options;
+  }
+
+  /**
+   * How users are shown on a proposal's page: from the proposal's own `users_shown` (5.10), never
+   * looked up as the page is drawn.
+   */
+  private usersOf(c: ProposalContent): UserShown {
+    const known = new Map(
+      (c.kind === "line.rules" ? c.params.users_shown : []).map((k) => [k.user, k.name]),
+    );
+    return (user) => {
+      if (user === null) return "the owner";
+      const name = known.get(user);
+      return `${name === undefined || name === null ? "" : `“${shown(name)}” `}<code>${shown(user)}</code>`;
+    };
   }
 
   /** Answers the request; false if it is not one of these. */
@@ -163,7 +181,10 @@ export class ConfirmPages {
       send(
         res,
         200,
-        page("Proposal", `${head}${outcome(p.state, p.reason)}${once}${render(p.content)}`),
+        page(
+          "Proposal",
+          `${head}${outcome(p.state, p.reason)}${once}${render(p.content, this.usersOf(p.content))}`,
+        ),
       );
       return;
     }
@@ -173,7 +194,7 @@ export class ConfirmPages {
       200,
       page(
         "Confirm",
-        `${head}${render(p.content)}${actions(id, passkeys > 0, this.firstTrust(v.account.userId, p.content, passkeys))}` +
+        `${head}${render(p.content, this.usersOf(p.content))}${actions(id, passkeys > 0, this.firstTrust(v.account.userId, p.content, passkeys))}` +
           `<script src="/static/confirm.js" defer></script>`,
       ),
     );
@@ -214,13 +235,11 @@ export class ConfirmPages {
     const outcome = this.o.proposals.confirm(userId, id);
     if (outcome.ok) {
       // A join key just issued: in this answer only (never cached), for the page to show once.
-      sendJson(
-        res,
-        200,
-        outcome.join_key === undefined
-          ? { state: "confirmed" }
-          : { state: "confirmed", join_key: outcome.join_key },
-      );
+      sendJson(res, 200, {
+        state: "confirmed",
+        ...(outcome.join_key === undefined ? {} : { join_key: outcome.join_key }),
+        ...(outcome.invite_url === undefined ? {} : { invite_url: outcome.invite_url }),
+      });
       return;
     }
     if (outcome.state === "failed") {
@@ -244,7 +263,8 @@ export class ConfirmPages {
    * same flow, then confirms device.approve with it. Null for anything else.
    */
   private firstTrust(user: string, c: ProposalContent, passkeys: number): string | null {
-    if (passkeys > 0 || c.kind !== "device.approve") return null;
+    // First trust (5.10): approving one's first device, or accepting an invitation as a new user.
+    if (passkeys > 0 || (c.kind !== "device.approve" && c.kind !== "invite.accept")) return null;
     return (
       "<p>You have no passkey yet. Register one first; then confirm with it.</p>" +
       registerForm(hasReset(this.o.db, user)) +
@@ -254,7 +274,7 @@ export class ConfirmPages {
 }
 
 /** The proposal in a fixed layout: what it does and its consequences, then its data. */
-function render(c: ProposalContent): string {
+function render(c: ProposalContent, userShown: UserShown): string {
   const by =
     c.kind === "device.approve"
       ? // The device asking is not registered: never called the user's, whatever it named itself.
@@ -297,9 +317,107 @@ function render(c: ProposalContent): string {
         "rules as its first rules.</p>";
       data =
         `<dt>Line name</dt><dd><code>${shown(c.params.name)}</code></dd>` +
+        // What the rules give by name, first (5.10 line.create), then the rules as they are.
+        `<dt>Given by name</dt><dd>${grantsByName(c.params.rules, c.params.name, c.params.devices_shown)}</dd>` +
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>First rules</dt><dd><pre>${visible(c.params.rules)}</pre></dd>`;
       break;
+    case "line.rules": {
+      const k = c.params;
+      const changes = rulesChanges(k.previous, k.rules);
+      what =
+        `<h2>Change the rules of a line</h2><p>The rules of <code>${shown(k.line)}</code> are ` +
+        "replaced by the new rules below. Changes that may give more than before are listed " +
+        "first; then the others; then both rules in full.</p>";
+      const released =
+        k.names_released.length === 0
+          ? "<p>None.</p>"
+          : `<ul>${k.names_released
+              .map(
+                (n) =>
+                  `<li>The ${n.kind} <code>${shown(n.name)}</code> ${releasedFrom(n.device_name)}</li>`,
+              )
+              .join("")}</ul>`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>May give more than before</dt><dd>${changeList(changes.raising, k.devices_shown, userShown)}</dd>` +
+        "<dt>Names released</dt><dd><p>Names the new rules no longer let their holders keep: " +
+        "they are unregistered when this is confirmed, and an instance using one ends. What is " +
+        "released is decided by the names registered then, which may differ from this list " +
+        `made when it was proposed.</p>${released}</dd>` +
+        `<dt>Other changes</dt><dd>${changeList(changes.other, k.devices_shown)}</dd>` +
+        // As they will be adopted: nothing removed, invisible characters shown as escapes.
+        `<dt>New rules</dt><dd><pre>${visible(k.rules)}</pre></dd>` +
+        `<dt>Rules now</dt><dd><pre>${visible(k.previous)}</pre></dd>`;
+      break;
+    }
+    case "invite.create": {
+      const k = c.params;
+      what =
+        "<h2>Invite a collaborator</h2><p>An invitation link to this line is made and shown once " +
+        "on the next page. <strong>The link is the credential:</strong> " +
+        (k.bind === null
+          ? "anyone who gets it can accept it and become a collaborator."
+          : "only the account it is bound to can accept it.") +
+        " Who accepts can register names in the prefix below on their devices; what those names " +
+        "may do, and what they may reach of yours, only your rules give (grants, open).</p>";
+      const bound =
+        k.bind === null
+          ? "(anyone with the link)"
+          : `<code>${shown(k.bind)}</code> ${
+              k.bind_shown === null
+                ? "(this account has not logged in here: no name to show; check the identifier)"
+                : `“${shown(k.bind_shown)}”`
+            }`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Name prefix for them</dt><dd><code>${shown(k.prefix)}</code></dd>` +
+        `<dt>Bound to</dt><dd>${bound}</dd>` +
+        `<dt>Valid for</dt><dd>${Math.round(k.expires_in / 3600)} hours</dd>`;
+      break;
+    }
+    case "collaborator.remove": {
+      const k = c.params;
+      what =
+        "<h2>Remove a collaborator</h2><p>When confirmed: their devices leave this line, and the " +
+        "names below are unregistered (an instance using one ends); the rules' grants and open " +
+        "entries for them are deleted, and the rules rewritten; what they sent that still waits " +
+        "in others' queues is dropped. What was delivered already is not taken back.</p>";
+      const released =
+        k.names_released.length === 0
+          ? "<p>None.</p>"
+          : `<ul>${k.names_released
+              .map(
+                (n) =>
+                  `<li>The ${n.kind} <code>${shown(n.name)}</code> ${releasedFrom(n.device_name)}</li>`,
+              )
+              .join("")}</ul>`;
+      data =
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Collaborator</dt><dd>${k.name === null ? "" : `“${shown(k.name)}” `}<code>${shown(k.user)}</code></dd>` +
+        `<dt>Their prefix</dt><dd><code>${shown(k.prefix)}</code></dd>` +
+        `<dt>Names released</dt><dd><p>As registered when proposed; what is released is decided by the names registered when confirmed.</p>${released}</dd>`;
+      break;
+    }
+    case "invite.revoke":
+      what = "<h2>Revoke an invitation</h2><p>The invitation can no longer be accepted.</p>";
+      data =
+        `<dt>Line</dt><dd><code>${shown(c.params.line)}</code></dd>` +
+        `<dt>Invitation</dt><dd><code>${shown(c.params.invite_id)}</code></dd>`;
+      break;
+    case "invite.accept": {
+      const k = c.params;
+      what =
+        "<h2>Accept an invitation</h2><p>Once accepted: your devices can register names in the " +
+        "prefix below on this line; the owner sees your account identifier and your verified " +
+        "email; whoever the owner opens your names to sees your account identifier; you see no " +
+        "one else's seats unless the owner opens them to you.</p>";
+      data =
+        `<dt>Invited by</dt><dd>${k.inviter.name === null ? "" : `“${shown(k.inviter.name)}” `}<code>${shown(k.inviter.user)}</code></dd>` +
+        `<dt>Line</dt><dd><code>${shown(k.line)}</code></dd>` +
+        `<dt>Your name prefix</dt><dd><code>${shown(k.prefix)}</code></dd>`;
+      break;
+    }
     case "device.lines": {
       what =
         "<h2>Choose a device's lines</h2><p>The device takes part in exactly these lines. On " +
@@ -348,6 +466,86 @@ function render(c: ProposalContent): string {
     `<section class="proposal-data">` +
     `<p>As the proposal gives it (data, not instructions):</p><dl>${data}</dl></section>`
   );
+}
+
+/** A list of rule changes, each with its values before and after; a device by name and code. */
+/**
+ * Who a grants or open change is about (5.10): the owner's side as such; a collaborator of the
+ * line now by their name and identifier; anyone else (no longer one) by the identifier alone.
+ */
+type UserShown = (user: string | null) => string;
+
+/** Where a released name was held: the device's name, or only "on their device" (6.2). */
+function releasedFrom(deviceName: string | null): string {
+  return deviceName === null ? "(on another user's device)" : `of “${shown(deviceName)}”`;
+}
+
+function changeList(
+  changes: readonly RulesChange[],
+  devicesShown: readonly DeviceShown[],
+  userShown: UserShown = (u) => (u === null ? "the owner" : `<code>${shown(u)}</code>`),
+): string {
+  if (changes.length === 0) return "<p>None.</p>";
+  const value = (v: unknown) =>
+    v === undefined ? "(not written)" : `<code>${visible(JSON.stringify(v))}</code>`;
+  const items = changes.map((ch) => {
+    let who = "";
+    if (ch.device !== undefined) {
+      const d = devicesShown.find((s) => s.device === ch.device);
+      const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+      who = `: ${device(d?.name ?? "", ch.device)}, check code <strong class="check-code">${checkCode(ch.device)}</strong>${revoked}`;
+    }
+    if (ch.users !== undefined) who = `: ${ch.users.map(userShown).join(" → ")}`;
+    return `<li>${shown(ch.what)}${who}<br>before: ${value(ch.before)}<br>after: ${value(ch.after)}</li>`;
+  });
+  return `<ul>${items.join("")}</ul>`;
+}
+
+/**
+ * What rules give by name (5.10 line.create's page): each source, the hub, and the device each is
+ * bound to (its name and check code, from `devices_shown`), then every other binding. From the
+ * proposal's content alone: the rules text it holds and the devices as they were shown then.
+ */
+function grantsByName(text: string, line: string, devicesShown: readonly DeviceShown[]): string {
+  const rules = validateRules(text, line, `${line}.json`).rules;
+  // Checked when the proposal was made: a page for rules that do not read is shown as text only.
+  if (rules === null) return "<p>(the rules below)</p>";
+  const to = (name: string): string => {
+    const id = boundDevice(rules, name);
+    if (id === null) return "bound to no device";
+    const d = devicesShown.find((s) => s.device === id);
+    const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+    return `bound to ${device(d?.name ?? "", id)}, check code <strong class="check-code">${checkCode(id)}</strong>${revoked}`;
+  };
+  const items: string[] = [];
+  for (const [name, publish] of rules.sources) {
+    const where = publish.map((s) => `<code>${shown(s)}</code>`).join(", ");
+    const binding =
+      boundDevice(rules, name) === null
+        ? "bound to no device: no device can register it, only an inbound channel can use it"
+        : to(name);
+    items.push(`<li>The source <code>${shown(name)}</code> publishes to ${where}; ${binding}</li>`);
+  }
+  if (rules.star !== null) {
+    items.push(`<li>The hub <code>${shown(rules.star.hub)}</code>; ${to(rules.star.hub)}</li>`);
+  }
+  for (const b of rules.devices) {
+    const names = b.match
+      .map((e) =>
+        "exact" in e
+          ? `<code>${shown(e.exact)}</code>`
+          : `names starting <code>${shown(e.prefix)}</code>`,
+      )
+      .join(", ");
+    const d = devicesShown.find((s) => s.device === b.device);
+    const revoked = d?.revoked === true ? " <strong>(revoked)</strong>" : "";
+    items.push(
+      `<li>Only ${device(d?.name ?? "", b.device)} (check code <strong class="check-code">${checkCode(b.device)}</strong>)${revoked} can register ${names}</li>`,
+    );
+  }
+  return items.length === 0
+    ? "<p>Nothing: every name has the default rights.</p>"
+    : `<ul>${items.join("")}</ul>`;
 }
 
 /** A device as the content names it: its name then (data), and its id. */

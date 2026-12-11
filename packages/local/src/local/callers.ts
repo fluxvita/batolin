@@ -93,6 +93,11 @@ const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
   identities: Identities | null;
+  /**
+   * The current line (4.13 "当前 line"): an operator's hello without `line` goes to it; never an
+   * unclaimed session's (it stays on `default`). Absent: `default`.
+   */
+  currentLine?: () => string;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
   cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
@@ -307,7 +312,13 @@ export class Callers {
     if (where.session !== null) {
       return { caller: { kind: "unclaimed", line }, session: where.session };
     }
-    return { caller: { kind: "operator", line } };
+    // 4.14 hello `line`: an operator without one is on the current line.
+    return {
+      caller: {
+        kind: "operator",
+        line: hello.line ?? this.o.currentLine?.() ?? DEFAULT_LINE,
+      },
+    };
   }
 
   private async byCredential(hello: Hello, credential: string, conn: Conn): Promise<Identity> {
@@ -815,6 +826,17 @@ export class Callers {
         hostPid: listed.pid,
         hostStart: session.hostStart,
       };
+    }
+    // 4.2: a session is one seat at a time. Its adapter may have claimed it by its name since
+    // this connection was made (a hook connects, then registers, and a scan can fall between).
+    if (caller.kind === "unclaimed" && session.sessionId !== null) {
+      const held = identities.liveInstanceOfSession(session.sessionId);
+      if (held !== null && (held.line !== line || held.seat !== name)) {
+        throw new ProtocolError(
+          "session_held",
+          `this session is the instance of ${held.seat} on ${held.line} already`,
+        );
+      }
     }
     this.noInstanceUnregistered(line, name);
     // What the seat's earlier instance was handed and did not finish becomes unconfirmed.

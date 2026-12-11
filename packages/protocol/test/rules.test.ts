@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  boundDevice,
   ceiling,
   DEFAULT_RULES,
   deliverable,
@@ -16,8 +17,12 @@ import {
   mayAskExists,
   mayPublishByRules,
   maySubscribeByRules,
+  NO_PARTIES,
   nameListed,
+  openedFor,
+  type Parties,
   type Problem,
+  partyOf,
   type Rules,
   route,
   type SeatDirectory,
@@ -127,7 +132,7 @@ test("rejected: unknown keys, missing required keys, wrong types, out-of-range n
     [{ version: 1, nams: [] }, "/nams"],
     [{ version: 1, seats: [{ match: ["a"], publish: { alow: [] } }] }, "/seats/0/publish/alow"],
     [{}, ""], // version is required
-    [{ version: 2 }, "/version"],
+    [{ version: 4 }, "/version"],
     [{ version: "1" }, "/version"],
     [{ version: 1, star: {} }, "/star"],
     [{ version: 1, seats: [{}] }, "/seats/0"],
@@ -160,6 +165,149 @@ test("rejected: unknown keys, missing required keys, wrong types, out-of-range n
   }
   // 0 is a valid count: "not once".
   assert.equal(rules({ version: 1, limits: { seat_hour: 0 } }).limits.seat_hour, 0);
+});
+
+// ---- devices (version 2) ----
+
+/** Device identifiers as 5.10 has them: 43 base64url characters. */
+const DEV_A = "A".repeat(42) + "a";
+const DEV_B = "B".repeat(42) + "b";
+
+// Fails if version 2 is not read, its devices are not in the model, a file without devices is
+// not the same at either version, or boundDevice does not say which device a name is bound to
+// (exact names and prefixes; none for a name no entry matches).
+test("version 2: devices bound by exact name and by prefix", () => {
+  assert.deepEqual(rules({ version: 2 }), { ...DEFAULT_RULES, version: 2 });
+  const r = rules({
+    version: 2,
+    star: { hub: "orch" },
+    devices: [
+      { device: DEV_A, match: ["orch", { prefix: "build-" }], $comment: "the laptop" },
+      { device: DEV_B, match: ["github"] },
+    ],
+  });
+  assert.equal(r.version, 2);
+  assert.deepEqual(r.devices, [
+    { device: DEV_A, match: [{ exact: "orch" }, { prefix: "build-" }] },
+    { device: DEV_B, match: [{ exact: "github" }] },
+  ]);
+  assert.equal(boundDevice(r, "orch"), DEV_A);
+  assert.equal(boundDevice(r, "build-7"), DEV_A);
+  assert.equal(boundDevice(r, "github"), DEV_B);
+  assert.equal(boundDevice(r, "dev"), null);
+  assert.equal(boundDevice(DEFAULT_RULES, "orch"), null);
+});
+
+// Fails if devices is taken at version 1, or any malformed entry (no device, no match, an empty
+// match, a device that is not a 43-character base64url identifier, a bad name, an unknown key)
+// is adopted, or the error does not point at the entry.
+test("rejected: devices at version 1, and malformed entries", () => {
+  const cases: [unknown, string][] = [
+    [{ version: 1, devices: [] }, "/devices"],
+    [{ version: 2, devices: {} }, "/devices"],
+    [{ version: 2, devices: [{ match: ["a"] }] }, "/devices/0"],
+    [{ version: 2, devices: [{ device: DEV_A }] }, "/devices/0"],
+    [{ version: 2, devices: [{ device: DEV_A, match: [] }] }, "/devices/0/match"],
+    [{ version: 2, devices: [{ device: "short", match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: `${DEV_A}=`, match: ["a"] }] }, "/devices/0/device"],
+    [
+      { version: 2, devices: [{ device: `${"A".repeat(42)}+`, match: ["a"] }] },
+      "/devices/0/device",
+    ],
+    [{ version: 2, devices: [{ device: 7, match: ["a"] }] }, "/devices/0/device"],
+    // Only the length wrong, every character allowed: 42 and 44.
+    [{ version: 2, devices: [{ device: "A".repeat(42), match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: "A".repeat(44), match: ["a"] }] }, "/devices/0/device"],
+    [{ version: 2, devices: [{ device: DEV_A, match: ["A b"] }] }, "/devices/0/match/0"],
+    [{ version: 2, devices: [{ device: DEV_A, match: ["a"], seats: [] }] }, "/devices/0/seats"],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+  assert.match(rejected({ version: 1, devices: [] })[0]?.message ?? "", /needs version 2/);
+  // One error each: an empty prefix is not also an empty match; no version is not also "needs 2".
+  assert.deepEqual(
+    rejected({ version: 2, devices: [{ device: DEV_A, match: [{ prefix: "" }] }] }).map(
+      (p) => p.path,
+    ),
+    ["/devices/0/match/0/prefix"],
+  );
+  assert.deepEqual(
+    rejected({ devices: [{ device: DEV_A, match: ["a"] }] }).map((p) => p.path),
+    [""],
+  );
+});
+
+// Fails if a device written twice, or a name two devices' entries could both match (the same
+// exact name, an exact name another's prefix matches, one prefix starting with another, either
+// way round), is adopted; or entries that cannot meet (one device's overlapping entries, prefixes
+// that only share a start) are refused.
+test("rejected: a device twice, and a name two devices could both match", () => {
+  const two = (a: unknown[], b: unknown[], first = DEV_A) => ({
+    version: 2,
+    devices: [
+      { device: first, match: a },
+      { device: DEV_B, match: b },
+    ],
+  });
+  const cases: [unknown, string][] = [
+    [two(["a"], ["b"], DEV_B), "/devices/1/device"],
+    [two(["orch"], ["orch"]), "/devices/1/match/0"],
+    [two([{ prefix: "build-" }], ["build-7"]), "/devices/1/match/0"],
+    [two(["build-7"], [{ prefix: "build-" }]), "/devices/1/match/0"],
+    [two([{ prefix: "build-" }], [{ prefix: "build-x" }]), "/devices/1/match/0"],
+    [two([{ prefix: "build-x" }], [{ prefix: "build-" }]), "/devices/1/match/0"],
+    [two(["a", { prefix: "w" }], ["b", "worker"]), "/devices/1/match/1"],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+  assert.match(rejected(two(["orch"], ["orch"]))[0]?.message ?? "", /two devices/);
+  // A third entry that meets only the second: every earlier entry is compared, not the first.
+  const DEV_C = `${"C".repeat(42)}c`;
+  const third = rejected({
+    version: 2,
+    devices: [
+      { device: DEV_A, match: ["a"] },
+      { device: DEV_B, match: ["b"] },
+      { device: DEV_C, match: ["c", "b"] },
+    ],
+  });
+  assert.deepEqual(
+    third.map((p) => p.path),
+    ["/devices/2/match/1"],
+  );
+  // Not meeting: the same device's entries may overlap; prefixes that only share a start differ.
+  rules({ version: 2, devices: [{ device: DEV_A, match: ["orch", { prefix: "or" }] }] });
+  rules(two([{ prefix: "build-a" }], [{ prefix: "build-b" }]));
+  rules(two(["build"], [{ prefix: "build-" }]));
+});
+
+// Fails if devices written for a line only on this device is not pointed out (it binds names on
+// the cloud only), is pointed out for a line on the cloud (the default), or the warning stops the
+// file from being adopted.
+test("devices on a line only on this device: a warning, adopted", () => {
+  const doc = JSON.stringify({ version: 2, devices: [{ device: DEV_A, match: ["orch"] }] });
+  const here = validateRules(doc, "default", FILE, EMPTY_DIRECTORY, { localOnly: true });
+  assert.ok(here.rules);
+  assert.deepEqual(
+    here.problems.map((p) => [p.severity, p.path]),
+    [["warning", "/devices"]],
+  );
+  assert.match(here.problems[0]?.message ?? "", /no effect here/);
+  assert.deepEqual(validateRules(doc, "default", FILE).problems, []);
+  const none = validateRules('{"version": 2}', "default", FILE, EMPTY_DIRECTORY, {
+    localOnly: true,
+  });
+  assert.deepEqual(none.problems, [], "no devices, nothing to say");
 });
 
 test("rejected: names, prefixes and subjects that are not well formed", () => {
@@ -583,10 +731,257 @@ test("names and explain", () => {
 // later version's `devices` taken for an unknown key) rather than as a version not supported
 // (4.15: the version is read first; such a file is not adopted, the last good one stays).
 test("a later version: not supported, whatever keys it has", () => {
-  const e = rejected({ version: 2, devices: { orch: "laptop" }, seats: [{ match: ["a"] }] });
+  const e = rejected({ version: 4, future: { orch: "x" }, seats: [{ match: ["a"] }] });
   assert.deepEqual(
     e.map((p) => p.path),
     ["/version"],
   );
-  assert.match(e[0]?.message ?? "", /version 2 is not supported/);
+  assert.match(e[0]?.message ?? "", /version 4 is not supported .*reads versions 1, 2 and 3\)/);
+});
+
+// ---- grants and open (version 3, 4.15, 6.2) ----
+
+const ALICE = "github:583231";
+const BOB = "feishu:tk_1:ou_2";
+/** A line with two collaborators: alice's names start with a-, bob's with b-. */
+const PARTIES: Parties = {
+  collaborators: [
+    { user: ALICE, prefix: "a-" },
+    { user: BOB, prefix: "b-" },
+  ],
+};
+
+// Fails if version 3 is not read with its grants and open in the model (a user with a colon in
+// its account, as feishu's, kept whole; deliver passive by default), or grants and open are taken
+// below version 3.
+test("version 3: grants and open read; not below 3", () => {
+  const r = rules({
+    version: 3,
+    grants: [
+      {
+        user: ALICE,
+        publish: { allow: ["seat.*", "t.a.>"] },
+        limits: { seat_hour: 5 },
+        sources: { "a-gh": { publish: ["t.a.gh.>"] } },
+      },
+      { user: BOB },
+    ],
+    open: [
+      { from: { match: ["orch"] }, to: { user: ALICE, match: [{ prefix: "a-" }] } },
+      { from: { user: ALICE, match: ["a-dev"] }, to: { match: ["orch"] }, deliver: "turn" },
+    ],
+  });
+  assert.equal(r.version, 3);
+  assert.deepEqual(
+    r.grants.map((g) => [g.user, g.publish.allow, g.limits, [...g.sources.keys()]]),
+    [
+      [ALICE, ["seat.*", "t.a.>"], { seat_hour: 5 }, ["a-gh"]],
+      [BOB, null, {}, []],
+    ],
+  );
+  assert.deepEqual(r.open, [
+    {
+      from: { user: null, match: [{ exact: "orch" }] },
+      to: { user: ALICE, match: [{ prefix: "a-" }] },
+      deliver: "passive",
+    },
+    {
+      from: { user: ALICE, match: [{ exact: "a-dev" }] },
+      to: { user: null, match: [{ exact: "orch" }] },
+      deliver: "turn",
+    },
+  ]);
+  for (const key of ["grants", "open"]) {
+    const e = rejected({ version: 2, [key]: [] });
+    assert.deepEqual(
+      e.map((p) => [p.path, p.message]),
+      [[`/${key}`, `${key} needs version 3`]],
+    );
+  }
+});
+
+// Fails if a malformed grants or open entry is taken: a user without a provider id or with
+// spaces, a user written twice, an unknown key, a bad source, an open side without match or with
+// an empty one, both sides the same user (the owner twice too), an unknown deliver.
+test("rejected: malformed grants and open", () => {
+  const cases: [unknown, string][] = [
+    [{ version: 3, grants: [{}] }, "/grants/0"],
+    [{ version: 3, grants: [{ user: "583231" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github: 1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:1\u0000" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:\u001b[31m1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "github:1\u202e" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: `github:${"1".repeat(300)}` }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "feishu::ou_1" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: "feishu:t1:" }] }, "/grants/0/user"],
+    [{ version: 3, grants: [{ user: ALICE }, { user: ALICE }] }, "/grants/1/user"],
+    [{ version: 3, grants: [{ user: ALICE, star: {} }] }, "/grants/0/star"],
+    [
+      { version: 3, grants: [{ user: ALICE, sources: { "a-x": { publish: ["seat.x"] } } }] },
+      "/grants/0/sources/a-x/publish/0",
+    ],
+    [{ version: 3, open: [{ from: { match: ["a"] } }] }, "/open/0"],
+    [
+      { version: 3, open: [{ from: { match: [] }, to: { user: ALICE, match: ["a-x"] } }] },
+      "/open/0/from/match",
+    ],
+    [{ version: 3, open: [{ from: { match: ["o"] }, to: { match: ["p"] } }] }, "/open/0"],
+    [
+      {
+        version: 3,
+        open: [{ from: { user: ALICE, match: ["a-x"] }, to: { user: ALICE, match: ["a-y"] } }],
+      },
+      "/open/0",
+    ],
+    [
+      {
+        version: 3,
+        open: [{ from: { match: ["o"] }, to: { user: ALICE, match: ["a-x"] }, deliver: "loud" }],
+      },
+      "/open/0/deliver",
+    ],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+});
+
+// Fails if a collaborator's name is judged by the owner's keys (here a star and an open names
+// list that would let it publish anywhere) instead of its grants entry alone; if it may publish to
+// a Thread without its entry saying so (the default is seat.* only); if its entry's allow is not
+// used; if an owner's name stops being judged by the owner's keys; or without parties (no
+// collaborators) anything changes.
+test("rulesFor: a collaborator's name by its grants entry; the owner's by the owner's keys", () => {
+  const r = rules({
+    version: 3,
+    star: { hub: "orch" },
+    seats: [{ match: [{ prefix: "a" }], publish: { allow: ["t.>"] } }],
+    grants: [{ user: BOB, publish: { allow: ["seat.*", "t.b.>"] } }],
+  });
+  const pub = (name: string, subject: string, parties = PARTIES) =>
+    mayPublishByRules(r, { kind: "seat", name }, subject, parties).ok;
+  // alice has no entry: every default, publishing to seats only.
+  assert.equal(pub("a-dev", "seat.orch"), true);
+  assert.equal(pub("a-dev", "seat.other"), true, "not in the owner's star");
+  assert.equal(pub("a-dev", "t.x.y"), false, "no Thread without the owner's word");
+  // bob's entry gives him one Thread.
+  assert.equal(pub("b-dev", "t.b.x"), true);
+  assert.equal(pub("b-dev", "t.x.y"), false);
+  // An entry's deny is kept: allow t.>, deny t.a.>.
+  const denied = rules({
+    version: 3,
+    grants: [{ user: BOB, publish: { allow: ["t.>"], deny: ["t.a.>"] } }],
+  });
+  assert.equal(
+    mayPublishByRules(denied, { kind: "seat", name: "b-dev" }, "t.x.y", PARTIES).ok,
+    true,
+  );
+  assert.equal(
+    mayPublishByRules(denied, { kind: "seat", name: "b-dev" }, "t.a.b", PARTIES).ok,
+    false,
+    "the grant's deny",
+  );
+  // The owner's names: the owner's keys (the star, the seats entry matching "a…").
+  assert.equal(pub("archive", "t.x.y"), true);
+  assert.equal(pub("worker", "seat.other"), false, "the star");
+  assert.equal(pub("a-dev", "seat.other", NO_PARTIES), false, "no collaborators: the owner's");
+  assert.equal(partyOf("a-dev", PARTIES), ALICE);
+  assert.equal(partyOf("orch", PARTIES), null);
+  // Limits: the grants entry's, never above the top-level ones.
+  const lim = rules({
+    version: 3,
+    limits: { seat_hour: 4 },
+    grants: [{ user: ALICE, limits: { seat_hour: 9, sender_seat_hour: 2 } }],
+  });
+  assert.equal(limitsFor(lim, "a-dev", PARTIES).seat_hour, 4);
+  assert.equal(limitsFor(lim, "a-dev", PARTIES).sender_seat_hour, 2);
+  // A collaborator's source: listed in its grants entry, not the owner's sources.
+  const src = rules({
+    version: 3,
+    grants: [{ user: ALICE, sources: { "a-gh": { publish: ["t.a.gh.>"] } } }],
+  });
+  assert.equal(
+    mayPublishByRules(src, { kind: "source", name: "a-gh" }, "t.a.gh.x", PARTIES).ok,
+    true,
+  );
+  assert.equal(mayPublishByRules(src, { kind: "source", name: "a-gh" }, "t.a.gh.x").ok, false);
+});
+
+// Fails if a collaborator's view lets a name it does not see do anything (the owner's names
+// there have no rules, which is not "every default"), or its own names are not judged by its
+// entry.
+test("a collaborator's view: its own names by its entry; nothing for names it does not see", () => {
+  const view = validateRules(
+    JSON.stringify({ version: 3, grants: [{ user: ALICE, publish: { allow: ["seat.*"] } }] }),
+    "team",
+    FILE,
+    EMPTY_DIRECTORY,
+    { view: "collaborator" },
+  ).rules;
+  assert.ok(view);
+  assert.equal(view.view, "collaborator");
+  const mine: Parties = { collaborators: [{ user: ALICE, prefix: "a-" }] };
+  assert.equal(
+    mayPublishByRules(view, { kind: "seat", name: "a-dev" }, "seat.orch", mine).ok,
+    true,
+  );
+  assert.equal(
+    mayPublishByRules(view, { kind: "seat", name: "orch" }, "seat.a-dev", mine).ok,
+    false,
+  );
+  assert.equal(maySubscribeByRules(view, "orch", "t.x.y", mine).ok, false);
+  assert.equal(deliverable(view, "a-dev", "t.x.y", mine), true);
+});
+
+// Fails if openedFor opens a message the entries do not (another user, another name, the other
+// direction), or of several matching entries does not give the most intrusive deliver.
+test("openedFor: by user then name, one direction, the most intrusive", () => {
+  const r = rules({
+    version: 3,
+    open: [
+      { from: { match: ["orch"] }, to: { user: ALICE, match: [{ prefix: "a-" }] } },
+      { from: { match: ["orch"] }, to: { user: ALICE, match: ["a-dev"] }, deliver: "now" },
+      { from: { user: ALICE, match: ["a-dev"] }, to: { match: ["orch"] }, deliver: "turn" },
+    ],
+  });
+  const owner = (name: string) => ({ user: null, name });
+  const alice = (name: string) => ({ user: ALICE, name });
+  assert.equal(openedFor(r, owner("orch"), alice("a-dev")), "now", "the most intrusive");
+  assert.equal(openedFor(r, owner("orch"), alice("a-qa")), "passive");
+  assert.equal(
+    openedFor(r, alice("a-dev"), owner("orch")),
+    "turn",
+    "the other direction is its own",
+  );
+  assert.equal(openedFor(r, alice("a-qa"), owner("orch")), null);
+  assert.equal(openedFor(r, owner("other"), alice("a-dev")), null);
+  assert.equal(openedFor(r, owner("orch"), { user: BOB, name: "a-dev" }), null, "by user first");
+});
+
+// Fails if grants or open written for a line only on this device are not pointed out (they are
+// about collaborators on the cloud), or block adoption.
+test("grants and open on a line only on this device: warnings", () => {
+  const v = validateRules(
+    JSON.stringify({
+      version: 3,
+      grants: [{ user: ALICE }],
+      open: [{ from: { match: ["o"] }, to: { user: ALICE, match: ["a-x"] } }],
+    }),
+    "default",
+    FILE,
+    EMPTY_DIRECTORY,
+    { localOnly: true },
+  );
+  assert.ok(v.rules);
+  assert.deepEqual(
+    v.problems.map((p) => [p.severity, p.path]),
+    [
+      ["warning", "/grants"],
+      ["warning", "/open"],
+    ],
+  );
 });

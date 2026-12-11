@@ -1,4 +1,4 @@
-// The rules files of the data directory (specification 4.15): reading `rules/<line>.json`
+// The rules files of the data directory (specification 4.15): reading `lines/<line>/rules.json`
 // through the data-directory checks (4.2), caching by file identity so a change takes effect
 // at once, the three file states, the record of which files were ever adopted, and the last
 // valid version kept in memory when a file breaks while running. On top of the pure rules
@@ -23,6 +23,7 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Actor, Verdict } from "@fluxvita/batolin-protocol/subjects.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
+import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CloudLineRules } from "./store/cloud-lines.ts";
 
 // ---- the record of adopted files ----
@@ -198,16 +199,17 @@ export interface RulesStoreOptions {
   onState?: (event: FilesEvent) => void;
   /** The cache of the cloud's lines (5.0): the lines taken part in go by its rules. */
   cloud?: CloudRules;
+  /** The lines with a declared or registered seat or a registered source (doctor's warnings). */
+  linesInUse?: () => string[];
   now?: () => Date;
   log?: (line: string) => void;
 }
 
-const RULES_DIR = "rules";
-
 export class RulesStore {
   private readonly home: string;
   private readonly directory: () => SeatDirectory;
-  private readonly adoption: AdoptionRecord;
+  /** The record of adopted files (shared with the configuration store and DefaultRules). */
+  readonly adoption: AdoptionRecord;
   private config: ConfigPeer | null;
   private readonly onState: (event: FilesEvent) => void;
   private readonly now: () => Date;
@@ -215,6 +217,9 @@ export class RulesStore {
   private readonly cache = new Map<string, Entry>();
   private readonly peeks = new Map<string, RulesPeek>();
   private readonly cloud: CloudRules | null;
+  private readonly linesInUse: () => string[];
+  /** Why a line's default rules file could not be written (DefaultRules.lastError), if known. */
+  private writeError: (line: string) => string | null = () => null;
   /** The cloud lines' views, with the cache state they were judged at. */
   private readonly cloudViews = new Map<string, { key: string; view: RulesView }>();
   /** False while the files present at startup are judged: a conflict then costs the rules file. */
@@ -229,6 +234,7 @@ export class RulesStore {
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
     this.cloud = options.cloud ?? null;
+    this.linesInUse = options.linesInUse ?? (() => []);
     // At startup every rules file present is judged, and adopted if valid.
     this.scan();
     this.started = true;
@@ -240,7 +246,7 @@ export class RulesStore {
   }
 
   private fileOf(line: string): string {
-    return `${RULES_DIR}/${line}.json`;
+    return rulesFileOf(line);
   }
 
   /** The file's identity (changed by any edit, replacement, permission or link change), mtime. */
@@ -260,13 +266,22 @@ export class RulesStore {
     }
   }
 
-  /** The rules directory's problem, if any. */
-  private dirProblem(): string | null {
+  /** The problem of `lines/` or of the line's own directory, if any (4.2: owned, not a link). */
+  private dirProblem(line: string): string | null {
     try {
-      checkOwnDir(join(this.home, RULES_DIR));
+      if (checkOwnDir(join(this.home, LINES_DIR))) checkOwnDir(join(this.home, LINES_DIR, line));
       return null;
     } catch (error) {
       return (error as Error).message;
+    }
+  }
+
+  /** Whether the line's directory is there (4.15: a line with a directory exists). */
+  private dirExists(line: string): boolean {
+    try {
+      return lstatSync(join(this.home, LINES_DIR, line)).isDirectory();
+    } catch {
+      return false;
     }
   }
 
@@ -380,7 +395,7 @@ export class RulesStore {
 
   /** Not a line name: nothing is read, cached or recorded. */
   private badLine(line: string): RulesView {
-    const file = `${RULES_DIR}/${line}.json`;
+    const file = rulesFileOf(line);
     return {
       file,
       state: "invalid",
@@ -397,16 +412,25 @@ export class RulesStore {
     };
   }
 
+  /** Where the warning on a line without a rules file learns why it could not be written. */
+  useWriteError(fn: (line: string) => string | null): void {
+    this.writeError = fn;
+  }
+
+  /** Forgets what was judged of `line`: its file was written (and adopted) behind its back. */
+  invalidate(line: string): void {
+    this.cache.delete(line);
+    this.peeks.delete(line);
+  }
+
   /** Refreshes every rules file present, and every line already known, except `skip`. */
   private scan(skip?: string): void {
     const lines = new Set<string>(this.cache.keys());
     for (const name of this.rulesFiles().lines) lines.add(name);
     // Lines whose adopted file is gone are judged too, also after a restart (4.15).
-    const prefix = `${RULES_DIR}/`;
     for (const file of this.adoption.files()) {
-      if (!file.startsWith(prefix) || !file.endsWith(".json")) continue;
-      const line = file.slice(prefix.length, -".json".length);
-      if (isName(line)) lines.add(line);
+      const m = /^lines\/([^/]+)\/rules\.json$/.exec(file);
+      if (m !== null && isName(m[1])) lines.add(m[1] as string);
     }
     for (const l of lines) if (l !== skip) this.refresh(l);
   }
@@ -414,11 +438,13 @@ export class RulesStore {
   /** The rules of `line`, refreshed if its file, the configuration's file or the seats changed. */
   private refresh(line: string): RulesView {
     const file = this.fileOf(line);
-    const dirProblem = this.dirProblem();
-    const fp =
+    const dirProblem = this.dirProblem(line);
+    let fp =
       dirProblem === null
         ? this.fingerprint(join(this.home, file))
         : { key: `dir:${dirProblem}`, mtime: null };
+    // The file missing with its directory, or the directory gone too (a retirement, 4.15).
+    if (fp.key === "missing" && !this.dirExists(line)) fp = { key: "missing:dir", mtime: null };
     const peer = this.config?.peek() ?? null;
     const configKey = peer?.key ?? "";
     const revision = this.directory().revision;
@@ -528,10 +554,10 @@ export class RulesStore {
     });
 
     if (dirProblem !== null) return broken(problem(`the rules directory: ${dirProblem}`));
-    if (fp.key === "missing") {
+    if (fp.key === "missing" || fp.key === "missing:dir") {
       if (!this.adoption.wasAdopted(file)) return defaults();
-      if (!this.directory().lineHasSeats(line)) {
-        // Retiring a line: no seats, so deleting its rules file retires it (4.15).
+      if (!this.directory().lineHasSeats(line) && !this.dirExists(line)) {
+        // Retiring a line: no seats, so deleting its directory retires it (4.15).
         try {
           this.adoption.forget(file);
         } catch (error) {
@@ -572,6 +598,8 @@ export class RulesStore {
       line,
       file,
       peer === null ? directory : { ...directory, isDeclared: () => false },
+      // devices only acts on the cloud: on a line only here it is pointed out (4.15).
+      { localOnly: !draft },
     );
     if (v.rules === null) return broken(v.problems, v.conflictOnly);
     if (peer !== null) {
@@ -618,7 +646,7 @@ export class RulesStore {
       };
     }
     const file = this.fileOf(line);
-    const dirProblem = this.dirProblem();
+    const dirProblem = this.dirProblem(line);
     const fp =
       dirProblem === null
         ? this.fingerprint(join(this.home, file))
@@ -665,28 +693,38 @@ export class RulesStore {
     if (wasAdopted) this.onState({ file, line, reason: "forgotten" });
   }
 
+  /** The lines with a directory under lines/ (4.15: a line exists with its directory). */
+  lineDirs(): string[] {
+    return this.rulesFiles().lines.sort();
+  }
+
   /** The lines that have a rules file, or had an adopted one, or were asked about. */
   lines(): string[] {
     this.scan();
     return [...this.cache.keys()].sort();
   }
 
-  private rulesFiles(): { lines: string[]; strays: string[] } {
+  /**
+   * The line directories under `lines/` (a directory with a line name is a line, with a rules
+   * file or not, 4.15), and what else is there (ignored; pointed out).
+   */
+  private rulesFiles(): { lines: string[]; strays: string[]; links: string[] } {
     const lines: string[] = [];
     const strays: string[] = [];
+    const links: string[] = [];
     try {
-      const dir = join(this.home, RULES_DIR);
-      if (!checkOwnDir(dir)) return { lines, strays };
-      for (const entry of readdirSync(dir)) {
-        if (entry.startsWith(".")) continue;
-        const m = /^(.*)\.json$/.exec(entry);
-        if (m && isName(m[1])) lines.push(m[1] as string);
-        else strays.push(entry);
+      const dir = join(this.home, LINES_DIR);
+      if (!checkOwnDir(dir)) return { lines, strays, links };
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith(".")) continue;
+        if (entry.isDirectory() && isName(entry.name)) lines.push(entry.name);
+        else if (entry.isSymbolicLink()) links.push(entry.name);
+        else strays.push(entry.name);
       }
     } catch {
       // The view of each line reports the directory problem.
     }
-    return { lines, strays };
+    return { lines, strays, links };
   }
 
   /**
@@ -698,12 +736,23 @@ export class RulesStore {
     if (this.adoption.problem !== null) {
       problems.push({ file: RECORD, severity: "error", path: "", message: this.adoption.problem });
     }
-    for (const stray of this.rulesFiles().strays) {
+    problems.push(...this.layoutWarnings());
+    for (const link of this.rulesFiles().links) {
       problems.push({
-        file: `${RULES_DIR}/${stray}`,
+        file: `${LINES_DIR}/${link}`,
         severity: "warning",
         path: "",
-        message: "not a rules file: rules files are named <line>.json, with a valid line name",
+        message:
+          "a symbolic link: ignored, as 4.2 refuses links in the data directory (make it a directory)",
+      });
+    }
+    for (const stray of this.rulesFiles().strays) {
+      problems.push({
+        file: `${LINES_DIR}/${stray}`,
+        severity: "warning",
+        path: "",
+        message:
+          "ignored: lines/ holds a directory per line, named with a valid line name, its rules in rules.json",
       });
     }
     for (const line of this.lines()) {
@@ -729,6 +778,57 @@ export class RulesStore {
       if (drift !== null) problems.push(drift);
     }
     return { ok: !problems.some((p) => p.severity === "error"), problems };
+  }
+
+  /**
+   * doctor's warnings on the layout (4.15): a line with seats or sources but no rules file (the
+   * default one could not be written, or it was moved away); a line with only a rules file whose
+   * name is one edit from, or a prefix of at least 3 characters of, a line with seats (perhaps a
+   * typo); the old rules/ directory, no longer read (0020). Lines on the cloud are left out.
+   */
+  private layoutWarnings(): Problem[] {
+    const out: Problem[] = [];
+    const local = (l: string) => isName(l) && !(this.cloud?.isJoined(l) ?? false);
+    const inUse = [...new Set(this.linesInUse())].filter(local).sort();
+    for (const line of inUse) {
+      const file = this.fileOf(line);
+      if (this.adoption.wasAdopted(file)) continue; // gone after adoption: an error already
+      if (this.fingerprint(join(this.home, file)).key.startsWith("missing")) {
+        const why = this.writeError(line);
+        out.push({
+          file,
+          severity: "warning",
+          path: "",
+          message:
+            why === null
+              ? `line ${line} has seats or sources but no rules file: the defaults apply (batolin rules forget ${line} writes the default file)`
+              : `line ${line} has seats or sources but no rules file, and its default file could not be written: ${why}. The defaults apply`,
+        });
+      }
+    }
+    const used = new Set(inUse);
+    for (const line of this.rulesFiles().lines.filter(local).sort()) {
+      if (used.has(line)) continue;
+      const near = inUse.find((other) => nearName(line, other));
+      if (near !== undefined) {
+        out.push({
+          file: this.fileOf(line),
+          severity: "warning",
+          path: "",
+          message: `line ${line} has a rules file but no seats or sources, and its name is close to line ${near}'s: a misspelt name? Delete lines/${line}/ to retire it`,
+        });
+      }
+    }
+    if (existsSync(join(this.home, "rules"))) {
+      out.push({
+        file: "rules/",
+        severity: "warning",
+        path: "",
+        message:
+          "no longer read: rules files are lines/<line>/rules.json now (0020); move each one there",
+      });
+    }
+    return out;
   }
 
   /**
@@ -858,4 +958,20 @@ function canonical(value: unknown): string | undefined {
     entries.sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
     return Object.fromEntries(entries);
   });
+}
+
+/**
+ * Whether two line names look like one misspelt (4.15 doctor): one edit apart, or the shorter,
+ * at least 3 characters, a prefix of the longer.
+ */
+export function nearName(a: string, b: string): boolean {
+  if (a === b) return false;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  if (short.length >= 3 && long.startsWith(short)) return true;
+  if (long.length - short.length > 1) return false;
+  // One substitution, insertion or deletion.
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i++;
+  if (short.length === long.length) return short.slice(i + 1) === long.slice(i + 1);
+  return short.slice(i) === long.slice(i + 1);
 }

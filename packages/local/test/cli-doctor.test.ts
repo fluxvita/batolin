@@ -5,7 +5,7 @@
 // is a real connection that declares itself and reports its lists.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -24,6 +24,7 @@ import {
   inProcessWithStore,
   Sandbox,
   testDeclaration,
+  writeFileSync,
 } from "./helpers.ts";
 
 assertNotRoot();
@@ -47,7 +48,7 @@ async function serve(
   extra: Partial<Pick<Registry, "snapshots" | "envReader">> = {},
 ) {
   const sb = new Sandbox(t);
-  mkdirSync(join(sb.home, "rules"), { mode: 0o700 });
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
     mode: 0o600,
   });
@@ -89,7 +90,10 @@ describe("batolin doctor: the adapters", () => {
     );
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     assert.deepEqual(
-      json.warnings.map((w: { kind: string; host: string }) => [w.kind, w.host]),
+      // The fixed hook entry (none in this data directory) is hook-entry.test.ts's.
+      json.warnings
+        .filter((w: { kind: string }) => w.kind !== "hook_entry")
+        .map((w: { kind: string; host: string }) => [w.kind, w.host]),
       [
         ["no_adapter", "claude-code"],
         ["no_adapter", "other-host"],

@@ -3,6 +3,7 @@
 // copy is the authority; this one is what the device works by while it cannot reach the cloud.
 
 import type { DatabaseSync } from "node:sqlite";
+import { canonicalJson } from "../../cloud/canonical.ts";
 
 /** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
 export interface CachedName {
@@ -56,6 +57,8 @@ export interface PulledSnapshot {
   rulesText: string;
   /** Whether those rules can be read (null), or why not: they are then not adopted (4.15). */
   rulesProblem: string | null;
+  /** The cloud's rules version (5.10 `rules_version`); null when it gave none. */
+  rulesVersion?: string | null;
   names: CachedName[];
   subscriptions: CachedSubscription[];
 }
@@ -86,6 +89,12 @@ export interface CachedLine {
   subscriptions: CachedSubscription[];
   /** When it was last pulled (Unix ms), or null. */
   pulledAt: number | null;
+  /** The cloud's rules version of the latest pull (5.10), or null. */
+  rulesVersion: string | null;
+  /** The rules version the draft was pulled from (4.14 rules.pull), or null. */
+  draftBase: string | null;
+  /** The rules last submitted (4.14 rules.push), as canonical JSON, or null. */
+  draftPushed: string | null;
 }
 
 interface Row {
@@ -100,6 +109,9 @@ interface Row {
   names: string;
   subscriptions: string;
   pulled_at: number | null;
+  rules_version: string | null;
+  draft_base: string | null;
+  draft_pushed: string | null;
 }
 
 export class CloudLines {
@@ -114,6 +126,7 @@ export class CloudLines {
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
+  private readonly goneListeners = new Set<(line: string, gone: CachedSubscription[]) => void>();
   private readonly droppedListeners = new Set<(messageIds: readonly string[]) => void>();
 
   constructor(db: DatabaseSync, now: () => number) {
@@ -128,6 +141,16 @@ export class CloudLines {
   onLineChanged(listener: (line: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Called after a pull with the dynamic subscriptions the line's previous snapshot had and this
+   * one does not, whatever took them away (a rule change on the cloud, 5.10 line.rules, or this
+   * device's own sub.remove): the listener tells which. Not for the first pull of a line.
+   */
+  onSubscriptionsGone(listener: (line: string, gone: CachedSubscription[]) => void): () => void {
+    this.goneListeners.add(listener);
+    return () => this.goneListeners.delete(listener);
   }
 
   /**
@@ -584,7 +607,25 @@ export class CloudLines {
       names: JSON.parse(r.names) as CachedName[],
       subscriptions: JSON.parse(r.subscriptions) as CachedSubscription[],
       pulledAt: r.pulled_at,
+      rulesVersion: r.rules_version,
+      draftBase: r.draft_base,
+      draftPushed: r.draft_pushed,
     };
+  }
+
+  /**
+   * Records `line`'s rules draft (4.14): the rules version it was pulled from, and/or the rules
+   * last submitted (canonical JSON; null forgets them). False when the line is not taken part in.
+   */
+  setDraft(line: string, part: { base?: string; pushed?: string | null }): boolean {
+    const keepPushed = part.pushed === undefined;
+    const r = this.db
+      .prepare(
+        `UPDATE cloud_lines SET draft_base = coalesce(?, draft_base),
+           draft_pushed = CASE WHEN ? THEN draft_pushed ELSE ? END WHERE line = ?`,
+      )
+      .run(part.base ?? null, keepPushed ? 1 : 0, part.pushed ?? null, line);
+    return Number(r.changes) > 0;
   }
 
   /**
@@ -594,6 +635,9 @@ export class CloudLines {
    * without one counts as from a pull begun now.
    */
   put(s: PulledSnapshot, began: number = this.beginPull()): boolean {
+    const before = this.db
+      .prepare("SELECT subscriptions, pulled_at FROM cloud_lines WHERE line = ?")
+      .get(s.line) as { subscriptions: string; pulled_at: number | null } | undefined;
     const version = JSON.stringify(s.version);
     const good = s.rulesProblem === null;
     const result = this.db
@@ -604,7 +648,7 @@ export class CloudLines {
                           THEN ? ELSE good_at END,
            good_rules_text = CASE WHEN ? THEN ? ELSE good_rules_text END,
            good_version = CASE WHEN ? THEN ? ELSE good_version END,
-           rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?
+           rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?, rules_version = ?
          WHERE line = ?`,
       )
       .run(
@@ -622,12 +666,49 @@ export class CloudLines {
         JSON.stringify(s.names),
         JSON.stringify(s.subscriptions),
         this.now(),
+        s.rulesVersion ?? null,
         s.line,
       );
     const done = Number(result.changes) > 0;
+    // The rules last submitted are the cloud's now (the proposal confirmed): the draft's base
+    // moves on to this version, so it can be changed again without pulling (4.14 rules.push).
+    if (done && typeof s.rulesVersion === "string") {
+      const row = this.db
+        .prepare("SELECT draft_pushed FROM cloud_lines WHERE line = ?")
+        .get(s.line) as { draft_pushed: string | null } | undefined;
+      if (row?.draft_pushed != null && sameRules(s.rulesText, row.draft_pushed)) {
+        this.db
+          .prepare("UPDATE cloud_lines SET draft_base = ? WHERE line = ?")
+          .run(s.rulesVersion, s.line);
+      }
+    }
     if (done) this.landed.set(s.line, began);
     this.changed();
     if (done) this.tell([s.line]);
+    if (done && before !== undefined && before.pulled_at !== null) {
+      const now = new Set(s.subscriptions.map((x) => `${x.seat}\u0000${x.subject}`));
+      const gone = (JSON.parse(before.subscriptions) as CachedSubscription[]).filter(
+        (x) => !x.static && !now.has(`${x.seat}\u0000${x.subject}`),
+      );
+      if (gone.length > 0) {
+        for (const l of this.goneListeners) {
+          try {
+            l(s.line, gone);
+          } catch {
+            // A listener's failure is not the store's.
+          }
+        }
+      }
+    }
     return done;
+  }
+}
+
+/** Whether the rules `text` (JSON) are, parsed, the canonical `canonical`. */
+function sameRules(text: string, canonical: string): boolean {
+  try {
+    return canonicalJson(JSON.parse(text)) === canonical;
+  } catch {
+    return false;
   }
 }

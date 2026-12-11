@@ -20,6 +20,7 @@ import { Registration } from "./device/registration.ts";
 import { DeviceServer } from "./device/server.ts";
 import { TokenEndpoint } from "./device/token-endpoint.ts";
 import { ConfirmPages } from "./proposals/confirm-pages.ts";
+import { InvitePages } from "./proposals/invite-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
 import { StartPages } from "./proposals/start-pages.ts";
 import { Relay } from "./relay/relay.ts";
@@ -151,6 +152,10 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     db: stores.control,
     log,
     toDevice: (device, event) => devices?.deliver(device, event),
+    admits: (user) => {
+      const account = accounts.account(user);
+      return account !== null && admission.admits(account);
+    },
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   const notices = new Notices(stores.control, options.now, log);
@@ -176,6 +181,13 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     db: stores.control,
     proposals,
     pages,
+  });
+  const invitePages = new InvitePages({
+    origin: config.origin,
+    db: stores.control,
+    proposals,
+    pages,
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
   const registration = new Registration({
     origin: config.origin,
@@ -252,6 +264,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       (q, r) => passkeys.handle(q, r),
       (q, r) => confirmPages.handle(q, r),
       (q, r) => startPages.handle(q, r),
+      (q, r) => invitePages.handle(q, r),
       (q, r) => registration.handle(q, r),
       (q, r, path) => tokens.handle(q, r, path),
     ]);

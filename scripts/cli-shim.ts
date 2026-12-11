@@ -225,8 +225,8 @@ export function install(o: InstallOptions): Outcome {
     }
   }
   lines.push(
-    "After upgrading the checkout (git pull, pnpm install), run `batolin local stop`: the local",
-    "process keeps running the code it started with until it is stopped.",
+    "After upgrading the checkout (git pull, pnpm install), run `batolin start`: it replaces a",
+    "local process still running the code it started with.",
   );
   return { ok: true, lines };
 }
@@ -259,8 +259,8 @@ export function uninstall(binDirArg: string): Outcome {
   rmSync(target);
   lines.push(
     `removed ${target}`,
-    "A local process already running is not stopped (`batolin local stop` does that, before",
-    "uninstalling); the data directory (~/.batolin) is left as it is.",
+    "A local process already running is not stopped and the hooks stay (`batolin uninstall`",
+    "does that, before this); the data directory (~/.batolin) is left as it is.",
   );
   return { ok: true, lines };
 }

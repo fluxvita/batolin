@@ -195,6 +195,7 @@ export class Relay {
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: relay: ${line}\n`));
     this.view.onReleased((line, released) => this.released(line, released));
     this.view.onRevoked((device) => this.revoked(device));
+    this.view.onCollaboratorRemoved((line, devices) => this.collaboratorRemoved(line, devices));
   }
 
   // ---- msg.send (5.10 上行) ----
@@ -581,6 +582,22 @@ export class Relay {
       }
     });
     this.pumpTouched();
+  }
+
+  /**
+   * A collaborator removed from `line` (5.10 collaborator.remove): what any of their devices sent
+   * there (one that left the line before, or was revoked, too) and still waits in others' queues,
+   * never pushed, goes, without a notice (they are the sender). What was pushed already is not
+   * taken back.
+   */
+  private collaboratorRemoved(line: string, devices: readonly string[]): void {
+    const drop = this.db.prepare(
+      `DELETE FROM items WHERE line = ? AND kind = 'deliver' AND sender_device = ?
+       AND pushed_version IS NULL`,
+    );
+    this.tx(() => {
+      for (const d of devices) drop.run(line, d);
+    });
   }
 
   /** A device was revoked: its queue goes whole, and nothing more is pushed to it (5.10). */

@@ -215,7 +215,12 @@ describe("connecting", () => {
     assert.equal(proof["ath"], createHash("sha256").update("tok-1").digest("base64url"));
     const s = r.sockets[0] as FakeSocket;
     assert.deepEqual(s.sent, [
-      { op: "hello", v: 1, device: { version: "0.0.0-test" }, queue: { id: "q-1", seq: 7 } },
+      {
+        op: "hello",
+        v: 1,
+        device: { version: "0.0.0-test", rules_versions: [1, 2] },
+        queue: { id: "q-1", seq: 7 },
+      },
     ]);
     assert.deepEqual(r.states, ["connecting"]);
     await r.up();

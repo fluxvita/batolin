@@ -25,10 +25,12 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
+import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
+import { accountHandlers } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import { adminHandlers, configuredAccounts } from "./admin.ts";
@@ -55,6 +57,8 @@ import {
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
+import { lineRequestHandlers } from "./line-requests.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -67,12 +71,16 @@ import {
   type ResidentProcess,
   residentReport,
 } from "./resident.ts";
+import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
+
+/** local.stop with instances: how long the instances batolin started get to stop (4.14). */
+export const STOP_INSTANCES_MS = 30_000;
 
 /** The local process: owns the socket and the lock of one data directory. */
 export class LocalProcess {
@@ -81,11 +89,17 @@ export class LocalProcess {
   private readonly net: Connections;
   /** The local store; null for in-process test instances that do not open one. */
   readonly store: Store | null;
+  /** local.stop with instances under way: what it answered (asked again, the same). */
+  private stoppingInstances: { line: string; seat: string; instance: string }[] | null = null;
 
   /** Who is calling, and registration (4.2, 4.14). */
   readonly callers: Callers;
   /** The rules; null for in-process test instances that do not load them. */
   readonly rules: RulesStore | null;
+  /** Writes the default rules file of lines that appear (4.15); null without the rules. */
+  readonly defaultRules: DefaultRules | null;
+  /** The local configuration (declared seats), for whether a line exists. */
+  private readonly extraConfig: ConfigStore | null;
   /** Publishing and subscribing; null without a store. */
   readonly messages: Messages | null;
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
@@ -118,6 +132,8 @@ export class LocalProcess {
   private isStopped = false;
   /** The adapters that come with batolin, started and stopped with this process (4.13). */
   private readonly builtin: BuiltinAdapters | null;
+  /** What the fixed hook entry is pointed at when this process starts (4.13). */
+  private readonly hookEntry: { node: string; main: string } | null;
   /** The socket this process bound: only that one is removed when it stops. */
   private socketIdentity: { dev: bigint; ino: bigint } | null = null;
 
@@ -135,10 +151,31 @@ export class LocalProcess {
     this.log = log;
     this.store = store;
     this.rules = extra.rules ?? null;
+    this.extraConfig = extra.config ?? null;
+    const rulesStore = this.rules;
+    this.defaultRules =
+      rulesStore === null || store === null
+        ? null
+        : new DefaultRules({
+            home: paths.home,
+            adoption: rulesStore.adoption,
+            // Decided from the recorded joins (the store's, read before anything is generated).
+            isJoined: (line) => store.cloudLines.isJoined(line),
+            refresh: (line) => void rulesStore.view(line),
+            written: (line) => rulesStore.invalidate(line),
+            record: (event) => store.appendEvent(event),
+            log: (line) => log.write(line),
+          });
+    if (rulesStore !== null && this.defaultRules !== null) {
+      const defaults = this.defaultRules;
+      rulesStore.useWriteError((line) => defaults.lastError(line));
+    }
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
     this.builtin = extra.builtin ?? null;
+    this.hookEntry =
+      extra.hookEntry === undefined ? { node: process.execPath, main: CLI_ENTRY } : extra.hookEntry;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -173,6 +210,8 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
+      // 4.13 "当前 line": where an operator's hello without a line goes.
+      currentLine: () => store?.currentLine() ?? "default",
       ...(cloudNames === undefined ? {} : { cloudNames }),
       hostSessions: extra.hostSessions ?? this.adapters ?? NO_HOST_SESSIONS,
       ...(this.builtin === null ? {} : { builtin: this.builtin }),
@@ -265,6 +304,13 @@ export class LocalProcess {
       // The control plane's table changed here (answered, queued, dropped) or by a pull.
       extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
+      // A rule change on the cloud deleted dynamic subscriptions: the seats here told (5.10).
+      const names = extra.cloudNames;
+      if (names !== undefined) {
+        store?.cloudLines.onSubscriptionsGone((line, gone) =>
+          messages.cloudSubscriptionsGone(line, gone, (seat) => names.holds(line, "seat", seat)),
+        );
+      }
     }
     this.queries =
       store === null || messages === null
@@ -316,6 +362,7 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            lineDirs: () => extra.rules?.lineDirs() ?? [],
             ...(extra.rules === undefined
               ? {}
               : {
@@ -330,7 +377,17 @@ export class LocalProcess {
             // Seats on other devices on lines on the cloud (5.10): asked of and followed on the
             // cloud link.
             ...(extra.remote !== undefined
-              ? { remote: remoteOption(extra.remote.seats, extra.remote.follows) }
+              ? {
+                  remote: {
+                    ...remoteOption(extra.remote.seats, extra.remote.follows),
+                    ...wholeLineRemote(
+                      store,
+                      () => this.cloud?.deviceId() ?? null,
+                      extra.remote.notices,
+                      extra.remote.follows,
+                    ),
+                  },
+                }
               : this.cloud === null
                 ? {}
                 : { remote: remoteSeats(this.cloud, store, log) }),
@@ -339,6 +396,8 @@ export class LocalProcess {
               : {
                   sameName: (line: string, seat: string) =>
                     this.adapters?.sameName(line, seat) ?? [],
+                  nameMismatch: (line: string, seat: string) =>
+                    this.adapters?.nameMismatch(line, seat) ?? null,
                 }),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
@@ -346,6 +405,11 @@ export class LocalProcess {
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
       extra.statusReporter?.useStatus((line, seat) => status.currentSeat(line, seat));
+    }
+    // A pull landing, or the lines taken part in changing: the names of other devices a
+    // whole-line status.follow gives may have changed (4.14).
+    if (status !== null && store !== null && extra.remote !== undefined) {
+      store.cloudLines.onLineChanged((line) => status.namesChanged(line));
     }
     if (status !== null && messages !== null && store !== null) {
       const remote = extra.remote;
@@ -372,6 +436,28 @@ export class LocalProcess {
         remote.notices.useNotify((n) => messages.sendSeatState(n as SeatStateNotice));
         messages.onSubscriptionsChanged = () => remote.notices.reconcile();
         remote.notices.reconcile();
+      }
+    }
+    // 4.15 "默认规则文件": a line that appears gets its default rules file (once it has none and
+    // never had an adopted one; tried again at the next appearance when it could not be written).
+    const defaults = this.defaultRules;
+    if (defaults !== null && store !== null) {
+      // What a stop between writing and putting in place left behind.
+      sweepTemporaryFiles(paths.home);
+      store.identities.onSeatChange((line) => defaults.appeared(line));
+      store.identities.onSourceAdded((line) => defaults.appeared(line));
+      const declaredLines = () =>
+        new Set((extra.config?.view().config?.seats ?? []).map((d) => d.line));
+      // The local configuration adopted (declared seats), and at startup every line there is.
+      extra.planned?.on(() => {
+        for (const line of declaredLines()) defaults.appeared(line);
+      });
+      for (const line of new Set([
+        ...declaredLines(),
+        ...store.identities.seatLines(),
+        ...store.identities.sourceLines(),
+      ])) {
+        defaults.appeared(line);
       }
     }
     extra.planned?.on(() => {
@@ -485,6 +571,7 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
+              current_line: store?.currentLine() ?? "default",
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
@@ -532,7 +619,15 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+            ...(store === null
+              ? {}
+              : { setCurrentLine: (line: string) => store.setCurrentLine(line) }),
+            // 4.15: forgotten, a line here that still exists gets its default rules file again.
+            forgotten: (line) => {
+              if (this.lineExists(line)) this.defaultRules?.appeared(line);
+            },
           }),
           // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
           // without a cloud link, not_found.
@@ -540,6 +635,37 @@ export class LocalProcess {
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
           }),
+          // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
+          ...(extra.config === undefined || this.rules === null
+            ? []
+            : accountHandlers({
+                home: this.paths.home,
+                config: extra.config,
+                adoption: this.rules.adoption,
+                accountEnv: (host) => this.declarations.get(host)?.account_env,
+              })),
+          // line.init and rules.show (4.14, 0020).
+          ...lineRequestHandlers({
+            home: this.paths.home,
+            view:
+              this.rules === null ? null : (line: string) => (this.rules as RulesStore).view(line),
+            defaults: this.defaultRules,
+            isJoined: (line) => store?.cloudLines.isJoined(line) ?? false,
+            lineExists: (line) => this.lineExists(line),
+          }),
+          // rules.pull and rules.push (4.14): the rules draft of a line on the cloud.
+          ...(store === null
+            ? []
+            : rulesDraftHandlers({
+                home: this.paths.home,
+                channel:
+                  cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+                lines: store.cloudLines,
+                pull:
+                  extra.cloudSync === undefined
+                    ? null
+                    : (line: string) => (extra.cloudSync as CloudSyncPort).pull(line),
+              })),
           ...seatControlHandlers({
             launcher: this.launcher,
             config: extra.config ?? null,
@@ -684,12 +810,98 @@ export class LocalProcess {
     }
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    this.pointHookEntry();
     this.launcher?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
+  }
+
+  /**
+   * The fixed hook entry pointed at this process's Node.js and entry file (4.13). A target whose
+   * paths fail the ownership check is recorded (degraded hook_entry_unsafe); a failure to write
+   * is logged and does not stop the local process.
+   */
+  private pointHookEntry(): void {
+    if (this.hookEntry === null) return;
+    try {
+      const done = writeHookEntry(this.paths.home, this.hookEntry);
+      if (done.written) this.log.write(`hook entry points at ${this.hookEntry.main}`);
+      if (done.unsafe !== null) {
+        this.log.write(
+          `hook entry: ${done.unsafe}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
+        );
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
+          type: "degraded",
+          reason: "hook_entry_unsafe",
+          file: "bin/batolin",
+        });
+      }
+    } catch (error) {
+      // Not written (the entry a link or hard-linked, bin/ not ours): recorded, and doctor
+      // says what to do.
+      this.log.write(`hook entry not written: ${(error as Error).message}`);
+      this.store?.appendEvent({
+        ts: new Date().toISOString(),
+        type: "degraded",
+        reason: "hook_entry_unsafe",
+        file: "bin/batolin",
+      });
+    }
+  }
+
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stops every launch not over
+   * (Launcher.stopAll: recorded as stopped by batolin, so no exit counts as abnormal and the next
+   * start brings the always seats up as usual; no seat's settings change, unlike seat.stop). An
+   * instance whose adapter is offline is recorded at once; the others are waited for, until none
+   * is left or STOP_INSTANCES_MS, those left recorded (degraded instance_not_stopped). Then the
+   * process stops. Asked again meanwhile, the same answer.
+   */
+  stopWithInstances(
+    waitMs = STOP_INSTANCES_MS,
+  ): { line: string; seat: string; instance: string }[] {
+    if (this.stoppingInstances !== null) return this.stoppingInstances;
+    const all = this.launcher?.stopAll() ?? [];
+    const stopping = all.flatMap((l) =>
+      l.instance === null ? [] : [{ line: l.line, seat: l.seat, instance: l.instance }],
+    );
+    this.stoppingInstances = stopping;
+    const record = (l: { line: string; seat: string; instance: string | null }) => {
+      try {
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
+          type: "degraded",
+          reason: "instance_not_stopped",
+          line: l.line,
+          seat: l.seat,
+          ...(l.instance === null ? {} : { instance: l.instance }),
+        });
+      } catch (err) {
+        this.log.write(`cannot record an instance not stopped: ${(err as Error).message}`);
+      }
+    };
+    // No adapter online: nothing can stop it from here; said at once, not waited for.
+    for (const l of all) if (!l.online) record(l);
+    const waiting = all.filter((l) => l.online).map((l) => l.launch);
+    const deadline = Date.now() + waitMs;
+    const wait = () => {
+      const still = this.launcher?.running(waiting) ?? [];
+      if (still.length > 0 && Date.now() < deadline) {
+        setTimeout(wait, 100).unref();
+        return;
+      }
+      for (const l of still) record(l);
+      // Left running: not batolin's to stop at the next start (4.14: the person closes them).
+      this.launcher?.unmarkUnstopped(still.map((l) => l.launch));
+      void this.shutdown();
+    };
+    // After the reply is written: the caller gets its answer first.
+    setImmediate(wait);
+    return stopping;
   }
 
   /**
@@ -738,6 +950,24 @@ export class LocalProcess {
       read: this.envReader,
       sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
     });
+  }
+
+  /**
+   * Whether a line exists here (4.15): a declared seat, a registered seat or source, or its
+   * directory under lines/.
+   */
+  private lineExists(line: string): boolean {
+    const store = this.store;
+    if (store === null) return false;
+    const config = this.extraConfig?.view().config ?? null;
+    if (config?.seats.some((d) => d.line === line)) return true;
+    if (store.identities.seatsOf(line).length > 0) return true;
+    if (store.identities.sourcesOf(line).length > 0) return true;
+    try {
+      return lstatSync(join(this.paths.home, LINES_DIR, line)).isDirectory();
+    } catch {
+      return false;
+    }
   }
 
   stop(): void {
@@ -814,6 +1044,11 @@ export interface Registry {
   cloud: CloudLink;
   /** The adapters that come with batolin (4.13); none unless given (runLocalProcess does). */
   builtin: BuiltinAdapters;
+  /**
+   * What the fixed hook entry runs (4.13): by default this Node.js and this package's command
+   * line entry file; null leaves the entry alone.
+   */
+  hookEntry: { node: string; main: string } | null;
   /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
@@ -822,6 +1057,8 @@ export interface Registry {
   cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
+  /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
+  cloudSync: CloudSyncPort;
   /**
    * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
@@ -831,6 +1068,11 @@ export interface Registry {
   outbox: CloudOutbox;
   /** What the relay sends down (5.10 msg.deliver, msg.expired, msg.rejected). */
   inbox: CloudInbox;
+}
+
+/** What rules.pull needs of the cloud's sync (CloudSync). */
+export interface CloudSyncPort {
+  pull(line: string): Promise<void>;
 }
 
 /** Something that happened, for whoever listens. */
@@ -899,6 +1141,11 @@ export function openFileStores(
     onState,
     // 5.0: the lines taken part in on the cloud go by its rules (the cache CloudSync keeps).
     cloud: store.cloudLines,
+    linesInUse: () => [
+      ...store.identities.seatLines(),
+      ...store.identities.sourceLines(),
+      ...(config.view().config?.seats ?? []).map((d) => d.line),
+    ],
   });
   config.connectRules(rules);
   return { config, rules };
@@ -1061,6 +1308,7 @@ export function localParts(
   | "cloudSubs"
   | "remote"
   | "statusReporter"
+  | "cloudSync"
   | "outbox"
   | "inbox"
 > {
@@ -1276,6 +1524,7 @@ export function localParts(
     declaredSeats: ds,
     cloudSubs: subs,
     statusReporter,
+    cloudSync: sync,
     remote,
     outbox,
     inbox,
@@ -1424,6 +1673,30 @@ function remoteSeats(
   });
   const follows = new RemoteFollows({ link: cloud, log: (line) => log.write(line) });
   return remoteOption(seats, follows);
+}
+
+/**
+ * What a whole-line status.follow needs of the seats on other devices (4.14, 5.10): the cache's
+ * names of other devices on a line taken part in, and the remote seats watched within the
+ * internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
+ */
+function wholeLineRemote(
+  store: Store,
+  deviceId: () => string | null,
+  notices: RemoteSeatNotices,
+  follows: RemoteFollows,
+): Pick<NonNullable<StatusOptions["remote"]>, "names" | "watch" | "latest"> {
+  return {
+    names: (line) => {
+      const me = deviceId();
+      if (me === null || !store.cloudLines.isJoined(line)) return null;
+      return (store.cloudLines.get(line)?.names ?? [])
+        .filter((n) => n.device !== me)
+        .map((n) => ({ kind: n.kind, name: n.name, holder: n.holder }));
+    },
+    watch: (line, seat, watcher) => notices.watch(line, seat, watcher),
+    latest: (line, seat) => follows.latest(line, seat),
+  };
 }
 
 /** Status's remote option from the remote seats and their shared follows. */
