@@ -6,7 +6,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { ControlError } from "../src/control/errors.ts";
-import { ControlPlane, type DeviceEvent, type ReleasedName } from "../src/control/plane.ts";
+import {
+  ControlPlane,
+  type DeviceEvent,
+  type ReleasedName,
+  rulesFor,
+} from "../src/control/plane.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
@@ -1260,4 +1265,76 @@ it("migrated: each earlier line gets its own rules_version, its version kept", (
     "each has one",
   );
   assert.equal(new Set(versions).size, versions.length, "each its own");
+});
+
+describe("rules version 3 before the control plane keeps collaborators (4.15, 5.10)", () => {
+  // Fails if a line's rules may name collaborators (grants, open) while the control plane keeps
+  // none: no user they name can be a collaborator now (5.10), so none may pass; or version 3
+  // itself, without them, is refused.
+  it("grants and open refused; version 3 without them taken", (t) => {
+    const r = rig(t);
+    const create = (name: string, rules: object) =>
+      code(() => r.cp.createLine("alice", { name, rules: JSON.stringify(rules) }));
+    assert.equal(create("g", { version: 3, grants: [{ user: "github:1" }] }), "bad_request");
+    assert.equal(
+      create("o", {
+        version: 3,
+        open: [{ from: { match: ["orch"] }, to: { user: "github:1", match: ["x-a"] } }],
+      }),
+      "bad_request",
+    );
+    r.cp.createLine("alice", { name: "three", rules: '{"version": 3, "names": ["dev"]}' });
+    assert.ok(r.cp.snapshot("three"));
+  });
+
+  // Fails if rules whose grants and open are empty, on a line without collaborators, are not
+  // given at the highest version the device reads (devices kept for the owner only); or if
+  // grants or open are ever taken out: rules with them, and every line with collaborators, go
+  // at version 3 as they are, which a device reading only 1 and 2 refuses and keeps its cache
+  // (4.15), rather than judge a collaborator's names by the owner's keys.
+  it("rulesFor: lower versions only when nothing of version 3 is in use", () => {
+    const text = JSON.stringify({
+      version: 3,
+      names: ["dev"],
+      devices: [{ device: "D".repeat(43), match: ["dev"] }],
+      grants: [],
+      open: [],
+    });
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1, 2, 3] }), JSON.parse(text));
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1, 2] }), {
+      version: 2,
+      names: ["dev"],
+      devices: [{ device: "D".repeat(43), match: ["dev"] }],
+    });
+    assert.deepEqual(rulesFor(text, { owner: true, versions: [1] }), {
+      version: 1,
+      names: ["dev"],
+    });
+    assert.deepEqual(rulesFor(text, { owner: false, versions: [1, 2] }), {
+      version: 2,
+      names: ["dev"],
+    });
+    const granted = JSON.stringify({
+      version: 3,
+      names: ["dev"],
+      grants: [{ user: "corp:bob" }],
+      open: [],
+    });
+    const opened = JSON.stringify({
+      version: 3,
+      open: [{ from: { match: ["dev"] }, to: { user: "corp:bob", match: ["b-x"] } }],
+    });
+    for (const versions of [[1], [1, 2], [1, 2, 3]]) {
+      assert.deepEqual(rulesFor(granted, { owner: true, versions }), JSON.parse(granted));
+      assert.deepEqual(rulesFor(opened, { owner: false, versions }), JSON.parse(opened));
+    }
+    // A line with collaborators: version 3 whatever the text says, nothing taken out.
+    const plain = JSON.stringify({ version: 1, names: ["dev"] });
+    for (const versions of [[1], [1, 2]]) {
+      assert.deepEqual(rulesFor(plain, { owner: true, versions, shared: true }), {
+        version: 3,
+        names: ["dev"],
+      });
+    }
+  });
 });
