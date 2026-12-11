@@ -5,10 +5,13 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { collaboratorsOf } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
 import { MAX_FORM_BYTES, readForm, sameOrigin, send, shown } from "../web/http.ts";
 import { loggedIn, type Pages, page } from "../web/pages.ts";
 import {
+  INVITE_DEFAULT_S,
+  INVITE_MAX_S,
   JOIN_KEY_DEFAULT_S,
   JOIN_KEY_MAX_S,
   type ProposalRequest,
@@ -54,6 +57,19 @@ export class StartPages {
       "/lines/new": (f) => ({
         kind: "line.create",
         params: { name: one(f, "name").trim(), rules: one(f, "rules") },
+      }),
+      "/invites/new": (f) => ({
+        kind: "invite.create",
+        params: {
+          line: one(f, "line"),
+          prefix: one(f, "prefix").trim(),
+          bind: this.bindOf(one(f, "bind").trim()),
+          expires_in: Number(one(f, "expires_in")),
+        },
+      }),
+      "/invites/revoke": (f) => ({
+        kind: "invite.revoke",
+        params: { line: one(f, "line"), invite_id: one(f, "invite_id") },
       }),
       "/join-keys/new": (f) => {
         const name = one(f, "device_name").trim();
@@ -115,6 +131,83 @@ export class StartPages {
     return true;
   }
 
+  /**
+   * Who to bind an invitation to (5.10 invite.create): nothing, a stable identifier as it is,
+   * or the verified email of exactly one user who has logged in here, made into theirs (the
+   * confirmation page shows it, to be checked).
+   */
+  private bindOf(given: string): string | null {
+    if (given === "") return null;
+    if (!given.includes("@")) return given;
+    const rows = this.o.db
+      .prepare(
+        "SELECT provider, subject FROM user_identities WHERE email = ? AND email_verified = 1",
+      )
+      .all(given) as { provider: string; subject: string }[];
+    if (rows.length !== 1) {
+      throw new ControlError(
+        "bad_request",
+        rows.length === 0
+          ? "no one who has logged in here has this verified email: give their identifier"
+          : "more than one account has this email: give their identifier",
+      );
+    }
+    const r = rows[0] as { provider: string; subject: string };
+    return `${r.provider}:${r.subject}`;
+  }
+
+  /** The owner's lines: their collaborators and open invitations, and inviting (6.1). */
+  private collaboration(owned: readonly string[]): string {
+    if (owned.length === 0) return "";
+    const db = this.o.db;
+    const now = Date.now();
+    const sections = owned.map((line) => {
+      const people = collaboratorsOf(db, line)
+        .map((c) => {
+          const email = db
+            .prepare("SELECT email FROM user_identities WHERE user_id = ? AND email_verified = 1")
+            .get(c.userId) as { email: string | null } | undefined;
+          return `<li>${c.name === null ? "" : `“${shown(c.name)}” `}<code>${shown(c.user)}</code>${
+            email?.email ? ` ${shown(email.email)}` : ""
+          } · prefix <code>${shown(c.prefix)}</code></li>`;
+        })
+        .join("");
+      const invites = (
+        db
+          .prepare(
+            "SELECT id, prefix, bind, expires FROM invites WHERE line = ? AND state = 'open' AND expires > ? ORDER BY created",
+          )
+          .all(line, now) as { id: string; prefix: string; bind: string | null; expires: number }[]
+      )
+        .map(
+          (i) =>
+            `<li>prefix <code>${shown(i.prefix)}</code> · ${i.bind === null ? "anyone with the link" : `for <code>${shown(i.bind)}</code>`} · until ${new Date(i.expires).toISOString()}` +
+            `<form method="post" action="/invites/revoke"><input type="hidden" name="line" value="${shown(line)}">` +
+            `<input type="hidden" name="invite_id" value="${shown(i.id)}"><button type="submit">Propose revoking it</button></form></li>`,
+        )
+        .join("");
+      return (
+        `<h3><code>${shown(line)}</code></h3>` +
+        `<p>Collaborators:</p>${people === "" ? "<p>(none)</p>" : `<ul>${people}</ul>`}` +
+        `<p>Open invitations:</p>${invites === "" ? "<p>(none)</p>" : `<ul>${invites}</ul>`}`
+      );
+    });
+    const lines = owned.map((l) => `<option value="${shown(l)}">${shown(l)}</option>`).join("");
+    const choices = INVITE_CHOICES.map(
+      ([s, label]) =>
+        `<option value="${s}"${s === INVITE_DEFAULT_S ? " selected" : ""}>${label}</option>`,
+    ).join("");
+    return (
+      `<h2>Your lines' collaborators</h2>${sections.join("")}` +
+      `<h2>Invite a collaborator</h2><form method="post" action="/invites/new">` +
+      `<label>Line <select name="line">${lines}</select></label>` +
+      `<label>Name prefix for them <input name="prefix" required></label>` +
+      `<label>Bound to (their identifier, or the verified email they log in with; empty: anyone with the link) <input name="bind"></label>` +
+      `<label>Valid for <select name="expires_in">${choices}</select></label>` +
+      `<button type="submit">Propose an invitation</button></form>`
+    );
+  }
+
   private devices(req: IncomingMessage, res: ServerResponse): void {
     const v = this.o.pages.visitor(req);
     if (v.kind === "anonymous") {
@@ -137,13 +230,22 @@ export class StartPages {
         name: string;
       }[]
     ).map((l) => l.name);
+    // A device takes part in its user's lines and the lines they collaborate on (6.1).
+    const joinable = [
+      ...owned,
+      ...(
+        db.prepare("SELECT line FROM collaborators WHERE user_id = ? ORDER BY line").all(user) as {
+          line: string;
+        }[]
+      ).map((r) => r.line),
+    ];
     const linesOf = db.prepare("SELECT line FROM device_lines WHERE device = ? ORDER BY line");
     const rows = devices
       .map((d) => {
         const head = `<h3>“${shown(d.name)}”</h3><p><code>${shown(d.id)}</code> · registered ${shown(d.created)}</p>`;
         if (d.revoked_at !== null) return `<li>${head}<p>Revoked ${shown(d.revoked_at)}.</p></li>`;
         const now = new Set((linesOf.all(d.id) as { line: string }[]).map((l) => l.line));
-        const boxes = owned
+        const boxes = joinable
           .map(
             (l) =>
               `<label><input type="checkbox" name="lines" value="${shown(l)}"${now.has(l) ? " checked" : ""}> ${shown(l)}</label> `,
@@ -174,6 +276,7 @@ export class StartPages {
           `<label>Name <input name="name" required></label>` +
           `<label>First rules <textarea name="rules" rows="8" cols="60">{"version": 1}</textarea></label>` +
           `<button type="submit">Propose this line</button></form>` +
+          this.collaboration(owned) +
           `<h2>A join key for an unattended device</h2><form method="post" action="/join-keys/new">` +
           `<label>Bound to the device name (optional) <input name="device_name"></label>` +
           `<label>Valid for <select name="expires_in">${choices}</select></label>` +
@@ -187,6 +290,13 @@ export class StartPages {
 const notAdmittedText = "<p>This account is not on this deployment's admission list.</p>";
 
 /** A form's single value for `name` ("" when absent); a value given twice is refused. */
+/** The invitations' lifetimes offered, in seconds. */
+const INVITE_CHOICES: [number, string][] = [
+  [24 * 3600, "1 day"],
+  [INVITE_DEFAULT_S, "7 days"],
+  [INVITE_MAX_S, "30 days"],
+];
+
 function one(f: Form, name: string): string {
   const values = f.getAll(name);
   if (values.length > 1) throw new ControlError("bad_request", `${name} is given more than once`);
