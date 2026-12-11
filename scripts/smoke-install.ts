@@ -195,9 +195,25 @@ function run(root: string): void {
     const command = (
       JSON.parse(print.stdout) as { hooks: { Stop: { hooks: { command: string }[] }[] } }
     ).hooks.Stop[0]?.hooks[0]?.command;
+    // The hooks run the data directory's fixed entry, which the local process (started above)
+    // pointed at the installed package: running it is running the installed batolin.
     check(
-      command?.includes(`${realpathSync(join(prefix, "bin"))}/batolin hook claude-code Stop`),
-      `hook print names the installed entry: ${command}`,
+      command === `'${data}/bin/batolin' hook claude-code Stop`,
+      `hook print names the data directory's entry: ${command}`,
+    );
+    const entry = spawnSync(join(data, "bin", "batolin"), ["--version"], {
+      cwd: tmp,
+      env,
+      encoding: "utf8",
+    });
+    check(
+      entry.status === 0 && /^batolin \S+\n$/.test(entry.stdout),
+      "the data directory's entry runs the installed batolin (--version)",
+      entry,
+    );
+    check(
+      readFileSync(join(data, "bin", "batolin"), "utf8").includes(realpathSync(prefix)),
+      "the entry points into the installed package",
     );
     const hookInstall = batolin(["hook", "install", "--config-dir", claude, "--yes"]);
     check(

@@ -459,7 +459,10 @@ describe("batolin doctor: the onboarding hints", () => {
     });
     const code = await doctor.run(c.ctx, { values: {}, positionals: [] });
     assert.equal(code, EXIT.ok, "warnings only");
-    const kinds = ((c.out[0]?.["warnings"] ?? []) as { kind: string }[]).map((w) => w.kind);
+    // The fixed hook entry (none in this data directory) is hook-entry.test.ts's.
+    const kinds = ((c.out[0]?.["warnings"] ?? []) as { kind: string }[])
+      .map((w) => w.kind)
+      .filter((k) => k !== "hook_entry");
     assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
   });
 });

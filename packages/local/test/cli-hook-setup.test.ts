@@ -17,15 +17,14 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
-import { HOOK_EVENTS, hookSettings } from "../src/adapters/claude-code/launch.ts";
+import { HOOK_EVENTS } from "../src/adapters/claude-code/launch.ts";
+import { entryHookSettings } from "../src/adapters/claude-code/user-settings.ts";
 import { EXIT } from "../src/cli/command.ts";
-import { hookSetupTestHooks, inNodeVersionDir } from "../src/cli/commands/hook-setup.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { resolveHome } from "../src/home.ts";
+import { CLI_ENTRY, hookEntryPath, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
@@ -71,7 +70,11 @@ async function serve(t: TestContext, config?: (home: string) => Record<string, u
   if (config !== undefined) {
     writeFileSync(join(sb.home, "config.json"), JSON.stringify(config(home)), { mode: 0o600 });
   }
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  // This test's local process writes the fixed hook entry, as a real one does (4.13).
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    hookEntry: { node: process.execPath, main: CLI_ENTRY },
+  }));
   await local.start(identity(sb.home));
   const dir = join(home, ".claude");
   mkdirSync(dir);
@@ -81,7 +84,7 @@ async function serve(t: TestContext, config?: (home: string) => Record<string, u
     HOME: home,
     PATH: `${join(home, ".local", "bin")}:/usr/bin:/bin`,
   };
-  const wanted = hookSettings(hookCommand([bin]), undefined, { BATOLIN_HOME: sb.home });
+  const wanted = entryHookSettings(sb.home);
   return { sb, home, dir, bin, file: join(dir, "settings.json"), env, wanted };
 }
 
@@ -89,11 +92,11 @@ const backups = (dir: string) =>
   readdirSync(dir).filter((n) => n.startsWith("settings.json.batolin-backup-"));
 
 describe("batolin hook print", () => {
-  // Fails if the printed settings are not the instances' hooks (hookSettings) with the batolin
-  // entry on PATH by its absolute path, after BATOLIN_HOME (this data directory is not the
-  // default one), rather than a Node.js and a checkout's file; --json is not the same object;
-  // or another host is not a usage error.
-  it("the entry on PATH, with BATOLIN_HOME; another host: usage", async (t) => {
+  // Fails if the printed hooks do not run the data directory's fixed entry, in single quotes, with
+  // nothing else before it (no PATH entry, no Node.js path, no BATOLIN_HOME: the entry sets it);
+  // the entry the local process wrote is not there; --json is not the same object; or another
+  // host is not a usage error.
+  it("the data directory's fixed entry; another host: usage", async (t) => {
     const s = await serve(t);
     const env = s.env;
     const r = await run(["hook", "print"], env);
@@ -103,9 +106,11 @@ describe("batolin hook print", () => {
       (event) => JSON.parse(r.stdout).hooks[event][0].hooks[0].command as string,
     );
     for (const [i, event] of HOOK_EVENTS.entries()) {
-      assert.equal(commands[i], `BATOLIN_HOME=${s.sb.home} ${s.bin} hook claude-code ${event}`);
+      assert.equal(commands[i], `'${s.sb.home}/bin/batolin' hook claude-code ${event}`);
     }
     assert.ok(!r.stdout.includes(process.execPath), "no Node.js path");
+    assert.equal(r.stderr, "", "the local process wrote the entry: no warning");
+    assert.ok(readHookEntry(s.sb.home), "the entry is there");
     const json = await run(["hook", "print", "--host", "claude-code", "--json"], env);
     assert.deepEqual(JSON.parse(json.stdout), { hooks: s.wanted });
     assert.equal((await run(["hook", "print", "--host", "other"], env)).code, EXIT.usage);
@@ -202,7 +207,11 @@ describe("batolin hook install", () => {
   // result is not "replaced".
   it("batolin's hooks of another installation: replaced in place; a missing event added", async (t) => {
     const s = await serve(t);
-    const old = (event: string) => `/old/node /old/cli/main.js hook claude-code ${event}`;
+    // Written the older ways for this data directory (BATOLIN_HOME it): ours, so replaced.
+    const old = (event: string) =>
+      event === "SessionStart"
+        ? `BATOLIN_HOME=${s.sb.home} /old/node /old/cli/main.js hook claude-code ${event}`
+        : `BATOLIN_HOME=${s.sb.home} /old/bin/batolin hook claude-code ${event}`;
     const want = (event: string) => s.wanted[event]?.[0]?.hooks[0];
     writeFileSync(
       s.file,
@@ -226,7 +235,8 @@ describe("batolin hook install", () => {
     );
     const r = await run(["hook", "install", "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.match(r.stdout, /replace SessionStart: \/old\/node/);
+    assert.match(r.stdout, /replace SessionStart: BATOLIN_HOME=\S+ \/old\/node/);
+    assert.match(r.stdout, /replace UserPromptSubmit: BATOLIN_HOME=\S+ \/old\/bin\/batolin/);
     assert.match(r.stdout, /add StopFailure: /);
     assert.match(r.stdout, new RegExp(`${s.file}: replaced: `));
     const after = JSON.parse(readFileSync(s.file, "utf8"));
@@ -549,53 +559,14 @@ describe("batolin hook install: while asking", () => {
 });
 
 describe("the hook's program", () => {
-  // Fails if, with no batolin on PATH, print or install gives hooks bound to this Node.js
-  // instead of refusing with what to do (exit 1), or install writes anything.
-  it("no batolin on PATH: print and install refuse", async (t) => {
+  // Fails if a data directory path needing quotes is not single-quoted as POSIX sh takes it (a
+  // quote as '\''), or anything but the entry is in the command.
+  it("the entry quoted as sh needs", async (t) => {
     const s = await serve(t);
-    const env = { ...s.env, PATH: "/usr/bin:/bin" };
-    const p = await run(["hook", "print"], env);
-    assert.equal(p.code, EXIT.error);
-    assert.equal(p.stdout, "");
-    assert.match(
-      p.stderr,
-      /not_found: there is no batolin on PATH: install it with npm install --global @fluxvita\/batolin@next \(or, from a checkout, pnpm install && pnpm cli:install\)/,
-    );
-    const i = await run(["hook", "install", "--yes"], env);
-    assert.equal(i.code, EXIT.error);
-    assert.match(i.stderr, /there is no batolin on PATH: install it with npm install --global/);
-    assert.equal(existsSync(s.file), false);
-  });
-
-  // Fails if the entry found on PATH is not the first runnable one there, or a link there is
-  // followed to its target (the entry is what PATH names, whatever it points at today).
-  it("the first entry on PATH, a link not followed", async (t) => {
-    const s = await serve(t);
-    const first = join(s.home, "first");
-    mkdirSync(first);
-    symlinkSync(s.bin, join(first, "batolin"));
-    // Before it, a batolin that cannot be run: passed over.
-    const notRunnable = join(s.home, "not-runnable");
-    mkdirSync(notRunnable);
-    writeFileSync(join(notRunnable, "batolin"), "#!/bin/sh\n", { mode: 0o644 });
-    const r = await run(["hook", "print"], {
-      ...s.env,
-      PATH: `${notRunnable}:${first}:${s.env["PATH"]}`,
-    });
-    assert.equal(r.code, EXIT.ok, r.stderr);
-    assert.ok(r.stdout.includes(` ${join(first, "batolin")} hook claude-code`));
-  });
-
-  // Fails if BATOLIN_HOME is put in the command for the default data directory, or a value
-  // needing quotes is not quoted as sh takes an assignment.
-  it("BATOLIN_HOME: only for another data directory, quoted as sh needs", async (t) => {
-    const s = await serve(t);
-    const plain = await run(["hook", "print"], { ...s.env, BATOLIN_HOME: resolveHome({}) });
-    assert.equal(plain.code, EXIT.ok, plain.stderr);
-    assert.ok(!plain.stdout.includes("BATOLIN_HOME"));
     const odd = await run(["hook", "print", "--json"], { ...s.env, BATOLIN_HOME: "/tmp/a b's" });
     const command = JSON.parse(odd.stdout).hooks.Stop[0].hooks[0].command as string;
-    assert.equal(command, `BATOLIN_HOME='/tmp/a b'\\''s' ${s.bin} hook claude-code Stop`);
+    assert.equal(command, `'/tmp/a b'\\''s/bin/batolin' hook claude-code Stop`);
+    assert.match(odd.stderr, /no hook entry .* yet, so these hooks cannot run: run batolin start/);
   });
 
   // Fails if hook install without HOME (and no --config-dir) falls back to the process's home
@@ -613,80 +584,135 @@ describe("the hook's program", () => {
   });
 });
 
-describe("the entry's directory (4.13 as of !286)", () => {
-  // Fails if an entry inside the installation of the running Node.js version (fnm, nvm) is not
-  // told apart from one that stays when Node.js changes (Homebrew's bin, /usr/local/bin), or a
-  // directory that only starts with the same characters counts as inside.
-  it("inNodeVersionDir: fnm and nvm yes; Homebrew and /usr/local no", () => {
-    const fnm = "/home/a/.local/share/fnm/node-versions/v26.1.0/installation";
-    assert.equal(inNodeVersionDir(`${fnm}/bin`, `${fnm}/bin/node`, "26.1.0"), true);
-    const nvm = "/home/a/.nvm/versions/node/v26.1.0";
-    assert.equal(inNodeVersionDir(`${nvm}/bin`, `${nvm}/bin/node`, "26.1.0"), true);
-    assert.equal(
-      inNodeVersionDir("/opt/homebrew/bin", "/opt/homebrew/Cellar/node/26.1.0/bin/node", "26.1.0"),
-      false,
-      "Homebrew: the packages' commands are not in the Cellar",
-    );
-    assert.equal(
-      inNodeVersionDir("/usr/local/bin", "/usr/local/bin/node", "26.1.0"),
-      false,
-      "a system Node.js: no version in its root",
-    );
-    assert.equal(
-      inNodeVersionDir("/x/v26.1.0-old/bin", "/x/v26.1.0/bin/node", "26.1.0"),
-      false,
-      "a sibling whose name starts the same",
-    );
-    assert.equal(inNodeVersionDir("/home/a/.local/bin", `${fnm}/bin/node`, "26.1.0"), false);
-  });
+/** A data directory with no local process running: never started by these commands. */
+function idle(t: TestContext, config?: (home: string) => Record<string, unknown>) {
+  const sb = new Sandbox(t);
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hookhome-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  if (config !== undefined) {
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify(config(home)), { mode: 0o600 });
+  }
+  const dir = join(home, ".claude");
+  mkdirSync(dir);
+  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+  return { sb, home, dir, file: join(dir, "settings.json"), env };
+}
 
-  // Fails if a PATH directory that is a link (a version manager's directory of one shell) is
-  // written as it is instead of its real path, while the entry file itself stays unresolved.
-  it("a linked PATH directory: its real path; the file not followed", async (t) => {
-    const s = await serve(t);
-    const real = join(s.home, "real-bin");
-    mkdirSync(real);
-    symlinkSync(s.bin, join(real, "batolin"));
-    const shell = join(s.home, "shell-1234");
-    mkdirSync(shell);
-    symlinkSync(real, join(shell, "bin"));
-    const r = await run(["hook", "print", "--json"], {
+describe("without a local process: hook install and uninstall do not start one", () => {
+  // Fails if hook install starts the local process (the data directory gets its socket), or with
+  // none running does not judge the caller by the session variables in its environment (a
+  // session: not_allowed, with how to get round it), or does not fall back to the command's own
+  // directory with a warning that the local process is not running.
+  it("install: the caller by its environment; only its own directory", async (t) => {
+    const s = idle(t, (home) => configWith({ scan: [{ CLAUDE_CONFIG_DIR: join(home, "w") }] }));
+    mkdirSync(join(s.home, "w"));
+    const session = await run(["hook", "install", "--yes"], {
       ...s.env,
-      PATH: `${join(shell, "bin")}:/usr/bin:/bin`,
+      CLAUDE_CODE_SESSION_ID: "a-session",
     });
+    assert.equal(session.code, EXIT.error);
+    assert.match(
+      session.stderr,
+      /not_allowed: hook install is for operators.*CLAUDE_CODE_SESSION_ID.*clear them/s,
+    );
+    assert.equal(existsSync(s.file), false);
+    const r = await run(["hook", "install", "--yes", "--json"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    const command = JSON.parse(r.stdout).hooks.Stop[0].hooks[0].command as string;
-    assert.ok(command.includes(` ${join(real, "batolin")} hook claude-code Stop`), command);
-    assert.ok(!command.includes("shell-1234"));
+    assert.match(r.stderr, /the local process is not running.*only this command's own/s);
+    assert.match(r.stderr, /no hook entry/, "the entry is not written without a local process");
+    assert.deepEqual(
+      JSON.parse(r.stdout).map((i: { config_dir: string }) => i.config_dir),
+      [s.dir],
+    );
+    assert.equal(existsSync(join(s.home, "w", "settings.json")), false);
+    assert.equal(existsSync(s.sb.paths.socket), false, "no local process was started");
   });
 
-  // Fails if hooks running an entry inside the running Node.js version's installation are given
-  // without the hint (print: on standard error, the settings unchanged on standard output;
-  // install: on standard error too), or the hint is given for an entry outside it.
-  it("an entry inside this Node.js version: written, with the hint", async (t) => {
-    const s = await serve(t);
-    const root = join(s.home, "node-versions", "v26.1.0", "installation");
-    const inside = entry(join(root, "bin"));
-    t.after(() => {
-      hookSetupTestHooks.node = null;
-    });
-    hookSetupTestHooks.node = { path: join(root, "bin", "node"), version: "26.1.0" };
-    const env = { ...s.env, PATH: `${join(root, "bin")}:/usr/bin:/bin` };
-    const p = await run(["hook", "print", "--json"], env);
-    assert.equal(p.code, EXIT.ok, p.stderr);
-    assert.match(p.stderr, /warning: .* is inside the installation of Node\.js 26\.1\.0/);
-    assert.ok(JSON.parse(p.stdout).hooks.Stop[0].hooks[0].command.includes(inside));
-    const i = await run(["hook", "install", "--yes", "--json"], env);
-    assert.equal(i.code, EXIT.ok, i.stderr);
-    assert.equal(items(i.stdout)[0]?.result, "added");
-    assert.match(i.stderr, /warning: .*stop working when that version goes/);
-    assert.match(
-      i.stderr,
-      /install batolin again and run batolin hook install again/,
-      "what an npm user does",
+  // Fails if hook uninstall takes out anything but this data directory's hooks (the fixed entry,
+  // and the older forms with BATOLIN_HOME this data directory), leaves an event or a group it
+  // emptied, touches another data directory's hooks or the person's own, does not read the
+  // accounts from config.json itself (no local process), keeps no backup, or starts the local
+  // process.
+  it("uninstall: only this data directory's hooks, from config.json's accounts too", async (t) => {
+    const s = idle(t, (home) => configWith({ scan: [{ CLAUDE_CONFIG_DIR: join(home, "w") }] }));
+    const work = join(s.home, "w");
+    mkdirSync(work);
+    const ours = entryHookSettings(s.sb.home);
+    const other = join(s.home, "other-data");
+    const theirs = (event: string) => `'${other}/bin/batolin' hook claude-code ${event}`;
+    const before = {
+      model: "opus",
+      hooks: {
+        SessionStart: ours["SessionStart"],
+        UserPromptSubmit: [
+          {
+            hooks: [
+              { type: "command", command: "mine", timeout: 5 },
+              ...(ours["UserPromptSubmit"]?.[0]?.hooks ?? []),
+            ],
+          },
+        ],
+        Stop: [
+          {
+            hooks: [
+              {
+                type: "command",
+                command: `BATOLIN_HOME=${s.sb.home} /old/bin/batolin hook claude-code Stop`,
+                timeout: 10,
+              },
+            ],
+          },
+          { hooks: [{ type: "command", command: theirs("Stop"), timeout: 10 }] },
+        ],
+      },
+    };
+    writeFileSync(s.file, JSON.stringify(before));
+    writeFileSync(join(work, "settings.json"), JSON.stringify({ hooks: ours }));
+    const r = await run(["hook", "uninstall", "--yes", "--json"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const items = JSON.parse(r.stdout) as { config_dir: string; result: string; backup: string }[];
+    assert.deepEqual(
+      items.map((i) => [i.config_dir, i.result]),
+      [
+        [s.dir, "removed"],
+        [work, "removed"],
+      ],
     );
-    // The usual entry, outside it: no hint.
-    const quiet = await run(["hook", "print"], s.env);
-    assert.equal(quiet.stderr, "");
+    assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), {
+      model: "opus",
+      hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: "command", command: "mine", timeout: 5 }] }],
+        Stop: [{ hooks: [{ type: "command", command: theirs("Stop"), timeout: 10 }] }],
+      },
+    });
+    assert.deepEqual(JSON.parse(readFileSync(join(work, "settings.json"), "utf8")), { hooks: {} });
+    assert.equal(
+      readFileSync(items[0]?.backup as string, "utf8"),
+      JSON.stringify(before),
+      "the file as it was, kept",
+    );
+    const again = await run(["hook", "uninstall", "--yes", "--json"], s.env);
+    assert.deepEqual(
+      JSON.parse(again.stdout).map((i: { result: string }) => i.result),
+      ["unchanged", "unchanged"],
+    );
+    assert.equal(existsSync(s.sb.paths.socket), false, "no local process was started");
+  });
+});
+
+describe("the fixed entry the local process writes (4.13)", () => {
+  // Fails if a local process does not point the entry at the Node.js and the command line entry
+  // file running it (directories as real paths), with BATOLIN_HOME its data directory.
+  it("written at start: this Node.js, this command line", async (t) => {
+    const s = await serve(t);
+    const target = readHookEntry(s.sb.home);
+    assert.ok(target);
+    assert.equal(
+      target.node,
+      join(realpathSync(dirname(process.execPath)), basename(process.execPath)),
+    );
+    assert.match(target.main, /[\\/]cli[\\/]main\.[jt]s$/);
+    const text = readFileSync(hookEntryPath(s.sb.home), "utf8");
+    assert.ok(text.includes(`BATOLIN_HOME='${s.sb.home}'`));
   });
 });

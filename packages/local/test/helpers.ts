@@ -252,7 +252,12 @@ export function inProcess(
   extra: Partial<Registry> = {},
 ): LocalProcess {
   const cwd = ORIGINAL_CWD;
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), extra);
+  // The fixed hook entry is left alone unless a test asks for it: whether this machine's Node.js
+  // passes its ownership check (4.13) is not the test's to depend on.
+  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), {
+    hookEntry: null,
+    ...extra,
+  });
   t.after(() => {
     local.stop();
     process.chdir(cwd);
@@ -269,7 +274,13 @@ export function inProcessWithStore(
   const cwd = ORIGINAL_CWD;
   const store = Store.open(sb.paths.store);
   const parts = typeof extra === "function" ? extra(store) : extra;
-  const local = new LocalProcess(sb.paths, new LocalLog(sb.paths.log), parts, store);
+  // As inProcess: the fixed hook entry only when a test asks for it.
+  const local = new LocalProcess(
+    sb.paths,
+    new LocalLog(sb.paths.log),
+    { hookEntry: null, ...parts },
+    store,
+  );
   t.after(() => {
     local.stop();
     process.chdir(cwd);

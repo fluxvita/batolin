@@ -20,13 +20,14 @@ import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import { isDisabled, resolveEndpoint } from "../../home.ts";
+import { hookEntryProblems } from "../../hook-entry.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
-import { type ConfiguredAccounts, hookDirs } from "./hook-setup.ts";
+import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
 import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -53,8 +54,8 @@ interface Warning {
     | "remote_follow_limit"
     | "turn_unavailable"
     | "hook_missing"
-    | "hook_broken"
-    | "hook_node_bound"
+    | "hook_older"
+    | "hook_entry"
     | "no_hook"
     | "host_untrusted"
     | "version_differs"
@@ -415,10 +416,16 @@ export const doctor: Command = {
     // The hooks in the person's Claude Code settings (4.13): in each directory hook install
     // writes by default, there and runnable. Directories that are not there are not reported.
     const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
+    const own = hookOwner(ctx);
     for (const dir of hookDirs(ctx, accounts).dirs) {
-      for (const w of hookChecks(dir, ctx.env["PATH"] ?? "")) {
+      for (const w of hookChecks(dir, own)) {
         warnings.push({ ...w, host: "claude-code" });
       }
+    }
+    // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
+    // temporary place, this command line's version, paths that pass the ownership check.
+    for (const message of hookEntryProblems(own.home)) {
+      warnings.push({ kind: "hook_entry", host: "claude-code", message });
     }
 
     // Each line's state objects (each line asked as that line): the seat checks (4.11), and on

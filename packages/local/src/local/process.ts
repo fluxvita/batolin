@@ -25,6 +25,7 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
+import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
@@ -130,6 +131,8 @@ export class LocalProcess {
   private isStopped = false;
   /** The adapters that come with batolin, started and stopped with this process (4.13). */
   private readonly builtin: BuiltinAdapters | null;
+  /** What the fixed hook entry is pointed at when this process starts (4.13). */
+  private readonly hookEntry: { node: string; main: string } | null;
   /** The socket this process bound: only that one is removed when it stops. */
   private socketIdentity: { dev: bigint; ino: bigint } | null = null;
 
@@ -170,6 +173,8 @@ export class LocalProcess {
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
     this.builtin = extra.builtin ?? null;
+    this.hookEntry =
+      extra.hookEntry === undefined ? { node: process.execPath, main: CLI_ENTRY } : extra.hookEntry;
     this.stopped = new Promise((resolve) => {
       this.resolveStopped = resolve;
     });
@@ -793,12 +798,47 @@ export class LocalProcess {
     }
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    this.pointHookEntry();
     this.launcher?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
+  }
+
+  /**
+   * The fixed hook entry pointed at this process's Node.js and entry file (4.13). A target whose
+   * paths fail the ownership check is recorded (degraded hook_entry_unsafe); a failure to write
+   * is logged and does not stop the local process.
+   */
+  private pointHookEntry(): void {
+    if (this.hookEntry === null) return;
+    try {
+      const done = writeHookEntry(this.paths.home, this.hookEntry);
+      if (done.written) this.log.write(`hook entry points at ${this.hookEntry.main}`);
+      if (done.unsafe !== null) {
+        this.log.write(
+          `hook entry: ${done.unsafe}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
+        );
+        this.store?.appendEvent({
+          ts: new Date().toISOString(),
+          type: "degraded",
+          reason: "hook_entry_unsafe",
+          file: "bin/batolin",
+        });
+      }
+    } catch (error) {
+      // Not written (the entry a link or hard-linked, bin/ not ours): recorded, and doctor
+      // says what to do.
+      this.log.write(`hook entry not written: ${(error as Error).message}`);
+      this.store?.appendEvent({
+        ts: new Date().toISOString(),
+        type: "degraded",
+        reason: "hook_entry_unsafe",
+        file: "bin/batolin",
+      });
+    }
   }
 
   /**
@@ -992,6 +1032,11 @@ export interface Registry {
   cloud: CloudLink;
   /** The adapters that come with batolin (4.13); none unless given (runLocalProcess does). */
   builtin: BuiltinAdapters;
+  /**
+   * What the fixed hook entry runs (4.13): by default this Node.js and this package's command
+   * line entry file; null leaves the entry alone.
+   */
+  hookEntry: { node: string; main: string } | null;
   /** Names on the lines taken part in on the cloud (5.0); made from `cloud` when not given. */
   cloudNames: CloudNames;
   /** Declared seats on lines on the cloud: not_registered until registered (5.0, step 3). */
