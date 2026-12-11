@@ -61,7 +61,7 @@ The package also installs `btl`, a short name for `batolin`: `btl status` is `ba
 
 Installing starts nothing. batolin's local process (its background process for your user) starts the first time a `batolin` command needs it, such as `batolin doctor`; after it stops, or after the computer restarts, the next such command starts it again.
 
-Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin hook install` again.
+Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `batolin local stop`. The hooks need no reinstalling: they run the data directory's own entry (`~/.batolin/bin/batolin`), which the local process points at the batolin running it each time it starts.
 
 **Upgrade:**
 
@@ -73,11 +73,12 @@ batolin local stop        # the running local process keeps its old code until s
 **Uninstall:**
 
 ```sh
+batolin hook uninstall    # takes batolin's hooks out of Claude Code's settings.json, asking first
 batolin local stop
 npm uninstall --global @fluxvita/batolin
 ```
 
-Your data directory (`~/.batolin`) is left as it is, and so are the hooks `batolin hook install` added to Claude Code's `settings.json`: remove those by hand (the install kept a backup of the file).
+Your data directory (`~/.batolin`) is left as it is.
 
 ## Documents
 

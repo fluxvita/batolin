@@ -1,0 +1,263 @@
+// The fixed hook entry `<data directory>/bin/batolin` (4.13): a short shell script batolin writes
+// that sets BATOLIN_HOME to its data directory and runs one particular Node.js and batolin's
+// entry file by their absolute paths. The hooks in a person's settings run it, so they need no
+// reinstalling when Node.js changes or batolin is upgraded: the local process points it at the
+// Node.js and entry file running itself every time it starts (and `batolin start` before it
+// restarts an older local process).
+//
+// Before pointing it somewhere, the two files and every directory above them are checked: owned
+// by this user or root, not writable by group or other. When that does not hold, an entry that is
+// there is left as it is, and a first one is written anyway (or the hooks could not run at all);
+// either way it is recorded (degraded hook_entry_unsafe). The check is a guardrail: within one
+// operating-system user whoever can write those paths can change other things too (8.1 premise
+// 1); it keeps out paths other users can write.
+
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkOwnDir, openOwnFile, readOwnFile } from "./files.ts";
+import { VERSION } from "./version.ts";
+
+/** The command line's entry file next to this module: main.ts from source, main.js when built. */
+export const CLI_ENTRY = fileURLToPath(
+  new URL(`./cli/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
+);
+
+/** Where the fixed entry of data directory `home` is. */
+export function hookEntryPath(home: string): string {
+  return join(home, "bin", "batolin");
+}
+
+/** One argument for a POSIX shell, always in single quotes (a quote as `'\''`). */
+export function singleQuote(arg: string): string {
+  return `'${arg.replaceAll("'", `'\\''`)}'`;
+}
+
+const MARKER = "# batolin hook entry: written by batolin's local process (4.13); do not edit";
+
+/** The entry's text: BATOLIN_HOME set to `home`, then `node main "$@"`. */
+export function hookEntryScript(home: string, target: { node: string; main: string }): string {
+  return [
+    "#!/bin/sh",
+    MARKER,
+    `BATOLIN_HOME=${singleQuote(home)}`,
+    "export BATOLIN_HOME",
+    `exec ${singleQuote(target.node)} ${singleQuote(target.main)} "$@"`,
+    "",
+  ].join("\n");
+}
+
+/** A path with its directory resolved to its real path and its file name kept (4.13). */
+export function realDirPath(path: string): string {
+  return join(realpathSync(dirname(path)), basename(path));
+}
+
+/**
+ * The first path, of `file` and every directory above it, not owned by `euid` or root or
+ * writable by group or other, with why; null when all hold. A file that is not there fails.
+ */
+export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): string | null {
+  let path = file;
+  for (;;) {
+    let st: ReturnType<typeof statSync>;
+    try {
+      st = statSync(path);
+    } catch {
+      return `${path} is not there`;
+    }
+    if (st.uid !== euid && st.uid !== 0) return `${path} is owned by uid ${st.uid}`;
+    if ((st.mode & 0o022) !== 0) {
+      return `${path} is writable by group or other (mode ${(st.mode & 0o777).toString(8)})`;
+    }
+    const up = dirname(path);
+    if (up === path) return null;
+    path = up;
+  }
+}
+
+/** Whether `path` is a fixed hook entry (of any data directory): batolin's marker is in it. */
+export function isHookEntryFile(path: string): boolean {
+  try {
+    return readFileSync(path, "utf8").split("\n").includes(MARKER);
+  } catch {
+    return false;
+  }
+}
+
+/** What the entry runs, read back from it; null when it is not there or not batolin's. */
+export function readHookEntry(home: string): { node: string; main: string } | null {
+  let text: string | null;
+  try {
+    text = readOwnFile(hookEntryPath(home));
+  } catch {
+    return null;
+  }
+  if (text === null || !text.includes(MARKER)) return null;
+  const exec = text.split("\n").find((l) => l.startsWith("exec "));
+  const m =
+    exec === undefined ? null : /^exec '((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' "\$@"$/.exec(exec);
+  if (m === null) return null;
+  const un = (s: string) => s.replaceAll(`'\\''`, "'");
+  return { node: un(m[1] as string), main: un(m[2] as string) };
+}
+
+export interface EntryWritten {
+  /** The entry was written now (it was not there, or pointed elsewhere). */
+  written: boolean;
+  /** Why the target's paths did not pass the check (degraded hook_entry_unsafe), or null. */
+  unsafe: string | null;
+}
+
+/**
+ * Points the entry of data directory `home` at `target` (real paths are taken here): written only
+ * when its text changes, through a temporary file renamed over; `bin/` made and checked as the
+ * data directory's own (4.2). A target that fails the check keeps an existing entry as it is,
+ * and is written only when there is none yet.
+ */
+export function writeHookEntry(
+  home: string,
+  target: { node: string; main: string },
+  euid: number = process.geteuid?.() ?? -1,
+  check: (path: string) => string | null = (path) => unsafePath(path, euid),
+): EntryWritten {
+  const real = { node: realDirPath(target.node), main: realDirPath(target.main) };
+  const unsafe = check(real.node) ?? check(real.main);
+  const bin = join(home, "bin");
+  if (!checkOwnDir(bin, euid)) {
+    mkdirSync(bin, { mode: 0o700 });
+    chmodSync(bin, 0o700);
+    checkOwnDir(bin, euid);
+  }
+  const path = hookEntryPath(home);
+  const now = readOwnFile(path);
+  if (unsafe !== null && now !== null) return { written: false, unsafe };
+  const text = hookEntryScript(home, real);
+  if (now === text) return { written: false, unsafe };
+  const tmp = join(bin, `.batolin.${process.pid}.tmp`);
+  try {
+    unlinkSync(tmp);
+  } catch {
+    // Not there.
+  }
+  const fd = openOwnFile(
+    tmp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+    0o700,
+    euid,
+  );
+  try {
+    writeSync(fd, text);
+    fchmodSync(fd, 0o700);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+  return { written: true, unsafe };
+}
+
+/** Whether `path` is in a temporary directory or a package runner's cache (npx, pnpm dlx). */
+export function inTemporaryPlace(path: string): boolean {
+  const temps = new Set<string>(["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]);
+  for (const t of [tmpdir()]) {
+    temps.add(t);
+    try {
+      temps.add(realpathSync(t));
+    } catch {
+      // Not there.
+    }
+  }
+  if ([...temps].some((t) => path === t || path.startsWith(`${t}${sep}`))) return true;
+  const parts = path.split(sep);
+  return parts.includes("_npx") || /[\\/]dlx[\\/-]/.test(path) || parts.includes(".npx");
+}
+
+/** The version of the batolin package `main` belongs to (its package.json), or null. */
+export function packageVersion(main: string): string | null {
+  let dir = dirname(main);
+  for (;;) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+        name?: unknown;
+        version?: unknown;
+      };
+      if (pkg.name === "@fluxvita/batolin" && typeof pkg.version === "string") return pkg.version;
+    } catch {
+      // No package.json here, or not one that reads.
+    }
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+/**
+ * What is wrong with the entry of `home` (4.13 doctor), each with what to do: not there; its
+ * Node.js or entry file gone; in a temporary place; another version than this command line's;
+ * paths that fail the ownership check. Empty when all is well.
+ */
+export function hookEntryProblems(
+  home: string,
+  euid: number = process.geteuid?.() ?? -1,
+): string[] {
+  const path = hookEntryPath(home);
+  const target = readHookEntry(home);
+  if (target === null) {
+    let there = false;
+    try {
+      there = lstatSync(path) !== undefined;
+    } catch {
+      // Not there.
+    }
+    return [
+      there
+        ? `${path} is not batolin's hook entry: run batolin start`
+        : `there is no hook entry ${path} yet (the hooks run it): run batolin start`,
+    ];
+  }
+  const found: string[] = [];
+  for (const [what, file] of [
+    ["Node.js", target.node],
+    ["batolin entry file", target.main],
+  ] as const) {
+    try {
+      statSync(file);
+    } catch {
+      found.push(`the hook entry runs a ${what} that is gone (${file}): run batolin start`);
+      continue;
+    }
+    if (inTemporaryPlace(file)) {
+      found.push(
+        `the hook entry runs a ${what} in a temporary place or a package runner's cache (${file}): run batolin start`,
+      );
+    }
+  }
+  const version = packageVersion(target.main);
+  if (version !== null && version !== VERSION) {
+    found.push(
+      `the hook entry runs batolin ${version}, this command line is ${VERSION}: run batolin start`,
+    );
+  }
+  const unsafe = unsafePath(target.node, euid) ?? unsafePath(target.main, euid);
+  if (unsafe !== null && found.length === 0) {
+    found.push(
+      `the hook entry's target does not pass the ownership check (others may change it): ${unsafe}`,
+    );
+  }
+  return found;
+}

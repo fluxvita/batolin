@@ -1,22 +1,37 @@
-// batolin's hooks in a person's own Claude Code settings file (4.13 `batolin hook install`): what
-// to change so the file has them, keeping everything else in it as it was. Pure: the command
-// (cli/commands/hook-setup.ts) reads and writes the file.
+// batolin's hooks in a person's own Claude Code settings file (4.13 `batolin hook install`,
+// `hook uninstall`): what to change so the file has this data directory's hooks, or has them no
+// more, keeping everything else in it as it was. Pure: the commands (cli/commands/hook-setup.ts)
+// read and write the file.
 //
-// batolin's entries are known by their command's end, ` hook claude-code <Event>` (whatever
-// Node.js and checkout run it): the same command is left alone, another one (batolin moved, or
-// another Node.js) is replaced in place, an event without one gets a new group at its end.
+// The hooks run the data directory's fixed entry (`<data directory>/bin/batolin`, 4.13), quoted
+// for a POSIX shell. An entry is this data directory's when its command ends with
+// ` hook claude-code <Event>` and it runs this data directory's entry; or, written the older way,
+// it runs a batolin entry (a `batolin` program, or a Node.js given batolin's cli/main script)
+// with BATOLIN_HOME this data directory, or without BATOLIN_HOME when this data directory is the
+// default one. Another data directory's hooks are never touched.
 
+import { basename, resolve } from "node:path";
+import { hookEntryPath, singleQuote } from "../../hook-entry.ts";
 import { HOOK_SUBCOMMAND } from "./hook/command.ts";
-import { HOOK_EVENTS, hookSettings } from "./launch.ts";
+import { HOOK_EVENTS, HOOK_TIMEOUT_SECONDS, type HookGroup } from "./launch.ts";
 
 /** The file cannot be changed safely: not JSON, or not shaped as the host's settings are. */
 export class SettingsShapeError extends Error {}
 
 export interface HookPlan {
-  /** The file's new text, or null when batolin's hooks are all there as they should be. */
+  /** The file's new text, or null when there is nothing to change. */
   text: string | null;
   /** What changes, one line each, for the person to read before it is written. */
   changes: string[];
+}
+
+/** Whose hooks: a data directory, the default one, and which paths are fixed entries. */
+export interface HookOwner {
+  home: string;
+  /** The default data directory: older hooks without BATOLIN_HOME are its. */
+  defaultHome: string;
+  /** Whether `path` is a fixed entry (of any data directory): such a program is no older form. */
+  isFixedEntry?: (path: string) => boolean;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -24,25 +39,108 @@ type JsonObject = Record<string, unknown>;
 const isObject = (v: unknown): v is JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Whether `command` is batolin's hook for `event`, by its end. */
+/**
+ * The words of a command as sh splits a simple one: unquoted text, '…' (nothing escaped inside)
+ * and \x outside quotes. Null for anything else (", $, `, ;, |, &, <, >, (, ), and so on): such a
+ * command is not one batolin wrote.
+ */
+export function shWords(command: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i] as string;
+    if (c === " " || c === "\t") {
+      if (word !== null) words.push(word);
+      word = null;
+    } else if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word = (word ?? "") + command.slice(i + 1, end);
+      i = end;
+    } else if (c === "\\") {
+      if (i + 1 >= command.length) return null;
+      word = (word ?? "") + command[i + 1];
+      i++;
+    } else if (/["$`;|&<>()*?[\]{}~#\n]/.test(c)) {
+      return null;
+    } else {
+      word = (word ?? "") + c;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/** A command split into its leading variable assignments and its argv; null if unreadable. */
+export function splitCommand(
+  command: string,
+): { assignments: Map<string, string>; argv: string[] } | null {
+  const words = shWords(command);
+  if (words === null) return null;
+  const assignments = new Map<string, string>();
+  let i = 0;
+  for (; i < words.length; i++) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(words[i] as string);
+    if (m === null) break;
+    assignments.set(m[1] as string, m[2] as string);
+  }
+  return { assignments, argv: words.slice(i) };
+}
+
+/** Whether `command` is batolin's hook for `event` at all (of any data directory), by its end. */
 export function isBatolinHook(command: unknown, event: string): boolean {
   return (
     typeof command === "string" && command.endsWith(` ${[...HOOK_SUBCOMMAND, event].join(" ")}`)
   );
 }
 
-/**
- * What `original` (the file's text, or null when there is none) becomes with batolin's hooks for
- * `hookCommand` (the hook program's argv, `hook claude-code` included) after the assignments of
- * `env`. Throws
- * SettingsShapeError when the file is not a JSON object or its `hooks` are not shaped as the
- * host's are, so nothing is written over what this cannot read.
- */
-export function planHookInstall(
-  original: string | null,
-  hookCommand: readonly string[],
-  env: Readonly<Record<string, string>> = {},
-): HookPlan {
+/** How `command` is this data directory's hook for `event`: the fixed entry, an older form. */
+export function ownHook(command: unknown, event: string, own: HookOwner): "entry" | "older" | null {
+  if (!isBatolinHook(command, event)) return null;
+  const split = splitCommand(command as string);
+  if (split === null) return null;
+  const program = split.argv[0];
+  if (program === undefined) return null;
+  if (program === hookEntryPath(own.home)) return "entry";
+  // Another data directory's fixed entry is not this one's older form.
+  if (own.isFixedEntry?.(program) === true) return null;
+  const batolin =
+    basename(program) === "batolin" || split.argv.some((a) => /[\\/]cli[\\/]main\.[jt]s$/.test(a));
+  if (!batolin) return null;
+  const home = split.assignments.get("BATOLIN_HOME");
+  const mine =
+    home === undefined
+      ? resolve(own.home) === resolve(own.defaultHome)
+      : resolve(home) === resolve(own.home);
+  return mine ? "older" : null;
+}
+
+/** The hook command for `event`: this data directory's fixed entry, in single quotes (4.13). */
+export function entryHookCommand(home: string, event: string): string {
+  return `${singleQuote(hookEntryPath(home))} ${[...HOOK_SUBCOMMAND, event].join(" ")}`;
+}
+
+/** The `hooks` a person's settings get for data directory `home` (and `hook print` shows). */
+export function entryHookSettings(home: string): Record<string, HookGroup[]> {
+  const hooks: Record<string, HookGroup[]> = {};
+  for (const event of HOOK_EVENTS) {
+    hooks[event] = [
+      {
+        hooks: [
+          {
+            type: "command",
+            command: entryHookCommand(home, event),
+            timeout: HOOK_TIMEOUT_SECONDS,
+          },
+        ],
+      },
+    ];
+  }
+  return hooks;
+}
+
+/** The settings object and its `hooks`, read from `original` (null: no file); or throws. */
+function parse(original: string | null): { settings: JsonObject; hooks: JsonObject | null } {
   let settings: unknown = {};
   if (original !== null) {
     try {
@@ -52,24 +150,43 @@ export function planHookInstall(
     }
   }
   if (!isObject(settings)) throw new SettingsShapeError("it is not a JSON object");
-  if (settings["hooks"] === undefined) settings["hooks"] = {};
   const hooks = settings["hooks"];
+  if (hooks === undefined) return { settings, hooks: null };
   if (!isObject(hooks)) throw new SettingsShapeError("its hooks are not an object");
-  const wanted = hookSettings(hookCommand, undefined, env);
-  const changes: string[] = [];
-  for (const event of HOOK_EVENTS) {
-    const want = wanted[event]?.[0]?.hooks[0];
-    if (want === undefined) continue;
-    if (hooks[event] === undefined) hooks[event] = [];
-    const groups = hooks[event];
+  for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) throw new SettingsShapeError(`its hooks.${event} is not a list`);
-    let found = false;
     for (const [i, group] of groups.entries()) {
       if (!isObject(group) || !Array.isArray(group["hooks"])) {
         throw new SettingsShapeError(`its hooks.${event}[${i}] has no list of hooks`);
       }
+    }
+  }
+  return { settings, hooks };
+}
+
+/**
+ * What `original` (the file's text, or null when there is none) becomes with this data
+ * directory's hooks: the same ones left alone, older ones replaced in place, missing events added
+ * at their end. Throws SettingsShapeError when the file is not a JSON object or its `hooks` are
+ * not shaped as the host's are, so nothing is written over what this cannot read.
+ */
+export function planHookInstall(original: string | null, own: HookOwner): HookPlan {
+  const { settings, hooks: read } = parse(original);
+  const hooks = read ?? {};
+  if (read === null) settings["hooks"] = hooks;
+  const changes: string[] = [];
+  for (const event of HOOK_EVENTS) {
+    const want = {
+      type: "command",
+      command: entryHookCommand(own.home, event),
+      timeout: HOOK_TIMEOUT_SECONDS,
+    };
+    if (hooks[event] === undefined) hooks[event] = [];
+    const groups = hooks[event] as JsonObject[];
+    let found = false;
+    for (const group of groups) {
       for (const item of group["hooks"] as unknown[]) {
-        if (!isObject(item) || !isBatolinHook(item["command"], event)) continue;
+        if (!isObject(item) || ownHook(item["command"], event, own) === null) continue;
         found = true;
         if (item["command"] === want.command && item["timeout"] === want.timeout) continue;
         changes.push(`replace ${event}: ${String(item["command"])}`);
@@ -83,6 +200,37 @@ export function planHookInstall(
       groups.push({ hooks: [{ ...want }] });
       changes.push(`add ${event}: ${want.command}`);
     }
+  }
+  if (changes.length === 0) return { text: null, changes };
+  return { text: `${JSON.stringify(settings, null, 2)}\n`, changes };
+}
+
+/**
+ * What `original` becomes without this data directory's hooks (4.13 `hook uninstall`): each of
+ * them removed; a group left with no hooks removed, and an event left with no groups removed.
+ * Everything else as it was. Same errors as planHookInstall.
+ */
+export function planHookUninstall(original: string | null, own: HookOwner): HookPlan {
+  if (original === null) return { text: null, changes: [] };
+  const { settings, hooks } = parse(original);
+  if (hooks === null) return { text: null, changes: [] };
+  const changes: string[] = [];
+  for (const [event, value] of Object.entries(hooks)) {
+    const groups = value as JsonObject[];
+    const keep: JsonObject[] = [];
+    for (const group of groups) {
+      const items = group["hooks"] as unknown[];
+      const left = items.filter((item) => {
+        const ours = isObject(item) && ownHook(item["command"], event, own) !== null;
+        if (ours) changes.push(`remove ${event}: ${String((item as JsonObject)["command"])}`);
+        return !ours;
+      });
+      if (left.length === items.length) keep.push(group);
+      else if (left.length > 0) keep.push({ ...group, hooks: left });
+    }
+    if (keep.length === groups.length && keep.every((g, i) => g === groups[i])) continue;
+    if (keep.length === 0) delete hooks[event];
+    else hooks[event] = keep;
   }
   if (changes.length === 0) return { text: null, changes };
   return { text: `${JSON.stringify(settings, null, 2)}\n`, changes };
