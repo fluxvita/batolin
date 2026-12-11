@@ -108,6 +108,7 @@ const users = (cloud: Cloud) =>
 
 // Fails if a login does not use PKCE S256, state and a nonce, or does not end in a web session
 // for the user whose identity is (iss, sub), sent back to where the login was started from.
+// Fails too if the login's record (its return address among it) is kept after the callback.
 test("a login: PKCE, state and nonce; a user and a web session", async (t) => {
   const r = await rig(t);
   r.idp.user = {
@@ -126,6 +127,11 @@ test("a login: PKCE, state and nonce; a user and a web session", async (t) => {
   const done = await finish(r.cloud, b.callback, b.binding);
   assert.equal(done.status, 303, done.body);
   assert.equal(done.location, "/devices");
+  assert.equal(
+    r.cloud.stores.control.prepare("SELECT count(*) AS n FROM login_flows").get()?.["n"],
+    0,
+    "gone once taken back",
+  );
   assert.ok(
     done.cookies.some((c) => c.startsWith(`${LOGIN_COOKIE}=; Path=/; Max-Age=0;`)),
     "login cookie cleared",
