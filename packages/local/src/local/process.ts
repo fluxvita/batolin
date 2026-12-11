@@ -30,6 +30,7 @@ import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
+import { accountHandlers } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
 import { adminHandlers, configuredAccounts } from "./admin.ts";
@@ -634,6 +635,15 @@ export class LocalProcess {
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
           }),
+          // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
+          ...(extra.config === undefined || this.rules === null
+            ? []
+            : accountHandlers({
+                home: this.paths.home,
+                config: extra.config,
+                adoption: this.rules.adoption,
+                accountEnv: (host) => this.declarations.get(host)?.account_env,
+              })),
           // line.init and rules.show (4.14, 0020).
           ...lineRequestHandlers({
             home: this.paths.home,
