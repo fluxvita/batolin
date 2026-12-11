@@ -19,6 +19,7 @@
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
+import { isDisabled, resolveEndpoint } from "../../home.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
@@ -57,6 +58,7 @@ interface Warning {
     | "no_hook"
     | "host_untrusted"
     | "version_differs"
+    | "disabled"
     | "current_line_gone";
   /** The host kind; for not_registered the line; for version_differs `local`. */
   host: string;
@@ -334,7 +336,8 @@ export const doctor: Command = {
     }
     // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
     // reason. It starts the local process if needed: whether it can start is part of the check.
-    const client = await ctx.connect();
+    // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall).
+    const client = await ctx.connect({ ignoreDisabled: true });
     // A local process older than this command line may lack the newer fields: doctor still
     // reports what it has.
     const local = (await client.request("local.status")) as Omit<
@@ -348,6 +351,16 @@ export const doctor: Command = {
     const rules = (await client.request("rules.check")) as CheckResult;
     const adapters = local.adapters ?? [];
     const warnings: Warning[] = [];
+    // First: batolin uninstall left it disabled (4.13), until batolin start.
+    const dataDir = resolveEndpoint(ctx.env).home;
+    if (dataDir !== null && isDisabled(dataDir)) {
+      warnings.push({
+        kind: "disabled",
+        host: "local",
+        message:
+          "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+      });
+    }
 
     // The hosts of declared seats with no adapter online: those seats are not started (4.14).
     const online = new Set(adapters.map((a) => a.host));

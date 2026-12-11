@@ -7,6 +7,7 @@ import { performance } from "node:perf_hooks";
 import { hintCommand, selfCommand } from "../../adapters/claude-code/hook/output.ts";
 import { runHook } from "../../adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
+import { checkHome, isDisabled, resolveEndpoint } from "../../home.ts";
 import { onPath } from "../../path-lookup.ts";
 import type { Command } from "../command.ts";
 
@@ -19,6 +20,16 @@ export const hookClaudeCode: Command = {
     // A closed pipe (the host stopped reading) must not turn into a crash and a nonzero exit.
     ctx.stdout.on("error", () => {});
     ctx.stderr.on("error", () => {});
+    // 4.13 uninstall: with the disabled mark the hook says nothing and succeeds, so the host
+    // does not show a failing hook every turn (also while doctor has the local process up). The
+    // data directory is looked into only once it passes the checks of 4.2; whatever fails here,
+    // the hook still exits 0.
+    try {
+      const home = resolveEndpoint(ctx.env).home;
+      if (home !== null && isDisabled(checkHome(home).path)) return 0;
+    } catch {
+      // Not a data directory that passes the checks: the hook goes on as without the mark.
+    }
     const out = await runHook({
       event: positionals.at(-1) ?? "",
       stdin: ctx.stdin,

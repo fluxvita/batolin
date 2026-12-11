@@ -60,6 +60,12 @@ export interface AdminOptions {
   status: () => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
+  /**
+   * local.stop with instances (4.14, 4.13 uninstall): the launcher stopped and the instances
+   * batolin started asked to stop now; returns them. The process stops once they have, or after
+   * at most 30 s. Absent: instances true stops like false.
+   */
+  stopWithInstances?: () => { line: string; seat: string; instance: string }[];
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
   /** Sets the current line (line.use, 4.13); absent without a store. */
@@ -121,8 +127,15 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     ],
     [
       "local.stop",
-      ({ caller }: RequestContext) => {
+      ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "local.stop");
+        const instances = request.frame["instances"];
+        if (instances !== undefined && typeof instances !== "boolean") {
+          throw new ProtocolError("bad_request", "instances must be true or false");
+        }
+        if (instances === true && o.stopWithInstances !== undefined) {
+          return { stopping: o.stopWithInstances() };
+        }
         // After the reply is written: the caller gets its answer before the streams end.
         setImmediate(o.stop);
         return {};

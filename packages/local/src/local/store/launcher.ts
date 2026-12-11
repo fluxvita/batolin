@@ -267,6 +267,11 @@ export class LauncherRecords {
     this.db.prepare("UPDATE launcher_launches SET stopped_by_us = 1 WHERE launch = ?").run(id);
   }
 
+  /** Takes the mark back: the launch is not one batolin stops (any more). */
+  unmarkStopping(id: string): void {
+    this.db.prepare("UPDATE launcher_launches SET stopped_by_us = 0 WHERE launch = ?").run(id);
+  }
+
   markDetached(id: string): void {
     this.db.prepare("UPDATE launcher_launches SET detached = 1 WHERE launch = ?").run(id);
   }
