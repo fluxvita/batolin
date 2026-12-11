@@ -30,7 +30,7 @@
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import type { CachedName, CachedSubscription, CloudLines } from "../local/store/cloud-lines.ts";
-import { ConnectionLost } from "./connection.ts";
+import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
@@ -549,8 +549,16 @@ export class CloudSync {
     if (Buffer.byteLength(rulesText) > MAX_RULES_BYTES) throw bad("rules too large");
     const checked = validateRules(rulesText, line, `cloud:${line}`);
     const error = checked.problems.find((p) => p.severity === "error");
+    // A version this device does not act on (hello's rules_versions) is not supported, whatever
+    // the rules code could parse (4.15): version 3's grants, open and a collaborator's view need
+    // what is not here yet, and read by older meanings would give more.
+    const given = (first["rules"] as { version?: unknown } | null)?.version;
     const rulesProblem =
-      checked.rules === null ? `${error?.path || "/"}: ${error?.message ?? "not valid"}` : null;
+      typeof given === "number" && !DEVICE_RULES_VERSIONS.includes(given)
+        ? `version ${given} is not supported (this device acts on ${DEVICE_RULES_VERSIONS.join(", ")})`
+        : checked.rules === null
+          ? `${error?.path || "/"}: ${error?.message ?? "not valid"}`
+          : null;
     if (rulesProblem !== null) {
       this.o.log(
         `cloud: the rules of ${line} cannot be read, the last good ones stay: ${show(rulesProblem)}`,
@@ -594,24 +602,35 @@ export class CloudSync {
   }
 }
 
-/** A name from the cloud (5.10 sync.pull `names`): exactly {kind, name, device, holder}. */
+/**
+ * A name from the cloud (5.10 sync.pull `names`): {kind, name, device, holder, user}, `device`
+ * null for another user's name (6.2), `user` its user's stable identifier (absent from a cloud
+ * before collaborators).
+ */
 function checkName(value: unknown, bad: (why: string) => Error): CachedName {
   const o = value as Record<string, unknown> | null;
+  const device = o?.["device"];
+  const user = o?.["user"];
   if (
     o === null ||
     typeof o !== "object" ||
     (o["kind"] !== "seat" && o["kind"] !== "source") ||
     !isName(o["name"]) ||
-    typeof o["device"] !== "string" ||
-    o["device"] === "" ||
-    o["device"].length > 256 ||
+    !(device === null || (typeof device === "string" && device !== "" && device.length <= 256)) ||
+    !(user === undefined || (typeof user === "string" && user !== "" && user.length <= 512)) ||
     typeof o["holder"] !== "number" ||
     !Number.isSafeInteger(o["holder"]) ||
     o["holder"] < 1
   ) {
-    throw bad(`a name that is not {kind, name, device, holder}: ${show(value)}`);
+    throw bad(`a name that is not {kind, name, device, holder, user}: ${show(value)}`);
   }
-  return { kind: o["kind"], name: o["name"], device: o["device"], holder: o["holder"] };
+  return {
+    kind: o["kind"],
+    name: o["name"],
+    device: device as string | null,
+    holder: o["holder"],
+    ...(user === undefined ? {} : { user: user as string }),
+  };
 }
 
 /** A subscription from the cloud (5.10 sync.pull `subscriptions`, as of !223). */

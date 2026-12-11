@@ -571,8 +571,8 @@ function pulled(s: Awaited<ReturnType<typeof team>>, device: { id: string }, use
   return part;
 }
 
-// Fails if the owner's devices are not given view owner, the owner's identifier, the full rules
-// and every collaborator; if a collaborator's are given more than their view (6.2: version,
+// Fails if the owner's devices are not given view owner, the owner's identifier, the full rules,
+// every collaborator and every name (6.2: whatever open says); if a collaborator's are given more than their view (6.2: version,
 // limits, their grant, the open entries naming them), anyone else on the list, or names they do
 // not see; or if a name of another user comes with its device, or without its user.
 test("sync.pull: the owner's view and a collaborator's", async (t) => {
@@ -597,6 +597,7 @@ test("sync.pull: the owner's view and a collaborator's", async (t) => {
   assert.deepEqual((owner["rules"] as { grants: unknown[] }).grants.length, 1);
   assert.deepEqual(owner["names"], [
     { kind: "seat", name: "b-dev", device: null, holder: 1, user: "corp:bob" },
+    { kind: "seat", name: "c-dev", device: null, holder: 1, user: "corp:carol" },
     { kind: "seat", name: "hidden", device: s.laptop.id, holder: 1, user: "corp:alice" },
     { kind: "seat", name: "orch", device: s.laptop.id, holder: 1, user: "corp:alice" },
   ]);
@@ -702,6 +703,33 @@ test("provider ids: recorded when first used, checked at startup", async (t) => 
     ).map((r) => ({ ...r })),
     [corp],
   );
+  // Records kept, and an id used without one (not configured when the records were made, and
+  // configured now, perhaps as another identity source): refused, never recorded as it is now.
+  after.control.exec(
+    `UPDATE user_identities SET provider = 'other', issuer = 'https://elsewhere.example'
+     WHERE subject = 'carol'`,
+  );
+  const doc = JSON.parse(original) as { providers: Record<string, unknown>[] };
+  doc.providers.push({
+    ...(doc.providers[0] as object),
+    id: "other",
+    issuer: "https://elsewhere.example",
+  });
+  writeFileSync(file, JSON.stringify(doc));
+  const start = () =>
+    startCloud(parseConfig(readFileSync(file, "utf8"), file), {
+      configFile: file,
+      log: () => {},
+      secrets: new Map([
+        ["corp", "s"],
+        ["other", "s"],
+      ]),
+    });
+  await assert.rejects(start(), /the provider other has been used and has no record/);
+  // The first time (no records yet), an id used and not configured: refused too.
+  after.control.exec("DELETE FROM provider_ids");
+  writeFileSync(file, original);
+  await assert.rejects(start(), /the provider other has been used and is not configured/);
 });
 
 // Fails if a collaborator's seat is judged by the owner's keys for subscribing (here no
@@ -811,7 +839,8 @@ test("accepting as a new user: first trust", async (t) => {
 });
 
 // Fails if a provider id is not recorded when an invitation is bound to one of its users, or
-// rules naming one of its users are adopted (each in that write's transaction).
+// rules naming one of its users are adopted (each in that write's transaction); or if an
+// invitation can be bound to a user of a provider that is not configured.
 test("provider ids: recorded by a bound invitation and by rules naming users", async (t) => {
   const s = await team(t);
   const db = s.r.cloud.stores.control;
@@ -819,6 +848,21 @@ test("provider ids: recorded by a bound invitation and by rules naming users", a
     (db.prepare("SELECT id FROM provider_ids").all() as { id: string }[]).map((r) => r.id);
   db.exec("DELETE FROM provider_ids");
   await invite(s, "z-", "corp:zed");
+  assert.deepEqual(ids(), ["corp"]);
+  // Bound to a provider not configured: refused (it would keep the cloud from starting).
+  const nowhere = await s.r.submit(s.laptop, "invite.create", {
+    line: "team",
+    prefix: "y-",
+    bind: "nowhere:x",
+    expires_in: 3600,
+  });
+  const refused = await confirm(
+    s.r.cloud,
+    nowhere.proposal_id,
+    s.alice.session,
+    s.alice.authenticator,
+  );
+  assert.equal(refused.body["reason"], "bad_request");
   assert.deepEqual(ids(), ["corp"]);
   await join(s, await invite(s, "b-"));
   db.exec("DELETE FROM provider_ids");
@@ -866,4 +910,61 @@ test("collaborator.remove: a revoked device left in the rules does not stop it",
     assert.deepEqual(rules.grants, []);
     assert.deepEqual(rules.devices, [{ device: spare.id, match: ["ops"] }]);
   }
+});
+
+// Fails if a collaborator's view of the rules carries any of the owner's own keys (names, seats,
+// devices, sources, star, subscriptions) or anything of the top-level limits but its numbers
+// (a $comment there is the owner's).
+test("sync.pull: a collaborator's view has none of the owner's keys", async (t) => {
+  const s = await withBob(t);
+  const owners = {
+    version: 3,
+    names: ["orch", "ops"],
+    seats: [{ match: ["ops"], publish: { allow: ["t.ops.>"] } }],
+    devices: [{ device: s.laptop.id, match: ["orch"] }],
+    sources: { gh: { publish: ["t.gh.>"] } },
+    star: { hub: "orch" },
+    subscriptions: [{ seat: "ops", subject: "t.gh.x" }],
+    limits: { $comment: "the owner's hub is secret-orch on alice-mbp", seat_hour: 5 },
+    grants: [{ user: "corp:bob" }],
+    open: [{ from: { match: ["orch"] }, to: { user: "corp:bob", match: [{ prefix: "b-" }] } }],
+  };
+  const made = await s.r.submit(s.laptop, "line.rules", {
+    line: "team",
+    base: rulesVersion(s.r),
+    rules: JSON.stringify(owners),
+  });
+  const ok = await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(pulled(s, s.bobs, s.bob.id)["rules"], {
+    version: 3,
+    limits: { seat_hour: 5 },
+    grants: [{ user: "corp:bob" }],
+    open: owners.open,
+  });
+});
+
+// Fails if a login's user is created while recording their provider fails (the record is part
+// of the login's own transaction, 5.10 providers).
+test("provider ids: recorded in the login's transaction", async (t) => {
+  const r = await rig(t);
+  const db = r.cloud.stores.control;
+  db.exec(
+    `CREATE TRIGGER no_records BEFORE INSERT ON provider_ids
+     BEGIN SELECT RAISE(ABORT, 'no records'); END`,
+  );
+  const users = () => (db.prepare("SELECT count(*) AS n FROM users").get() as { n: number }).n;
+  const before = users();
+  assert.throws(() =>
+    r.accounts.login({
+      issuer: "https://idp.example.com",
+      subject: "someone",
+      provider: "corp",
+      displayName: null,
+      email: null,
+      emailVerified: false,
+      orgs: [],
+    }),
+  );
+  assert.equal(users(), before);
 });

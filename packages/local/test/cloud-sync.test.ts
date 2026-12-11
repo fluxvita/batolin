@@ -908,3 +908,31 @@ describe("rules_version (5.10)", () => {
     assert.equal(JSON.stringify(r.cache.get("ops")?.version), "1");
   });
 });
+
+// Fails if a snapshot with another user's name (device null) or names carrying their user is
+// refused (6.2, 5.10), or they are not kept as given; or if rules at a version this device does
+// not act on (3, while hello says 1 and 2) are taken: they are not supported, the last good ones
+// stay (a collaborator's view read by the older meanings would give more).
+test("collaborators: names without their device; version 3 rules not taken", async (t) => {
+  const r = rig(t);
+  const mine = { ...nm("a-dev"), user: "corp:alice" };
+  const theirs = {
+    kind: "seat" as const,
+    name: "b-dev",
+    device: null,
+    holder: 1,
+    user: "corp:bob",
+  };
+  r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [mine, theirs], subscriptions: [] });
+  await r.sync.connected(r.cloud, { lines: ["ops"] });
+  const ops = r.cache.get("ops");
+  assert.deepEqual(ops?.names, [mine, theirs]);
+  assert.equal(ops?.rulesProblem, null);
+  const view = { version: 3, grants: [], open: [] };
+  r.cloud.lines.set("ops", { version: 2, rules: view, names: [mine], subscriptions: [] });
+  await r.sync.pull("ops");
+  const after = r.cache.get("ops");
+  assert.equal(after?.version, 2);
+  assert.match(after?.rulesProblem ?? "", /version 3 is not supported/);
+  assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), RULES);
+});

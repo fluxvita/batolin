@@ -610,8 +610,9 @@ describe("static subscriptions (4.15, 5.10 sync.pull as of !223)", () => {
 });
 
 describe("sync.pull (5.10)", () => {
-  // Fails if a pull shows another user's names or subscriptions (6.2: not in step 3), leaves
-  // out the rules as written, or pulls a line the device does not take part in.
+  // Fails if a pull shows another user's subscriptions, or their names with their device (6.2:
+  // the owner sees every name, a device only its user's devices), leaves out the rules as
+  // written, or pulls a line the device does not take part in.
   it("what the user sees: its own names and subscriptions, the rules", (t) => {
     const r = rig(t);
     const rules = { version: 1, names: ["dev", "ops", "bobs"] };
@@ -637,6 +638,7 @@ describe("sync.pull (5.10)", () => {
         rules,
         collaborators: [],
         names: [
+          { kind: "seat", name: "bobs", device: null, holder: 1, user: "bob" },
           { kind: "seat", name: "dev", device: "a1", holder: 1, user: "alice" },
           { kind: "seat", name: "ops", device: "a2", holder: 1, user: "alice" },
         ],

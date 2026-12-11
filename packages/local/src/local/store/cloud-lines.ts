@@ -9,8 +9,11 @@ import { canonicalJson } from "../../cloud/canonical.ts";
 export interface CachedName {
   kind: "seat" | "source";
   name: string;
-  device: string;
+  /** The device holding it; null when it is another user's (6.2: not told which device). */
+  device: string | null;
   holder: number;
+  /** The stable identifier of the user it belongs to (5.10); absent from older clouds. */
+  user?: string;
 }
 /** A subscription (5.10 sync.pull `subscriptions`), as checked when pulled. */
 export interface CachedSubscription {

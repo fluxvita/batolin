@@ -48,13 +48,19 @@ export function recordProviderIdsOf(
 }
 
 /**
- * At startup: records what was used before records were kept (users' providers, invitations'
- * bindings), then checks every record against the configuration. Returns what is wrong, one
- * line each; empty when nothing is.
+ * At startup: the first time (no records at all), records what was used before records were kept
+ * (users' providers, invitations' bindings) as configured; then checks every record against the
+ * configuration. An id used and not recorded is wrong: at that first time, because it is not
+ * configured; any later time, because every use records it in its own transaction, so one
+ * missing was not recorded as it was then (an id configured again since could mean another
+ * identity source). Returns what is wrong, one line each; empty when nothing is.
  */
 export function checkProviderIds(db: DatabaseSync, providers: readonly ProviderConfig[]): string[] {
+  const wrong: string[] = [];
   db.exec("BEGIN IMMEDIATE");
   try {
+    const first =
+      (db.prepare("SELECT count(*) AS n FROM provider_ids").get() as { n: number }).n === 0;
     const used = new Set<string>();
     for (const r of db.prepare("SELECT DISTINCT provider FROM user_identities").all() as {
       provider: string;
@@ -66,13 +72,24 @@ export function checkProviderIds(db: DatabaseSync, providers: readonly ProviderC
     }[]) {
       used.add(r.bind.slice(0, Math.max(0, r.bind.indexOf(":"))));
     }
-    for (const id of used) if (id !== "") recordProviderId(db, providers, id);
+    const recorded = db.prepare("SELECT 1 FROM provider_ids WHERE id = ?");
+    for (const id of [...used].sort()) {
+      if (id === "" || recorded.get(id) !== undefined) continue;
+      if (first && providers.some((p) => p.id === id)) {
+        recordProviderId(db, providers, id);
+      } else {
+        wrong.push(
+          first
+            ? `the provider ${id} has been used and is not configured`
+            : `the provider ${id} has been used and has no record of what it was then: an identifier of it can no longer be told to be the same person's`,
+        );
+      }
+    }
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
   }
-  const wrong: string[] = [];
   const rows = db
     .prepare("SELECT id, kind, issuer, client_id FROM provider_ids ORDER BY id")
     .all() as { id: string; kind: string; issuer: string; client_id: string | null }[];

@@ -17,6 +17,7 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   boundDevice,
+  INITIAL_LIMITS,
   maySubscribeByRules,
   nameListed,
   nameMatches,
@@ -281,7 +282,15 @@ export const RULES_TEXT_MAX = 256 * 1024;
 export function collaboratorView(text: string, user: string): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
   const view: Record<string, unknown> = { version: 3 };
-  if (doc["limits"] !== undefined) view["limits"] = doc["limits"];
+  // The line's numbers only: no $comment or anything else of the owner's comes along.
+  const limits = doc["limits"] as Record<string, unknown> | undefined;
+  if (limits !== undefined && limits !== null && typeof limits === "object") {
+    const numbers: Record<string, number> = {};
+    for (const k of Object.keys(INITIAL_LIMITS)) {
+      if (typeof limits[k] === "number") numbers[k] = limits[k] as number;
+    }
+    view["limits"] = numbers;
+  }
   const theirs = (side: unknown) => (side as { user?: unknown } | undefined)?.user === user;
   view["grants"] = ((doc["grants"] as unknown[] | undefined) ?? []).filter(theirs);
   view["open"] = ((doc["open"] as { from?: unknown; to?: unknown }[] | undefined) ?? []).filter(
@@ -565,7 +574,15 @@ export class ControlPlane implements ControlView {
     const now = this.now();
     const clash = prefixClash(this.db, p.line, p.prefix, this.rulesOf(p.line).rules, now);
     if (clash !== null) throw new ControlError("name_taken", `the prefix ${p.prefix}: ${clash}`);
-    if (p.bind !== null) recordProviderIdsOf(this.db, this.providers, [p.bind]);
+    if (p.bind !== null) {
+      // Bound to a provider not configured, it could never be accepted, and once recorded as
+      // used it would keep the cloud from starting (5.10 providers).
+      const id = p.bind.slice(0, p.bind.indexOf(":"));
+      if (this.providers.length > 0 && !this.providers.some((q) => q.id === id)) {
+        throw new ControlError("bad_request", `the bound user's provider ${id} is not configured`);
+      }
+      recordProviderIdsOf(this.db, this.providers, [p.bind]);
+    }
     const code = randomBytes(16).toString("base64url");
     this.db
       .prepare(
@@ -1235,8 +1252,9 @@ export class ControlPlane implements ControlView {
    */
   /**
    * The line as the caller's user sees it (5.10 sync.pull, 6.2): their own names, with their
-   * devices; another user's names only where an `open` entry with this user on one side matches
-   * them on the other (their device then null); each name with its user. The owner's devices get
+   * devices; another user's names, their device null: every one for the owner, for a
+   * collaborator only where an `open` entry with them on one side matches it on the other; each
+   * name with its user. The owner's devices get
    * the full rules (version 3 when there are collaborators) and the whole collaborator list; a
    * collaborator's get their view of the rules and their own entry of the list (a boundary: cut
    * here).
@@ -1252,7 +1270,10 @@ export class ControlPlane implements ControlView {
     const isOwner = c.user === l.owner;
     const all = collaboratorsOf(this.db, line);
     const sideOf = (s: OpenSide) => s.user ?? owner;
+    // The owner sees every name of the line (6.2: theirs to open); a collaborator their own and
+    // what an open entry lets them see.
     const opened = (name: string, user: string): boolean =>
+      isOwner ||
       user === me ||
       full.rules.open.some(
         (o) =>
