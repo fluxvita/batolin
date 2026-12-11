@@ -590,6 +590,20 @@ describe("seat.wait (4.14)", () => {
       code(await op.request("seat.wait", { seat: "bot", until: ["working"], timeout_ms: 30 })),
       "timeout",
     );
+    // The state now not read before the wait (idle written to the history by the wait itself):
+    // the working before it does not count either.
+    ok(await report(bot, "working"));
+    await stateIs(op, "bot", "working");
+    ok(await report(bot, "idle"));
+    assert.equal(
+      code(await op.request("seat.wait", { seat: "bot", until: ["working"], timeout_ms: 30 })),
+      "timeout",
+    );
+    // The state now already wanted: at once.
+    assert.equal(
+      ok(await op.request("seat.wait", { seat: "bot", until: ["idle"] }))["state"],
+      "idle",
+    );
     // A change after the wait began is still seen.
     const waiting = op.request("seat.wait", { seat: "bot", until: ["working"] });
     ok(await report(bot, "working"));
