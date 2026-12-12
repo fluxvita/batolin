@@ -13,7 +13,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
@@ -30,40 +29,10 @@ import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { ulid } from "../../src/ulid.ts";
 import { identity, inProcessWithStore, Sandbox } from "../helpers.ts";
+import { newHubPlace, until } from "./lan-network.ts";
 import { hashOf, LOOPBACK_TOO, type Member, NETWORK, rig } from "./lan-rig.ts";
 
 const VERSION = "0.0.0-test";
-
-async function until(f: () => boolean, ms = 20_000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
-  return f();
-}
-
-/** Whether `address`:`port` can be listened on here now. */
-async function bindable(address: string, port: number): Promise<boolean> {
-  const s = createServer();
-  const ok = await new Promise<boolean>((res) => {
-    s.once("error", () => res(false));
-    s.listen(port, address, () => res(true));
-  });
-  if (ok) await new Promise((res) => s.close(res));
-  return ok;
-}
-
-/** A LAN address and a port for the new hub, both free here (the hub also takes 127.0.0.1). */
-async function newHubPlace(): Promise<{ address: string; port: number }> {
-  for (let i = 0; i < 20; i++) {
-    const s = createServer();
-    await new Promise<void>((res) => s.listen(0, "127.0.0.1", () => res()));
-    const port = (s.address() as { port: number }).port;
-    await new Promise((res) => s.close(res));
-    for (const address of ["::1", "127.0.0.2"]) {
-      if (await bindable(address, port)) return { address, port };
-    }
-  }
-  throw new Error("no loopback address other than 127.0.0.1 to stand in for a LAN address");
-}
 
 /** A reply frame's result; throws with the frame when it is not ok. */
 function ok(frame: Record<string, unknown>): Record<string, unknown> {
