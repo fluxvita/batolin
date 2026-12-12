@@ -3,8 +3,13 @@
 // entering a code does, are the registration's (device/registration.ts enterUserCode).
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readUserCode, showUserCode, sourceAddress, sourceKey } from "../device/register.ts";
-import type { Registration } from "../device/registration.ts";
+import {
+  readUserCode,
+  showUserCode,
+  sourceAddress,
+  sourceKey,
+} from "@fluxvita/batolin/src/hub/device/register.ts";
+import type { Registration } from "@fluxvita/batolin/src/hub/device/registration.ts";
 import { sessionHash } from "./accounts.ts";
 import { readForm, sameOrigin, send, shown } from "./http.ts";
 import { loggedIn, type Pages, page } from "./pages.ts";

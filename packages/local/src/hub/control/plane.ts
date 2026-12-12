@@ -12,7 +12,6 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { type Capabilities, parseCapabilities } from "@fluxvita/batolin/src/protocol/hello.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
@@ -29,6 +28,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import {
   checkPartiesRules,
   collaboratorOn,

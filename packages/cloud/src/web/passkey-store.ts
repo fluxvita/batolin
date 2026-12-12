@@ -3,7 +3,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { addNotice } from "../device/notices.ts";
+import { addNotice } from "@fluxvita/batolin/src/hub/device/notices.ts";
 
 /** How long a WebAuthn challenge may be used for (5.10: initial value 5 minutes). */
 export const CHALLENGE_MS = 5 * 60 * 1000;

@@ -5,9 +5,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkCode } from "../src/device/register.ts";
-import type { LineRulesParams } from "../src/proposals/proposals.ts";
-import { rulesChanges } from "../src/proposals/rules-diff.ts";
+import { checkCode } from "@fluxvita/batolin/src/hub/device/register.ts";
+import type { LineRulesParams } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
+import { rulesChanges } from "@fluxvita/batolin/src/hub/proposals/rules-diff.ts";
 import { confirm, get, refusal, rig } from "./proposal-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;

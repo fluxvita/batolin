@@ -17,11 +17,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { readForm, sendJson } from "@fluxvita/batolin/src/hub/http.ts";
-import { JwsError, type PublicJwk, publicKey, thumbprint } from "@fluxvita/batolin/src/hub/jws.ts";
-import { hasUnsafe } from "@fluxvita/batolin/src/hub/text.ts";
 import { ControlError } from "../control/errors.ts";
+import { readForm, sendJson } from "../http.ts";
+import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import type { ProposalExecutor, Proposals } from "../proposals/proposals.ts";
+import { hasUnsafe } from "../text.ts";
 import { ACCESS_TOKEN_MS, type DeviceAuth, single, type TokenAnswer } from "./auth.ts";
 import { rememberProof, verifyProof } from "./dpop.ts";
 import {

@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
 import { describe, it } from "node:test";
-import { JwsError, thumbprint, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
 import {
   calculateJwkThumbprint,
   EmbeddedJWK,
@@ -17,6 +16,7 @@ import {
   jwtVerify,
   SignJWT,
 } from "jose";
+import { JwsError, thumbprint, verifyJws } from "../../src/hub/jws.ts";
 
 const MAX = 64 * 1024;
 

@@ -20,7 +20,7 @@ import {
   type Pending,
 } from "@fluxvita/batolin/src/cloud/join.ts";
 import { prepareHome } from "@fluxvita/batolin/src/home.ts";
-import { checkCode } from "../src/device/register.ts";
+import { checkCode } from "@fluxvita/batolin/src/hub/device/register.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { confirm, get, ORIGIN, rig } from "./proposal-rig.ts";
 

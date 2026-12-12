@@ -8,15 +8,19 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import { ControlPlane } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import { canonicalize } from "@fluxvita/batolin/src/hub/proposals/jcs.ts";
+import {
+  DECIDED_KEEP_MS,
+  PROPOSAL_MS,
+  Proposals,
+} from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
-import { ControlError } from "../src/control/errors.ts";
-import { ControlPlane } from "../src/control/plane.ts";
-import { canonicalize } from "../src/proposals/jcs.ts";
-import { DECIDED_KEEP_MS, PROPOSAL_MS, Proposals } from "../src/proposals/proposals.ts";
+import type { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 import { sessionHash } from "../src/web/accounts.ts";
 import { CHALLENGE_MS } from "../src/web/passkey-store.ts";
-import type { FakeDevice } from "./fake-device.ts";
 
 import { assertion, confirm, get, ORIGIN, post, refusal, revokedAt, rig } from "./proposal-rig.ts";
 

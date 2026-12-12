@@ -5,12 +5,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { ControlPlane } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import type { Authenticate } from "@fluxvita/batolin/src/hub/device/handshake.ts";
+import { DeviceServer } from "@fluxvita/batolin/src/hub/device/server.ts";
+import { fakeTimers } from "@fluxvita/batolin/test/hub/fake-timers.ts";
 import { WebSocket } from "ws";
-import { ControlPlane } from "../src/control/plane.ts";
-import type { Authenticate } from "../src/device/handshake.ts";
-import { DeviceServer } from "../src/device/server.ts";
 import { openStores } from "../src/storage.ts";
-import { fakeTimers } from "./fake-timers.ts";
 
 // The control channel on a device connection (5.10 "控制通道"): its requests answered by the
 // control plane (errors as error replies), the events sent to a connected device, and

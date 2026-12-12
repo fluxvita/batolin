@@ -7,9 +7,9 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import type { DeliverPayload, QueueEvent } from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { ulid } from "@fluxvita/batolin/src/ulid.ts";
-import { ControlError } from "../src/control/errors.ts";
-import type { DeliverPayload, QueueEvent } from "../src/relay/relay.ts";
 import { A1, A2, B1, env, NOW, reason, rig } from "./relay-rig.ts";
 
 type Rig = ReturnType<typeof rig>;

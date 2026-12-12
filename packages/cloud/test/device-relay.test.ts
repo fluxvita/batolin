@@ -5,14 +5,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { ControlPlane } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import type { Authenticate } from "@fluxvita/batolin/src/hub/device/handshake.ts";
+import { DeviceServer } from "@fluxvita/batolin/src/hub/device/server.ts";
+import { type Downlink, Relay } from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { ulid } from "@fluxvita/batolin/src/ulid.ts";
+import { fakeTimers } from "@fluxvita/batolin/test/hub/fake-timers.ts";
 import { WebSocket } from "ws";
-import { ControlPlane } from "../src/control/plane.ts";
-import type { Authenticate } from "../src/device/handshake.ts";
-import { DeviceServer } from "../src/device/server.ts";
-import { type Downlink, Relay } from "../src/relay/relay.ts";
 import { openStores } from "../src/storage.ts";
-import { fakeTimers } from "./fake-timers.ts";
 
 // The relay on a device connection (5.10 "中继队列"): msg.send answered by the relay, the
 // queue pushed from sync.ready on with its position, msg.ack and a reconnect at that

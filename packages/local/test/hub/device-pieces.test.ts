@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CLOSE_CODE, endFrame, readMessage } from "../src/device/frames.ts";
-import { GRACE_MS, Grace, Heartbeat, PING_INTERVAL_MS } from "../src/device/liveness.ts";
-import { StreamEvents } from "../src/device/streams.ts";
+import { CLOSE_CODE, endFrame, readMessage } from "../../src/hub/device/frames.ts";
+import { GRACE_MS, Grace, Heartbeat, PING_INTERVAL_MS } from "../../src/hub/device/liveness.ts";
+import { StreamEvents } from "../../src/hub/device/streams.ts";
 import { fakeTimers } from "./fake-timers.ts";
 
 // The device connection's pieces that do not need a socket (5.10 "连接", 5.5): reading a

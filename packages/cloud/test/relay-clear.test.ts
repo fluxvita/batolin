@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ControlPlane, ControlView } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import type { DeliverPayload, QueueEvent } from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { ulid } from "@fluxvita/batolin/src/ulid.ts";
-import type { ControlPlane, ControlView } from "../src/control/plane.ts";
-import type { DeliverPayload, QueueEvent } from "../src/relay/relay.ts";
 import { A1, A2, env, NOW, rig } from "./relay-rig.ts";
 
 // What leaves the relay's queues without being acknowledged (5.10): the items for a released

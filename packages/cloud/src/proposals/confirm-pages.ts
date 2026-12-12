@@ -11,8 +11,16 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { checkCode } from "@fluxvita/batolin/src/hub/device/register.ts";
+import {
+  confirmChallenge,
+  type DeviceShown,
+  type ProposalContent,
+  type Proposals,
+  type StoredProposal,
+} from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
+import { type RulesChange, rulesChanges } from "@fluxvita/batolin/src/hub/proposals/rules-diff.ts";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { checkCode } from "../device/register.ts";
 import { type Account, sessionHash } from "../web/accounts.ts";
 import { assert as assertion } from "../web/ceremony.ts";
 import { readJson, sameOrigin, send, sendJson, shown, visible } from "../web/http.ts";
@@ -21,14 +29,6 @@ import { hasReset } from "../web/passkey-reset.ts";
 import type { PasskeyStore } from "../web/passkey-store.ts";
 import { registerForm } from "../web/passkeys.ts";
 import { assertionOptions, relyingParty } from "../web/webauthn.ts";
-import {
-  confirmChallenge,
-  type DeviceShown,
-  type ProposalContent,
-  type Proposals,
-  type StoredProposal,
-} from "./proposals.ts";
-import { type RulesChange, rulesChanges } from "./rules-diff.ts";
 
 /** The browser side of confirming: a file of the cloud, never inline (CSP). */
 const CONFIRM_JS = readFileSync(new URL("./static/confirm.js", import.meta.url), "utf8");

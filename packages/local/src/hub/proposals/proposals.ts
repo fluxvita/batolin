@@ -21,8 +21,6 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { checkTimes, JwsError, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
-import { hasUnsafe } from "@fluxvita/batolin/src/hub/text.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import {
@@ -41,6 +39,8 @@ import {
 } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
 import { registerDeviceIn } from "../device/register.ts";
+import { checkTimes, JwsError, verifyJws } from "../jws.ts";
+import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
 /** How long a proposal may be confirmed for, from when it is made (5.10: initial value 15 min). */

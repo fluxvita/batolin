@@ -3,9 +3,9 @@ import { createServer, type IncomingMessage } from "node:http";
 import { type AddressInfo, type Socket, connect as tcp } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { WebSocket } from "ws";
-import type { Authenticate } from "../src/device/handshake.ts";
-import { GRACE_MS, PING_INTERVAL_MS } from "../src/device/liveness.ts";
-import { DeviceServer, type DeviceServerOptions } from "../src/device/server.ts";
+import type { Authenticate } from "../../src/hub/device/handshake.ts";
+import { GRACE_MS, PING_INTERVAL_MS } from "../../src/hub/device/liveness.ts";
+import { DeviceServer, type DeviceServerOptions } from "../../src/hub/device/server.ts";
 import { fakeTimers } from "./fake-timers.ts";
 
 // The device connection layer over a real socket (5.10 "连接", 5.5): the handshake checked

@@ -3,14 +3,14 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { WebSocket } from "ws";
-import { ControlError } from "../src/control/errors.ts";
-import type { Authenticate } from "../src/device/handshake.ts";
+import { ControlError } from "../../src/hub/control/errors.ts";
+import type { Authenticate } from "../../src/hub/device/handshake.ts";
 import {
   AUTH_EXPIRING_MS,
   type ConnectionAuth,
   type DeviceProposals,
   DeviceServer,
-} from "../src/device/server.ts";
+} from "../../src/hub/device/server.ts";
 import { fakeTimers } from "./fake-timers.ts";
 
 // What authentication does on an open device connection (5.10 "连接", "提案"): the token's

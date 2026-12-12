@@ -4,8 +4,11 @@
 // without them (5.11: it has no passkeys).
 
 import type { DatabaseSync } from "node:sqlite";
-import { ControlError } from "../control/errors.ts";
-import type { PasskeyAddParams, PasskeyKinds } from "../proposals/proposals.ts";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import type {
+  PasskeyAddParams,
+  PasskeyKinds,
+} from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import { PasskeyStore } from "./passkey-store.ts";
 import { PASSKEY_ALGS } from "./webauthn.ts";
 
