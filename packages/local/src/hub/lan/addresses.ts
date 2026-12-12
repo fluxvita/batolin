@@ -1,9 +1,11 @@
 // Which address the LAN hub listens on (5.11 "地址与监听", decision 0026): one private IPv4
-// address of this machine, never all of them, besides 127.0.0.1. Candidates are the enabled
+// address of this machine, never all of them, besides 127.0.0.1. Candidates come from physical
+// Ethernet and wireless interfaces only, known by name (macOS en*; Linux eth*, en*, wl*): an
+// allow-list, since the names of virtual ones (containers' docker0, br-*, bridge100; virtual
+// machines' vboxnet*, vmnet*; VPNs' and tunnels') are too many to list. On those, the enabled
 // IPv4 addresses that are not loopback, in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16; not
 // link-local (169.254.0.0/16), not carrier-grade NAT (100.64.0.0/10, where VPNs such as
-// Tailscale put their addresses), not on a tunnel interface (utun, tun, tap, wg, tailscale, zt).
-// A VPN or IPv6 address is listened on only when written with --listen. A guardrail: what
+// Tailscale put their addresses). A VPN or IPv6 address is listened on only when written with --listen. A guardrail: what
 // keeps others from impersonating the hub or acting as someone is the comparison code, the
 // pinned certificate and the confirmation keys.
 //
@@ -14,8 +16,11 @@ import type { NetworkInterfaceInfo } from "node:os";
 /** The hub's port when none is written (5.11). */
 export const DEFAULT_PORT = 7443;
 
-/** The interface name prefixes of tunnels and VPNs (5.11). */
-const TUNNELS = ["utun", "tun", "tap", "wg", "tailscale", "zt"];
+/** The name prefixes of physical Ethernet and wireless interfaces, by platform (5.11). */
+const PHYSICAL: Readonly<Record<string, readonly string[]>> = {
+  darwin: ["en"],
+  linux: ["eth", "en", "wl"],
+};
 
 /** A candidate: the address, its interface, and its network (address and mask). */
 export interface Candidate {
@@ -52,10 +57,12 @@ export function networkOf(ip: string, mask: string): string | null {
 /** The candidates among this machine's interfaces, in the order the system gives them. */
 export function candidates(
   interfaces: Readonly<Record<string, readonly NetworkInterfaceInfo[] | undefined>>,
+  platform: string = process.platform,
 ): Candidate[] {
+  const physical = PHYSICAL[platform] ?? [];
   const out: Candidate[] = [];
   for (const [name, infos] of Object.entries(interfaces)) {
-    if (TUNNELS.some((p) => name.toLowerCase().startsWith(p))) continue;
+    if (!physical.some((p) => name.toLowerCase().startsWith(p))) continue;
     for (const info of infos ?? []) {
       if (info.family !== "IPv4" || info.internal) continue;
       // Private only: link-local (169.254/16) and carrier-grade NAT (100.64/10) are not.

@@ -80,10 +80,15 @@ export interface DeviceAuthOptions {
   /** The configured origin: the token endpoint and the connection address are under it. */
   origin: string;
   /**
-   * A LAN hub's origins: every address it listens on now (5.11: a DPoP proof's htu and a
-   * renewal's aud may name any of them). Without it, `origin` alone.
+   * A LAN hub's origins: every address it listens on now (5.11: a DPoP proof's htu may name any
+   * of them). Without it, `origin` alone.
    */
   origins?: () => readonly string[];
+  /**
+   * What a renewal assertion's `aud` must be: a LAN hub's `lan:<network_id>` (5.11: never an
+   * address, which two hubs may share). Without it, the token endpoint under `origin`.
+   */
+  audience?: string;
   db: DatabaseSync;
   /** Whether a user may hold devices now (5.10: the public deployment's admission list). */
   admission: Admission;
@@ -226,8 +231,12 @@ export class DeviceAuth {
     if (typeof claims["aud"] !== "string") {
       return this.oauthError(400, "invalid_grant", "the assertion's aud is not the endpoint alone");
     }
-    if (!this.tokenEndpoints().includes(claims["aud"])) {
-      return this.oauthError(400, "invalid_grant", "the assertion's aud is not this endpoint");
+    if (claims["aud"] !== (this.o.audience ?? this.tokenEndpoint)) {
+      return this.oauthError(
+        400,
+        "invalid_grant",
+        "the assertion's aud is not this endpoint's (or this network's)",
+      );
     }
     if (claims["iss"] !== proof.jkt || claims["sub"] !== proof.jkt) {
       return this.oauthError(

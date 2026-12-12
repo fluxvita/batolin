@@ -152,6 +152,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const deviceAuth = new DeviceAuth({
       origin: `https://127.0.0.1:${port}`,
       origins,
+      // A renewal names the network, not an address (5.11).
+      audience: `lan:${hub.file.network_id}`,
       db,
       admission,
       ...now,

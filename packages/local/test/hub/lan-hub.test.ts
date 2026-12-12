@@ -60,34 +60,63 @@ const iface = (
   }) as NetworkInterfaceInfo;
 
 describe("the address the hub listens on", () => {
-  // Fails if a candidate is missed (a private address on an ordinary interface), or one that is
-  // not is taken: loopback, link-local, carrier-grade NAT, a tunnel's, IPv6, a public one, the
-  // edges of 172.16.0.0/12.
-  it("candidates: private IPv4, not on tunnels, not link-local or CGNAT", () => {
-    const got = candidates({
-      lo0: [
-        iface("127.0.0.1", "255.0.0.0", { internal: true }),
-        iface("10.200.0.1", "255.255.255.0", { internal: true }),
-      ],
-      en0: [
-        iface("192.168.1.20"),
-        { ...iface("fe80::1"), family: "IPv6" } as NetworkInterfaceInfo,
-        iface("169.254.3.4", "255.255.0.0"),
-      ],
-      en1: [iface("10.2.3.4", "255.0.0.0"), iface("172.31.0.9", "255.255.0.0")],
-      en2: [iface("172.15.0.1"), iface("172.32.0.1"), iface("100.64.1.2", "255.192.0.0")],
-      en3: [iface("8.8.8.8")],
+  // Fails if a candidate is missed (a private address on a physical Ethernet or wireless
+  // interface: macOS en*, Linux eth*, en*, wl*), or one that is not is taken: loopback,
+  // link-local, carrier-grade NAT, IPv6, a public one, the edges of 172.16.0.0/12; or any address
+  // on another interface, a container's, a virtual machine's, a VPN's or a tunnel's (5.11: an
+  // allow-list).
+  it("candidates: private IPv4 on physical interfaces only", () => {
+    const virtual = {
+      docker0: [iface("172.17.0.1", "255.255.0.0")],
+      "br-1a2b3c": [iface("172.18.0.1", "255.255.0.0")],
+      bridge100: [iface("192.168.64.1")],
+      vboxnet0: [iface("192.168.56.1")],
+      vmnet8: [iface("192.168.150.1")],
       utun3: [iface("10.9.0.1")],
       tailscale0: [iface("100.100.1.1")],
       wg0: [iface("192.168.50.1")],
       tap1: [iface("192.168.60.1")],
       ZT7: [iface("10.147.17.1")],
-    });
-    assert.deepEqual(got, [
+    };
+    const mac = candidates(
+      {
+        lo0: [
+          iface("127.0.0.1", "255.0.0.0", { internal: true }),
+          iface("10.200.0.1", "255.255.255.0", { internal: true }),
+        ],
+        en0: [
+          iface("192.168.1.20"),
+          { ...iface("fe80::1"), family: "IPv6" } as NetworkInterfaceInfo,
+          iface("169.254.3.4", "255.255.0.0"),
+        ],
+        en1: [iface("10.2.3.4", "255.0.0.0"), iface("172.31.0.9", "255.255.0.0")],
+        en2: [iface("172.15.0.1"), iface("172.32.0.1"), iface("100.64.1.2", "255.192.0.0")],
+        en3: [iface("8.8.8.8")],
+        eth0: [iface("192.168.9.9")],
+        ...virtual,
+      },
+      "darwin",
+    );
+    assert.deepEqual(mac, [
       { address: "192.168.1.20", interface: "en0", network: "192.168.1.0/24" },
       { address: "10.2.3.4", interface: "en1", network: "10.0.0.0/8" },
       { address: "172.31.0.9", interface: "en1", network: "172.31.0.0/16" },
     ]);
+    const linux = candidates(
+      {
+        eth0: [iface("192.168.1.2")],
+        enp3s0: [iface("10.0.0.2", "255.0.0.0")],
+        wlan0: [iface("192.168.2.3")],
+        wlp2s0: [iface("192.168.3.4")],
+        ...virtual,
+      },
+      "linux",
+    );
+    assert.deepEqual(
+      linux.map((c) => c.interface),
+      ["eth0", "enp3s0", "wlan0", "wlp2s0"],
+    );
+    assert.deepEqual(candidates({ en0: [iface("192.168.1.20")] }, "win32"), []);
     assert.deepEqual(candidates({}), []);
     assert.equal(networkOf("10.1.2.3", "255.255.240.0"), "10.1.0.0/20");
   });
@@ -291,6 +320,9 @@ function pinned(
 
 const BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
+/** A renewal's aud on the hub lanHub() starts (5.11: its network, never an address). */
+const NETWORK_AUD = "lan:n-test";
+
 /** An access token for `device` from the hub (renewal, its certificate pinned). */
 async function tokenOf(
   h: { cloud: { port: number }; hub: { der: Buffer }; origin: string },
@@ -306,7 +338,7 @@ async function tokenOf(
     },
     body: new URLSearchParams({
       grant_type: BEARER,
-      assertion: await device.assertion({ aud: endpoint }),
+      assertion: await device.assertion({ aud: NETWORK_AUD }),
     }).toString(),
   });
   return JSON.parse(reply.body)["access_token"] as string;
@@ -459,7 +491,7 @@ describe("the LAN hub's process", () => {
     const device = await FakeDevice.create();
     const h = await lanHub(t, device);
     const endpoint = `${h.origin}/oauth/token`;
-    const ask = async (d: FakeDevice, htu = endpoint, aud = endpoint) =>
+    const ask = async (d: FakeDevice, htu = endpoint, aud = NETWORK_AUD) =>
       pinned(h.cloud.port, h.hub.der, {
         method: "POST",
         path: "/oauth/token",
@@ -507,7 +539,7 @@ describe("the LAN hub's process", () => {
       },
       body: new URLSearchParams({
         grant_type: BEARER,
-        assertion: await device.assertion({ aud: endpoint }),
+        assertion: await device.assertion({ aud: NETWORK_AUD }),
       }).toString(),
     });
     const token = JSON.parse(tokenReply.body)["access_token"] as string;
@@ -543,9 +575,11 @@ describe("the LAN hub's process", () => {
     assert.equal(unpinned, "DEPTH_ZERO_SELF_SIGNED_CERT");
   });
 
-  // Fails if a LAN hub's device authentication takes only one of its addresses (5.11: a proof
-  // and an assertion may name any address it listens on), or takes one it does not.
-  it("every address it listens on, and only those", async (t) => {
+  // Fails if a LAN hub's device authentication takes only one of its addresses for a proof's
+  // htu, or one it does not listen on; or takes a renewal whose aud is not its network's
+  // `lan:<network_id>` (5.11): an address (two hubs may have the same one, so an assertion for
+  // one would pass at the other), or another network's.
+  it("proofs: every address it listens on; renewals: its network only", async (t) => {
     const device = await FakeDevice.create();
     const h = await lanHub(t, device);
     const db = h.cloud.control;
@@ -553,34 +587,25 @@ describe("the LAN hub's process", () => {
     const auth = new DeviceAuth({
       origin: both[1] as string,
       origins: () => both,
+      audience: "lan:net-A",
       db,
       admission: lanAdmission(db),
     });
+    const renew = async (htu: string, aud: string) =>
+      auth.renewal(
+        new URLSearchParams({ grant_type: BEARER, assertion: await device.assertion({ aud }) }),
+        [await device.proof({ htm: "POST", htu })],
+      );
     for (const origin of both) {
-      const url = `${origin}/oauth/token`;
-      const form = new URLSearchParams({
-        grant_type: BEARER,
-        assertion: await device.assertion({ aud: url }),
-      });
-      const r = await auth.renewal(form, [await device.proof({ htm: "POST", htu: url })]);
+      const r = await renew(`${origin}/oauth/token`, "lan:net-A");
       assert.equal(r.status, 200, `${origin}: ${JSON.stringify(r.body)}`);
     }
-    const other = "https://10.9.9.9:7443/oauth/token";
-    const form = new URLSearchParams({
-      grant_type: BEARER,
-      assertion: await device.assertion({ aud: other }),
-    });
-    const r = await auth.renewal(form, [await device.proof({ htm: "POST", htu: other })]);
-    assert.equal(r.status, 400);
-    // The proof names one of its addresses, the assertion's aud another place: refused too.
-    const mixed = await auth.renewal(
-      new URLSearchParams({
-        grant_type: BEARER,
-        assertion: await device.assertion({ aud: other }),
-      }),
-      [await device.proof({ htm: "POST", htu: `${both[0]}/oauth/token` })],
-    );
-    assert.equal(mixed.status, 400);
-    assert.match(JSON.stringify(mixed.body), /aud/);
+    const elsewhere = await renew("https://10.9.9.9:7443/oauth/token", "lan:net-A");
+    assert.equal(elsewhere.status, 400, "a proof for an address it does not listen on");
+    for (const aud of [`${both[0]}/oauth/token`, `${both[1]}/oauth/token`, "lan:net-B"]) {
+      const r = await renew(`${both[1]}/oauth/token`, aud);
+      assert.equal(r.status, 400, aud);
+      assert.match(JSON.stringify(r.body), /aud/, aud);
+    }
   });
 });
