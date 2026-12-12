@@ -211,6 +211,19 @@ describe("device.rejoin (5.11)", () => {
     });
   });
 
+  // Fails if a revoked device's mark is left (5.11: cleared when the device is revoked).
+  it("revoked: its mark goes", async (t) => {
+    const { r, admin } = await setup(t);
+    const spare = r.members.spare;
+    await mark(r, admin, r.members.admin, { device_name: "spare" });
+    assert.equal(marked(r, spare.device.id), true);
+    const id = result(
+      await r.submit(admin, r.members.admin, "device.revoke", { device: spare.device.id }),
+    )["proposal_id"] as string;
+    assert.deepEqual(await confirm(r, admin, r.members.admin, id), { state: "confirmed" });
+    assert.equal(marked(r, spare.device.id), false);
+  });
+
   // Fails if the administrator cannot mark and approve another account's device's rejoin on
   // its behalf, the approval naming that account.
   it("the administrator, on another account's behalf", async (t) => {

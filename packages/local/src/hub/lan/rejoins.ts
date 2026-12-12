@@ -159,6 +159,11 @@ export function rejoined(db: DatabaseSync, device: string, now: number): void {
   db.prepare("DELETE FROM lan_rejoins WHERE device = ?").run(device);
 }
 
+/** `device`'s mark removed (it is revoked), in the caller's transaction. */
+export function clearRejoin(db: DatabaseSync, device: string): void {
+  db.prepare("DELETE FROM lan_rejoins WHERE device = ?").run(device);
+}
+
 /** The account (user id) that owns `device`, for join.claim's check; null when there is none. */
 export function ownerOf(db: DatabaseSync, device: string): string | null {
   const r = db.prepare("SELECT user FROM devices WHERE id = ?").get(device) as
