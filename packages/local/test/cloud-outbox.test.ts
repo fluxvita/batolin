@@ -213,6 +213,28 @@ describe("sent in order; what the relay answers", () => {
     assert.deepEqual(ids(r.store), []);
   });
 
+  // Fails if messages refused with hub_moving while a LAN hub hands over (5.10, 5.11) are not kept
+  // here, or are not sent again once the device is on the new hub (its next connection's ready),
+  // or are sent there more than once each (taken once).
+  it("hub_moving: kept; on the new hub, sent again, each taken once", async (t) => {
+    let moving = true;
+    const r = rig(t, () => (moving ? { ok: false, error: { code: "hub_moving" } } : ACCEPTED));
+    const a = r.put(T0 + 1);
+    const b = r.put(T0 + 2);
+    await r.outbox.send();
+    assert.deepEqual(ids(r.store), [a, b], "kept while the hub hands over");
+    // The hub moved: this connection goes, the next one (the new hub's) comes ready.
+    r.outbox.state("offline");
+    moving = false;
+    r.sent.length = 0;
+    r.outbox.state("connected");
+    await r.outbox.ready();
+    assert.deepEqual(r.sent, [a, b], "each once, in order");
+    assert.deepEqual(ids(r.store), [], "taken");
+    await r.outbox.send();
+    assert.deepEqual(r.sent, [a, b], "not again");
+  });
+
   // Fails if no connection (or no reply) does not stop the round with everything kept, leaves a
   // timer running while offline, or the next connection's ready does not send them all again
   // whatever their back-off.
