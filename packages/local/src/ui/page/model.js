@@ -2,6 +2,17 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
+/**
+ * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
+ * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
+ *   sessions: string }} AccountRow
+ * @typedef {{ line: string, source: string, rules: Record<string, unknown> | null,
+ *   defaulted: { path: string, written: boolean }[] }} RulesShown
+ * @typedef {{ setTimeout(fn: () => void, ms: number): unknown, clearTimeout(h: unknown): void,
+ *   setInterval(fn: () => void, ms: number): unknown,
+ *   clearInterval(h: unknown): void }} RefreshTimers
+ */
+
 /** The run log events after which a seat's queue is fetched again (queue.list). */
 export const QUEUE_EVENTS = new Set([
   "accepted",
@@ -23,7 +34,7 @@ export const QUEUE_REFRESH_MS = 30_000;
 /**
  * Whether a log stream event means the shown queue should be fetched again: a `lost` (events
  * may have been missed), or a record of QUEUE_EVENTS for the seat shown (or for no seat).
- * @param {Record<string, unknown>} event a log.follow event: {event: "log", record} or {event: "lost"}
+ * @param {Record<string, unknown>} event a log.follow event: `{event: "log", record}`, or `lost`
  * @param {string | null} seat the seat whose queue is shown
  */
 export function queueStale(event, seat) {
@@ -182,7 +193,7 @@ export function logParams(f) {
 
 /**
  * A seat's queue as rows.
- * @param {{ message: Record<string, unknown>, stage: string, mode: string }[]} list queue.list's result
+ * @param {Queued[]} list queue.list's result
  */
 export function queueRows(list) {
   return list.map((q) => ({
@@ -207,7 +218,7 @@ export function doctorGroups(checks) {
 
 /**
  * account ls's rows by host, in the order they came.
- * @param {{ host: string, config_dir: string, default: boolean, hook: string, sessions: string }[]} rows
+ * @param {AccountRow[]} rows
  */
 export function accountGroups(rows) {
   /** @type {Map<string, string[]>} */
@@ -225,7 +236,7 @@ export function accountGroups(rows) {
 /**
  * rules.show's result for the page: the rules as JSON text with the keys filled in by default
  * marked, and the keys left at their unwritten default listed.
- * @param {{ line: string, source: string, rules: Record<string, unknown> | null, defaulted: { path: string, written: boolean }[] }} r
+ * @param {RulesShown} r
  */
 export function rulesView(r) {
   const written = r.defaulted.filter((d) => d.written).map((d) => d.path);
@@ -282,7 +293,7 @@ export function markDefaults(value, paths) {
 /**
  * When a seat's queue is fetched: `soon()` (a run log event) fetches it once within `delayMs`,
  * however many come meanwhile; and every `everyMs` regardless.
- * @param {{ setTimeout(fn: () => void, ms: number): unknown, clearTimeout(h: unknown): void, setInterval(fn: () => void, ms: number): unknown, clearInterval(h: unknown): void }} timers
+ * @param {RefreshTimers} timers
  * @param {() => void} load
  * @param {{ delayMs?: number, everyMs?: number }} [o]
  */
