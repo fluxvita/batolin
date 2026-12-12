@@ -3,8 +3,9 @@
 // they trust this one certificate (TLS `ca`) and compare its fingerprint, the SHA-256 of its DER;
 // no certificate authority, no host name. So the certificate carries only what TLS needs: a
 // version 3 certificate whose issuer and subject are the same name, valid from 2000 to the end of
-// 9999 whatever the clocks say (it is never renewed: a new certificate comes with a hand-over or a restore, a new epoch, 5.11), with
-// basicConstraints CA:FALSE and keyUsage digitalSignature (an ECDSA key signing the handshake).
+// 9999 whatever the clocks say (it is never renewed: a new certificate comes with a hand-over or
+// a restore, a new epoch, 5.11), with basicConstraints CA:FALSE and keyUsage digitalSignature
+// (an ECDSA key signing the handshake).
 //
 // Written by hand in DER, with no dependency (decision 0014): node:crypto makes keys and
 // signatures but not certificates.
@@ -117,7 +118,8 @@ export function pemOf(der: Buffer): string {
 
 /**
  * A new self-signed certificate for a hub, named `batolin hub <name>` (its network's identifier,
- * so that two hubs' certificates are told apart when looked at), valid from NOT_BEFORE to NOT_AFTER.
+ * so that two hubs' certificates are told apart when looked at), valid from NOT_BEFORE to
+ * NOT_AFTER.
  */
 export function makeCertificate(name: string): HubCertificate {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
