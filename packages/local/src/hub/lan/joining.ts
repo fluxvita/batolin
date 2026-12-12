@@ -38,7 +38,7 @@ import {
   POLL_INTERVAL_S,
   type Registration,
 } from "../device/registration.ts";
-import type { DeviceConnection, LanOps } from "../device/server.ts";
+import { AfterReply, type DeviceConnection, type LanOps } from "../device/server.ts";
 import { readForm, sendJson } from "../http.ts";
 import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
@@ -48,7 +48,9 @@ import { joinCheckCode } from "./join-check-code.ts";
 /** The LAN chain's third step: joins in progress, their confirm keys and committed values. */
 export const LAN_JOINS = `
   CREATE TABLE lan_joins (
-    join_id          TEXT PRIMARY KEY,
+    -- join.list's index: never used again, even after its row is gone (AUTOINCREMENT).
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    join_id          TEXT NOT NULL UNIQUE,
     device           TEXT NOT NULL,
     confirm_jwk      TEXT NOT NULL,
     confirm_key      TEXT NOT NULL,
@@ -365,19 +367,19 @@ export class Joining implements LanOps {
   }[] {
     return this.o.db
       .prepare(
-        `SELECT j.rowid AS "index", j.device_name, j.source, j.created FROM lan_joins j
+        `SELECT j.id AS "index", j.device_name, j.source, j.created FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
            AND (p.id IS NULL OR p.state = 'pending')
-         ORDER BY j.rowid`,
+         ORDER BY j.id`,
       )
       .all(now) as { index: number; device_name: string; source: string; created: number }[];
   }
 
   /**
    * join.list (5.11): every member may see them, to clear one when someone fills the places.
-   * The index is the row's, the same until it expires.
+   * The index is the join's own, never given again.
    */
   private list() {
     return this.waiting(this.now()).map((w) => ({
@@ -400,7 +402,24 @@ export class Joining implements LanOps {
     ) {
       throw new ProtocolError("not_found", "no join is waiting with this index");
     }
-    this.o.db.prepare("UPDATE lan_joins SET voided = ? WHERE rowid = ?").run(now, index);
+    // The join voided and an approval made for it cancelled, at once: not left to be confirmed.
+    const db = this.o.db;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("UPDATE lan_joins SET voided = ? WHERE id = ?").run(now, index);
+      const claimed = db
+        .prepare(
+          `SELECT a.proposal_id FROM lan_joins j
+           JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
+           WHERE j.id = ? AND a.proposal_id IS NOT NULL`,
+        )
+        .get(index) as { proposal_id: string } | undefined;
+      if (claimed !== undefined) this.o.proposals.cancel(claimed.proposal_id, "join_rejected");
+      db.exec("COMMIT");
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
     return {};
   }
 
@@ -408,9 +427,27 @@ export class Joining implements LanOps {
    * device.withdraw (5.11): the caller's own device revoked, without a confirmation: its names
    * released, its confirm key revoked with it, its connections ended with `revoked`.
    */
-  private withdraw(c: DeviceConnection): Record<string, never> {
-    this.o.control.inTransaction((ops) => ops.revokeDevice(c.device));
-    return {};
+  private withdraw(c: DeviceConnection): AfterReply {
+    // The administrator's last device withdrawn would leave no one to approve a device, confirm
+    // user.add or reset locally (5.11): refused.
+    const admin = this.o.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
+      | { value: string }
+      | undefined;
+    if (admin?.value === c.user) {
+      const live = this.o.db
+        .prepare("SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL")
+        .get(c.user) as { n: number };
+      if (live.n <= 1) {
+        throw new ProtocolError(
+          "not_allowed",
+          "this is the administrator's last device: join another one first, or hand the hub over",
+        );
+      }
+    }
+    // Answered first; then revoked, and the connection ends with revoked.
+    return new AfterReply({}, () =>
+      this.o.control.inTransaction((ops) => ops.revokeDevice(c.device)),
+    );
   }
 
   /** Whether the join a device code was given for was voided (join.reject): access_denied. */
