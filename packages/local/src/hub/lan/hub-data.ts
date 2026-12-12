@@ -10,6 +10,7 @@ import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { listenProblem } from "./addresses.ts";
 import { fingerprintOf, makeCertificate, pemOf } from "./certificate.ts";
+import { isNetworkId } from "./network-id.ts";
 
 export const HUB_FILE = "hub.json";
 export const CERT_FILE = "cert.pem";
@@ -72,6 +73,11 @@ export function initHub(
   if (readOwnFile(join(dir, HUB_FILE)) !== null) {
     throw new HubDataError(`${join(dir, HUB_FILE)} is already there: the hub is initialized`);
   }
+  if (!isNetworkId(o.networkId)) {
+    throw new HubDataError(
+      "a network id is 128 bits in base64url (22 characters, its one spelling)",
+    );
+  }
   const now = o.now ?? new Date();
   const cert = makeCertificate(o.networkId.slice(0, 8));
   const file: HubFile = {
@@ -126,6 +132,12 @@ export function readHub(dir: string): Hub | null {
     (file.allow_idle_sleep !== undefined && typeof file.allow_idle_sleep !== "boolean")
   ) {
     throw new HubDataError(`${join(dir, HUB_FILE)} is not a hub file this version reads`);
+  }
+  // Said on its own: a hand-edited or old hub.json, the hub refusing to start because of it.
+  if (!isNetworkId(file.network_id)) {
+    throw new HubDataError(
+      `${join(dir, HUB_FILE)}: network_id ${JSON.stringify(file.network_id)} is not a network id (128 bits in base64url, 22 characters, its one spelling)`,
+    );
   }
   const address = file.listen?.address;
   if (address !== null && (typeof address !== "string" || listenProblem(address) !== null)) {
