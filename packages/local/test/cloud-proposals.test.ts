@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { requestFrame } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { DEVICE_KEY_FILE, type DeviceKey, deviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
@@ -89,7 +90,8 @@ function rig(
   const call = async (op: string, frame: Record<string, unknown>, caller = OPERATOR) =>
     (handlers.get(op) as RequestHandler)({
       caller,
-      request: { id: "1", op, frame: { id: "1", op, ...frame } },
+      // Framed as the client frames it.
+      request: { id: "1", op, frame: requestFrame(op, "1", frame) },
     } as unknown as RequestContext);
   return { home, key, sent, replies, call, connection };
 }
@@ -331,7 +333,8 @@ describe("without a cloud link", () => {
         Promise.resolve(
           h({
             caller: OPERATOR,
-            request: { id: "1", op, frame: { id: "1", op, ...frame } },
+            // Framed as the client frames it.
+            request: { id: "1", op, frame: requestFrame(op, "1", frame) },
           } as unknown as RequestContext),
         ),
         refusedWith("not_found"),
@@ -462,23 +465,30 @@ describe("cloud.control (4.14, 5.11)", () => {
   it("the list only, operators only, a LAN hub only", async (t) => {
     const r = rig(t, { mode: "lan" });
     for (const op of ["proposal.submit", "device.withdraw", "hub.transfer", "msg.send", 7]) {
-      await assert.rejects(r.call("cloud.control", { op }), refusedWith("not_allowed"), String(op));
+      await assert.rejects(
+        r.call("cloud.control", { operation: op }),
+        refusedWith("not_allowed"),
+        String(op),
+      );
     }
     await assert.rejects(
-      r.call("cloud.control", { op: "join.list" }, SEAT),
+      r.call("cloud.control", { operation: "join.list" }, SEAT),
       refusedWith("not_allowed"),
     );
     await assert.rejects(
-      r.call("cloud.control", { op: "join.list", params: [1] }),
+      r.call("cloud.control", { operation: "join.list", params: [1] }),
       refusedWith("bad_request"),
     );
     const pub = rig(t);
     await assert.rejects(
-      pub.call("cloud.control", { op: "join.list" }),
+      pub.call("cloud.control", { operation: "join.list" }),
       refusedWith("not_allowed", /LAN hub/),
     );
     const none = rig(t, { join: false });
-    await assert.rejects(none.call("cloud.control", { op: "join.list" }), refusedWith("not_found"));
+    await assert.rejects(
+      none.call("cloud.control", { operation: "join.list" }),
+      refusedWith("not_found"),
+    );
     assert.deepEqual([...r.sent, ...pub.sent, ...none.sent], [], "nothing forwarded");
   });
 
@@ -490,9 +500,12 @@ describe("cloud.control (4.14, 5.11)", () => {
       { index: 1, device_name: "laptop", address: "192.0.2.7", created: 1, rejoin: false },
     ];
     r.replies.push(listed, { proposal_id: ID });
-    assert.deepEqual(await r.call("cloud.control", { op: "join.list" }), listed);
+    assert.deepEqual(await r.call("cloud.control", { operation: "join.list" }), listed);
     assert.deepEqual(
-      await r.call("cloud.control", { op: "join.claim", params: { user_code: "ABCD-EFGH" } }),
+      await r.call("cloud.control", {
+        operation: "join.claim",
+        params: { user_code: "ABCD-EFGH" },
+      }),
       { proposal_id: ID },
     );
     assert.deepEqual(r.sent, [
@@ -504,7 +517,7 @@ describe("cloud.control (4.14, 5.11)", () => {
     });
     await assert.rejects(
       r.call("cloud.control", {
-        op: "proposal.confirm",
+        operation: "proposal.confirm",
         params: { proposal_id: ID, nonce: "n", signature: "s" },
       }),
       refusedWith("bad_credential"),
@@ -516,13 +529,19 @@ describe("cloud.control (4.14, 5.11)", () => {
   it("the challenge's connection: an answer after a reconnection refused", async (t) => {
     const r = rig(t, { mode: "lan" });
     const answer = (op: string) =>
-      r.call("cloud.control", { op, params: { proposal_id: ID, nonce: "n", signature: "s" } });
+      r.call("cloud.control", {
+        operation: op,
+        params: { proposal_id: ID, nonce: "n", signature: "s" },
+      });
     r.replies.push({ nonce: "n", expires_in: 300 }, { state: "confirmed" });
-    await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+    await r.call("cloud.control", { operation: "proposal.challenge", params: { proposal_id: ID } });
     assert.deepEqual(await answer("proposal.confirm"), { state: "confirmed" });
     for (const op of ["proposal.confirm", "proposal.reject"]) {
       r.replies.push({ nonce: "n", expires_in: 300 });
-      await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+      await r.call("cloud.control", {
+        operation: "proposal.challenge",
+        params: { proposal_id: ID },
+      });
       r.connection.id = (r.connection.id ?? 0) + 1;
       const before = r.sent.length;
       await assert.rejects(answer(op), refusedWith("bad_request", /proposal\.challenge/), op);
@@ -530,7 +549,7 @@ describe("cloud.control (4.14, 5.11)", () => {
     }
     // A new challenge on the new connection: answered.
     r.replies.push({ nonce: "m", expires_in: 300 }, { state: "rejected" });
-    await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+    await r.call("cloud.control", { operation: "proposal.challenge", params: { proposal_id: ID } });
     assert.deepEqual(await answer("proposal.reject"), { state: "rejected" });
   });
 });

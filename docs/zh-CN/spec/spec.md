@@ -645,7 +645,7 @@ flowchart LR
 | 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
-| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin]` |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
@@ -740,6 +740,7 @@ flowchart LR
   - 离开或移除自己之后，提案一落成，这台设备就退出了这条 line（`lines.changed`）；`proposal.get` 不要求设备还在那条 line 上（它只查本设备交的提案），所以照常等到结果，命令行最后输出「已离开」。
   - `collaborator ls`：读 `collaborator.list`，文字输出每人一行：显示名、稳定标识、前缀。
 - **`batolin device join`**：
+  - `--lan` 时另有 `--account lan:<名字>`：批准之后中枢回的账号必须和它完全一致，才写 `cloud.json`，否则先 `device.withdraw` 再报错（退出码 `1`）；不在交互终端里时必须带，不带是用法错误（退出码 `2`）；在交互终端里不带时，照 5.11 问本人「已被批准进账号 `lan:<名字>`，是你的吗」。
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
   - 入网密钥只能从标准输入给：`--join-key -`，去掉行尾的换行。直接把值写在参数里是用法错误：它会留在 shell 的历史和进程列表里。
@@ -1735,7 +1736,7 @@ sequenceDiagram
   - 验证：`clientDataJSON.type` 是 `webauthn.get`；挑战、`origin` 精确匹配；`rpIdHash` 是依赖方标识的哈希；UP、UV 标志都在；签名对得上登记时的公钥；签名计数为 0 表示认证器不支持计数，不比较，不为 0 而倒退了拒绝这次确认，并通知这个用户的所有设备（`passkey.counter_regressed`）。
 - **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device, device_name}`（在网页上发起的，`device`、`device_name` 为 `null`；`device_name` 是创建提案那一刻这台设备的名字），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。`exp` 是 `created` 加 15 分钟（初值），网页上发起的和设备交的一样；设备交的提案另取它 JWS 里的 `exp` 和这个两者较早的；`device.approve` 取它那个设备码的过期时刻（`expires_in`）。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
 - **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次；变成 `confirmed` 和执行在同一个事务里。人也可以在确认页上拒绝，提案变成 `rejected`。
-- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`、`passkey_reset`，局域网中枢上另有 `password_reset`、`hub_moved`（5.11）。确认页显示状态和原因。
+- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`、`passkey_reset`，局域网中枢上另有 `hub_moved`（移交时作废，5.11）、`join_rejected`（加入请求被 `join.reject` 清掉，对应的 `device.approve` 作废，5.11）。确认页显示状态和原因。
 - 提案种类，每一种只能从写明的地方发起：
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
@@ -1966,14 +1967,14 @@ sequenceDiagram
 **设备加入：带承诺的核对码**
 
 - `batolin device join --lan <地址>[:<端口>]`：设备生成或沿用自己的密钥（5.10），连上中枢，拿到中枢的证书，然后和中枢做一次带承诺的短串核对（同 ZRTP、蓝牙数字比对的做法）：
-  0. 设备先让人设口令、生成确认密钥（上面「人在场」），加入请求里带上确认公钥；
+  0. 设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用；解不开就停下，什么都不发。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
   1. 设备生成 32 字节随机数 `n_d`，先只发它的哈希 `SHA-256(n_d)`；
   2. 中枢生成 32 字节随机数 `n_h`，发给设备；
   3. 设备再发 `n_d`，中枢核对它的哈希。
   核对码是 `SHA-256("batolin-lan-pair-v1" ‖ 0x00 ‖ 设备指纹 ‖ 确认公钥指纹 ‖ 中枢证书指纹 ‖ n_d ‖ n_h)` 的前 50 位，按 Crockford base32 编码成 10 个字符、分两组显示：从第一个字节的最高位起，每 5 位一个字符，字母表 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`（同 5.10 设备核对码）。域串是 UTF-8，`0x00` 是一个字节，各项依次拼接后做一次 SHA-256。测试向量见 `research/lan-hub-test-vectors.md`。三个指纹都取原始的 32 字节（设备指纹和确认公钥指纹是各自 JWK 指纹的 SHA-256 值本身，5.10；证书指纹是证书 DER 的 SHA-256），按字节拼接。
 - 中间人要让两边显示的码一样，必须在看到对方的随机数之前就定下自己的，所以只能猜：每次尝试成功的概率是 2^-50，没有离线磨的余地。同一个设备码失败（人拒绝）就作废。待批的加入请求 5 分钟过期（初值），按来源地址最多 2 个、全局最多 32 个（初值，护栏）；满了时新请求回临时错误。已加入的设备能用 `batolin device approve --list` 列出待批请求，只给序号、设备名、来源地址和建立时间，不给用户码（用户码只显示在新设备上，人得从那里抄来才能批，同 5.10）；用 `--reject <序号>` 清掉一条，所以有人刷满时，成员能清掉再批自己的。成员也能清掉别人的请求，后果只是那个人要重新发起，是护栏。
 - 批准：这台设备要归哪个账号，就由那个账号的人批准。他在自己已有的一台设备上执行 `batolin device approve <用户码>`，看到核对码，和新设备上显示的比对，一致才用确认密钥确认（`device.approve` 只能由设备归属的那个人确认，同 5.10）。管理员不能把设备挂到别人的账号下。网络里第一台设备（中枢那台自己）在 `hub start` 时直接登记为管理员的；一个人的第一台设备用配对码（下面），不走核对码。
-- 批准之后，新设备先显示「已被批准进账号 `lan:<名字>`」，要本人确认这是自己的账号；本人确认了，设备才把中枢的证书和它的指纹、`network_id`、`epoch` 写进 `cloud.json`，之后只认它们。本人不认时，设备用刚拿到的令牌放弃自己（`device.withdraw`，下面「控制通道里多出来的操作」），什么都不写，提示重新加入。确认公钥已经随批准登记（上面第 0 步），批准之后不再登记任何东西。
+- 批准之后，新设备先显示「已被批准进账号 `lan:<名字>`」，要本人确认这是自己的账号：在交互终端里问一句「是你的吗」，中途中断当作不认；带了 `--account lan:<名字>` 时不问，直接和中枢回的账号比，必须完全一致；不在交互终端里时必须带 `--account`，不带是用法错误（退出码 `2`）。不认或不一致时，先 `device.withdraw`，再报错；本人确认了，设备才把中枢的证书和它的指纹、`network_id`、`epoch` 写进 `cloud.json`，之后只认它们。本人不认时，设备用刚拿到的令牌放弃自己（`device.withdraw`，下面「控制通道里多出来的操作」），什么都不写，提示重新加入。确认公钥已经随批准登记（上面第 0 步），批准之后不再登记任何东西。
 - 核对码靠人比对，是护栏（同 5.10）；比对过、钉住之后，同一个局域网里的陌生设备冒充不了中枢、读不了消息，是边界。
 
 **配对码**
@@ -2045,7 +2046,7 @@ sequenceDiagram
 | 操作 | 参数 | 结果 |
 |---|---|---|
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。`index` 是中枢给的序号，在这条请求过期之前不变 |
-| `join.reject` | `index` | —：清掉这条请求，新设备那边轮询得到 `access_denied` |
+| `join.reject` | `index` | —：清掉这条请求，新设备那边轮询得到 `access_denied`。这条请求已经被认领时，对应的 `device.approve` 提案在同一个事务里以 `cancelled`（`reason` 为 `join_rejected`）作废 |
 | `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
 | `proposal.list` | — | 调用方这台设备的账号此刻能确认的、`pending` 的提案：`[{proposal_id, kind, created, expires_at}]`，`created`、`expires_at` 都是 Unix 毫秒的整数，同控制通道里别的时间（`server_time` 等）；签过名的提案内容里的时间照旧是 Unix 秒，`created` 由它乘 1000 得来 |
 | `proposal.show` | `proposal_id` | 提案对象：5.10「确认页」上显示的各项，以及提案内容本身（`content`）。调用方的账号不是能确认它的，也不是交它的那台设备，回 `not_found`。设备自己按 RFC 8785（JCS）算 `content` 的 SHA-256，用它去签，不用中枢给的哈希：显示的和签名的是同一份东西，被攻破的中枢换不掉 |

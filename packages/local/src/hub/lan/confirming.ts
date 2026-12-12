@@ -127,7 +127,8 @@ export class Confirming implements LanOps {
       .map((p) => ({
         proposal_id: p.id,
         kind: p.content.kind,
-        created: p.content.created,
+        // Unix milliseconds, as the channel's other times; the content's are seconds (5.11).
+        created: p.content.created * 1000,
         expires_at: p.expires,
       }));
   }
