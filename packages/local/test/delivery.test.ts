@@ -156,6 +156,39 @@ describe("inbox.take (4.14)", () => {
     assert.deepEqual((await take(passive, { at: "turn_start" })).batches, []);
   });
 
+  // Fails if the batches follow the stored origin field instead of the sender (4.6): a source's
+  // message whose stored field was damaged into session must still not share a batch with a
+  // seat's, the same category its body is processed by.
+  it("batches: the category by the sender, not the stored field", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const gh = await w.source("gh");
+    ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+    ok(await dev.request("cap.set", { subject: "t.gh.>", deliver: "turn" }));
+    ok(
+      await orch.request("msg.publish", {
+        subject: "seat.dev",
+        body: "from orch",
+        deliver: "turn",
+      }),
+    );
+    const g = ok(
+      await gh.request("msg.publish", {
+        subject: "t.gh.a.b",
+        body: "from gh",
+        dedup_key: "1",
+        deliver: "turn",
+      }),
+    );
+    raw(w.store)
+      .prepare("UPDATE messages SET origin = 'session' WHERE id = ?")
+      .run(g["id"] as string);
+    const r = await take(dev, { at: "turn_start" });
+    assert.equal(r.batches.length, 2, JSON.stringify(r.batches.map((b) => b.ids)));
+    assert.ok(r.batches.some((b) => b.ids.length === 1 && b.ids[0] === g["id"]));
+  });
+
   // Fails if external messages share a batch with others, a batch passes the batch limit, the
   // total passes max_bytes, or `more` does not say what is left.
   it("batches: external apart, the batch limit, max_bytes and more", async (t) => {

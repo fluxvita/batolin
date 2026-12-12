@@ -147,9 +147,7 @@ function block(
 ): string {
   const id = m.id as string;
   const invalid = `(invalid; batolin msg get ${id})`;
-  // The origin category follows from the sender (4.6): a seat is session, a source external,
-  // system system. One that fails its check is treated as external, never less protected.
-  const external = !(isSeatFrom(m.from) && isName(m.from.name)) && !isSystemFrom(m.from);
+  const external = originCategory(m) === "external";
   const lines: string[] = [firstLine(m, id, options.recipient, retrieved)];
   if (m.redelivered === true) lines.push(`redelivered: ${REDELIVERED}`);
   if (m.reply_to !== undefined && m.reply_to !== null) {
@@ -251,6 +249,17 @@ function firstLine(
   }
   const own = recipient !== undefined && subject === `seat.${recipient}`;
   return `batolin ${id} from ${from}${own ? "" : ` on ${subject}`}${tail}`;
+}
+
+/**
+ * A message's origin category (4.6), from its sender: a seat is session, system is system, a
+ * source external. A sender that fails its check is external, never less protected. The body's
+ * processing and the batches (no batch mixes external) both use this, never the stored field.
+ */
+export function originCategory(m: { from?: unknown }): "session" | "system" | "external" {
+  if (isSeatFrom(m.from) && isName(m.from.name)) return "session";
+  if (isSystemFrom(m.from)) return "system";
+  return "external";
 }
 
 function isSystemFrom(from: unknown): boolean {

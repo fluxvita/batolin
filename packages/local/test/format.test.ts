@@ -12,6 +12,7 @@ import {
   NOTE,
   neutralizeLineStarts,
   notice,
+  originCategory,
   truncateUtf8,
 } from "../src/local/format.ts";
 
@@ -585,6 +586,17 @@ describe("system notices (4.6)", () => {
 
 describe("origins, refs and the full host-tag rules (4.6)", () => {
   const ext = { origin: "external", from: { kind: "source", name: "gh" } };
+
+  // Fails if the category is read from the stored origin field (the body's processing and the
+  // batches both use originCategory, so a damaged field cannot split them), or an invalid
+  // sender is less protected than external.
+  it("originCategory: from the sender; an invalid one is external", () => {
+    assert.equal(originCategory(msg({ from: fromSeat("orch"), origin: "external" })), "session");
+    assert.equal(originCategory(msg({ from: { kind: "system" }, origin: "external" })), "system");
+    for (const from of [{ kind: "source", name: "gh" }, { kind: "seat", name: "Bad" }, null, 7]) {
+      assert.equal(originCategory(msg({ from, origin: "session" })), "external", String(from));
+    }
+  });
 
   // Fails if the origin category does not follow the sender (4.6): a sender that fails its check
   // gets the lighter processing (an invalid value must not remove protection), whatever the
