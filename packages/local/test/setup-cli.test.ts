@@ -451,3 +451,22 @@ describe("the process tree (4.2)", () => {
     );
   });
 });
+
+describe("hook install: a directory whose hooks failed gets no skill (4.13)", () => {
+  // Fails if the skill is still written in a directory whose settings file changed while this
+  // ran (its hooks failed): the directory gets nothing more this time.
+  it("the settings changed meanwhile: hooks failed, no skill", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-work");
+    writeDirForTests.beforeWrite = (dir) => {
+      if (dir === work) writeFileSync(join(work, "settings.json"), '{"model": "opus"}\n');
+    };
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    const r = await cli(["hook", "install", "--config-dir", work, "--yes", "--json"], s.seat);
+    const [item] = JSON.parse(r.stdout) as { result: string; skill: string }[];
+    assert.deepEqual([item?.result, item?.skill], ["failed", "skipped"]);
+    assert.equal(existsSync(join(work, "skills")), false);
+  });
+});

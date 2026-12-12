@@ -627,6 +627,13 @@ async function runHooks(
   for (const p of plans) {
     const skill = p.skill;
     if (skill === null || skill.change === null || skill.file === null) continue;
+    // A directory whose hooks failed now (changed meanwhile, replaced by a link) gets nothing
+    // more: its skill is not written either.
+    if (p.out.result === "failed") {
+      skill.change = null;
+      p.out.skill = mode === "install" ? "skipped" : "unchanged";
+      continue;
+    }
     await recorder.before([skill.file]);
     applySkill(skill, p.out.config_dir);
     p.out.skill = skill.result;

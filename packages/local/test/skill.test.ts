@@ -8,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -250,5 +251,21 @@ describe("the skill after review (4.13)", () => {
     writeFileSync(join(own, ".SKILL.md.batolin-4243.tmp"), "half");
     assert.equal(remove(a.dir), "removed");
     assert.equal(existsSync(own), false);
+  });
+});
+
+describe("the configuration directory switched to a link (4.13)", () => {
+  // Fails if, the configuration directory replaced by a link after the plan (to a project's
+  // .claude, say), the skill or its skills/ is made through the link.
+  it("failed, nothing made through it", (t) => {
+    const a = account(t);
+    const project = join(a.dir, "..", "proj-claude");
+    mkdirSync(project);
+    const plan = planSkillInstall(a.dir, "claude-code", "0.1.0", ID);
+    renameSync(a.dir, `${a.dir}.moved`);
+    symlinkSync(project, a.dir);
+    applySkill(plan, a.dir);
+    assert.equal(plan.result, "failed");
+    assert.deepEqual(readdirSync(project), []);
   });
 });

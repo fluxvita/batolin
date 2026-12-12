@@ -21,6 +21,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -292,7 +293,19 @@ export function applySkill<R extends string>(plan: SkillPlan<R>, configDir: stri
   const fail = (message: string) => Object.assign(plan, { result: "failed", message });
   const own = join(file, "..");
   const skills = join(own, "..");
+  // The configuration directory itself is still the real path the plan was made on (the
+  // command works on real paths): none of its parts replaced by a link meanwhile.
+  const configSame = (): boolean => {
+    try {
+      return realpathSync(configDir) === configDir && !lstatSync(configDir).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
   try {
+    if (!configSame()) {
+      return void fail("the configuration directory changed while this ran; run it again");
+    }
     if (change.text === null) {
       const now = current(file);
       if ("why" in now) return void fail(now.why);
@@ -307,6 +320,9 @@ export function applySkill<R extends string>(plan: SkillPlan<R>, configDir: stri
       return;
     }
     const dirMode = statSync(configDir).mode & 0o777;
+    if (!configSame()) {
+      return void fail("the configuration directory changed while this ran; run it again");
+    }
     for (const dir of [skills, own]) {
       if (entry(dir) === null) {
         mkdirSync(dir, { mode: dirMode });
