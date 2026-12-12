@@ -351,6 +351,14 @@ function terminal(o: { raw?: boolean } = {}) {
   };
 }
 
+/** `p`, or a failure saying `what` after `ms`: a wrong start waits for keys forever. */
+function within<T>(p: Promise<T>, what: string, ms = 8_000): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(what)), ms).unref()),
+  ]);
+}
+
 const KEY = { up: "\x1b[A", down: "\x1b[B", space: " ", enter: "\r", ctrlC: "\x03", ctrlD: "\x04" };
 
 /** Runs start in `term`, its last JSON output parsed (null without --json). */
@@ -435,7 +443,7 @@ describe("batolin start in a terminal: the checklist", () => {
       const term = terminal();
       const run = startIn(s, term, [], undefined, false);
       await term.type("Add a path", KEY.down + KEY.space + key);
-      const { code } = await run;
+      const { code } = await within(run, "start did not end once the person gave up");
       assert.equal(code, EXIT.ok);
       assert.match(term.out(), /nothing done: you gave up/);
       assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "no hook");
@@ -462,12 +470,15 @@ describe("batolin start in a terminal: the checklist", () => {
   it("output not a terminal: --yes needed", async (t) => {
     const s = await serve(t);
     const term = terminal();
-    const code = await main(["start"], {
-      env: s.env,
-      stdin: term.stdin,
-      stdout: new PassThrough(),
-      stderr: new PassThrough(),
-    });
+    const code = await within(
+      main(["start"], {
+        env: s.env,
+        stdin: term.stdin,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      }),
+      "start took a redirected output for a terminal and waited for keys",
+    );
     assert.equal(code, EXIT.usage);
   });
 
@@ -517,12 +528,13 @@ describe("batolin start in a terminal: the checklist", () => {
   // or --yes in a terminal with none set asks instead of setting default.
   it("the line: shown once set; --yes sets default without asking", async (t) => {
     const s = await serve(t);
-    await cli(["line", "use", "ops"], s.env);
+    // Set, even to default: not asked again (only never set is asked).
+    await cli(["line", "use", "default"], s.env);
     const term = terminal();
     const run = startIn(s, term, []);
     await term.type("Add a path", KEY.enter);
-    const { json } = await run;
-    assert.equal(json?.["line"], "ops");
+    const { json } = await within(run, "start asked for a current line that was set already");
+    assert.equal(json?.["line"], "default");
     assert.doesNotMatch(term.out(), /The current line:/);
     const fresh = await serve(t);
     const yes = terminal();

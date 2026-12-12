@@ -57,7 +57,7 @@ export interface CommandContext {
   stdin: Readable;
   stdout: Writable;
   stderr: Writable;
-  /** Aborted on SIGINT or SIGTERM. */
+  /** Aborted on SIGINT, SIGTERM or SIGHUP. */
   signal: AbortSignal;
   /** The global `--json`: output the 4.14 results as they are. */
   json: boolean;

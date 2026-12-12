@@ -95,9 +95,48 @@ async function rawKeys<T>(
   }
 }
 
-/** Erases the `lines` lines last drawn, the cursor at their start. */
-function erase(out: Writable, lines: number): void {
-  if (lines > 0) out.write(`\x1b[${lines}F\x1b[J`);
+/** Erases the `rows` rows last drawn, the cursor at their start. */
+function erase(out: Writable, rows: number): void {
+  if (rows > 0) out.write(`\x1b[${rows}F\x1b[J`);
+}
+
+/**
+ * Text as it may go to the terminal: a control character (an escape sequence's start, a line
+ * break) shown as "?", so a directory's name cannot move the cursor or change the terminal.
+ */
+export function visible(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, "?");
+}
+
+/** How many columns `ch` takes: 2 for East Asian wide and emoji, else 1. */
+function columns(ch: string): number {
+  const c = ch.codePointAt(0) ?? 0;
+  return (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe4f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x1f300 && c <= 0x1faff) ||
+    (c >= 0x20000 && c <= 0x3fffd)
+    ? 2
+    : 1;
+}
+
+/** The columns `text` takes on the terminal. */
+export function width(text: string): number {
+  let n = 0;
+  for (const ch of text) n += columns(ch);
+  return n;
+}
+
+/** Writes `lines` (each a line), returning the rows they take at the terminal's width. */
+function writeLines(out: Writable, lines: readonly string[]): number {
+  const cols = (out as { columns?: number }).columns;
+  out.write(`${lines.join("\n")}\n`);
+  if (cols === undefined || cols <= 0) return lines.length;
+  return lines.reduce((rows, l) => rows + Math.max(1, Math.ceil(width(l) / cols)), 0);
 }
 
 /** Ctrl-C or Ctrl-D. */
@@ -124,17 +163,16 @@ export async function checklist(
     let i = 0;
     for (const g of groups) {
       if (g.items.length === 0) continue;
-      lines.push(g.title);
+      lines.push(visible(g.title));
       for (const it of g.items) {
         const box = it.selected ? "[x]" : "[ ]";
-        lines.push(`${i === at ? ">" : " "} ${box} ${it.label}`);
+        lines.push(`${i === at ? ">" : " "} ${box} ${visible(it.label)}`);
         i++;
       }
     }
-    lines.push(`${at === items.length ? ">" : " "}     ${extra}`);
+    lines.push(`${at === items.length ? ">" : " "}     ${visible(extra)}`);
     lines.push("↑↓ move · space toggle · Enter confirm · Ctrl-C give up");
-    term.output.write(`${lines.join("\n")}\n`);
-    drawn = lines.length;
+    drawn = writeLines(term.output, lines);
   };
   const ending = await rawKeys<Ending>(
     term,
@@ -153,6 +191,8 @@ export async function checklist(
     },
     draw,
   );
+  // Anything but confirming: the list goes from the screen (it is drawn again if it comes back).
+  if (ending !== "done") erase(term.output, drawn);
   return { ending, cursor: at };
 }
 
@@ -166,9 +206,11 @@ export async function chooseOne(
   let drawn = 0;
   const draw = () => {
     erase(term.output, drawn);
-    const lines = [title, ...options.map((o, i) => `${i === at ? ">" : " "} ${o}`)];
-    term.output.write(`${lines.join("\n")}\n`);
-    drawn = lines.length;
+    const lines = [
+      visible(title),
+      ...options.map((o, i) => `${i === at ? ">" : " "} ${visible(o)}`),
+    ];
+    drawn = writeLines(term.output, lines);
   };
   const r = await rawKeys<{ index: number | null }>(
     term,
@@ -198,15 +240,21 @@ export async function typeLine(
   const r = await rawKeys<{ line: string | null }>(
     term,
     (typed, key) => {
-      if (quits(key)) return { line: null };
+      if (quits(key)) {
+        term.output.write("\n");
+        return { line: null };
+      }
       if (key.name === "return" || key.name === "enter") {
         term.output.write("\n");
         return { line: text.trim() };
       }
       if (key.name === "backspace") {
-        if (text.length > 0) {
-          text = [...text].slice(0, -1).join("");
-          term.output.write("\b \b");
+        const chars = [...text];
+        const last = chars.pop();
+        if (last !== undefined) {
+          text = chars.join("");
+          // A wide character takes two columns: both taken back.
+          term.output.write("\b \b".repeat(columns(last)));
         }
         return undefined;
       }
@@ -216,7 +264,7 @@ export async function typeLine(
       }
       return undefined;
     },
-    () => term.output.write(prompt),
+    () => term.output.write(visible(prompt)),
   );
   return typeof r === "string" ? r : r.line;
 }

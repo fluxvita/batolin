@@ -32,7 +32,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
-import { checklist, type Terminal, typeLine } from "../picker.ts";
+import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { doctor } from "./doctor.ts";
 import { hookInstall } from "./hook-setup.ts";
@@ -559,7 +559,8 @@ function doctorFindings(result: unknown): { lines: string[]; info: number } {
 
 /** How an account was found, in words for the list. */
 const FOUND_BY: Record<FoundBy, string> = {
-  default: "the default account",
+  // Locked in the list: the default account is always in (space does nothing on it).
+  default: "the default account, always in",
   scan: "taken in before",
   resident: "a running session uses it",
   home: "found under your home directory",
@@ -606,7 +607,9 @@ async function pickAccounts(
     if (typed === null || typed === "no_raw" || typed === "") continue;
     const dir = real(expandHome(typed, homeDir));
     if (!isDir(dir)) {
-      term.output.write(`${dir} does not exist: open Claude Code once with this account first\n`);
+      term.output.write(
+        `${visible(dir)} does not exist: open Claude Code once with this account first\n`,
+      );
     } else if (looksLikeAccount(dir)) {
       add(dir, "given", true);
     } else {
