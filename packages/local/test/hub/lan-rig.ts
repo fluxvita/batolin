@@ -38,8 +38,13 @@ export class Channel {
   private readonly ws: WebSocket;
   private readonly waiting = new Map<string, (f: Record<string, unknown>) => void>();
   private n = 0;
+  /** Frames not answering a request (events, the end frame), in order. */
+  readonly unasked: Record<string, unknown>[] = [];
+  /** Settled when the connection has closed. */
+  readonly closed: Promise<void>;
   constructor(ws: WebSocket) {
     this.ws = ws;
+    this.closed = new Promise((resolve) => ws.once("close", () => resolve()));
     // A connection that ends answers whatever waits with an error frame, never leaves it hanging.
     ws.on("close", () => {
       for (const [id, w] of this.waiting)
@@ -50,7 +55,10 @@ export class Channel {
       const f = JSON.parse(String(data)) as Record<string, unknown>;
       const id = f["id"];
       const w = typeof id === "string" ? this.waiting.get(id) : this.waiting.get("hello");
-      if (w === undefined) return;
+      if (w === undefined) {
+        this.unasked.push(f);
+        return;
+      }
       this.waiting.delete(typeof id === "string" ? id : "hello");
       w(f);
     });

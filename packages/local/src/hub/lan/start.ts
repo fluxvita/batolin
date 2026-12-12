@@ -213,13 +213,17 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       control: controlPlane,
       proposals,
       clientIpHeader: null,
-      lan: { tokenExtras: (device) => joining.tokenExtras(device) },
+      lan: {
+        tokenExtras: (device) => joining.tokenExtras(device),
+        voided: (hash) => joining.voided(hash),
+      },
       ...now,
     });
     const joining: Joining = new Joining({
       db,
       registration,
       proposals,
+      control: controlPlane,
       fingerprint: hub.file.certificate.fingerprint,
       networkId: hub.file.network_id,
       epoch: hub.file.epoch,
