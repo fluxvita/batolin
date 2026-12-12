@@ -37,9 +37,9 @@ import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV, prepareHome } from "../../src/home.ts";
 import { readAcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
 import { makeCertificate } from "../../src/hub/lan/certificate.ts";
-import { hubDir, hubStatus } from "../../src/hub/lan/control.ts";
+import { hubDir, hubStatus, runningHubAt } from "../../src/hub/lan/control.ts";
 import { chunkBytes, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
-import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
+import { initHub, readHub, writeHubFile } from "../../src/hub/lan/hub-data.ts";
 import { type MovedContent, signMoved } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import {
@@ -917,7 +917,7 @@ describe("a new hub started by an earlier run (review of #191)", () => {
           home,
           addressCheck: LOOPBACK_TOO,
           hub: portOver(m.maria),
-          running: async () => (up ? 77 : null),
+          running: async () => (up ? { pid: 77, epoch: 2 } : null),
           spawn: async () => {
             spawned++;
             up = true;
@@ -1105,7 +1105,91 @@ describe("the local process restarted mid-commit (review of #191)", () => {
   });
 });
 
+describe("a committed hand-over's hub and its epoch (second review of #191)", () => {
+  /** A hand-over to ::1 committed (its answer lost, the pushed hub.moved claimed), not finished. */
+  async function committedOnly(t: TestContext) {
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    const listen = { ...LISTEN, address: "::1" };
+    const port = portOver(m.maria, { loseCommitReply: true });
+    await assert.rejects(
+      acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: port }, m.id, listen, PORT),
+      /went/,
+    );
+    const lost = result(port.replies.at(-1) as Record<string, unknown>)["moved"] as {
+      content: string;
+      signature: string;
+    };
+    const content = JSON.parse(Buffer.from(lost.content, "base64url").toString()) as MovedContent;
+    assert.equal(ownMoved(home, lost, content, LOOPBACK_TOO), `https://127.0.0.1:${PORT}`);
+    assert.equal(readAcceptRecord(dir)?.stage, "committed");
+    return { home, dir, m, listen, content };
+  }
+
+  // Fails if a hub committed to but whose files are still at the old epoch (hub accept's last
+  // step not done) can be started by hand: it would run at the old epoch, and its next
+  // hand-over's hub.moved be refused by every device. Once its files are at the new epoch it
+  // starts, and says that epoch where a process of this user asks.
+  it("hub start before the last step: refused; after it: runs at the new epoch", async (t) => {
+    const s = await committedOnly(t);
+    assert.equal(readHub(s.dir)?.file.epoch, 1);
+    await assert.rejects(
+      startLanHub(s.dir, { log: () => {} }),
+      /not finished: batolin hub accept finishes it/,
+    );
+    const hub = readHub(s.dir);
+    assert.ok(hub !== null);
+    writeHubFile(s.dir, { ...hub.file, epoch: s.content.epoch });
+    const started = await startLanHub(s.dir, { log: () => {} });
+    t.after(() => started.close());
+    assert.deepEqual(await runningHubAt(s.dir), { pid: process.pid, epoch: 2 });
+  });
+
+  // Fails if hub accept's last step takes over a hub running here at another epoch than the
+  // hand-over's (one started by hand at the old epoch): refused, nothing started.
+  it("a hub running at the old epoch: not taken", async (t) => {
+    const s = await committedOnly(t);
+    let spawned = 0;
+    await assert.rejects(
+      acceptHandover(
+        {
+          home: s.home,
+          addressCheck: LOOPBACK_TOO,
+          hub: portOver(s.m.maria),
+          running: async () => ({ pid: 5, epoch: 1 }),
+          spawn: async () => {
+            spawned++;
+            return { ok: true as const, pid: 6 };
+          },
+        },
+        s.m.id,
+        s.listen,
+        PORT,
+      ),
+      /a hub runs here at epoch 1, not the hand-over's 2/,
+    );
+    assert.equal(spawned, 0);
+    assert.notEqual(readAcceptRecord(s.dir)?.stage, "started");
+  });
+});
+
 describe("hub accept on the command line (review of #191)", () => {
+  // Fails if a proposal id the hub lists is used (and later written into messages) without
+  // being checked to be one: refused, nothing else asked.
+  it("a listed id that is not one: refused", async (t) => {
+    const c = cli(t, (op) =>
+      op === "hub.accept(check)"
+        ? { under_way: null }
+        : op === "cloud.control:proposal.list"
+          ? [{ proposal_id: "\u001b[2Jnot-an-id", kind: "hub.handover" }]
+          : new Error(`not expected: ${op}`),
+    );
+    await assert.rejects(c.run(null), /listed a proposal id that is not one/);
+    assert.deepEqual(c.sent, ["hub.accept(check)", "cloud.control:proposal.list"]);
+  });
+
   /** A device joined to a LAN hub, and hub accept run on a context made here. */
   function cli(
     t: TestContext,
@@ -1159,10 +1243,10 @@ describe("hub accept on the command line (review of #191)", () => {
       emit: () => {},
       readStdin: async () => "",
     } as unknown as CommandContext;
-    const run = (id = "h".repeat(22)) =>
+    const run = (id: string | null = "h".repeat(22)) =>
       hubAccept.run(ctx, {
         values: { "same-user": true, listen: `192.0.2.7:${PORT}` } as never,
-        positionals: [id],
+        positionals: id === null ? [] : [id],
       });
     return { run, sent, err, home: sb.home };
   }

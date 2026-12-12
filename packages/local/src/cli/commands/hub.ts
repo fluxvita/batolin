@@ -601,6 +601,13 @@ async function handoverToMe(
   const mine: string[] = [];
   for (const p of Array.isArray(listed) ? listed : []) {
     if (p.kind !== "hub.handover") continue;
+    // An id the hub lists is used only if it is one (as batolin confirm takes it).
+    if (typeof p.proposal_id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(p.proposal_id)) {
+      throw new RequestError({
+        code: "internal",
+        message: "the hub listed a proposal id that is not one",
+      });
+    }
     const shown = await control("proposal.show", { proposal_id: p.proposal_id });
     const params = (shown["content"] as { params?: { device?: unknown } } | undefined)?.params;
     if (params?.device === me) mine.push(p.proposal_id);

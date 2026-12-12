@@ -164,6 +164,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         `a hand-over to this machine (${accepting.proposal_id}) is not committed yet: batolin hub accept goes on with it`,
       );
     }
+    // Committed, but its files not yet at the new epoch (hub accept's last step): a hub started
+    // now would run at the old epoch, its next hand-over's hub.moved refused by every device.
+    if (accepting?.stage === "committed" && hub.file.epoch !== movedEpoch(accepting)) {
+      throw new LanHubStartError(
+        `the hand-over to this machine (${accepting.proposal_id}) is not finished: batolin hub accept finishes it`,
+      );
+    }
     // readHub checked it; checked again where it is listened on: never 0.0.0.0 or :: (5.11).
     const lanAddress = hub.file.listen.address;
     if (lanAddress !== null && listenProblem(lanAddress) !== null) {
@@ -358,6 +365,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       sendJson(res, 200, {
         pid: process.pid,
+        // The epoch this process runs at (the hand-over's signing and checks use it).
+        epoch: hub.file.epoch,
         online_devices: deviceServer.connectedCount(),
         idle_sleep: awake.status(),
       });
@@ -499,6 +508,18 @@ const RETIRED_FILES = [
   "handover.json",
   "moved.json",
 ];
+
+/** The epoch a recorded hand-over's hub.moved moves to, or null when there is none to read. */
+function movedEpoch(r: { moved?: { content: string } }): number | null {
+  try {
+    const c = JSON.parse(Buffer.from(r.moved?.content ?? "", "base64url").toString("utf8")) as {
+      epoch?: unknown;
+    };
+    return typeof c.epoch === "number" ? c.epoch : null;
+  } catch {
+    return null;
+  }
+}
 
 /** `f`, run the first time only. */
 function once(f: () => void): () => void {
