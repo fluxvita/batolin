@@ -1946,6 +1946,9 @@ sequenceDiagram
 - 提案的状态机和 5.10 是同一个（种类、状态、原子地执行一次）；不同的只是确认方式：公网部署是网页加通行密钥，局域网是设备上的确认密钥。
 - 5.10 种类表在局域网里的变化：
   - `passkey.add`、`passkey.remove` 不用。确认密钥随设备走：设备批准时一并登记它的确认密钥（公钥在 `device.approve` 的参数里），设备吊销时一并作废；怀疑一把泄露，就吊销那台设备、重新加入。一把确认密钥作废时，它签过、中枢还没执行的确认一并作废；`pending` 的提案不受影响，用别的设备确认。
+  - 局域网中枢不接受的种类，交来回 `not_allowed`：
+    - `join_key.issue`：局域网没有入网密钥的兑换路径（`/oauth/token` 在局域网里只认设备码和配对码），签出来也用不了。
+    - `invite.create`、`invite.revoke`、`invite.accept`：公网部署里，邀请链接只显示在确认页上，接受也在网页上；局域网没有网页，这两段都还没有规定。在规定之前不接受，免得确认之后生成一个谁也拿不到、或者拿到了也兑换不了的秘密。
   - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（`{device}`，管理员确认，之后目标设备所属的账号再确认一次）、`device.rejoin`（`{device}`，设备归属的那个人确认，下面「移交中枢」）。
   - 通知（5.10）在局域网里加上 `confirm_key.added`、`confirm_key.revoked`、`user.reset`（`{at, by}`），推给这个账号的所有设备。
 - 改口令只在本机：`batolin device passphrase` 输入旧口令解开私钥，再用新口令加密存回，中枢不知道也不用知道。
