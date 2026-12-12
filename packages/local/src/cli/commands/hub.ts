@@ -13,6 +13,7 @@ import {
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
+import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { readAcceptRecord } from "../../hub/lan/accept-record.ts";
@@ -28,6 +29,7 @@ import {
   STOP_WAIT_MS,
   spawnHub,
   stopHub,
+  userResetViaHub,
 } from "../../hub/lan/control.ts";
 import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
@@ -98,6 +100,70 @@ export const hubStatusCommand: Command = {
           ? []
           : [`hand-over to this machine: ${s.handover.proposal_id}, ${s.handover.stage}`]),
         `log: ${s.log}`,
+      ].join("\n"),
+    );
+    return EXIT.ok;
+  },
+};
+
+/**
+ * `batolin hub user reset <name> --local --key <file>` (5.11 "忘了口令", step 2): run by the owner
+ * of the hub's data directory, with the reset file the member device on this machine wrote
+ * (batolin device confirm-key reset --local). The running hub checks <name> is its administrator
+ * and the file's device is theirs and connected from this machine, then revokes every confirm key
+ * of the account and registers the new one. Operators only. Without --local (user.reset, a reset
+ * code) is 0.4.0's.
+ */
+export const hubUserReset: Command = {
+  name: "hub user reset",
+  summary:
+    "reset the LAN hub administrator's confirm key on this machine (every passphrase forgotten)",
+  usage: "batolin hub user reset <name> --local --key <reset file>",
+  options: { local: { type: "boolean" }, key: { type: "string" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length !== 1) throw new UsageError("takes the administrator's name");
+    if (values["local"] !== true) {
+      throw new UsageError(
+        "only --local is in this version: the administrator, on the hub's machine",
+      );
+    }
+    const keyFile = values["key"];
+    if (typeof keyFile !== "string") {
+      throw new UsageError(
+        "--key names the reset file batolin device confirm-key reset --local wrote",
+      );
+    }
+    const name = positionals[0] as string;
+    const dir = await operatorHubDir(ctx, "hub user reset");
+    const file = readResetFile(keyFile);
+    if (typeof file === "string") {
+      throw new RequestError({ code: "bad_request", message: `${keyFile}: ${file}` });
+    }
+    const answer = await userResetViaHub(dir, {
+      name,
+      device_id: file.device_id,
+      public_jwk: file.public_jwk,
+    });
+    if (answer === null) {
+      throw new RequestError({
+        code: "unavailable",
+        message:
+          "no hub runs on this machine: start it first (batolin hub start), then run this again",
+      });
+    }
+    if (answer.status !== 200) {
+      const code = typeof answer.body["error"] === "string" ? answer.body["error"] : "refused";
+      const message =
+        typeof answer.body["message"] === "string"
+          ? answer.body["message"]
+          : `HTTP ${answer.status}`;
+      throw new RequestError({ code: visible(code), message: visible(message) });
+    }
+    ctx.emit({ state: "reset", name, device_id: file.device_id, ...answer.body }, () =>
+      [
+        `${name}'s confirm keys are revoked; the new one is registered for the device ${file.device_id}.`,
+        "That device confirms with its new passphrase now. The administrator's other devices confirm",
+        "nothing until they are revoked and join again (batolin device join --lan).",
       ].join("\n"),
     );
     return EXIT.ok;

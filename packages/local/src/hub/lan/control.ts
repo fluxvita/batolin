@@ -27,7 +27,7 @@ import {
   type Listen,
   readHub,
 } from "./hub-data.ts";
-import { HUB_STATUS_PATH, openLanStores } from "./start.ts";
+import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
 export const HUB_DIR = "hub";
@@ -329,6 +329,66 @@ function askStatus(
     req.on("timeout", () => req.destroy());
     req.on("error", () => resolve(null));
     req.end();
+  });
+}
+
+/**
+ * `hub user reset --local` (5.11 "忘了口令"): asks the running hub on 127.0.0.1, its certificate
+ * pinned and the request authorized with the holder's key, to reset `name`'s confirm key to the
+ * reset file's. The hub's answer (its status and body); null when no hub runs here.
+ */
+export async function userResetViaHub(
+  dir: string,
+  o: { name: string; device_id: string; public_jwk: unknown },
+): Promise<{ status: number; body: Record<string, unknown> } | null> {
+  const hub = readHub(dir);
+  if (hub === null) return null;
+  const pid = await runningHub(dir);
+  const addr = pid === null ? null : recordedKey(dir);
+  if (addr === null) return null;
+  const der = hub.der;
+  const payload = JSON.stringify(o);
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: addr.port,
+        path: HUB_USER_RESET_PATH,
+        method: "POST",
+        headers: {
+          authorization: holderAuthorization(addr.key, "POST", HUB_USER_RESET_PATH),
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        },
+        ca: [pemOf(der)],
+        checkServerIdentity: (_h, cert) =>
+          cert.raw !== undefined && cert.raw.length === der.length && timingSafeEqual(cert.raw, der)
+            ? undefined
+            : new Error("not the hub's certificate"),
+        agent: false,
+        timeout: 10_000,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => {
+          body += c;
+        });
+        res.on("end", () => {
+          try {
+            resolve({
+              status: res.statusCode ?? 0,
+              body: JSON.parse(body) as Record<string, unknown>,
+            });
+          } catch {
+            resolve({ status: res.statusCode ?? 0, body: {} });
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+    req.end(payload);
   });
 }
 

@@ -5,13 +5,19 @@
 import { UNSEEN } from "../cloud/join.ts";
 
 /** What each notice says. */
-const SAYS: Record<string, (device: string, how: string) => string> = {
+const SAYS: Record<string, (device: string, how: string, by: string) => string> = {
   "passkey.added": () => "a passkey was registered on your account",
   "passkey.removed": () => "a passkey was removed from your account",
   "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
   "passkey.counter_regressed": () =>
     "a passkey's signature counter went back (it may have been copied); its confirmation was refused",
   "device.added": (device, how) => `device “${device}” was registered on your account${how}`,
+  "confirm_key.added": (device, _how, by) =>
+    `a confirm key was registered for your device “${device}”${by}`,
+  "confirm_key.revoked": (device, _how, by) =>
+    `the confirm key of your device “${device}” was revoked${by}: it confirms nothing until it has another`,
+  "user.reset": (_device, _how, by) =>
+    `your account's confirm keys were reset${by || " on the hub's machine"}: your devices confirm nothing until each has a new one`,
 };
 
 const HOW: Record<string, string> = {
@@ -41,7 +47,14 @@ export function noticesText(notices: readonly Record<string, unknown>[]): string
     const what =
       says === undefined
         ? `cloud notice ${action}`
-        : says(plain(n["device"]), HOW[plain(n["reason"])] ?? "");
+        : says(
+            plain(n["device"]),
+            HOW[plain(n["reason"])] ?? "",
+            // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+            typeof n["reason"] === "string" && n["reason"] !== ""
+              ? ` (confirmed on your device “${plain(n["reason"])}”)`
+              : "",
+          );
     return `batolin: !! ${at}: ${what}`;
   });
   return [

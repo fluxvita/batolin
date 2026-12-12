@@ -583,7 +583,7 @@ export class Joining implements LanOps {
    * join this approval was made for, its thumbprint the one in the params (the one the person
    * compared, in the check code), registered with the device. Anything else fails the proposal.
    */
-  approvingIn(proposalId: string, params: DeviceApproveParams): void {
+  approvingIn(proposalId: string, params: DeviceApproveParams, by: string | null = null): void {
     const row = this.o.db
       .prepare(
         `SELECT j.confirm_jwk, j.confirm_key FROM device_authorizations a
@@ -608,7 +608,7 @@ export class Joining implements LanOps {
     // Approved again (never got its token): the key it was approved with stays.
     if (currentConfirmKey(this.o.db, params.device)?.thumbprint === params.confirm_key) return;
     try {
-      addConfirmKey(this.o.db, { device: params.device, jwk, now: new Date(this.now()) });
+      addConfirmKey(this.o.db, { device: params.device, jwk, now: new Date(this.now()), by });
     } catch (err) {
       if (err instanceof ConfirmKeyRefused) throw new ControlError("not_allowed", err.message);
       throw err;
