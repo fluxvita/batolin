@@ -935,6 +935,176 @@ describe("a new hub started by an earlier run (review of #191)", () => {
   });
 });
 
+describe("the local process restarted mid-commit (review of #191)", () => {
+  type HubAccept = typeof import("../../src/local/hub-accept.ts");
+  let fresh = 0;
+  /** hub-accept.ts anew, as a restarted local process has it: no hand-over claimed in memory. */
+  const restarted = async (): Promise<HubAccept> => {
+    const spec = `../../src/local/hub-accept.ts?restarted=${++fresh}`;
+    return (await import(spec)) as HubAccept;
+  };
+
+  /**
+   * A hand-over left `committing` by a local process that never came back from its commit (the
+   * commit sent and, with `answered`, answered by the old hub; its answer never taken).
+   */
+  async function leftCommitting(
+    t: TestContext,
+    o: { answered: boolean; k?: ReturnType<typeof clock> },
+  ) {
+    const r = await rig(t, {
+      addressCheck: LOOPBACK_TOO,
+      ...(o.k === undefined ? {} : { now: o.k.now, sweepMs: 3_600_000 }),
+    });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    const first = portOver(m.maria);
+    const real = first.request;
+    let committed = false;
+    let moved: { content: string; signature: string } | null = null;
+    first.request = async (op, params) => {
+      if (op !== "hub.transfer.commit") return real(op, params);
+      if (o.answered) {
+        moved = result(await real(op, params))["moved"] as { content: string; signature: string };
+      }
+      committed = true;
+      return new Promise(() => {});
+    };
+    void acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: first }, m.id, LISTEN, PORT);
+    await until(() => committed, 20_000);
+    assert.equal(readAcceptRecord(dir)?.stage, "committing");
+    const before = {
+      fingerprint: readAcceptRecord(dir)?.fingerprint,
+      certificate: readHub(dir)?.file.certificate.fingerprint,
+      control: readFileSync(join(dir, "control.db")).length,
+    };
+    return { r, m, home, dir, before, moved: () => moved };
+  }
+
+  // Fails if a restarted local process, finding a hand-over `committing` (its claim in memory
+  // gone with the old process), begins it again or removes what was made: that would hand the
+  // network, committed already, to a hub with another key or no state. The commit never reached
+  // the old hub: it is the one under way, the same commit is sent again (nothing streamed
+  // again), the old hub's hub.moved taken, and the hand-over finished on the files made before.
+  it("committing, the commit lost: the same commit again; finished on the same files", async (t) => {
+    const s = await leftCommitting(t, { answered: false });
+    const B = await restarted();
+    assert.deepEqual(B.acceptCheck(s.home), { proposal_id: s.m.id, stage: "committing" });
+    const second = portOver(s.m.maria);
+    const asked: string[] = [];
+    const real = second.request;
+    second.request = async (op, params) => {
+      asked.push(op);
+      return real(op, params);
+    };
+    const realStream = second.openStream;
+    second.openStream = async (op, params, h) => {
+      asked.push(op);
+      return realStream(op, params, h);
+    };
+    const out = await B.acceptHandover(
+      {
+        home: s.home,
+        addressCheck: LOOPBACK_TOO,
+        hub: second,
+        spawn: async () => ({ ok: true as const, pid: 21 }),
+      },
+      s.m.id,
+      LISTEN,
+      PORT,
+    );
+    assert.deepEqual(asked, ["hub.transfer.commit"], "the same commit, nothing streamed again");
+    assert.equal(out.epoch, 2);
+    assert.equal(out.fingerprint, s.before.fingerprint, "the same new hub: not begun again");
+    assert.equal(readHub(s.dir)?.file.certificate.fingerprint, s.before.certificate);
+    assert.ok(readFileSync(join(s.dir, "control.db")).length >= s.before.control, "kept");
+    assert.equal(readAcceptRecord(s.dir)?.stage, "started");
+  });
+
+  // Fails if, the commit taken by the old hub before the restart (it is moved: it pushes its
+  // hub.moved to whoever connects and answers nothing more), the restarted local process does
+  // not take that hub.moved as the commit's (ownMoved, from its cloud link) and finish on the
+  // files made before the restart, asking the old hub nothing.
+  it("committing, the commit taken: the pushed hub.moved claimed; finished, nothing asked", async (t) => {
+    const s = await leftCommitting(t, { answered: true });
+    const B = await restarted();
+    assert.deepEqual(B.acceptCheck(s.home), { proposal_id: s.m.id, stage: "committing" });
+    const moved = s.moved();
+    assert.ok(moved !== null);
+    const content = JSON.parse(Buffer.from(moved.content, "base64url").toString()) as MovedContent;
+    assert.equal(B.ownMoved(s.home, moved, content, LOOPBACK_TOO), `https://127.0.0.1:${PORT}`);
+    assert.equal(readAcceptRecord(s.dir)?.stage, "committed");
+    const asked: string[] = [];
+    const nothing: HubPort = {
+      request: async (op) => {
+        asked.push(op);
+        throw new Error("the old hub is moved");
+      },
+      openStream: async (op) => {
+        asked.push(op);
+        throw new Error("the old hub is moved");
+      },
+    };
+    const out = await B.acceptHandover(
+      {
+        home: s.home,
+        addressCheck: LOOPBACK_TOO,
+        hub: nothing,
+        spawn: async () => ({ ok: true as const, pid: 22 }),
+      },
+      s.m.id,
+      LISTEN,
+      PORT,
+    );
+    assert.deepEqual(asked, []);
+    assert.equal(out.fingerprint, s.before.fingerprint);
+    assert.equal(readHub(s.dir)?.file.certificate.fingerprint, s.before.certificate);
+    assert.equal(readAcceptRecord(s.dir)?.stage, "started");
+  });
+
+  // Fails if a `committing` hand-over is removed for anything but the old hub's transfer_failed
+  // (it unfroze: the network is its own still), or kept when it says so.
+  it("removed on transfer_failed only", async (t) => {
+    const k = clock();
+    const s = await leftCommitting(t, { answered: false, k });
+    const B = await restarted();
+    const offline: HubPort = {
+      request: async () => {
+        throw new ProtocolError("offline", "the connection went", { sent: true });
+      },
+      openStream: async () => {
+        throw new Error("not to be opened");
+      },
+    };
+    await assert.rejects(
+      B.acceptHandover(
+        { home: s.home, addressCheck: LOOPBACK_TOO, hub: offline },
+        s.m.id,
+        LISTEN,
+        PORT,
+      ),
+      /went/,
+    );
+    assert.equal(readAcceptRecord(s.dir)?.stage, "committing", "kept: no answer is no failure");
+    assert.ok(existsSync(join(s.dir, "control.db")));
+    // The old hub unfreezes; its answer to the commit is transfer_failed: then removed.
+    k.advance(TRANSFER_MS);
+    await assert.rejects(
+      B.acceptHandover(
+        { home: s.home, addressCheck: LOOPBACK_TOO, hub: portOver(s.m.maria) },
+        s.m.id,
+        LISTEN,
+        PORT,
+      ),
+      (e: unknown) => e instanceof ProtocolError && e.code === "transfer_failed",
+    );
+    for (const f of ["hub.json", "handover.json", "control.db", "key.pem"]) {
+      assert.equal(existsSync(join(s.dir, f)), false, f);
+    }
+  });
+});
+
 describe("hub accept on the command line (review of #191)", () => {
   /** A device joined to a LAN hub, and hub accept run on a context made here. */
   function cli(
