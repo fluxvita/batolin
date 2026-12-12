@@ -902,6 +902,23 @@ export class Proposals {
     }
   }
 
+  /**
+   * Cancels a pending proposal with `reason` (a LAN hub's join_rejected: the join it approves was
+   * cleared), in the caller's transaction if there is one. Whether it was pending.
+   */
+  cancel(proposalId: string, reason: string): boolean {
+    return (
+      Number(
+        this.o.db
+          .prepare(
+            `UPDATE proposals SET state = 'cancelled', reason = ?, announced = 1, decided = ?
+             WHERE id = ? AND state = 'pending'`,
+          )
+          .run(reason, this.now(), proposalId).changes,
+      ) === 1
+    );
+  }
+
   /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */
   private voidPending(device: string, now: number): string[] {
     return (
