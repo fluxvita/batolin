@@ -568,6 +568,63 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(marked(r.members.other.device.id), true);
   });
 
+  // Fails if batolin hub handover does not submit the hand-over to a device named among the
+  // administrator's own, show what it is, and confirm it first here, leaving it for the target's
+  // account (staged); or if the withdrawal it tells of (batolin confirm --reject) does not stop it.
+  it("batolin hub handover: confirmed first here; then withdrawn with batolin confirm --reject", async (t) => {
+    const { r, j } = await joined(t);
+    const staged = () =>
+      (
+        r
+          .reopen()
+          .prepare("SELECT count(*) AS n FROM lan_handovers WHERE state = 'staged'")
+          .get() as {
+          n: number;
+        }
+      ).n;
+    const done = await cli(
+      ["hub", "handover", "spare", "--passphrase-file", j.passFile, "--json"],
+      j.env,
+    );
+    assert.equal(done.code, EXIT.ok, done.stderr + done.stdout);
+    const said = JSON.parse(done.stdout.trim().split("\n").at(-1) as string) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      [said["state"], said["device"], said["device_name"]],
+      ["awaiting_target", r.members.spare.device.id, "spare"],
+    );
+    assert.match(done.stderr, /hand this LAN hub over to device "spare" of lan:julian/);
+    assert.equal(staged(), 1);
+    const id = said["proposal_id"] as string;
+    const withdrawn = await cli(
+      ["confirm", "--reject", "--passphrase-file", j.passFile, "--json", "--", id],
+      j.env,
+    );
+    assert.equal(withdrawn.code, EXIT.ok, withdrawn.stderr + withdrawn.stdout);
+    assert.match(withdrawn.stdout, /"rejected"/);
+    assert.equal(staged(), 0);
+  });
+
+  // Fails if hub handover or device rejoin, off a terminal and without --passphrase-file,
+  // submits a proposal it then cannot confirm (4.13): a usage error first, nothing submitted.
+  it("off a terminal, no --passphrase-file: a usage error, nothing submitted", async (t) => {
+    const { r, j } = await joined(t);
+    const proposals = () =>
+      (r.reopen().prepare("SELECT count(*) AS n FROM proposals").get() as { n: number }).n;
+    const before = proposals();
+    for (const args of [
+      ["hub", "handover", "spare"],
+      ["device", "rejoin", "spare"],
+    ]) {
+      const done = await cli(args, j.env);
+      assert.equal(done.code, EXIT.usage, `${args.join(" ")}: ${done.stderr}`);
+      assert.match(done.stderr, /--passphrase-file/);
+    }
+    assert.equal(proposals(), before);
+  });
+
   // Fails if a device that never joined a LAN hub, or has no confirm key, is taken to rejoin:
   // nothing sent, nothing made.
   it("nothing to rejoin: refused, nothing made", async (t) => {
