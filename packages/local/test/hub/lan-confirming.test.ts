@@ -6,9 +6,14 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import { signConfirmation } from "../../src/confirm-key.ts";
+import { ControlPlane } from "../../src/hub/control/plane.ts";
 import { addLanDevice, addLanUser, initNetwork } from "../../src/hub/lan/accounts.ts";
 import { fingerprintOf, pemOf } from "../../src/hub/lan/certificate.ts";
-import { addConfirmKey, currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import {
+  addConfirmKey,
+  currentConfirmKey,
+  revokeConfirmKeysOfDevice,
+} from "../../src/hub/lan/confirm-keys.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
@@ -87,7 +92,7 @@ const code = (f: Record<string, unknown>) => (f["error"] as { code?: string } | 
  * A LAN hub with `julian`'s devices (`admin`, the hub's own, and `spare`) and `maria`'s `other`;
  * each with a confirm key unless told otherwise.
  */
-async function rig(t: TestContext, o: { noKey?: readonly string[] } = {}) {
+async function rig(t: TestContext, o: { noKey?: readonly string[]; now?: () => number } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-confirming-")));
   chmodSync(dir, 0o700);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -115,7 +120,10 @@ async function rig(t: TestContext, o: { noKey?: readonly string[] } = {}) {
   }
   stores.relay.close();
   db.close();
-  const cloud = await startLanHub(dir, { log: () => {} });
+  const cloud = await startLanHub(dir, {
+    log: () => {},
+    ...(o.now === undefined ? {} : { now: o.now }),
+  });
   t.after(() => cloud.close());
   const origin = `https://127.0.0.1:${cloud.port}`;
   const channels: Channel[] = [];
@@ -159,7 +167,8 @@ async function rig(t: TestContext, o: { noKey?: readonly string[] } = {}) {
       params: { device: members.spare.device.id },
       aud: `lan:${NETWORK}`,
       iat,
-      exp: iat + 60,
+      // The proposal lives as long as this allows (at most 15 minutes): longer than a nonce.
+      exp: iat + 15 * 60,
       jti: randomBytes(16).toString("base64url"),
     });
     return result(await ch.ask("proposal.submit", { proposal }))["proposal_id"] as string;
@@ -346,5 +355,105 @@ describe("confirming proposals on a LAN hub's devices (5.11)", () => {
       "not_allowed",
       "no key",
     );
+  });
+
+  // Fails if the hub takes a signature by a key that is not the connection's device's own in
+  // force, even of a device of the same account.
+  it("the connection's device's key only, not another device's of the same account", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const id = await r.propose(ch);
+    const content = result(await ch.ask("proposal.show", { proposal_id: id }))["content"];
+    const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+      nonce: string;
+    };
+    const bySpare = signConfirmation(
+      r.members.spare.key as KeyObject,
+      "confirm",
+      NETWORK,
+      hashOf(content),
+      nonce,
+    );
+    assert.equal(
+      code(await ch.ask("proposal.confirm", { proposal_id: id, nonce, signature: bySpare })),
+      "bad_credential",
+    );
+  });
+
+  // Fails if a nonce is taken past its 5 minutes.
+  it("a nonce past its 5 minutes: bad_request", async (t) => {
+    let ahead = 0;
+    const r = await rig(t, { now: () => Date.now() + ahead });
+    const ch = await r.connect(r.members.admin);
+    const id = await r.propose(ch);
+    const content = result(await ch.ask("proposal.show", { proposal_id: id }))["content"];
+    const key = r.members.admin.key as KeyObject;
+    const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+      nonce: string;
+    };
+    ahead = 5 * 60_000 + 1000;
+    const signature = signConfirmation(key, "confirm", NETWORK, hashOf(content), nonce);
+    assert.equal(
+      code(await ch.ask("proposal.confirm", { proposal_id: id, nonce, signature })),
+      "bad_request",
+    );
+    // A new one now is good: what failed was the time alone.
+    const fresh = (
+      result(await ch.ask("proposal.challenge", { proposal_id: id })) as { nonce: string }
+    ).nonce;
+    const again = signConfirmation(key, "confirm", NETWORK, hashOf(content), fresh);
+    assert.deepEqual(
+      result(await ch.ask("proposal.confirm", { proposal_id: id, nonce: fresh, signature: again })),
+      {
+        state: "confirmed",
+      },
+    );
+  });
+});
+
+describe("a device's revocation takes its confirm key in the same transaction (5.11)", () => {
+  // Fails if the confirm key is revoked after the device's revocation is committed (a failure
+  // between them leaves the key in force), or a failure in it does not undo the revocation.
+  it("both or neither", (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-revoke-")));
+    chmodSync(dir, 0o700);
+    const stores = openLanStores(dir);
+    t.after(() => {
+      stores.relay.close();
+      stores.control.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const db = stores.control;
+    initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const j = publicKey.export({ format: "jwk" });
+    addConfirmKey(db, { device: "dev-1", jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
+    const revoked = () =>
+      (
+        db.prepare("SELECT revoked_at FROM devices WHERE id = 'dev-1'").get() as {
+          revoked_at: string | null;
+        }
+      ).revoked_at !== null;
+    const failing = new ControlPlane({
+      db,
+      log: () => {},
+      revokingIn: () => {
+        throw new Error("the key could not be revoked");
+      },
+    });
+    assert.throws(
+      () => failing.inTransaction((ops) => ops.revokeDevice("dev-1")),
+      /could not be revoked/,
+    );
+    assert.equal(revoked(), false, "the device's revocation undone");
+    assert.notEqual(currentConfirmKey(db, "dev-1"), null);
+    const plane = new ControlPlane({
+      db,
+      log: () => {},
+      revokingIn: (d) => revokeConfirmKeysOfDevice(db, d),
+    });
+    plane.inTransaction((ops) => ops.revokeDevice("dev-1"));
+    assert.equal(revoked(), true);
+    assert.equal(currentConfirmKey(db, "dev-1"), null, "with its key");
   });
 });
