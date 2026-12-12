@@ -40,7 +40,7 @@ What you need to know about accounts:
 
 - Without `--account`, batolin takes in the default account, the accounts taken in before, and the accounts that running Claude Code sessions use.
 - With `--account`, it takes in only the accounts you list plus those taken in before. So list every account your user wants besides the default one.
-- This session's own account counts: if `CLAUDE_CONFIG_DIR` is set in your environment, that is this session's account, and you can pass it without asking. If it is not set, this session uses the default account. Reading your own environment is not choosing for your user.
+- This session's own account counts: if `CLAUDE_CONFIG_DIR` is set in your environment, that is this session's account, and you can pass it without asking. `btl start` does not take it in by itself (it shows up as `home`, not selected), so pass it with `--account`. If it is not set, this session uses the default account. Reading your own environment is not choosing for your user.
 - Do not search their home directory and pick accounts for them.
 - An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
@@ -81,7 +81,7 @@ If you register this session:
 
 - After `btl seat register`, batolin knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
 - Its state may show as `unknown` at first. That is normal until the session reports its next turn.
-- The command also prints a **credential**, once. It is only for processes that batolin cannot trace back to this session, which then pass it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
+- The command also prints a **credential**, once. Processes of this session, including child processes that still have this session's variables in their environment, do not need it. It is only for a process without those variables, for example a script or service this session starts with a cleaned environment, which then passes it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
