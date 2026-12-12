@@ -2033,9 +2033,9 @@ sequenceDiagram
 | `proposal.challenge` | `proposal_id` | `{nonce, expires_in}`：32 字节随机数（base64url），和这份提案、这条连接绑定，5 分钟（初值）内只能用一次，确认和拒绝共用；同一份提案在同一条连接上再要一次，旧的作废 |
 | `proposal.confirm` | `proposal_id`、`nonce`、`signature` | `{state, reason}`。`signature` 是确认私钥对 5.11「人在场」那个哈希的 ES256 签名（`r‖s`，64 字节，base64url）。中枢按 5.11 的顺序检查，不符回 `not_allowed`；签名不对回 `bad_credential`；随机数不对、过期、用过回 `bad_request`。通过后照 5.10「确认」原子地执行，结果同 `proposal.decided` |
 | `proposal.reject` | `proposal_id`、`nonce`、`signature` | `{state}`：能确认它的人拒绝。和确认一样要确认密钥的签名，签的是 `SHA-256("batolin-lan-reject-v1" ‖ 0x00 ‖ network_id ‖ 提案内容的 SHA-256 ‖ 随机数)`，检查同 `proposal.confirm`。只拿到设备私钥的人既确认不了，也拒绝不了 |
-| `device.withdraw` | — | —：吊销调用方这台设备自己，不要确认：它的名字释放、确认密钥作废，连接以 `revoked` 结束。用于新设备的本人不认批给它的账号、或者加入时核对不一致（5.11「设备加入」）。拷走了设备私钥的人也能对那台合法设备这样做，后果是那台设备要重新加入，是护栏 |
+| `device.withdraw` | — | —：吊销调用方这台设备自己，不要确认：它的名字释放、确认密钥作废，连接以 `revoked` 结束。用于新设备的本人不认批给它的账号、或者加入时核对不一致（5.11「设备加入」）。中枢正在移交、回 `hub_moving` 时，新设备不写 `cloud.json`，按 5.10 的退避重试：移交失败，旧中枢解冻后照常放弃；移交成功，它在连接上收到 `hub.moved`，用它在这次加入里记下的指纹核对签名，连上新中枢再放弃自己。重试到 30 分钟（初值）还没成，命令行说明这台设备在中枢上仍然有效，请那个账号的人在别的设备上吊销它（`device.revoke`）。拷走了设备私钥的人也能对那台合法设备这样做，后果是那台设备要重新加入，是护栏 |
 | `hub.transfer` | `proposal_id`、`address`、`fingerprint` | 开一条流（4.14 的流）：中枢状态分块发出，事件 `{event: "hub.chunk", stream, seq, table, rows}`，最后一个是 `{event: "hub.chunk", stream, seq, done: true, digest}`。`address`、`fingerprint` 是目标设备上新中枢的。只在下面「移交时交出状态」的条件下接受，否则回 `not_allowed` |
-| `hub.transfer.commit` | `proposal_id`、`digest` | `{moved}`：旧中枢核对 `digest`，持久化「已移交」和签好的 `hub.moved`，再在回复里给出它 |
+| `hub.transfer.commit` | `proposal_id`、`digest` | `{moved}`。旧中枢只在三条都满足时接受：这条连接认定的设备是这份提案的目标；旧中枢仍处在这份提案的「移交中」；`digest` 等于这次流发出的。接受时持久化「已移交」和签好的 `hub.moved`，再在回复里给出它。已经解冻、或者不是目标发来的，回 `transfer_failed`，绝不签出 `hub.moved`；`digest` 不符回 `bad_request`。已经是「已移交」的旧中枢再收到同一份提案的目标发来的 `commit`，原样回同一条 `hub.moved`，不重新签 |
 
 - `proposal.submit` 在局域网里回的 `confirm_url` 为 `null`；命令行改为提示 `batolin confirm <proposal_id>`。
 - 命令行：`batolin device approve <用户码>` 是 `join.claim`，接着显示提案、比对核对码、问口令、`proposal.challenge` 加 `proposal.confirm`；`--list`、`--reject <序号>` 是 `join.list`、`join.reject`。`batolin confirm [<proposal_id>]` 不带 `proposal_id` 时先 `proposal.list` 让人选；`--reject` 是 `proposal.challenge` 加 `proposal.reject`，同样要口令。它们都只有操作者能用（4.13）。
@@ -2044,15 +2044,17 @@ sequenceDiagram
 
 - `hub.handover` 两边都确认的那一刻，旧中枢进入「移交中」：
   - 拒绝新的 `hub.handover`（回 `hub_moving`）；同一时刻只有一次移交。
-  - 冻结：此后一切会改状态的操作都回 `hub_moving`：新的提案和确认，`device.withdraw`、`join.*`、名字和订阅的变化、`msg.send`（设备留着待发出、稍后重发，5.10）、`msg.ack`、`msg.reject`；中继不再下发 `msg.deliver`。已经下发、还没确认的消息，连同队列位置原样交给新中枢；设备在新中枢上的 `hello` 带同样的位置，重复下发的按 4.6 去重。还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）。
-  - 从这一刻起算 10 分钟（初值），到时还没有 `hub.transfer.commit`，旧中枢解冻，`hub.handover` 以 `failed` 结束（`reason` 为 `transfer_failed`）。
+  - 冻结：此后一切会改状态的操作都回 `hub_moving`（`hub.transfer`、`hub.transfer.commit` 除外，它们有自己的条件，见下）：新的提案和确认，`device.withdraw`、`join.*`、名字和订阅的变化、`msg.send`（设备留着待发出、稍后重发，5.10）、`msg.ack`、`msg.reject`；中继不再下发 `msg.deliver`。已经下发、还没确认的消息，连同队列位置原样交给新中枢；设备在新中枢上的 `hello` 带同样的位置，重复下发的按 4.6 去重。还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）。
+  - 从这一刻起算 10 分钟（初值），到时还没有被接受的 `hub.transfer.commit`，旧中枢解冻，`hub.handover` 以 `failed` 结束（`reason` 为 `transfer_failed`）。
+  - 「移交中」（是哪份提案、目标是哪台设备、开始的时刻、这次流发出的 `digest`）持久化；旧中枢在移交中重启，起来后照样冻结、照原来的开始时刻计时。
+  - 接受 `hub.transfer.commit` 和到时解冻互斥（在同一个事务里判断、或者持同一把锁），两者只有一个生效。
 - 目标设备的本机进程执行 `batolin hub accept` 的后半段：
   1. 在目标设备上初始化新中枢的数据目录：新证书，`network_id` 沿用，先不对外听，也不广播。
   2. 经目标设备已经钉住旧中枢的那条控制连接发 `hub.transfer`。旧中枢检查三件，不符回 `not_allowed`：这条连接认定的设备，就是这份两边已确认的 `hub.handover` 的目标；旧中枢正处在这份提案的「移交中」，没有别的移交、也不是「已移交」；同一份提案只能开一次这条流。
   3. 旧中枢按表分块发出全部状态。`digest` 是 `SHA-256(块_1 ‖ 块_2 ‖ …)`，每块的字节是 4 字节大端的长度加上这块 `{seq, table, rows}` 按 JCS 规范化后的字节（最后那个 `done` 不算在内）。
   4. 目标设备把各块写进新中枢的存储，核对 `digest`，发 `hub.transfer.commit`。旧中枢核对 `digest`，先持久化「已移交」和签好的 `hub.moved`（`epoch` 为旧值加一，地址和指纹是目标在 `hub.transfer` 里给的），再在回复里给出 `moved`。
   5. 目标设备核对 `moved` 的签名、地址和指纹就是自己给的、`epoch` 是旧值加一，然后才起新中枢对外听、广播，自己的本机进程改连 `https://127.0.0.1:<端口>`（上面「地址与监听」）。旧中枢之后照 5.11 过程第 3、4 步，给每台设备推这条 `hub.moved`。
-- `hub.transfer.commit` 是唯一的分界：旧中枢持久化「已移交」之前，网络仍属于旧中枢，任何失败（断开、`digest` 不对、超时）都回到上面的解冻，目标设备删掉没完成的新中枢数据目录，设备什么都没收到；目标在拿到 `moved` 之前不对外听，所以不会有设备连上一个旧中枢不认的新中枢。目标发了 `commit` 却没收到回复（断线、崩溃）时，重新连旧中枢：已移交的旧中枢对来连它的设备只推那条 `hub.moved`（5.11 过程第 4 步），目标从那里拿到它，照第 5 步继续；旧中枢还在「移交中」的，目标用同一个 `digest` 重发 `hub.transfer.commit`；已经解冻的，照失败处理。
+- `hub.transfer.commit` 是唯一的分界：旧中枢持久化「已移交」之前，网络仍属于旧中枢，任何失败（断开、`digest` 不对、超时）都回到上面的解冻，目标设备删掉没完成的新中枢数据目录，设备什么都没收到；目标在拿到 `moved` 之前不对外听，所以不会有设备连上一个旧中枢不认的新中枢。目标发了 `commit` 却没收到回复（断线、崩溃）时，重新连旧中枢：已移交的旧中枢对来连它的设备只推那条 `hub.moved`（5.11 过程第 4 步），目标从那里拿到它，照第 5 步继续；旧中枢还在「移交中」的，目标用同一个 `digest` 重发 `hub.transfer.commit`；回 `transfer_failed` 的（已经解冻），照失败处理。
 
 **和公网部署的关系**
 
