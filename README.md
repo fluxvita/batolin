@@ -34,7 +34,15 @@ If npm fails with a permission error (`EACCES`), stop and tell your user. Do not
 **3. Ask your user two things before setting up.** Ask both in one message, and wait for the answers:
 
 - *Which line should this computer use?* A line is a group of agent sessions that can message each other. If they have no preference, use `default`.
-- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to). Accounts your user's running Claude Code sessions already use are found automatically, but only when you name no account. Once you pass `--account`, batolin takes in only the accounts you list plus those already taken in, so list every account your user wants, including the one this session runs on if it is not the default. Do not search their home directory and choose accounts for them. An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`) and must not be inside a repository (git, Mercurial, Jujutsu, Subversion): from a session, batolin refuses any other directory.
+- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
+
+What you need to know about accounts:
+
+- Without `--account`, batolin takes in the default account, the accounts taken in before, and the accounts that running Claude Code sessions use.
+- With `--account`, it takes in only the accounts you list plus those taken in before. So list every account your user wants besides the default one.
+- This session's own account counts: if `CLAUDE_CONFIG_DIR` is set in your environment, that is this session's account, and you can pass it without asking. If it is not set, this session uses the default account. Reading your own environment is not choosing for your user.
+- Do not search their home directory and pick accounts for them.
+- An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
 **4. Set up.**
 
@@ -47,20 +55,35 @@ Read the exit code and the JSON:
 
 | Exit code | Meaning | What to do |
 |---|---|---|
-| `0` | Done. | Go on to step 5. |
+| `0` | Done. | Go on to step 5. `doctor` may still report warnings and notes; they do not change the exit code. Tell your user the warnings as they are, and do not try to fix them yourself. |
 | `5` | Set up, but `doctor` found errors. | Show your user the `doctor` part of the output. Run `btl doctor` for details. |
 | `4` | batolin's local process could not start. | Run `btl doctor` and show your user the result. |
 | `1` | A step failed, or batolin refused something from this session. | Show your user the error. Running `btl start` again is safe. If the error says batolin was disabled on purpose (`btl uninstall`), or that a directory is refused, your user has to run that command in their own terminal: do not try another way. |
 | `2` | A usage error in the command. | Fix the command; nothing was changed. |
 
-In the JSON, `accounts` lists each account with `hook` and `skill` (the results of installing batolin's hook and its skill into it). `line` is the line now in use; `doctor` is the check's result.
+In the JSON:
+
+- `accounts` lists each account batolin found.
+  - `found_by` says how it was found: `default` (the default account), `scan` (taken in before), `resident` (a running Claude Code session uses it), `home` (a directory under the home directory that looks like an account), or `given` (you passed it with `--account`).
+  - `selected` says whether it was taken in. An account with `selected: false` was not taken in. To take it in, ask your user, then run `btl start` again with `--account` for it and every other account they want.
+  - `hook` and `skill` are the results of installing batolin's hook and its skill into the account.
+- `line` is the line now in use.
+- `doctor` is the check's result.
 
 **5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
 
 - your user renames it: `/rename <line>:<name>`;
 - the agent in that session registers itself: `btl seat register <line>:<name>`.
 
-Ask your user whether this session should become a seat, and under what name. Then run `btl guide` to learn how to send work to other seats and wait for them.
+Ask your user whether this session should become a seat, and under what name.
+
+If you register this session:
+
+- After `btl seat register`, batolin knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
+- Its state may show as `unknown` at first. That is normal until the session reports its next turn.
+- The command also prints a **credential**, once. It is only for processes that batolin cannot trace back to this session, which then pass it as `BATOLIN_CREDENTIAL`. You do not need to keep it. Do not send it to other sessions, and do not put it in files, commits or messages.
+
+Then run `btl guide` to learn how to send work to other seats and wait for them.
 
 **Always ask your user before you:**
 
@@ -71,6 +94,7 @@ Ask your user whether this session should become a seat, and under what name. Th
 **Do not:**
 
 - run `btl uninstall` (batolin refuses it from a session);
+- run `btl local stop` to restart batolin: from a session it is refused (a session may only replace the local process with a newer version, which `btl start` does by itself);
 - edit `~/.batolin` or Claude Code's `settings.json` by hand;
 - change your own permission settings to make a batolin command run.
 
