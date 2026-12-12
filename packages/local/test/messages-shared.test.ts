@@ -35,8 +35,12 @@ const VIEW = {
   grants: [{ user: BOB, publish: { allow: ["seat.*", "t.x.>"] }, subscribe: { allow: ["t.x.>"] } }],
 };
 
-async function serve(t: TestContext, o: { shared?: boolean } = {}) {
-  const shared = o.shared ?? true;
+/** Which device: a collaborator's (Bob), the owner's (Alice) with Bob listed, or a line alone. */
+type Role = "collaborator" | "owner" | "alone";
+
+async function serve(t: TestContext, o: { role?: Role } = {}) {
+  const role = o.role ?? "collaborator";
+  const shared = role === "collaborator";
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
@@ -80,6 +84,7 @@ async function serve(t: TestContext, o: { shared?: boolean } = {}) {
   const store = local.store as Store;
   store.cloudLines.claim(ORIGIN, key.thumbprint);
   store.cloudLines.setSelfUser(shared ? BOB : ALICE);
+  const owner = role === "owner";
   store.cloudLines.setJoined(["ops"]);
   const mine = (name: string) => ({
     kind: "seat" as const,
@@ -92,7 +97,7 @@ async function serve(t: TestContext, o: { shared?: boolean } = {}) {
     line: "ops",
     version: 1,
     retention_days: 14,
-    rulesText: JSON.stringify(shared ? VIEW : { version: 1 }),
+    rulesText: JSON.stringify(shared ? VIEW : { version: owner ? 3 : 1 }),
     rulesProblem: null,
     names: shared
       ? [
@@ -100,11 +105,17 @@ async function serve(t: TestContext, o: { shared?: boolean } = {}) {
           { kind: "seat", name: "b-two", device: null, holder: 1, user: BOB },
           { kind: "seat", name: "a-open", device: null, holder: 1, user: ALICE },
         ]
-      : [mine("dev")],
+      : owner
+        ? [
+            mine("a-dev"),
+            { kind: "seat", name: "a-far", device: OTHER, holder: 1, user: ALICE },
+            { kind: "seat", name: "b-two", device: null, holder: 1, user: BOB },
+          ]
+        : [mine("dev")],
     subscriptions: [],
     view: shared ? "collaborator" : "owner",
     owner: ALICE,
-    collaborators: shared ? [{ user: BOB, name: "Bob", prefix: "b-" }] : [],
+    collaborators: shared || owner ? [{ user: BOB, name: "Bob", prefix: "b-" }] : [],
   });
   await (parts as unknown as ReturnType<typeof localParts>).outbox.ready();
   const conns: RawConn[] = [];
@@ -124,12 +135,12 @@ async function serve(t: TestContext, o: { shared?: boolean } = {}) {
   return { local: local as unknown as LocalProcess, store, sent, seat };
 }
 
-/** A message the relay delivers, from `from` to seat.b-dev. */
-const relayed = (from: string, id: string): StoredMessage => ({
+/** A message the relay delivers, from `from` on `subject` (seat.b-dev by default). */
+const relayed = (from: string, id: string, subject = "seat.b-dev"): StoredMessage => ({
   id,
   line: "ops",
   ts: new Date().toISOString(),
-  subject: "seat.b-dev",
+  subject,
   from: { kind: "seat", name: from, instance: "1.1" },
   origin: "session",
   deliver: "passive",
@@ -209,11 +220,38 @@ describe("a line on the cloud not shared", () => {
   // Fails if the visibility step applies where no collaborator is: a name on no device is
   // unknown_name, as before (the old path).
   it("a name nowhere is unknown_name", async (t) => {
-    const s = await serve(t, { shared: false });
+    const s = await serve(t, { role: "alone" });
     const dev = await s.seat("dev");
     assert.equal(
       code(await dev.request("msg.publish", { subject: "seat.nobody", body: "z" })),
       "unknown_name",
     );
+  });
+});
+
+describe("a shared line on the owner's device", () => {
+  // Fails if a name the owner's device does not know yet (a collaborator's, not pulled) is taken
+  // as the owner's on receipt: the owner's keys allow Threads (t.>), a collaborator without a
+  // grant does not. The owner's own name on another device is delivered.
+  it("receive: a sender not in the cache is nobody's known, not the owner's", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    const dev = await s.seat("a-dev");
+    ok(await dev.request("sub.add", { subject: "t.y.>" }));
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const at = Date.now();
+    const unknown = messages.receiveRelayed(
+      relayed("b-new", "01JK0000000000000000000011", "t.y.z"),
+      ["a-dev"],
+      at,
+      () => true,
+    );
+    assert.deepEqual(unknown, [{ seat: "a-dev", reason: "not_allowed" }]);
+    const own = messages.receiveRelayed(
+      relayed("a-far", "01JK0000000000000000000012", "t.y.z"),
+      ["a-dev"],
+      at,
+      () => true,
+    );
+    assert.deepEqual(own, []);
   });
 });

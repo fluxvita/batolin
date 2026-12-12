@@ -56,13 +56,29 @@ export function partiesOf(o: Pick<PartyLookup, "lines">, line: string): Parties 
 }
 
 /**
+ * What `ownerOf` says of a name this device does not know (6.2): a user of its own, never the
+ * owner and never another name's, so no grant and no `open` entry matches it. In a
+ * collaborator's view it allows nothing (not a collaborator listed); on the owner's device (a
+ * collaborator's name not pulled yet) it is a collaborator without a grant: seats only, no
+ * Threads, reaching nobody of another user. Not a stable user identifier, so it cannot be one.
+ */
+export function unknownUser(name: string): string {
+  return `\u0000unknown:${name}`;
+}
+
+/**
  * The parties the rules code judges `line` by (4.15, 6.2; protocol Parties): none on a line not
  * shared (the old path), else the collaborators as `sync.pull` gave them and whose each name is
- * from the cache (`ownerOf`). A name this device does not know is taken as the owner's: on a
- * collaborator's device the view allows nothing by the owner's names, so it stays closed, and on
- * the owner's device every name is known.
+ * from the cache (`ownerOf`). A name this device does not know is nobody's it knows
+ * (unknownUser), never the owner's: the owner's keys give the most.
  */
 export function partiesFor(o: PartyLookup, line: string): Parties {
   if (!shared(o, line)) return NO_PARTIES;
-  return { ...partiesOf(o, line), ownerOf: (name) => whose(o, line, name) ?? null };
+  return {
+    ...partiesOf(o, line),
+    ownerOf: (name) => {
+      const user = whose(o, line, name);
+      return user === undefined ? unknownUser(name) : user;
+    },
+  };
 }
