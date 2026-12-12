@@ -316,9 +316,26 @@ export interface ProposalsOptions {
    * are its web side's. Without it (a LAN hub, 5.11) they are not taken (not_allowed).
    */
   passkeys?: PasskeyKinds;
+  /**
+   * Kinds this deployment does not take, refused at submission (not_allowed) with `why`: a LAN
+   * hub's LAN_REFUSED_KINDS (5.11). None by default.
+   */
+  refused?: { kinds: readonly string[]; why: string };
   now?: () => number;
   log?: (line: string) => void;
 }
+
+/**
+ * The kinds a LAN hub does not take (5.11): join_key.issue (a LAN hub redeems no join key) and
+ * the invitations (shown and accepted on web pages, which a LAN hub has not). Confirmed, they
+ * would make a secret nobody gets, or one nobody can redeem.
+ */
+export const LAN_REFUSED_KINDS: readonly string[] = [
+  "join_key.issue",
+  "invite.create",
+  "invite.revoke",
+  "invite.accept",
+];
 
 /** What the passkey kinds need, given by the deployment that has passkeys (proposals' caller). */
 export interface PasskeyKinds {
@@ -452,6 +469,9 @@ export class Proposals {
     }
     if (typeof jti !== "string" || jti.length < 16 || jti.length > 256) {
       throw new ControlError("bad_request", "the proposal's jti is missing or malformed");
+    }
+    if (typeof kind === "string" && this.o.refused?.kinds.includes(kind) === true) {
+      throw new ControlError("not_allowed", `${kind}: ${this.o.refused.why}`);
     }
     if (typeof kind !== "string" || !DEVICE_KINDS.includes(kind)) {
       throw new ControlError("not_allowed", "a device may not submit this kind of proposal");

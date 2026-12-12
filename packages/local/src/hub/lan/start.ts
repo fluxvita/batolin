@@ -28,7 +28,7 @@ import {
   recordAddr,
   removeOwnAddr,
 } from "../process.ts";
-import { Proposals } from "../proposals/proposals.ts";
+import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
@@ -178,6 +178,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db,
       origin: `lan:${hub.file.network_id}`,
       control: controlPlane,
+      refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       log,
       ...now,
     });
