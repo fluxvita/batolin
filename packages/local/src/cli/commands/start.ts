@@ -21,6 +21,7 @@ import { lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { type Check, checkText, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../../hook-entry.ts";
@@ -495,13 +496,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 4. doctor.
       const check = await quietly(ctx, doctor, {});
       const found = doctorFindings(check.result);
-      const notes =
-        found.info === 0 ? "" : ` (${found.info} more notes: batolin doctor shows them)`;
-      if (found.lines.length === 0) say(`check: no problems${notes}`);
-      else {
-        for (const f of found.lines) say(`check: ${f}`);
-        if (notes !== "") say(`check:${notes}`);
-      }
+      if (found.length === 0) say("check: no problems");
+      else for (const f of found) say(`check: ${f}`);
 
       // 5. What next.
       say(
@@ -525,36 +521,22 @@ export function startCommand(deps: StartDeps = {}): Command {
 export const start: Command = startCommand();
 
 /**
- * doctor's errors and warnings as lines, and how many infos (4.13 start step 4: those are only
- * counted). From its checks ({level, code, message}), or from the older shape without levels.
+ * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
+ * for batolin doctor).
  */
-function doctorFindings(result: unknown): { lines: string[]; info: number } {
-  if (result === null || typeof result !== "object") return { lines: [], info: 0 };
-  const checks = (result as { checks?: unknown }).checks;
-  if (Array.isArray(checks)) {
-    const all = checks as { level?: string; message?: string }[];
-    return {
-      lines: all
-        .filter((c) => c.level === "error" || c.level === "warning")
-        .map((c) => `${c.level}: ${c.message ?? ""}`),
-      info: all.filter((c) => c.level === "info").length,
-    };
+export function doctorFindings(result: unknown): string[] {
+  if (result === null || typeof result !== "object") return [];
+  const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
+    (c) => c !== null && typeof c === "object",
+  );
+  const shown = checks.filter((c) => c.level === "error" || c.level === "warning").map(checkText);
+  const info = countLevels(checks).info;
+  if (info > 0) {
+    shown.push(
+      `${info} more note${info === 1 ? "" : "s"}: batolin doctor shows ${info === 1 ? "it" : "them"}`,
+    );
   }
-  const r = result as {
-    rules?: { problems?: { severity: string; file: string; message: string }[] };
-    warnings?: { message: string }[];
-    cloud?: { severity: string; message: string }[];
-    builtin_adapters?: { severity: string; message: string }[];
-  };
-  return {
-    lines: [
-      ...(r.rules?.problems ?? []).map((p) => `${p.severity}: ${p.file}: ${p.message}`),
-      ...(r.cloud ?? []).map((f) => `${f.severity}: ${f.message}`),
-      ...(r.builtin_adapters ?? []).map((f) => `${f.severity}: ${f.message}`),
-      ...(r.warnings ?? []).map((w) => `warning: ${w.message}`),
-    ],
-    info: 0,
-  };
+  return shown;
 }
 
 /** How an account was found, in words for the list. */
