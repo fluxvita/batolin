@@ -168,6 +168,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       toDevice: (device, event) => devices?.deliver(device, event),
       providers: lanProviders,
       admits: (user) => admission.admits(user),
+      // A revoked device's confirm key goes with it, in the revocation's transaction (5.11).
+      revokingIn: (device) => revokeConfirmKeysOfDevice(db, device),
       ...now,
     });
     const notices = new Notices(db, options.now, log);
@@ -181,15 +183,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     });
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
-    // Proposals confirmed on the devices (5.11 "人在场"); a revoked device's confirm key goes
-    // with it (its checks look at the device itself too, so nothing is signed in between).
+    // Proposals confirmed on the devices (5.11 "人在场").
     const confirming = new Confirming({
       db,
       proposals,
       networkId: hub.file.network_id,
       ...now,
     });
-    cleanup.push(controlPlane.onRevoked((device) => revokeConfirmKeysOfDevice(db, device)));
     // No device authorization (the device code flow is a public deployment's): renewal only.
     const tokens = new TokenEndpoint(deviceAuth, options.now, null);
     const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });

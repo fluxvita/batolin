@@ -124,8 +124,10 @@ export function currentConfirmKey(
 }
 
 /**
- * Revokes device `device`'s key in force (its revocation, 5.11: the confirm key goes with the
- * device), in the caller's transaction. How many were revoked (0 or 1).
+ * Revokes device `device`'s key in force, in the caller's transaction: the device's revocation
+ * (5.11: the confirm key goes with the device), where the control plane calls it inside the
+ * transaction that revokes the device (ControlPlaneOptions.revokingIn). How many were revoked
+ * (0 or 1).
  */
 export function revokeConfirmKeysOfDevice(
   db: DatabaseSync,
