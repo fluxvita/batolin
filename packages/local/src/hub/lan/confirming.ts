@@ -17,7 +17,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { b64url, publicKey } from "../jws.ts";
 import { canonicalize } from "../proposals/jcs.ts";
-import type { Proposals, StoredProposal } from "../proposals/proposals.ts";
+import type { HandoverParams, Proposals, StoredProposal } from "../proposals/proposals.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { type ConfirmKind, confirmationPreimage } from "./confirm-preimage.ts";
 
@@ -36,11 +36,23 @@ export const CONFIRMING_OPS: ReadonlySet<string> = new Set([
   "proposal.reject",
 ]);
 
+/**
+ * hub.handover's two confirmations (5.11 "移交中枢", handover.ts): who confirms now, the first
+ * recorded, the proposals the target's account is to confirm second.
+ */
+export interface HandoverConfirmations {
+  confirmer(proposalId: string, initiatorUser: string): { user: string; first: boolean } | null;
+  confirmFirst(proposalId: string, params: HandoverParams): void;
+  awaiting(user: string): string[];
+}
+
 export interface ConfirmingOptions {
   db: DatabaseSync;
   proposals: Proposals;
   /** This hub's network id (hub.json), in the preimage it checks. */
   networkId: string;
+  /** hub.handover's staged confirmations; without them it is confirmed as any other. */
+  handover?: HandoverConfirmations;
   now?: () => number;
 }
 
@@ -85,6 +97,22 @@ export class Confirming implements LanOps {
     this.challenges.delete(c);
   }
 
+  /**
+   * The proposal `user`'s account may decide now, or null: its own pending proposal, but for a
+   * hub.handover: the administrator (its initiator) first, then the target's account, never the
+   * other way round nor one for the other.
+   */
+  private decidable(user: string, id: string): StoredProposal | null {
+    const p = this.o.proposals.get(id);
+    if (p !== null && p.content.kind === "hub.handover" && this.o.handover !== undefined) {
+      const initiator = p.content.initiator.user;
+      const who = this.o.handover.confirmer(id, initiator);
+      if (who === null || who.user !== user) return null;
+      return this.o.proposals.confirmable(initiator, id);
+    }
+    return this.o.proposals.confirmable(user, id);
+  }
+
   /** The proposals the caller's account may confirm now: pending, theirs, not expired. */
   private list(c: DeviceConnection): Record<string, unknown>[] {
     const rows = this.o.db
@@ -92,8 +120,9 @@ export class Confirming implements LanOps {
         "SELECT id FROM proposals WHERE user_id = ? AND state = 'pending' AND expires > ? ORDER BY created",
       )
       .all(c.user, this.now()) as { id: string }[];
-    return rows
-      .map((r) => this.o.proposals.confirmable(c.user, r.id))
+    const ids = [...rows.map((r) => r.id), ...(this.o.handover?.awaiting(c.user) ?? [])];
+    return [...new Set(ids)]
+      .map((id) => this.decidable(c.user, id))
       .filter((p): p is StoredProposal => p !== null)
       .map((p) => ({
         proposal_id: p.id,
@@ -111,7 +140,7 @@ export class Confirming implements LanOps {
     if (typeof id !== "string" || !PROPOSAL_ID.test(id)) throw notFound(id);
     const p = this.o.proposals.get(id);
     if (p === null) throw notFound(id);
-    const mine = this.o.proposals.viewable(c.user, id);
+    const mine = this.o.proposals.viewable(c.user, id) ?? this.decidable(c.user, id);
     const submitted = p.initiatorDevice === c.device;
     if (mine === null && !submitted) throw notFound(id);
     const seen = mine ?? p;
@@ -128,7 +157,7 @@ export class Confirming implements LanOps {
   /** A nonce bound to this proposal and this connection; an earlier one for both void. */
   private challenge(c: DeviceConnection, id: unknown): Record<string, unknown> {
     if (typeof id !== "string" || !PROPOSAL_ID.test(id)) throw notFound(id);
-    if (this.o.proposals.confirmable(c.user, id) === null) throw notFound(id);
+    if (this.decidable(c.user, id) === null) throw notFound(id);
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
     let mine = this.challenges.get(c);
     if (mine === undefined) {
@@ -164,7 +193,7 @@ export class Confirming implements LanOps {
       throw new ProtocolError("not_allowed", "this device has no confirm key in force");
     }
     // Its account must be the one that may confirm this proposal now.
-    const proposal = this.o.proposals.confirmable(c.user, id);
+    const proposal = this.decidable(c.user, id);
     if (proposal === null) {
       throw new ProtocolError("not_allowed", `this device's account may not decide ${id} now`);
     }
@@ -195,10 +224,21 @@ export class Confirming implements LanOps {
       ok = false;
     }
     if (!ok) throw new ProtocolError("bad_credential", "the signature does not verify");
-    if (kind === "reject") {
-      return { state: this.o.proposals.reject(c.user, id) ? "rejected" : "not_pending" };
+    // hub.handover: decided on its initiator's behalf once this account's turn is checked; the
+    // administrator's confirmation only recorded, the target's account's carrying it out.
+    const owner = proposal.content.initiator.user;
+    if (proposal.content.kind === "hub.handover" && this.o.handover !== undefined) {
+      const who = this.o.handover.confirmer(id, owner);
+      if (kind === "confirm" && who?.first === true) {
+        this.o.handover.confirmFirst(id, proposal.content.params);
+        return { state: "pending" };
+      }
     }
-    const r = this.o.proposals.confirm(c.user, id);
+    const as = proposal.content.kind === "hub.handover" ? owner : c.user;
+    if (kind === "reject") {
+      return { state: this.o.proposals.reject(as, id) ? "rejected" : "not_pending" };
+    }
+    const r = this.o.proposals.confirm(as, id);
     if (r.ok) return { state: "confirmed" };
     return r.state === "failed" ? { state: "failed", reason: r.reason } : { state: "not_pending" };
   }

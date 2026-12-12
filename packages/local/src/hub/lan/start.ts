@@ -4,6 +4,7 @@
 // connect over wss. Its files (hub.json, the certificate and key) are made by `batolin hub
 // start` before this runs; this only reads them.
 
+import { rmSync } from "node:fs";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -41,6 +42,7 @@ import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
+import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 
@@ -82,6 +84,11 @@ export interface LanHubOptions {
   sweepMs?: number;
   /** Tests only: how long a device may be gone before it is lost (default GRACE_MS, 5.5). */
   graceMs?: number;
+  /**
+   * Handed over and past hub.moved's exp (5.11): the hub closed itself and removed its key and
+   * state. The process exits then (main.ts).
+   */
+  onRetired?: () => void;
 }
 
 /**
@@ -184,6 +191,22 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...now,
     });
     const notices = new Notices(db, options.now, log);
+    // Past hub.moved's exp (5.11): closed, then the key and all the state removed; once.
+    let self: LanHub | null = null;
+    let retiring = false;
+    const retire = () => {
+      if (retiring || self === null) return;
+      retiring = true;
+      const hub = self;
+      void hub.close().then(() => {
+        for (const name of RETIRED_FILES) rmSync(join(checked.path, name), { force: true });
+        log("retired: this hub's key and state are removed");
+        options.onRetired?.();
+      });
+    };
+    // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
+    let handover: Handover | null = null;
+    const handing = (): Handover => handover as Handover;
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,
@@ -192,9 +215,27 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       // A joined device's confirm key, registered with it (5.11 "设备加入").
       approvingIn: (id, params) => joining.approvingIn(id, params),
+      lanKinds: {
+        checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
+        handover: (id, params, at) => handing().kinds().handover(id, params, at),
+      },
       log,
       ...now,
     });
+    handover = new Handover({
+      db,
+      relayDb,
+      proposals,
+      networkId: hub.file.network_id,
+      epoch: hub.file.epoch,
+      keyPem: hub.keyPem,
+      movedAll: (event) => devices?.movedAll(event),
+      resume: () => relay.resume(),
+      retire: () => retire(),
+      log,
+      ...now,
+    });
+    const handOver = handover;
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
     // Proposals confirmed on the devices (5.11 "人在场").
@@ -202,6 +243,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db,
       proposals,
       networkId: hub.file.network_id,
+      handover: handOver,
       ...now,
     });
     // Devices join with a committed check code (5.11): its endpoints, the device code they poll
@@ -227,7 +269,14 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...now,
     });
     const tokens = new TokenEndpoint(deviceAuth, options.now, registration);
-    const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
+    // Handing over: nothing delivered (5.11); resumed if it is unfrozen.
+    const relay = new Relay({
+      db: relayDb,
+      view: controlPlane,
+      log,
+      paused: () => handOver.frozen(),
+      ...now,
+    });
     const deviceServer = new DeviceServer({
       authenticate: (req) => deviceAuth.authenticate(req),
       auth: deviceAuth,
@@ -238,7 +287,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       },
       control: controlPlane,
       channel: controlPlane,
-      lanOps: lanOpsOf(confirming, joining),
+      lanOps: lanOpsOf(confirming, joining, {
+        ops: HANDOVER_OPS,
+        handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
+      }),
+      // Handing over: every change refused; handed over: hub.moved to whoever connects.
+      frozen: () => handOver.frozen(),
+      movedEvent: () => handOver.movedEvent(),
       relay,
       notices,
       log,
@@ -319,6 +374,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           ["proposals", () => proposals.sweep()],
           ["notices", () => notices.purge()],
           ["relay", () => relay.sweep()],
+          ["handover", () => handOver.sweep()],
         ];
         for (const [name, sweep] of sweeps) {
           try {
@@ -338,7 +394,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }, LAN_ANNOUNCE_MS);
       announcing.unref();
       let closing: Promise<void> | null = null;
-      return {
+      self = {
         dataDir: checked.path,
         port,
         origins,
@@ -367,6 +423,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           return closing;
         },
       };
+      return self;
     }
   } catch (err) {
     await closeServers();
@@ -374,6 +431,23 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     throw err;
   }
 }
+
+/**
+ * What a hub retiring removes (5.11: its certificate's private key and all its state): the hub
+ * is then as if it had never been one here; hub.log stays.
+ */
+const RETIRED_FILES = [
+  "key.pem",
+  "cert.pem",
+  "hub.json",
+  "enabled", // control.ts ENABLED_FILE (which imports this file)
+  "control.db",
+  "control.db-wal",
+  "control.db-shm",
+  "relay.db",
+  "relay.db-wal",
+  "relay.db-shm",
+];
 
 /** `f`, run the first time only. */
 function once(f: () => void): () => void {
@@ -394,7 +468,7 @@ function lanOpsOf(...parts: LanOps[]): LanOps {
   for (const p of parts) for (const op of p.ops) byOp.set(op, p);
   return {
     ops: new Set(byOp.keys()),
-    handle: (c, op, params) => (byOp.get(op) as LanOps).handle(c, op, params),
+    handle: (c, op, params, streams) => (byOp.get(op) as LanOps).handle(c, op, params, streams),
     closed: (c) => {
       for (const p of parts) p.closed?.(c);
     },
