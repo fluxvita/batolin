@@ -4,7 +4,7 @@ import { createServer as httpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { cloudAddress } from "../../src/cloud/address.ts";
-import { readCloudFile } from "../../src/cloud/cloud-file.ts";
+import { readCloudFile, writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { joinLan, type LanJoinError, withdrawDevice } from "../../src/cloud/lan-join.ts";
 import { createConfirmKey, signConfirmation } from "../../src/confirm-key.ts";
 import { deviceKey } from "../../src/device-key.ts";
@@ -242,8 +242,12 @@ async function fakeHub(
       }
     });
   });
-  // No device connection here: a withdrawal cannot be answered.
-  server.on("upgrade", (_req, socket) => socket.destroy());
+  // No device connection here: a withdrawal cannot be answered. Each attempt is counted.
+  let upgrades = 0;
+  server.on("upgrade", (_req, socket) => {
+    upgrades++;
+    socket.destroy();
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   t.after(() => {
     server.closeAllConnections();
@@ -255,6 +259,7 @@ async function fakeHub(
     forms,
     fingerprint,
     der: cert.der,
+    upgrades: () => upgrades,
   };
 }
 
@@ -294,6 +299,57 @@ describe("joining a LAN hub that is not what it says (5.11)", () => {
       assert.equal(readCloudFile(d.sb.home).kind, "absent");
     });
   }
+});
+
+describe("a rejoin approved, then a token reply not right (5.11 移交中枢)", () => {
+  // Fails if a rejoin, once approved, withdraws the device when the token reply names another
+  // certificate or network: that device was its account's before and is valid on the hub, and
+  // withdrawing would revoke it. It must give up with cloud.json as it was and no withdrawal
+  // even tried (no connection to the hub's device endpoint).
+  for (const [what, token] of [
+    [
+      "another certificate",
+      (r: Record<string, unknown>) => ({ ...r, fingerprint: "x".repeat(43) }),
+    ],
+    ["another network", (r: Record<string, unknown>) => ({ ...r, network_id: "A".repeat(22) })],
+  ] as const) {
+    it(`naming ${what}: not withdrawn, cloud.json as it was`, async (t) => {
+      const hub = await fakeHub(t, { token });
+      const d = device(t, hub.origin);
+      const old = makeCertificate("the-hub-before");
+      const had = {
+        origin: "https://192.0.2.7:7443",
+        device_id: deviceKey(d.sb.home).thumbprint,
+        device_name: "laptop",
+        mode: "lan" as const,
+        certificate: old.der.toString("base64url"),
+        fingerprint: fingerprintOf(old.der),
+        network_id: NETWORK,
+        epoch: 4,
+      };
+      writeCloudFile(d.sb.home, had);
+      const e = (await joinLan(d.options({ rejoin: had })).catch((x: LanJoinError) => x)) as
+        | LanJoinError
+        | undefined;
+      assert.ok(e instanceof Error, "refused");
+      assert.match(e.message, /cloud.json is as it was/);
+      assert.equal(hub.upgrades(), 0, "no withdrawal tried");
+      assert.equal(hub.forms["/lan/join/commit"]?.get("rejoin"), "true");
+      const after = readCloudFile(d.sb.home);
+      assert.deepEqual(after.kind === "present" ? after.file : null, had);
+    });
+  }
+
+  // Fails if the counter above cannot see a withdrawal: a plain join given the same reply
+  // tries one.
+  it("a plain join given the same reply: a withdrawal tried", async (t) => {
+    const hub = await fakeHub(t, {
+      token: (r) => ({ ...r, fingerprint: "x".repeat(43) }),
+    });
+    const d = device(t, hub.origin);
+    await joinLan(d.options()).catch(() => {});
+    assert.ok(hub.upgrades() > 0);
+  });
 });
 
 describe("what a hub not trusted yet may ask of a joining device (5.11)", () => {
