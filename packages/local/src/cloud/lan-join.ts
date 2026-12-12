@@ -244,6 +244,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       done,
     );
   };
+  // Interrupted once approved (Ctrl-C between the token and cloud.json): not recognized (5.11).
+  if (o.signal.aborted) return withdraw("interrupted once approved");
   if (body["fingerprint"] !== pin.fingerprint) {
     return withdraw("the hub's token reply names another certificate than the one this join saw");
   }
