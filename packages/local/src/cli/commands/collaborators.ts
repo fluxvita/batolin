@@ -181,7 +181,7 @@ export const collaboratorLs: Command = {
         ? `${r.line} has no collaborators`
         : table(
             ["NAME", "USER", "PREFIX"],
-            r.collaborators.map((c) => [shown(c.name), shown(c.user), c.prefix]),
+            r.collaborators.map((c) => [shown(c.name), shown(c.user), shown(c.prefix)]),
           ),
     );
     return EXIT.ok;
@@ -227,6 +227,13 @@ export function lineLeaveCommand(deps: WaitDeps = {}): Command {
       const ms = timeoutMs(values["timeout"]);
       const client = await operator(ctx, "line leave");
       const r = await list(ctx, client, line);
+      // Judged on the cache: not when it may be out of date (the proposal needs the cloud too).
+      if (r.stale) {
+        throw new RequestError({
+          code: "offline",
+          message: "the cloud cannot be reached: connect first, then leave",
+        });
+      }
       if (r.view === "owner") {
         throw new RequestError({
           code: "bad_request",
@@ -237,6 +244,14 @@ export function lineLeaveCommand(deps: WaitDeps = {}): Command {
         throw new RequestError({
           code: "offline",
           message: "this device's user is not known yet: connect to the cloud first",
+        });
+      }
+      // This device's user comes with hello, the line's list with its pull: until the pull, the
+      // list may be another user's view (a collaborator's lists only itself, 5.10).
+      if (!r.collaborators.some((c) => c.user === r.self)) {
+        throw new RequestError({
+          code: "offline",
+          message: `the list of ${line} is not updated yet for this device's user: try again shortly`,
         });
       }
       // Once it is done, this device is out of the line; proposal.get still answers (5.10).

@@ -142,7 +142,7 @@ describe("collaborator ls, rm; line leave", () => {
     view: "owner",
     owner: alice,
     self: alice,
-    collaborators: [{ user: bob, name: "Bob\u001b[31m", prefix: "b-" }],
+    collaborators: [{ user: bob, name: "Bob\u001b[31m", prefix: "b-\u0007" }],
     stale: true,
   };
 
@@ -152,7 +152,7 @@ describe("collaborator ls, rm; line leave", () => {
     const r = rig({ "collaborator.list": [owned] });
     assert.equal(await run(collaboratorLs, r.ctx, ["ops"]), EXIT.ok);
     assert.deepEqual(r.asked[0], { op: "collaborator.list", params: { line: "ops" } });
-    assert.match(r.texts[0] ?? "", /NAME +USER +PREFIX\nBob\?\[31m +corp:bob +b-/);
+    assert.match(r.texts[0] ?? "", /NAME +USER +PREFIX\nBob\?\[31m +corp:bob +b-\?/);
     assert.match(r.errors.join(""), /may be out of date/);
   });
 
@@ -169,9 +169,16 @@ describe("collaborator ls, rm; line leave", () => {
   });
 
   // Fails if leave does not remove this device's own user, lets the owner leave, or goes on
-  // without knowing who this device's user is.
-  it("leave: oneself removed; not the owner", async () => {
-    const mine = { ...owned, view: "collaborator", self: bob, collaborators: [] };
+  // without knowing who this device's user is, on a list that may be out of date, or on a list
+  // that does not have this device's user yet (pulled before the hello that told it).
+  it("leave: oneself removed; not the owner; not on a list out of date", async () => {
+    const mine = {
+      ...owned,
+      view: "collaborator",
+      self: bob,
+      stale: false,
+      collaborators: [{ user: bob, name: "Bob", prefix: "b-" }],
+    };
     const r = rig({
       "collaborator.list": [mine],
       "cloud.propose": [propose],
@@ -183,7 +190,7 @@ describe("collaborator ls, rm; line leave", () => {
       params: { line: "ops", user: bob },
     });
     assert.match(r.texts.at(-1) ?? "", /you have left ops/);
-    const owner = rig({ "collaborator.list": [owned] });
+    const owner = rig({ "collaborator.list": [{ ...owned, stale: false }] });
     await assert.rejects(
       run(lineLeaveCommand(instant), owner.ctx, ["ops"]),
       (e: unknown) => e instanceof RequestError && e.code === "bad_request",
@@ -193,6 +200,45 @@ describe("collaborator ls, rm; line leave", () => {
       run(lineLeaveCommand(instant), unknown.ctx, ["ops"]),
       (e: unknown) => e instanceof RequestError && e.code === "offline",
     );
-    assert.equal(owner.asked.length + unknown.asked.length, 2, "nothing submitted");
+    const stale = rig({ "collaborator.list": [{ ...mine, stale: true }] });
+    const behind = rig({ "collaborator.list": [{ ...mine, collaborators: [] }] });
+    for (const r of [stale, behind]) {
+      await assert.rejects(
+        run(lineLeaveCommand(instant), r.ctx, ["ops"]),
+        (e: unknown) => e instanceof RequestError && e.code === "offline",
+      );
+    }
+    const asked = [owner, unknown, stale, behind].flatMap((r) => r.asked.map((a) => a.op));
+    assert.ok(!asked.includes("cloud.propose"), "nothing submitted");
+  });
+});
+
+describe("the collaborators' commands: operators, --json", () => {
+  // Fails if collaborator ls, rm or line leave may be run by a session (told from its own
+  // environment, before connecting).
+  it("sessions refused before connecting", async () => {
+    for (const [c, args] of [
+      [collaboratorLs, ["ops"]],
+      [collaboratorRmCommand(instant), ["ops", bob]],
+      [lineLeaveCommand(instant), ["ops"]],
+    ] as const) {
+      const r = rig({}, { CLAUDE_CODE_SESSION_ID: "x" });
+      await assert.rejects(
+        run(c, r.ctx, [...args]),
+        (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
+      );
+      assert.equal(r.asked.length, 0);
+    }
+  });
+
+  // Fails if --json does not give device reset-key's shapes: pending with the proposal and its
+  // address, then confirmed with the proposal.
+  it("--json: pending, then confirmed", async () => {
+    const r = rig({ "cloud.propose": [propose], "cloud.proposal": [{ state: "confirmed" }] });
+    await run(collaboratorRmCommand(instant), r.ctx, ["ops", bob]);
+    assert.deepEqual(r.out, [
+      { state: "pending", proposal_id: ID, confirm_url: URL },
+      { state: "confirmed", proposal_id: ID },
+    ]);
   });
 });

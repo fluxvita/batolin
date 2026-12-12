@@ -412,6 +412,15 @@ describe("collaborator.list", () => {
     await assert.rejects(r.call("collaborator.list", { line: "Ops!" }), refusedWith("bad_request"));
   });
 
+  // Fails if, once a removal of oneself has been carried out (the device out of the line, the
+  // line gone from the cache), cloud.proposal no longer answers: line leave waits on it (4.13).
+  it("cloud.proposal answers with the line gone", async (t) => {
+    const r = rig(t, { lines: cache(null) });
+    r.replies.push({ state: "confirmed" });
+    assert.deepEqual(await r.call("cloud.proposal", { proposal_id: ID }), { state: "confirmed" });
+    assert.deepEqual(r.sent[0], { op: "proposal.get", params: { proposal_id: ID } });
+  });
+
   // Fails if a device may not submit invite.create or collaborator.remove (5.10's table).
   it("invite.create and collaborator.remove submitted", async (t) => {
     for (const [kind, params] of [
