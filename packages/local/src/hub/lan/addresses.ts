@@ -5,9 +5,9 @@
 // machines' vboxnet*, vmnet*; VPNs' and tunnels') are too many to list. On those, the enabled
 // IPv4 addresses that are not loopback, in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16; not
 // link-local (169.254.0.0/16), not carrier-grade NAT (100.64.0.0/10, where VPNs such as
-// Tailscale put their addresses). A VPN or IPv6 address is listened on only when written with --listen. A guardrail: what
-// keeps others from impersonating the hub or acting as someone is the comparison code, the
-// pinned certificate and the confirmation keys.
+// Tailscale put their addresses). A VPN or IPv6 address is listened on only when written with
+// --listen. A guardrail: what keeps others from impersonating the hub or acting as someone is the
+// comparison code, the pinned certificate and the confirmation keys.
 //
 // Pure functions over os.networkInterfaces()'s result, so that the tests need no network.
 
