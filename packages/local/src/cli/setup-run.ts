@@ -60,8 +60,11 @@ export function refuseSessionDir(dir: string, what: string): void {
  * that cleared its variables is one all the same.
  */
 export async function isSession(ctx: CommandContext, client: Client | null): Promise<boolean> {
-  if (client !== null) return client.caller.kind !== "operator";
-  if (sessionVarsInEnv(ctx.env).length > 0) return true;
+  if (client !== null && client.caller.kind !== "operator") return true;
+  // An operator by the connection may still be a session that cleared its variables, in one
+  // the adapter does not list (the local process recognises only those, and recorded pids):
+  // its process tree says so (4.2).
+  if (client === null && sessionVarsInEnv(ctx.env).length > 0) return true;
   return (await ctx.inHostSession?.()) ?? false;
 }
 

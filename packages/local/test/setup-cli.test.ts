@@ -8,7 +8,9 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,13 +19,15 @@ import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { doctorReport } from "../src/cli/commands/doctor.ts";
-import { hookInstall } from "../src/cli/commands/hook-setup.ts";
+import { hookInstall, writeDirForTests } from "../src/cli/commands/hook-setup.ts";
 import { seatTarget } from "../src/cli/commands/seat-register.ts";
 import { onCloud, startCommand } from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { inHostSession } from "../src/cli/session-env.ts";
 import { NotRecorded, SetupRecorder } from "../src/cli/setup-run.ts";
 import { type Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { VERSION } from "../src/version.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
@@ -371,5 +375,79 @@ describe("a session known by its process tree only (4.2, 4.13)", () => {
     const { ctx, connects } = ctxOf(t, "unclaimed");
     await assert.rejects(doctorReport(ctx, false), LocalUnavailable);
     assert.ok(connects.length > 0 && connects.every((o) => o.autospawn === false));
+  });
+});
+
+describe("a session the local process takes for an operator (4.2, 4.13)", () => {
+  // Fails if, with the local process running and naming the caller an operator (a session the
+  // adapter does not list, its variables cleared), the process tree is not asked: such a
+  // session could write a project's .claude.
+  it("its process tree says session: the session's checks", async (t) => {
+    const s = await serve(t);
+    const project = join(s.home, "proj", ".claude");
+    const before = tree(s.home);
+    const r = await cli(["hook", "install", "--config-dir", project, "--yes"], s.op, true);
+    assert.equal(r.code, EXIT.error, r.stderr);
+    assert.match(r.stderr, /not_allowed: .*version-controlled working tree/);
+    assert.deepEqual(tree(s.home), before);
+    const asked = await cli(["hook", "install", "--config-dir", project], s.op, true);
+    assert.equal(asked.code, EXIT.usage, "--yes, as any session");
+  });
+});
+
+describe("hook install: the directory switched between the check and the write (4.13)", () => {
+  // Fails if a directory replaced by a link after the session's checks (here to a project's
+  // .claude) is written through: the write must fail, the project untouched.
+  it("failed, nothing written through the link", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-work");
+    const project = join(s.home, "proj", ".claude");
+    writeDirForTests.beforeWrite = (dir) => {
+      if (dir !== work) return;
+      renameSync(work, `${work}.moved`);
+      symlinkSync(project, work);
+    };
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    const r = await cli(["hook", "install", "--config-dir", work, "--yes", "--json"], s.seat);
+    assert.equal(r.code, EXIT.error, r.stderr);
+    const [item] = JSON.parse(r.stdout) as { result: string; message: string }[];
+    assert.deepEqual(
+      [item?.result, item?.message],
+      ["failed", "the directory changed while this ran; run it again"],
+    );
+    assert.deepEqual(readdirSync(project), ["projects"], "the project's .claude as it was");
+  });
+});
+
+describe("the process tree (4.2)", () => {
+  const snapshots = (text: string | null) =>
+    new ProcessSnapshots({
+      read: async () => (text === null ? Promise.reject(new Error("ps failed")) : text),
+    });
+  const me = process.getuid?.() ?? 0;
+  const row = (pid: number, ppid: number, comm: string, args: string) =>
+    `${pid} ${ppid} ${me} Mon Dec 14 10:00:00 2026 ${comm} ${args}`;
+
+  // Fails if a process table that cannot be read, or one without this process, is taken as an
+  // operator's (4.2 fails closed), a host session process among the ancestors is missed, or its
+  // own resident processes (not sessions) are taken as one.
+  it("an ancestor that looks like a session; unreadable is a session", async () => {
+    assert.equal(await inHostSession(300, snapshots(null)), true, "ps failed");
+    assert.equal(await inHostSession(300, snapshots(row(1, 0, "launchd", "launchd"))), true);
+    const shell = (ancestor: string, args: string) =>
+      [
+        row(1, 0, "launchd", "launchd"),
+        row(200, 1, ancestor, args),
+        row(300, 200, "zsh", "zsh"),
+      ].join("\n");
+    assert.equal(await inHostSession(300, snapshots(shell("claude", "claude"))), true);
+    assert.equal(await inHostSession(300, snapshots(shell("Terminal", "Terminal"))), false);
+    assert.equal(
+      await inHostSession(300, snapshots(shell("claude", "claude daemon run"))),
+      false,
+      "the host's resident process is no session",
+    );
   });
 });

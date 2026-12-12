@@ -16,12 +16,17 @@ import { dirname, join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
+import { processTreeForTests } from "../src/cli/session-env.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
+
+// The tests' own process tree may be a host session's (they may run inside one): the command
+// line's process tree check says operator unless a test passes its own (Io.inHostSession).
+processTreeForTests.inHostSession = async () => false;
 
 export { LOCAL_MAIN };
 

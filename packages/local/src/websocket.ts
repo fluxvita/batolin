@@ -17,6 +17,7 @@
 // The handshakes are the roles' own (cloud/websocket.ts dials, ui/ accepts).
 
 import { createHash, randomBytes } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 
@@ -57,6 +58,8 @@ export interface PeerClosed {
 export interface PeerHandlers {
   message(text: string): void;
   ping(): void;
+  /** A pong came (an answer to ping()). */
+  pong?(): void;
   /** Once, when the connection is over, whichever way. */
   close(closed: PeerClosed): void;
 }
@@ -75,6 +78,57 @@ export interface ConnectionOptions {
    * credential, only text is taken).
    */
   accepts?: (opcode: number) => boolean;
+  /**
+   * Binary messages handed here (put together like text, under the same size limit); without
+   * it, a binary frame fails the connection with 1003. The cloud's device connection answers
+   * them itself (5.10).
+   */
+  binary?: (data: Buffer) => void;
+}
+
+/**
+ * What is wrong with an upgrade request as a WebSocket handshake (RFC 6455 4.2.1: GET, Upgrade
+ * websocket, Connection with upgrade, version 13, a key of 16 bytes), or null. The server's own
+ * checks (path, authentication, Origin) are the caller's, as is its refusal.
+ */
+export function upgradeProblem(req: IncomingMessage): string | null {
+  if (req.method !== "GET") return "not a GET";
+  if ((req.headers.upgrade ?? "").toLowerCase() !== "websocket")
+    return "not an upgrade to websocket";
+  const connection = (req.headers.connection ?? "").toLowerCase().split(/\s*,\s*/);
+  if (!connection.includes("upgrade")) return "Connection does not have upgrade";
+  if (req.headers["sec-websocket-version"] !== "13") return "not version 13";
+  const key = req.headers["sec-websocket-key"];
+  if (typeof key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return "no valid key";
+  return null;
+}
+
+/**
+ * Answers a handshake upgradeProblem found nothing wrong with (101, no extension, no
+ * subprotocol, `headers` added) and makes the server's end of the connection on `socket`. The
+ * caller starts it (`start(head)`) once it has recorded it: frames may come at once. Null, the
+ * socket destroyed and nothing written, when the peer has already ended its side or the
+ * socket is gone (while the server was checking the request, say).
+ */
+export function completeUpgrade(
+  req: IncomingMessage,
+  socket: Duplex,
+  o: Omit<ConnectionOptions, "role">,
+  headers: Record<string, string> = {},
+): WebSocketConnection | null {
+  if (socket.destroyed || socket.readableEnded || !socket.readable || !socket.writable) {
+    socket.destroy();
+    return null;
+  }
+  const lines = [
+    "HTTP/1.1 101 Switching Protocols",
+    "Upgrade: websocket",
+    "Connection: Upgrade",
+    `Sec-WebSocket-Accept: ${acceptOf(req.headers["sec-websocket-key"] as string)}`,
+    ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+  ];
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  return new WebSocketConnection(socket, { ...o, role: "server" });
 }
 
 /** Sec-WebSocket-Accept for a Sec-WebSocket-Key (RFC 6455 4.2.2). */
@@ -103,6 +157,9 @@ export class WebSocketConnection {
   private partsCount = 0;
   private readonly log: (line: string) => void;
   private readonly accepts: (opcode: number) => boolean;
+  private readonly binary: ((data: Buffer) => void) | null;
+  /** Whether the message being put together is binary. */
+  private partsBinary = false;
   private closeSent = false;
   private over = false;
   private reported = false;
@@ -117,6 +174,7 @@ export class WebSocketConnection {
     this.maxBuffered = o.maxBufferedBytes ?? MAX_BUFFERED_BYTES;
     this.log = o.log ?? (() => {});
     this.accepts = o.accepts ?? (() => true);
+    this.binary = o.binary ?? null;
   }
 
   /** Whether the connection is over or closing (nothing more is sent). */
@@ -150,15 +208,38 @@ export class WebSocketConnection {
     if (head.length > 0) this.read(head);
   }
 
-  /** Sends a text message; false if the connection is closing or over, or it failed now. */
-  send(text: string): boolean {
+  /** What is written and not yet taken by the socket (bytes). */
+  get bufferedAmount(): number {
+    return this.socket.writableLength;
+  }
+
+  /** Sends a ping (a pong comes to handlers.pong); nothing once closing. */
+  ping(payload: Buffer = Buffer.alloc(0)): void {
+    if (!this.closed) this.socket.write(frame(this.role, 0x9, payload));
+  }
+
+  /** Ends at once: no close handshake (the peer is gone, or too far behind). */
+  terminate(): void {
+    this.over = true;
+    clearTimeout(this.closeTimer);
+    this.socket.destroy();
+  }
+
+  /**
+   * Sends a text message; false if the connection is closing or over, or it failed now.
+   * `flushed` runs once it is handed to the socket.
+   */
+  send(text: string, flushed?: () => void): boolean {
     if (this.closed) return false;
     const payload = Buffer.from(text, "utf8");
     if (this.socket.writableLength + payload.length > this.maxBuffered) {
       this.fail(CLOSE.abnormal, "the send buffer is full");
       return false;
     }
-    this.socket.write(frame(this.role, 0x1, payload));
+    this.socket.write(
+      frame(this.role, 0x1, payload),
+      flushed === undefined ? undefined : () => flushed(),
+    );
     return true;
   }
 
@@ -223,14 +304,16 @@ export class WebSocketConnection {
       if (!fin) return this.fail(CLOSE.protocol, "a fragmented control frame");
       if (length > 125) return this.fail(CLOSE.protocol, "a control frame over 125 bytes");
     } else {
-      if (opcode === 0x2) return this.fail(CLOSE.unsupported, "binary frames are not taken");
-      if (opcode !== 0x0 && opcode !== 0x1) {
+      if (opcode === 0x2 && this.binary === null) {
+        return this.fail(CLOSE.unsupported, "binary frames are not taken");
+      }
+      if (opcode !== 0x0 && opcode !== 0x1 && opcode !== 0x2) {
         return this.fail(CLOSE.protocol, `unknown opcode ${opcode}`);
       }
       if (opcode === 0x0 && this.parts === null) {
         return this.fail(CLOSE.protocol, "a continuation with no message begun");
       }
-      if (opcode === 0x1 && this.parts !== null) {
+      if (opcode !== 0x0 && this.parts !== null) {
         return this.fail(CLOSE.protocol, "a new message before the last one ended");
       }
       // Over the limit as a whole: refused before any of it is buffered.
@@ -248,10 +331,11 @@ export class WebSocketConnection {
     const mask = masked ? Buffer.from(this.input.take(4)) : null;
     const payload = mask === null ? this.input.take(length) : unmask(this.input.take(length), mask);
     if (control) return this.control(opcode, payload);
-    if (opcode === 0x1) {
+    if (opcode !== 0x0) {
       this.parts = [];
       this.partsSize = 0;
       this.partsCount = 0;
+      this.partsBinary = opcode === 0x2;
     }
     const parts = this.parts as Buffer[];
     if (length > 0) parts.push(payload);
@@ -262,6 +346,10 @@ export class WebSocketConnection {
     this.parts = null;
     this.partsSize = 0;
     this.partsCount = 0;
+    if (this.partsBinary) {
+      const take = this.binary as (data: Buffer) => void;
+      return this.handle("message", () => take(whole));
+    }
     const text = utf8(whole);
     if (text === null) return this.fail(CLOSE.invalidData, "a message that is not UTF-8");
     return this.handle("message", () => this.h.message(text));
@@ -280,10 +368,15 @@ export class WebSocketConnection {
 
   private control(opcode: number, payload: Buffer): boolean {
     if (opcode === 0x9) {
+      // Pongs are written whether or not the peer reads: a peer sending pings and reading
+      // nothing would grow the write buffer without bound. Past the bound, it is failed.
+      if (this.socket.writableLength + payload.length + 2 > this.maxBuffered) {
+        return this.fail(CLOSE.abnormal, "pings while not reading");
+      }
       if (!this.closed) this.socket.write(frame(this.role, 0xa, payload));
       return this.handle("ping", () => this.h.ping());
     }
-    if (opcode === 0xa) return true;
+    if (opcode === 0xa) return this.handle("pong", () => this.h.pong?.());
     // A close (RFC 6455 5.5.1): its code, if any, and a UTF-8 reason.
     if (payload.length === 1) return this.fail(CLOSE.protocol, "a close with a 1-byte body");
     let code = 1005;
