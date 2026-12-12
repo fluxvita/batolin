@@ -7,6 +7,16 @@
 // Plain JavaScript taking the browser's objects as arguments, so the tests run it in Node with
 // stand-ins.
 
+/**
+ * @typedef {{ serviceWorker?: { getRegistrations?: () => Promise<readonly unknown[]> } }} Nav
+ * @typedef {{ getItem(k: string): string | null, setItem(k: string, v: string): void,
+ *   removeItem(k: string): void }} Storage
+ * @typedef {{ status: number, json(): Promise<unknown> }} Reply
+ * @typedef {(url: string, init: Record<string, unknown>) => Promise<Reply>} Fetch
+ * @typedef {{ ok: true, result: unknown }
+ *   | { ok: false, status: number, error: { code: string, message?: string } }} Called
+ */
+
 /** Where this tab keeps its credential (sessionStorage: this tab, this origin, port included). */
 export const STORAGE_KEY = "batolin-ui-credential";
 
@@ -22,7 +32,7 @@ export function tokenFromHash(hash) {
 /**
  * Whether a Service Worker is registered on this origin (best effort: no API, or one that
  * fails, counts as none).
- * @param {{ serviceWorker?: { getRegistrations?: () => Promise<readonly unknown[]> } } | undefined} nav
+ * @param {Nav | undefined} nav
  */
 export async function serviceWorkersPresent(nav) {
   const sw = nav?.serviceWorker;
@@ -35,7 +45,8 @@ export async function serviceWorkersPresent(nav) {
 }
 
 /**
- * @typedef {{ credential: string } | { problem: "service_worker" | "no_token" | "refused" | "unreachable" }} Started
+ * @typedef {"service_worker" | "no_token" | "refused" | "unreachable"} Problem
+ * @typedef {{ credential: string } | { problem: Problem }} Started
  */
 
 /**
@@ -44,9 +55,9 @@ export async function serviceWorkersPresent(nav) {
  * @param {{
  *   location: { hash: string, pathname: string },
  *   history: { replaceState(data: unknown, unused: string, url: string): void },
- *   sessionStorage: { getItem(k: string): string | null, setItem(k: string, v: string): void, removeItem(k: string): void },
+ *   sessionStorage: Storage,
  *   navigator: Parameters<typeof serviceWorkersPresent>[0],
- *   fetch: (url: string, init: Record<string, unknown>) => Promise<{ status: number, json(): Promise<unknown> }>,
+ *   fetch: Fetch,
  * }} env
  * @returns {Promise<Started>}
  */
@@ -83,12 +94,12 @@ export async function startSession(env) {
 
 /**
  * One request of the read-only list.
- * @param {(url: string, init: Record<string, unknown>) => Promise<{ status: number, json(): Promise<unknown> }>} fetch
+ * @param {Fetch} fetch
  * @param {string} credential
  * @param {string} op
  * @param {Record<string, unknown>} [params]
  * @param {string | null} [line] the line to ask on (null: the current line)
- * @returns {Promise<{ ok: true, result: unknown } | { ok: false, status: number, error: { code: string, message?: string } }>}
+ * @returns {Promise<Called>}
  */
 export async function call(fetch, credential, op, params = {}, line = null) {
   let res;
