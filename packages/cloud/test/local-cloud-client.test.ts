@@ -204,7 +204,7 @@ test("a local proposal submission is taken", async (t) => {
       now: Date.now(),
     }),
   );
-  assert.match(made.confirm_url, /^https:\/\/batolin\.example\.com\//);
+  assert.match(made.confirm_url ?? "(none)", /^https:\/\/batolin\.example\.com\//);
 });
 
 /** The local connection to this cloud, its states and hello replies recorded. */
