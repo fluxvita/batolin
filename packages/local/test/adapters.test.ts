@@ -241,6 +241,24 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.match(String(ok(await a.conn.request("adapter.started", report))["instance"]), /^3\./);
   });
 
+  // Fails if an adapter's claim may take the reserved name system (4.3): other adapters send
+  // adapter.claim themselves, so this check is the only one on their path.
+  it("a claim for seat system: not_allowed, no seat", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = {
+      line: "default",
+      seat: "system",
+      session_id: "s8",
+      pid: 4848,
+      host_env: { [ACCOUNT]: "/acct" },
+      capabilities: { push: ["now"], confirms: false },
+    };
+    assert.equal(code(await a.conn.request("adapter.claim", claim)), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "system"), null);
+  });
+
   // Fails if an adapter's claim makes an instance for a name not registered on the cloud yet:
   // the session stays unclaimed (claimed at a later scan, once it is).
   it("a claim for a name not registered on the cloud: not_registered, unclaimed", async (t) => {

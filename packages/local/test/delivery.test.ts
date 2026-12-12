@@ -107,8 +107,7 @@ describe("inbox.take (4.14)", () => {
       ],
       "now goes as turn on the take path; one mode per batch",
     );
-    assert.match(r.batches[0]?.text ?? "", /^batolin: 1 message for seat dev on line default\n\n/);
-    assert.match(r.batches[0]?.text ?? "", /^deliver: turn$/m);
+    assert.match(r.batches[0]?.text ?? "", /^batolin: 1 message for dev on line default\. /);
     await until(() => stageOf(w.store, a["id"], "dev") === "handed", 3000);
     const row = w.store.messaging.delivery(a["id"] as string, "dev");
     assert.equal(row?.modeUsed, "turn");
@@ -157,6 +156,39 @@ describe("inbox.take (4.14)", () => {
     assert.deepEqual((await take(passive, { at: "turn_start" })).batches, []);
   });
 
+  // Fails if the batches follow the stored origin field instead of the sender (4.6): a source's
+  // message whose stored field was damaged into session must still not share a batch with a
+  // seat's, the same category its body is processed by.
+  it("batches: the category by the sender, not the stored field", async (t) => {
+    const w = await world(t, { version: 1, sources: GH });
+    const dev = await w.seat("dev", TAKE_ALL);
+    const orch = await w.seat("orch");
+    const gh = await w.source("gh");
+    ok(await dev.request("sub.add", { subject: "t.gh.>" }));
+    ok(await dev.request("cap.set", { subject: "t.gh.>", deliver: "turn" }));
+    ok(
+      await orch.request("msg.publish", {
+        subject: "seat.dev",
+        body: "from orch",
+        deliver: "turn",
+      }),
+    );
+    const g = ok(
+      await gh.request("msg.publish", {
+        subject: "t.gh.a.b",
+        body: "from gh",
+        dedup_key: "1",
+        deliver: "turn",
+      }),
+    );
+    raw(w.store)
+      .prepare("UPDATE messages SET origin = 'session' WHERE id = ?")
+      .run(g["id"] as string);
+    const r = await take(dev, { at: "turn_start" });
+    assert.equal(r.batches.length, 2, JSON.stringify(r.batches.map((b) => b.ids)));
+    assert.ok(r.batches.some((b) => b.ids.length === 1 && b.ids[0] === g["id"]));
+  });
+
   // Fails if external messages share a batch with others, a batch passes the batch limit, the
   // total passes max_bytes, or `more` does not say what is left.
   it("batches: external apart, the batch limit, max_bytes and more", async (t) => {
@@ -178,7 +210,10 @@ describe("inbox.take (4.14)", () => {
     const r = await take(dev, { at: "turn_start" });
     assert.equal(r.batches.length, 2);
     for (const b of r.batches) {
-      const origins = new Set([...b.text.matchAll(/^origin: (\w+)$/gm)].map((m) => m[1]));
+      // The category follows the sender (4.6): a source's is external; no batch mixes it.
+      const kinds = [...b.text.matchAll(/^batolin \S+ from (seat|source|system)\b/gm)];
+      const origins = new Set(kinds.map((m) => (m[1] === "source" ? "external" : "other")));
+      assert.ok(kinds.length > 0, b.text);
       assert.equal(origins.size, 1, b.text);
     }
     // Many messages: each batch within 1 MiB, the whole reply within max_bytes.
@@ -470,7 +505,7 @@ describe("inbox.ack (4.14)", () => {
     );
     const r = await take(dev, { at: "turn_start" });
     const text = r.batches.map((b) => b.text).join("");
-    assert.match(text, /^subject: \$sys\.notice\.dev$/m);
+    assert.match(text, /^batolin \S+ from system on \$sys\.notice\.dev$/m);
     assert.match(
       text,
       new RegExp(`message ${id} could not be put into this session after ${MAX_ATTEMPTS} attempts`),

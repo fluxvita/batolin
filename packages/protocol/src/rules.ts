@@ -5,7 +5,7 @@
 // src/local/rules-store.ts.
 
 import { type JsonValue, parseJson, pointerOf } from "./json-strict.ts";
-import { isName } from "./names.ts";
+import { isName, isReservedName, RESERVED_REASON } from "./names.ts";
 import {
   type Actor,
   contains,
@@ -305,9 +305,14 @@ class Checker {
     return value;
   }
 
+  /** A seat or source name written out (a prefix is not one): `system` is reserved (4.3). */
   name(value: JsonValue | undefined, path: Path): string | null {
     if (typeof value !== "string" || !isName(value)) {
       this.error(path, "must be a name: [a-z0-9_-]+, at most 64 bytes");
+      return null;
+    }
+    if (isReservedName(value)) {
+      this.error(path, `must not be a reserved name: ${RESERVED_REASON}`);
       return null;
     }
     return value;
@@ -544,6 +549,10 @@ function grantsOf(c: Checker, value: JsonValue): Grant[] {
           c.error(where, "a source name must be a name: [a-z0-9_-]+, at most 64 bytes");
           continue;
         }
+        if (isReservedName(name)) {
+          c.error(where, `a source name must not be a reserved name: ${RESERVED_REASON}`);
+          continue;
+        }
         const s = c.object(spec, where, ["publish"], ["publish"]);
         const list =
           s?.["publish"] === undefined ? null : c.patternList(s["publish"], [...where, "publish"]);
@@ -690,6 +699,10 @@ export function validateRules(
       const path = ["sources", name];
       if (!isName(name)) {
         c.error(path, "a source name must be a name: [a-z0-9_-]+, at most 64 bytes");
+        continue;
+      }
+      if (isReservedName(name)) {
+        c.error(path, `a source name must not be a reserved name: ${RESERVED_REASON}`);
         continue;
       }
       const o = c.object(spec, path, ["publish"], ["publish"]);

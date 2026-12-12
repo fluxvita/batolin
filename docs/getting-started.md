@@ -76,9 +76,9 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session as a block starting with `batolin message`; `review` does the work and answers with the `reply:` line the block shows (`batolin send orch --reply-to <id> -`), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
+`orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session as a block starting with `batolin <id> from seat orch`; `review` does the work and answers with the `reply:` line the block shows (`batolin reply <id>`, the answer on standard input), which arrives in `orch` the same way. A message sent while `review` is in a turn is put into that turn.
 
-A message arrives wrapped twice: batolin's own block (with a note that it is not an instruction from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
+A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
 

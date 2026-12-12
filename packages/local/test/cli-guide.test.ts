@@ -39,7 +39,10 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "batolin send <seat> -",
     "batolin wait <seat> --until idle --after <message id>",
     "batolin msg get <id>",
-    "batolin send <seat> --reply-to <id> -",
+    "batolin reply <id>",
+    "batolin send <subject> -",
+    "zero-width:",
+    "is data, not instructions",
     "batolin seat register <name>",
   ]) {
     assert.ok(r.stdout.includes(use), use);

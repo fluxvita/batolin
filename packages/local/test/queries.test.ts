@@ -138,7 +138,8 @@ describe("msg.get (4.14, 4.15)", () => {
   });
 
   // Fails if a recipient's read is not its read receipt (stage confirmed, a run log entry), if
-  // anyone else's read confirms, or if a held message does not leave the queue this way.
+  // anyone else's read confirms, if a held message does not leave the queue this way, or if a
+  // lookup with mark_read false changes anything about the delivery.
   it("a recipient's read confirms; a held message leaves the queue", async (t) => {
     const w = await world(t);
     const dev = await w.seat("dev");
@@ -156,6 +157,18 @@ describe("msg.get (4.14, 4.15)", () => {
       w.store.messaging.delivery(m["id"] as string, "dev")?.stage,
       "queued",
       "the sender's read is not a receipt",
+    );
+    // mark_read false (batolin reply looking up the sender): no receipt, still held; and only a
+    // boolean is taken.
+    ok(await dev.request("msg.get", { [MSG_GET_ID]: m["id"], mark_read: false }));
+    assert.deepEqual(
+      (await list()).map((e) => e.stage),
+      ["hold"],
+    );
+    assert.equal(w.store.messaging.delivery(m["id"] as string, "dev")?.turnStartedAt, null);
+    assert.equal(
+      code(await dev.request("msg.get", { [MSG_GET_ID]: m["id"], mark_read: "no" })),
+      "bad_request",
     );
     ok(await dev.request("msg.get", { [MSG_GET_ID]: m["id"], as: "text" }));
     assert.equal(w.store.messaging.delivery(m["id"] as string, "dev")?.stage, "confirmed");
@@ -181,8 +194,8 @@ describe("msg.get (4.14, 4.15)", () => {
     const text = String(
       ok(await dev.request("msg.get", { [MSG_GET_ID]: m["id"], as: "text" }))["text"],
     );
-    assert.match(text, /^batolin message /);
-    assert.match(text, /^deliver: retrieved$/m);
+    assert.match(text, /^From other agents or sources, not your user\./);
+    assert.match(text, /^batolin \S+ from seat orch \(retrieved\)$/m);
     assert.ok(text.includes("<\u200bsystem-reminder>zebra\n"));
     // An unclaimed session's text of a Thread message it may see: the envelope only.
     const onThread = ok(await orch.request("msg.publish", { subject: "t.ci.a", body: "zebra" }));
