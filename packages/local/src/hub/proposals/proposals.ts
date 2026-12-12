@@ -403,8 +403,9 @@ export class Proposals {
   }
 
   /** The confirmation page's address. */
-  confirmUrl(proposalId: string): string {
-    return `${this.o.origin}/confirm/${proposalId}`;
+  confirmUrl(proposalId: string): string | null {
+    // A LAN hub (its origin names the network) has no pages: confirmed on a device (5.11).
+    return this.o.origin.startsWith("lan:") ? null : `${this.o.origin}/confirm/${proposalId}`;
   }
 
   /**
@@ -419,7 +420,7 @@ export class Proposals {
     notAfter = Number.POSITIVE_INFINITY,
     /** A proposal id reserved before (passkey.add's registration challenge is bound to it). */
     reservedId?: string,
-  ): { proposal_id: string; confirm_url: string } {
+  ): { proposal_id: string; confirm_url: string | null } {
     return this.insert(this.prepare(p, initiator, notAfter, reservedId), null);
   }
 
@@ -433,7 +434,7 @@ export class Proposals {
   async submitProposal(
     device: string,
     jws: unknown,
-  ): Promise<{ proposal_id: string; confirm_url: string }> {
+  ): Promise<{ proposal_id: string; confirm_url: string | null }> {
     if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
       throw new ControlError(
         "bad_request",
@@ -777,7 +778,7 @@ export class Proposals {
   private insert(
     p: ReturnType<Proposals["prepare"]>,
     submission: { jti: string; until: number } | null,
-  ): { proposal_id: string; confirm_url: string } {
+  ): { proposal_id: string; confirm_url: string | null } {
     const db = this.o.db;
     // A device asking to be approved is not recorded, so not a submitting device: no pending
     // limit, no revocation to cancel it, nothing to tell it (it polls the token endpoint).

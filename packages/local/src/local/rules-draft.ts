@@ -183,7 +183,7 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
             problems: checked.problems,
           });
         }
-        let submitted: { proposal_id: string; confirm_url: string };
+        let submitted: { proposal_id: string; confirm_url: string | null };
         try {
           submitted = await submitProposal(
             linked(o.channel),

@@ -12,7 +12,13 @@ import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import {
+  confirmWhere,
+  type Submitted,
+  showable,
+  type WaitDeps,
+  waitForProposal,
+} from "../proposal-wait.ts";
 import { operator } from "./account.ts";
 
 /** An invitation's validity, in seconds (5.10 invite.create `expires_in`). */
@@ -72,17 +78,19 @@ async function proposeAndWait(
     "cloud.propose",
     { kind: o.kind, params: o.params },
     { signal: ctx.signal },
-  )) as { proposal_id: string; confirm_url: string };
-  if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+  )) as Submitted;
+  if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
       message: "the local process's answer to cloud.propose cannot be shown",
     });
   }
   ctx.emit({ state: "pending", ...submitted }, () =>
-    [`${o.asked}, confirm at:`, `  ${submitted.confirm_url}`, "Waiting for the confirmation…"].join(
-      "\n",
-    ),
+    [
+      `${o.asked}, confirm at:`,
+      `  ${confirmWhere(submitted)}`,
+      "Waiting for the confirmation…",
+    ].join("\n"),
   );
   await waitForProposal(
     ctx,
