@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
-import { AdmissionList } from "../src/admission.ts";
+import { AdmissionList, userAdmission } from "../src/admission.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
 import { ACCESS_TOKEN_MS, DeviceAuth, OFFLINE_LIMIT_MS } from "../src/device/auth.ts";
@@ -781,8 +781,10 @@ test("renewals: 10 a minute per device, counted across processes (flow control)"
   const elsewhere = new DeviceAuth({
     origin: ORIGIN,
     db: second,
-    accounts: new Accounts(second, r.clock),
-    admission: new AdmissionList(config, r.file, () => {}),
+    admission: userAdmission(
+      new Accounts(second, r.clock),
+      new AdmissionList(config, r.file, () => {}),
+    ),
     now: r.clock,
   });
   const form = async () =>

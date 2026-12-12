@@ -1,27 +1,27 @@
 // Registering devices (5.1, 5.10): the device code flow (RFC 8628) and the join key grant.
 //
-// A device asks POST /oauth/device_authorization with its public key and name, a DPoP proof by
-// that same key (whoever lacks the private key cannot make a pending record that shows someone
-// else's check code). A person logged in enters its user code at /device (a GET only prefills
-// it): that makes the device.approve proposal, whose page shows the check code and says to refuse
-// if the device is not at hand. Confirmed, the device is recorded; its next poll of the token
-// endpoint (grant_type device_code) gets its token, once. An unattended device instead redeems
-// a join key a person issued (grant_type join_key): the key taken, the device recorded and its
-// token given in one transaction, attributed to the issuing user.
+// A device asks POST /oauth/device_authorization with its public key and name, a DPoP proof by that
+// same key (whoever lacks the private key cannot make a pending record that shows someone else's
+// check code). A person logged in enters its user code at /device (a GET only prefills it,
+// web/device-pages.ts): that makes the device.approve proposal (enterUserCode, here), whose page
+// shows the check code and says to refuse if the device is not at hand. Confirmed, the device is
+// recorded; its next poll of the token endpoint (grant_type device_code) gets its token, once. An
+// unattended device instead redeems a join key a person issued (grant_type join_key): the key
+// taken, the device recorded and its token given in one transaction, attributed to the issuing
+// user.
 //
-// Wrong user codes are counted per user, per web session and per source address, each locked
-// for 15 minutes after 5; device_authorization is limited to 10 a minute per source address.
-// These are guardrails, as is the check code (compared by a person).
+// Wrong user codes are counted per user, per web session and per source address, each locked for 15
+// minutes after 5; device_authorization is limited to 10 a minute per source address. These are
+// guardrails, as is the check code (compared by a person).
 
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import { readForm, sendJson } from "@fluxvita/batolin/src/hub/http.ts";
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "@fluxvita/batolin/src/hub/jws.ts";
+import { hasUnsafe } from "@fluxvita/batolin/src/hub/text.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ProposalExecutor, Proposals } from "../proposals/proposals.ts";
-import { sessionHash } from "../web/accounts.ts";
-import { hasUnsafe, readForm, sameOrigin, send, sendJson, shown } from "../web/http.ts";
-import { loggedIn, type Pages, page } from "../web/pages.ts";
 import { ACCESS_TOKEN_MS, type DeviceAuth, single, type TokenAnswer } from "./auth.ts";
 import { rememberProof, verifyProof } from "./dpop.ts";
 import {
@@ -57,7 +57,6 @@ export interface RegistrationOptions {
   auth: DeviceAuth;
   control: ProposalExecutor;
   proposals: Proposals;
-  pages: Pages;
   /** The configured client_ip_header, or null. */
   clientIpHeader: string | null;
   now?: () => number;
@@ -115,13 +114,6 @@ export class Registration {
       const answer = await this.authorize(req);
       for (const [name, value] of Object.entries(answer.headers ?? {})) res.setHeader(name, value);
       sendJson(res, answer.status, answer.body);
-      return true;
-    }
-    if (url.pathname === "/device") {
-      if (method === "GET" || method === "HEAD") this.devicePage(req, res, url);
-      else if (method === "POST") await this.enterCode(req, res);
-      else
-        send(res, 405, page("Not allowed", "<p>Method not allowed.</p>"), { allow: "GET, POST" });
       return true;
     }
     return false;
@@ -233,58 +225,25 @@ export class Registration {
 
   // ---- /device ----
 
-  private devicePage(req: IncomingMessage, res: ServerResponse, url: URL): void {
-    const v = this.o.pages.visitor(req);
-    // Only prefilled: opening this address makes and confirms nothing (5.10).
-    const typed = readUserCode(url.searchParams.get("user_code") ?? "");
-    if (v.kind === "anonymous") {
-      // Back here after the login, the code still prefilled.
-      const next = typed === null ? "/device" : `/device?user_code=${showUserCode(typed)}`;
-      send(res, 303, "", { location: `/login?next=${encodeURIComponent(next)}` });
-      return;
-    }
-    if (v.kind === "not_admitted") {
-      send(res, 403, page("Not admitted", notAdmitted));
-      return;
-    }
-    send(res, 200, page("Register a device", `${loggedIn(v.account)}${codeForm(typed)}`));
-  }
+  // ---- a person enters a user code (the cloud's /device page; a LAN hub's join.claim) ----
 
-  private async enterCode(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!sameOrigin(req, this.o.origin)) {
-      send(res, 403, page("Refused", "<p>This request did not come from this site.</p>"));
-      return;
-    }
-    const v = this.o.pages.visitor(req);
-    if (v.kind === "anonymous") {
-      send(res, 401, page("Not logged in", `<p><a href="/login?next=/device">Log in</a></p>`));
-      return;
-    }
-    if (v.kind === "not_admitted") {
-      send(res, 403, page("Not admitted", notAdmitted));
-      return;
-    }
+  /**
+   * `user` enters `typed` (what they typed for the user code): counted against `keys` (the
+   * user, their web session, their source address, …) when wrong, locked for a quarter of an
+   * hour after 5 (5.10). Claimed by this user (of two entering it at once, one), the
+   * device.approve proposal is made and recorded with the code, in one transaction.
+   */
+  enterUserCode(
+    user: string,
+    typed: readonly string[],
+    keys: [string, string][],
+  ):
+    | { kind: "locked" }
+    | { kind: "invalid" }
+    | { kind: "proposed"; proposalId: string }
+    | { kind: "taken" } {
     const now = this.now();
-    const user = v.account.userId;
-    const source = sourceAddress(req, this.o.clientIpHeader);
-    const keys: [string, string][] = [
-      ["user", user],
-      ["session", sessionHash(v.session)],
-      ["source", sourceKey(source)],
-    ];
-    if (lockedUntil(this.o.db, keys, now) > now) {
-      send(
-        res,
-        429,
-        page(
-          "Too many wrong codes",
-          `${loggedIn(v.account)}<p>Too many wrong codes. Try again in a quarter of an hour.</p>`,
-        ),
-      );
-      return;
-    }
-    const form = await readForm(req);
-    const typed = form?.getAll("user_code") ?? [];
+    if (lockedUntil(this.o.db, keys, now) > now) return { kind: "locked" };
     const code = typed.length === 1 ? readUserCode(typed[0] as string) : null;
     const pending =
       code === null
@@ -310,20 +269,9 @@ export class Registration {
     // One already entered by another user is not this user's to approve: a wrong code to them.
     if (pending === undefined || (pending.user_id !== null && pending.user_id !== user)) {
       countFailure(this.o.db, keys, now);
-      send(
-        res,
-        400,
-        page(
-          "Not a valid code",
-          `${loggedIn(v.account)}<p>That code is not valid, or it has expired.</p>${codeForm(null)}`,
-        ),
-      );
-      return;
+      return { kind: "invalid" };
     }
-    if (pending.proposal_id !== null) {
-      send(res, 303, "", { location: `/confirm/${pending.proposal_id}` });
-      return;
-    }
+    if (pending.proposal_id !== null) return { kind: "proposed", proposalId: pending.proposal_id };
     // Claimed by this user (of two entering it at once, one), proposed, and the proposal recorded
     // with the code, in one transaction: none of it is left half done.
     const db = this.o.db;
@@ -360,11 +308,7 @@ export class Registration {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
-    if (made === null) {
-      send(res, 409, page("Not proposed", "<p>This code was just entered elsewhere.</p>"));
-      return;
-    }
-    send(res, 303, "", { location: `/confirm/${made.proposal_id}` });
+    return made === null ? { kind: "taken" } : { kind: "proposed", proposalId: made.proposal_id };
   }
 
   // ---- POST /oauth/token: the device code and join key grants ----
@@ -583,8 +527,6 @@ export class Registration {
   }
 }
 
-const notAdmitted = "<p>This account is not on this deployment's admission list.</p>";
-
 /**
  * The device's public key: exactly a P-256 public JWK ({kty, crv, x, y}, canonical coordinates,
  * nothing else), as a DPoP proof's header must be (0028): one key, one thumbprint.
@@ -615,14 +557,4 @@ function deviceName(value: string | null): string {
     );
   }
   return name;
-}
-
-function codeForm(prefill: string | null): string {
-  const value = prefill === null ? "" : ` value="${shown(showUserCode(prefill))}"`;
-  return (
-    `<h2>Register a device</h2><form method="post" action="/device">` +
-    `<label>The code your device shows <input name="user_code" autocomplete="off" required${value}></label>` +
-    `<button type="submit">Next</button></form>` +
-    "<p>Next you see the device to confirm. Nothing is registered until you confirm it.</p>"
-  );
 }

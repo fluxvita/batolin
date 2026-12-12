@@ -26,10 +26,10 @@ export interface Collaborator {
 
 /** The stable identifier of a user (4.15 `grants`), or null for one with no identity on record. */
 export function stableIdOf(db: DatabaseSync, userId: string): string | null {
-  const r = db
-    .prepare("SELECT provider, subject FROM user_identities WHERE user_id = ?")
-    .get(userId) as { provider: string; subject: string } | undefined;
-  return r === undefined ? null : `${r.provider}:${r.subject}`;
+  const r = db.prepare("SELECT stable FROM user_ids WHERE user_id = ?").get(userId) as
+    | { stable: string }
+    | undefined;
+  return r?.stable ?? null;
 }
 
 /**
@@ -40,14 +40,11 @@ export function userOfStableId(
   db: DatabaseSync,
   stable: string,
 ): { userId: string; name: string | null } | null {
-  const colon = stable.indexOf(":");
-  if (colon <= 0) return null;
-  const r = db
-    .prepare("SELECT user_id, display_name FROM user_identities WHERE provider = ? AND subject = ?")
-    .get(stable.slice(0, colon), stable.slice(colon + 1)) as
-    | { user_id: string; display_name: string | null }
+  if (stable.indexOf(":") <= 0) return null;
+  const r = db.prepare("SELECT user_id, name FROM user_ids WHERE stable = ?").get(stable) as
+    | { user_id: string; name: string | null }
     | undefined;
-  return r === undefined ? null : { userId: r.user_id, name: r.display_name };
+  return r === undefined ? null : { userId: r.user_id, name: r.name };
 }
 
 /** A line's collaborators, ordered by when they joined. */
@@ -55,21 +52,20 @@ export function collaboratorsOf(db: DatabaseSync, line: string): Collaborator[] 
   return (
     db
       .prepare(
-        `SELECT c.user_id, c.prefix, i.provider, i.subject, i.display_name
-         FROM collaborators c JOIN user_identities i ON i.user_id = c.user_id
+        `SELECT c.user_id, c.prefix, i.stable, i.name
+         FROM collaborators c JOIN user_ids i ON i.user_id = c.user_id
          WHERE c.line = ? ORDER BY c.added, c.rowid`,
       )
       .all(line) as {
       user_id: string;
       prefix: string;
-      provider: string;
-      subject: string;
-      display_name: string | null;
+      stable: string;
+      name: string | null;
     }[]
   ).map((r) => ({
     userId: r.user_id,
-    user: `${r.provider}:${r.subject}`,
-    name: r.display_name,
+    user: r.stable,
+    name: r.name,
     prefix: r.prefix,
   }));
 }

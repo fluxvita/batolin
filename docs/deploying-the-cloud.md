@@ -147,6 +147,8 @@ The snapshots contain what the cloud keeps of its users, including hashes of tok
 
 Stop the service, check out the new version, `pnpm install --frozen-lockfile`, start it. The databases are migrated at start; a database newer than the code refuses to start rather than being changed.
 
+The first start after an upgrade that splits `control.db`'s schema into a core part and a web part (decision record 0028) converts the database once: it first writes a copy next to it, `control.db.bak-<time>-<pid>-<random>`, then converts in one transaction; a failure leaves the database as it was and says why. It refuses to convert when two logins give one user identifier (`<provider id>:<account>`, possible if a provider's issuer was changed before provider ids were recorded); the message names them: keep one identity per provider id and account, then start again. Once converted, the database cannot be opened by an earlier version (it stops with an error such as "table collaborators already exists"): to go back, stop the cloud and put the copy in place of `control.db`.
+
 ## Administration
 
 When a user has lost every passkey, an administrator resets them on the machine, beside the running process (specification 5.1, 5.10):

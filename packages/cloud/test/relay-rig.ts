@@ -59,6 +59,10 @@ export function rig(
        VALUES ('bob', 'https://idp.example.com', 'bob', 'corp', 0, '[]', 0)`,
     )
     .run();
+  // Who bob is in the rules (the core's user_ids, as a login writes it).
+  stores.control
+    .prepare("INSERT INTO user_ids (user_id, stable, name) VALUES ('bob', 'corp:bob', NULL)")
+    .run();
   stores.control
     .prepare(
       "INSERT INTO collaborators (line, user_id, prefix, added) VALUES ('team', 'bob', 'bobs', 'x')",
