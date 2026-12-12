@@ -29,6 +29,7 @@ describe("several computers of a LAN network on one machine (#188's helper)", ()
     assert.ok(await a.connected(), `box: ${a.cloudState()}`);
     const status = await hubStatus(hubDir(a.home));
     assert.ok(status?.running);
+    assert.deepEqual(a.hubPids(), [status.pid], "the hub's pid noted when it started");
     const b = await computer(t, "laptop");
     const approvals: Promise<Record<string, unknown>>[] = [];
     const joined = await b.cli(
