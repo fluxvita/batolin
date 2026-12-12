@@ -33,6 +33,8 @@ const BOB = "corp:bob";
 const VIEW = {
   version: 3,
   grants: [{ user: BOB, publish: { allow: ["seat.*", "t.x.>"] }, subscribe: { allow: ["t.x.>"] } }],
+  // What concerns Bob: the owner's a-open may reach his b-dev, at most turn.
+  open: [{ from: { match: ["a-open"] }, to: { user: BOB, match: ["b-dev"] }, deliver: "turn" }],
 };
 
 /** Which device: a collaborator's (Bob), the owner's (Alice) with Bob listed, or a line alone. */
@@ -55,7 +57,12 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
   const shared = role === "collaborator";
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
-  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+  // b-decl: declared here on ops, not registered (not in the cache).
+  const seats =
+    role === "collaborator"
+      ? [{ line: "ops", name: "b-decl", kind: "claude-code", run: "manual" }]
+      : [];
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
     mode: 0o600,
   });
   const key = deviceKey(sb.home);
@@ -144,7 +151,7 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
     await c.hello({ credential: r["credential"] });
     return c;
   };
-  return { local: local as unknown as LocalProcess, store, sent, seat };
+  return { local: local as unknown as LocalProcess, store, sent, seat, op };
 }
 
 /** A message the relay delivers, from `from` on `subject` (seat.b-dev by default). */
@@ -293,5 +300,67 @@ describe("across users on the owner's device", () => {
       s.store.messaging.delivery("01JK0000000000000000000022", "a-dev")?.ceiling,
       "passive",
     );
+  });
+});
+
+describe("across users, after review", () => {
+  // Fails if a collaborator's device refuses a message from another user that open lets through
+  // (its view has no rules of the owner's names: only open decides, 6.2), or does not cap it.
+  it("a collaborator's device takes what open lets in, capped", async (t) => {
+    const s = await serve(t);
+    await s.seat("b-dev");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const id = "01JK0000000000000000000031";
+    const refused = messages.receiveRelayed(
+      relayed("a-open", id, "seat.b-dev", "now"),
+      ["b-dev"],
+      Date.now(),
+      () => true,
+    );
+    assert.deepEqual(refused, []);
+    assert.equal(s.store.messaging.delivery(id, "b-dev")?.ceiling, "turn");
+  });
+
+  // Fails if, the open entry that let a message in removed, the message still queued for the
+  // seat is delivered (4.4, 6.2: what the rules no longer allow is dropped).
+  it("open removed: what it let in and is still queued is dropped", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    await s.seat("a-dev");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const id = "01JK0000000000000000000032";
+    assert.deepEqual(
+      messages.receiveRelayed(
+        relayed("b-two", id, "seat.a-dev"),
+        ["a-dev"],
+        Date.now(),
+        () => true,
+      ),
+      [],
+    );
+    assert.notEqual(s.store.messaging.delivery(id, "a-dev"), null);
+    const cached = s.store.cloudLines.get("ops");
+    s.store.cloudLines.put({
+      line: "ops",
+      version: 2,
+      retention_days: 14,
+      rulesText: JSON.stringify({ version: 3 }),
+      rulesProblem: null,
+      names: cached?.names ?? [],
+      subscriptions: [],
+      view: "owner",
+      owner: ALICE,
+      collaborators: cached?.collaborators ?? [],
+    });
+    messages.sync("ops");
+    assert.equal(s.store.messaging.delivery(id, "a-dev"), null);
+  });
+
+  // Fails if a seat declared here and not in the cache yet is not this device's user's (the
+  // parties the process gives its rules): on a collaborator's device it would be nobody's known.
+  it("a declared seat not in the cache is this device's user's", async (t) => {
+    const s = await serve(t);
+    const parties = s.local.rules?.partiesOf("ops");
+    assert.equal(parties?.ownerOf?.("b-decl"), BOB);
+    assert.notEqual(parties?.ownerOf?.("b-other"), BOB, "one neither held nor declared");
   });
 });

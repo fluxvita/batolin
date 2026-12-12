@@ -24,6 +24,7 @@ import {
   NO_PARTIES,
   openedCap,
   type Parties,
+  partyOf,
   type Rules,
   reachable,
   route,
@@ -321,8 +322,12 @@ export class Messages {
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
     const limited: RunEvent[] = [];
-    // 4.10: a seat's own messages are not delivered to it.
-    for (const seat of recipients.filter((s) => s !== publisher)) {
+    // 4.10: a seat's own messages are not delivered to it. 6.2, as a defence: the seats here are
+    // this device's user's, as is the publisher, so none is another user's to need `open`; were
+    // one to be (a name not in the cache, taken as nobody's known), it is not delivered here.
+    for (const seat of recipients.filter(
+      (s) => s !== publisher && reachable(rules, parties, caller.name, s),
+    )) {
       const full = this.queueFull(line, seat, sender, rules, parties);
       if (full !== null) {
         reports.push({ seat, mode: null, limited_by: full });
@@ -685,7 +690,9 @@ export class Messages {
       }
       const dropped = messaging
         .deliveriesIn(line, ["queued", "failed"])
-        .filter((d) => !mayReceive(rules, d.seat, d.subject, parties));
+        .filter(
+          (d) => !mayReceive(rules, d.seat, d.subject, parties) || !stillReaches(rules, parties, d),
+        );
       messaging.dropDeliveries(dropped);
       const counts = new Map<string, { seat: string; subject: string; count: number }>();
       const ts = new Date(this.now()).toISOString();
@@ -992,7 +999,15 @@ export class Messages {
     if (message.from.kind !== "system" && !reachable(rules, parties, message.from.name, seat)) {
       return "not_allowed";
     }
-    if (!senderMay(rules, message, parties)) return "not_allowed";
+    // The sender's own rules, except across users on a collaborator's device: its view has no
+    // rules of another user's names (they allow nothing there), and what lets them in is `open`
+    // alone, checked below (6.2).
+    const across =
+      message.from.kind !== "system" &&
+      partyOf(message.from.name, parties) !== partyOf(seat, parties);
+    if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
+      return "not_allowed";
+    }
     if (this.now() - acceptedAt > window) return "expired";
     if (this.queueFull(message.line, seat, sender, rules, parties) !== null) return "queue_full";
     return null;
@@ -1246,6 +1261,20 @@ function acrossUsers(
   const cap = openedCap(rules, parties, from, to);
   if (cap === null) return mode;
   return MODES.indexOf(cap) > MODES.indexOf(mode) ? cap : mode;
+}
+
+/**
+ * Whether a queued delivery's sender may still reach its seat (6.2): the same user's, or an
+ * `open` entry still lets it (a removed one drops what it let in, 4.4). The system's always.
+ */
+function stillReaches(
+  rules: Rules,
+  parties: Parties,
+  d: { sender: Sender; seat: string },
+): boolean {
+  if (d.sender === "system") return true;
+  const name = d.sender.slice(d.sender.indexOf(":") + 1);
+  return reachable(rules, parties, name, d.seat);
 }
 
 function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {
