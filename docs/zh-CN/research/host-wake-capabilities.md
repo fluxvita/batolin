@@ -67,7 +67,7 @@
 - Hermes：control socket + WebSocket（要自己处理 ticket 与 `execution_generation`）。
 - Cline：hub WebSocket，**仅限经 hub 的会话**；`backendMode: "auto"` 回退到进程内时进不去；VS Code 扩展未发现入口。
 - Goose：`goose serve` 的 ACP，**仅限 server 里的会话**；交互式 `goose session` 进程未验证。
-- Codex：`codex queue`，**实验性**；无 daemon 的纯本地 TUI 能否被唤醒未验证。
+- Codex：`codex queue`，**实验性**；无 daemon 的纯本地 TUI 能否被唤醒未验证。0.177.3 的源码细节见 `codex-probes.md`。
 - Claude Code：跨会话 inbox socket（线上消息格式文档未给出，未验证）；channels（research preview，限制多）。
 
 **1b 要在宿主里装插件/扩展，由它自带监听**：
