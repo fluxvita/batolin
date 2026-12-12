@@ -41,9 +41,43 @@ export function eventText(e: Record<string, unknown>): string {
     if (v !== undefined && v !== null) parts.push(`${k}=${String(v)}`);
   }
   if (e["from"] !== undefined) parts.push(`from=${fromText(e["from"] as From).replace(" ", ":")}`);
+  if (e["type"] === "setup") parts.push(...setupParts(e));
   if (e["reason"] !== undefined && e["reason"] !== null)
     parts.push(`reason=${String(e["reason"])}`);
   return parts.join("  ");
+}
+
+/**
+ * A setup event's own fields (4.14): who, the command, intended or failed, the files and
+ * accounts. Paths and the message are JSON strings, so a line break or a control character in
+ * one cannot start another line of the output.
+ */
+function setupParts(e: Record<string, unknown>): string[] {
+  const parts: string[] = [];
+  const c = (typeof e["caller"] === "object" && e["caller"] !== null ? e["caller"] : {}) as {
+    seat?: unknown;
+    line?: unknown;
+    session_id?: unknown;
+  };
+  const who =
+    e["caller"] === "operator"
+      ? "operator"
+      : c.seat !== undefined
+        ? `seat:${JSON.stringify(c.line)}:${JSON.stringify(c.seat)}`
+        : "session_id" in c
+          ? `session:${JSON.stringify(c.session_id)}`
+          : "-";
+  parts.push(`caller=${who}`, `command=${JSON.stringify(e["command"] ?? null)}`);
+  parts.push(`outcome=${JSON.stringify(e["outcome"] ?? "intended")}`);
+  for (const f of Array.isArray(e["files"]) ? e["files"] : [])
+    parts.push(`file=${JSON.stringify(f)}`);
+  for (const a of Array.isArray(e["accounts"]) ? e["accounts"] : []) {
+    const o = a as { host?: unknown; config_dir?: unknown; action?: unknown };
+    const fields = [o.action, o.host, o.config_dir].map((v) => JSON.stringify(v ?? null));
+    parts.push(`account=${fields.join(":")}`);
+  }
+  if (e["message"] !== undefined) parts.push(`message=${JSON.stringify(e["message"])}`);
+  return parts;
 }
 
 /** A positive integer option, or a usage error. */

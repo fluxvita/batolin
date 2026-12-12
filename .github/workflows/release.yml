@@ -82,6 +82,11 @@ jobs:
             if [ "$CHECKED" = true ]; then export CHECK_PASSED=true; else export CHECK_PASSED=false; fi
           fi
           node scripts/release-due.ts
+      # The release manager's part of the Release page (docs/releases/<version>.md) is there and
+      # whole before anything is published (RELEASING.md); the page itself is made at the end.
+      - if: steps.due.outputs.publish == 'true'
+        name: Check the release notes' introduction
+        run: node scripts/release-notes.ts --check "$(node -p 'require("./packages/local/package.json").version')"
       - if: steps.due.outputs.publish == 'true'
         name: Install pnpm (package.json packageManager)
         run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
@@ -125,8 +130,9 @@ jobs:
           for name in @fluxvita/batolin @fluxvita/batolin-protocol; do
             pnpm dist-tag add "${name}@${version}" next
           done
-      # The GitHub Release of the tag (once: a run again finds it there), its notes the version's
-      # entries of both changelogs (scripts/release-notes.ts), written without the token.
+      # The GitHub Release of the tag (once: a run again finds it there), its page the release
+      # manager's introduction and "Upgrading", then the version's entries of both changelogs
+      # (scripts/release-notes.ts), written without the token.
       - id: notes
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
         run: |

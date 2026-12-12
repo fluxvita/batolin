@@ -23,12 +23,13 @@ import { join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
-import { isDisabled, resolveEndpoint } from "../../home.ts";
+import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { hookEntryProblems } from "../../hook-entry.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
+import { isSession } from "../setup-run.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
@@ -351,8 +352,13 @@ export async function doctorReport(
 ): Promise<{ json: DoctorJson; text: () => string; problems: boolean }> {
   // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
   // reason. It starts the local process if needed: whether it can start is part of the check.
-  // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall).
-  const client = await ctx.connect({ ignoreDisabled: true });
+  // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
+  // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const home = resolveHome(ctx.env);
+  const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
+  const client = await ctx.connect(
+    sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
+  );
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
   const local = (await client.request("local.status")) as Omit<
