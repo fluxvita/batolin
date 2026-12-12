@@ -1225,10 +1225,11 @@ export function route(
 }
 
 /**
- * The cap an `open` entry puts on a message from the name `from` to the seat `to` (6.2), whose
- * users `parties` says: null when both are the same user's (`open` is not theirs to cap), else
- * `openedFor`'s (the most intrusive `deliver` matching both ends), null too when nothing opens
- * it. Whether it may go at all is `reachable`'s.
+ * The cap an `open` entry puts on a message from the name `from` to the seat `to` (6.2): what
+ * `openedFor` says for the users `parties` gives (the most intrusive `deliver` matching both
+ * ends), or null when nothing opens it. Null for two names of the same user too: valid rules
+ * have no entry with one user on both sides (4.15 `open`). Whether it may go at all is
+ * `reachable`'s.
  */
 export function openedCap(
   rules: Rules,
@@ -1236,9 +1237,11 @@ export function openedCap(
   from: string,
   to: string,
 ): DeliveryMode | null {
-  const a = partyOf(from, parties);
-  const b = partyOf(to, parties);
-  return a === b ? null : openedFor(rules, { user: a, name: from }, { user: b, name: to });
+  return openedFor(
+    rules,
+    { user: partyOf(from, parties), name: from },
+    { user: partyOf(to, parties), name: to },
+  );
 }
 
 /**
