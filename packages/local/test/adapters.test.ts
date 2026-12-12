@@ -2293,6 +2293,21 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
       unknown
     >;
     assert.equal("session_name" in seen || "account" in seen, false, "nor in its follow");
+    // Following named seats: the same, both ways.
+    const op2 = await s.open();
+    ok(await op2.request("status.follow", { seats: ["rev"] }));
+    const named = (await op2.next((f) => f["event"] === "state"))["status"] as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual([named["session_name"], named["account"]], ["default:rev", dir]);
+    const seat2 = await s.open({ credential });
+    ok(await seat2.request("status.follow", { seats: ["rev"] }));
+    const namedSeat = (await seat2.next((f) => f["event"] === "state"))["status"] as Record<
+      string,
+      unknown
+    >;
+    assert.equal("session_name" in namedSeat || "account" in namedSeat, false);
   });
 
   // Fails if a session that is one seat's instance can be claimed for another seat too (it

@@ -537,11 +537,20 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
   });
 
   // Fails if status.get naming a seat on another device gives an operator no session_name and
-  // account (null: not known here), or gives a seat either.
+  // account (null: not known here, whatever came with it), or gives a seat either, also when
+  // the object came with them.
   it("a remote seat named in status.get: both null for an operator, absent for a seat", async (t) => {
     const f = await lineFollow(t, {
       isRemote: (_line, seat) => seat === "w-2",
-      get: async (line, seat) => ({ line, seat, state: "idle", instance: "w-2#1" }),
+      // As a peer of another version (or one that should not) might send it: with both.
+      get: async (line, seat) => ({
+        line,
+        seat,
+        state: "idle",
+        instance: "w-2#1",
+        session_name: "elsewhere",
+        account: "/Users/someone-else/.claude",
+      }),
       follow: async () => () => {},
       wait: async () => null,
       names: () => [],

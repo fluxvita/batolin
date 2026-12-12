@@ -720,7 +720,15 @@ export class Status {
    * device or without a live instance here; to others as they are.
    */
   private shownTo(caller: Caller): (o: StatusObject) => StatusObject {
-    if (caller.kind !== "operator") return (o) => o;
+    // Not an operator: never the two, also from an object that came with them (a remote seat's,
+    // from a peer of another version or one that should not have sent them).
+    if (caller.kind !== "operator") {
+      return (o) => {
+        if (!("session_name" in o) && !("account" in o)) return o;
+        const { session_name: _n, account: _a, ...rest } = o as SeatStatus;
+        return rest;
+      };
+    }
     return (o) => {
       if (!("instance" in o)) return o;
       const record = this.o.store.identities.seat(o.line, o.seat);
