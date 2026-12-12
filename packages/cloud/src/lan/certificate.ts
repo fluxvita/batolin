@@ -8,6 +8,10 @@
 //
 // Written by hand in DER, with no dependency (decision 0014): node:crypto makes keys and
 // signatures but not certificates.
+//
+// The self-signature is not what makes the hub trusted: OpenSSL does not check a trust anchor's
+// own signature, and a device trusts this one certificate because it pinned it. The identity is
+// the fingerprint (5.11: checked against the pairing code or the comparison code, then pinned).
 
 import {
   createHash,
