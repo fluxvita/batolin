@@ -50,6 +50,16 @@ export interface QueuedSubChange extends SubChange {
   line: string;
 }
 
+/** A collaborator on a cloud line (5.10 sync.pull `collaborators`, 6.1): `name` shown to people. */
+export interface CachedCollaborator {
+  user: string;
+  name: string;
+  prefix: string;
+}
+
+/** Whose a cloud line is, as this device was told (5.10 sync.pull `view`, `owner`). */
+export type LineView = "owner" | "collaborator";
+
 /** A line's snapshot as pulled whole (its pages put together). */
 export interface PulledSnapshot {
   line: string;
@@ -64,6 +74,10 @@ export interface PulledSnapshot {
   rulesVersion?: string | null;
   names: CachedName[];
   subscriptions: CachedSubscription[];
+  /** 5.10 `view`, `owner`, `collaborators`; absent (null, empty) from a cloud before them. */
+  view?: LineView | null;
+  owner?: string | null;
+  collaborators?: CachedCollaborator[];
 }
 
 /** The rules part of a cached line (what the rules store reads, without names). */
@@ -98,6 +112,10 @@ export interface CachedLine {
   draftBase: string | null;
   /** The rules last submitted (4.14 rules.push), as canonical JSON, or null. */
   draftPushed: string | null;
+  /** Whose the line is (5.10): null until pulled from a cloud that says. */
+  view: LineView | null;
+  owner: string | null;
+  collaborators: CachedCollaborator[];
 }
 
 interface Row {
@@ -115,6 +133,9 @@ interface Row {
   rules_version: string | null;
   draft_base: string | null;
   draft_pushed: string | null;
+  view: string | null;
+  owner: string | null;
+  collaborators: string;
 }
 
 export class CloudLines {
@@ -289,6 +310,22 @@ export class CloudLines {
     return { added, removed };
   }
 
+  /**
+   * This device's user on the cloud (5.10 hello's reply `user`), as last told; null before a
+   * hello that said, or when the cache is not claimed.
+   */
+  selfUser(): string | null {
+    const r = this.db.prepare("SELECT user FROM cloud_cache_owner WHERE id = 1").get() as
+      | { user: string | null }
+      | undefined;
+    return r?.user ?? null;
+  }
+
+  /** Records this device's user from a hello's reply (the cache claimed first); null: none. */
+  setSelfUser(user: string | null): void {
+    this.db.prepare("UPDATE cloud_cache_owner SET user = ? WHERE id = 1").run(user);
+  }
+
   /** Forgets every line, and whose cache it was. */
   clear(): void {
     const before = this.joined();
@@ -330,7 +367,8 @@ export class CloudLines {
       this.db
         .prepare(
           `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id`,
+           ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id,
+             user = NULL`,
         )
         .run(origin, deviceId);
       this.db.exec("COMMIT");
@@ -613,6 +651,9 @@ export class CloudLines {
       rulesVersion: r.rules_version,
       draftBase: r.draft_base,
       draftPushed: r.draft_pushed,
+      view: r.view === "owner" || r.view === "collaborator" ? r.view : null,
+      owner: r.owner,
+      collaborators: JSON.parse(r.collaborators) as CachedCollaborator[],
     };
   }
 
@@ -651,7 +692,8 @@ export class CloudLines {
                           THEN ? ELSE good_at END,
            good_rules_text = CASE WHEN ? THEN ? ELSE good_rules_text END,
            good_version = CASE WHEN ? THEN ? ELSE good_version END,
-           rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?, rules_version = ?
+           rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?, rules_version = ?,
+           view = ?, owner = ?, collaborators = ?
          WHERE line = ?`,
       )
       .run(
@@ -670,6 +712,9 @@ export class CloudLines {
         JSON.stringify(s.subscriptions),
         this.now(),
         s.rulesVersion ?? null,
+        s.view ?? null,
+        s.owner ?? null,
+        JSON.stringify(s.collaborators ?? []),
         s.line,
       );
     const done = Number(result.changes) > 0;

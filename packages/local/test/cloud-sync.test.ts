@@ -44,6 +44,10 @@ class FakeCloud implements SyncPort {
       names: unknown[];
       subscriptions: unknown[];
       rulesVersion?: unknown;
+      /** 5.10 view, owner, collaborators: sent on the first page when given. */
+      view?: unknown;
+      owner?: unknown;
+      collaborators?: unknown;
     }
   >();
   pageSize = 100;
@@ -77,6 +81,9 @@ class FakeCloud implements SyncPort {
             retention_days: 14,
             rules: l.rules,
             ...(l.rulesVersion === undefined ? {} : { rules_version: l.rulesVersion }),
+            ...(l.view === undefined ? {} : { view: l.view }),
+            ...(l.owner === undefined ? {} : { owner: l.owner }),
+            ...(l.collaborators === undefined ? {} : { collaborators: l.collaborators }),
           }
         : {}),
       names: slice.flatMap((i) => ("names" in i ? [i.names] : [])),
@@ -923,16 +930,174 @@ test("collaborators: names without their device; version 3 rules not taken", asy
     holder: 1,
     user: "corp:bob",
   };
-  r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [mine, theirs], subscriptions: [] });
-  await r.sync.connected(r.cloud, { lines: ["ops"] });
+  const parties = {
+    view: "owner",
+    owner: "corp:alice",
+    collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+  };
+  r.cloud.lines.set("ops", {
+    version: 1,
+    rules: RULES,
+    names: [mine, theirs],
+    subscriptions: [],
+    ...parties,
+  });
+  await r.sync.connected(r.cloud, { lines: ["ops"], user: "corp:alice" });
   const ops = r.cache.get("ops");
   assert.deepEqual(ops?.names, [mine, theirs]);
   assert.equal(ops?.rulesProblem, null);
   const view = { version: 3, grants: [], open: [] };
-  r.cloud.lines.set("ops", { version: 2, rules: view, names: [mine], subscriptions: [] });
+  r.cloud.lines.set("ops", {
+    version: 2,
+    rules: view,
+    names: [mine],
+    subscriptions: [],
+    ...parties,
+  });
   await r.sync.pull("ops");
   const after = r.cache.get("ops");
   assert.equal(after?.version, 2);
   assert.match(after?.rulesProblem ?? "", /version 3 is not supported/);
   assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), RULES);
+});
+
+// ---- whose the line is (5.10 view, owner, collaborators; 6.1, 6.2) ----
+
+describe("sync: view, owner and collaborators", () => {
+  const alice = "corp:alice";
+  const bob = "corp:bob";
+  const carol = "corp:carol";
+  const named = (name: string, user: string, device: string | null) => ({
+    kind: "seat" as const,
+    name,
+    device,
+    holder: 1,
+    user,
+  });
+  /** A rig whose cache is claimed and whose hello said `self`. */
+  async function claimed(t: TestContext, self: string, snapshot: Record<string, unknown>) {
+    const r = rig(t);
+    r.cache.claim("https://a.example", "dev-1");
+    r.cloud.lines.set("ops", {
+      version: 1,
+      rules: RULES,
+      names: [],
+      subscriptions: [],
+      ...snapshot,
+    } as never);
+    await r.sync.connected(r.cloud, { lines: ["ops"], user: self });
+    return r;
+  }
+
+  // Fails if this device's user from hello is not kept, one from an earlier hello is kept past
+  // a hello without one, or a new claim (another cloud or device) keeps it.
+  it("hello's user kept; forgotten without one, and on a new claim", async (t) => {
+    const r = await claimed(t, alice, {});
+    assert.equal(r.cache.selfUser(), alice);
+    // A hello without a user (a cloud before them, or none given): the earlier one forgotten.
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.selfUser(), null);
+    r.cache.setSelfUser(alice);
+    r.cache.claim("https://b.example", "dev-1");
+    assert.equal(r.cache.selfUser(), null);
+  });
+
+  // Fails if the owner's device does not keep the view, the owner and every collaborator (over
+  // pages too, a long display name included: it has no limit), or a cloud before collaborators
+  // (none of them) is refused or keeps any.
+  it("kept on the owner's device; none from a cloud before collaborators", async (t) => {
+    const r = await claimed(t, alice, {
+      view: "owner",
+      owner: alice,
+      collaborators: [{ user: bob, name: "Bob", prefix: "b-" }],
+      names: [named("a-dev", alice, "dev-1"), named("b-dev", bob, null)],
+    });
+    const ops = r.cache.get("ops");
+    assert.deepEqual(
+      [ops?.view, ops?.owner, ops?.collaborators],
+      ["owner", alice, [{ user: bob, name: "Bob", prefix: "b-" }]],
+    );
+    // Over pages: view, owner and collaborators come with the first one only (5.10).
+    const paged = rig(t);
+    paged.cache.claim("https://a.example", "dev-1");
+    paged.cloud.pageSize = 1;
+    const parties = {
+      view: "owner",
+      owner: alice,
+      collaborators: [{ user: bob, name: "é".repeat(200), prefix: "b-" }],
+    };
+    paged.cloud.lines.set("ops", {
+      version: 1,
+      rules: RULES,
+      names: [named("a-1", alice, "dev-1"), named("a-2", alice, "dev-1"), named("b-1", bob, null)],
+      subscriptions: [],
+      ...parties,
+    } as never);
+    await paged.sync.connected(paged.cloud, { lines: ["ops"], user: alice });
+    assert.ok(paged.cloud.pulls.length >= 3, "pulled over pages");
+    const p = paged.cache.get("ops");
+    assert.deepEqual(
+      [p?.view, p?.owner, p?.collaborators, p?.names.length],
+      ["owner", alice, parties.collaborators, 3],
+    );
+    const old = await claimed(t, alice, { names: [nm("a-dev")] });
+    const o = old.cache.get("ops");
+    assert.deepEqual([o?.view, o?.owner, o?.collaborators, o?.version], [null, null, [], 1]);
+  });
+
+  // Fails if a snapshot contradicting itself is cached: a view that does not match the owner and
+  // this device's user, a collaborator's view listing someone else, a name of a user who is no
+  // party to the line, names with users and no owner. A user of the rules' open is a party.
+  it("contradictions refused, the last good snapshot kept; open's users taken", async (t) => {
+    const good = {
+      view: "collaborator",
+      owner: alice,
+      collaborators: [{ user: bob, name: "Bob", prefix: "b-" }],
+      names: [named("b-dev", bob, "dev-1")],
+    };
+    const bad: Record<string, Record<string, unknown>> = {
+      "view owner, not the owner": { ...good, view: "owner" },
+      "another collaborator listed": {
+        ...good,
+        collaborators: [...good.collaborators, { user: carol, name: "C", prefix: "c-" }],
+      },
+      "a stray user": { ...good, names: [...good.names, named("c-dev", carol, null)] },
+      "users without an owner": { names: good.names },
+      "the owner as a collaborator": {
+        ...good,
+        collaborators: [{ user: alice, name: "A", prefix: "a-" }],
+      },
+    };
+    for (const [why, snapshot] of Object.entries(bad)) {
+      const r = await claimed(t, bob, good);
+      assert.equal(r.cache.get("ops")?.version, 1, why);
+      r.cloud.lines.set("ops", {
+        version: 2,
+        rules: RULES,
+        names: [],
+        subscriptions: [],
+        ...snapshot,
+      } as never);
+      await assert.rejects(r.sync.pull("ops"), /sync.pull of ops/, why);
+      assert.equal(r.cache.get("ops")?.version, 1, `${why}: the last good one kept`);
+    }
+    // On the owner's device, the owner listed among the collaborators.
+    const own = await claimed(t, alice, { ...good, view: "owner", names: [] });
+    own.cloud.lines.set("ops", {
+      version: 2,
+      rules: RULES,
+      names: [],
+      subscriptions: [],
+      view: "owner",
+      owner: alice,
+      collaborators: [{ user: alice, name: "A", prefix: "a-" }],
+    } as never);
+    await assert.rejects(own.sync.pull("ops"), /a collaborator that is not/);
+    const opened = await claimed(t, bob, {
+      ...good,
+      rules: { version: 1, open: [{ from: { user: carol, match: [{ prefix: "c-" }] } }] },
+      names: [...good.names, named("c-dev", carol, null)],
+    });
+    assert.equal(opened.cache.get("ops")?.names.length, 2);
+  });
 });

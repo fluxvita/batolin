@@ -992,11 +992,12 @@ export class Status {
   private async wait(ctx: RequestContext): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
     const p = ctx.request.frame;
-    // A seat on another device: after needs its delivery history, which is not reported (5.10).
+    // A seat not on this device (another device's, or another user's, 6.2): after needs its
+    // delivery history, which is not reported (5.10).
     if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"]) && p["after"] !== undefined) {
       throw new ProtocolError(
         "not_allowed",
-        `${p["seat"]} is on another device: seat.wait with after is not available for it`,
+        `${p["seat"]} is not on this device: seat.wait with after is not available for it`,
       );
     }
     if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"])) {

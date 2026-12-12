@@ -470,7 +470,7 @@ export const doctor: Command = {
       warnings.push({
         kind: "remote_follow_limit",
         host: line,
-        message: `on line ${line}, the $sys.seat of seats on other devices is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
+        message: `on line ${line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
       });
     }
 

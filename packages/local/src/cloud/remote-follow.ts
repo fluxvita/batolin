@@ -91,7 +91,7 @@ export class RemoteFollows {
       if (err instanceof ProtocolError && err.code === "offline") {
         throw new ProtocolError(
           "offline",
-          `${seat} is on another device, and the cloud cannot be reached: ${err.message}`,
+          `${seat} is not on this device, and the cloud cannot be reached: ${err.message}`,
         );
       }
       throw err;
@@ -151,7 +151,7 @@ export class RemoteFollows {
           finish(() =>
             reject(
               reason === "offline"
-                ? new ProtocolError("offline", `${seat} is on another device, and the cloud went`)
+                ? new ProtocolError("offline", `${seat} is not on this device, and the cloud went`)
                 : new ProtocolError("not_found", `${seat} is no longer there (${reason})`),
             ),
           ),
