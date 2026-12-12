@@ -24,13 +24,16 @@ const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
 export interface ApproveDeps {
   /** Asks `question`; yes or no. Rejects when interrupted (taken as no). */
   ask?: (ctx: CommandContext, question: string) => Promise<boolean>;
+  /** Tests only: the passphrase, in place of asking it in the terminal. */
+  passphrase?: () => Promise<string | null>;
 }
 
 const tty = (ctx: CommandContext) =>
   (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
   (ctx.stdout as { isTTY?: boolean }).isTTY === true;
 
-async function askInTerminal(ctx: CommandContext, question: string): Promise<boolean> {
+/** Asks in the terminal: yes only for y or yes (any case); anything else, or giving up, is no. */
+export async function askInTerminal(ctx: CommandContext, question: string): Promise<boolean> {
   const term: Terminal = {
     input: ctx.stdin as Terminal["input"],
     output: ctx.stdout,
@@ -42,7 +45,11 @@ async function askInTerminal(ctx: CommandContext, question: string): Promise<boo
 
 /** A user code as typed (any case, with or without the hyphen) in its shown form, or null. */
 export function userCodeOf(typed: string): string | null {
-  const letters = typed.toUpperCase().replace(/[-\s]/g, "");
+  // The raw text first: ASCII letters only, one hyphen in the middle at most. Upper-casing first
+  // would turn other letters into these (ß into SS) and take other spaces for none.
+  const raw = typed.trim();
+  if (!/^[A-Za-z]{4}-?[A-Za-z]{4}$/.test(raw)) return null;
+  const letters = raw.toUpperCase().replace("-", "");
   return LETTERS.test(letters) ? `${letters.slice(0, 4)}-${letters.slice(4)}` : null;
 }
 
@@ -51,13 +58,12 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
     name: "device approve",
     summary: "approve a new device of yours on a LAN hub, or list or clear the joins waiting",
     usage:
-      "batolin device approve <user code> [--passphrase-file <path>]\n" +
+      "batolin device approve <user code>\n" +
       "       batolin device approve --list\n" +
       "       batolin device approve --reject <index>",
     options: {
       list: { type: "boolean" },
       reject: { type: "string" },
-      "passphrase-file": { type: "string" },
     },
     async run(ctx, { values, positionals }) {
       const list = values["list"] === true;
@@ -124,8 +130,9 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         id,
         content,
         kind: yes ? "confirm" : "reject",
-        passphraseFile:
-          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
+        // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
+        passphraseFile: undefined,
+        ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
       });
       if (decided === null) {
         ctx.stderr.write("batolin: nothing sent; the approval stays pending until it expires\n");
@@ -153,14 +160,21 @@ async function listJoins(
   control: (op: string) => Promise<Record<string, unknown>>,
 ): Promise<number> {
   const listed = (await control("join.list")) as unknown as Record<string, unknown>[];
-  const rows = Array.isArray(listed) ? listed : [];
+  // The fields 5.11 lists, nothing else the hub may have added.
+  const rows = (Array.isArray(listed) ? listed : []).map((r) => ({
+    index: r["index"],
+    device_name: r["device_name"],
+    address: r["address"],
+    created: r["created"],
+    rejoin: r["rejoin"] === true,
+  }));
   ctx.emit(rows, () =>
     rows.length === 0
       ? "no join is waiting"
       : rows
           .map(
             (r) =>
-              `${visible(String(r["index"]))}  "${visible(String(r["device_name"]))}"  from ${visible(String(r["address"]))}  since ${visible(String(r["created"]))}`,
+              `${visible(String(r.index))}  "${visible(String(r.device_name))}"  from ${visible(String(r.address))}  since ${visible(String(r.created))}${r.rejoin ? "  (rejoining)" : ""}`,
           )
           .join("\n"),
   );

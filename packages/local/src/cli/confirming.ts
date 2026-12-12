@@ -120,17 +120,21 @@ export async function decide(
     content: Record<string, unknown>;
     kind: ConfirmKind;
     passphraseFile: string | undefined;
+    /** Tests only: the passphrase, in place of asking it. */
+    passphrase?: () => Promise<string | null>;
   },
 ): Promise<Record<string, unknown> | null> {
   // Hashed here, from what is shown: never the hub's hash (5.11).
   const hash = createHash("sha256").update(canonicalize(o.content)).digest();
   // Said again right before the passphrase: a long page cannot push it off the screen.
   ctx.stderr.write(`To ${o.kind}: ${confirmSummary(o.content)}\n`);
-  const passphrase = await askPassphrase(ctx, {
-    prompt: `Passphrase of this device's confirm key, to ${o.kind} it`,
-    file: o.passphraseFile,
-    option: "--passphrase-file",
-  });
+  const passphrase = o.passphrase
+    ? await o.passphrase()
+    : await askPassphrase(ctx, {
+        prompt: `Passphrase of this device's confirm key, to ${o.kind} it`,
+        file: o.passphraseFile,
+        option: "--passphrase-file",
+      });
   if (passphrase === null) return null;
   let key: KeyObject;
   try {

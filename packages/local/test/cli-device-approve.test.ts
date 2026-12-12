@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
-import { deviceApproveCommand, userCodeOf } from "../src/cli/commands/device-approve.ts";
+import {
+  askInTerminal,
+  deviceApproveCommand,
+  userCodeOf,
+} from "../src/cli/commands/device-approve.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { createConfirmKey } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
@@ -18,7 +22,7 @@ import { joinCheckCode } from "../src/hub/lan/join-check-code.ts";
 import { openLanStores, startLanHub } from "../src/hub/lan/start.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { connect, identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
 import { FakeDevice } from "./hub/fake-device.ts";
 import { postPinned } from "./hub/lan-rig.ts";
 
@@ -86,8 +90,6 @@ async function rig(t: TestContext) {
   const cloud = local.cloud;
   assert.ok(cloud !== null);
   assert.ok(await until(() => cloud.status().state === "connected", 15_000));
-  const passFile = join(tempDir(t, "bl-pass-"), "pass");
-  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
   const origin = `https://127.0.0.1:${running.port}`;
   /** A new device's join, committed and revealed: its id, user code and check code. */
   const join_ = async () => {
@@ -165,21 +167,20 @@ async function rig(t: TestContext) {
       readStdin: async () => "",
     } as unknown as CommandContext;
     const ask = o.ask;
-    const command = deviceApproveCommand(
-      ask === undefined
+    // The passphrase as the person would type it in the terminal (device approve asks it there
+    // only, 4.15).
+    const command = deviceApproveCommand({
+      passphrase: async () => PASS,
+      ...(ask === undefined
         ? {}
         : {
-            ask: async (_ctx, q) => {
+            ask: async (_ctx: CommandContext, q: string) => {
               questions.push(q);
               return ask(q);
             },
-          },
-    );
-    const values = { "passphrase-file": passFile, ...o.values };
-    const flags = Object.fromEntries(
-      Object.entries(values).filter(([k]) => !args.includes(`--${k}`)),
-    );
-    const code = await command.run(ctx, { values: flags as never, positionals: args });
+          }),
+    });
+    const code = await command.run(ctx, { values: (o.values ?? {}) as never, positionals: args });
     return { code, results, err: err.join(""), questions };
   };
   return { join: join_, onHub, run };
@@ -266,9 +267,176 @@ describe("a user code as typed (5.10)", () => {
   it("any case, with or without the hyphen; consonants only", () => {
     assert.equal(userCodeOf("bcdf-ghjk"), "BCDF-GHJK");
     assert.equal(userCodeOf("BCDFGHJK"), "BCDF-GHJK");
-    assert.equal(userCodeOf(" bcdf ghjk "), "BCDF-GHJK");
+    assert.equal(userCodeOf(" bcdf-ghjk "), "BCDF-GHJK", "the ends trimmed");
     assert.equal(userCodeOf("ACDF-GHJK"), null);
     assert.equal(userCodeOf("BCDF-GHJ"), null);
     assert.equal(userCodeOf("BCDF-GHJKL"), null);
+    // Not made into the letters by upper-casing, nor spaces or hyphens taken away inside.
+    for (const odd of [
+      "BCDF-GHJß",
+      "BCDF-GHJſ",
+      "BCDF-GHﬀ",
+      "BCDF\u3000GHJK",
+      "BCDF\u2028GHJK",
+      "bcdf ghjk",
+      "BC-DF-GHJK",
+      "BCDF--GHJK",
+    ]) {
+      assert.equal(userCodeOf(odd), null, JSON.stringify(odd));
+    }
+  });
+});
+
+describe("device approve against a hub that answers otherwise", () => {
+  // Fails if a proposal of another kind than device.approve, given for the claimed code, is
+  // decided: nothing may be signed for it.
+  it("join.claim giving another kind's proposal: nothing sent", async (t) => {
+    const sb = new Sandbox(t);
+    createConfirmKey(sb.home, PASS);
+    writeCloudFile(sb.home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const ops: string[] = [];
+    const id = "R".repeat(22);
+    const client = {
+      caller: { kind: "operator" },
+      request: async (_name: string, frame: Record<string, unknown>) => {
+        const op = frame["operation"] as string;
+        ops.push(op);
+        if (op === "join.claim") return { proposal_id: id };
+        if (op === "proposal.show") {
+          return {
+            proposal_id: id,
+            kind: "line.rules",
+            state: "pending",
+            content: { proposal_id: id, kind: "line.rules", params: {} },
+          };
+        }
+        return {};
+      },
+      close: () => {},
+    };
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => client,
+      emit: () => {},
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const command = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+    await assert.rejects(
+      command.run(ctx, { values: {} as never, positionals: ["BCDF-GHJK"] }),
+      /another proposal's content/,
+    );
+    assert.deepEqual(ops, ["join.claim", "proposal.show"], "no challenge, nothing signed");
+  });
+});
+
+describe("device approve --list against a hub that says more", () => {
+  // Fails if --list passes on what the hub adds beyond 5.11's fields (a user code, say).
+  it("only index, device_name, address, created, rejoin", async (t) => {
+    const sb = new Sandbox(t);
+    writeCloudFile(sb.home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const results: unknown[] = [];
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => ({
+        caller: { kind: "operator" },
+        request: async () => [
+          {
+            index: 3,
+            device_name: "laptop",
+            address: "192.0.2.7",
+            created: "x",
+            user_code: "BCDF-GHJK",
+          },
+        ],
+        close: () => {},
+      }),
+      emit: (r: unknown) => results.push(r),
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    await deviceApproveCommand().run(ctx, { values: { list: true } as never, positionals: [] });
+    assert.deepEqual(results, [
+      [{ index: 3, device_name: "laptop", address: "192.0.2.7", created: "x", rejoin: false }],
+    ]);
+  });
+});
+
+describe("asking in the terminal (4.13)", () => {
+  function tty() {
+    const input = new PassThrough() as PassThrough & {
+      isTTY: boolean;
+      isRaw: boolean;
+      setRawMode: (raw: boolean) => void;
+    };
+    input.isTTY = true;
+    input.isRaw = false;
+    input.setRawMode = (raw) => {
+      input.isRaw = raw;
+    };
+    const output = new Writable({
+      write(_chunk, _e, cb) {
+        cb();
+      },
+    });
+    const stop = new AbortController();
+    const ctx = { stdin: input, stdout: output, signal: stop.signal } as unknown as CommandContext;
+    return { ctx, input, stop };
+  }
+  const tick = () => new Promise((r) => setImmediate(r));
+
+  // Fails if anything but y or yes (any case) is a yes: an empty line, n, nay, the input ended,
+  // an interruption.
+  it("yes for y or yes only", async () => {
+    for (const [typed, want] of [
+      ["y\r", true],
+      ["yes\r", true],
+      ["YES\r", true],
+      ["\r", false],
+      ["n\r", false],
+      ["nay\r", false],
+      ["yess\r", false],
+    ] as const) {
+      const x = tty();
+      const answer = askInTerminal(x.ctx, "Is it?");
+      await tick();
+      x.input.write(typed);
+      assert.equal(await answer, want, JSON.stringify(typed));
+    }
+    const ended = tty();
+    const eof = askInTerminal(ended.ctx, "Is it?");
+    await tick();
+    ended.input.end();
+    assert.equal(await eof, false, "the input ended");
+    const cut = tty();
+    const interrupted = askInTerminal(cut.ctx, "Is it?");
+    await tick();
+    cut.stop.abort();
+    assert.equal(await interrupted, false, "interrupted");
+    const ctrlC = tty();
+    const quit = askInTerminal(ctrlC.ctx, "Is it?");
+    await tick();
+    ctrlC.input.write("y\x03");
+    assert.equal(await quit, false, "Ctrl-C");
   });
 });
