@@ -51,15 +51,18 @@ export function dpopProof(key: DeviceKey, r: ProofRequest): string {
   return signEs256({ typ: "dpop+jwt", jwk: publicJwk(key.jwk) }, payload, key.jwk);
 }
 
-/** A renewal assertion for the token endpoint `tokenEndpoint` (its exact address). */
-export function renewalAssertion(key: DeviceKey, tokenEndpoint: string, now: number): string {
+/**
+ * A renewal assertion for `audience`: the token endpoint's exact address, or a LAN hub's
+ * `lan:<network_id>` (5.11).
+ */
+export function renewalAssertion(key: DeviceKey, audience: string, now: number): string {
   const iat = seconds(now);
   return signEs256(
     { typ: "JWT" },
     {
       iss: key.thumbprint,
       sub: key.thumbprint,
-      aud: tokenEndpoint,
+      aud: audience,
       iat,
       exp: iat + ASSERTION_LIFETIME_S,
       jti: newJti(),

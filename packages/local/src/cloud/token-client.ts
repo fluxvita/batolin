@@ -56,6 +56,11 @@ export interface TokenClientOptions {
   address: CloudAddress;
   /** Stands in for fetch in tests (e.g. to reach a cloud on a loopback address). */
   fetch?: typeof fetch;
+  /**
+   * What a renewal assertion's `aud` is: a LAN hub's `lan:<network_id>` (5.11: the network, not
+   * an address). Without it, the token endpoint.
+   */
+  audience?: string;
   now?: () => number;
   timeoutMs?: number;
 }
@@ -157,7 +162,7 @@ export class TokenClient {
     const endpoint = this.o.address.tokenEndpoint;
     const { reply, sent } = await this.exchange(endpoint, {
       grant_type: JWT_BEARER,
-      assertion: renewalAssertion(this.o.key, endpoint, this.now()),
+      assertion: renewalAssertion(this.o.key, this.o.audience ?? endpoint, this.now()),
     });
     if (reply.kind !== "ok") return { ok: false, reply };
     // Its expiry counted from when it was asked for: an estimate on the short side.

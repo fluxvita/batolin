@@ -149,6 +149,8 @@ export function realLink(
     key: p.key,
     address,
     ...(fetcher === undefined ? {} : { fetch: fetcher }),
+    // A LAN hub's renewal names its network (5.11).
+    ...(p.file.mode === "lan" ? { audience: `lan:${p.file.network_id}` } : {}),
   });
   const connect = reach?.connect;
   const handlers = p.handlers ?? [];
