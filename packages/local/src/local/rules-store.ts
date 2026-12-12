@@ -14,7 +14,9 @@ import {
   EMPTY_DIRECTORY,
   mayPublishByRules,
   maySubscribeByRules,
+  NO_PARTIES,
   nameListed,
+  type Parties,
   type Problem,
   type Rules,
   type SeatDirectory,
@@ -368,7 +370,14 @@ export class RulesStore {
         ],
       };
     } else {
-      const checked = validateRules(cached.goodRulesText, line, file, directory);
+      // A collaborator's view: an absent key is not seen, not its default (6.2).
+      const checked = validateRules(
+        cached.goodRulesText,
+        line,
+        file,
+        directory,
+        cached.view === "collaborator" ? { view: "collaborator" } : {},
+      );
       const problems = [...checked.problems];
       if (cached.rulesProblem !== null) {
         problems.push({
@@ -867,24 +876,46 @@ export class RulesStore {
     return `the rules file ${v.file} is invalid${where}`;
   }
 
-  /** The rules in effect on `line` (null when invalid), with the reason to give when invalid. */
-  rules(line: string): { rules: Rules | null; refusal: string } {
+  /**
+   * The rules in effect on `line` (null when invalid), with the reason to give when invalid, and
+   * whose the names are (6.2): every decision on these rules takes `parties`.
+   */
+  rules(line: string): { rules: Rules | null; refusal: string; parties: Parties } {
     const v = this.view(line);
-    return { rules: v.rules, refusal: v.rules === null ? this.refusal(v) : "" };
+    return {
+      rules: v.rules,
+      refusal: v.rules === null ? this.refusal(v) : "",
+      parties: this.partiesOf(line),
+    };
   }
+
+  /**
+   * Whose the names on `line` are (6.2; protocol Parties): none but on a line on the cloud, from
+   * the source set with setParties (the cache: CloudNames and the declared seats).
+   */
+  partiesOf(line: string): Parties {
+    return this.cloud?.isJoined(line) === true ? this.partiesSource(line) : NO_PARTIES;
+  }
+
+  /** Where the parties of a line on the cloud come from (set once the cloud's names are known). */
+  setParties(source: (line: string) => Parties): void {
+    this.partiesSource = source;
+  }
+
+  private partiesSource: (line: string) => Parties = () => NO_PARTIES;
 
   /** Whether `actor` may publish to `subject` on `line` (4.15; not_allowed when it may not). */
   publish(line: string, actor: Actor, subject: string): Verdict {
     const v = this.view(line);
     if (v.rules === null) return { ok: false, reason: this.refusal(v) };
-    return mayPublishByRules(v.rules, actor, subject);
+    return mayPublishByRules(v.rules, actor, subject, this.partiesOf(line));
   }
 
   /** Whether `seat` may subscribe to `pattern` on `line` (4.15). */
   subscribe(line: string, seat: string, pattern: string): SubscribeVerdict {
     const v = this.view(line);
     if (v.rules === null) return { ok: false, code: "not_allowed", reason: this.refusal(v) };
-    return maySubscribeByRules(v.rules, seat, pattern);
+    return maySubscribeByRules(v.rules, seat, pattern, this.partiesOf(line));
   }
 
   /**

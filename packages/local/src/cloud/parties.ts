@@ -8,7 +8,7 @@
 // device has no collaborators listed are the owner's alone: every name is the owner's, the old
 // path (6.2).
 
-import type { Parties } from "@fluxvita/batolin-protocol/rules.ts";
+import { NO_PARTIES, type Parties } from "@fluxvita/batolin-protocol/rules.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 
 /** What looking a name up needs. */
@@ -52,5 +52,33 @@ export function partiesOf(o: Pick<PartyLookup, "lines">, line: string): Parties 
   const cached = o.lines.get(line);
   return {
     collaborators: (cached?.collaborators ?? []).map((c) => ({ user: c.user, prefix: c.prefix })),
+  };
+}
+
+/**
+ * What `ownerOf` says of a name this device does not know (6.2): a user of its own, never the
+ * owner and never another name's, so no grant and no `open` entry matches it. In a
+ * collaborator's view it allows nothing (not a collaborator listed); on the owner's device (a
+ * collaborator's name not pulled yet) it is a collaborator without a grant: seats only, no
+ * Threads, reaching nobody of another user. Not a stable user identifier, so it cannot be one.
+ */
+export function unknownUser(name: string): string {
+  return `\u0000unknown:${name}`;
+}
+
+/**
+ * The parties the rules code judges `line` by (4.15, 6.2; protocol Parties): none on a line not
+ * shared (the old path), else the collaborators as `sync.pull` gave them and whose each name is
+ * from the cache (`ownerOf`). A name this device does not know is nobody's it knows
+ * (unknownUser), never the owner's: the owner's keys give the most.
+ */
+export function partiesFor(o: PartyLookup, line: string): Parties {
+  if (!shared(o, line)) return NO_PARTIES;
+  return {
+    ...partiesOf(o, line),
+    ownerOf: (name) => {
+      const user = whose(o, line, name);
+      return user === undefined ? unknownUser(name) : user;
+    },
   };
 }

@@ -14,7 +14,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isCanonicalUlid } from "@fluxvita/batolin-protocol/names.ts";
-import { maySubscribeByRules, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
+import { maySubscribeByRules, NO_PARTIES, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
 import {
   isPattern,
   isSubject,
@@ -172,7 +172,12 @@ export class Queries {
     const line = caller.line;
     if (caller.kind === "seat") {
       // 4.15: the pattern itself first goes through the subscription check.
-      const verdict = maySubscribeByRules(this.rulesOf(line), caller.name, pattern);
+      const verdict = maySubscribeByRules(
+        this.rulesOf(line),
+        caller.name,
+        pattern,
+        this.o.rules.rules(line).parties ?? NO_PARTIES,
+      );
       if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     }
     let before: StoredMessage | undefined;
@@ -375,7 +380,8 @@ export class Queries {
     const view = this.o.rules.rules(caller.line);
     if (view.rules === null) return "none";
     // An unclaimed session has no seat: no `seats` entry matches the empty name.
-    if (!maySubscribeByRules(view.rules, self ?? "", subject).ok) return "none";
+    const parties = view.parties ?? NO_PARTIES;
+    if (!maySubscribeByRules(view.rules, self ?? "", subject, parties).ok) return "none";
     return self === null ? "envelope" : "full";
   }
 

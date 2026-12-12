@@ -917,10 +917,10 @@ describe("rules_version (5.10)", () => {
 });
 
 // Fails if a snapshot with another user's name (device null) or names carrying their user is
-// refused (6.2, 5.10), or they are not kept as given; or if rules at a version this device does
-// not act on (3, while hello says 1 and 2) are taken: they are not supported, the last good ones
-// stay (a collaborator's view read by the older meanings would give more).
-test("collaborators: names without their device; version 3 rules not taken", async (t) => {
+// refused (6.2, 5.10), or they are not kept as given; or if version 3 rules are not taken, or
+// rules at a version this device does not act on (4) are: they are not supported, the last good
+// ones stay.
+test("collaborators: names without their device; version 3 taken, 4 not", async (t) => {
   const r = rig(t);
   const mine = { ...nm("a-dev"), user: "corp:alice" };
   const theirs = {
@@ -946,6 +946,8 @@ test("collaborators: names without their device; version 3 rules not taken", asy
   const ops = r.cache.get("ops");
   assert.deepEqual(ops?.names, [mine, theirs]);
   assert.equal(ops?.rulesProblem, null);
+  // Version 3 (a collaborator's view here) is acted on; a newer one is not supported, the
+  // last good rules stay.
   const view = { version: 3, grants: [], open: [] };
   r.cloud.lines.set("ops", {
     version: 2,
@@ -953,12 +955,23 @@ test("collaborators: names without their device; version 3 rules not taken", asy
     names: [mine],
     subscriptions: [],
     ...parties,
-  });
+  } as never);
+  await r.sync.pull("ops");
+  const taken = r.cache.get("ops");
+  assert.equal(taken?.rulesProblem, null);
+  assert.deepEqual(JSON.parse(taken?.goodRulesText ?? "null"), view);
+  r.cloud.lines.set("ops", {
+    version: 3,
+    rules: { version: 4 },
+    names: [mine],
+    subscriptions: [],
+    ...parties,
+  } as never);
   await r.sync.pull("ops");
   const after = r.cache.get("ops");
-  assert.equal(after?.version, 2);
-  assert.match(after?.rulesProblem ?? "", /version 3 is not supported/);
-  assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), RULES);
+  assert.equal(after?.version, 3);
+  assert.match(after?.rulesProblem ?? "", /version 4 is not supported/);
+  assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), view);
 });
 
 // ---- whose the line is (5.10 view, owner, collaborators; 6.1, 6.2) ----

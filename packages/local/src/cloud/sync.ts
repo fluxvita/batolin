@@ -564,8 +564,7 @@ export class CloudSync {
     const checked = validateRules(rulesText, line, `cloud:${line}`);
     const error = checked.problems.find((p) => p.severity === "error");
     // A version this device does not act on (hello's rules_versions) is not supported, whatever
-    // the rules code could parse (4.15): version 3's grants, open and a collaborator's view need
-    // what is not here yet, and read by older meanings would give more.
+    // the rules code could parse (4.15): read by older meanings it would give more.
     const given = (first["rules"] as { version?: unknown } | null)?.version;
     const rulesProblem =
       typeof given === "number" && !DEVICE_RULES_VERSIONS.includes(given)
