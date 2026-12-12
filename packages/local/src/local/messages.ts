@@ -22,6 +22,7 @@ import {
   mayPublishByRules,
   maySubscribeByRules,
   NO_PARTIES,
+  nameMatches,
   openedCap,
   type Parties,
   partyOf,
@@ -211,13 +212,7 @@ export class Messages {
     // never unknown_name). A name this device holds, or declares, is not this step's.
     const seen = parseSubject(subject);
     const to = seen.ok && seen.value.kind === "seat" ? seen.value.seat : null;
-    const cloud = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
-    if (
-      to !== null &&
-      cloud?.shared?.(line) === true &&
-      !cloud.named(line, to) &&
-      !this.o.policy.isDeclared(line, to)
-    ) {
+    if (to !== null && this.unseen(line, to)) {
       const reason = `no seat ${to} on line ${line} that this sender may reach`;
       this.record({
         ts: new Date(this.now()).toISOString(),
@@ -479,6 +474,20 @@ export class Messages {
     if (typeof fallback !== "boolean") throw bad("fallback must be a boolean");
     const line = seat.line;
     const rules = this.rulesOf(line);
+    // 6.2: a seat's state is subscribed to by its name only within the names this user may see,
+    // whether the name exists yet or not (a subscription may come before the seat); outside
+    // them it answers as not there, the same either way.
+    const named = parseSubject(pattern);
+    if (
+      named.ok &&
+      named.value.kind === "sys_seat" &&
+      outOfView(rules, this.partiesOf(line), named.value.seat)
+    ) {
+      throw new ProtocolError(
+        "not_allowed",
+        `no seat ${named.value.seat} on line ${line} whose state this seat may follow`,
+      );
+    }
     const verdict = maySubscribeByRules(rules, seat.name, pattern, this.partiesOf(line));
     if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     this.sync(line);
@@ -775,6 +784,8 @@ export class Messages {
   sendSeatState(n: SeatStateNotice, to?: readonly string[]): void {
     const rules = this.o.rules.rules(n.line).rules;
     if (rules === null) return;
+    // 6.2: the state of a name this device does not see goes to no one here.
+    if (this.unseen(n.line, n.seat)) return;
     this.sync(n.line);
     const subject = `$sys.seat.${n.seat}`;
     const recipients = route(
@@ -1203,6 +1214,20 @@ export class Messages {
       : routeAcrossUsers(rules, subject, subscriptions, from, publisher, parties);
   }
 
+  /**
+   * Whether `name` on `line` is not seen by this device (6.2): on a line on the cloud shared with
+   * collaborators, a name neither in the cache, nor held, nor declared here. Such a name answers
+   * as not there.
+   */
+  private unseen(line: string, name: string): boolean {
+    const cloud = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
+    return (
+      cloud?.shared?.(line) === true &&
+      !cloud.named(line, name) &&
+      !this.o.policy.isDeclared(line, name)
+    );
+  }
+
   /** Whose the names on `line` are (6.2): none but on a line on the cloud with collaborators. */
   private partiesOf(line: string): Parties {
     return this.o.rules.rules(line).parties ?? NO_PARTIES;
@@ -1261,6 +1286,24 @@ function acrossUsers(
   const cap = openedCap(rules, parties, from, to);
   if (cap === null) return mode;
   return MODES.indexOf(cap) > MODES.indexOf(mode) ? cap : mode;
+}
+
+/**
+ * Whether `name` is outside the names a collaborator may see (6.2): on its device, neither in its
+ * own prefix nor matched by the other side of an `open` entry it is a side of. The owner sees
+ * every name; a line not shared is the old path. The control plane judges the same (#95).
+ */
+function outOfView(rules: Rules, parties: Parties, name: string): boolean {
+  if (rules.view !== "collaborator" || parties === NO_PARTIES) return false;
+  // A collaborator's device is given its own entry only (5.10 sync.pull).
+  const own = parties.collaborators[0];
+  if (own === undefined) return true;
+  if (name.startsWith(own.prefix)) return false;
+  return !rules.open.some(
+    (o) =>
+      (o.from.user === own.user && nameMatches(o.to.match, name)) ||
+      (o.to.user === own.user && nameMatches(o.from.match, name)),
+  );
 }
 
 /**
