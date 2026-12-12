@@ -21,8 +21,10 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { before, describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { EXIT } from "../../src/cli/command.ts";
+import { type CommandContext, EXIT, UsageError } from "../../src/cli/command.ts";
+import { hubAccept } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
+import { type Client, LocalUnavailable } from "../../src/client.ts";
 import {
   certificateFingerprint,
   readCloudFile,
@@ -452,5 +454,56 @@ describe("hub accept and the same user (5.11)", () => {
     assert.equal(code, EXIT.usage, err.join(""));
     assert.match(err.join(""), /--same-user/);
     assert.equal(existsSync(join(home, "batolin.sock")), false, "no local process started");
+  });
+});
+
+describe("hub accept's same-user check, before it connects", () => {
+  // Fails if hub accept, without --same-user and unable to tell whether a host account is
+  // attached (no local process answers), does anything past the check: a connection that may
+  // start the local process, a request (the confirmation, hub.accept). Run on a context made
+  // here, whose connection starts nothing.
+  it("refused before any connection that could start the local process", async (t) => {
+    if (!(await bindable("::1", PORT))) return t.skip("no ::1 here");
+    const r = await rig(t);
+    const home = targetHome(t, r);
+    const connects: unknown[] = [];
+    const requests: unknown[] = [];
+    const client = {
+      request: async (op: string) => {
+        requests.push(op);
+        return {};
+      },
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { [HOME_ENV]: home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async (o?: { autospawn?: boolean }) => {
+        connects.push(o ?? {});
+        // Asking whether a host account is attached: nothing runs, nothing is started.
+        if (o?.autospawn === false) throw new LocalUnavailable("not running");
+        return client;
+      },
+      emit: () => {},
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    await assert.rejects(
+      hubAccept.run(ctx, {
+        values: { listen: `[::1]:${PORT}` } as never,
+        positionals: [],
+      }),
+      (e: unknown) => e instanceof UsageError && /--same-user/.test(e.message),
+    );
+    assert.deepEqual(
+      connects,
+      [{ autospawn: false }],
+      "only asked, never a connection that starts it",
+    );
+    assert.deepEqual(requests, []);
   });
 });
