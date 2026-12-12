@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import { rulesShow } from "../src/cli/commands/rules.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { CloudHandler, Link, LinkParams } from "../src/cloud/cloud-link.ts";
 import { deviceKey } from "../src/device-key.ts";
@@ -40,7 +43,11 @@ const VIEW = {
     },
   ],
   // What concerns Bob: the owner's a-open may reach his b-dev, at most turn.
-  open: [{ from: { match: ["a-open"] }, to: { user: BOB, match: ["b-dev"] }, deliver: "turn" }],
+  open: [
+    { from: { match: ["a-open"] }, to: { user: BOB, match: ["b-dev"] }, deliver: "turn" },
+    // Bob's b-dev may reach the owner's a-target: its name is in what Bob may see.
+    { from: { user: BOB, match: ["b-dev"] }, to: { match: ["a-target"] } },
+  ],
 };
 
 /** Which device: a collaborator's (Bob), the owner's (Alice) with Bob listed, or a line alone. */
@@ -49,6 +56,8 @@ type Role = "collaborator" | "owner" | "alone";
 /** Alice's rules: Bob's b-two may reach her a-dev, at most passive (6.2 open). */
 const OWNER_RULES = {
   version: 3,
+  // Bob's grant, all of it left to its defaults.
+  grants: [{ user: BOB }],
   open: [
     {
       from: { user: BOB, match: ["b-two"] },
@@ -450,6 +459,118 @@ describe("a seat's state on a shared line", () => {
     assert.deepEqual(
       told().filter((x) => x.startsWith("$sys.seat.a-")),
       ["$sys.seat.a-open"],
+    );
+  });
+});
+
+describe("after #107's review", () => {
+  // Fails if the owner's device explains a name not in the cache (one about to be registered) as
+  // nobody's known (a grantless collaborator, the sentinel printed), rather than by whose prefix
+  // it is in: the owner's keys outside the collaborators', the collaborator's grant inside.
+  it("rules.explain on the owner's device: a name not pulled yet by its prefix", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    const mine = String(ok(await s.op.request("rules.explain", { seat: "a-newseat" }))["text"]);
+    assert.match(mine, /may publish to: seat\.\*, t\.>/);
+    const bobs = String(ok(await s.op.request("rules.explain", { seat: "b-newseat" }))["text"]);
+    assert.match(bobs, /may publish to: seat\.\*\n/);
+    assert.ok(!`${mine}${bobs}`.includes("\u0000"), "no sentinel shown");
+  });
+
+  // Fails if the owner's device lists a collaborator's unwritten grant keys as defaulted (that
+  // is only a collaborator's own view of its own grant).
+  it("rules.show on the owner's device: no grant defaults", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    const r = ok(await s.op.request("rules.show", { line: "ops" }));
+    const paths = (r["defaulted"] as { path: string }[]).map((d) => d.path);
+    assert.ok(!paths.some((p) => p.startsWith("/grants/")), paths.join());
+  });
+
+  // Fails if a seat declared here and not in the cache yet counts as not seen (its state may be
+  // subscribed to).
+  it("a declared seat is seen", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    ok(await dev.request("sub.add", { subject: "$sys.seat.b-decl" }));
+  });
+
+  // Fails if batolin rules show does not say what a grant's unwritten key means, whatever the
+  // grant's index (/grants/<n>/...).
+  it("batolin rules show: a grant's defaults explained", async () => {
+    const texts: string[] = [];
+    const ctx = {
+      env: {},
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: false,
+      connect: async () => ({
+        caller: { kind: "operator", line: "ops" },
+        request: async () => ({
+          line: "ops",
+          source: "view",
+          rules: { version: 3 },
+          defaulted: [{ path: "/grants/0/caps", written: false }],
+        }),
+        close: () => {},
+      }),
+      emit: (_r: unknown, text: () => string) => texts.push(text()),
+    } as unknown as CommandContext;
+    await rulesShow.run(ctx, { values: {}, positionals: ["ops"] });
+    assert.match(texts[0] ?? "", /\/grants\/0\/caps: caps is not set: no delivery cap/);
+  });
+});
+
+describe("$sys.seat subscriptions by the names a user may see (design's ruling)", () => {
+  // Fails if the owner's device may not subscribe to the state of a collaborator's name not
+  // pulled yet: the owner sees every name.
+  it("the owner: any name, pulled or not", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    const dev = await s.seat("a-dev");
+    ok(await dev.request("sub.add", { subject: "$sys.seat.b-new" }));
+    ok(await dev.request("sub.add", { subject: "$sys.seat.a-new" }));
+  });
+
+  // Fails if a collaborator may not subscribe to a name in its own prefix before it is
+  // registered, is not told its state once it is, or a name outside what it may see is answered
+  // differently whether it exists or not.
+  it("a collaborator: its prefix before registering; outside, the same refusal", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    ok(await dev.request("sub.add", { subject: "$sys.seat.b-later" }));
+    // The other side of an open entry Bob sends by.
+    ok(await dev.request("sub.add", { subject: "$sys.seat.a-target" }));
+    const cached = s.store.cloudLines.get("ops");
+    s.store.cloudLines.put({
+      line: "ops",
+      version: 2,
+      retention_days: 14,
+      rulesText: cached?.goodRulesText ?? "{}",
+      rulesProblem: null,
+      names: [
+        ...(cached?.names ?? []),
+        { kind: "seat", name: "b-later", device: null, holder: 1, user: BOB },
+      ],
+      // The control plane's table, now with the subscription made before the seat.
+      subscriptions: [
+        { seat: "b-dev", subject: "$sys.seat.b-later", fallback: false, static: false },
+      ],
+      view: "collaborator",
+      owner: ALICE,
+      collaborators: cached?.collaborators ?? [],
+    });
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    messages.sendSeatState({ line: "ops", seat: "b-later", state: "idle", launcher: null });
+    const told = s.store.messaging
+      .deliveriesIn("ops", ["queued"])
+      .filter((d) => d.seat === "b-dev" && d.subject === "$sys.seat.b-later");
+    assert.equal(told.length, 1);
+    const exists = await dev.request("sub.add", { subject: "$sys.seat.a-hidden" });
+    const nowhere = await dev.request("sub.add", { subject: "$sys.seat.a-nowhere" });
+    assert.equal(code(exists), "not_allowed");
+    assert.equal(
+      JSON.stringify(exists["error"]).replace("a-hidden", "X"),
+      JSON.stringify(nowhere["error"]).replace("a-nowhere", "X"),
     );
   });
 });

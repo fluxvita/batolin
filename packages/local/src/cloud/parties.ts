@@ -63,7 +63,14 @@ export function partiesOf(o: Pick<PartyLookup, "lines">, line: string): Parties 
  * Threads, reaching nobody of another user. Not a stable user identifier, so it cannot be one.
  */
 export function unknownUser(name: string): string {
-  return `\u0000unknown:${name}`;
+  return `${UNKNOWN}${name}`;
+}
+
+const UNKNOWN = "\u0000unknown:";
+
+/** Whether `user` is what unknownUser gives: a name this device does not know. */
+export function isUnknownUser(user: string | null): boolean {
+  return user?.startsWith(UNKNOWN) === true;
 }
 
 /**

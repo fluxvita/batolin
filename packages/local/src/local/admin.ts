@@ -4,14 +4,15 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
+  byPrefix,
   explain,
   NO_PARTIES,
   type Problem,
   partyOf,
-  rulesFor,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
+import { isUnknownUser } from "../cloud/parties.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
@@ -217,8 +218,21 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
         }
         // 6.2: on a shared line a name is explained by the rules that judge it (a collaborator's
         // by their grant); a collaborator's device explains its own user's names only.
-        const parties = rules().partiesOf(line);
-        if (parties === NO_PARTIES) return { text: explain(view.rules, line, seat) };
+        const known = rules().partiesOf(line);
+        if (known === NO_PARTIES) return { text: explain(view.rules, line, seat) };
+        // The owner's device has every collaborator and prefix: a name not in the cache yet (one
+        // about to be registered, the usual question) is explained by whose prefix it is in, the
+        // owner's otherwise; never as nobody's known (6.2).
+        const parties =
+          view.rules.view === "collaborator"
+            ? known
+            : {
+                ...known,
+                ownerOf: (name: string) => {
+                  const u = partyOf(name, known);
+                  return isUnknownUser(u) ? byPrefix(known.collaborators)(name) : u;
+                },
+              };
         const user = partyOf(seat, parties);
         if (
           view.rules.view === "collaborator" &&

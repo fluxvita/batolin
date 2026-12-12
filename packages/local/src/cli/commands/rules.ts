@@ -185,7 +185,8 @@ const ABSENT_MEANS: Record<string, string> = {
   "/devices": "devices is not set: no name is bound to a device",
   // A collaborator's own grant (4.15 `grants`), in a view.
   "/grants/*/publish": "publish is not set: your seats may publish to seat.* only, no Threads",
-  "/grants/*/subscribe": "subscribe is not set: your seats may subscribe to t.> and $sys.seat.*",
+  "/grants/*/subscribe":
+    "subscribe is not set: your seats may subscribe to t.>, and to the state of the seats you see",
   "/grants/*/caps": "caps is not set: no delivery cap beyond the line's",
   "/grants/*/limits": "limits is not set: the line's limits apply",
   "/grants/*/sources": "sources is not set: you have no source that may publish",

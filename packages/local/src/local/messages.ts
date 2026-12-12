@@ -22,6 +22,7 @@ import {
   mayPublishByRules,
   maySubscribeByRules,
   NO_PARTIES,
+  nameMatches,
   openedCap,
   type Parties,
   partyOf,
@@ -472,16 +473,21 @@ export class Messages {
     const fallback = p["fallback"] ?? false;
     if (typeof fallback !== "boolean") throw bad("fallback must be a boolean");
     const line = seat.line;
-    // 6.2: a seat's state is subscribed to by its name only where the name is seen; one not seen
-    // answers as not there (not_allowed, as publishing to it does).
+    const rules = this.rulesOf(line);
+    // 6.2: a seat's state is subscribed to by its name only within the names this user may see,
+    // whether the name exists yet or not (a subscription may come before the seat); outside
+    // them it answers as not there, the same either way.
     const named = parseSubject(pattern);
-    if (named.ok && named.value.kind === "sys_seat" && this.unseen(line, named.value.seat)) {
+    if (
+      named.ok &&
+      named.value.kind === "sys_seat" &&
+      outOfView(rules, this.partiesOf(line), named.value.seat)
+    ) {
       throw new ProtocolError(
         "not_allowed",
         `no seat ${named.value.seat} on line ${line} whose state this seat may follow`,
       );
     }
-    const rules = this.rulesOf(line);
     const verdict = maySubscribeByRules(rules, seat.name, pattern, this.partiesOf(line));
     if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     this.sync(line);
@@ -1280,6 +1286,24 @@ function acrossUsers(
   const cap = openedCap(rules, parties, from, to);
   if (cap === null) return mode;
   return MODES.indexOf(cap) > MODES.indexOf(mode) ? cap : mode;
+}
+
+/**
+ * Whether `name` is outside the names a collaborator may see (6.2): on its device, neither in its
+ * own prefix nor matched by the other side of an `open` entry it is a side of. The owner sees
+ * every name; a line not shared is the old path. The control plane judges the same (#95).
+ */
+function outOfView(rules: Rules, parties: Parties, name: string): boolean {
+  if (rules.view !== "collaborator" || parties === NO_PARTIES) return false;
+  // A collaborator's device is given its own entry only (5.10 sync.pull).
+  const own = parties.collaborators[0];
+  if (own === undefined) return true;
+  if (name.startsWith(own.prefix)) return false;
+  return !rules.open.some(
+    (o) =>
+      (o.from.user === own.user && nameMatches(o.to.match, name)) ||
+      (o.to.user === own.user && nameMatches(o.from.match, name)),
+  );
 }
 
 /**
