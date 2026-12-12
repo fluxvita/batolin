@@ -15,7 +15,7 @@
 // once, without the lines a fixed group adds by itself (a package bumped only for its dependency,
 // "No changes in this release."), and without the commit hash the changelog puts first.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PUBLISHED } from "./release-check.ts";
@@ -94,20 +94,31 @@ function textOf(entry: string): string {
     .join("\n");
 }
 
+/** Abbreviations whose period ends no sentence. */
+const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "cf"]);
+
 /**
  * The first sentence of a text's first paragraph: up to the first `.`, `!` or `?` followed by
- * white space or the end, outside code spans (`config.json.bak`, `e.g.` inside backticks do not
- * end it); the whole paragraph when it has no such end. Lines are joined with a space.
+ * white space or the end, outside code spans (`config.json.bak` in backticks does not end it) and
+ * parentheses, and not ending a common abbreviation (`e.g.`, `i.e.`, `etc.`, `vs.`, `cf.`); the
+ * whole paragraph when it has no such end. Lines are joined with a space.
  */
 export function firstSentence(text: string): string {
   const paragraph = (text.split(/\n\s*\n/)[0] ?? "").split("\n").join(" ").trim();
   let inCode = false;
+  let depth = 0;
   for (let i = 0; i < paragraph.length; i++) {
     const c = paragraph[i] as string;
     if (c === "`") inCode = !inCode;
-    else if (!inCode && (c === "." || c === "!" || c === "?")) {
+    if (inCode || c === "`") continue;
+    if (c === "(") depth++;
+    else if (c === ")" && depth > 0) depth--;
+    else if (depth === 0 && (c === "." || c === "!" || c === "?")) {
       const next = paragraph[i + 1];
-      if (next === undefined || next === " ") return paragraph.slice(0, i + 1);
+      if (next !== undefined && next !== " ") continue;
+      const word = /(?:^|\s)(\S+)$/.exec(paragraph.slice(0, i))?.[1]?.toLowerCase() ?? "";
+      if (c === "." && ABBREVIATIONS.has(word)) continue;
+      return paragraph.slice(0, i + 1);
     }
   }
   return paragraph;
@@ -118,14 +129,42 @@ export function isGroundwork(entry: string): boolean {
   return textOf(entry).startsWith(GROUNDWORK);
 }
 
-/** One line of "What's new" or "Groundwork for later versions" for an entry. */
+/**
+ * One line of "What's new" or "Groundwork for later versions" for an entry. A summary starting
+ * with a character Markdown would take for a heading, a list or a quote there is escaped. Throws
+ * when there is no summary (an empty changeset, or `Groundwork:` and nothing after it).
+ */
 export function summaryLine(entry: string): string {
   let text = textOf(entry);
   if (text.startsWith(GROUNDWORK)) {
     text = text.slice(GROUNDWORK.length).trimStart();
     text = text.charAt(0).toUpperCase() + text.slice(1);
   }
-  return `- ${firstSentence(text)}`;
+  const sentence = firstSentence(text);
+  if (sentence === "") throw new Error(`a changeset with no summary: ${JSON.stringify(entry)}`);
+  return `- ${/^[#>*+-]/.test(sentence) ? "\\" : ""}${sentence}`;
+}
+
+/** A changeset's full text, safe inside the fold: a `</details>` in it does not close it. */
+function folded(entry: string): string {
+  return entry.replace(/<\/details/gi, "&lt;/details");
+}
+
+/**
+ * The pending changesets' texts (`.changeset/*.md` but README.md, without their front matter),
+ * as entries: what the next version's page will list.
+ */
+export function pendingEntries(root: string): string[] {
+  const dir = join(root, ".changeset");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".md") && f !== "README.md")
+    .sort()
+    .map((f) => {
+      const text = readFileSync(join(dir, f), "utf8").replace(/\r\n/g, "\n");
+      const body = text.startsWith("---\n") ? text.split("---\n").slice(2).join("---\n") : text;
+      return `- ${body.trim().split("\n").join("\n  ")}`;
+    });
 }
 
 /** The release manager's part: the introduction, and the sections from "Upgrading from" on. */
@@ -183,7 +222,9 @@ export function page(version: string, w: Written, all: readonly string[]): strin
     parts.push(`## Groundwork for later versions\n\n${groundwork.map(summaryLine).join("\n")}`);
   }
   if (all.length > 0) {
-    parts.push(`<details>\n<summary>All changes</summary>\n\n${all.join("\n\n")}\n\n</details>`);
+    parts.push(
+      `<details>\n<summary>All changes</summary>\n\n${all.map(folded).join("\n\n")}\n\n</details>`,
+    );
   }
   return `${parts.join("\n\n")}\n`;
 }
@@ -210,13 +251,14 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
         );
       }
       const w = written(readFileSync(file, "utf8"), file);
-      if (!check) {
-        const changelogs = Object.keys(PUBLISHED)
-          .map((dir) => join(root, dir, "CHANGELOG.md"))
-          .filter((p) => existsSync(p))
-          .map((p) => readFileSync(p, "utf8"));
-        process.stdout.write(page(version, w, entries(changelogs, version)));
-      }
+      const changelogs = Object.keys(PUBLISHED)
+        .map((dir) => join(root, dir, "CHANGELOG.md"))
+        .filter((p) => existsSync(p))
+        .map((p) => readFileSync(p, "utf8"));
+      const all = entries(changelogs, version);
+      // Every summary there is, the version's and the changesets still pending: none empty.
+      for (const e of [...all, ...pendingEntries(root)]) summaryLine(e);
+      if (!check) process.stdout.write(page(version, w, all));
     } catch (err) {
       process.stderr.write(`release-notes: ${(err as Error).message}\n`);
       process.exitCode = 1;

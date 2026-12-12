@@ -118,6 +118,13 @@ test("firstSentence", () => {
   assert.equal(firstSentence("Asks? Yes."), "Asks?");
   assert.equal(firstSentence("No end at all"), "No end at all");
   assert.equal(firstSentence("One paragraph\n\nAnother. Here."), "One paragraph");
+  assert.equal(firstSentence("Adds support for e.g. rules. More."), "Adds support for e.g. rules.");
+  assert.equal(
+    firstSentence("Rules, i.e. limits, etc. apply. More."),
+    "Rules, i.e. limits, etc. apply.",
+  );
+  assert.equal(firstSentence("See (see below. ok) here. More."), "See (see below. ok) here.");
+  assert.equal(firstSentence("Unbalanced) close. More."), "Unbalanced) close.");
 });
 
 // Fails if a groundwork entry is not told apart, is told apart by `Groundwork` further on, or
@@ -134,6 +141,25 @@ test("groundwork: by the summary's start, the prefix taken off", () => {
     "- `btl ui` opens the interface.",
   );
   assert.equal(summaryLine("- Two\n  lines. More."), "- Two lines.");
+});
+
+// Fails if a summary Markdown would read as a heading, a list or a quote is not escaped, or a
+// changeset with no summary (empty, or `Groundwork:` alone) gives an empty line instead of an
+// error.
+test("summaryLine: escaped, never empty", () => {
+  assert.equal(summaryLine("- # Not a heading. More."), "- \\# Not a heading.");
+  assert.equal(summaryLine("- - not nested. More."), "- \\- not nested.");
+  assert.equal(summaryLine("- > not quoted."), "- \\> not quoted.");
+  assert.throws(() => summaryLine("- Groundwork:"), /no summary/);
+  assert.throws(() => summaryLine("- "), /no summary/);
+});
+
+// Fails if a changeset's text with `</details>` in it closes the fold early.
+test("page: a </details> in a changeset stays inside the fold", () => {
+  const text = page("0.2.0", written(WRITTEN, "f"), ["- Shows `</details>` safely. More."]);
+  const fold = text.slice(text.indexOf("<details>"));
+  assert.equal(fold.match(/<\/details>/g)?.length, 1, "only the fold's own end");
+  assert.match(fold, /&lt;\/details>/);
 });
 
 // Fails if the release manager's file is taken without an introduction, without "Upgrading
@@ -252,6 +278,19 @@ test("the command: the release manager's file required, --check before publishin
   assert.equal(made.code, 0, made.stderr);
   assert.match(made.stdout, /^A release of batolin 0\.2/);
   assert.match(made.stdout, /## What's new\n\n- A first change\.\n- Another change\.\n/);
+  const empty = run(["--check", "0.2.0"], {
+    ...files,
+    ".changeset/README.md": "# Changesets\n",
+    ".changeset/empty.md": '---\n"@fluxvita/batolin": patch\n---\n\nGroundwork:\n',
+  });
+  assert.equal(empty.code, 1, "a pending changeset with no summary");
+  assert.match(empty.stderr, /no summary/);
+  const pending = run(["--check", "0.2.0"], {
+    ...files,
+    ".changeset/README.md": "# Changesets\n",
+    ".changeset/fine.md": '---\n"@fluxvita/batolin": patch\n---\n\nA summary. More.\n',
+  });
+  assert.equal(pending.code, 0, pending.stderr);
   assert.equal(run([], files).code, 2);
   assert.equal(run(["--check"], files).code, 2);
 });
