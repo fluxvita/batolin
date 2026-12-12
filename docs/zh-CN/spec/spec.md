@@ -566,7 +566,7 @@ stateDiagram-v2
 
 依赖未公开接口的适配器（Claude Code 收件 socket 的行格式不在文档里）按实测过的宿主版本启用这些能力；不在表里的能力按 4.6 第 4 项降级。启动时能从外面观察到的部分（例如收件 socket 是否存在、能否写入）照样探测，失败时退回另一种形状。
 
-先做 Claude Code 和 dsh。适配器的能力声明定稿前，对 Codex 的入口做一次最小实测。
+第一版的宿主是 Claude Code、Codex、Antigravity 和 dsh（范围和先后见 `process/v1-scope.md`）。适配器的能力声明用这四种宿主检验；Codex、Antigravity 的入口以各自的实测记录为准，实测记录出来之前，能力声明不定稿。
 
 ### 4.12 运行记录与查询
 
