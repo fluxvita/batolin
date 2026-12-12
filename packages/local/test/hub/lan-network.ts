@@ -1,0 +1,215 @@
+// Several computers of a LAN network on one machine, for tests (#188): each a temporary data
+// directory (a Sandbox, its own BATOLIN_HOME) with a complete local process started in this
+// process (the real cloud link, its certificate pinned), used as a person uses it: the command
+// line (main(), as a terminal runs it) and the local protocol (an operator's connection). Its
+// process tree check says operator (this process, not a session's). `hub start` starts the hub
+// as its real process, in the computer's own data directory.
+//
+// One machine stands in for several: a hub handed over needs a LAN address other than 127.0.0.1,
+// a loopback one (newHubPlace) that only the address check given in-process (LOOPBACK_TOO, the
+// default here) takes.
+
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import type { TestContext } from "node:test";
+import type { CommandContext } from "../../src/cli/command.ts";
+import { deviceApproveCommand } from "../../src/cli/commands/device-approve.ts";
+import { COMMANDS, main } from "../../src/cli/main.ts";
+import type { Client } from "../../src/client.ts";
+import { type CloudFile, readCloudFile } from "../../src/cloud/cloud-file.ts";
+import { hubDir, runningHub, stopHub } from "../../src/hub/lan/control.ts";
+import type { AddressCheck } from "../../src/hub/lan/moved.ts";
+import { processAlive } from "../../src/local/lock.ts";
+import { localParts } from "../../src/local/process.ts";
+import { ProcessSnapshots } from "../../src/local/proctree.ts";
+import { connect, identity, inProcessWithStore, Sandbox } from "../helpers.ts";
+import { LOOPBACK_TOO } from "./lan-rig.ts";
+
+/** The passphrase every computer's confirm key is under, in these tests. */
+export const PASS = "correct horse battery staple";
+
+/** Waits until `f` holds or `ms` pass; whether it holds. */
+export async function until(f: () => boolean, ms = 20_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  return f();
+}
+
+/** Whether `address`:`port` can be listened on here now. */
+export async function bindable(address: string, port: number): Promise<boolean> {
+  const s = createServer();
+  const ok = await new Promise<boolean>((res) => {
+    s.once("error", () => res(false));
+    s.listen(port, address, () => res(true));
+  });
+  if (ok) await new Promise((res) => s.close(res));
+  return ok;
+}
+
+/** A LAN address and a port for a new hub, both free here (the hub also takes 127.0.0.1). */
+export async function newHubPlace(): Promise<{ address: string; port: number }> {
+  for (let i = 0; i < 20; i++) {
+    const s = createServer();
+    await new Promise<void>((res) => s.listen(0, "127.0.0.1", () => res()));
+    const port = (s.address() as { port: number }).port;
+    await new Promise((res) => s.close(res));
+    for (const address of ["::1", "127.0.0.2"]) {
+      if (await bindable(address, port)) return { address, port };
+    }
+  }
+  throw new Error("no loopback address other than 127.0.0.1 to stand in for a LAN address");
+}
+
+/** What a command run as a terminal runs it came to. */
+export interface Ran {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface Computer {
+  name: string;
+  sb: Sandbox;
+  home: string;
+  /** A file holding PASS, only the owner's: --passphrase-file's. */
+  passFile: string;
+  /**
+   * The command line as a terminal runs it (main(), BATOLIN_HOME this computer's); `onLine`
+   * gets its standard output line by line as it comes; `signal` stands for Ctrl-C.
+   */
+  cli(argv: string[], o?: { onLine?: (line: string) => void; signal?: AbortSignal }): Promise<Ran>;
+  /** An operator's connection to this computer's local process (closed after the test). */
+  operator(): Promise<Client>;
+  /** A local protocol request as an operator: its result. */
+  request(op: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** The local process's cloud state (local.status's cloud.state). */
+  cloudState(): string;
+  /** Waits until its local process is connected to its hub; whether it is. */
+  connected(ms?: number): Promise<boolean>;
+  /** cloud.json, or null. */
+  cloudFile(): CloudFile | null;
+  /**
+   * `batolin device approve <userCode>` on this computer, the person answering yes and typing
+   * PASS (device approve is used in a terminal only: these two are its terminal).
+   */
+  approve(userCode: string): Promise<Record<string, unknown>>;
+}
+
+/** A directory of the test's own, removed after it. */
+function tempDir(t: TestContext, prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  chmodSync(dir, 0o700);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A computer: its data directory, its local process started. */
+export async function computer(
+  t: TestContext,
+  name: string,
+  o: { addressCheck?: AddressCheck } = {},
+): Promise<Computer> {
+  // The hub this computer starts (hub start, hub accept), stopped after the test by its pid:
+  // registered before the sandbox, whose own cleanup removes the data directory the hub's pid
+  // is read from (after hooks run in the order they are registered).
+  let homeOf: string | null = null;
+  t.after(async () => {
+    if (homeOf === null) return;
+    const dir = hubDir(homeOf);
+    const pid = await runningHub(dir);
+    if (pid === null) return;
+    if (processAlive(pid)) await stopHub(dir);
+    if (processAlive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const sb = new Sandbox(t);
+  homeOf = sb.home;
+  const passFile = join(tempDir(t, "bl-pass-"), "pass");
+  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}, undefined, undefined, o.addressCheck ?? LOOPBACK_TOO),
+    // This process, not a session's: an operator (4.2).
+    snapshots: new ProcessSnapshots({
+      read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+    }),
+    envReader: async () => null,
+  }));
+  await local.start(identity(sb.home));
+  const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" };
+  const clients: Client[] = [];
+  t.after(() => {
+    for (const c of clients) c.close();
+  });
+  const operator = async () => {
+    const c = await connect(sb.home, { client: { kind: "cli", version: "0.0.0-test" } });
+    clients.push(c);
+    return c;
+  };
+  let shared: Client | null = null;
+  const self: Computer = {
+    name,
+    sb,
+    home: sb.home,
+    passFile,
+    async cli(argv, opts = {}) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      let partial = "";
+      stdout.on("data", (d: Buffer) => {
+        out.push(d.toString());
+        partial += d.toString();
+        for (let i = partial.indexOf("\n"); i >= 0; i = partial.indexOf("\n")) {
+          opts.onLine?.(partial.slice(0, i));
+          partial = partial.slice(i + 1);
+        }
+      });
+      stderr.on("data", (d: Buffer) => err.push(d.toString()));
+      const code = await main(
+        argv,
+        {
+          env,
+          stdin: Readable.from([]),
+          stdout,
+          stderr,
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+        },
+        COMMANDS,
+      );
+      return { code, stdout: out.join(""), stderr: err.join("") };
+    },
+    operator,
+    async request(op, params = {}) {
+      shared ??= await operator();
+      return shared.request(op, params);
+    },
+    cloudState: () => local.cloud?.status().state ?? "none",
+    connected: (ms = 20_000) => until(() => local.cloud?.status().state === "connected", ms),
+    cloudFile: () => {
+      const f = readCloudFile(sb.home);
+      return f.kind === "present" ? f.file : null;
+    },
+    async approve(userCode) {
+      const results: unknown[] = [];
+      const ctx = {
+        env,
+        stdin: Readable.from([]),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        signal: new AbortController().signal,
+        json: true,
+        inHostSession: async () => false,
+        connect: operator,
+        emit: (r: unknown) => results.push(r),
+        readStdin: async () => "",
+      } as unknown as CommandContext;
+      const command = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+      await command.run(ctx, { values: {} as never, positionals: [userCode] });
+      return results[0] as Record<string, unknown>;
+    },
+  };
+  return self;
+}
