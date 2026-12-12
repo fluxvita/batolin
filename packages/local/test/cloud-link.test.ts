@@ -24,6 +24,7 @@ import {
 import {
   CHECK_MS,
   CloudLink,
+  type CloudLinkOptions,
   dispatchEvent,
   dispatchHello,
   dispatchState,
@@ -200,7 +201,7 @@ class FakeLink implements Link {
   }
 }
 
-function rig(t: TestContext) {
+function rig(t: TestContext, extra: Partial<CloudLinkOptions> = {}) {
   const sb = new Sandbox(t);
   const c = clock();
   const links: FakeLink[] = [];
@@ -218,6 +219,7 @@ function rig(t: TestContext) {
       links.push(l);
       return l;
     },
+    ...extra,
   });
   t.after(() => link.stop());
   const key = () => deviceKey(sb.home);
@@ -499,6 +501,69 @@ describe("the cloud link", () => {
     assert.equal(r.links.length, 2, "a new link, with the new pin");
     assert.equal(first.stopped, 1);
     assert.equal((r.links[1] as FakeLink).p.file.fingerprint, content.fingerprint);
+  });
+
+  // Fails if two hub.moved on the one link, in one turn of the event loop (before it is read
+  // anew), are both followed: epoch 3 then 2 would leave cloud.json at epoch 2, back. The first
+  // is followed; the second, on the link being left, is not; cloud.json stays at 3.
+  it("hub.moved twice in one turn: the first followed, never back", async (t) => {
+    const m = movedRig(t);
+    m.first.push({
+      event: "hub.moved",
+      moved: signMoved(m.old.keyPem, { ...m.content, epoch: 3 }),
+    });
+    m.first.push({
+      event: "hub.moved",
+      moved: signMoved(m.old.keyPem, { ...m.content, epoch: 2 }),
+    });
+    await new Promise((res) => setImmediate(res));
+    const f = readCloudFile(m.r.sb.home);
+    assert.equal(f.kind === "present" ? f.file.epoch : null, 3);
+    assert.match(m.r.logs.join("\n"), /followed on this link already/);
+    assert.equal(m.r.links.length, 2);
+  });
+
+  // Fails if cloud.json is taken back to an earlier epoch when it says a later one already
+  // (another process followed a later hub.moved): what is on disk is compared, not what this
+  // link was made with.
+  it("hub.moved earlier than cloud.json on disk: not followed", async (t) => {
+    const m = movedRig(t);
+    const on = readCloudFile(m.r.sb.home);
+    assert.ok(on.kind === "present");
+    writeCloudFile(m.r.sb.home, { ...on.file, epoch: 5 });
+    m.first.push({ event: "hub.moved", moved: signMoved(m.old.keyPem, m.content) });
+    await new Promise((res) => setImmediate(res));
+    const f = readCloudFile(m.r.sb.home);
+    assert.equal(f.kind === "present" ? f.file.epoch : null, 5);
+    assert.match(m.r.logs.join("\n"), /epoch is not earlier/);
+  });
+
+  // Fails if the hand-over's target is pointed at its new hub's LAN address instead of the origin
+  // its own hook gives (127.0.0.1), or the hook is asked of a hub.moved not checked, or one it
+  // does not claim (null) is not followed to its address as any device's.
+  it("hub.moved claimed as this device's own hub: its origin", async (t) => {
+    const asked: unknown[] = [];
+    const mine = movedRig(t, {
+      ownMoved: (_m, c) => {
+        asked.push(c.epoch);
+        return "https://127.0.0.1:7443";
+      },
+    });
+    const other = makeCertificate("someone-else");
+    mine.first.push({ event: "hub.moved", moved: signMoved(other.keyPem, mine.content) });
+    mine.first.push({ event: "hub.moved", moved: signMoved(mine.old.keyPem, mine.content) });
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(asked, [2], "asked only of the checked one");
+    const f = readCloudFile(mine.r.sb.home);
+    assert.equal(f.kind === "present" ? f.file.origin : null, "https://127.0.0.1:7443");
+    const notMine = movedRig(t, { ownMoved: () => null });
+    notMine.first.push({
+      event: "hub.moved",
+      moved: signMoved(notMine.old.keyPem, notMine.content),
+    });
+    await new Promise((res) => setImmediate(res));
+    const g = readCloudFile(notMine.r.sb.home);
+    assert.equal(g.kind === "present" ? g.file.origin : null, notMine.content.address);
   });
 
   // Fails if a hub.moved is followed on a public deployment's link (nothing pinned to check it by).
@@ -1062,3 +1127,30 @@ describe("openStream: a stream's events to it alone, in order", () => {
     assert.deepEqual(s.ends, [], "never opened: never ended");
   });
 });
+
+/** A started link pinned to an old LAN hub; a hub.moved to epoch 2 it signed, to push. */
+function movedRig(t: TestContext, extra: Partial<CloudLinkOptions> = {}) {
+  const old = makeCertificate("old-hub");
+  const r = rig(t, extra);
+  r.join({
+    mode: "lan",
+    certificate: old.der.toString("base64url"),
+    fingerprint: certificateFingerprint(old.der),
+    network_id: Buffer.alloc(16, 7).toString("base64url"),
+    epoch: 1,
+  });
+  r.link.start();
+  const at = Math.floor(r.c.now() / 1000);
+  const neu = makeCertificate("new-hub");
+  const content = {
+    v: 1 as const,
+    network_id: Buffer.alloc(16, 7).toString("base64url"),
+    epoch: 2,
+    address: "https://192.0.2.9:7443",
+    fingerprint: certificateFingerprint(neu.der),
+    certificate: neu.der.toString("base64url"),
+    at,
+    exp: at + 3600,
+  };
+  return { r, old, content, first: r.links[0] as FakeLink };
+}

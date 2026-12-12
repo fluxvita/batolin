@@ -19,7 +19,7 @@ import {
   type DeviceKeyState,
   readDeviceKey,
 } from "../device-key.ts";
-import { checkMoved } from "../hub/lan/moved.ts";
+import { checkMoved, type MovedContent } from "../hub/lan/moved.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
@@ -138,6 +138,12 @@ export interface CloudLinkOptions {
   onConnectedLook?: () => void;
   /** The relay queue position made durable for this device (hello's `queue`, 5.10). */
   queue?: (deviceId: string) => { id: string; seq: number } | null;
+  /**
+   * A checked hub.moved this device takes as the new hub's own (the target of the hand-over,
+   * 5.11): the origin it reaches its own hub at instead of the address; null when not its own.
+   * Asked before cloud.json is written.
+   */
+  ownMoved?: (moved: unknown, content: MovedContent) => string | null;
 }
 
 /**
@@ -281,6 +287,11 @@ export class CloudLink {
   private identity: string | undefined = undefined;
   /** Without a connection: whether cloud.json was missing, or it (or the key) unusable. */
   private lastRead: "absent" | "unusable" = "absent";
+  /**
+   * The link a hub.moved was followed on, until it is read anew: a second one on it (the same
+   * turn of the event loop, before the reading) is not followed, whatever its epoch.
+   */
+  private followedOn: { file: CloudFile; link: Link } | null = null;
   /** cloud.json's contents when it is read but cannot be used (the key), else null. */
   private unusableFile: CloudFile | null = null;
   private lastLook = 0;
@@ -524,6 +535,10 @@ export class CloudLink {
   }
 
   private followMoved(moved: unknown): void {
+    if (this.current !== null && this.followedOn === this.current) {
+      this.o.log("cloud: hub.moved not followed: one was followed on this link already");
+      return;
+    }
     const file = this.current?.file;
     if (file === undefined || file.mode !== "lan" || file.certificate === undefined) {
       this.o.log("cloud: a hub.moved from a hub not pinned in lan mode: not followed");
@@ -542,10 +557,24 @@ export class CloudLink {
       this.o.log(`cloud: hub.moved not followed: ${checked}`);
       return;
     }
+    // The target of the hand-over reaches its own new hub here, not at its LAN address.
+    let origin = checked.address;
     try {
+      origin = this.o.ownMoved?.(moved, checked) ?? checked.address;
+    } catch (err) {
+      this.o.log(`cloud: hub.moved not followed: ${String(err)}`);
+      return;
+    }
+    try {
+      // What is on disk could be later already (another process followed one): never back.
+      const disk = (this.o.readFile ?? readCloudFile)(this.o.home);
+      if (disk.kind === "present" && (disk.file.epoch ?? 0) >= checked.epoch) {
+        this.o.log("cloud: hub.moved not followed: cloud.json's epoch is not earlier");
+        return;
+      }
       writeCloudFile(this.o.home, {
         ...file,
-        origin: checked.address,
+        origin,
         certificate: checked.certificate,
         fingerprint: checked.fingerprint,
         epoch: checked.epoch,
@@ -554,7 +583,8 @@ export class CloudLink {
       this.o.log(`cloud: hub.moved not followed: cloud.json not written: ${String(err)}`);
       return;
     }
-    this.o.log(`cloud: the hub moved to ${checked.address} (epoch ${checked.epoch}): following`);
+    this.followedOn = this.current;
+    this.o.log(`cloud: the hub moved to ${origin} (epoch ${checked.epoch}): following`);
     // After this event's dispatch (the link it came on is stopped by the reading).
     setImmediate(() => this.read(true));
   }
