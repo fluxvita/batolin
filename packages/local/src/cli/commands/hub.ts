@@ -33,6 +33,7 @@ import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
+import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { decideOnHub } from "./confirm.ts";
 
@@ -92,6 +93,9 @@ export const hubStatusCommand: Command = {
         `administrator: ${s.admin ?? "none yet"}`,
         `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
+        ...(s.handover === null
+          ? []
+          : [`hand-over to this machine: ${s.handover.proposal_id}, ${s.handover.stage}`]),
         `log: ${s.log}`,
       ].join("\n"),
     );
@@ -492,8 +496,12 @@ export const hubAccept: Command = {
         "the new hub needs an address other devices reach and a port (not 0): --listen <address>[:<port>]",
       );
     }
-    const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
-    if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+    // Past the commit, the new hub's port is its own already: not probed (5.11).
+    const left = readAcceptRecord(dir);
+    if (left === null || left.stage === "initialized") {
+      const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
+      if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+    }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
       (await client.request(
@@ -501,11 +509,16 @@ export const hubAccept: Command = {
         { operation: op, params },
         { signal: ctx.signal },
       )) as Record<string, unknown>;
-    // A hand-over under way here already (its answer lost, say): its proposal, without confirming
-    // again.
-    const under = readAcceptRecord(dir);
+    // Checked by the local process before anything is confirmed (the old hub freezes then): a
+    // hub here already, a hand-over running or under way for another proposal, refused. One
+    // under way for this proposal (its answer lost, say) goes on without confirming again.
+    const { under_way: under } = (await client.request(
+      "hub.accept",
+      { check: true, ...(given === undefined ? {} : { proposal_id: given }) },
+      { signal: ctx.signal },
+    )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
-    if (under === null || (given !== undefined && given !== under.proposal_id)) {
+    if (under === null) {
       id ??= await handoverToMe(control, me);
       if (id === undefined) {
         ctx.emit({ proposals: [] }, () => "no hand-over of the hub to this device to accept");
@@ -528,15 +541,29 @@ export const hubAccept: Command = {
       });
       if (decided === null) return EXIT.ok;
       if (decided["state"] !== "confirmed") {
-        ctx.emit(decided, () => `the hand-over is ${String(decided["state"])}: not taken over`);
+        ctx.emit(
+          decided,
+          () => `the hand-over is ${visible(String(decided["state"]))}: not taken over`,
+        );
         return EXIT.error;
       }
     }
-    const r = (await client.request(
-      "hub.accept",
-      { proposal_id: id, listen: where.listen, port: where.port },
-      { signal: ctx.signal },
-    )) as { address: string; fingerprint: string; epoch: number; pid: number };
+    let r: { address: string; fingerprint: string; epoch: number; pid: number };
+    try {
+      r = (await client.request(
+        "hub.accept",
+        { proposal_id: id, listen: where.listen, port: where.port },
+        { signal: ctx.signal },
+      )) as typeof r;
+    } catch (err) {
+      // Interrupted here: the local process is not, and goes on with it.
+      if (ctx.signal.aborted) {
+        ctx.stderr.write(
+          "batolin: the local process goes on with the hand-over; batolin hub status shows where it stands\n",
+        );
+      }
+      throw err;
+    }
     ctx.emit({ state: "accepted", ...r }, () =>
       [
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,

@@ -6,7 +6,7 @@
 // process's connection to the old hub stood in by a HubPort over the rig's channel.
 
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -25,7 +25,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CommandContext, EXIT, UsageError } from "../../src/cli/command.ts";
 import { hubAccept, hubAcceptHooks } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
-import { type Client, LocalUnavailable } from "../../src/client.ts";
+import { type Client, LocalUnavailable, RequestError } from "../../src/client.ts";
 import {
   certificateFingerprint,
   readCloudFile,
@@ -37,12 +37,14 @@ import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV, prepareHome } from "../../src/home.ts";
 import { readAcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
 import { makeCertificate } from "../../src/hub/lan/certificate.ts";
-import { hubDir } from "../../src/hub/lan/control.ts";
-import { TRANSFER_MS } from "../../src/hub/lan/handover.ts";
+import { hubDir, hubStatus } from "../../src/hub/lan/control.ts";
+import { chunkBytes, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { type MovedContent, signMoved } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import {
+  type AcceptOptions,
+  acceptCheck,
   acceptHandover,
   type HubPort,
   hubAcceptHandlers,
@@ -713,5 +715,309 @@ describe("the local process and its own hub.moved", () => {
     const f = readCloudFile(sb.home);
     assert.equal(f.kind === "present" ? f.file.origin : null, "https://127.0.0.1:7443");
     assert.equal(readAcceptRecord(dir)?.stage, "committed");
+  });
+});
+
+/**
+ * An old hub's control channel made here: hub.transfer streams `chunks` (then done, with their
+ * digest or `o.digest`; never done with `o.hold`); anything else refused. What was asked, and
+ * how many times the stream was closed.
+ */
+function fakeOldHub(
+  chunks: { table: string; rows: Record<string, unknown>[] }[],
+  o: { digest?: string; hold?: boolean } = {},
+) {
+  let closed = 0;
+  const asked: string[] = [];
+  const port: HubPort = {
+    request: async (op) => {
+      asked.push(op);
+      return { ok: false, error: { code: "not_allowed", message: "not here" } };
+    },
+    openStream: async (op, _params, h) => {
+      asked.push(op);
+      const seqd = chunks.map((c, i) => ({ seq: i + 1, ...c }));
+      const hash = createHash("sha256");
+      for (const c of seqd) hash.update(chunkBytes(c));
+      const digest = o.digest ?? hash.digest("base64url");
+      setImmediate(() => {
+        for (const c of seqd) h.onEvent({ event: "hub.chunk", stream: "s", ...c });
+        if (o.hold !== true) {
+          h.onEvent({ event: "hub.chunk", stream: "s", seq: seqd.length + 1, done: true, digest });
+        }
+      });
+      return {
+        close: () => {
+          closed++;
+        },
+      };
+    },
+  };
+  return { port, asked, closed: () => closed };
+}
+
+describe("one hand-over at a time; what a run may remove (review of #191)", () => {
+  // Fails if a second hub.accept while one runs (the command line interrupted and run again) is
+  // not refused before it touches anything: it would remove the first's files under it, and the
+  // network be handed to a hub with no key. The first must finish as if alone.
+  it("a second while the first runs: refused, the first unharmed", async (t) => {
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const opts = {
+      home,
+      addressCheck: LOOPBACK_TOO,
+      hub: portOver(m.maria),
+      spawn: async () => ({ ok: true as const, pid: 11 }),
+    };
+    const first = acceptHandover(opts, m.id, LISTEN, PORT);
+    await new Promise((res) => setTimeout(res, 3));
+    await assert.rejects(
+      acceptHandover({ ...opts, hub: portOver(m.maria) }, m.id, LISTEN, PORT),
+      /under way in the local process now/,
+    );
+    const out = await first;
+    assert.equal(out.epoch, 2);
+    assert.equal(readAcceptRecord(hubDir(home))?.stage, "started");
+    assert.equal(readHub(hubDir(home))?.file.epoch, 2);
+  });
+
+  // Fails if a record `started` whose hub is gone (this machine handed it over again, and it
+  // retired) keeps this machine from taking a hub over again, or if one whose hub is here is
+  // taken for a hand-over to go on with (a false success, pid 0).
+  it("`started`: gone with its hub; with its hub, this machine is the hub", async (t) => {
+    const r = await rig(t);
+    const home = targetHome(t, r);
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    writeRecord(dir, { proposal_id: "q".repeat(22), stage: "started", fingerprint: "f" });
+    assert.equal(acceptCheck(home), null);
+    assert.equal(existsSync(join(dir, "handover.json")), false);
+    initHub(dir, { networkId: NETWORK, port: 0, listen: LISTEN });
+    writeRecord(dir, { proposal_id: "q".repeat(22), stage: "started", fingerprint: "f" });
+    assert.throws(() => acceptCheck(home), /the hub already \(hand-over q{22} done\)/);
+  });
+});
+
+describe("what the target takes from the transfer (review of #191)", () => {
+  const run = (t: TestContext, r: Rig, hub: HubPort, extra: Partial<AcceptOptions> = {}) =>
+    acceptHandover(
+      { home: targetHome(t, r), addressCheck: LOOPBACK_TOO, hub, ...extra },
+      "z".repeat(22),
+      LISTEN,
+      PORT,
+    );
+
+  // Fails if rows a table is not handed over with (HANDED_OVER's where) are written: another
+  // meta key (lan_schema 999 would leave a database no hub opens) or a pending proposal.
+  it("rows outside HANDED_OVER's where: refused, nothing kept", async (t) => {
+    const r = await rig(t);
+    for (const chunk of [
+      { table: "meta", rows: [{ key: "lan_schema", value: "999" }] },
+      { table: "proposals", rows: [{ proposal_id: "p".repeat(22), state: "pending" }] },
+    ]) {
+      const old = fakeOldHub([chunk]);
+      const home = targetHome(t, r);
+      await assert.rejects(
+        acceptHandover(
+          { home, addressCheck: LOOPBACK_TOO, hub: old.port },
+          "z".repeat(22),
+          LISTEN,
+          PORT,
+        ),
+        /not handed over \(only /,
+        chunk.table,
+      );
+      assert.equal(existsSync(join(hubDir(home), "hub.json")), false, chunk.table);
+    }
+  });
+
+  // Fails if chunks whose digest is not the stream's are written.
+  it("a digest not its chunks': refused", async (t) => {
+    const r = await rig(t);
+    const old = fakeOldHub([{ table: "users", rows: [] }], { digest: "A".repeat(43) });
+    await assert.rejects(run(t, r, old.port), /digest is not its chunks'/);
+  });
+
+  // Fails if a transfer larger than the limit, or one never done, is waited on or kept: refused,
+  // and its stream closed.
+  it("too large, or not done in time: refused, the stream closed", async (t) => {
+    const r = await rig(t);
+    const big = fakeOldHub([{ table: "users", rows: [{ id: "x".repeat(64) }] }]);
+    await assert.rejects(run(t, r, big.port, { transferMaxBytes: 32 }), /larger than 32 bytes/);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(big.closed(), 1);
+    const slow = fakeOldHub([], { hold: true });
+    await assert.rejects(run(t, r, slow.port, { transferMs: 50 }), /not done in time/);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(slow.closed(), 1);
+  });
+
+  // Fails if a hub.moved is claimed as this hand-over's before its commit was sent: none can be
+  // ours then.
+  it("ownMoved before the commit: not ours", async (t) => {
+    const r = await rig(t);
+    const home = targetHome(t, r);
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    const content = {
+      address: `https://127.0.0.1:${PORT}`,
+      fingerprint: "f".repeat(43),
+    } as unknown as MovedContent;
+    for (const stage of ["initialized", "transferred"]) {
+      writeRecord(dir, { proposal_id: "z".repeat(22), stage, fingerprint: "f".repeat(43) });
+      assert.equal(ownMoved(home, {}, content, LOOPBACK_TOO), null, stage);
+    }
+  });
+
+  // Fails if a new hub that did not start in time keeps the next hub accept from going on: its
+  // own port, taken by now (by it, say), would be probed and refused. Committed, it is not
+  // probed again; hub status says where the hand-over stands meanwhile.
+  it("committed, not started: hub status says so; again, the port not probed", async (t) => {
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    const base = { home, addressCheck: LOOPBACK_TOO, hub: portOver(m.maria) };
+    await assert.rejects(
+      acceptHandover(
+        { ...base, spawn: async () => ({ ok: false as const, reason: "slow" }) },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
+      /did not start: slow/,
+    );
+    assert.deepEqual((await hubStatus(dir))?.handover, { proposal_id: m.id, stage: "committed" });
+    const taken = createServer();
+    await new Promise<void>((res) => taken.listen(PORT, "127.0.0.1", () => res()));
+    t.after(() => taken.close());
+    const out = await acceptHandover(
+      { ...base, spawn: async () => ({ ok: true as const, pid: 12 }) },
+      m.id,
+      LISTEN,
+      PORT,
+    );
+    assert.equal(out.pid, 12);
+    assert.equal((await hubStatus(dir))?.handover, null);
+  });
+});
+
+describe("hub accept on the command line (review of #191)", () => {
+  /** A device joined to a LAN hub, and hub accept run on a context made here. */
+  function cli(
+    t: TestContext,
+    answer: (op: string, params: Record<string, unknown>) => unknown,
+    controller = new AbortController(),
+  ) {
+    const sb = new Sandbox(t);
+    const cert = makeCertificate("hub");
+    writeCloudFile(sb.home, {
+      origin: "https://192.0.2.7:7443",
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "other",
+      mode: "lan",
+      certificate: cert.der.toString("base64url"),
+      fingerprint: certificateFingerprint(cert.der),
+      network_id: NETWORK,
+      epoch: 1,
+    });
+    hubAcceptHooks.probe = async () => null;
+    t.after(() => {
+      hubAcceptHooks.probe = listenProblemNow;
+    });
+    const sent: string[] = [];
+    const err: string[] = [];
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const client = {
+      request: async (op: string, params: Record<string, unknown>) => {
+        const name =
+          op === "cloud.control"
+            ? `cloud.control:${String(params["operation"])}`
+            : params["check"] === true
+              ? `${op}(check)`
+              : op;
+        sent.push(name);
+        const a = answer(name, params);
+        if (a instanceof Error) throw a;
+        return a;
+      },
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { [HOME_ENV]: sb.home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr,
+      signal: controller.signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => client,
+      emit: () => {},
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const run = (id = "h".repeat(22)) =>
+      hubAccept.run(ctx, {
+        values: { "same-user": true, listen: `192.0.2.7:${PORT}` } as never,
+        positionals: [id],
+      });
+    return { run, sent, err, home: sb.home };
+  }
+
+  // Fails if a hand-over to another device is confirmed (or anything sent past showing it):
+  // refused before the passphrase, the old hub not frozen, hub.accept never asked.
+  it("a hand-over to another device: refused, nothing sent", async (t) => {
+    const id = "h".repeat(22);
+    const c = cli(t, (op) =>
+      op === "hub.accept(check)"
+        ? { under_way: null }
+        : op === "cloud.control:proposal.show"
+          ? {
+              state: "pending",
+              content: { proposal_id: id, kind: "hub.handover", params: { device: "elsewhere" } },
+            }
+          : new Error(`not expected: ${op}`),
+    );
+    await assert.rejects(c.run(id), /another device than this one: nothing sent/);
+    assert.deepEqual(c.sent, ["hub.accept(check)", "cloud.control:proposal.show"]);
+  });
+
+  // Fails if what the local process refuses in its check (a hub here, a hand-over running) is
+  // found only after the hand-over is confirmed: nothing else is sent.
+  it("refused by the local process's check: nothing confirmed", async (t) => {
+    const c = cli(t, (op) =>
+      op === "hub.accept(check)"
+        ? new RequestError({ code: "not_allowed", message: "this machine is a hub already" })
+        : new Error(`not expected: ${op}`),
+    );
+    await assert.rejects(c.run(), /a hub already/);
+    assert.deepEqual(c.sent, ["hub.accept(check)"]);
+  });
+
+  // Fails if hub accept, interrupted while the local process goes on, does not tell the person
+  // so, and where to see it; if a hand-over under way for this proposal is confirmed again; or
+  // if its port is probed past the commit.
+  it("interrupted: the local process goes on, hub status shows it", async (t) => {
+    const controller = new AbortController();
+    const c = cli(
+      t,
+      (op) => {
+        if (op === "hub.accept(check)") {
+          return { under_way: { proposal_id: "h".repeat(22), stage: "committing" } };
+        }
+        if (op === "hub.accept") {
+          controller.abort();
+          return new Error("aborted");
+        }
+        return new Error(`not expected: ${op}`);
+      },
+      controller,
+    );
+    // Past the commit here: its port is the new hub's own, not probed (it would say taken).
+    const dir = prepareHome(hubDir(c.home), undefined, { socket: false }).path;
+    writeRecord(dir, { proposal_id: "h".repeat(22), stage: "committing", fingerprint: "f" });
+    hubAcceptHooks.probe = async () => "taken";
+    await assert.rejects(c.run(), /aborted/);
+    assert.deepEqual(c.sent, ["hub.accept(check)", "hub.accept"]);
+    assert.match(c.err.join(""), /local process goes on with the hand-over; batolin hub status/);
   });
 });

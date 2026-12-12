@@ -19,6 +19,11 @@
 // answers the same hub.moved, or transfer_failed if it unfroze), or takes the hub.moved the old
 // hub pushes (followMoved). From `committed`, `hub accept` again goes on with step 4. A hub
 // whose handover.json is short of `committed` is not started (start.ts).
+//
+// One hand-over at a time per data directory: a second hub.accept while one runs (its command
+// line interrupted, say, and run again) is refused with the stage the first is at, and touches
+// nothing. Only a run removes what it made itself; a leftover `initialized` (a local process
+// that ended mid-way) is begun again. A retired hub removes handover.json with its other files.
 
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -37,8 +42,8 @@ import {
   writeAcceptRecord,
 } from "../hub/lan/accept-record.ts";
 import { listenProblem } from "../hub/lan/addresses.ts";
-import { enableHub, hubDir, spawnHub } from "../hub/lan/control.ts";
-import { chunkBytes, HANDED_OVER } from "../hub/lan/handover.ts";
+import { enableHub, hubDir, runningHub, spawnHub } from "../hub/lan/control.ts";
+import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
 import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
 import {
   type AddressCheck,
@@ -69,6 +74,9 @@ export interface AcceptOptions {
   spawn?: (home: string) => Promise<{ ok: true; pid: number } | { ok: false; reason: string }>;
   /** How the new hub's address is checked (moved.ts AddressCheck); in-process only (tests). */
   addressCheck?: AddressCheck;
+  /** Tests only: how long the transfer may take (TRANSFER_MS) and bring (TRANSFER_MAX_BYTES). */
+  transferMs?: number;
+  transferMaxBytes?: number;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -89,6 +97,61 @@ const MADE = [
 
 function wipe(dir: string): void {
   for (const name of MADE) rmSync(join(dir, name), { force: true });
+}
+
+/**
+ * The most a transfer may bring (its chunks' JCS bytes together). A LAN hub's state is far
+ * smaller; more is refused before it is written, and the stream closed.
+ */
+export const TRANSFER_MAX_BYTES = 256 * 1024 * 1024;
+
+/** Hand-overs under way in this process, by the hub's directory: one at a time. */
+const underWay = new Set<string>();
+
+/** Where a hand-over to this machine stands, for a person: its proposal and stage. */
+export interface UnderWay {
+  proposal_id: string;
+  stage: AcceptRecord["stage"];
+}
+
+/**
+ * What hub.accept would go on from, checked and nothing done: the hand-over under way here
+ * (its record), or null when one may begin. Throws not_allowed when this machine is a hub
+ * already, when a hub.accept runs now, or when another proposal's hand-over is under way.
+ * A record `started` whose hub is gone (handed over again and retired) is removed first.
+ */
+export function acceptCheck(home: string, proposalId?: string): UnderWay | null {
+  const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+  let record = readAcceptRecord(dir);
+  if (record?.stage === "started" && readHub(dir) === null) {
+    rmSync(join(dir, HANDOVER_FILE), { force: true });
+    record = null;
+  }
+  if (underWay.has(dir)) {
+    throw new ProtocolError(
+      "not_allowed",
+      `a hand-over to this machine is under way in the local process now (${record?.stage ?? "beginning"}): batolin hub status shows where it stands`,
+    );
+  }
+  if (record === null) {
+    if (readHub(dir) !== null) {
+      throw new ProtocolError("not_allowed", "this machine is a hub already");
+    }
+    return null;
+  }
+  if (record.stage === "started") {
+    throw new ProtocolError(
+      "not_allowed",
+      `this machine is the hub already (hand-over ${record.proposal_id} done)`,
+    );
+  }
+  if (proposalId !== undefined && record.proposal_id !== proposalId) {
+    throw new ProtocolError(
+      "not_allowed",
+      `a hand-over (${record.proposal_id}, ${record.stage}) to this machine is under way here already`,
+    );
+  }
+  return { proposal_id: record.proposal_id, stage: record.stage };
 }
 
 const failed = (message: string) => new ProtocolError("internal", message);
@@ -122,55 +185,44 @@ export async function acceptHandover(
   if (cloud.kind !== "present" || cloud.file.mode !== "lan") {
     throw new ProtocolError("not_found", "this device has not joined a LAN hub");
   }
+  // Checked and taken in one step, before any await: two hub.accept never run together here.
+  const under = acceptCheck(o.home, proposalId);
   const dir = prepareHome(hubDir(o.home), undefined, { socket: false }).path;
-  let record = readAcceptRecord(dir);
-  if (record !== null && record.proposal_id !== proposalId) {
-    throw new ProtocolError(
-      "not_allowed",
-      `a hand-over (${record.proposal_id}) to this machine is under way here already`,
-    );
-  }
-  if (record === null && readHub(dir) !== null) {
-    throw new ProtocolError("not_allowed", "this machine is a hub already");
-  }
-  if (record === null) {
-    if (listen.address === null || port === 0) {
-      throw new ProtocolError(
-        "bad_request",
-        "the new hub needs an address other devices reach, and a port (not 0)",
-      );
+  underWay.add(dir);
+  try {
+    let record = under === null ? null : readAcceptRecord(dir);
+    // Nothing under way, or one left `initialized` by a local process that ended: begun (again)
+    // by this run, which alone may then remove what it made.
+    if (record === null || record.stage === "initialized") {
+      if (listen.address === null || port === 0) {
+        throw new ProtocolError(
+          "bad_request",
+          "the new hub needs an address other devices reach, and a port (not 0)",
+        );
+      }
+      // Before anything is made or handed over: a port taken now would fail the new hub after.
+      const busy = await listenProblemNow(listen.address, port);
+      if (busy !== null) {
+        throw new ProtocolError("bad_request", `${busy}: give another with --listen`);
+      }
+      record = begin(dir, cloud.file, proposalId, listen, port);
+      // The transfer's stream is opened once: one that broke cannot be opened again (5.11).
+      // What this run made goes; the old hub unfreezes in its time.
+      try {
+        record = await transfer(o, dir, record);
+      } catch (err) {
+        wipe(dir);
+        throw err;
+      }
     }
-    record = begin(dir, cloud.file, proposalId, listen, port);
-  }
-  if (record.stage === "initialized") {
-    // Before the state is handed over: a port taken now would fail the new hub after it.
-    const busy = await listenProblemNow(listen.address ?? "", record.port);
-    if (busy !== null) {
-      wipe(dir);
-      throw new ProtocolError("bad_request", `${busy}: give another with --listen`);
+    if (record.stage === "transferred" || record.stage === "committing") {
+      record = await commit(o, dir, record);
     }
-    // The transfer's stream is opened once: one that broke cannot be opened again (5.11). What
-    // was made goes; the old hub unfreezes in its time.
-    try {
-      record = await transfer(o, dir, record);
-    } catch (err) {
-      wipe(dir);
-      throw err;
-    }
+    if (record.stage !== "committed") throw failed(`the hand-over is ${record.stage}`);
+    return await finish(o, dir, record, log);
+  } finally {
+    underWay.delete(dir);
   }
-  if (record.stage === "transferred" || record.stage === "committing") {
-    record = await commit(o, dir, record);
-  }
-  if (record.stage === "committed") {
-    return finish(o, dir, record, log);
-  }
-  const hub = readHub(dir);
-  return {
-    address: record.address,
-    fingerprint: record.fingerprint,
-    epoch: hub?.file.epoch ?? record.old_epoch + 1,
-    pid: 0,
-  };
 }
 
 /** Step 1: the new hub's directory, nothing listening; handover.json `initialized`. */
@@ -212,7 +264,15 @@ async function transfer(o: AcceptOptions, dir: string, r: AcceptRecord): Promise
   if (hub === null) throw failed("the new hub's files are gone");
   const chunks: { seq: number; table: string; rows: Record<string, unknown>[] }[] = [];
   const hash = createHash("sha256");
+  let bytes = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let opened: Promise<{ close(): void }> | undefined;
   const done = new Promise<string>((resolve, reject) => {
+    // The old hub unfreezes after TRANSFER_MS: a transfer not done by then never commits.
+    timer = setTimeout(
+      () => reject(failed("the transfer was not done in time")),
+      o.transferMs ?? TRANSFER_MS,
+    );
     const handlers: StreamHandlers = {
       onEvent: (f) => {
         if (f["event"] !== "hub.chunk") return;
@@ -229,25 +289,40 @@ async function transfer(o: AcceptOptions, dir: string, r: AcceptRecord): Promise
           reject(failed("the transfer's chunks are not in order"));
           return;
         }
-        hash.update(chunkBytes(chunk));
+        const body = chunkBytes(chunk);
+        bytes += body.length;
+        const most = o.transferMaxBytes ?? TRANSFER_MAX_BYTES;
+        if (bytes > most) {
+          reject(failed(`the transfer is larger than ${most} bytes`));
+          return;
+        }
+        hash.update(body);
         chunks.push(chunk);
       },
       onEnd: (reason) => reject(failed(`the transfer ended before it was done (${reason})`)),
     };
-    o.hub
-      .openStream(
-        "hub.transfer",
-        {
-          proposal_id: r.proposal_id,
-          address: r.address,
-          fingerprint: r.fingerprint,
-          certificate: hub.der.toString("base64url"),
-        },
-        handlers,
-      )
-      .catch(reject);
+    opened = o.hub.openStream(
+      "hub.transfer",
+      {
+        proposal_id: r.proposal_id,
+        address: r.address,
+        fingerprint: r.fingerprint,
+        certificate: hub.der.toString("base64url"),
+      },
+      handlers,
+    );
+    opened.catch(reject);
   });
-  const digest = await done;
+  let digest: string;
+  try {
+    digest = await done;
+  } catch (err) {
+    // Refused here: the stream is closed, not left to run.
+    opened?.then((s) => s.close()).catch(() => {});
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   if (digest !== hash.digest("base64url")) throw failed("the transfer's digest is not its chunks'");
   const stores = openLanStores(dir);
   try {
@@ -268,6 +343,11 @@ function write(
   chunks: { table: string; rows: Record<string, unknown>[] }[],
 ): void {
   const where = new Map(HANDED_OVER.map((h) => [h.table, h.db]));
+  // The rows a table is handed over with (HANDED_OVER's where), checked here too: an old hub
+  // giving others (another meta key, a pending proposal) is refused before anything is kept.
+  const only = new Map(
+    HANDED_OVER.flatMap((h) => (h.where === undefined ? [] : [[h.table, h.where] as const])),
+  );
   for (const [db, name] of [
     [control, "control"],
     [relay, "relay"],
@@ -280,6 +360,17 @@ function write(
         for (const row of c.rows) {
           const cols = Object.keys(row);
           if (!cols.every((k) => /^[a-z_]+$/.test(k))) throw failed(`a column of ${c.table}`);
+          const condition = only.get(c.table);
+          if (
+            condition !== undefined &&
+            db
+              .prepare(
+                `SELECT 1 AS ok FROM (SELECT ${cols.map((k) => `? AS ${k}`).join(", ")}) WHERE ${condition}`,
+              )
+              .get(...cols.map((k) => row[k] as never)) === undefined
+          ) {
+            throw failed(`a row of ${c.table} not handed over (only ${condition})`);
+          }
           db.prepare(
             `INSERT OR REPLACE INTO ${c.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
           ).run(...cols.map((k) => row[k] as never));
@@ -364,6 +455,8 @@ export function ownMoved(
   if (r === null || r.fingerprint !== content.fingerprint || r.address !== content.address) {
     return null;
   }
+  // Before the commit was sent, no hub.moved for this new hub can be ours.
+  if (!["committing", "committed", "started"].includes(r.stage)) return null;
   if (r.stage === "committing") {
     try {
       committed(
@@ -416,8 +509,17 @@ async function finish(
     stores.control.close();
   }
   enableHub(dir);
-  const started = await (o.spawn ?? ((home) => spawnHub(home)))(o.home);
-  if (!started.ok) throw failed(`the new hub did not start: ${started.reason}`);
+  // Started by an earlier run already (its start timed out, then it came up): that one.
+  const up = await runningHub(dir);
+  let started =
+    up !== null
+      ? ({ ok: true, pid: up } as const)
+      : await (o.spawn ?? ((home) => spawnHub(home)))(o.home);
+  if (!started.ok) {
+    const late = await runningHub(dir);
+    if (late === null) throw failed(`the new hub did not start: ${started.reason}`);
+    started = { ok: true, pid: late };
+  }
   writeCloudFile(o.home, {
     ...cloud.file,
     origin: `https://127.0.0.1:${r.port}`,
@@ -471,6 +573,13 @@ export function hubAcceptHandlers(o: {
         const id = f["proposal_id"];
         const port = f["port"];
         const listen = f["listen"] as Listen | undefined;
+        if (f["check"] === true) {
+          // Checked, nothing done (the command line, before it confirms anything).
+          if (id !== undefined && (typeof id !== "string" || !PROPOSAL_ID.test(id))) {
+            throw new ProtocolError("bad_request", "proposal_id");
+          }
+          return { under_way: acceptCheck(o.home, id as string | undefined) };
+        }
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id");
         }

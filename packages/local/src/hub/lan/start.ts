@@ -494,6 +494,10 @@ const RETIRED_FILES = [
   "relay.db",
   "relay.db-wal",
   "relay.db-shm",
+  // A hand-over to this machine, done long ago (accept-record.ts HANDOVER_FILE, moved.json):
+  // with the hub gone, this machine may take a hub over again.
+  "handover.json",
+  "moved.json",
 ];
 
 /** `f`, run the first time only. */
