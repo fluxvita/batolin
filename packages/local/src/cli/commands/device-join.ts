@@ -18,7 +18,7 @@ import {
   joinCloud,
   type Pending,
 } from "../../cloud/join.ts";
-import { joinLan, LanJoinError } from "../../cloud/lan-join.ts";
+import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
 import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
@@ -33,6 +33,7 @@ import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { type Terminal, typeLine, visible } from "../picker.ts";
+import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -256,43 +257,63 @@ async function joinLanCommand(
   if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
     throw new UsageError("--timeout is whole seconds");
   }
-  const home = prepareHome(resolveHome(ctx.env)).path;
-  const file =
-    typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
-  const key = await confirmKeyFor(ctx, home, file);
-  if (key === null) {
-    ctx.stderr.write("batolin: nothing sent\n");
-    return EXIT.ok;
-  }
-  let joined: Awaited<ReturnType<typeof joinLan>>;
-  try {
-    joined = await joinLan({
-      home,
-      origin,
-      name,
-      confirmJwk: key.jwk,
-      account,
-      recognize: async (approved) => {
-        const term: Terminal = {
-          input: ctx.stdin as Terminal["input"],
-          output: ctx.stdout,
-          signal: ctx.signal,
-        };
-        const answer = await typeLine(
-          term,
-          `This device was approved into the account ${approved}. Is it yours? [y/N] `,
-        );
-        return typeof answer === "string" && /^y(es)?$/i.test(answer);
-      },
-      signal: ctx.signal,
-      onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
-      ...(deps.now === undefined ? {} : { now: deps.now }),
-      ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+  // Operators only (4.13, 5.11): a session that made the confirm key would know its passphrase,
+  // and confirm anything in the person's name.
+  if (await isSession(ctx, null)) {
+    throw new RequestError({
+      code: "not_allowed",
+      message:
+        "batolin device join --lan is for operators: run it in a terminal not started from a session",
     });
-  } catch (err) {
-    // Made here and never registered: taken away (5.11). Registered (then withdrawn), it stays.
-    if (key.made && !(err instanceof LanJoinError && err.registered)) removeConfirmKey(home);
-    throw err;
+  }
+  const home = prepareHome(resolveHome(ctx.env)).path;
+  // Joined already, or to another hub: said before any passphrase is asked or key made.
+  const already = joinedAlready(home, origin);
+  let joined: LanJoined;
+  if (already !== null) {
+    joined = already;
+  } else {
+    const file =
+      typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
+    const key = await confirmKeyFor(ctx, home, file);
+    if (key === null) {
+      ctx.stderr.write("batolin: nothing sent\n");
+      return EXIT.ok;
+    }
+    let approved = false;
+    try {
+      joined = await joinLan({
+        home,
+        origin,
+        name,
+        confirmJwk: key.jwk,
+        account,
+        recognize: async (approvedInto) => {
+          const term: Terminal = {
+            input: ctx.stdin as Terminal["input"],
+            output: ctx.stdout,
+            signal: ctx.signal,
+          };
+          const answer = await typeLine(
+            term,
+            `This device was approved into the account ${approvedInto}. Is it yours? [y/N] `,
+          );
+          return typeof answer === "string" && /^y(es)?$/i.test(answer);
+        },
+        signal: ctx.signal,
+        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
+        onApproved: () => {
+          approved = true;
+        },
+        ...(deps.now === undefined ? {} : { now: deps.now }),
+        ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+      });
+    } catch (err) {
+      // Made here and the device never approved: taken away (5.11). Approved (the hub has its
+      // public half), it stays, whatever failed after.
+      if (key.made && !approved) removeConfirmKey(home, key.jwk);
+      throw err;
+    }
   }
   const { device_id: deviceId, device_name: deviceName } = joined.file;
   if (joined.already) {
@@ -364,7 +385,18 @@ async function confirmKeyFor(
   }
 }
 
-function removeConfirmKey(home: string): void {
+/**
+ * Takes away the confirm key this join made: only if confirm-key.json is still that key (another
+ * join, run meanwhile, may have made its own).
+ */
+function removeConfirmKey(home: string, jwk: PublicJwk): void {
+  let now: ReturnType<typeof readConfirmKey>;
+  try {
+    now = readConfirmKey(home);
+  } catch {
+    return;
+  }
+  if (now === null || now.public_jwk.x !== jwk.x || now.public_jwk.y !== jwk.y) return;
   try {
     unlinkSync(join(home, CONFIRM_KEY_FILE));
   } catch {
@@ -373,7 +405,7 @@ function removeConfirmKey(home: string): void {
 }
 
 /** What the person reads: the hub's user code shown as data (checked by joinLan too). */
-function lanPendingText(p: Pending): string {
+export function lanPendingText(p: Pending): string {
   return [
     `To approve this device, run on another device of yours: batolin device approve ${visible(p.user_code)}`,
     `Check that it shows this check code: ${visible(p.check_code)}`,

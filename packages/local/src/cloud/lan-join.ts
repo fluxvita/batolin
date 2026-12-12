@@ -64,6 +64,11 @@ export interface LanJoinOptions {
   signal: AbortSignal;
   /** Once the person has a user code and the check code to compare. */
   onPending: (p: Pending) => void;
+  /**
+   * The moment the device is approved (the token in hand): from then on the hub has its confirm
+   * key registered, so the caller keeps the private one whatever fails after.
+   */
+  onApproved?: () => void;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -86,25 +91,34 @@ export interface LanJoined {
   already: boolean;
 }
 
-/** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
-export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
-  const address = cloudAddress(o.origin);
-  const state = readCloudFile(o.home);
+/**
+ * cloud.json as it is for a join to `origin`: null when there is none; this hub's for this key,
+ * joined already; else a LanJoinError (another hub or cloud, another key, an unusable file).
+ */
+export function joinedAlready(home: string, origin: string): LanJoined | null {
+  const address = cloudAddress(origin);
+  const state = readCloudFile(home);
   if (state.kind === "unusable") {
     throw new LanJoinError({ code: "bad_request", message: state.reason });
   }
-  if (state.kind === "present") {
-    const had = state.file;
-    const key = readDeviceKey(o.home);
-    const mine = key.kind === "present" ? key.key.thumbprint : null;
-    if (had.mode === "lan" && had.origin === address.origin && had.device_id === mine) {
-      return { file: had, already: true };
-    }
-    throw new LanJoinError({
-      code: "not_allowed",
-      message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud (batolin device reset-key first)`,
-    });
+  if (state.kind !== "present") return null;
+  const had = state.file;
+  const key = readDeviceKey(home);
+  const mine = key.kind === "present" ? key.key.thumbprint : null;
+  if (had.mode === "lan" && had.origin === address.origin && had.device_id === mine) {
+    return { file: had, already: true };
   }
+  throw new LanJoinError({
+    code: "not_allowed",
+    message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud (batolin device reset-key first)`,
+  });
+}
+
+/** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
+export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
+  const address = cloudAddress(o.origin);
+  const had = joinedAlready(o.home, o.origin);
+  if (had !== null) return had;
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
   const key = deviceKey(o.home);
@@ -200,11 +214,13 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       device_code: code,
       client_id: CLIENT_ID,
     });
-    stopIfAborted(o.signal);
     if (reply.kind === "ok") {
+      // Approved, whatever comes next: the hub has registered the confirm key (5.11).
+      o.onApproved?.();
       body = reply.body;
       break;
     }
+    stopIfAborted(o.signal);
     if (reply.kind === "error" && reply.error === "authorization_pending") continue;
     if (reply.kind === "error" && reply.error === "slow_down") {
       interval = Math.min(interval + 5, MAX_INTERVAL_S);
