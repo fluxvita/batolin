@@ -6,7 +6,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
@@ -80,29 +80,41 @@ function hookState(ctx: CommandContext, dir: string): "installed" | "not install
   }
 }
 
-export const accountLs: Command = {
-  name: "account ls",
-  summary: "list the accounts batolin looks for sessions in, with their hooks",
-  usage: "batolin account ls [--host <host>]",
-  options: { host: { type: "string" } },
-  async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const { host, variable } = hostOf(values);
-    const client = await operator(ctx, "account ls");
-    const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      configured_accounts?:
-        | { host: string; env: Record<string, string>; config_dir?: string | null }[]
-        | null;
-      adapters?: { host: string; unlisted?: Record<string, string>[] }[];
-    };
-    if (local.configured_accounts === null || local.configured_accounts === undefined) {
-      throw new RequestError({
-        code: "bad_request",
-        message: "config.json is not adopted (batolin rules check says why): no account list",
-      });
-    }
+/** One account as account ls lists it (4.13). */
+export interface AccountRow {
+  host: string;
+  config_dir: string;
+  default: boolean;
+  hook: "installed" | "not installed" | "not there";
+  sessions: "listed" | "cannot list";
+}
+
+/**
+ * The accounts of every host with account commands (or of `only`), as account ls lists them:
+ * the command line's and batolin ui's (4.13), from local.status on an operator's connection.
+ */
+export async function accountRows(
+  ctx: CommandContext,
+  client: Client,
+  only?: string,
+): Promise<AccountRow[]> {
+  const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    configured_accounts?:
+      | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+      | null;
+    adapters?: { host: string; unlisted?: Record<string, string>[] }[];
+  };
+  if (local.configured_accounts === null || local.configured_accounts === undefined) {
+    throw new RequestError({
+      code: "bad_request",
+      message: "config.json is not adopted (batolin rules check says why): no account list",
+    });
+  }
+  const rows: AccountRow[] = [];
+  for (const [host, variable] of Object.entries(DIR_VARIABLE)) {
+    if (only !== undefined && host !== only) continue;
     const mine = local.configured_accounts.filter((a) => a.host === host);
-    const accounts = mine.map((a, i) => {
+    for (const [i, a] of mine.entries()) {
       // The local process's view (its home directory for the default account), not this one's.
       const dir = a.config_dir ?? a.env[variable] ?? "";
       const unlisted = (local.adapters ?? [])
@@ -110,14 +122,28 @@ export const accountLs: Command = {
         .some((ad) =>
           (ad.unlisted ?? []).some((u) => (u[variable] ?? "") === (a.env[variable] ?? "")),
         );
-      return {
+      rows.push({
         host,
         config_dir: dir,
         default: i === 0,
         hook: dir === "" ? "not there" : hookState(ctx, dir),
         sessions: unlisted ? "cannot list" : "listed",
-      };
-    });
+      });
+    }
+  }
+  return rows;
+}
+
+export const accountLs: Command = {
+  name: "account ls",
+  summary: "list the accounts batolin looks for sessions in, with their hooks",
+  usage: "batolin account ls [--host <host>]",
+  options: { host: { type: "string" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const { host } = hostOf(values);
+    const client = await operator(ctx, "account ls");
+    const accounts = await accountRows(ctx, client, host);
     ctx.emit(accounts, () =>
       table(
         ["CONFIG DIR", "", "HOOK", "SESSIONS"],
