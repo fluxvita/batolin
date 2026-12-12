@@ -57,6 +57,8 @@ export interface Account {
   scan: string | null;
   /** hook install's result for its directory (or absent); null when not selected. */
   hook: string | null;
+  /** hook install's result for batolin's skill in it (4.13); null when not selected. */
+  skill: string | null;
 }
 
 /** What the command uses that tests replace. */
@@ -153,7 +155,15 @@ export function candidates(
     const key = real(dir);
     if (seen.has(key)) return;
     seen.add(key);
-    accounts.push({ host: HOST, config_dir: key, found_by, selected, scan: null, hook: null });
+    accounts.push({
+      host: HOST,
+      config_dir: key,
+      found_by,
+      selected,
+      scan: null,
+      hook: null,
+      skill: null,
+    });
   };
   const configured = (status.configured_accounts ?? []).filter((a) => a.host === HOST);
   // The directories the local process gives (4.14 config_dir: the default account by its home
@@ -488,6 +498,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         if (!isDir(a.config_dir)) {
           a.scan = "absent";
           a.hook = "absent";
+          a.skill = "skipped";
           if (a.found_by === "default") {
             say(
               `${a.config_dir} is not used yet: open Claude Code once with this account, then run batolin start again`,
@@ -537,13 +548,18 @@ export function startCommand(deps: StartDeps = {}): Command {
           hook = { code: EXIT.error, result: null };
           say(`${a.config_dir}: hook not installed: ${(err as Error).message}`);
         }
-        const results = Array.isArray(hook.result) ? (hook.result as { result: string }[]) : [];
+        const results = Array.isArray(hook.result)
+          ? (hook.result as { result: string; skill?: string }[])
+          : [];
         a.hook = results[0]?.result ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
-        if (a.hook === "failed" || a.hook === "skipped") failed = true;
+        a.skill = results[0]?.skill ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
+        if (a.hook === "failed" || a.hook === "skipped" || a.skill === "failed") failed = true;
         const odd = looksLikeAccount(a.config_dir)
           ? ""
           : " (does not look like an account directory)";
-        say(`${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}${odd}`);
+        say(
+          `${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}; skill ${a.skill}${odd}`,
+        );
       }
 
       // 3. The current line: asked only while it was never set (4.13); --line sets it any time;

@@ -161,6 +161,12 @@ describe("a session's setup commands: injected directories (4.13)", () => {
           [{ host: "claude-code", config_dir: work, action: "add" }],
         ],
         [{ seat: "dev", line: "default" }, "account add", [join(work, "settings.json")], undefined],
+        [
+          { seat: "dev", line: "default" },
+          "account add",
+          [join(work, "skills", "batolin", "SKILL.md")],
+          undefined,
+        ],
       ],
     );
   });
@@ -260,11 +266,14 @@ describe("a session's setup commands: what is recorded (4.13)", () => {
       [
         ["account rm", "remove"],
         ["account rm", null],
+        ["account rm", null],
         ["line use", null],
+        ["hook install", null],
         ["hook install", null],
       ],
     );
-    const files = mine.at(-1)?.files ?? [];
+    assert.deepEqual(mine[2]?.files, [join(work, "skills", "batolin", "SKILL.md")], "the skill");
+    const files = mine.at(-2)?.files ?? [];
     assert.equal(files[0], join(dir, "settings.json"));
     assert.match(files[1] ?? "", /settings\.json\.batolin-backup-/);
     assert.ok(existsSync(files[1] ?? ""), "the copy named is the one kept");
@@ -440,5 +449,24 @@ describe("the process tree (4.2)", () => {
       false,
       "the host's resident process is no session",
     );
+  });
+});
+
+describe("hook install: a directory whose hooks failed gets no skill (4.13)", () => {
+  // Fails if the skill is still written in a directory whose settings file changed while this
+  // ran (its hooks failed): the directory gets nothing more this time.
+  it("the settings changed meanwhile: hooks failed, no skill", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-work");
+    writeDirForTests.beforeWrite = (dir) => {
+      if (dir === work) writeFileSync(join(work, "settings.json"), '{"model": "opus"}\n');
+    };
+    t.after(() => {
+      delete writeDirForTests.beforeWrite;
+    });
+    const r = await cli(["hook", "install", "--config-dir", work, "--yes", "--json"], s.seat);
+    const [item] = JSON.parse(r.stdout) as { result: string; skill: string }[];
+    assert.deepEqual([item?.result, item?.skill], ["failed", "skipped"]);
+    assert.equal(existsSync(join(work, "skills")), false);
   });
 });

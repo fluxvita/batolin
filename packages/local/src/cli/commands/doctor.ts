@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
+import { existingDataDirId } from "../../data-id.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { hookEntryProblems } from "../../hook-entry.ts";
 import type { LocalStatus } from "../../local/admin.ts";
@@ -30,6 +31,7 @@ import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
+import { type SkillState, skillState } from "../skill.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
@@ -342,6 +344,43 @@ export interface DoctorJson {
   device_key: ReturnType<typeof deviceKeyJson>;
 }
 
+/** doctor's finding on batolin's skill in an account directory (4.13), or null when fine. */
+export function skillCheck(dir: string, state: SkillState | null): Finding | null {
+  const file = join(dir, "skills", "batolin", "SKILL.md");
+  switch (state) {
+    case "absent":
+      return {
+        level: "warning",
+        code: "skill_missing",
+        host: "claude-code",
+        message: `batolin's skill is not in ${dir}: sessions of this account are not pointed at batolin guide when it matters; run batolin start`,
+      };
+    case "older":
+      return {
+        level: "info",
+        code: "skill_older",
+        host: "claude-code",
+        message: `batolin's skill in ${file} is of an older version: batolin start updates it`,
+      };
+    case "occupied":
+      return {
+        level: "warning",
+        code: "skill_occupied",
+        host: "claude-code",
+        message: `${file} is something else (not this batolin's): batolin leaves it alone; batolin guide works without the skill`,
+      };
+    case "linked":
+      return {
+        level: "warning",
+        code: "skill_linked",
+        host: "claude-code",
+        message: `${join(dir, "skills")} (or a directory in it) is a symbolic link, often into a repository that gets committed: batolin does not write its skill through it; put it there yourself if you want it (batolin guide works without it)`,
+      };
+    default:
+      return null;
+  }
+}
+
 /**
  * What doctor finds (4.13): the --json result, and its text. The command line's and batolin
  * ui's ("doctor 的结果": the checks are the command line's library, shared).
@@ -435,10 +474,20 @@ export async function doctorReport(
   // writes by default, there and runnable. Directories that are not there are not reported.
   const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
   const own = hookOwner(ctx);
+  // batolin's skill in each of them (4.13 "会话怎么知道 batolin"): this data directory's, by its
+  // identifier (read only: doctor makes none).
+  let dataId: string | null = null;
+  try {
+    dataId = existingDataDirId(own.home);
+  } catch {
+    // Unreadable: as if none; data directory checks say why.
+  }
   for (const dir of hookDirs(ctx, accounts).dirs) {
     for (const w of hookChecks(dir, own)) {
       checks.push({ level: "warning", code: w.kind, host: "claude-code", message: w.message });
     }
+    const skill = skillCheck(dir, skillState(dir, "claude-code", VERSION, dataId));
+    if (skill !== null) checks.push(skill);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.
