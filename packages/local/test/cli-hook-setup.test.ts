@@ -53,7 +53,10 @@ async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolea
     s.end(input.text);
     stdin = s;
   }
-  const code = await main(argv, { env, stdin, stdout, stderr }, COMMANDS);
+  // The tests' own process tree may be a host session's (they may run inside one): an operator's
+  // runs here say so; a session is told by its variables or its connection.
+  const io = { env, stdin, stdout, stderr, inHostSession: async () => false };
+  const code = await main(argv, io, COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -475,7 +478,8 @@ describe("batolin hook install", () => {
         stdin.end("y\n");
       }
     });
-    const code = await main(["hook", "install"], { env: s.env, stdin, stdout, stderr }, COMMANDS);
+    const io = { env: s.env, stdin, stdout, stderr, inHostSession: async () => false };
+    const code = await main(["hook", "install"], io, COMMANDS);
     assert.equal(code, EXIT.error);
     assert.match(out.join(""), /failed: it changed while this ran/);
     assert.equal(readFileSync(s.file, "utf8"), '{"model": "sonnet"}\n');
@@ -509,7 +513,8 @@ async function answeredAfter(env: NodeJS.ProcessEnv, atPrompt: () => void) {
       stdin.end("y\n");
     }
   });
-  const code = await main(["hook", "install", "--json"], { env, stdin, stdout, stderr }, COMMANDS);
+  const io = { env, stdin, stdout, stderr, inHostSession: async () => false };
+  const code = await main(["hook", "install", "--json"], io, COMMANDS);
   return { code, items: items(out.join("")), asked };
 }
 

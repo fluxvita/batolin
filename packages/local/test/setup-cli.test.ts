@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { doctorReport } from "../src/cli/commands/doctor.ts";
+import { hookInstall } from "../src/cli/commands/hook-setup.ts";
 import { seatTarget } from "../src/cli/commands/seat-register.ts";
-import { onCloud } from "../src/cli/commands/start.ts";
+import { onCloud, startCommand } from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { gitWorkTreeOf, NotRecorded, SetupRecorder } from "../src/cli/setup-run.ts";
-import { type Client, RequestError } from "../src/client.ts";
+import { NotRecorded, SetupRecorder } from "../src/cli/setup-run.ts";
+import { type Client, LocalUnavailable, RequestError } from "../src/client.ts";
 import { localParts } from "../src/local/process.ts";
+import { VERSION } from "../src/version.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
@@ -19,16 +32,41 @@ assertNotRoot();
 // The setup commands run by a session (4.13 "接入命令", 0025): what a prompt in a message could
 // make an agent run is refused with nothing written; what is allowed is recorded first.
 
-async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+async function cli(argv: string[], env: NodeJS.ProcessEnv, inHostSession = false) {
   const out: string[] = [];
   const err: string[] = [];
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  const io = {
+    env,
+    stdin: Readable.from([]),
+    stdout,
+    stderr,
+    inHostSession: async () => inHostSession,
+  };
+  const code = await main(argv, io, COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/** Every entry under `root`: its kind, and a file's contents or a link's target. */
+function tree(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) out[path] = `link ${readlinkSync(path)}`;
+      else if (st.isDirectory()) {
+        out[path] = `dir ${st.mode & 0o777}`;
+        walk(path);
+      } else out[path] = `file ${st.mode & 0o777} ${readFileSync(path, "utf8")}`;
+    }
+  };
+  walk(root);
+  return out;
 }
 
 /**
@@ -52,6 +90,8 @@ async function serve(t: TestContext) {
   }
   mkdirSync(join(home, ".ssh"));
   mkdirSync(join(home, "proj", ".git"));
+  mkdirSync(join(home, "hgproj", ".claude", "projects"), { recursive: true });
+  mkdirSync(join(home, "hgproj", ".hg"));
   const op: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
   const reg = await cli(["seat", "register", "dev", "--json"], op);
   const seat = { ...op, BATOLIN_CREDENTIAL: JSON.parse(reg.stdout).credential as string };
@@ -67,12 +107,16 @@ describe("a session's setup commands: injected directories (4.13)", () => {
   it("hook install, account add, start --account: not_allowed, nothing written", async (t) => {
     const s = await serve(t);
     const project = join(s.home, "proj", ".claude");
+    const hg = join(s.home, "hgproj", ".claude");
     const ssh = join(s.home, ".ssh");
     const config = s.config();
+    const before = tree(s.home);
     for (const argv of [
       ["hook", "install", "--config-dir", project, "--yes"],
+      ["hook", "install", "--config-dir", hg, "--yes"],
       ["hook", "install", "--config-dir", ssh, "--yes"],
       ["account", "add", project, "--yes"],
+      ["account", "add", hg, "--yes"],
       ["account", "add", ssh, "--yes"],
       ["start", "--account", ssh, "--yes"],
       ["start", "--account", project, "--yes"],
@@ -81,11 +125,11 @@ describe("a session's setup commands: injected directories (4.13)", () => {
       assert.equal(r.code, EXIT.error, `${argv.join(" ")}: ${r.stderr}`);
       assert.match(
         r.stderr,
-        /not_allowed: .*(git working tree|does not look like)/,
+        /not_allowed: .*(version-controlled working tree|does not look like)/,
         argv.join(" "),
       );
     }
-    for (const d of [project, ssh]) assert.equal(existsSync(join(d, "settings.json")), false, d);
+    assert.deepEqual(tree(s.home), before, "HOME's whole tree as it was");
     assert.equal(s.config(), config, "config.json as it was");
     assert.deepEqual(s.setups(), [], "nothing recorded: nothing was to be changed");
     assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "start stopped");
@@ -115,20 +159,6 @@ describe("a session's setup commands: injected directories (4.13)", () => {
         [{ seat: "dev", line: "default" }, "account add", [join(work, "settings.json")], undefined],
       ],
     );
-  });
-});
-
-describe("the git working tree check", () => {
-  // Fails if a .git file (a worktree, a submodule) is not taken as a working tree, one above is
-  // missed, or a directory outside any is taken as in one.
-  it("a .git directory or file, anywhere up to the root", (t) => {
-    const root = realpathSync(new Sandbox(t).home);
-    mkdirSync(join(root, "a", "b", "c"), { recursive: true });
-    assert.equal(gitWorkTreeOf(join(root, "a", "b", "c")), null);
-    writeFileSync(join(root, "a", ".git"), "gitdir: /elsewhere\n");
-    assert.equal(gitWorkTreeOf(join(root, "a", "b", "c")), join(root, "a"));
-    mkdirSync(join(root, "a", "b", ".git"));
-    assert.equal(gitWorkTreeOf(join(root, "a", "b", "c")), join(root, "a", "b"));
   });
 });
 
@@ -202,5 +232,135 @@ describe("batolin seat register [<line>:]<name> (4.13)", () => {
     });
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.equal(JSON.parse(r.stdout).seat, "dev2");
+  });
+});
+
+describe("a session's setup commands: what is recorded (4.13)", () => {
+  // Fails if a session's account rm or line use changes anything unrecorded, or the copy of a
+  // settings file hook install keeps is not named in its record.
+  it("account rm, line use, and a backup are recorded", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-work");
+    assert.equal((await cli(["account", "add", work, "--yes"], s.op)).code, EXIT.ok);
+    const rm = await cli(["account", "rm", work, "--yes"], s.seat);
+    assert.equal(rm.code, EXIT.ok, rm.stderr);
+    const use = await cli(["line", "use", "proj"], s.seat);
+    assert.equal(use.code, EXIT.ok, use.stderr);
+    writeFileSync(join(s.home, ".claude", "settings.json"), '{"model": "opus"}\n');
+    const dir = join(s.home, ".claude");
+    const install = await cli(["hook", "install", "--config-dir", dir, "--yes"], s.seat);
+    assert.equal(install.code, EXIT.ok, install.stderr);
+    const mine = s.setups().filter((e) => typeof e.caller === "object");
+    assert.deepEqual(
+      mine.map((e) => [e.command, e.accounts?.[0]?.action ?? null]),
+      [
+        ["account rm", "remove"],
+        ["account rm", null],
+        ["line use", null],
+        ["hook install", null],
+      ],
+    );
+    const files = mine.at(-1)?.files ?? [];
+    assert.equal(files[0], join(dir, "settings.json"));
+    assert.match(files[1] ?? "", /settings\.json\.batolin-backup-/);
+    assert.ok(existsSync(files[1] ?? ""), "the copy named is the one kept");
+  });
+
+  // Fails if start's own accounts (found, not named) get the session's directory check: a
+  // ~/.claude kept in a dotfiles repository would stop start halfway.
+  it("start: accounts it finds are not checked as named ones", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".claude", ".git"));
+    const r = await cli(["start", "--yes"], s.seat);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    assert.ok(existsSync(join(s.home, ".claude", "settings.json")));
+  });
+});
+
+describe("the record before the change (4.13)", () => {
+  // Fails if hook install writes before its record, or writes when a session's record fails.
+  it("hook install: a session's failed record, nothing written", async (t) => {
+    const sb = new Sandbox(t);
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-recordhome-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const dir = join(home, ".claude");
+    mkdirSync(join(dir, "projects"), { recursive: true });
+    const asked: string[] = [];
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: true,
+      emit: () => {},
+      signal: new AbortController().signal,
+      connect: async () => ({
+        caller: { kind: "seat", line: "default", name: "dev", instance: "1.1" },
+        request: async (op: string) => {
+          asked.push(op);
+          if (op === "setup.record") throw new Error("not recorded");
+          return {};
+        },
+        close: () => {},
+      }),
+    } as unknown as CommandContext;
+    await assert.rejects(
+      hookInstall.run(ctx, {
+        values: { "config-dir": [dir], yes: true },
+        positionals: [],
+      }) as Promise<unknown>,
+      NotRecorded,
+    );
+    assert.ok(asked.includes("setup.record"));
+    assert.equal(existsSync(join(dir, "settings.json")), false);
+  });
+});
+
+describe("a session known by its process tree only (4.2, 4.13)", () => {
+  function ctxOf(t: TestContext, caller: string) {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, "disabled"), "");
+    const connects: { autospawn?: boolean }[] = [];
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: false,
+      emit: () => {},
+      signal: new AbortController().signal,
+      inHostSession: async () => true,
+      connect: async (o: { autospawn?: boolean } = {}) => {
+        connects.push(o);
+        if (o.autospawn === false) throw new LocalUnavailable("not running");
+        return {
+          caller: { kind: caller, line: "default" },
+          request: async (op: string) =>
+            op === "local.status" ? { version: VERSION, pid: 0 } : {},
+          close: () => {},
+        };
+      },
+    } as unknown as CommandContext;
+    return { sb, ctx, connects };
+  }
+
+  // Fails if, with no local process and no session variables, a session found by its process
+  // tree may start a disabled batolin (the first check, before anything is started).
+  it("start: refused before anything is started, the mark kept", async (t) => {
+    const { sb, ctx, connects } = ctxOf(t, "operator");
+    await assert.rejects(
+      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
+    );
+    assert.equal(existsSync(join(sb.home, "disabled")), true);
+    assert.deepEqual(connects, [{ autospawn: false, ignoreDisabled: true }], "nothing started");
+  });
+
+  // Fails if doctor run by such a session starts the local process while disabled (it could
+  // then install the hooks back).
+  it("doctor: does not start the local process while disabled", async (t) => {
+    const { ctx, connects } = ctxOf(t, "unclaimed");
+    await assert.rejects(doctorReport(ctx, false), LocalUnavailable);
+    assert.ok(connects.length > 0 && connects.every((o) => o.autospawn === false));
   });
 });

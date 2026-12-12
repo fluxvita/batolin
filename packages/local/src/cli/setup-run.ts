@@ -9,9 +9,10 @@
 // the command stops with exit 1 saying what was changed already. For an operator it is kept
 // when the local process is there and takes it, and nothing waits on it.
 
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { type Client, LocalUnavailable, RequestError } from "../client.ts";
+import { workTreeOf } from "../work-tree.ts";
 import type { CommandContext } from "./command.ts";
 import { sessionVarsInEnv } from "./session-env.ts";
 
@@ -33,40 +34,16 @@ export function looksLikeAccount(dir: string): boolean {
 }
 
 /**
- * The git working tree `dir` is in, or null: by its real path, every directory up to the root
- * checked for a `.git` entry (a directory, or a file for a worktree or a submodule).
- */
-export function gitWorkTreeOf(dir: string): string | null {
-  let at: string;
-  try {
-    at = realpathSync(resolve(dir));
-  } catch {
-    at = resolve(dir);
-  }
-  for (;;) {
-    try {
-      lstatSync(join(at, ".git"));
-      return at;
-    } catch {
-      // None here.
-    }
-    const up = dirname(at);
-    if (up === at) return null;
-    at = up;
-  }
-}
-
-/**
  * For a session taking in or installing into `dir` (4.13 "接入命令"): not_allowed when it does
  * not look like an account directory, or is in a git working tree (a prompt in a message
  * could otherwise have settings and a skill written into a project and committed with it).
  */
 export function refuseSessionDir(dir: string, what: string): void {
-  const tree = gitWorkTreeOf(dir);
+  const tree = workTreeOf(dir);
   if (tree !== null) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what}: ${dir} is in a git working tree (${tree}); a session does not write there: run it in a terminal not started from a session if you mean it`,
+      message: `${what}: ${dir} is in a version-controlled working tree (${tree}); a session does not write there: run it in a terminal not started from a session if you mean it`,
     });
   }
   if (!looksLikeAccount(dir)) {
@@ -77,9 +54,15 @@ export function refuseSessionDir(dir: string, what: string): void {
   }
 }
 
-/** Whether the connection's caller (or, with none, this environment) is a session. */
-export function isSession(ctx: CommandContext, client: Client | null): boolean {
-  return client !== null ? client.caller.kind !== "operator" : sessionVarsInEnv(ctx.env).length > 0;
+/**
+ * Whether the connection's caller is a session; with no connection, whether this command runs
+ * in one: its environment's session variables, or else its process tree (4.2), so a session
+ * that cleared its variables is one all the same.
+ */
+export async function isSession(ctx: CommandContext, client: Client | null): Promise<boolean> {
+  if (client !== null) return client.caller.kind !== "operator";
+  if (sessionVarsInEnv(ctx.env).length > 0) return true;
+  return (await ctx.inHostSession?.()) ?? false;
 }
 
 /**
@@ -92,14 +75,14 @@ export async function setupConnection(
 ): Promise<{ client: Client | null; session: boolean }> {
   try {
     const client = await ctx.connect({ autospawn: false });
-    return { client, session: isSession(ctx, client) };
+    return { client, session: await isSession(ctx, client) };
   } catch (e) {
     if (!(e instanceof LocalUnavailable)) throw e;
   }
-  if (!isSession(ctx, null)) return { client: null, session: false };
+  if (!(await isSession(ctx, null))) return { client: null, session: false };
   // Unreachable (exit 4) when it cannot be started: nothing changed.
   const client = await ctx.connect();
-  return { client, session: isSession(ctx, client) };
+  return { client, session: await isSession(ctx, client) };
 }
 
 /** A change a session could not report first: not made (4.13). */

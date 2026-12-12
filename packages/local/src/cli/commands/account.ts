@@ -180,7 +180,7 @@ export const accountAdd: Command = {
     // Sessions too (4.13 "接入命令"): as if not in a terminal, an account directory outside any
     // git working tree only, the change recorded before it is made.
     const client = await ctx.connect();
-    const session = isSession(ctx, client);
+    const session = await isSession(ctx, client);
     if (session && values["yes"] !== true) {
       throw new UsageError("account add needs --yes when a session runs it");
     }
@@ -236,7 +236,7 @@ export const accountRm: Command = {
     // Sessions too (4.13 "接入命令"): as if not in a terminal; taking out is not checked for the
     // directory (it may be gone); the change recorded before it is made.
     const client = await ctx.connect();
-    const session = isSession(ctx, client);
+    const session = await isSession(ctx, client);
     if (session && values["yes"] !== true) {
       throw new UsageError("account rm needs --yes when a session runs it");
     }

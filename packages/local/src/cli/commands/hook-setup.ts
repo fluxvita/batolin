@@ -204,17 +204,27 @@ function stamp(now: Date): string {
 }
 
 /** Copies `file` to a new name beside it; returns that name. */
-function backUp(file: string, now: Date): string {
+/**
+ * The name the copy of `file` is to take: the first free one, known before anything is written
+ * so the setup record names it (4.13). writeDir copies to exactly it.
+ */
+function backupName(file: string, now: Date): string {
   const base = `${file}.batolin-backup-${stamp(now)}`;
-  for (let n = 1; ; n++) {
+  for (let n = 1; n <= 100; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
     try {
-      copyFileSync(file, name, constants.COPYFILE_EXCL);
+      lstatSync(name);
+    } catch {
       return name;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || n >= 100) throw e;
     }
   }
+  throw new Error(`no free name for a copy of ${file}`);
+}
+
+/** Copies `file` to `name`, which must not exist (EEXIST: someone took it meanwhile). */
+function backUp(file: string, name: string): string {
+  copyFileSync(file, name, constants.COPYFILE_EXCL);
+  return name;
 }
 
 /**
@@ -334,7 +344,7 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
  * overwritten) and is still not a symbolic link, and keeping a copy of it. A failure is this
  * directory's alone.
  */
-function writeDir(plan: DirPlan): void {
+function writeDir(plan: DirPlan, backup: string | null): void {
   const { out } = plan;
   const w = plan.write as NonNullable<DirPlan["write"]>;
   const temp = join(out.config_dir, `.settings.json.batolin-${process.pid}.tmp`);
@@ -379,12 +389,35 @@ function writeDir(plan: DirPlan): void {
         "it became a symbolic link while this ran; replacing it would break the link. Add the hooks yourself: `batolin hook print`";
       return;
     }
-    if (w.original !== null) out.backup = backUp(out.settings, new Date());
+    // The directory still the one checked: none of its parts replaced by a link meanwhile (a
+    // session's checks were on this real path, 4.13).
+    let real: string | null = null;
+    try {
+      real = realpathSync(out.config_dir);
+    } catch {
+      // Gone.
+    }
+    if (real !== out.config_dir) {
+      rmSync(temp, { force: true });
+      out.result = "failed";
+      out.message = "the directory changed while this ran; run it again";
+      return;
+    }
+    if (w.original !== null && backup !== null) out.backup = backUp(out.settings, backup);
     renameSync(temp, out.settings);
   } catch (e) {
     rmSync(temp, { force: true });
     out.result = "failed";
     out.message = `it could not be written: ${(e as Error).message}`;
+  }
+}
+
+/** `dir`'s real path, or `dir` itself when it has none (not there). */
+function realOrSame(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
   }
 }
 
@@ -419,7 +452,7 @@ async function runHooks(
   // started, since every change is recorded first; nothing is done when it cannot be reached.
   // Told before anything is started when this environment is a session's.
   const needsYes = () => new UsageError(`${name} needs --yes when a session runs it`);
-  if (isSession(ctx, null) && values["yes"] !== true) throw needsYes();
+  if ((await isSession(ctx, null)) && values["yes"] !== true) throw needsYes();
   const { client, session } = await setupConnection(ctx);
   if (session && values["yes"] !== true) throw needsYes();
   const recorder = new SetupRecorder(ctx, client, session, setupCommandOf(values, name));
@@ -433,10 +466,14 @@ async function runHooks(
   const given = (values["config-dir"] as string[] | undefined) ?? [];
   let dirs: string[];
   if (given.length > 0) {
-    dirs = distinct(given.map((d) => resolve(d)));
+    // By real path from here on: the checks below and the writes are on the same directories.
+    dirs = distinct(given.map((d) => realOrSame(resolve(d))));
     // A session installing into directories it names: account directories only, never in a
-    // git working tree (4.13); taking out is not checked (the directory may be gone).
-    if (session && mode === "install") for (const d of dirs) refuseSessionDir(d, name);
+    // version-controlled working tree (4.13); taking out is not checked (the directory may be
+    // gone). start's own accounts (found, not named by the session) are not checked either.
+    if (session && mode === "install" && values["setup-found"] !== true) {
+      for (const d of dirs) refuseSessionDir(d, name);
+    }
   } else {
     let found: { dirs: string[]; note: string | null };
     if (mode === "install") {
@@ -465,7 +502,10 @@ async function runHooks(
     }
   }
 
-  const plans = dirs.map((d) => planDir(d, mode, own));
+  // Each directory by its real path: what is checked is what is written to (a link switched
+  // meanwhile changes neither), and writeDir checks again just before it replaces the file.
+  const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, own));
+
   const out = (text: string) => {
     if (!ctx.json) ctx.stdout.write(`${text}\n`);
   };
@@ -505,9 +545,11 @@ async function runHooks(
   }
   for (const p of plans) {
     if (p.write === null) continue;
-    // Recorded first; a session's change that cannot be recorded is not made (4.13).
-    await recorder.before([p.out.settings]);
-    writeDir(p);
+    // Recorded first, the copy of the file as it was included; a session's change that cannot
+    // be recorded is not made (4.13).
+    const backup = p.write.original === null ? null : backupName(p.out.settings, new Date());
+    await recorder.before(backup === null ? [p.out.settings] : [p.out.settings, backup]);
+    writeDir(p, backup);
     if (p.out.result === "failed") await recorder.failed([p.out.settings], p.out.message);
     else recorder.changed(p.out.settings);
   }

@@ -257,7 +257,13 @@ describe("batolin start: a local process of another version", () => {
     const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
     assert.equal(r.replaced, true);
     assert.ok(Date.now() - started < 5_000, "not waited out");
-    assert.deepEqual(race.asked.slice(0, 3), ["local.status", "writeEntry", "local.stop"]);
+    // The entry's change recorded before it is made (4.13 "接入命令").
+    assert.deepEqual(race.asked.slice(0, 4), [
+      "local.status",
+      "setup.record",
+      "writeEntry",
+      "local.stop",
+    ]);
     const unsafe = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
     await localProcess(
@@ -297,7 +303,7 @@ describe("batolin start: a local process of another version", () => {
     const said: string[] = [];
     const r = await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 1000 }, (s) => said.push(s));
     assert.equal(r.replaced, true);
-    assert.deepEqual(ok.asked, ["local.status", "local.stop", "local.status"]);
+    assert.deepEqual(ok.asked, ["local.status", "setup.record", "local.stop", "local.status"]);
     assert.deepEqual(readHookEntry(ok.sb.home), {
       node: realpathSync(process.execPath),
       main: realpathSync(CLI_ENTRY),
