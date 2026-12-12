@@ -1,16 +1,42 @@
-// `batolin seat register <name>` (4.1, 4.2; 4.14 seat.register): an operator registers a seat
-// to send from, and gets its credential once.
+// `batolin seat register [<line>:]<name>` (4.1, 4.2, 4.13; 4.14 seat.register): an operator
+// registers a seat to send from, or a session registers itself, and gets its credential once.
+// `<line>:` registers on that line (the connection's hello carries it); another line given by
+// --line or BATOLIN_LINE as well is a usage error, the same one is fine. Without it an
+// unclaimed session lands on default (the current line is an operator's only).
 
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+
+/** The line and name of `[<line>:]<name>`; the line null when not written. */
+export function seatTarget(arg: string): { line: string | null; name: string } {
+  const at = arg.indexOf(":");
+  if (at < 0) return { line: null, name: arg };
+  const line = arg.slice(0, at);
+  const name = arg.slice(at + 1);
+  if (!isName(line) || name.includes(":")) {
+    throw new UsageError("give [<line>:]<name>: a line name, one colon, then the seat's name");
+  }
+  return { line, name };
+}
 
 export const seatRegister: Command = {
   name: "seat register",
   summary: "register a seat and show its credential (shown only once)",
-  usage: "batolin seat register <name> [--line <line>]",
+  usage: "batolin seat register [<line>:]<name> [--line <line>]",
   async run(ctx, { positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes one name");
-    const client = await ctx.connect();
-    const r = (await client.request("seat.register", { name: positionals[0] })) as {
+    const { line, name } = seatTarget(positionals[0] as string);
+    const envLine = ctx.env["BATOLIN_LINE"];
+    for (const [other, how] of [
+      [ctx.line, "--line"],
+      [envLine === "" ? undefined : envLine, "BATOLIN_LINE"],
+    ] as const) {
+      if (line !== null && other !== undefined && other !== line) {
+        throw new UsageError(`${line}:${name} names line ${line}, ${how} line ${other}`);
+      }
+    }
+    const client = await ctx.connect(line === null ? {} : { line });
+    const r = (await client.request("seat.register", { name })) as {
       seat: string;
       instance: string;
       credential?: string;

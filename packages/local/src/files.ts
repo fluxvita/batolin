@@ -24,6 +24,9 @@ import { UnsafeHomeError } from "./home.ts";
 /** A file in the data directory fails the open check. */
 export class UnsafeFileError extends UnsafeHomeError {}
 
+/** The open check's failure for a file with more than one hard link. */
+export class HardLinkedError extends UnsafeFileError {}
+
 const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
 /**
@@ -61,7 +64,7 @@ export function openOwnFile(
       throw new UnsafeFileError(`${path} is owned by uid ${st.uid}, not by uid ${euid}`);
     }
     if (st.nlink !== 1) {
-      throw new UnsafeFileError(`${path} has ${st.nlink} hard links; expected 1`);
+      throw new HardLinkedError(`${path} has ${st.nlink} hard links; expected 1`);
     }
   } catch (err) {
     closeSync(fd);
@@ -70,14 +73,26 @@ export function openOwnFile(
   return fd;
 }
 
-/** Contents of an existing own file; null if it does not exist. */
+/** How many times, and how far apart, a read is tried again over a second hard link. */
+const LINKED_TRIES = 5;
+const LINKED_WAIT_MS = 5;
+
+/**
+ * Contents of an existing own file; null if it does not exist. A file put in place by linking
+ * a temporary one (created whole, never seen half written) has two links until the temporary
+ * name goes: a read then is tried again a few times before it is refused.
+ */
 export function readOwnFile(path: string): string | null {
   let fd: number;
-  try {
-    fd = openOwnFile(path, O_RDONLY);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
+  for (let tries = 1; ; tries++) {
+    try {
+      fd = openOwnFile(path, O_RDONLY);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (!(err instanceof HardLinkedError) || tries >= LINKED_TRIES) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LINKED_WAIT_MS);
+    }
   }
   try {
     return readFileSync(fd, "utf8");

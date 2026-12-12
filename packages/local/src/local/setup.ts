@@ -21,7 +21,10 @@ export interface SetupOptions {
 /** The host session ID a connection was identified as (4.2), or null: never its hint alone. */
 export type SessionOf = (conn: Conn) => string | null;
 
-/** The commands a setup record may name (4.13 "接入命令", and local.stop written here). */
+/**
+ * The commands setup.record takes (4.13 "接入命令"). Not local.stop: the local process writes
+ * that one itself, and a caller must not be able to make one look written by it.
+ */
 export const SETUP_COMMANDS: readonly string[] = [
   "start",
   "account add",
@@ -29,7 +32,6 @@ export const SETUP_COMMANDS: readonly string[] = [
   "hook install",
   "hook uninstall",
   "line use",
-  "local.stop",
 ];
 
 /** A setup event's own fields, as JSON, at most this many bytes (one fits a log page). */

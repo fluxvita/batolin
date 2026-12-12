@@ -61,6 +61,12 @@ export interface CommandContext {
   signal: AbortSignal;
   /** The global `--json`: output the 4.14 results as they are. */
   json: boolean;
+  /**
+   * Whether this command runs inside a host session by its process tree (4.2): with no local
+   * process to identify the caller, a setup command run by a session is one even with its
+   * session variables cleared (4.13 "接入命令").
+   */
+  inHostSession?: () => Promise<boolean>;
   /** The global --line, when given (a command that takes a line name itself reads it here). */
   line?: string;
   /**

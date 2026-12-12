@@ -19,6 +19,7 @@ import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
+  isDisabled,
   type Paths,
   pathsFor,
   prepareHome,
@@ -1275,6 +1276,7 @@ export function openLauncher(
   },
 ): Launcher {
   return new Launcher({
+    disabled: () => isDisabled(paths.home),
     config: stores.config,
     rules: stores.rules,
     ...(shared.notRegistered === undefined ? {} : { notRegistered: shared.notRegistered }),
