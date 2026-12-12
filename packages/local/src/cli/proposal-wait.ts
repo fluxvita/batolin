@@ -131,5 +131,8 @@ export function showable(s: Submitted): boolean {
  * devices (5.11).
  */
 export function confirmWhere(s: Submitted): string {
-  return s.confirm_url ?? `batolin confirm ${s.proposal_id} (on one of your devices)`;
+  if (s.confirm_url !== null) return s.confirm_url;
+  // An id may start with "-": after "--" it is not taken for an option.
+  const id = s.proposal_id.startsWith("-") ? `-- ${s.proposal_id}` : s.proposal_id;
+  return `batolin confirm ${id} (on one of your devices)`;
 }

@@ -231,7 +231,7 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
       "cloud.control",
       async ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "cloud.control");
-        const op = request.frame["op"];
+        const op = request.frame["operation"];
         if (typeof op !== "string" || !CONTROL_OPS.includes(op)) {
           throw new ProtocolError(
             "not_allowed",

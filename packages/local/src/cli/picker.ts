@@ -101,11 +101,13 @@ function erase(out: Writable, rows: number): void {
 }
 
 /**
- * Text as it may go to the terminal: a control character (an escape sequence's start, a line
- * break) shown as "?", so a directory's name cannot move the cursor or change the terminal.
+ * Text as it may go to the terminal: a control or format character (an escape sequence's start, a
+ * line break, a direction mark), a line or paragraph separator, or a Hangul filler (which shows
+ * as blank space) shown as "?", so a name cannot move the cursor, change the terminal or pass for
+ * a line of the command's own.
  */
 export function visible(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}]/gu, "?");
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu, "?");
 }
 
 /** How many columns `ch` takes: 2 for East Asian wide and emoji, else 1. */

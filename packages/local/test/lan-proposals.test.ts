@@ -144,7 +144,7 @@ describe("proposals submitted to a LAN hub (5.11)", () => {
     const r = await rig(t);
     const forced = await cli(["device", "reset-key", "--force"], r.env);
     assert.equal(forced.code, EXIT.ok, forced.stderr);
-    const id = /batolin confirm ([A-Za-z0-9_-]{22})/.exec(forced.stdout)?.[1];
+    const id = /batolin confirm (?:-- )?([A-Za-z0-9_-]{22})/.exec(forced.stdout)?.[1];
     assert.ok(id !== undefined, forced.stdout);
     // --force: cloud.json is gone after; the hub has the proposal.
     assert.equal(r.onHub(id), "pending");
@@ -163,6 +163,12 @@ describe("where a proposal is confirmed (4.13)", () => {
     assert.equal(
       confirmWhere({ proposal_id: id, confirm_url: "https://c.example/confirm/x" }),
       "https://c.example/confirm/x",
+    );
+    // An id starting with "-" goes after "--", or it would be taken for an option.
+    const dash = `-${"A".repeat(21)}`;
+    assert.equal(
+      confirmWhere({ proposal_id: dash, confirm_url: null }),
+      `batolin confirm -- ${dash} (on one of your devices)`,
     );
     assert.ok(showable({ proposal_id: id, confirm_url: null }));
     assert.ok(!showable({ proposal_id: id, confirm_url: "https://c.example/\u001b[2J" }));

@@ -20,6 +20,7 @@ import {
   inviteCreate,
   lineLeave,
 } from "./commands/collaborators.ts";
+import { confirm } from "./commands/confirm.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { devicePassphrase } from "./commands/device-passphrase.ts";
@@ -57,6 +58,7 @@ import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
+import { visible } from "./picker.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
 export { sessionHint };
@@ -119,6 +121,7 @@ export const COMMANDS: readonly Command[] = [
   lineLeave,
   reply,
   devicePassphrase,
+  confirm,
 ];
 
 export interface Io {
@@ -309,7 +312,8 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
   }
   if (e instanceof RequestError) {
     if (json) asJson(e.code, e.message, e.details);
-    else err(`batolin: ${e.code}: ${e.message}`);
+    // A message may come from the hub, through the local process: shown as data.
+    else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
     return e.code === "timeout" ? EXIT.timeout : EXIT.error;
   }
   if (e instanceof DisabledError) {
