@@ -24,6 +24,7 @@ const SHARED = [
   "files.ts",
   "home.ts",
   "local/lock.ts",
+  "env.ts",
 ];
 
 function files(dir: string): string[] {

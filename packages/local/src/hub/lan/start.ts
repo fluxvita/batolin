@@ -4,7 +4,7 @@
 // connect over wss. Its files (hub.json, the certificate and key) are made by `batolin hub
 // start` before this runs; this only reads them.
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import { DeviceAuth } from "../device/auth.ts";
 import { Notices } from "../device/notices.ts";
 import { DeviceServer } from "../device/server.ts";
 import { TokenEndpoint } from "../device/token-endpoint.ts";
+import { sendJson } from "../http.ts";
 import {
   ADDR_FILE,
   handle,
@@ -35,6 +36,9 @@ import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { pemOf } from "./certificate.ts";
 import { readHub } from "./hub-data.ts";
+
+/** The process's own status for `batolin hub status` (127.0.0.1 only, with the token). */
+export const HUB_STATUS_PATH = "/v1/hub/status";
 
 /** How often the sweeps run (expired tokens, proposals, notices, relay messages). */
 export const LAN_SWEEP_MS = 10_000;
@@ -199,16 +203,40 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
     });
     devices = deviceServer;
-    const closeDevices = once(() => deviceServer.close());
+    // 5.11 hub stop: every device connection ends with `shutdown`.
+    const closeDevices = once(() => deviceServer.close("shutdown"));
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
     const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
+    // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, to the holder of
+    // the recorded token (the owner's data directory).
+    const status: Route = (req, res, path) => {
+      if (path !== HUB_STATUS_PATH) return false;
+      if (req.method !== "GET") {
+        sendJson(res, 405, { error: "method_not_allowed" });
+        return true;
+      }
+      const given = Buffer.from(req.headers.authorization ?? "");
+      const expected = Buffer.from(`Bearer ${token}`);
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+        sendJson(res, 401, { error: "unauthorized" });
+        return true;
+      }
+      sendJson(res, 200, { pid: process.pid, online_devices: deviceServer.connectedCount() });
+      return true;
+    };
     for (const host of hosts) {
       // The health check names the process (its pid and token) only on 127.0.0.1: the token
       // proves to a process of this user, judging the lock, that the holder is this one.
       const healthToken = host === "127.0.0.1" ? token : null;
       const server = createServer({ cert: pemOf(hub.der), key: hub.keyPem }, (req, res) => {
-        void handle(req, res, healthToken, routes, log);
+        void handle(
+          req,
+          res,
+          healthToken,
+          host === "127.0.0.1" ? [status, ...routes] : routes,
+          log,
+        );
       });
       servers.push(server);
       try {

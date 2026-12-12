@@ -283,13 +283,21 @@ export class DeviceServer {
     return this.current.get(device) ?? null;
   }
 
-  /** Ends every connection and stops the timers. */
-  close(): void {
+  /** How many devices are connected now (past their hello). */
+  connectedCount(): number {
+    return this.current.size;
+  }
+
+  /**
+   * Ends every connection (with `code`: `internal` by default, a LAN hub stopping `shutdown`)
+   * and stops the timers.
+   */
+  close(code: EndCode = "internal"): void {
     this.detachServer();
     for (const u of this.unsubscribers.splice(0)) u();
     if (this.noticeTimer !== null) this.timers.clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
-    for (const c of [...this.all]) this.end(c, "internal", "the cloud is stopping");
+    for (const c of [...this.all]) this.end(c, code, "the cloud is stopping");
     this.grace.stop();
   }
 

@@ -18,7 +18,9 @@ export type EndCode =
   | "revoked"
   | "not_admitted"
   | "token_expired"
-  | "reregister_required";
+  | "reregister_required"
+  /** A LAN hub stopping (`batolin hub stop`, 5.11): the device takes it as the hub offline. */
+  | "shutdown";
 
 /** A message as it came off the connection, read. */
 export type Incoming =
