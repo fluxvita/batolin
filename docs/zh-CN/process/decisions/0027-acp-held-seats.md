@@ -33,22 +33,24 @@ ACP（Agent Client Protocol）让一个客户端起一个 Agent 子进程，经 
    - 这种席位的进程只由 batolin 持有，人不能在宿主界面里接手这个进程。
    - 人能看到的：`batolin ui` 和运行记录里这个席位的状态、收发的消息（同别的席位），以及下面第 5 条的权限记录。看不到的：会话里的内容（模型的输出、工具调用的原文），§1「不显示会话里的内容」照旧。
    - 要接手，按宿主自己的办法打开同一个会话（Claude、Codex 的适配层和 dsh 把会话存在宿主自己的会话目录里，可能可以续接，待实测），或者停掉这个席位、在宿主里新开。
-   - 本机进程重启时，持有的 Agent 进程随之退出，按 4.8 的「实例退出」处理，下一条消息来时重新起（`session/resume` 能续上的就续）。这条例外写进 §1 和 4.8，不扩大到别的起法。
+   - 本机进程重启时，持有的 Agent 进程随之退出。这算 batolin 自己停的，不是异常退出，不计入 4.8 的重启次数和退避；否则会话反复触发 `local.stop`（0025），就能把 ACP 席位推进退避直到 `failed`。本机进程起来之后，`run` 为 `always` 的立即重新起，`on_message` 的等下一条消息来时再起，`manual` 的不起。重新起时能用 `session/resume` 续上原来的会话就续（但见第 4 条「被记住的拒绝」）。
+   - 这条例外写进 §1 和 4.8，不扩大到别的起法。
 3. **客户端能力一律不声明。**
    - `initialize` 时，batolin 不声明 `fs`、`terminal`、`elicitation` 中的任何一项：否则 Agent 能请 batolin 以本机进程的身份读写文件、执行命令，`elicitation` 更是这条例外承诺不存在的「向人征询」通道。
    - Agent 发来的请求只处理 `session/request_permission`，别的一律回 method-not-found。
    - `session/new` 的 `mcpServers` 传空，除非本机配置的 `start` 明确写了。
 4. **「不做远程批准」的例外。** batolin 只按事先写好的**本机允许清单**回答权限请求，绝不把请求转给任何人，也不在别处显示「批准/拒绝」。清单写在本机配置里这个席位的声明下（`start.permissions`），不写在 line 的规则文件里。
    - **清单只认结构化的输入。**
+     - 一个请求属于哪个工具，取自宿主给的工具名（ACP 工具调用里可选的 `name`，或者各宿主自己的约定），认不出就拒绝。ACP 原文说 `name` 是 "opaque, informational metadata"，不代表授权（`research/acp.md` §4）；`kind` 只是粗分类，不用来认工具。工具名由宿主填，不由模型直接写，但宿主若照搬模型给的名字就靠不住，所以这一条是护栏。
      - 按「宿主 + 工具」定义 batolin 认识的 `rawInput` 字段：例如某宿主的写文件工具的路径字段，执行工具的 argv 字段。
      - 不认 `title`。也不只认 `locations`：ACP 原文说 "Locations are display metadata and do not grant file access"，"Automatic approval SHOULD NOT rely only on `title` or option `name`"（`research/acp.md` §4）。
      - 执行类只认完整的 argv 和清单里的某一项精确相等，不认前缀，不认要经 shell 解释的字符串：按前缀放行会放过 `git status; curl … | sh`。
-     - 路径先对会话的 cwd 求绝对路径、再解析真实路径（跟随符号链接）才比较，挡住 `/work/../../home/u/.ssh` 和指向数据目录的链接。核对和执行之间仍有时间差，宿主执行时路径可能已经变了，是护栏。
+     - 路径先对会话的 cwd 求绝对路径、再解析真实路径（跟随符号链接）才比较，挡住 `/work/../../home/u/.ssh` 和指向数据目录的链接。要写的文件还不存在时，解析的是它所在目录的真实路径，再接上文件名；目录也不存在时，往上找到第一个存在的目录来解析。核对和执行之间仍有时间差，宿主执行时路径可能已经变了，是护栏。
      - 种类是 `other`、来自 MCP 的工具、batolin 认不出结构的，一律拒绝。
      - 读和取网页也不当作无害：读到的内容可以经 `batolin send` 送出去，取网页可以把数据拼进地址。清单不写就不放行。
    - **硬编码的拒绝，只管得到报了路径的文件操作。** 对能从 `rawInput` 解析出路径的文件操作（读、写、删、移），解析真实路径之后，落在下面这些目录里的一律拒绝，清单写了也不放行：
      - batolin 的数据目录；
-     - 已知宿主（`start.kind`）的设置目录；
+     - 已知宿主（`start.kind`）的设置目录，包括账号一层（例如 `~/.claude/`）和工作区一层（例如项目下的 `.claude/`，在会话的 cwd 及其上层里找）；
      - ACP 文件系统页列的几类会控制执行或批准的文件：版本库的 hook、Agent 和编辑器的设置、MCP 配置。
      
      不拒绝本机协议的地址：席位回消息本来就要执行 `batolin` 命令。执行类不做这项判断，判断不了（`bash x.sh`、`python -c` 都绕得过）。所以这道只拦得住老实报路径的文件工具，拦不住：
@@ -56,7 +58,7 @@ ACP（Agent Client Protocol）让一个客户端起一个 Agent 子进程，经 
      - 先写工作区里的文件，再由别的东西去执行它（版本库的 hook、宿主自动读的说明文件、shell 的启动脚本）。
    - **回答哪一项。** 回复给的是 `optionId`：
      - 放行时，选 `kind` 为 `allow_once` 的那一项；只有 `allow_always`、没有 `allow_once` 时，按拒绝处理。
-     - 拒绝时，有 `reject_once` 就选它，只有 `reject_always` 时选它。被 Agent 记住的拒绝之后一直有效，放宽清单后要重启这个席位才对它生效。
+     - 拒绝时，有 `reject_once` 就选它，只有 `reject_always` 时选它。被 Agent 记住的拒绝之后一直有效。它跟着进程还是跟着会话，ACP 没说（原文只有 "The Agent owns remembered decisions"），要逐个宿主实测；在实测之前，放宽清单后要停掉这个席位、不续接旧会话、重新开始，才一定对它生效（`batolin seat stop` 之后的下一次启动不用 `session/resume`）。
      - 两种拒绝都没有时，发 `session/cancel` 结束这一轮，不回 `cancelled`。
      - 从不选 `allow_always`：Agent 自己记住放行之后，清单改窄也拦不住了。
    - **改了何时生效。** 每收到一个权限请求，都按当前已采用的本机配置判断：`permissions` 不算 4.8 的「`start` 改了、下次启动才生效」，改窄立即生效。改宽同样立即生效，这是前提 1 的后果：同一个操作系统用户的进程都能改本机配置。

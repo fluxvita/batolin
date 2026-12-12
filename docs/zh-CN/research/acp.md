@@ -61,7 +61,8 @@
   - `title` 是 "A human-readable title describing what the tool is doing"；
   - `kind` 是展示用的："Tool kinds help Clients choose appropriate icons and optimize how they display tool execution progress." 取值有 `read`、`edit`、`delete`、`move`、`search`、`execute`、`think`、`fetch`、`switch_mode`、`other`（默认）；
   - `locations`："Locations are display metadata and do not grant file access."（「Following the Agent」一节）；
-  - `rawInput`："The raw input sent to the tool." 任何 JSON 值都可以。
+  - `rawInput`："The raw input sent to the tool." 任何 JSON 值都可以；
+  - `name`（可选）："Names are opaque, informational metadata and do not advertise a capability or grant authorization."
 - 权限选项（「Permission options」一节，原文）："`kind` is only a UI hint."；"The option `name` describes the scope."；"The Agent owns remembered decisions."
 - 安全（「Security」一节，原文）："Automatic approval **SHOULD NOT** rely only on `title` or option `name`."；"Agents **SHOULD NOT** treat an outcome they don't recognize as approval."
 - 文件系统页的「Security」一节（https://agentclientprotocol.com/protocol/file-system ，原文）：客户端声明了文件能力时，"The Client performs these operations itself, so it is responsible for checking them."；"A permission request from the Agent does not replace the Client's own checks."；客户端在 `fs/write_text_file` 改动控制执行或批准的文件之前应当问人，"such as version-control hooks, editor or Agent settings, and MCP configuration."
