@@ -792,3 +792,24 @@ test("line.create: devices_shown, the page lists what is given by name, rechecke
   );
   assert.equal(r.cloud.control.snapshot("team"), null);
 });
+
+// Fails if a line.create submitted by a device does not say on its page that the device joins
+// the line (5.10 joining), or one made on the page says a device does.
+test("line.create's page: the device that submitted it joins", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  const fromDevice = r.cloud.proposals.create(
+    { kind: "line.create", params: { name: "team", rules: '{"version": 1}' } },
+    { user: alice.id, device: laptop.id },
+  );
+  const page = (await get(r.cloud, `/confirm/${fromDevice.proposal_id}`, alice.session)).body;
+  assert.match(page, /<dt>Joins it<\/dt>/);
+  assert.match(page, /“laptop”/);
+  const fromPage = r.cloud.proposals.create(
+    { kind: "line.create", params: { name: "other", rules: '{"version": 1}' } },
+    { user: alice.id, device: null },
+  );
+  const plain = (await get(r.cloud, `/confirm/${fromPage.proposal_id}`, alice.session)).body;
+  assert.doesNotMatch(plain, /Joins it/);
+});

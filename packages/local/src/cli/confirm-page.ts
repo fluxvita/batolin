@@ -105,6 +105,8 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       lines.push(
         `  create line "${text(params["name"])}"; what its rules give by name:`,
         ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
+        // The device that submitted it joins the line with it (5.10).
+        ...joiningLines(params["joining"]),
         "  its rules:",
         ...block(params["rules"]),
       );
@@ -134,6 +136,14 @@ export function confirmSummary(content: Record<string, unknown>): string {
   } catch {
     return `${head}: the rules cannot be compared`;
   }
+}
+
+/** line.create's joining (5.10): the device that submitted it takes part in the line too. */
+function joiningLines(joining: unknown): string[] {
+  if (joining === null || typeof joining !== "object") return [];
+  const j = joining as { device?: unknown; name?: unknown };
+  const shown = [{ device: String(j.device), name: String(j.name), revoked: false }];
+  return [`  and the device ${device(String(j.device), shown)}, which submitted it, joins it`];
 }
 
 /** line.create (5.10): each source and the hub with the device bound, then every binding. */
