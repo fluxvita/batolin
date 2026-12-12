@@ -319,6 +319,10 @@ function render(c: ProposalContent, userShown: UserShown): string {
         `<dt>Line name</dt><dd><code>${shown(c.params.name)}</code></dd>` +
         // What the rules give by name, first (5.10 line.create), then the rules as they are.
         `<dt>Given by name</dt><dd>${grantsByName(c.params.rules, c.params.name, c.params.devices_shown)}</dd>` +
+        // The device that submitted it joins the line with it (5.10).
+        (c.params.joining == null
+          ? ""
+          : `<dt>Joins it</dt><dd>${device(c.params.joining.name, c.params.joining.device)}, check code <strong class="check-code">${checkCode(c.params.joining.device)}</strong>, the device that submitted it, takes part in the line from its creation</dd>`) +
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>First rules</dt><dd><pre>${visible(c.params.rules)}</pre></dd>`;
       break;
