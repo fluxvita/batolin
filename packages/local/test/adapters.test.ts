@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
@@ -2244,6 +2244,56 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     op.close();
     return o?.["name_mismatch"];
   };
+
+  // Fails if an operator's status.get or status.follow does not carry the session name the host
+  // lists (also when it matches the seat) and the instance's account (its configuration
+  // directory, as local.status's config_dir), or a seat's carries either (an account's path is
+  // for operators, 4.2, 4.14).
+  it("session_name and account: an operator's only", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const a = await s.adapter();
+    await a.event("instances");
+    const dir = realpathSync(s.sb.home);
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "rev",
+        session_id: "s-r",
+        pid: 4500,
+        host_env: { [ACCOUNT]: dir },
+        capabilities: { push: ["now", "turn"], confirms: false },
+      }),
+    );
+    await list(a, { ...session("default:rev"), host_env: { [ACCOUNT]: dir } });
+    const op = await s.open();
+    const [o] = ok(await op.request("status.get", { seat: "rev" })) as unknown as Record<
+      string,
+      unknown
+    >[];
+    assert.equal(o?.["session_name"], "default:rev");
+    assert.equal(o?.["account"], dir);
+    ok(await op.request("status.follow", {}));
+    const followed = (await op.next((f) => f["event"] === "state"))["status"] as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual([followed["session_name"], followed["account"]], ["default:rev", dir]);
+    const { credential } = s.store.identities.issueCredential("seat", "default", "rev");
+    const seat = await s.open({ credential });
+    const [mine] = ok(await seat.request("status.get", { seat: "rev" })) as unknown as Record<
+      string,
+      unknown
+    >[];
+    assert.equal(mine?.["state"] !== undefined, true);
+    assert.equal("session_name" in (mine ?? {}), false, "no session_name for a seat");
+    assert.equal("account" in (mine ?? {}), false, "no account for a seat");
+    ok(await seat.request("status.follow", {}));
+    const seen = (await seat.next((f) => f["event"] === "state"))["status"] as Record<
+      string,
+      unknown
+    >;
+    assert.equal("session_name" in seen || "account" in seen, false, "nor in its follow");
+  });
 
   // Fails if a session that is one seat's instance can be claimed for another seat too (it
   // would be two seats at once), the refusal is not session_held, or the other seat gets an

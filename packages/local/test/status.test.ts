@@ -131,6 +131,9 @@ describe("the state object (4.14)", () => {
         name_mismatch: null,
         launcher: null,
         open: null,
+        // An operator's only (4.14): no host session here, so neither is known.
+        session_name: null,
+        account: null,
       },
     );
     ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
