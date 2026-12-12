@@ -7,8 +7,10 @@ import { unlinkSync } from "node:fs";
 import { get, type IncomingMessage, type ServerResponse } from "node:http";
 import { get as httpsGet } from "node:https";
 import { join } from "node:path";
+import type { PeerCertificate } from "node:tls";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 import { sendJson } from "./http.ts";
+import { pemOf } from "./lan/certificate.ts";
 
 /** The lock of the data directory: the pid of the process that holds it. */
 export const LOCK_FILE = "cloud.pid";
@@ -58,24 +60,50 @@ export function removeOwnAddr(dir: string, token: string): void {
  * that pid and its health check there gives that pid and the recorded token. Nothing recorded (it
  * has not listened yet, or an older process's), a refused connection, another answer or a
  * mismatch count as not answering; a connection that gets no answer within HOLDER_PROBE_MS counts
- * as answering (busy, not gone): the lock is then left alone.
+ * as answering (busy, not gone): the lock is then left alone. For judging the lock only: never for
+ * acting on the process (holderConfirmed).
  */
-export async function holderAnswers(dir: string, pid: number): Promise<boolean> {
+export function holderAnswers(dir: string, pid: number): Promise<boolean> {
+  return probe(dir, pid, { silence: true, pinned: null });
+}
+
+/**
+ * Whether the process `pid` is, by a confirmed answer, the one holding `dir`: its health check at
+ * the recorded address gives 200 with that pid and the recorded token. Anything else (nothing
+ * recorded, no answer in time, an error, another answer) is no. Over TLS (a LAN hub) only
+ * `pinned`, the hub's certificate (its DER), is trusted. What a signal is sent on (hub stop) and
+ * what "running" means (hub status, hub start).
+ */
+export function holderConfirmed(dir: string, pid: number, pinned: Buffer | null): Promise<boolean> {
+  return probe(dir, pid, { silence: false, pinned });
+}
+
+/**
+ * The health check of the recorded address for `pid`. `silence`: what no answer in time, or an
+ * error other than a refused connection, counts as. `pinned`: for a recorded `tls` address, the
+ * only certificate trusted (its DER compared); null takes any (judging the lock only).
+ */
+function probe(
+  dir: string,
+  pid: number,
+  o: { silence: boolean; pinned: Buffer | null },
+): Promise<boolean> {
   const text = readOwnFile(join(dir, ADDR_FILE));
-  if (text === null) return false;
+  if (text === null) return Promise.resolve(false);
   let addr: { pid?: unknown; host?: unknown; port?: unknown; token?: unknown; tls?: unknown };
   try {
     addr = JSON.parse(text);
   } catch {
-    return false;
+    return Promise.resolve(false);
   }
   const { host, port, token } = addr;
-  if (addr.pid !== pid || typeof host !== "string" || typeof token !== "string") return false;
-  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0) return false;
+  if (addr.pid !== pid || typeof host !== "string" || typeof token !== "string") {
+    return Promise.resolve(false);
+  }
+  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0) {
+    return Promise.resolve(false);
+  }
   return new Promise((resolve) => {
-    // A LAN hub answers over TLS on 127.0.0.1 with its own certificate: what is checked is the
-    // pid and the token it gives there (recorded in the data directory, the owner's only; the
-    // hub gives it on 127.0.0.1 only, never on its LAN address).
     const options = { host, port, path: HEALTH_PATH, timeout: HOLDER_PROBE_MS };
     const onAnswer = (res: IncomingMessage) => {
       let body = "";
@@ -94,16 +122,29 @@ export async function holderAnswers(dir: string, pid: number): Promise<boolean> 
       });
       res.on("error", () => resolve(false));
     };
-    const req =
-      addr.tls === true
-        ? httpsGet({ ...options, rejectUnauthorized: false }, onAnswer)
-        : get(options, onAnswer);
+    let req: ReturnType<typeof get>;
+    if (addr.tls !== true) req = get(options, onAnswer);
+    else if (o.pinned === null) {
+      // Judging the lock only: whatever answers at the address with the pid and token.
+      req = httpsGet({ ...options, rejectUnauthorized: false }, onAnswer);
+    } else {
+      const pinned = o.pinned;
+      req = httpsGet(
+        {
+          ...options,
+          ca: [pemOf(pinned)],
+          checkServerIdentity: (_h: string, cert: PeerCertificate) =>
+            cert.raw?.equals(pinned) ? undefined : new Error("not the hub's certificate"),
+        },
+        onAnswer,
+      );
+    }
     req.once("timeout", () => {
-      resolve(true);
+      resolve(o.silence);
       req.destroy();
     });
     req.once("error", (err) => {
-      resolve((err as NodeJS.ErrnoException).code !== "ECONNREFUSED");
+      resolve(o.silence && (err as NodeJS.ErrnoException).code !== "ECONNREFUSED");
     });
   });
 }

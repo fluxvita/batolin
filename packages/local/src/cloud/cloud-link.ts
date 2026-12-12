@@ -176,6 +176,23 @@ export function realLink(
   return conn;
 }
 
+/**
+ * Whether a link made for `a` serves `b` as it is: the same cloud and device, and the same of
+ * what the link was made with (a LAN hub's pinned certificate, its fingerprint, the network its
+ * renewals name, the epoch). Only the name may differ (device_name).
+ */
+function sameLink(a: CloudFile, b: CloudFile): boolean {
+  return (
+    a.origin === b.origin &&
+    a.device_id === b.device_id &&
+    (a.mode ?? "cloud") === (b.mode ?? "cloud") &&
+    a.certificate === b.certificate &&
+    a.fingerprint === b.fingerprint &&
+    a.network_id === b.network_id &&
+    a.epoch === b.epoch
+  );
+}
+
 /** hello to every handler; what one throws or rejects is logged, the others still get it. */
 export function dispatchHello(
   handlers: readonly CloudHandler[],
@@ -495,12 +512,7 @@ export class CloudLink {
     this.identity = identity;
     const wanted = this.wanted();
     const cur = this.current;
-    if (
-      cur !== null &&
-      wanted !== null &&
-      cur.file.origin === wanted.file.origin &&
-      cur.file.device_id === wanted.file.device_id
-    ) {
+    if (cur !== null && wanted !== null && sameLink(cur.file, wanted.file)) {
       cur.file = wanted.file;
       return false;
     }

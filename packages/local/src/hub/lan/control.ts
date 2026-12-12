@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, unlinkSync } from "node:fs";
+import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,10 +13,18 @@ import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
-import { ADDR_FILE, holderAnswers, LOCK_FILE } from "../process.ts";
+import { ADDR_FILE, holderConfirmed, LOCK_FILE } from "../process.ts";
 import { initNetwork } from "./accounts.ts";
 import { pemOf } from "./certificate.ts";
-import { HUB_FILE, type HubFile, initHub, type Listen, readHub } from "./hub-data.ts";
+import {
+  CERT_FILE,
+  HUB_FILE,
+  type HubFile,
+  initHub,
+  KEY_FILE,
+  type Listen,
+  readHub,
+} from "./hub-data.ts";
 import { HUB_STATUS_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
@@ -27,6 +35,9 @@ export const HUB_DIR = "hub";
  * (5.11). While it is there, what starts the local process starts the hub's too.
  */
 export const ENABLED_FILE = "enabled";
+
+/** The hub process's log in its directory (as the local process's local.log). */
+export const HUB_LOG = "hub.log";
 
 /** How long `hub stop` waits for the process to exit (5.11, with orch's 10 s). */
 export const STOP_WAIT_MS = 10_000;
@@ -61,14 +72,26 @@ export function disableHub(dir: string): void {
 }
 
 /**
- * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only when the
- * process at the recorded address answers with that pid and the recorded token (holderAnswers).
+ * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only on a
+ * confirmed answer (holderConfirmed: its health check at the recorded address gives 200 with
+ * that pid and the recorded token, over TLS trusting only the hub's certificate). No answer in
+ * time, an error or another answer is null: a signal is sent on this, so a pid that may be
+ * another process's is never taken (the lock's own judging, holderAnswers, leans the other way).
  */
 export async function runningHub(dir: string): Promise<number | null> {
   const text = readOwnFile(join(dir, LOCK_FILE));
   const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
   if (!Number.isSafeInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
-  return (await holderAnswers(dir, pid)) ? pid : null;
+  let der: Buffer;
+  try {
+    const hub = readHub(dir);
+    if (hub === null) return null;
+    der = hub.der;
+  } catch {
+    // The hub's files do not agree: nothing is confirmed.
+    return null;
+  }
+  return (await holderConfirmed(dir, pid, der)) ? pid : null;
 }
 
 /**
@@ -160,6 +183,8 @@ export interface HubStatus {
   admin: string | null;
   /** Devices connected now; null when it is not running. */
   online_devices: number | null;
+  /** The hub process's log. */
+  log: string;
 }
 
 /**
@@ -185,6 +210,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     epoch: hub.file.epoch,
     admin: adminOf(dir),
     online_devices: live?.online_devices ?? null,
+    log: join(dir, HUB_LOG),
   };
 }
 
@@ -294,17 +320,18 @@ export interface FirstStart {
 
 /**
  * The hub's first start in the data directory `home` (5.11): its directory (the owner's only),
- * the certificate, `network_id` and epoch 1 (hub.json), then the administrator and the hub
- * machine's own device in one transaction, then the enabled mark. Refused when the hub is
- * initialized already. Should a step fail, hub.json is removed again, so that the next `hub
- * start` begins anew (the database's transaction left nothing).
+ * the certificate, `network_id` and epoch 1 (hub.json), then the administrator, the hub
+ * machine's own device and its confirm key in one transaction, then the enabled mark. Refused
+ * when the hub is initialized already. Should any step fail, the hub's directory is brought back
+ * to what it was before (its files and databases removed): the next `hub start` begins anew,
+ * rather than finding a network half made ("already initialized") with no hub.json.
  */
 export function initializeHub(home: string, o: FirstStart): { dir: string; networkId: string } {
   const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
   if (readHub(dir) !== null) throw new Error(`${dir} has a hub already`);
   const networkId = newNetworkId();
-  initHub(dir, { networkId, port: o.port, listen: o.listen });
   try {
+    initHub(dir, { networkId, port: o.port, listen: o.listen });
     const stores = openLanStores(dir);
     try {
       initNetwork(stores.control, { admin: o.admin, device: o.device });
@@ -314,12 +341,21 @@ export function initializeHub(home: string, o: FirstStart): { dir: string; netwo
     }
     enableHub(dir);
   } catch (err) {
-    try {
-      unlinkSync(join(dir, HUB_FILE));
-    } catch {
-      // Gone already.
-    }
+    undoFirstStart(dir);
     throw err;
   }
   return { dir, networkId };
+}
+
+/** What a first start makes in the hub's directory, removed (whatever of it is there). */
+function undoFirstStart(dir: string): void {
+  const made = [HUB_FILE, CERT_FILE, KEY_FILE, ENABLED_FILE];
+  for (const db of ["control.db", "relay.db"]) made.push(db, `${db}-wal`, `${db}-shm`);
+  for (const name of made) {
+    try {
+      rmSync(join(dir, name), { force: true });
+    } catch {
+      // Not a file (a directory in its place): left for the person to see.
+    }
+  }
 }

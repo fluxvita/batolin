@@ -208,8 +208,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
     const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
-    // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, to the holder of
-    // the recorded token (the owner's data directory).
+    // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, with the token
+    // recorded in the data directory. Not a boundary: 127.0.0.1's health check gives the same
+    // token to any local user who asks (a guardrail against a stray client only; #156 replaces
+    // both with a challenge-response keyed by a secret in the data directory).
     const status: Route = (req, res, path) => {
       if (path !== HUB_STATUS_PATH) return false;
       if (req.method !== "GET") {
@@ -226,8 +228,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       return true;
     };
     for (const host of hosts) {
-      // The health check names the process (its pid and token) only on 127.0.0.1: the token
-      // proves to a process of this user, judging the lock, that the holder is this one.
+      // The health check names the process (its pid and token) only on 127.0.0.1, where it tells
+      // a process judging the lock that the holder is the one recorded. It is no secret there:
+      // any local user may ask (#156). On the LAN address: {ok} alone.
       const healthToken = host === "127.0.0.1" ? token : null;
       const server = createServer({ cert: pemOf(hub.der), key: hub.keyPem }, (req, res) => {
         void handle(

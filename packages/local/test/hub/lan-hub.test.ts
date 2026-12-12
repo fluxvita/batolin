@@ -482,6 +482,29 @@ describe("the LAN hub's process", () => {
     assert.equal(local["pid"], process.pid);
     assert.equal(typeof local["token"], "string");
     assert.deepEqual(await ask("::1"), { ok: true });
+    // The process's status: not on the LAN address at all; on 127.0.0.1 only with the token.
+    const statusOn = (host: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = httpsRequest(
+          {
+            host,
+            port: running.port,
+            path: "/v1/hub/status",
+            headers: { authorization: `Bearer ${local["token"]}` },
+            ca: [pemOf(hub.der)],
+            checkServerIdentity: () => undefined,
+            agent: false,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    assert.equal(await statusOn("127.0.0.1"), 200);
+    assert.equal(await statusOn("::1"), 404);
     // Bound to exactly these two, never to every interface (0.0.0.0, ::).
     assert.deepEqual(running.bound(), [`127.0.0.1:${running.port}`, `[::1]:${running.port}`]);
   });

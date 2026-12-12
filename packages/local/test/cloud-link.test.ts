@@ -16,6 +16,7 @@ import type { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   CLOUD_FILE,
   type CloudFile,
+  certificateFingerprint,
   parseCloudFile,
   readCloudFile,
   writeCloudFile,
@@ -393,6 +394,41 @@ describe("the cloud link", () => {
     r.c.advance(CHECK_MS);
     assert.equal((r.links[1] as FakeLink).stopped, 1);
     assert.equal(r.link.status().state, "none");
+  });
+
+  // Fails if a LAN hub's cloud.json rewritten with another pin (certificate and fingerprint, a
+  // new network or epoch: hub.moved, a rejoin) keeps the link made with the old one, which would
+  // go on trusting the old certificate and naming the old network; or a rewrite of the name only
+  // makes a new one.
+  it("a LAN hub's pin rewritten: a new link with it", (t) => {
+    const r = rig(t);
+    r.join(LAN_PIN);
+    r.link.start();
+    r.join({ ...LAN_PIN, device_name: "desk" });
+    r.c.advance(CHECK_MS);
+    assert.equal(r.links.length, 1, "the name only: kept");
+    const der = makeCertificate("moved").der;
+    const moved = {
+      ...LAN_PIN,
+      certificate: der.toString("base64url"),
+      fingerprint: certificateFingerprint(der),
+    };
+    const rewrites: Partial<CloudFile>[] = [
+      moved,
+      { ...moved, network_id: "CCCCCCCCCCCCCCCCCCCCCC" },
+      { ...moved, network_id: "CCCCCCCCCCCCCCCCCCCCCC", epoch: 2 },
+    ];
+    for (const [i, over] of rewrites.entries()) {
+      r.join(over);
+      r.c.advance(CHECK_MS);
+      assert.equal(r.links.length, i + 2, JSON.stringify(over));
+      assert.equal((r.links[i] as FakeLink).stopped, 1);
+      assert.deepEqual((r.links[i + 1] as FakeLink).p.file, {
+        ...FILE,
+        device_id: r.key().thumbprint,
+        ...over,
+      });
+    }
   });
 
   // Fails if a cloud.json for another key, or with no key, is connected to; or the reason is

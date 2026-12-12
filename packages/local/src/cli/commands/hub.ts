@@ -2,22 +2,17 @@
 // operator may use them (a person in a terminal, a script of their own): a session, by its
 // variables or its process tree, is refused (4.2).
 
-import { unlinkSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { LocalUnavailable, RequestError } from "../../client.ts";
+import { RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
   readCloudFile,
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
-import {
-  CONFIRM_KEY_FILE,
-  ConfirmKeyError,
-  createConfirmKey,
-  readConfirmKey,
-} from "../../confirm-key.ts";
+import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/accounts.ts";
@@ -92,6 +87,7 @@ export const hubStatusCommand: Command = {
         `network: ${s.network_id}, epoch ${s.epoch}`,
         `administrator: ${s.admin ?? "none yet"}`,
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
+        `log: ${s.log}`,
       ].join("\n"),
     );
     return EXIT.ok;
@@ -198,12 +194,16 @@ async function chooseListen(
   };
 }
 
-/** The command other devices run to join (5.11: printed whole, the port only when not 7443). */
-function joinCommand(listen: string[], port: number): string | null {
-  const lan = listen.slice(1)[0];
+/**
+ * The command other devices run to join (5.11: printed whole; `--lan`, never guessed from a
+ * certificate; the port only when not 7443), from the addresses listened on (127.0.0.1 first,
+ * then the LAN address, IPv6 in brackets); null when it listens on 127.0.0.1 only.
+ */
+export function joinCommand(listen: readonly string[], port: number): string | null {
+  const lan = listen[1];
   if (lan === undefined) return null;
   const host = lan.slice(0, lan.lastIndexOf(":"));
-  return `batolin device join ${host}${port === DEFAULT_PORT ? "" : `:${port}`}`;
+  return `batolin device join --lan ${host}${port === DEFAULT_PORT ? "" : `:${port}`}`;
 }
 
 /** This machine's name as a device name: at most MAX_DEVICE_NAME_BYTES bytes. */
@@ -232,6 +232,14 @@ export const hubStart: Command = {
       const r = await firstStart(ctx, home, values);
       if (r !== EXIT.ok) return r;
     } else {
+      // Set at the first start; changing them is not done here (yet): never ignored silently.
+      for (const option of ["listen", "admin", "passphrase-file"]) {
+        if (values[option] !== undefined) {
+          throw new UsageError(
+            `the hub is set up already: --${option} is for its first start (its address and port, its administrator and this device's confirm key stay as they are; batolin hub status shows them)`,
+          );
+        }
+      }
       enableHub(dir);
       const pid = await runningHub(dir);
       if (pid !== null) {
@@ -299,7 +307,8 @@ async function firstStart(
       message: `this device is joined to ${cloud.file.origin}: batolin device reset-key first, then hub start`,
     });
   }
-  if (readConfirmKey(home) !== null) {
+  // Any file there, usable or not: this device's key is not replaced here (a reset does that).
+  if (existsSync(join(home, CONFIRM_KEY_FILE))) {
     throw new RequestError({
       code: "not_allowed",
       message:
@@ -375,20 +384,22 @@ function removeConfirmKey(home: string): void {
 }
 
 /**
- * Whether this user's local process has a host account attached (4.13 "接入命令"): its
- * configured accounts, from local.status (the local process started if it is not running: the
- * hub machine's device needs it anyway). The hub's data directory is under this user's.
+ * Whether this user's local process has a host account attached (4.13 "接入命令"), by its
+ * configured accounts (local.status). The hub's data directory is under this user's. When the
+ * running local process cannot be asked (not running, disabled, or anything else), it cannot be
+ * told: taken as attached, so the consequence is confirmed (the command line does not repeat the
+ * local process's adoption of config.json to guess, and does not start it just to ask).
  */
 async function attachedToHost(ctx: CommandContext): Promise<boolean> {
   try {
-    const client = await ctx.connect();
+    const client = await ctx.connect({ autospawn: false });
     const s = (await client.request("local.status", {}, { signal: ctx.signal })) as {
       configured_accounts?: unknown[] | null;
     };
-    return Array.isArray(s.configured_accounts) && s.configured_accounts.length > 0;
-  } catch (err) {
-    // Unreachable: nothing known to be attached; the hub's own device connects later.
-    if (err instanceof LocalUnavailable) return false;
-    throw err;
+    // null: config.json not adopted, nothing known: taken as attached too.
+    if (!Array.isArray(s.configured_accounts)) return true;
+    return s.configured_accounts.length > 0;
+  } catch {
+    return true;
   }
 }
