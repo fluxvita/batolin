@@ -9,6 +9,7 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
+import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -207,6 +208,21 @@ export class LocalProcess {
       // A live instance whose holder is no longer the control plane's ends (4.14 as of !234):
       // looked at whenever the cache of a line changes (a pull landing, a line joined).
       store.cloudLines.onLineChanged((line) => this.endStaleHolders(line, cloudNames));
+      // 6.2: whose the names on a line on the cloud are, for every decision on its rules. This
+      // device's own names (held, or declared and not in the cache yet) are its user's.
+      const policy = extra.policy ?? DEFAULT_POLICY;
+      this.rules?.setParties((line) =>
+        partiesFor(
+          {
+            lines: store.cloudLines,
+            here: (l, name) =>
+              cloudNames.holds(l, "seat", name) ||
+              cloudNames.holds(l, "source", name) ||
+              policy.isDeclared(l, name),
+          },
+          line,
+        ),
+      );
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -275,6 +291,7 @@ export class LocalProcess {
                     connected: () => cloud.status().state === "connected",
                     named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
                     holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
+                    shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
                   },
                 }),

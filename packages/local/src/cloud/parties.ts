@@ -8,7 +8,7 @@
 // device has no collaborators listed are the owner's alone: every name is the owner's, the old
 // path (6.2).
 
-import type { Parties } from "@fluxvita/batolin-protocol/rules.ts";
+import { NO_PARTIES, type Parties } from "@fluxvita/batolin-protocol/rules.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 
 /** What looking a name up needs. */
@@ -53,4 +53,16 @@ export function partiesOf(o: Pick<PartyLookup, "lines">, line: string): Parties 
   return {
     collaborators: (cached?.collaborators ?? []).map((c) => ({ user: c.user, prefix: c.prefix })),
   };
+}
+
+/**
+ * The parties the rules code judges `line` by (4.15, 6.2; protocol Parties): none on a line not
+ * shared (the old path), else the collaborators as `sync.pull` gave them and whose each name is
+ * from the cache (`ownerOf`). A name this device does not know is taken as the owner's: on a
+ * collaborator's device the view allows nothing by the owner's names, so it stays closed, and on
+ * the owner's device every name is known.
+ */
+export function partiesFor(o: PartyLookup, line: string): Parties {
+  if (!shared(o, line)) return NO_PARTIES;
+  return { ...partiesOf(o, line), ownerOf: (name) => whose(o, line, name) ?? null };
 }

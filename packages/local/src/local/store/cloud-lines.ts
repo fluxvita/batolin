@@ -86,6 +86,8 @@ export interface CloudLineRules {
   goodAt: number | null;
   rulesProblem: string | null;
   pulledAt: number | null;
+  /** Whose view of the rules they are (5.10 `view`): a collaborator's reads absent keys as unseen. */
+  view?: LineView | null;
 }
 
 /** A line taken part in, with what was last pulled of it (null fields: not pulled yet). */
@@ -245,7 +247,7 @@ export class CloudLines {
   rulesOf(line: string): CloudLineRules | null {
     const r = this.db
       .prepare(
-        "SELECT good_rules_text, good_at, rules_problem, pulled_at FROM cloud_lines WHERE line = ?",
+        "SELECT good_rules_text, good_at, rules_problem, pulled_at, view FROM cloud_lines WHERE line = ?",
       )
       .get(line) as
       | {
@@ -253,6 +255,7 @@ export class CloudLines {
           good_at: number | null;
           rules_problem: string | null;
           pulled_at: number | null;
+          view: string | null;
         }
       | undefined;
     if (r === undefined) return null;
@@ -261,6 +264,7 @@ export class CloudLines {
       goodAt: r.good_at,
       rulesProblem: r.rules_problem,
       pulledAt: r.pulled_at,
+      view: r.view === "owner" || r.view === "collaborator" ? r.view : null,
     };
   }
 

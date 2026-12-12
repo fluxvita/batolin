@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { CloudHandler, Link, LinkParams } from "../src/cloud/cloud-link.ts";
+import { deviceKey } from "../src/device-key.ts";
+import type { LocalProcess } from "../src/local/process.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { Store, StoredMessage } from "../src/local/store/store.ts";
+import {
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
+import { code, ok } from "./world.ts";
+
+// A line on the cloud shared with collaborators, on a collaborator's device (6.1, 6.2; 4.15
+// "发布的判断顺序"): whose a name is comes from the cache's names[].user; a name not in the cache
+// is not seen (not_allowed, before the rules); this device's user's names are judged by its own
+// grants entry, everyone else's allow nothing here (the view), on every path: publishing,
+// subscribing, and receiving from the relay.
+
+const ORIGIN = "https://batolin.example.com";
+const OTHER = "B".repeat(43);
+const ALICE = "corp:alice";
+const BOB = "corp:bob";
+/** Bob's view of the line: version 3, his grant only (seats, and Threads under t.x). */
+const VIEW = {
+  version: 3,
+  grants: [{ user: BOB, publish: { allow: ["seat.*", "t.x.>"] }, subscribe: { allow: ["t.x.>"] } }],
+};
+
+async function serve(t: TestContext, o: { shared?: boolean } = {}) {
+  const shared = o.shared ?? true;
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+    mode: 0o600,
+  });
+  const key = deviceKey(sb.home);
+  writeCloudFile(sb.home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
+  const sent: Record<string, unknown>[] = [];
+  const link = {
+    state: "connected",
+    start() {},
+    stop() {},
+    wake() {},
+    connectNow() {},
+    request: async (op: string, p: Record<string, unknown> = {}) => {
+      if (op === "name.register") return { id: "1", ok: true, result: { holder: 1 } };
+      if (op === "msg.send") {
+        sent.push(p["envelope"] as Record<string, unknown>);
+        return { id: "1", ok: true, result: { accepted: true } };
+      }
+      return { id: "1", ok: true, result: {} };
+    },
+    skew: () => null,
+  };
+  let handlers: readonly CloudHandler[] | null = null;
+  const makeLink = (p: LinkParams): Link => {
+    handlers = p.handlers ?? [];
+    return link as unknown as Link;
+  };
+  let parts: ReturnType<typeof localParts> | null = null;
+  const local = inProcessWithStore(t, sb, (store) => {
+    parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
+    return {
+      ...parts,
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    };
+  });
+  await local.start(identity(sb.home));
+  await until(() => handlers !== null, 10_000);
+  const store = local.store as Store;
+  store.cloudLines.claim(ORIGIN, key.thumbprint);
+  store.cloudLines.setSelfUser(shared ? BOB : ALICE);
+  store.cloudLines.setJoined(["ops"]);
+  const mine = (name: string) => ({
+    kind: "seat" as const,
+    name,
+    device: key.thumbprint,
+    holder: 1,
+    user: shared ? BOB : ALICE,
+  });
+  store.cloudLines.put({
+    line: "ops",
+    version: 1,
+    retention_days: 14,
+    rulesText: JSON.stringify(shared ? VIEW : { version: 1 }),
+    rulesProblem: null,
+    names: shared
+      ? [
+          mine("b-dev"),
+          { kind: "seat", name: "b-two", device: null, holder: 1, user: BOB },
+          { kind: "seat", name: "a-open", device: null, holder: 1, user: ALICE },
+        ]
+      : [mine("dev")],
+    subscriptions: [],
+    view: shared ? "collaborator" : "owner",
+    owner: ALICE,
+    collaborators: shared ? [{ user: BOB, name: "Bob", prefix: "b-" }] : [],
+  });
+  await (parts as unknown as ReturnType<typeof localParts>).outbox.ready();
+  const conns: RawConn[] = [];
+  t.after(() => {
+    for (const c of conns) c.close();
+  });
+  const op = await sb.raw();
+  conns.push(op);
+  await op.hello({ line: "ops" });
+  const seat = async (name: string) => {
+    const r = ok(await op.request("seat.register", { name }));
+    const c = await sb.raw();
+    conns.push(c);
+    await c.hello({ credential: r["credential"] });
+    return c;
+  };
+  return { local: local as unknown as LocalProcess, store, sent, seat };
+}
+
+/** A message the relay delivers, from `from` to seat.b-dev. */
+const relayed = (from: string, id: string): StoredMessage => ({
+  id,
+  line: "ops",
+  ts: new Date().toISOString(),
+  subject: "seat.b-dev",
+  from: { kind: "seat", name: from, instance: "1.1" },
+  origin: "session",
+  deliver: "passive",
+  reply_to: null,
+  refs: [],
+  body: "x",
+  sig: null,
+});
+
+describe("a shared line on a collaborator's device", () => {
+  // Fails if a recipient not in the cache is not refused with not_allowed (before the rules,
+  // not unknown_name), or one in the cache (the owner's name opened to this user) is.
+  it("publish: a name not seen is not_allowed; a seen one goes on", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    for (const subject of ["seat.a-hidden", "seat.nobody"]) {
+      const r = await dev.request("msg.publish", { subject, body: "x" });
+      assert.equal(code(r), "not_allowed", subject);
+      assert.match(JSON.stringify(r), /that this sender may reach/);
+    }
+    const opened = ok(await dev.request("msg.publish", { subject: "seat.a-open", body: "y" }));
+    assert.equal(opened["relayed"], true);
+  });
+
+  // Fails if this user's names are not judged by its own grants entry (parties): a Thread under
+  // t.x allowed, another refused; subscribing likewise.
+  it("publish and subscribe: by this user's grant", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    assert.equal(
+      ok(await dev.request("msg.publish", { subject: "t.x.y", body: "x" }))["relayed"],
+      true,
+    );
+    assert.equal(
+      code(await dev.request("msg.publish", { subject: "t.y.z", body: "x" })),
+      "not_allowed",
+    );
+    ok(await dev.request("sub.add", { subject: "t.x.>" }));
+    assert.equal(code(await dev.request("sub.add", { subject: "t.y.>" })), "not_allowed");
+  });
+
+  // Fails if a message from a sender not in the cache is delivered (it must be refused, as the
+  // owner's names allow nothing here; one in this user's prefix too: whose a name is never comes
+  // from the prefix), or one from this user's other device is refused.
+  it("receive from the relay: a sender not in the cache refused", async (t) => {
+    const s = await serve(t);
+    await s.seat("b-dev");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const at = Date.now();
+    const unknown = messages.receiveRelayed(
+      relayed("a-hidden", "01JK0000000000000000000001"),
+      ["b-dev"],
+      at,
+      () => true,
+    );
+    assert.deepEqual(unknown, [{ seat: "b-dev", reason: "not_allowed" }]);
+    // In this user's prefix but not in the cache: not known, so not this user's (no prefix
+    // reasoning, 5.10): refused as well.
+    const ghost = messages.receiveRelayed(
+      relayed("b-ghost", "01JK0000000000000000000003"),
+      ["b-dev"],
+      at,
+      () => true,
+    );
+    assert.deepEqual(ghost, [{ seat: "b-dev", reason: "not_allowed" }]);
+    const own = messages.receiveRelayed(
+      relayed("b-two", "01JK0000000000000000000002"),
+      ["b-dev"],
+      at,
+      () => true,
+    );
+    assert.deepEqual(own, []);
+  });
+});
+
+describe("a line on the cloud not shared", () => {
+  // Fails if the visibility step applies where no collaborator is: a name on no device is
+  // unknown_name, as before (the old path).
+  it("a name nowhere is unknown_name", async (t) => {
+    const s = await serve(t, { shared: false });
+    const dev = await s.seat("dev");
+    assert.equal(
+      code(await dev.request("msg.publish", { subject: "seat.nobody", body: "z" })),
+      "unknown_name",
+    );
+  });
+});
