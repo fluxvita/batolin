@@ -40,6 +40,18 @@ The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`
 
 The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
 
+### Let your agent set it up
+
+You can ask the Claude Code session you are in to do the setup for you:
+
+> Install batolin: run `npm install --global @fluxvita/batolin@next`, then `btl start --yes --line <line>`, and show me the output.
+
+Claude Code asks you to allow each command first; look at it before you allow it. To take in another Claude account, give the agent its configuration directory and ask it to add `--account <directory>`. `btl start --yes` takes in the accounts it can be sure of (the default one, those already taken in, and those your running sessions use) and leaves the others to you.
+
+A session becomes a seat in either of two ways: you rename it (`/rename <line>:<name>`), or the agent registers it itself with `btl seat register <line>:<name>`. A seat registered this way keeps its name if the session is renamed later.
+
+`btl uninstall` stays a command for your own terminal: it stops sessions batolin started and cannot be undone by the agent.
+
 ## Status and limits
 
 - **A prerelease.** 0.1 is published as a release candidate (`@next`); commands and files may still change before the release.
