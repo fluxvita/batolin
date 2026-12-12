@@ -4,6 +4,73 @@ English · [简体中文](README.zh-CN.md)
 
 batolin lets your agent sessions hand work to each other and wait for each other, by name, instead of you copying text between them and checking who is done.
 
+## For agents: installing batolin for your user
+
+If your user asked you to install or set up batolin, follow these steps in order. Run each command yourself, read its output, and stop where a step says to ask. Your user may be asked by Claude Code to allow each command.
+
+**1. Check the requirements.**
+
+```sh
+node --version     # must print v24 or later
+claude --version   # Claude Code must be on PATH
+```
+
+If either fails, stop and tell your user what is missing. Do not install Node.js or Claude Code yourself unless they ask you to.
+
+**2. Install the package.**
+
+```sh
+npm install --global @fluxvita/batolin@next
+btl --version      # prints the installed version, for example 0.1.0-rc.1
+```
+
+If npm fails with a permission error (`EACCES`), stop and tell your user. Do not retry with `sudo`. A Node.js version manager (fnm, nvm) avoids the problem. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
+
+**3. Ask your user two things before setting up.** Ask both in one message, and wait for the answers:
+
+- *Which line should this computer use?* A line is a group of agent sessions that can message each other. If they have no preference, use `default`.
+- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to). Accounts your user's running Claude Code sessions already use are found automatically. Do not search their home directory and choose accounts for them.
+
+**4. Set up.**
+
+```sh
+btl start --yes --line <line> --json                        # default account only
+btl start --yes --line <line> --account <dir> --json        # plus another account; repeat --account
+```
+
+Read the exit code and the JSON:
+
+| Exit code | Meaning | What to do |
+|---|---|---|
+| `0` | Done. | Go on to step 5. |
+| `5` | Set up, but `doctor` found errors. | Show your user the `doctor` part of the output. Run `btl doctor` for details. |
+| `4` | batolin's local process could not start. | Run `btl doctor` and show your user the result. |
+| `1` | A step failed. | Show your user the error. Running `btl start` again is safe. |
+| `2` | A usage error in the command. | Fix the command; nothing was changed. |
+
+In the JSON, `accounts` lists each account with `hook` (the result of installing batolin's hook into it). `line` is the line now in use.
+
+**5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
+
+- your user renames it: `/rename <line>:<name>`;
+- the agent in that session registers itself: `btl seat register <line>:<name>`.
+
+Ask your user whether this session should become a seat, and under what name. Then run `btl guide` to learn how to send work to other seats and wait for them.
+
+**Always ask your user before you:**
+
+- take in an account they did not name;
+- run `btl ui`. It opens a web page, and your user must run it in their own terminal: batolin refuses it from a session.
+- run anything with `sudo`.
+
+**Do not:**
+
+- run `btl uninstall` (batolin refuses it from a session);
+- edit `~/.batolin` or Claude Code's `settings.json` by hand;
+- change your own permission settings to make a batolin command run.
+
+## What batolin is
+
 It is the part of an agent infrastructure that provides **message channels and resource scheduling** for agent sessions:
 
 - **Message channels.** Sessions, and external events and sessions, exchange messages by name and by subject.
@@ -23,14 +90,16 @@ The name comes from *baton* and *line*: work is passed along a line like a baton
 
 ## Try it
 
-You need Node.js 24 or later and Claude Code (`claude` on your `PATH`). In your own terminal:
+The simplest way: ask your Claude Code session to "install https://github.com/fluxvita/batolin". It follows [the steps above](#for-agents-installing-batolin-for-your-user) and asks you what it needs to know.
+
+To do it yourself, you need Node.js 24 or later and Claude Code (`claude` on your `PATH`). In your own terminal:
 
 ```sh
 npm install --global @fluxvita/batolin@next   # a prerelease for now, hence @next
 btl start                                     # btl is batolin's short name
 ```
 
-`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
+`btl start` starts batolin's local process, finds your Claude accounts and asks once which to take in (it installs batolin's hook into each), asks which line this project is on (here `default`), and checks everything. It also puts a batolin skill into each account, so that sessions read batolin's usage when a task needs it. Then open two Claude Code sessions, in two terminals, and name them: in the first run `/rename default:orch`, in the second `/rename default:review`. A few seconds later `btl status` lists both as seats. Then, in `orch`, ask:
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
@@ -40,22 +109,10 @@ The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`
 
 The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
 
-### Let your agent set it up
-
-You can ask the Claude Code session you are in to do the setup for you:
-
-> Install batolin: run `npm install --global @fluxvita/batolin@next`, then `btl start --yes --line <line>`, and show me the output.
-
-Claude Code asks you to allow each command first; look at it before you allow it. To take in another Claude account, give the agent its configuration directory and ask it to add `--account <directory>`. `btl start --yes` takes in the accounts it can be sure of (the default one, those already taken in, and those your running sessions use) and leaves the others to you.
-
-A session becomes a seat in either of two ways: you rename it (`/rename <line>:<name>`), or the agent registers it itself with `btl seat register <line>:<name>`. A seat registered this way keeps its name if the session is renamed later.
-
-`btl uninstall` stays a command for your own terminal: it stops sessions batolin started and cannot be undone by the agent.
-
 ## Status and limits
 
 - **A prerelease.** 0.1 is published as a release candidate (`@next`); commands and files may still change before the release.
-- **Claude Code only.** It is the only host with an adapter so far.
+- **Claude Code only, for now.** Codex and Antigravity are planned for 0.1.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
 - **One computer.** The cloud (several computers, colleagues) is in the code but not ready for use.
 - Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).

@@ -553,7 +553,7 @@ stateDiagram-v2
   - 设置文件里有实例凭据和 `env_pass` 取到的值，都是明文：只有属主能读写，同一个操作系统用户之下这是护栏，不是边界（8.1 前提 1）。数据目录不进同步盘、仓库和备份（8.3）。
   - 续接（4.8）时宿主沿用第一次启动时的设置文件路径；`start` 改了就按 `start` 重新开始。
 - hook 认定自己属于哪个实例，用宿主交给 hook 的会话 ID（实测记录 §8.2），不靠进程关系；会话 ID 同样是调用方提供的，是护栏。
-- batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook：由人执行的 `start`、`account add`、`hook install` 替人写进设置文件，`account rm`、`hook uninstall`、`uninstall` 替人删掉（4.13），这几条是人明确要求的例外，此外 batolin 不改用户的设置文件。
+- batolin 启动的实例在启动时用宿主的选项带上 hook，不改用户的设置文件。人自己打开的会话要用到 `passive`，得事先装好 hook：`start`、`account add`、`hook install` 替人写进设置文件，`account rm`、`hook uninstall`、`uninstall` 替人删掉（4.13），这几条是人明确要求的例外（会话里的 Agent 替人执行时，靠宿主的逐条确认，4.13「接入命令」）。同样的几条命令还在账号的配置目录里放、删 batolin 的 skill（4.13「会话怎么知道 batolin」），也属于这几条例外。此外 batolin 不改用户的设置文件和配置目录。
 
 **给 harness 作者的接入约定**（参照 herdr 的同类约定）：
 
@@ -674,6 +674,12 @@ flowchart LR
 - **本机进程的启停**：不必单独启动，任何客户端连不上时会拉起它（4.14）；`batolin start` 也会拉起它，并在版本不同时换成命令行这一份（见下）。数据目录里有 `disabled` 标记时（`uninstall` 留下的）不自动拉起，见下面 `uninstall`。`batolin local stop` 只有操作者能用：本机进程回完正在处理的请求，给所有流发 `end`（`reason` 为 `shutdown`），把存储写好再退出。batolin 启动的实例不随之停止，它们是宿主的会话，手上的活不该因为换本机进程而中断；本机进程下次启动后按记录重新认领（4.14 的「启动」）。停下之后，下一个连进来的客户端又会拉起它，所以这是「重启一次」的办法，不是关掉 batolin。
 - **会话怎么知道 batolin**：
   - `batolin guide` 输出一份给会话里的 Agent 看的用法说明，随 batolin 的版本固定，不读配置、不连本机进程也能输出。内容：batolin 是什么；怎么看有哪些席位和状态（`status`）、怎么派活（`send`）、怎么等别的席位做完（`wait`，带 `--after`）、怎么读送进来的消息和回复（4.6 的两条命令）、怎么成为席位（两条路：请人把会话名改成 `<line>:<名字>`；或者自己执行 `batolin seat register <line>:<名字>`，名字从此不随会话名变）。它不写出任何可以解除限制、改规则、改配置的命令（和 4.6 的 `system` 通知同样的限制），也不含具体的席位名、主题或凭据。
+  - **skill**：宿主有按描述自动加载的说明（Claude Code 的 skill）时，batolin 在每个接入的账号里放一份 batolin 的 skill，它是 `guide` 的载体，`guide` 是不依赖 skill 的退路。
+    - 放在哪：由适配器声明账号配置目录下的哪个子目录（自带的适配器的清单内置在命令行里，同 hook）。Claude Code 是 `<配置目录>/skills/batolin/SKILL.md`；Codex、Antigravity 以实测为准，没有这种机制的宿主不放。
+    - 放什么：一个普通文件，不是符号链接。内容随 batolin 的版本固定：描述写明什么时候读它（用户要把活交给别的会话或席位、要等别的会话做完、会话里送进了 batolin 的消息、用户要在别的账号上接入 batolin），无关的任务不读；正文只有几行：batolin 是什么，先执行 `batolin guide` 照它做，以及这个文件由 batolin 管、改了会被覆盖。正文不复制 `guide` 的内容，所以文件旧了也不会说错；内容边界同 `guide`（不写解除限制、改规则、改配置的命令，不含具体名字和凭据）。
+    - 不用符号链接：链接指向的安装位置会变（换了 Node.js 版本、换了包管理器、从检出安装），链接断了 skill 还挂在列表里却读不到。普通文件只会旧，不会断。
+    - 文件头里写明是哪个数据目录、哪个版本放的。`start`、`account add`、`hook install` 放或更新它；`account rm`、`hook uninstall`、`uninstall` 删它，只删文件头写明是本数据目录放的。那个子目录里已经有别的东西（不是 batolin 放的）时不覆盖、不删，报出来。会话执行这几条命令时，放、删 skill 和改设置文件一样写进 `setup` 运行记录（下面「接入命令」）。
+    - `batolin doctor` 逐个账号检查：没有（`warning`，提示 `batolin start`）、版本比命令行旧（`info`，`start` 会更新）、被别的东西占着（`warning`）。
   - 指向它的地方只放一行固定的提示，不复制说明本身：`seat register` 成功时的输出；batolin 带给实例的 hook 和人自己装的 hook 在会话开始时给会话的上下文（Claude Code 是 `SessionStart`），写明这个会话是哪个 line 的哪个席位，以及用 `batolin guide` 看用法。按环境变量声明了席位的（包括 batolin 启动的实例：它带着席位名和凭据，4.11），提示直接说它是那个席位，不等认领完成：认领发生在会话起来之后（实测几百毫秒到几秒），按当时的认领状态说「还不是席位」会让会话一直以为自己不是。hook 在会话开始时不知道会话名（宿主不给，实测记录 §8.1、§8.2），人也可能之后才改名，所以别的会话的提示只说：会话名是 `<line>:<席位>` 的形式时，它就是那个席位，可以用 `batolin status` 确认；否则怎么登记。被认领的那一刻，会话另外收到一条 `claimed` 的系统通知（4.6），写明它现在是哪个 line 的哪个席位。提示里另写会话里该用的 `batolin` 命令：会话的 `PATH` 里找得到 `batolin` 时就写 `batolin`，找不到时写 hook 自己用的那个绝对路径（后台会话的环境来自宿主的常驻进程，不一定有 `PATH` 上的 batolin，4.11）。只代入有固定语法的值（名字、路径），和 4.6 一样。
   - 启动文案（4.8 的 `start.prompt`）是人写的，batolin 不往里加东西。人想让会话一开始就读用法，可以在启动文案或者自己的 `CLAUDE.md` 里写「先执行 `batolin guide`」。batolin 不改用户的说明文件和设置（4.11）。
   - 这些都只是告诉会话怎么用，不是限制：会话照样能不理它们，规则和上限照常由本机进程执行。
@@ -684,7 +690,7 @@ flowchart LR
     - 写之前核对 Node 和入口文件：这两个文件本身，以及它们所在的每一级目录，属主是自己或 root，组和其他人不可写；入口文件加载的依赖（包里的 `node_modules`）不核对。不符时：已经有入口的，不改，保留原来的；还没有入口的（第一次），照样写，免得 hook 一开始就不能用。两种情形都写一条 `degraded` 运行记录（`hook_entry_unsafe`），`doctor` 报 `warning`，写明是哪一级路径。`start` 第 1 步自己写入口时做同样的核对。这道核对只是护栏：同一个操作系统用户之下，能写这些路径的本来就能改别的（8.1 前提 1）；它挡的是别的用户能写的路径（例如共享的安装目录）混进来，有的系统上包管理器的目录允许管理员组写，这时会一直报这条 `warning`。
     - 内容没变时不写；写的时候写到临时文件再改名；`bin/` 目录和脚本都只有属主能访问，按 4.2 建和核对。
     - `doctor` 检查：入口在不在；指向的 Node 和入口文件还在不在（例如那个 Node 版本被卸载了）；指向的是不是临时目录或 `npx` 一类的缓存（例如会话里用项目自带的 batolin 把本机进程拉起来了）；和命令行自己的版本同不同。哪一样不对都给 `warning`，建议执行 `batolin start`。
-  - `batolin hook install [--config-dir <目录>]… [--yes]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`），一次装进几个账号的配置目录，不动账号列表。会话也能用（下面「接入命令」）。batolin 平时不改用户的设置文件（4.11），这几条命令（`start`、`account add`、`account rm`、`hook install`、`hook uninstall`、`uninstall`）是人明确要求的例外。
+  - `batolin hook install [--config-dir <目录>]… [--yes]` 替人写进宿主的用户设置文件（Claude Code 是配置目录下的 `settings.json`），一次装进几个账号的配置目录，不动账号列表。会话也能用（下面「接入命令」）。batolin 平时不改用户的设置文件（4.11），这几条命令（`start`、`account add`、`account rm`、`hook install`、`hook uninstall`、`uninstall`）是人明确要求的例外；它们装 hook 的同时也放 batolin 的 skill，删 hook 的同时也删它（下面「会话怎么知道 batolin」）。
     - **装进哪些目录**：不给 `--config-dir` 时是下面这组候选，按真实路径去重：命令自己环境里的配置目录（`CLAUDE_CONFIG_DIR`，没有就用 `~/.claude`）；本机配置 `adapters.claude-code.env` 里的 `CLAUDE_CONFIG_DIR`（不写就是 `~/.claude`）；`adapters.claude-code.scan` 每一项的 `CLAUDE_CONFIG_DIR`（同样，不写就是 `~/.claude`）。`env` 和 `scan` 列的是 batolin 去找人打开的会话的账号（4.11、4.14 的 `scan`），所以要装 hook 的就是这些账号。只出现在声明的席位 `start.env` 里的账号不进候选：batolin 启动的实例由适配器经 `--settings` 带上 hook（4.11），不靠用户设置文件。本机配置取本机进程采用的那一份（`local.status` 的 `configured_accounts`，4.14）；拿不到时（本机配置不合格、没有采用过）只用第一项，并提示。`~/.claude` 里的 `~` 取命令自己环境里的 `HOME`，没有 `HOME` 的那几项不进候选，一项都不剩时按用法错误处理。`--config-dir` 可以重复，给了它就只装给出的这些，不再合并候选。
     - **先列出再问一次**：逐个列出每个目录的设置文件最终路径和要做的事：要加、要原地替换（附改动）、已经装好（什么都不写）、跳过（目录不存在，提示先用这个账号打开一次 Claude Code；设置文件是符号链接，提示改用 `hook print`）、做不了（设置文件读不懂等，写明原因）。然后问一次，回车即全部都装（`[Y/n]`），答别的、输入在一行结束之前就断了、Ctrl-C 都是不装；要只装其中几个，用 `--config-dir` 列出它们。不在交互终端里要带 `--yes`。没有要写的（都已经装好、跳过或做不了）时不问。
     - **每个目录各自独立**：各自判断是否已装、各自在写之前复查文件有没有被改过、各自备份；一个失败不影响别的，最后汇总每个目录的结果。退出码：都装好了（包括本来就装好的、人答了不装的）是 `0`；有任何一个失败或跳过是 `1`。`--json` 时输出一个数组，每个目录一项 `{config_dir, settings, result, message, backup}`：`result` 取 `added`、`replaced`、`unchanged`、`skipped`、`failed`，人答了不装的是 `declined`；`backup` 是原文件的备份路径，没写或原来没有文件时为 `null`。

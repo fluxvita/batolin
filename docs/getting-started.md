@@ -6,7 +6,7 @@ Words used below:
 - A **seat** is a named place a session takes part as, on a **line** (a group of seats; the default line is `default`).
 - The **local process** is batolin's background process for your user on this machine. Commands start it when needed; it starts the Claude Code adapter that comes with batolin, which finds and starts Claude Code sessions.
 
-Run the `batolin` commands below in your own terminal, not inside a Claude Code session: some of them are for you only, and batolin refuses them from a session.
+Run the `batolin` commands below in your own terminal. A Claude Code session can run the setup commands for you (`start`, `account`, `hook`, `line use`); to let it, see [For agents](../README.md#for-agents-installing-batolin-for-your-user) in the README. A few commands stay yours only, and batolin refuses them from a session: among them `uninstall`, `ui`, `seat clear` and `seat rebind`.
 
 ## 1. Install
 
@@ -27,11 +27,11 @@ btl start
 Installing starts nothing; `btl start` does the rest, and running it again comes to the same (after an upgrade, after adding a Claude account):
 
 1. It starts batolin's local process, or replaces one of another version.
-2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, toggle with Space, and press Enter; the last item adds the path of an account it did not find. Ctrl-C or Ctrl-D cancels without changing anything. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it.
+2. It lists your Claude accounts: the default one (`~/.claude`), those you took in before, the accounts your running Claude Code sessions use, and directories under your home directory that look like accounts (listed, not selected). Move with the arrow keys, toggle with Space, and press Enter; the last item adds the path of an account it did not find. Ctrl-C or Ctrl-D cancels without changing anything. Each account taken in is written into batolin's configuration (`~/.batolin/config.json`, `adapters.claude-code.scan`) and gets batolin's hook in its `settings.json` (backed up first). The hook tells a session at its start how to use batolin, and lets messages wait for the start of its next turn instead of interrupting it. Each account also gets a batolin skill (`skills/batolin/SKILL.md` in its configuration directory): Claude Code reads it when a task is about handing work to other sessions, and it points the session to `batolin guide`.
 3. The first time only, it asks for the current line, the line that commands act on when you name none (Enter for `default`); it does not depend on the directory you run it in. It writes that line's default rules file (`~/.batolin/lines/<line>/rules.json`). Later runs just show the current line; `btl line use <line>` changes it.
 4. It checks everything (`btl doctor`), lists errors and warnings, counts the notes (`btl doctor` shows them), and says what to do next.
 
-Not in a terminal, it asks nothing: `btl start --yes` takes in what it would select, `--account <config directory>` (repeated) names the accounts, `--line <line>` the line.
+Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select, `--account <config directory>` (repeated) names the accounts, `--line <line>` the line.
 
 Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
@@ -58,7 +58,7 @@ claude                                              # your usual account
 CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
 ```
 
-In the first session, run `/rename default:orch`; in the second, `/rename default:review`. A session is taken for a seat only when its name is `<line>:<seat>`; a name without the colon is not. It takes a few seconds: the adapter looks for new sessions every 2 seconds. Then:
+In the first session, run `/rename default:orch`; in the second, `/rename default:review`. A session is taken for a seat only when its name is `<line>:<seat>`; a name without the colon is not. Instead of renaming, the agent in a session can register it itself: `batolin seat register default:review`. A seat registered this way keeps its name if the session is renamed later. It takes a few seconds: the adapter looks for new sessions every 2 seconds. Then:
 
 ```sh
 batolin status
