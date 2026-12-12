@@ -35,6 +35,7 @@ import type { ConnectionState } from "../src/cloud/connection.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
+import { signMoved } from "../src/hub/lan/moved.ts";
 import { assertNotRoot, LAN_PIN, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
@@ -433,6 +434,98 @@ describe("the cloud link", () => {
     }
   });
 
+  // Fails if a hub.moved the pinned hub signed (5.11) is not followed: cloud.json rewritten with
+  // the new address, certificate, fingerprint and epoch, a new link made with them at once; or
+  // one not to follow is followed (another key's signature, an epoch not later, in cloud mode):
+  // cloud.json then as it was, the link kept.
+  it("hub.moved: followed when the pinned hub signed it, else not", async (t) => {
+    const old = makeCertificate("old-hub");
+    const pin = {
+      mode: "lan" as const,
+      certificate: old.der.toString("base64url"),
+      fingerprint: certificateFingerprint(old.der),
+      network_id: Buffer.alloc(16, 7).toString("base64url"),
+      epoch: 1,
+    };
+    const r = rig(t);
+    const at = Math.floor(r.c.now() / 1000);
+    const neu = makeCertificate("new-hub");
+    const content = {
+      v: 1 as const,
+      network_id: pin.network_id,
+      epoch: 2,
+      address: "https://192.0.2.9:7443",
+      fingerprint: certificateFingerprint(neu.der),
+      certificate: neu.der.toString("base64url"),
+      at,
+      exp: at + 3600,
+    };
+    r.join(pin);
+    r.link.start();
+    const first = r.links[0] as FakeLink;
+    const other = makeCertificate("someone-else");
+    const refused = [
+      signMoved(other.keyPem, content),
+      signMoved(old.keyPem, { ...content, epoch: 1 }),
+      signMoved(old.keyPem, { ...content, address: "https://hub.example.com:7443" }),
+    ];
+    for (const moved of refused) {
+      assert.equal(first.push({ event: "hub.moved", moved }), true, "taken by the handler");
+      await new Promise((res) => setImmediate(res));
+    }
+    assert.equal(r.links.length, 1, "not followed");
+    const kept = readCloudFile(r.sb.home);
+    assert.equal(kept.kind === "present" ? kept.file.fingerprint : null, pin.fingerprint);
+    assert.match(
+      r.logs.join("\n"),
+      /hub.moved not followed: the signature is not the pinned hub's/,
+    );
+    first.push({ event: "hub.moved", moved: signMoved(old.keyPem, content) });
+    await new Promise((res) => setImmediate(res));
+    const file = readCloudFile(r.sb.home);
+    assert.equal(file.kind, "present");
+    const f = (file as { file: CloudFile }).file;
+    assert.deepEqual(
+      [f.origin, f.certificate, f.fingerprint, f.epoch, f.network_id, f.device_name],
+      [
+        content.address,
+        content.certificate,
+        content.fingerprint,
+        2,
+        pin.network_id,
+        FILE.device_name,
+      ],
+    );
+    assert.equal(r.links.length, 2, "a new link, with the new pin");
+    assert.equal(first.stopped, 1);
+    assert.equal((r.links[1] as FakeLink).p.file.fingerprint, content.fingerprint);
+  });
+
+  // Fails if a hub.moved is followed on a public deployment's link (nothing pinned to check it by).
+  it("hub.moved in cloud mode: not followed", async (t) => {
+    const r = rig(t);
+    r.join();
+    r.link.start();
+    const hub = makeCertificate("x");
+    const at = Math.floor(r.c.now() / 1000);
+    (r.links[0] as FakeLink).push({
+      event: "hub.moved",
+      moved: signMoved(hub.keyPem, {
+        v: 1,
+        network_id: Buffer.alloc(16, 7).toString("base64url"),
+        epoch: 2,
+        address: "https://192.0.2.9:7443",
+        fingerprint: certificateFingerprint(hub.der),
+        certificate: hub.der.toString("base64url"),
+        at,
+        exp: at + 3600,
+      }),
+    });
+    await new Promise((res) => setImmediate(res));
+    assert.equal(r.links.length, 1);
+    assert.match(r.logs.join("\n"), /not pinned in lan mode/);
+  });
+
   // Fails if a cloud.json for another key, or with no key, is connected to; or the reason is
   // logged at every look.
   it("another device's cloud.json, or no key: not connected, logged once", (t) => {
@@ -793,9 +886,9 @@ describe("handlers: hello, events and states for the parts of the local process"
     t.after(() => link.stop());
     writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
     link.start();
-    // After the streams' own, which take the events that carry a stream.
-    assert.equal(links[0]?.p.handlers?.length, 2);
-    assert.equal(links[0]?.p.handlers?.[1], handlers[0]);
+    // After hub.moved's and the streams' own (which take the events that carry a stream).
+    assert.equal(links[0]?.p.handlers?.length, 3);
+    assert.equal(links[0]?.p.handlers?.[2], handlers[0]);
   });
 });
 
