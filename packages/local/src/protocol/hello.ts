@@ -7,6 +7,11 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
 
 /** Delivery modes (4.6). */
+
+/** The longest session_hint.host and session_id hello takes (4.14). */
+export const SESSION_HINT_HOST_MAX = 64;
+export const SESSION_ID_MAX = 256;
+
 export const DELIVERY_MODES = ["now", "turn", "passive", "hold"] as const;
 export type DeliveryMode = (typeof DELIVERY_MODES)[number];
 
@@ -269,6 +274,12 @@ export function parseHello(frame: Record<string, unknown>): Hello {
   if (hint !== undefined) {
     if (!isObject(hint) || !nonEmptyString(hint["host"]) || !nonEmptyString(hint["session_id"])) {
       throw bad("session_hint must be {host, session_id} with non-empty strings");
+    }
+    // Bounded: it may be recorded as a session's (4.2) and named in run log events (4.14).
+    if (hint["host"].length > SESSION_HINT_HOST_MAX || hint["session_id"].length > SESSION_ID_MAX) {
+      throw bad(
+        `session_hint: host at most ${SESSION_HINT_HOST_MAX} characters, session_id at most ${SESSION_ID_MAX}`,
+      );
     }
     hello.session_hint = { host: hint["host"], session_id: hint["session_id"] };
   }

@@ -21,16 +21,18 @@ import {
   linkSync,
   lstatSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { validateConfig } from "../protocol/config.ts";
-import { operatorOnly } from "./cloud-proposals.ts";
+import { workTreeOf } from "../work-tree.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -42,6 +44,12 @@ const BACKUP = "config.json.bak";
 const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
 };
+
+/** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */
+function setupCallerOnly(caller: Caller, op: string): void {
+  if (caller.kind === "seat" || caller.kind === "unclaimed" || caller.kind === "operator") return;
+  throw new ProtocolError("not_allowed", `${op} is for seats, sessions and operators`);
+}
 
 export interface AccountsOptions {
   /** The checked data directory. */
@@ -130,6 +138,31 @@ function createNew(dir: string, name: string, text: string): void {
 }
 
 export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] {
+  /**
+   * A session taking an account in (4.13 "接入命令"): the directory must be there and outside
+   * any version-controlled working tree, as the command line checks; here too for a caller that
+   * skips it. Whether it looks like an account directory is the command line's to judge.
+   */
+  const checkSessionDir = (caller: Caller, env: Env): void => {
+    if (caller.kind === "operator") return;
+    for (const [k, v] of Object.entries(env)) {
+      let isDir = false;
+      try {
+        isDir = statSync(v).isDirectory();
+      } catch {
+        // Not there.
+      }
+      if (!isDir) throw new ProtocolError("not_allowed", `env.${k}: there is no directory ${v}`);
+      const tree = workTreeOf(v);
+      if (tree !== null) {
+        throw new ProtocolError(
+          "not_allowed",
+          `env.${k}: ${v} is in a version-controlled working tree (${tree}); a session does not take it in`,
+        );
+      }
+    }
+  };
+
   /** The request's host and env, checked (4.14). */
   const params = (ctx: RequestContext): { host: string; env: Env } => {
     const { host, env } = ctx.request.frame;
@@ -223,8 +256,9 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     [
       "account.add",
       (ctx: RequestContext) => {
-        operatorOnly(ctx.caller, "account.add");
+        setupCallerOnly(ctx.caller, "account.add");
         const { host, env } = params(ctx);
+        checkSessionDir(ctx.caller, env);
         const want = key(host, env);
         return edit(
           host,
@@ -239,7 +273,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     [
       "account.remove",
       (ctx: RequestContext) => {
-        operatorOnly(ctx.caller, "account.remove");
+        setupCallerOnly(ctx.caller, "account.remove");
         const { host, env } = params(ctx);
         const want = key(host, env);
         const refuseDefault = (defaultEnv: Env) => {

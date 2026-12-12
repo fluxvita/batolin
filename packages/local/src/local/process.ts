@@ -76,6 +76,7 @@ import {
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { setupHandlers } from "./setup.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
@@ -339,6 +340,7 @@ export class LocalProcess {
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
+            sessionOf: (conn) => this.callers.sessionIdOf(conn),
             ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}
@@ -662,6 +664,9 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            version: VERSION,
+            sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            ...(store === null ? {} : { append: (e) => store.appendEvent(e) }),
             stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
             ...(store === null
@@ -686,6 +691,13 @@ export class LocalProcess {
             ...(store === null ? {} : { lines: store.cloudLines }),
             connected: () => cloud?.status().state === "connected",
           }),
+          // setup.record (4.14): the run log's setup events, the caller from the connection.
+          ...(store === null
+            ? []
+            : setupHandlers({
+                append: (e) => store.appendEvent(e),
+                sessionOf: (conn) => this.callers.sessionIdOf(conn),
+              })),
           // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
