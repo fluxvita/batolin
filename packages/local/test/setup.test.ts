@@ -72,6 +72,7 @@ describe("setup.record (4.14)", () => {
       { files: [] },
       { command: "x", files: [] },
       { command: "start\ncaller=operator", files: [] },
+      { command: "local.stop", files: [] },
       { command: "start", files: "a" },
       { command: "start", files: [""] },
       { command: "start", files: ["x".repeat(4097)] },

@@ -6,12 +6,11 @@ import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
 
-/** Delivery modes (4.6). */
-
 /** The longest session_hint.host and session_id hello takes (4.14). */
 export const SESSION_HINT_HOST_MAX = 64;
 export const SESSION_ID_MAX = 256;
 
+/** Delivery modes (4.6). */
 export const DELIVERY_MODES = ["now", "turn", "passive", "hold"] as const;
 export type DeliveryMode = (typeof DELIVERY_MODES)[number];
 

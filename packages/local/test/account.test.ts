@@ -151,6 +151,15 @@ describe("account.add and account.remove", () => {
     for (const dir of [join(s.accounts, "missing"), join(project, ".claude")]) {
       assert.equal(code(await session.request("account.add", env(dir))), "not_allowed", dir);
     }
+    // A seat the same (sessions of either kind).
+    const reg = result(await fine.op.request("seat.register", { name: "dev" }));
+    const seat = await fine.sb.raw();
+    t.after(() => seat.close());
+    await seat.helloReply({ credential: reg["credential"] });
+    assert.equal(
+      code(await seat.request("account.add", env(join(project, ".claude")))),
+      "not_allowed",
+    );
     assert.equal(fileOf(fine.sb.home).adapters?.["claude-code"]?.scan, undefined, "nothing added");
     assert.equal(
       result(await fine.op.request("account.add", env(join(project, ".claude"))))["changed"],
