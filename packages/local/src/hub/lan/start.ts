@@ -37,6 +37,7 @@ import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
+import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
@@ -257,6 +258,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // authorized with the holder's key (process.ts holderAuthorization: a MAC over the method,
     // the path, a time and a nonce; the key is never sent). Only a process of the same user can
     // read the key (the recorded address, the owner's only).
+    // Not to sleep while idle, unless hub.json allows it (5.11): as long as this process runs.
+    const awake = keepAwake({ allow: hub.file.allow_idle_sleep === true, log });
+    cleanup.push(() => awake.stop());
     const status: Route = (req, res, path) => {
       if (path !== HUB_STATUS_PATH) return false;
       if (req.method !== "GET") {
@@ -267,7 +271,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         sendJson(res, 401, { error: "unauthorized" });
         return true;
       }
-      sendJson(res, 200, { pid: process.pid, online_devices: deviceServer.connectedCount() });
+      sendJson(res, 200, {
+        pid: process.pid,
+        online_devices: deviceServer.connectedCount(),
+        idle_sleep: awake.status(),
+      });
       return true;
     };
     for (const host of hosts) {

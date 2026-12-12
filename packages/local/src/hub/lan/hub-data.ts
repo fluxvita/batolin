@@ -43,6 +43,12 @@ export interface HubFile {
     fingerprint: string;
   };
   created: string;
+  /**
+   * `hub start --allow-idle-sleep` (5.11 "睡眠"): no request not to sleep while idle. Written by
+   * every `hub start` as that start says (the latest holds), followed when the hub is started
+   * alongside the local process; absent (an earlier hub.json): false, the request made.
+   */
+  allow_idle_sleep?: boolean;
 }
 
 export interface Hub {
@@ -84,6 +90,18 @@ export function initHub(
   return { file, der: cert.der, keyPem: cert.keyPem };
 }
 
+/**
+ * Records `hub start --allow-idle-sleep` as this start says (5.11: the latest start's holds);
+ * whether it changed.
+ */
+export function setAllowIdleSleep(dir: string, allow: boolean): boolean {
+  const hub = readHub(dir);
+  if (hub === null) throw new HubDataError(`${dir} has no hub`);
+  if ((hub.file.allow_idle_sleep ?? false) === allow) return false;
+  writeHubFile(dir, { ...hub.file, allow_idle_sleep: allow });
+  return true;
+}
+
 /** Rewrites hub.json (the address followed, say); the certificate is never rewritten here. */
 export function writeHubFile(dir: string, file: HubFile): void {
   replaceOwnFile(dir, HUB_FILE, `${JSON.stringify(file, null, 2)}\n`);
@@ -104,7 +122,8 @@ export function readHub(dir: string): Hub | null {
     !Number.isSafeInteger(file.epoch) ||
     file.epoch < 1 ||
     !Number.isInteger(file.port) ||
-    typeof file.certificate?.fingerprint !== "string"
+    typeof file.certificate?.fingerprint !== "string" ||
+    (file.allow_idle_sleep !== undefined && typeof file.allow_idle_sleep !== "boolean")
   ) {
     throw new HubDataError(`${join(dir, HUB_FILE)} is not a hub file this version reads`);
   }

@@ -386,7 +386,11 @@ describe("hub start", () => {
     assert.equal(cloud.network_id, s.network_id);
     const again = await cli(["--json", "hub", "start"], home);
     assert.equal(again.code, EXIT.ok, again.stderr);
-    assert.deepEqual(JSON.parse(again.stdout), { state: "running", pid: s.pid });
+    assert.deepEqual(JSON.parse(again.stdout), {
+      state: "running",
+      pid: s.pid,
+      allow_idle_sleep: false,
+    });
     await stopHub(dir);
     const restarted = await cli(["--json", "hub", "start"], home);
     assert.equal(restarted.code, EXIT.ok, restarted.stderr);
@@ -755,5 +759,63 @@ describe("an earlier batolin's recorded address", () => {
     assert.equal(await holderConfirmed(h.dir, pid, null), false, "never confirmed");
     assert.deepEqual(await stopHub(h.dir, 500), { state: "not_running" });
     assert.equal(processAlive(pid), true);
+  });
+});
+
+describe("idle sleep, as hub start says", () => {
+  // Fails if hub start does not record --allow-idle-sleep in hub.json as that start says (the
+  // latest holds: given, then not given), or the hub started does not follow it (no request when
+  // allowed; a request, or why not, otherwise), or hub status does not show which.
+  it("recorded by each start, followed by the hub, shown", async (t) => {
+    const home = emptyHome(t);
+    const first = await cli(
+      [
+        "--json",
+        "hub",
+        "start",
+        "--listen",
+        "127.0.0.1:0",
+        "--admin",
+        "julian",
+        "--same-user",
+        "--allow-idle-sleep",
+        "--passphrase-file",
+        passphraseFile(home),
+      ],
+      home,
+    );
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const dir = hubDir(home);
+    assert.equal(readHub(dir)?.file.allow_idle_sleep, true);
+    assert.deepEqual((await hubStatus(dir))?.idle_sleep, { state: "allowed" });
+    const text = await cli(["hub", "status"], home);
+    assert.match(text.stdout, /idle sleep: allowed \(--allow-idle-sleep\)/);
+    // Started again without it (not running): the latest start's holds, the request made.
+    await stopHub(dir);
+    const again = await cli(["hub", "start"], home);
+    assert.equal(again.code, EXIT.ok, again.stderr);
+    assert.equal(readHub(dir)?.file.allow_idle_sleep, false);
+    const live = (await hubStatus(dir))?.idle_sleep;
+    if (process.platform === "darwin") assert.deepEqual(live, { state: "requested" });
+    else assert.notDeepEqual(live, { state: "allowed" }, "requested, or why not");
+    assert.match(readFileSync(join(dir, "hub.log"), "utf8"), /idle sleep: (held off|not)/);
+    // Running: recorded for its next start, and said so.
+    const running = await cli(["hub", "start", "--allow-idle-sleep"], home);
+    assert.equal(running.code, EXIT.ok, running.stderr);
+    assert.match(running.stdout, /allowed from its next start/);
+    assert.equal(readHub(dir)?.file.allow_idle_sleep, true);
+  });
+
+  // Fails if a hub.json from before the field (none) is not read as the request made, or one
+  // with something else than a boolean there is read at all.
+  it("hub.json: absent is false; not a boolean is refused", (t) => {
+    const h = hubHome(t);
+    const file = readHub(h.dir)?.file;
+    assert.ok(file !== undefined);
+    assert.equal("allow_idle_sleep" in file, false);
+    writeFileSync(join(h.dir, "hub.json"), JSON.stringify({ ...file, allow_idle_sleep: "yes" }), {
+      mode: 0o600,
+    });
+    assert.throws(() => readHub(h.dir), /not a hub file/);
   });
 });
