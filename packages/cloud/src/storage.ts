@@ -17,6 +17,8 @@ import {
   DEVICE_CODES,
   DEVICE_TOKENS,
   JOIN_KEYS,
+  type MetaChain,
+  migrateChain,
   NOTICE_SEQ,
   PROPOSAL_ANNOUNCED,
   PROPOSALS,
@@ -342,32 +344,12 @@ function writeBackup(db: DatabaseSync, backup: string): void {
   }
 }
 
+/** The web chain, counted in meta's web_schema (decision 0028). */
+export const WEB_CHAIN: MetaChain = { key: WEB_SCHEMA, name: "web", steps: WEB_CONTROL_MIGRATIONS };
+
 /** Runs the web chain from meta's web_schema on: each step and its count in one transaction. */
 export function migrateWeb(db: DatabaseSync, path: string): void {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(WEB_SCHEMA) as
-    | { value: string }
-    | undefined;
-  const version = row === undefined ? 0 : Number(row.value);
-  if (version > WEB_CONTROL_MIGRATIONS.length) {
-    throw new StoreError(
-      `${path} has web schema version ${version}, newer than this batolin knows`,
-    );
-  }
-  for (let v = version; v < WEB_CONTROL_MIGRATIONS.length; v++) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.exec(WEB_CONTROL_MIGRATIONS[v] as string);
-      db.prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      ).run(WEB_SCHEMA, String(v + 1));
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw new StoreError(
-        `migrating ${path} to web version ${v + 1} failed: ${(err as Error).message}`,
-      );
-    }
-  }
+  migrateChain(db, path, WEB_CHAIN);
 }
 
 export interface CloudStores {

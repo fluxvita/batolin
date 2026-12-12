@@ -79,6 +79,11 @@ export interface Admission {
 export interface DeviceAuthOptions {
   /** The configured origin: the token endpoint and the connection address are under it. */
   origin: string;
+  /**
+   * A LAN hub's origins: every address it listens on now (5.11: a DPoP proof's htu and a
+   * renewal's aud may name any of them). Without it, `origin` alone.
+   */
+  origins?: () => readonly string[];
   db: DatabaseSync;
   /** Whether a user may hold devices now (5.10: the public deployment's admission list). */
   admission: Admission;
@@ -105,6 +110,18 @@ export class DeviceAuth {
   /** The token endpoint's address. */
   get tokenEndpoint(): string {
     return `${this.o.origin}/oauth/token`;
+  }
+
+  /** Every address of the token endpoint a request may name (one but on a LAN hub). */
+  private tokenEndpoints(): string[] {
+    return (this.o.origins?.() ?? [this.o.origin]).map((o) => `${o}/oauth/token`);
+  }
+
+  /** Every address of the device connection a proof may name (one but on a LAN hub). */
+  private connectionUrls(): string[] {
+    return (this.o.origins?.() ?? [this.o.origin]).map(
+      (o) => `${o.replace(/^https:/, "wss:")}/v1/device`,
+    );
   }
 
   /** The device connection's address (5.10: wss://<cloud>/v1/device); the origin is https. */
@@ -182,7 +199,9 @@ export class DeviceAuth {
     if (dpop !== undefined && dpop.length > 1) {
       return this.oauthError(400, "invalid_dpop_proof", "more than one DPoP header");
     }
-    const proof = await verifyProof(dpop?.[0], { htm: "POST", htu: this.tokenEndpoint }, now);
+    const proof = await anyAddress(this.tokenEndpoints(), (htu) =>
+      verifyProof(dpop?.[0], { htm: "POST", htu }, now),
+    );
     if (!proof.ok) return this.oauthError(400, "invalid_dpop_proof", proof.reason);
     const assertion = form.get("assertion");
     if (assertion === null) return this.oauthError(400, "invalid_request", "no assertion");
@@ -207,7 +226,7 @@ export class DeviceAuth {
     if (typeof claims["aud"] !== "string") {
       return this.oauthError(400, "invalid_grant", "the assertion's aud is not the endpoint alone");
     }
-    if (claims["aud"] !== this.tokenEndpoint) {
+    if (!this.tokenEndpoints().includes(claims["aud"])) {
       return this.oauthError(400, "invalid_grant", "the assertion's aud is not this endpoint");
     }
     if (claims["iss"] !== proof.jkt || claims["sub"] !== proof.jkt) {
@@ -356,10 +375,8 @@ export class DeviceAuth {
     | { ok: false; code: DeviceRefusal; proof?: true }
   > {
     const now = this.now();
-    const proof = await verifyProof(
-      dpop,
-      { htm: "GET", htu: this.connectionUrl, accessToken: token },
-      now,
+    const proof = await anyAddress(this.connectionUrls(), (htu) =>
+      verifyProof(dpop, { htm: "GET", htu, accessToken: token }, now),
     );
     if (!proof.ok) return { ok: false, code: "bad_credential", proof: true };
     const r = this.o.db
@@ -406,4 +423,21 @@ export class DeviceAuth {
       },
     };
   }
+}
+
+/**
+ * The first proof that verifies for one of `addresses`, else the first's refusal. verifyProof
+ * only reads: its jti is remembered by the caller, once, after this.
+ */
+async function anyAddress<T extends { ok: boolean }>(
+  addresses: readonly string[],
+  verify: (htu: string) => Promise<T>,
+): Promise<T> {
+  let first: T | null = null;
+  for (const htu of addresses) {
+    const r = await verify(htu);
+    if (r.ok) return r;
+    first ??= r;
+  }
+  return first as T;
 }

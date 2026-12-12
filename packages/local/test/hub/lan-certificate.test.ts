@@ -22,8 +22,7 @@ import {
   type HubCertificate,
   makeCertificate,
   pemOf,
-  VALIDITY_YEARS,
-} from "../src/lan/certificate.ts";
+} from "../../src/hub/lan/certificate.ts";
 
 /** An HTTPS server presenting `cert` on 127.0.0.1, counting requests and raw bytes received. */
 async function serve(t: TestContext, cert: HubCertificate) {
@@ -86,11 +85,10 @@ function pinnedGet(
 
 describe("the hub's certificate", () => {
   // Fails if the DER is not a certificate X509Certificate takes, or says something else than
-  // 5.11 wants: self-signed P-256, its own name, not a CA, 100 years from now.
+  // 5.11 wants: self-signed P-256, its own name, not a CA, valid from 2000 to the end of 9999.
   it("parses, and says what it should", () => {
-    const now = new Date("2026-12-12T10:20:30.456Z");
     const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const { der, fingerprint } = certify("Ab3dEf9h", now, privateKey, publicKey);
+    const { der, fingerprint } = certify("Ab3dEf9h", privateKey, publicKey);
     const x = new X509Certificate(der);
     assert.equal(x.subject, "CN=batolin hub Ab3dEf9h");
     assert.equal(x.issuer, x.subject);
@@ -98,12 +96,11 @@ describe("the hub's certificate", () => {
     // keyUsage digitalSignature, critical; basicConstraints CA:FALSE, critical (their DER).
     assert.ok(der.includes(Buffer.from("0603551d0f0101ff040403020780", "hex")));
     assert.ok(der.includes(Buffer.from("0603551d130101ff04023000", "hex")));
-    assert.equal(new Date(x.validFrom).toISOString(), "2026-12-11T10:20:30.000Z", "a day before");
-    assert.equal(
-      new Date(x.validTo).toISOString(),
-      `${2026 + VALIDITY_YEARS}-12-11T10:20:30.000Z`,
-      "GeneralizedTime past 2049",
-    );
+    assert.equal(new Date(x.validFrom).toISOString(), "2000-01-01T00:00:00.000Z");
+    assert.equal(new Date(x.validTo).toISOString(), "9999-12-31T23:59:59.000Z");
+    // Their DER: UTCTime for 2000 (RFC 5280: before 2050), GeneralizedTime for 9999.
+    assert.ok(der.includes(Buffer.from("170d3030303130313030303030305a", "hex")));
+    assert.ok(der.includes(Buffer.from("180f39393939313233313233353935395a", "hex")));
     assert.equal(x.publicKey.asymmetricKeyDetails?.namedCurve, "prime256v1");
     assert.ok(x.publicKey.equals(publicKey));
     assert.equal(x.verify(publicKey), true, "self-signed");
@@ -124,7 +121,7 @@ describe("the hub's certificate", () => {
     const version = Buffer.from("a003020102", "hex");
     let padded = 0;
     for (let i = 0; i < 64; i++) {
-      const { der } = certify("s", new Date(), privateKey, publicKey);
+      const { der } = certify("s", privateKey, publicKey);
       const at = der.indexOf(version) + version.length;
       assert.equal(der[at], 0x02, "an INTEGER");
       const len = der[at + 1] as number;
@@ -158,14 +155,16 @@ describe("pinning it with Node (measured)", () => {
     assert.ok(s.seen.bytes > 0);
   });
 
-  // Fails if a device whose clock is behind the hub's (here: the hub's 30 minutes ahead when it
-  // made its certificate) refuses it as not yet valid: TLS checks a pinned certificate's dates.
-  it("a device's clock behind the hub's: still taken", async (t) => {
-    const ahead = new Date(Date.now() + 30 * 60_000);
-    const cert = { ...makeCertificate("ahead", ahead) };
-    const s = await serve(t, cert);
-    const r = await pinnedGet(s.port, cert);
-    assert.equal(r.ok, true, r.ok ? "" : r.error.message);
+  // Fails if the certificate's dates depend on when it is made: two made apart have other dates,
+  // and a device whose clock is behind (or ahead of) the hub's would refuse it (TLS checks a
+  // pinned certificate's dates).
+  it("the same dates whenever it is made", (t) => {
+    const first = new X509Certificate(makeCertificate("one").der);
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2031-05-06T07:08:09Z").getTime() });
+    const later = new X509Certificate(makeCertificate("two").der);
+    t.mock.timers.reset();
+    assert.equal(later.validFrom, first.validFrom);
+    assert.equal(later.validTo, first.validTo);
   });
 
   // (b) Fails if, against a server presenting another certificate, anything of the request (its

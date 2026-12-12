@@ -2,8 +2,8 @@
 // first time the hub starts, its private key only in the hub's data directory. Devices pin it:
 // they trust this one certificate (TLS `ca`) and compare its fingerprint, the SHA-256 of its DER;
 // no certificate authority, no host name. So the certificate carries only what TLS needs: a
-// version 3 certificate whose issuer and subject are the same name, valid for 100 years (it is
-// never renewed: a new certificate comes with a hand-over or a restore, a new epoch, 5.11), with
+// version 3 certificate whose issuer and subject are the same name, valid from 2000 to the end of
+// 9999 whatever the clocks say (it is never renewed: a new certificate comes with a hand-over or a restore, a new epoch, 5.11), with
 // basicConstraints CA:FALSE and keyUsage digitalSignature (an ECDSA key signing the handshake).
 //
 // Written by hand in DER, with no dependency (decision 0014): node:crypto makes keys and
@@ -22,15 +22,14 @@ import {
   sign,
 } from "node:crypto";
 
-/** How long the certificate is valid (5.11 with 0026: never renewed). */
-export const VALIDITY_YEARS = 100;
-
 /**
- * How far before its making the certificate is valid from. A pinned certificate's validity is
- * still checked by TLS: a device whose clock is behind the hub's would otherwise refuse it as
- * not yet valid (CERT_NOT_YET_VALID). One day for now; the specification will say.
+ * The certificate's validity, the same for every hub: from 2000-01-01T00:00:00Z to
+ * 9999-12-31T23:59:59Z (RFC 5280 4.1.2.5: no well-defined expiration). TLS still checks a pinned
+ * certificate's dates; fixed ones keep a device whose clock is behind or ahead of the hub's from
+ * refusing it, and it is never renewed (5.11 with 0026).
  */
-export const BACKDATE_MS = 24 * 60 * 60 * 1000;
+export const NOT_BEFORE = new Date("2000-01-01T00:00:00Z");
+export const NOT_AFTER = new Date("9999-12-31T23:59:59Z");
 
 // --- DER (X.690), only what a certificate needs -------------------------------------------------
 
@@ -118,13 +117,12 @@ export function pemOf(der: Buffer): string {
 
 /**
  * A new self-signed certificate for a hub, named `batolin hub <name>` (its network's identifier,
- * so that two hubs' certificates are told apart when looked at), valid from a day before `now`
- * for 100 years.
+ * so that two hubs' certificates are told apart when looked at), valid from NOT_BEFORE to NOT_AFTER.
  */
-export function makeCertificate(name: string, now: Date = new Date()): HubCertificate {
+export function makeCertificate(name: string): HubCertificate {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   return {
-    ...certify(name, now, privateKey, publicKey),
+    ...certify(name, privateKey, publicKey),
     keyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
   };
 }
@@ -132,15 +130,11 @@ export function makeCertificate(name: string, now: Date = new Date()): HubCertif
 /** The certificate for a key pair (tests: a fixed key). */
 export function certify(
   name: string,
-  now: Date,
   privateKey: KeyObject,
   publicKey: KeyObject,
 ): { der: Buffer; fingerprint: string } {
   const algorithm = seq(oid(ECDSA_WITH_SHA256));
   const dn = seq(set(seq(oid(COMMON_NAME), utf8(`batolin hub ${name}`))));
-  const notBefore = new Date(Math.floor((now.getTime() - BACKDATE_MS) / 1000) * 1000);
-  const notAfter = new Date(notBefore);
-  notAfter.setUTCFullYear(notAfter.getUTCFullYear() + VALIDITY_YEARS);
   const extensions = explicit(
     3,
     seq(
@@ -154,7 +148,7 @@ export function certify(
     integer(randomBytes(16)),
     algorithm,
     dn,
-    seq(time(notBefore), time(notAfter)),
+    seq(time(NOT_BEFORE), time(NOT_AFTER)),
     dn,
     publicKey.export({ type: "spki", format: "der" }),
     extensions,

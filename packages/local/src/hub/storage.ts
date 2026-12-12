@@ -4,6 +4,9 @@
 // refused). The core's chain only: a public deployment adds its web chain to control.db, and
 // converts a database of the single chain from before (packages/cloud/src/storage.ts).
 
+import type { DatabaseSync } from "node:sqlite";
+import { StoreError } from "../sqlite.ts";
+
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 export const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 INSERT INTO meta (key, value) VALUES ('created', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`;
@@ -422,3 +425,46 @@ export const RELAY_MIGRATIONS: readonly string[] = [
   RELAY_SEND_EXPIRY,
   RELAY_SOURCE_DEDUP,
 ];
+
+/**
+ * A chain of steps beside the core's (decision 0028: the public deployment's web chain, a LAN
+ * hub's own), counted in meta under `key` rather than in user_version, which is the core's.
+ */
+export interface MetaChain {
+  /** The meta key holding how many steps have run. */
+  key: string;
+  /** For messages: "web", "LAN". */
+  name: string;
+  steps: readonly string[];
+}
+
+/**
+ * Runs `chain` on `db` from its count on: each step and its count in one transaction. Throws
+ * StoreError for a count newer than the steps, or a step that fails (rolled back).
+ */
+export function migrateChain(db: DatabaseSync, path: string, chain: MetaChain): void {
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
+    | { value: string }
+    | undefined;
+  const version = row === undefined ? 0 : Number(row.value);
+  if (version > chain.steps.length) {
+    throw new StoreError(
+      `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
+    );
+  }
+  for (let v = version; v < chain.steps.length; v++) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(chain.steps[v] as string);
+      db.prepare(
+        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      ).run(chain.key, String(v + 1));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw new StoreError(
+        `migrating ${path} to ${chain.name} version ${v + 1} failed: ${(err as Error).message}`,
+      );
+    }
+  }
+}

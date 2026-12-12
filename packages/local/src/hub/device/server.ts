@@ -233,7 +233,12 @@ export class DeviceServer {
       });
     };
     server.on("upgrade", onUpgrade);
-    this.detachServer = () => server.off("upgrade", onUpgrade);
+    // A LAN hub listens on several servers (127.0.0.1 and its LAN address): each is detached.
+    const before = this.detachServer;
+    this.detachServer = () => {
+      before();
+      server.off("upgrade", onUpgrade);
+    };
   }
 
   private detachServer: () => void = () => {};

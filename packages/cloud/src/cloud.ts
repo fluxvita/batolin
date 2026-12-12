@@ -4,11 +4,10 @@
 // a health check only.
 
 import { randomBytes } from "node:crypto";
-import { unlinkSync } from "node:fs";
-import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { readOwnFile, replaceOwnFile, sweepReplaceTemps } from "@fluxvita/batolin/src/files.ts";
+import { sweepReplaceTemps } from "@fluxvita/batolin/src/files.ts";
 import { prepareHome } from "@fluxvita/batolin/src/home.ts";
 import { ControlPlane } from "@fluxvita/batolin/src/hub/control/plane.ts";
 import { DeviceAuth } from "@fluxvita/batolin/src/hub/device/auth.ts";
@@ -16,6 +15,15 @@ import { Notices } from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { Registration } from "@fluxvita/batolin/src/hub/device/registration.ts";
 import { DeviceServer } from "@fluxvita/batolin/src/hub/device/server.ts";
 import { TokenEndpoint } from "@fluxvita/batolin/src/hub/device/token-endpoint.ts";
+import {
+  ADDR_FILE,
+  handle,
+  holderAnswers,
+  hostForUrl,
+  LOCK_FILE,
+  recordAddr,
+  removeOwnAddr,
+} from "@fluxvita/batolin/src/hub/process.ts";
 import { Proposals } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import { Relay } from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { acquirePidLock, releasePidLock } from "@fluxvita/batolin/src/local/lock.ts";
@@ -28,7 +36,6 @@ import { checkProviderIds, configuredProviders } from "./provider-ids.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
 import { DevicePages } from "./web/device-pages.ts";
-import { securityHeaders } from "./web/http.ts";
 import { Login } from "./web/login.ts";
 import {
   type Endpoints,
@@ -50,19 +57,12 @@ export const ADMISSION_SWEEP_MS = 10_000;
 /** How often decisions made by another process are looked for, to tell their devices. */
 export const ANNOUNCE_MS = 1_000;
 
-/** The health check's path. */
-export const HEALTH_PATH = "/healthz";
-
-/**
- * The address the running process listens on, recorded in the data directory once it listens:
- * `{pid, host, port, token}`. A process judging the lock asks the health check there, not at
- * the address in its own configuration, and takes the holder for alive only if the answer
- * names the lock's pid and this token: another service answering 200 does not count.
- */
-export const ADDR_FILE = "cloud.addr";
-
-/** How long a health check of the lock's holder may take; no answer in time counts as alive. */
-export const HOLDER_PROBE_MS = 1000;
+export {
+  ADDR_FILE,
+  HEALTH_PATH,
+  HOLDER_PROBE_MS,
+  holderAnswers,
+} from "@fluxvita/batolin/src/hub/process.ts";
 
 /** The cloud process cannot start: a refusal, with the reason. */
 export class CloudStartError extends Error {}
@@ -114,7 +114,7 @@ export interface CloudOptions {
 export async function startCloud(config: CloudConfig, options: CloudOptions = {}): Promise<Cloud> {
   const log = options.log ?? ((line: string) => process.stderr.write(`batolin-cloud: ${line}\n`));
   const checked = prepareHome(config.dataDir, undefined, { socket: false });
-  const lockPath = join(checked.path, "cloud.pid");
+  const lockPath = join(checked.path, LOCK_FILE);
   // Nothing is written in the data directory before the lock is ours.
   const locked = await acquirePidLock({
     path: lockPath,
@@ -283,17 +283,23 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
   });
   const server = createServer((req, res) => {
-    void handle(req, res, token, [
-      (q, r) => pages.handle(q, r),
-      (q, r) => login.handle(q, r),
-      (q, r) => passkeys.handle(q, r),
-      (q, r) => confirmPages.handle(q, r),
-      (q, r) => startPages.handle(q, r),
-      (q, r) => invitePages.handle(q, r),
-      (q, r) => registration.handle(q, r),
-      (q, r) => devicePages.handle(q, r),
-      (q, r, path) => tokens.handle(q, r, path),
-    ]);
+    void handle(
+      req,
+      res,
+      token,
+      [
+        (q, r) => pages.handle(q, r),
+        (q, r) => login.handle(q, r),
+        (q, r) => passkeys.handle(q, r),
+        (q, r) => confirmPages.handle(q, r),
+        (q, r) => startPages.handle(q, r),
+        (q, r) => invitePages.handle(q, r),
+        (q, r) => registration.handle(q, r),
+        (q, r) => devicePages.handle(q, r),
+        (q, r, path) => tokens.handle(q, r, path),
+      ],
+      log,
+    );
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -313,8 +319,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   devices.attach(server);
   const port = (server.address() as AddressInfo).port;
   try {
-    const addr = { pid: process.pid, host: config.host, port, token };
-    replaceOwnFile(checked.path, ADDR_FILE, `${JSON.stringify(addr)}\n`);
+    recordAddr(checked.path, { pid: process.pid, host: config.host, port, token });
   } catch (err) {
     server.close();
     stores.close();
@@ -395,109 +400,4 @@ function identityProvider(
     case "feishu":
       return new FeishuProvider(p, secret, endpoints ?? FEISHU, timeoutMs, log);
   }
-}
-
-async function handle(
-  req: IncomingMessage,
-  res: ServerResponse,
-  token: string,
-  routes: ((
-    req: IncomingMessage,
-    res: ServerResponse,
-    path: string,
-  ) => boolean | Promise<boolean>)[],
-): Promise<void> {
-  let path: string;
-  try {
-    path = new URL(req.url ?? "/", "http://localhost").pathname;
-  } catch {
-    // A request line that is not an address (GET http://[ HTTP/1.1): refused, never thrown.
-    reply(res, 400, { error: "bad_request" });
-    return;
-  }
-  if (req.method === "GET" && path === HEALTH_PATH) {
-    reply(res, 200, { ok: true, pid: process.pid, token });
-    return;
-  }
-  try {
-    for (const route of routes) if (await route(req, res, path)) return;
-  } catch (err) {
-    // A database that failed, say: this request fails, the process goes on.
-    if (!res.headersSent) reply(res, 500, { error: "internal" });
-    else res.destroy();
-    process.stderr.write(`batolin-cloud: ${req.method} ${path}: ${String(err)}\n`);
-    return;
-  }
-  reply(res, 404, { error: "not_found" });
-}
-
-function reply(res: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body);
-  res.writeHead(status, {
-    ...securityHeaders(),
-    "content-type": "application/json",
-    "content-length": Buffer.byteLength(text),
-  });
-  res.end(text);
-}
-
-/** Removes the recorded address if it is still this process's (its token). */
-function removeOwnAddr(dir: string, token: string): void {
-  const path = join(dir, ADDR_FILE);
-  try {
-    if (readOwnFile(path)?.includes(`"token":"${token}"`)) unlinkSync(path);
-  } catch {
-    // Gone, or not ours.
-  }
-}
-
-/**
- * Whether the cloud process holding the lock, `pid`, answers: its recorded address (ADDR_FILE)
- * names that pid and its health check there gives that pid and the recorded token. Nothing
- * recorded (it has not listened yet, or an older process's), a refused connection, another
- * answer or a mismatch count as not answering; a connection that gets no answer within
- * HOLDER_PROBE_MS counts as answering (busy, not gone): the lock is then left alone.
- */
-export async function holderAnswers(dir: string, pid: number): Promise<boolean> {
-  const text = readOwnFile(join(dir, ADDR_FILE));
-  if (text === null) return false;
-  let addr: { pid?: unknown; host?: unknown; port?: unknown; token?: unknown };
-  try {
-    addr = JSON.parse(text);
-  } catch {
-    return false;
-  }
-  const { host, port, token } = addr;
-  if (addr.pid !== pid || typeof host !== "string" || typeof token !== "string") return false;
-  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0) return false;
-  return new Promise((resolve) => {
-    const req = get({ host, port, path: HEALTH_PATH, timeout: HOLDER_PROBE_MS }, (res) => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => {
-        body += c;
-      });
-      res.on("end", () => {
-        let got: { pid?: unknown; token?: unknown } = {};
-        try {
-          got = JSON.parse(body);
-        } catch {
-          // Not our answer.
-        }
-        resolve(res.statusCode === 200 && got.pid === pid && got.token === token);
-      });
-      res.on("error", () => resolve(false));
-    });
-    req.once("timeout", () => {
-      resolve(true);
-      req.destroy();
-    });
-    req.once("error", (err) => {
-      resolve((err as NodeJS.ErrnoException).code !== "ECONNREFUSED");
-    });
-  });
-}
-
-function hostForUrl(host: string): string {
-  return host.includes(":") ? `[${host}]` : host;
 }
