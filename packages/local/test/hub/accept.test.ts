@@ -901,6 +901,40 @@ describe("what the target takes from the transfer (review of #191)", () => {
   });
 });
 
+describe("a new hub started by an earlier run (review of #191)", () => {
+  // Fails if a new hub already running (an earlier run's, its start timed out and it came up) is
+  // started a second time, or one that comes up just after its start timed out is taken for not
+  // started: the hand-over then never finishes.
+  it("running already: taken; up after a timed-out start: taken", async (t) => {
+    for (const late of [false, true]) {
+      const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+      const m = await moving(r);
+      const home = targetHome(t, r);
+      let spawned = 0;
+      let up = !late;
+      const out = await acceptHandover(
+        {
+          home,
+          addressCheck: LOOPBACK_TOO,
+          hub: portOver(m.maria),
+          running: async () => (up ? 77 : null),
+          spawn: async () => {
+            spawned++;
+            up = true;
+            return { ok: false as const, reason: "it did not answer within 10 s" };
+          },
+        },
+        m.id,
+        LISTEN,
+        PORT,
+      );
+      assert.equal(out.pid, 77, String(late));
+      assert.equal(spawned, late ? 1 : 0, String(late));
+      assert.equal(readAcceptRecord(hubDir(home))?.stage, "started");
+    }
+  });
+});
+
 describe("hub accept on the command line (review of #191)", () => {
   /** A device joined to a LAN hub, and hub accept run on a context made here. */
   function cli(

@@ -72,6 +72,8 @@ export interface AcceptOptions {
   hub: HubPort;
   /** Starts the new hub's process (control.ts spawnHub by default). */
   spawn?: (home: string) => Promise<{ ok: true; pid: number } | { ok: false; reason: string }>;
+  /** The new hub's process running now, its pid (control.ts runningHub by default; tests). */
+  running?: (dir: string) => Promise<number | null>;
   /** How the new hub's address is checked (moved.ts AddressCheck); in-process only (tests). */
   addressCheck?: AddressCheck;
   /** Tests only: how long the transfer may take (TRANSFER_MS) and bring (TRANSFER_MAX_BYTES). */
@@ -510,13 +512,14 @@ async function finish(
   }
   enableHub(dir);
   // Started by an earlier run already (its start timed out, then it came up): that one.
-  const up = await runningHub(dir);
+  const running = o.running ?? runningHub;
+  const up = await running(dir);
   let started =
     up !== null
       ? ({ ok: true, pid: up } as const)
       : await (o.spawn ?? ((home) => spawnHub(home)))(o.home);
   if (!started.ok) {
-    const late = await runningHub(dir);
+    const late = await running(dir);
     if (late === null) throw failed(`the new hub did not start: ${started.reason}`);
     started = { ok: true, pid: late };
   }
