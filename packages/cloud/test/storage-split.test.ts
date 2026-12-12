@@ -21,6 +21,7 @@ import { describe, it, type TestContext } from "node:test";
 import { openDatabase, StoreError } from "@fluxvita/batolin/src/sqlite.ts";
 import { collaboratorsOf, stableIdOf, userOfStableId } from "../src/control/collaborators.ts";
 import {
+  backupHooks,
   CONTROL_MIGRATIONS,
   conversionHooks,
   LEGACY_CONTROL_MIGRATIONS,
@@ -274,5 +275,122 @@ describe("user_ids with the logins", () => {
     assert.throws(() => new Accounts(db).login(identity()), /already names another user/);
     assert.equal(users(), n, "no user made");
     assert.deepEqual(userOfStableId(db, "corp:a-1"), { userId: "old", name: "Old" });
+  });
+});
+
+/** A database's schema, as compared: its objects (SQL with white space folded), each table's columns. */
+function schema(db: DatabaseSync) {
+  const objects = (
+    db
+      .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+      .all() as { type: string; name: string; tbl_name: string; sql: string | null }[]
+  )
+    .map((o) => `${o.type} ${o.name} ${o.tbl_name} ${(o.sql ?? "").replace(/\s+/g, " ").trim()}`)
+    .sort();
+  const columns = Object.fromEntries(
+    tables(db).map((n) => [n, db.prepare(`PRAGMA table_info(${n})`).all()]),
+  );
+  return { objects, columns };
+}
+
+describe("converting: the schema, and what can go wrong", () => {
+  // Fails if a converted database's schema (tables, columns, indexes, their SQL) differs in
+  // anything from a new database's, at any step of the single chain it is converted from.
+  it("the same schema as a new database, from every step 3 to 14", (t) => {
+    const d = dir(t);
+    const fresh = openControl(join(d, "fresh.db"));
+    const expected = schema(fresh);
+    fresh.close();
+    for (let steps = 3; steps <= LEGACY_CONTROL_MIGRATIONS.length; steps++) {
+      const path = join(d, `legacy-${steps}.db`);
+      legacy(path, steps).close();
+      const db = openControl(path);
+      assert.deepEqual(schema(db), expected, `from step ${steps}`);
+      db.close();
+    }
+  });
+
+  // Fails if two identities giving one identifier (a provider whose issuer changed before provider
+  // ids were recorded) are converted (user_ids could not hold them: the cloud would not start, and
+  // an earlier batolin could not open it either), or the refusal does not name them, or the
+  // database is changed.
+  it("two identities, one identifier: refused, as it was", (t) => {
+    const d = dir(t);
+    const path = join(d, "control.db");
+    const old = legacy(path, LEGACY_CONTROL_MIGRATIONS.length);
+    old.exec(`INSERT INTO users (id, created) VALUES ('alice2', 'x');
+      INSERT INTO user_identities (user_id, issuer, subject, provider, display_name, email, email_verified, orgs, last_login)
+        VALUES ('alice2', 'https://old-idp.example.com', 'a-1', 'corp', 'Alice', NULL, 0, '[]', 3)`);
+    const before = contents(old);
+    old.close();
+    assert.throws(
+      () => openControl(path),
+      (e: unknown) =>
+        e instanceof StoreError &&
+        /corp:a-1: users/.test(e.message) &&
+        /alice \(https:\/\/idp\.example\.com\)/.test(e.message) &&
+        /alice2 \(https:\/\/old-idp\.example\.com\)/.test(e.message),
+    );
+    const look = openDatabase(path, { migrations: LEGACY_CONTROL_MIGRATIONS });
+    assert.deepEqual(contents(look), before);
+    look.close();
+  });
+
+  // Fails if a copy interrupted before it is whole leaves a file named as a copy (an empty or
+  // partial database a person would take for the copy), or leaves its temporary file.
+  it("a copy interrupted: no .bak- file, no temporary one; the next open converts", (t) => {
+    const d = dir(t);
+    const path = join(d, "control.db");
+    legacy(path, 5).close();
+    // What a process killed just before the rename leaves: only a temporary name (no catch runs
+    // then), never a file named as a copy.
+    let seen: string[] = [];
+    backupHooks.beforeRename = () => {
+      seen = readdirSync(d).filter((f) => f.includes(".bak-"));
+      throw new Error("killed");
+    };
+    try {
+      assert.throws(() => openControl(path), /killed/);
+    } finally {
+      backupHooks.beforeRename = () => {};
+    }
+    assert.equal(seen.length, 1);
+    assert.match(seen[0] as string, /\.tmp$/, "under its temporary name until whole");
+    assert.deepEqual(
+      readdirSync(d).filter((f) => f.includes(".bak-")),
+      [],
+    );
+    const db = openControl(path);
+    assert.equal(version(db), CONTROL_MIGRATIONS.length);
+    db.close();
+    assert.equal(readdirSync(d).filter((f) => f.includes(".bak-")).length, 1);
+  });
+
+  // Fails if a second process opening the database while the first converts it (the cloud
+  // starting while an operator runs reset-passkeys) fails, or both convert, or two copies stay.
+  it("two openers at once: one converts, both open", (t) => {
+    const d = dir(t);
+    const path = join(d, "control.db");
+    legacy(path, LEGACY_CONTROL_MIGRATIONS.length).close();
+    let other: DatabaseSync | null = null;
+    // While the first is making its copy (no lock held), the second opens and converts.
+    backupHooks.beforeRename = () => {
+      backupHooks.beforeRename = () => {};
+      other = openControl(path);
+    };
+    let first: DatabaseSync;
+    try {
+      first = openControl(path);
+    } finally {
+      backupHooks.beforeRename = () => {};
+    }
+    t.after(() => {
+      if (first.isOpen) first.close();
+      if (other?.isOpen) other.close();
+    });
+    assert.ok(other !== null, "the second opened");
+    assert.equal(version(first), CONTROL_MIGRATIONS.length);
+    assert.equal(meta(first, "web_schema"), String(WEB_CONTROL_MIGRATIONS.length));
+    assert.equal(readdirSync(d).filter((f) => f.includes(".bak-")).length, 1, "one copy kept");
   });
 });

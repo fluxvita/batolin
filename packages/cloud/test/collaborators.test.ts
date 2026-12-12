@@ -536,7 +536,8 @@ test("line.rules page: grants and open changes, with whom", async (t) => {
     [{ user: "corp:bob", name: "User bob" }],
   );
   s.r.cloud.stores.control
-    .prepare("UPDATE user_identities SET display_name = 'Robert' WHERE subject = 'bob'")
+    // Where a name is read now (user_ids, decision 0028): renamed after the proposal was made.
+    .prepare("UPDATE user_ids SET name = 'Robert' WHERE stable = 'corp:bob'")
     .run();
   const page = await get(s.r.cloud, `/confirm/${made.proposal_id}`, s.alice.session);
   assert.doesNotMatch(page.body, /Robert/);

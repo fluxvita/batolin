@@ -18,42 +18,46 @@ const CLOUD = join(ROOT, "packages/cloud/src");
 const CORE_DIRS = ["control", "relay", "device"];
 const CORE_FILES = ["proposals/proposals.ts", "proposals/jcs.ts", "proposals/rules-diff.ts"];
 
-/** What the core may not load: the web side, by path under packages/cloud/src. */
-const WEB = [
-  /^web\//,
-  /^admission\.ts$/,
-  /^config\.ts$/,
-  /^provider-ids\.ts$/,
-  /^cloud\.ts$/,
-  /^main\.ts$/,
-  /-pages\.ts$/,
-];
-
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? files(join(dir, e.name)) : /\.ts$/.test(e.name) ? [join(dir, e.name)] : [],
   );
 }
 
-/** Each core file's imports of the web side, as `file: specifier`. */
-export function boundaryProblems(): string[] {
-  const core = [
+/** The core's files, by path under packages/cloud/src; storage.ts too (step 1 splits it). */
+function coreFiles(): string[] {
+  return [
     ...CORE_DIRS.flatMap((d) => files(join(CLOUD, d))),
     ...CORE_FILES.map((f) => join(CLOUD, f)),
   ];
+}
+
+/**
+ * Each core file's imports that are not allowed, as `file: specifier`, and what the scanner
+ * could not read. A core file loads only `node:` modules, @fluxvita/batolin and its protocol
+ * package, and other core files (storage.ts among them): never the web side, directly, through
+ * a file of its own, or by the cloud package's own name.
+ */
+export function boundaryProblems(): string[] {
+  const core = coreFiles();
+  const allowed = new Set([...core, join(CLOUD, "storage.ts")]);
   const problems: string[] = [];
   for (const file of core) {
-    for (const spec of moduleSpecifiers(readFileSync(file, "utf8")).specifiers) {
-      if (!spec.startsWith(".")) continue;
-      const target = relative(CLOUD, resolve(dirname(file), spec));
-      if (WEB.some((w) => w.test(target))) problems.push(`${relative(CLOUD, file)}: ${spec}`);
+    const found = moduleSpecifiers(readFileSync(file, "utf8"));
+    for (const p of found.problems) problems.push(`${relative(CLOUD, file)}: ${p}`);
+    for (const spec of found.specifiers) {
+      if (spec.startsWith("node:")) continue;
+      if (/^@fluxvita\/batolin(-protocol)?(\/|$)/.test(spec)) continue;
+      if (spec.startsWith(".") && allowed.has(resolve(dirname(file), spec))) continue;
+      problems.push(`${relative(CLOUD, file)}: ${spec}`);
     }
   }
   return problems;
 }
 
-// Fails if a core file of the cloud package imports its web side (once split, they must stay
-// so: the core moves into the published package, the web side does not).
+// Fails if a core file of the cloud package imports anything but node:, @fluxvita/batolin (its
+// protocol among it) and other core files, or does something the scanner cannot read (once split,
+// they must stay so: the core moves into the published package, the web side does not).
 test("the cloud's core imports nothing of its web side", () => {
   assert.deepEqual(boundaryProblems(), []);
 });

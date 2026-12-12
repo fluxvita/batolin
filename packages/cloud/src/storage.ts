@@ -3,8 +3,10 @@
 // (`@fluxvita/batolin` sqlite.ts: files checked, settings read back, a database newer than this code
 // refused).
 
-import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
+import { closeSync, fsyncSync, openSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createOwnFile } from "@fluxvita/batolin/src/files.ts";
 import { openDatabase, StoreError } from "@fluxvita/batolin/src/sqlite.ts";
 
@@ -577,31 +579,65 @@ export const conversionHooks = { mid: () => {} };
 
 /**
  * A control.db of the single chain (decision 0028): at step 3 or later of it (it has the
- * web's user_identities) and without the two chains' mark. Converted, once: copied first
- * (control.db.bak-<time>, the owner's only), then in one transaction its legacy chain completed,
- * user_version set to the core chain's length at the split, meta's web_schema to the web
- * chain's, and the mark. A failure rolls back: the database stays as it was, and the next open
- * tries again. A database before step 3 is the same in both shapes: nothing to convert.
+ * web's user_identities) and without the two chains' mark. Converted, once:
+ *
+ * 1. a copy, `control.db.bak-<time>-<pid>-<random>`, the owner's only: written to a temporary
+ *    name (VACUUM INTO), made durable through SQLite's own full sync (F_FULLFSYNC on macOS),
+ *    renamed, the directory synced: a `.bak-` file is always a whole copy;
+ * 2. the write lock taken (BEGIN IMMEDIATE, waiting as every write does), the version and the mark
+ *    read again: converted meanwhile by another process (the cloud starting while an operator
+ *    runs reset-passkeys), nothing more to do and the copy goes;
+ * 3. in that transaction the old chain completed; refused, as a whole, when two identities give
+ *    one stable identifier (`<provider>:<account>`, which user_ids keeps unique: possible when a
+ *    provider's issuer was changed before provider ids were recorded); user_version set to the
+ *    core chain's length at the split, meta's web_schema to the web chain's, and the mark.
+ *
+ * A failure rolls back: the database is as it was, the copy is there, the next open tries again.
+ * A database before step 3 is the same in both shapes: nothing to convert. An earlier version of
+ * batolin cannot open a converted one (its migrations would create tables that are there).
  */
 export function convertLegacy(db: DatabaseSync, path: string, now: () => number = Date.now): void {
-  const version = Number(
-    (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-  );
-  if (version < 3) return;
-  const marked = db.prepare("SELECT 1 FROM meta WHERE key = 'chains'").get() !== undefined;
-  if (marked) return;
-  if (version > LEGACY_CONTROL_MIGRATIONS.length) {
-    throw new StoreError(`${path} has schema version ${version}, newer than this batolin knows`);
+  const state = () => {
+    const version = Number(
+      (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+    );
+    // meta is there from step 1; only from step 3 on is there anything to look for.
+    const marked =
+      version >= 3 && db.prepare("SELECT 1 FROM meta WHERE key = 'chains'").get() !== undefined;
+    return { version, marked };
+  };
+  const before = state();
+  if (before.version < 3 || before.marked) return;
+  if (before.version > LEGACY_CONTROL_MIGRATIONS.length) {
+    throw new StoreError(
+      `${path} has schema version ${before.version}, newer than this batolin knows`,
+    );
   }
-  const backup = `${path}.bak-${new Date(now()).toISOString().replaceAll(":", "")}`;
-  if (!createOwnFile(backup, "")) {
-    throw new StoreError(`${backup} is already there: not converting over it`);
-  }
-  db.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+  const stamp = new Date(now()).toISOString().replaceAll(":", "");
+  const backup = `${path}.bak-${stamp}-${process.pid}-${randomBytes(4).toString("hex")}`;
+  writeBackup(db, backup);
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (let v = version; v < LEGACY_CONTROL_MIGRATIONS.length; v++) {
+    const locked = state();
+    if (locked.marked) {
+      // Converted by another process while the copy was made: its copy is the one kept.
+      db.exec("ROLLBACK");
+      rmSync(backup, { force: true });
+      return;
+    }
+    for (let v = locked.version; v < LEGACY_CONTROL_MIGRATIONS.length; v++) {
       db.exec(LEGACY_CONTROL_MIGRATIONS[v] as string);
+    }
+    const clashes = db
+      .prepare(
+        `SELECT provider || ':' || subject AS stable, group_concat(user_id || ' (' || issuer || ')', ', ') AS who
+         FROM user_identities GROUP BY stable HAVING count(*) > 1 ORDER BY stable`,
+      )
+      .all() as { stable: string; who: string }[];
+    if (clashes.length > 0) {
+      throw new Error(
+        `two identities give one user identifier (${clashes.map((c) => `${c.stable}: users ${c.who}`).join("; ")}); keep one identity per provider id and account in user_identities, then start again`,
+      );
     }
     conversionHooks.mid();
     db.exec(`PRAGMA user_version = ${CORE_AT_SPLIT}`);
@@ -609,10 +645,48 @@ export function convertLegacy(db: DatabaseSync, path: string, now: () => number 
     db.prepare("INSERT INTO meta (key, value) VALUES ('chains', '2')").run();
     db.exec("COMMIT");
   } catch (err) {
-    db.exec("ROLLBACK");
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw new StoreError(
       `converting ${path} to the two migration chains failed (it is as it was; ${backup} is a copy): ${(err as Error).message}`,
     );
+  }
+}
+
+/** Test-only: runs between writing the copy to its temporary name and renaming it. */
+export const backupHooks = { beforeRename: () => {} };
+
+/**
+ * A whole, durable copy of `db` at `backup`: written to `<backup>.tmp` (created new, the owner's
+ * only), synced through SQLite with fullfsync on (VACUUM INTO does not sync), renamed, and the
+ * directory synced. Interrupted at any point, `backup` either is not there or is whole.
+ */
+function writeBackup(db: DatabaseSync, backup: string): void {
+  const tmp = `${backup}.tmp`;
+  if (!createOwnFile(tmp, "")) throw new StoreError(`${tmp} is already there: not copying over it`);
+  try {
+    db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
+    const copy = new DatabaseSync(tmp);
+    try {
+      // A write commits with a full sync: the whole file reaches the disk (F_FULLFSYNC on macOS).
+      copy.exec("PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;");
+      const v = Number(
+        (copy.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      );
+      copy.exec(`BEGIN IMMEDIATE; PRAGMA user_version = ${v}; COMMIT;`);
+    } finally {
+      copy.close();
+    }
+    backupHooks.beforeRename();
+    renameSync(tmp, backup);
+    const dir = openSync(dirname(backup), "r");
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
+    }
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
   }
 }
 
