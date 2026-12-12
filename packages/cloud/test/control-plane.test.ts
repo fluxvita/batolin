@@ -78,6 +78,10 @@ function bobJoins(r: ReturnType<typeof rig>): void {
        VALUES ('bob', 'https://idp.example.com', 'bob', 'corp', 0, '[]', 0)`,
     )
     .run();
+  // Who bob is in the rules (the core's user_ids, as a login writes it).
+  r.db()
+    .prepare("INSERT INTO user_ids (user_id, stable, name) VALUES ('bob', 'corp:bob', NULL)")
+    .run();
   r.db()
     .prepare(
       "INSERT INTO collaborators (line, user_id, prefix, added) VALUES ('team', 'bob', 'bobs', 'x')",

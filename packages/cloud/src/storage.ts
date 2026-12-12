@@ -5,7 +5,8 @@
 
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
+import { createOwnFile } from "@fluxvita/batolin/src/files.ts";
+import { openDatabase, StoreError } from "@fluxvita/batolin/src/sqlite.ts";
 
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -211,6 +212,54 @@ const PASSKEYS = `
   CREATE TABLE device_notice_cursors (
     device       TEXT PRIMARY KEY REFERENCES devices (id),
     delivered_to INTEGER NOT NULL
+  ) STRICT;
+`;
+
+/**
+ * The core's half of PASSKEYS (decision 0028): notices for all of a user's devices, with how far
+ * each device has had them; and the mark that this database has the two migration chains.
+ */
+const NOTICES = `
+  CREATE TABLE user_notices (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL REFERENCES users (id),
+    event   TEXT NOT NULL,
+    at      INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX user_notices_by_user ON user_notices (user_id, id);
+  CREATE TABLE device_notice_cursors (
+    device       TEXT PRIMARY KEY REFERENCES devices (id),
+    delivered_to INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO meta (key, value) VALUES ('chains', '2');
+`;
+
+/** The web's half of PASSKEYS (decision 0028): passkeys and WebAuthn challenges. */
+const PASSKEYS_WEB = `
+  CREATE TABLE passkeys (
+    credential_id   TEXT PRIMARY KEY,
+    user_id         TEXT NOT NULL REFERENCES users (id),
+    public_key      BLOB NOT NULL,
+    alg             INTEGER NOT NULL,
+    sign_count      INTEGER NOT NULL,
+    aaguid          TEXT NOT NULL,
+    backup_eligible INTEGER NOT NULL,
+    backup_state    INTEGER NOT NULL,
+    transports      TEXT NOT NULL,
+    created         INTEGER NOT NULL,
+    last_used       INTEGER
+  ) STRICT;
+  CREATE INDEX passkeys_by_user ON passkeys (user_id);
+  CREATE TABLE webauthn_challenges (
+    challenge_hash   TEXT PRIMARY KEY,
+    purpose          TEXT NOT NULL,
+    user_id          TEXT NOT NULL REFERENCES users (id),
+    web_session_hash TEXT NOT NULL,
+    proposal_id      TEXT,
+    nonce            TEXT NOT NULL,
+    created          INTEGER NOT NULL,
+    expires          INTEGER NOT NULL,
+    used             INTEGER NOT NULL DEFAULT 0
   ) STRICT;
 `;
 
@@ -444,7 +493,32 @@ const PROVIDER_IDS = `
   ) STRICT;
 `;
 
-export const CONTROL_MIGRATIONS: readonly string[] = [
+/**
+ * Who each user is in the rules (4.15 `grants`, decision 0028): the stable identifier
+ * `<provider>:<account>` (`lan:<name>` on a LAN hub) and the display name. The core's own, so
+ * that collaborators are named without the public deployment's login tables: written with a
+ * login (or a LAN account), one identifier to one user (a second user for the same identifier is
+ * refused, never written over).
+ */
+const USER_IDS = `
+  CREATE TABLE user_ids (
+    user_id TEXT PRIMARY KEY REFERENCES users (id),
+    stable  TEXT NOT NULL UNIQUE,
+    name    TEXT
+  ) STRICT;
+`;
+
+/** user_ids filled from the logins recorded before it (decision 0028; once, in the web chain). */
+const USER_IDS_BACKFILL = `
+  INSERT INTO user_ids (user_id, stable, name)
+    SELECT user_id, provider || ':' || subject, display_name FROM user_identities;
+`;
+
+/**
+ * control.db's single chain as it was before decision 0028 split it: frozen, never changed, only
+ * to bring a database of that shape to its end before converting it (convertLegacy).
+ */
+export const LEGACY_CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
   WEB_LOGIN,
@@ -460,6 +534,115 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   COLLABORATORS,
   PROVIDER_IDS,
 ];
+
+/**
+ * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
+ * user_version. Its third step marks the database as having two chains.
+ */
+export const CONTROL_MIGRATIONS: readonly string[] = [
+  CREATED,
+  CONTROL_PLANE,
+  NOTICES,
+  DEVICE_TOKENS,
+  PROPOSALS,
+  JOIN_KEYS,
+  NOTICE_SEQ,
+  DEVICE_CODES,
+  PROPOSAL_ANNOUNCED,
+  RULES_VERSION,
+  COLLABORATORS,
+  USER_IDS,
+];
+
+/**
+ * control.db's web chain (decision 0028): the public deployment's own tables (logins, web
+ * sessions, passkeys, their resets, the providers' ids), after the core chain; counted in meta's
+ * `web_schema`. A LAN hub's database has none of them.
+ */
+export const WEB_CONTROL_MIGRATIONS: readonly string[] = [
+  WEB_LOGIN,
+  PASSKEYS_WEB,
+  PASSKEY_RESETS,
+  PROVIDER_IDS,
+  USER_IDS_BACKFILL,
+];
+
+/** How long the core chain was when the single chain was split (what a converted one is at). */
+const CORE_AT_SPLIT = 11;
+/** How long the web chain was then. */
+const WEB_AT_SPLIT = 4;
+
+/** Test-only: runs inside the conversion's transaction, after the legacy chain is completed. */
+export const conversionHooks = { mid: () => {} };
+
+/**
+ * A control.db of the single chain (decision 0028): at step 3 or later of it (it has the
+ * web's user_identities) and without the two chains' mark. Converted, once: copied first
+ * (control.db.bak-<time>, the owner's only), then in one transaction its legacy chain completed,
+ * user_version set to the core chain's length at the split, meta's web_schema to the web
+ * chain's, and the mark. A failure rolls back: the database stays as it was, and the next open
+ * tries again. A database before step 3 is the same in both shapes: nothing to convert.
+ */
+export function convertLegacy(db: DatabaseSync, path: string, now: () => number = Date.now): void {
+  const version = Number(
+    (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+  );
+  if (version < 3) return;
+  const marked = db.prepare("SELECT 1 FROM meta WHERE key = 'chains'").get() !== undefined;
+  if (marked) return;
+  if (version > LEGACY_CONTROL_MIGRATIONS.length) {
+    throw new StoreError(`${path} has schema version ${version}, newer than this batolin knows`);
+  }
+  const backup = `${path}.bak-${new Date(now()).toISOString().replaceAll(":", "")}`;
+  if (!createOwnFile(backup, "")) {
+    throw new StoreError(`${backup} is already there: not converting over it`);
+  }
+  db.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (let v = version; v < LEGACY_CONTROL_MIGRATIONS.length; v++) {
+      db.exec(LEGACY_CONTROL_MIGRATIONS[v] as string);
+    }
+    conversionHooks.mid();
+    db.exec(`PRAGMA user_version = ${CORE_AT_SPLIT}`);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('web_schema', ?)").run(String(WEB_AT_SPLIT));
+    db.prepare("INSERT INTO meta (key, value) VALUES ('chains', '2')").run();
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw new StoreError(
+      `converting ${path} to the two migration chains failed (it is as it was; ${backup} is a copy): ${(err as Error).message}`,
+    );
+  }
+}
+
+/** Runs the web chain from meta's web_schema on: each step and its count in one transaction. */
+export function migrateWeb(db: DatabaseSync, path: string): void {
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'web_schema'").get() as
+    | { value: string }
+    | undefined;
+  const version = row === undefined ? 0 : Number(row.value);
+  if (version > WEB_CONTROL_MIGRATIONS.length) {
+    throw new StoreError(
+      `${path} has web schema version ${version}, newer than this batolin knows`,
+    );
+  }
+  for (let v = version; v < WEB_CONTROL_MIGRATIONS.length; v++) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(WEB_CONTROL_MIGRATIONS[v] as string);
+      db.prepare(
+        "INSERT INTO meta (key, value) VALUES ('web_schema', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      ).run(String(v + 1));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw new StoreError(
+        `migrating ${path} to web version ${v + 1} failed: ${(err as Error).message}`,
+      );
+    }
+  }
+}
 
 /**
  * When the record of a send goes (5.10): fixed when the relay took the message, the line's
@@ -506,9 +689,27 @@ export interface CloudStores {
   close(): void;
 }
 
+/**
+ * Opens a public deployment's control.db: a single-chain one converted first, then the core
+ * chain, then the web chain (decision 0028). Throws StoreError.
+ */
+export function openControl(path: string): DatabaseSync {
+  const db = openDatabase(path, {
+    migrations: CONTROL_MIGRATIONS,
+    beforeMigrate: (d) => convertLegacy(d, path),
+  });
+  try {
+    migrateWeb(db, path);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+  return db;
+}
+
 /** Opens both databases in the checked data directory `dir`; throws StoreError. */
 export function openStores(dir: string): CloudStores {
-  const control = openDatabase(join(dir, "control.db"), { migrations: CONTROL_MIGRATIONS });
+  const control = openControl(join(dir, "control.db"));
   let relay: DatabaseSync;
   try {
     relay = openDatabase(join(dir, "relay.db"), { migrations: RELAY_MIGRATIONS });

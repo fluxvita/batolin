@@ -5,10 +5,9 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkHome } from "@fluxvita/batolin/src/home.ts";
-import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { type Cloud, startCloud } from "./cloud.ts";
 import { type CloudConfig, parseConfig, providerSecrets } from "./config.ts";
-import { CONTROL_MIGRATIONS } from "./storage.ts";
+import { openControl } from "./storage.ts";
 import { RESET_CODE_MS, resetPasskeys } from "./web/passkey-reset.ts";
 
 const USAGE = `usage: batolin-cloud --config <path>
@@ -52,7 +51,7 @@ function resetCommand(argv: readonly string[]): void {
     throw new Error(`no provider ${f.get("provider")} in the configuration`);
   const home = checkHome(config.dataDir, undefined, { socket: false });
   // Only the control plane's database: the relay's is not this command's.
-  const control = openDatabase(join(home.path, "control.db"), { migrations: CONTROL_MIGRATIONS });
+  const control = openControl(join(home.path, "control.db"));
   try {
     const row = control
       .prepare("SELECT user_id FROM user_identities WHERE issuer = ? AND subject = ?")

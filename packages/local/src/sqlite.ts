@@ -25,6 +25,11 @@ export interface OpenDatabaseOptions {
   afterCheck?: () => void;
   /** Test-only: runs inside a migration's transaction, after its statements, before COMMIT. */
   midMigration?: (version: number) => void;
+  /**
+   * Runs once the database is open and checked, before its migrations: a schema of another
+   * shape converted to this one's (the cloud's single migration chain, decision 0028).
+   */
+  beforeMigrate?: (db: DatabaseSync) => void;
 }
 
 /**
@@ -61,6 +66,7 @@ export function openDatabase(path: string, options: OpenDatabaseOptions): Databa
       setPragma(db, "fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
       setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
     }
+    options.beforeMigrate?.(db);
     migrate(db, path, options.migrations, options.midMigration);
     // SQLite opened (or created) -wal and -shm itself, after the check: check them again
     // under the same rules, so one planted in between is not kept in use.

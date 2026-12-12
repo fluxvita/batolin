@@ -84,6 +84,21 @@ export class Accounts {
           JSON.stringify(identity.orgs),
           now,
         );
+      // Who the user is in the rules (the core's user_ids, decision 0028), with the same name. An
+      // identifier already another user's is refused: the login fails, nothing is written over.
+      const stable = `${identity.provider}:${identity.subject}`;
+      const other = this.db
+        .prepare("SELECT user_id FROM user_ids WHERE stable = ? AND user_id != ?")
+        .get(stable, userId);
+      if (other !== undefined) {
+        throw new Error(`the identifier ${stable} already names another user`);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO user_ids (user_id, stable, name) VALUES (?, ?, ?)
+           ON CONFLICT (user_id) DO UPDATE SET stable = excluded.stable, name = excluded.name`,
+        )
+        .run(userId, stable, identity.displayName);
       this.db.exec("COMMIT");
       return userId;
     } catch (err) {
