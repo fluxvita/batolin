@@ -963,6 +963,8 @@ export const NO_PARTIES: Parties = { collaborators: [] };
 
 /** The collaborator `name` belongs to, or null: the owner's name (6.1). By `ownerOf` if given. */
 export function partyOf(name: string, parties: Parties = NO_PARTIES): string | null {
+  // What the resolver gives, as it is (its errors too). Never `?? null` here: an unknown would
+  // become the owner's, and the owner's keys give more than a collaborator's grant.
   return (parties.ownerOf ?? byPrefix(parties.collaborators))(name);
 }
 

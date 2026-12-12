@@ -1015,9 +1015,34 @@ test("ownerOf: whose a name is by the resolver when given, else by the prefixes"
   assert.equal(partyOf("b-x", PARTIES), BOB);
   assert.equal(pub("b-x", "t.b.1", PARTIES), true);
   assert.equal(pub("a-y", "t.x.1", PARTIES), false, "alice's grant: no t.x");
-  // byPrefix is what the prefixes say.
-  const prefixes = byPrefix(PARTIES.collaborators);
-  for (const n of ["a-1", "b-1", "orch", "ab"]) assert.equal(prefixes(n), partyOf(n, PARTIES));
+  // byPrefix: by where a name starts, the first prefix listed that it starts with; nothing
+  // listed, nothing a collaborator's.
+  const b = byPrefix([{ user: BOB, prefix: "b-" }]);
+  assert.equal(b("b-1"), BOB);
+  assert.equal(b("a-b-1"), null, "a prefix in the middle is not one");
+  assert.equal(b("b"), null);
+  const overlapping = byPrefix([
+    { user: ALICE, prefix: "x-" },
+    { user: BOB, prefix: "x-y" },
+  ]);
+  assert.equal(overlapping("x-y1"), ALICE, "the first listed");
+  assert.equal(byPrefix([])("b-1"), null);
+  assert.equal(byPrefix([])("anything"), null);
+  // A user the resolver gives who is not listed, on full rules (not a view): judged as a
+  // collaborator without a grant, by the defaults (seat.* only), never by the owner's keys.
+  const stranger: Parties = { ...PARTIES, ownerOf: () => "github:999" };
+  assert.equal(partyOf("a-y", stranger), "github:999");
+  assert.equal(pub("a-y", "seat.x", stranger), true, "the default: seat.*");
+  assert.equal(pub("a-y", "t.x.1", stranger), false, "not the owner's t.>");
+  // A resolver that throws: its error, as it is.
+  const broken: Parties = {
+    ...PARTIES,
+    ownerOf: () => {
+      throw new Error("no cache");
+    },
+  };
+  assert.throws(() => partyOf("a-y", broken), /no cache/);
+  assert.throws(() => pub("a-y", "seat.x", broken), /no cache/);
 });
 
 // Fails if, in a collaborator's view, a name the resolver gives to another collaborator (one the
