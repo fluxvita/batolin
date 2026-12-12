@@ -27,7 +27,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { Duplex } from "node:stream";
-import { acceptOf, CLOSE, WebSocketConnection } from "../websocket.ts";
+import { CLOSE, completeUpgrade, upgradeProblem, type WebSocketConnection } from "../websocket.ts";
 
 /** How long the one-time token can be exchanged (ms, initial value). */
 export const TOKEN_TTL_MS = 2 * 60_000;
@@ -425,14 +425,7 @@ export class UiServer {
       this.raw(socket, 403, "origin\n");
       return;
     }
-    const key = req.headers["sec-websocket-key"];
-    const upgrade = (req.headers.upgrade ?? "").toLowerCase();
-    if (
-      upgrade !== "websocket" ||
-      req.headers["sec-websocket-version"] !== "13" ||
-      typeof key !== "string" ||
-      Buffer.from(key, "base64").length !== 16
-    ) {
+    if (upgradeProblem(req) !== null) {
       this.raw(socket, 400, "bad handshake\n");
       return;
     }
@@ -440,35 +433,28 @@ export class UiServer {
       this.raw(socket, 503, "too many connections\n");
       return;
     }
-    socket.write(
-      [
-        "HTTP/1.1 101 Switching Protocols",
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        `Sec-WebSocket-Accept: ${acceptOf(key)}`,
-        "Cache-Control: no-store",
-        "",
-        "",
-      ].join("\r\n"),
-    );
     const s: Socketed = {
       conn: null as unknown as WebSocketConnection,
       authed: false,
       timer: null,
       follows: new Map(),
     };
-    s.conn = new WebSocketConnection(socket, {
-      role: "server",
-      maxMessageBytes: MAX_BODY_BYTES,
-      // Before the credential only a text frame is taken: a ping (not answered), a pong, a
-      // close or anything else ends the connection, nothing pushed (4.13).
-      accepts: (opcode) => s.authed || opcode === 0x1 || opcode === 0x0,
-      handlers: {
-        message: (text) => this.onFrame(s, text),
-        ping: () => {},
-        close: () => this.forget(s),
+    s.conn = completeUpgrade(
+      req,
+      socket,
+      {
+        maxMessageBytes: MAX_BODY_BYTES,
+        // Before the credential only a text frame is taken: a ping (not answered), a pong, a
+        // close or anything else ends the connection, nothing pushed (4.13).
+        accepts: (opcode) => s.authed || opcode === 0x1 || opcode === 0x0,
+        handlers: {
+          message: (text) => this.onFrame(s, text),
+          ping: () => {},
+          close: () => this.forget(s),
+        },
       },
-    });
+      { "Cache-Control": "no-store" },
+    );
     this.sockets.add(s);
     this.unauthenticated++;
     s.timer = this.timers.setTimeout(() => {

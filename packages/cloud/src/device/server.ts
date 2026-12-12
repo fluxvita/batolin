@@ -7,10 +7,14 @@
 
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
+import {
+  completeUpgrade,
+  upgradeProblem,
+  type WebSocketConnection,
+} from "@fluxvita/batolin/src/websocket.ts";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS, PROTOCOL_VERSION, SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { errorReply, okReply } from "@fluxvita/batolin-protocol/wire.ts";
-import { type WebSocket, WebSocketServer } from "ws";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane, DeviceEvent, SeatStatus } from "../control/plane.ts";
 import type { Downlink, QueuePosition, Relay } from "../relay/relay.ts";
@@ -156,7 +160,7 @@ export interface DeviceConnection {
 }
 
 interface Conn extends DeviceConnection {
-  ws: WebSocket;
+  ws: WebSocketConnection;
   heartbeat: Heartbeat;
   ended: boolean;
   /** Ends it if hello has not come by then. */
@@ -186,7 +190,6 @@ export class DeviceServer {
   private readonly timers: Timers;
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
-  private readonly wss: WebSocketServer;
   private readonly grace: Grace;
   /** Each device's current connection (whose hello was accepted). */
   private readonly current = new Map<string, Conn>();
@@ -200,14 +203,6 @@ export class DeviceServer {
     this.timers = o.timers ?? REAL_TIMERS;
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: devices: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
-    // One byte past the frame limit (or the limit and a trailing newline) still reaches us, to
-    // be refused as 5.10 says; beyond that, ws itself closes the connection (1009) without
-    // reading it into memory. No compression (decision 0013: limits set explicitly).
-    this.wss = new WebSocketServer({
-      noServer: true,
-      maxPayload: this.frameLimit + 1,
-      perMessageDeflate: false,
-    });
     this.grace = new Grace(this.timers, (device) => this.lost(device), o.graceMs);
     // Every connection of the device ends, not only the one past hello: one still waiting for
     // its hello must not slip through (the admission list and revocation are boundaries).
@@ -295,7 +290,6 @@ export class DeviceServer {
     this.noticeTimer = null;
     for (const c of [...this.all]) this.end(c, "internal", "the cloud is stopping");
     this.grace.stop();
-    this.wss.close();
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -347,12 +341,40 @@ export class DeviceServer {
       reject(socket, 429, {}, "");
       return;
     }
+    if (upgradeProblem(req) !== null) {
+      reject(socket, 400, {}, "");
+      return;
+    }
     net.setTimeout?.(0);
     socket.off("error", onError);
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.opened(ws, device, user, expiresAt));
+    // One byte past the frame limit (or the limit and a trailing newline) still reaches us, to
+    // be refused as 5.10 says; beyond that the connection closes itself (1009) without reading
+    // it into memory. No compression (decision 0013: limits set explicitly). Binary messages
+    // are answered as 5.10 says, not refused by the connection. What is buffered for sending
+    // is bounded here (send), not by the connection.
+    let c: Conn | null = null;
+    const ws = completeUpgrade(req, socket, {
+      maxMessageBytes: this.frameLimit + 1,
+      maxBufferedBytes: Number.MAX_SAFE_INTEGER,
+      binary: (data) => {
+        if (c !== null) this.message(c, data, true);
+      },
+      handlers: {
+        message: (text) => {
+          if (c !== null) this.message(c, text, false);
+        },
+        ping: () => {},
+        pong: () => c?.heartbeat.pong(),
+        close: () => {
+          if (c !== null) this.closed(c);
+        },
+      },
+    });
+    c = this.opened(ws, device, user, expiresAt);
+    ws.start(head);
   }
 
-  private opened(ws: WebSocket, device: string, user: string, expiresAt: number): void {
+  private opened(ws: WebSocketConnection, device: string, user: string, expiresAt: number): Conn {
     const c: Conn = {
       device,
       user,
@@ -385,13 +407,10 @@ export class DeviceServer {
     this.waiting.set(device, (this.waiting.get(device) ?? 0) + 1);
     c.heartbeat.start();
     this.token(c);
-    ws.on("pong", () => c.heartbeat.pong());
-    ws.on("message", (data, isBinary) => this.message(c, data as Buffer, isBinary));
-    ws.on("error", (err) => this.log(`connection of ${device}: ${err.message}`));
-    ws.on("close", () => this.closed(c));
+    return c;
   }
 
-  private message(c: Conn, data: Buffer, isBinary: boolean): void {
+  private message(c: Conn, data: Buffer | string, isBinary: boolean): void {
     if (c.ended) return;
     const m = readMessage(data, isBinary, this.frameLimit);
     if (m.kind === "end") {
@@ -883,7 +902,7 @@ export class DeviceServer {
       this.gone(c);
       return;
     }
-    c.ws.send(JSON.stringify(value), flushed === undefined ? undefined : () => flushed());
+    c.ws.send(JSON.stringify(value), flushed);
   }
 
   /**
