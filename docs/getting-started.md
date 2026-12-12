@@ -6,7 +6,7 @@ Words used below:
 - A **seat** is a named place a session takes part as, on a **line** (a group of seats; the default line is `default`).
 - The **local process** is batolin's background process for your user on this machine. Commands start it when needed; it starts the Claude Code adapter that comes with batolin, which finds and starts Claude Code sessions.
 
-Run the `batolin` commands below in your own terminal. A Claude Code session can run the setup commands for you (`start`, `account`, `hook`, `line use`); to let it, see [For agents](../README.md#for-agents-installing-batolin-for-your-user) in the README. The other commands that only you may run stay that way, and batolin refuses them from a session: among them `uninstall`, `ui`, `local stop`, `seat rebind` and `doctor --probe`. A session may also not take in a directory that does not look like an account, or one inside a git working tree, and may not run `btl start` after you ran `btl uninstall`.
+Run the `batolin` commands below in your own terminal. A Claude Code session can run the setup commands for you (`start`, `account`, `hook`, `line use`); to let it, see [For agents](../README.md#for-agents-installing-batolin-for-your-user) in the README. The other commands that only you may run stay that way, and batolin refuses them from a session: among them `uninstall`, `ui`, `local stop`, `seat rebind` and `doctor --probe`. A session may also not take in a directory that does not look like an account, or one inside a repository's working tree (git, Mercurial, Jujutsu, Subversion), and may not run `btl start` after you ran `btl uninstall`.
 
 ## 1. Install
 

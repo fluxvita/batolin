@@ -26,7 +26,7 @@ If either fails, stop and tell your user what is missing. Do not install Node.js
 
 ```sh
 npm install --global @fluxvita/batolin@next
-btl --version      # prints the installed version, for example 0.1.0-rc.1
+btl --version      # prints batolin and the installed version, for example: batolin 0.1.0-rc.2
 ```
 
 If npm fails with a permission error (`EACCES`), stop and tell your user. Do not retry with `sudo`. A Node.js version manager (fnm, nvm) avoids the problem. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
@@ -34,7 +34,7 @@ If npm fails with a permission error (`EACCES`), stop and tell your user. Do not
 **3. Ask your user two things before setting up.** Ask both in one message, and wait for the answers:
 
 - *Which line should this computer use?* A line is a group of agent sessions that can message each other. If they have no preference, use `default`.
-- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to). Accounts your user's running Claude Code sessions already use are found automatically, but only when you name no account. Once you pass `--account`, batolin takes in only the accounts you list plus those already taken in, so list every account your user wants, including the one this session runs on if it is not the default. Do not search their home directory and choose accounts for them.
+- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to). Accounts your user's running Claude Code sessions already use are found automatically, but only when you name no account. Once you pass `--account`, batolin takes in only the accounts you list plus those already taken in, so list every account your user wants, including the one this session runs on if it is not the default. Do not search their home directory and choose accounts for them. An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`) and must not be inside a repository (git, Mercurial, Jujutsu, Subversion): from a session, batolin refuses any other directory.
 
 **4. Set up.**
 
@@ -50,10 +50,10 @@ Read the exit code and the JSON:
 | `0` | Done. | Go on to step 5. |
 | `5` | Set up, but `doctor` found errors. | Show your user the `doctor` part of the output. Run `btl doctor` for details. |
 | `4` | batolin's local process could not start. | Run `btl doctor` and show your user the result. |
-| `1` | A step failed. | Show your user the error. Running `btl start` again is safe. |
+| `1` | A step failed, or batolin refused something from this session. | Show your user the error. Running `btl start` again is safe. If the error says batolin was disabled on purpose (`btl uninstall`), or that a directory is refused, your user has to run that command in their own terminal: do not try another way. |
 | `2` | A usage error in the command. | Fix the command; nothing was changed. |
 
-In the JSON, `accounts` lists each account with `hook` (the result of installing batolin's hook into it). `line` is the line now in use.
+In the JSON, `accounts` lists each account with `hook` and `skill` (the results of installing batolin's hook and its skill into it). `line` is the line now in use; `doctor` is the check's result.
 
 **5. Tell your user how sessions join.** A Claude Code session becomes a *seat* (a named member of a line) in either of two ways:
 
