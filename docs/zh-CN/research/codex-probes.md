@@ -99,6 +99,8 @@
 - daemon 的启动：以 `codex app-server … --managed-daemon` 起一个子进程，`setsid()` 脱离终端，**继承启动它的那个进程的环境**（`app-server-daemon/src/backend/pid_start.rs:100-170`）。agent 跑命令时用的是托管进程的环境（`protocol/src/shell_environment.rs:80-84`）。推论：daemon 托管的会话，用的是第一个启动 daemon 的那条命令的环境；之后从另一个终端、带着不同环境打开的 TUI，不会把它的环境带给命令。这和 Claude Code 的后台服务一样（见 `claude-code-probes.md`），需要实测确认。
 - `codex exec`：非交互，不用 daemon，在自己的进程里嵌一个 app-server（`exec/src/lib.rs:858,1136`），所以命令用的是 `exec` 那条命令的环境。`--json` 输出 JSONL 事件：`thread.started`（带会话 id）、`turn.started`、`turn.completed`、`turn.failed`、`item.*`、`error`。`codex exec resume <id|--last> [提示]` 续接一个会话（帮助；没有细看代码）。`--ephemeral` 不写会话文件。
 - 不起 TUI、也不起 `exec` 进程的后台会话：起 daemon，再经 socket 调 `thread/start`、`turn/start`；或者对已有的会话用 `codex queue --resume`。
+- **按会话给命令设环境变量**：`thread/start` 和 `thread/resume` 都有参数 `config`（键值形式的配置覆盖，`v2/thread.rs` 的 `ThreadStartParams`、`ThreadResumeParams`），由 `load_with_overrides` 叠在这个会话的配置上（`app-server/src/request_processors/thread_processor.rs:1532-1554`），和命令行的 `-c` 是同一个机制。agent 跑命令时用的环境策略取自这个会话自己的配置（`core/src/session/mod.rs:1156`），策略里有 `set`（`config/src/shell_environment_policy.rs:23`）。所以 `config: {"shell_environment_policy.set": {"变量": "值"}}` 应当能让 daemon 托管的某一个会话的命令带上它自己的变量，不受 daemon 的环境影响。只读了代码：要实测它是否生效，以及 daemon 重启后按 `loaded-threads.json` 恢复的会话还带不带这个覆盖。
+- **不用 daemon 的会话**（`--no-daemon`，或者带了 `-c`、`-p` 等排除 daemon 的选项，§8）：会话跑在 TUI 自己的进程里，进程里嵌的 app-server 没有对外的监听（源码里没找到），所以外面的程序**连不上它**，`turn/steer`、`thread/inject_items`、`thread/read` 都用不了。`codex queue` 仍然能送到：`queue` 不许带 `--no-daemon`（报「Queuing must discover the shared server」，`tui/src/session_queue_commands.rs:40-44`）；它先找正在运行的 daemon，找不到就在自己的进程里嵌一个 app-server（`tui/src/session_archive_commands.rs:276-297`）；无论哪种，消息都写进 `CODEX_HOME` 下共用的 `queue_1.sqlite`。TUI 进程里的队列监视同样每 10 秒查这个数据库，发现是自己加载的会话就在空闲时开新一轮（`ext/queue/src/service.rs:130-230`）。续接用 `codex resume <id>` 或 `codex exec resume <id>`，不依赖 daemon。风险：对一个 TUI 自己加载着的会话执行 `codex queue --resume`，会让 daemon 再加载同一个会话，两个进程同时持有它，后果没有查。
 
 ## 9. 信任与权限
 
@@ -135,9 +137,13 @@
 9. daemon 的环境：先从一个终端起 daemon，再从带不同环境的终端开 TUI，命令拿到的是哪个环境。
 10. 目录信任提示，以及 `exec` 在没信任的目录里的行为。
 11. 最便宜模型的实际名字和能不能用。
+12. 按会话的环境变量：`thread/start` 带 `config: {"shell_environment_policy.set": {…}}` 后，这个会话的命令能不能拿到这些变量；`thread/resume` 带同样的覆盖时是否生效；daemon 重启、按 `loaded-threads.json` 恢复会话后还在不在。这一项决定 batolin 启动的实例能不能经环境变量带凭据。
+13. 不用 daemon 的会话：`codex queue` 能不能送到、多久送到；外面确实连不上它（`turn/steer`、`thread/inject_items`、`thread/read` 都不行）；`codex queue --resume` 对它会怎样（daemon 再加载同一个会话）；`codex resume <id>` 续接。
 
 ## 13. 对适配器的含义（判断）
 
+- **batolin 启动的实例怎么带凭据**：如果 §12 第 12 项实测成立，可以在 `thread/start` 里用 `shell_environment_policy.set` 给这个会话的命令带上席位名和凭据，和其他宿主一样经环境变量；否则只能在启动时记下 thread id，之后按 `CODEX_THREAD_ID` 对上实例。
+- **不用 daemon 的会话**能被 `codex queue` 送到（`turn`），但 `now`、`passive`（`turn/steer`、`thread/inject_items`）和状态都拿不到。适配器要么要求会话由 daemon 托管，要么对这类会话只声明 `turn`。
 - **会话列表与状态**：连 daemon 的 socket，用 `thread/list`、`thread/read` 和 `thread/status/changed`。`waitingOnApproval` 正好对应 batolin 的「等人批准」；只看记录文件做不到这一点。
 - **认出调用方**：用 `CODEX_THREAD_ID`，不能像 Claude Code 那样沿进程关系找宿主进程（daemon 托管全部会话）。4.2 的认定要支持「按会话变量认出」这条路。
 - **送达方式**：`turn` 用 `codex queue`（或直接 `thread/queue/add`）；`now` 用 `turn/steer`；`passive` 用 `thread/inject_items`（不开新一轮），或者 `SessionStart`、`UserPromptSubmit` 的 `additionalContext`（和 Claude Code 的做法一样）。
