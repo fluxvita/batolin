@@ -1,0 +1,261 @@
+// The collaborators' commands (4.13; 6.1): `invite create`, `collaborator ls`, `collaborator rm`,
+// `line leave`. Operators only, also told so before connecting (4.13 "命令行自己判断调用方"); not in
+// batolin guide. A guardrail, as 4.2's: what stops these proposals is the person confirming on
+// the cloud's page with a passkey (5.1) and the cloud's checks (5.10), the boundary.
+//
+// `invite create` and `collaborator rm` (and `line leave`, which is collaborator rm of oneself)
+// submit a proposal through cloud.propose and wait for it as `rules push` does. The invitation's
+// link is shown only on the page after confirming: the command line never gets it (5.10).
+
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
+import { type Client, RequestError } from "../../client.ts";
+import { table } from "../../render.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import { operator } from "./account.ts";
+
+/** An invitation's validity, in seconds (5.10 invite.create `expires_in`). */
+const EXPIRES_MIN_S = 3600;
+const EXPIRES_MAX_S = 30 * 24 * 3600;
+/** The cloud's page's default, used when --expires is not given (4.13). */
+const EXPIRES_DEFAULT_S = 7 * 24 * 3600;
+
+/** --expires as seconds: a whole number and h or d (4.13); a usage error otherwise. */
+export function expiresIn(text: string | undefined): number {
+  if (text === undefined) return EXPIRES_DEFAULT_S;
+  const m = /^([1-9][0-9]{0,5})([hd])$/.exec(text);
+  const s = m === null ? Number.NaN : Number(m[1]) * (m[2] === "h" ? 3600 : 24 * 3600);
+  if (!(s >= EXPIRES_MIN_S && s <= EXPIRES_MAX_S)) {
+    throw new UsageError("--expires is a whole number of hours or days (12h, 7d), 1h to 30d");
+  }
+  return s;
+}
+
+/** --timeout as ms (0: until it is decided). */
+function timeoutMs(value: unknown): number {
+  const s = value === undefined ? 0 : Number(value);
+  if (!Number.isSafeInteger(s) || s < 0) throw new UsageError("--timeout is whole seconds");
+  return s * 1000;
+}
+
+function lineArg(positionals: readonly string[], i: number): string {
+  const line = positionals[i];
+  if (line === undefined || !isName(line)) throw new UsageError("takes a line name");
+  return line;
+}
+
+/** Text from the cloud that is shown, with what a terminal would act on made visible. */
+function shown(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, "?");
+}
+
+/**
+ * Submits a proposal of `kind` (cloud.propose), says where to confirm it, and waits for it
+ * (4.13, as rules push); `--json` as device reset-key's: pending, then confirmed.
+ */
+async function proposeAndWait(
+  ctx: CommandContext,
+  client: Client,
+  o: {
+    kind: string;
+    params: Record<string, unknown>;
+    asked: string;
+    what: string;
+    unchanged: string;
+    ms: number;
+    done: string;
+  },
+  deps: WaitDeps,
+): Promise<number> {
+  const submitted = (await client.request(
+    "cloud.propose",
+    { kind: o.kind, params: o.params },
+    { signal: ctx.signal },
+  )) as { proposal_id: string; confirm_url: string };
+  if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+    throw new RequestError({
+      code: "internal",
+      message: "the local process's answer to cloud.propose cannot be shown",
+    });
+  }
+  ctx.emit({ state: "pending", ...submitted }, () =>
+    [`${o.asked}, confirm at:`, `  ${submitted.confirm_url}`, "Waiting for the confirmation…"].join(
+      "\n",
+    ),
+  );
+  await waitForProposal(
+    ctx,
+    client,
+    submitted.proposal_id,
+    { what: o.what, unchanged: o.unchanged, ms: o.ms },
+    deps,
+  );
+  ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () => o.done);
+  return EXIT.ok;
+}
+
+export function inviteCreateCommand(deps: WaitDeps = {}): Command {
+  return {
+    name: "invite create",
+    summary: "invite a collaborator to a line on the cloud (confirmed on the cloud's page)",
+    usage:
+      "batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]",
+    options: {
+      prefix: { type: "string" },
+      bind: { type: "string" },
+      expires: { type: "string" },
+      timeout: { type: "string" },
+    },
+    async run(ctx, { values, positionals }) {
+      if (positionals.length !== 1) throw new UsageError("takes one line");
+      const line = lineArg(positionals, 0);
+      const prefix = values["prefix"] as string | undefined;
+      if (prefix === undefined || !isName(prefix)) {
+        throw new UsageError(
+          "--prefix is required: the names the collaborator may use start with it ([a-z0-9_-]+)",
+        );
+      }
+      const bind = values["bind"] as string | undefined;
+      if (bind !== undefined && !isStableUser(bind)) {
+        throw new UsageError(
+          "--bind is a stable user identifier, <provider id>:<account>; to find someone by name or email, invite on the cloud's page",
+        );
+      }
+      const expires = expiresIn(values["expires"] as string | undefined);
+      const ms = timeoutMs(values["timeout"]);
+      const client = await operator(ctx, "invite create");
+      return proposeAndWait(
+        ctx,
+        client,
+        {
+          kind: "invite.create",
+          params: { line, prefix, bind: bind ?? null, expires_in: expires },
+          // Only the identifier as given: the name is the confirmation page's (bind_shown).
+          asked: `To invite a collaborator to ${line} with the prefix ${prefix} (${bind === undefined ? "not bound to an account: anyone with the link can accept" : `bound to ${bind}`})`,
+          what: "the invitation",
+          unchanged: "no invitation was made",
+          ms,
+          done: `the invitation is made: copy its link from the page you confirmed on (it is shown there once, and never here)`,
+        },
+        deps,
+      );
+    },
+  };
+}
+
+export const inviteCreate: Command = inviteCreateCommand();
+
+/** collaborator.list's answer (4.14). */
+interface CollaboratorList {
+  line: string;
+  view: "owner" | "collaborator";
+  owner: string | null;
+  self: string | null;
+  collaborators: { user: string; name: string; prefix: string }[];
+  stale: boolean;
+}
+
+async function list(ctx: CommandContext, client: Client, line?: string): Promise<CollaboratorList> {
+  return (await client.request("collaborator.list", line === undefined ? {} : { line }, {
+    signal: ctx.signal,
+  })) as CollaboratorList;
+}
+
+export const collaboratorLs: Command = {
+  name: "collaborator ls",
+  summary: "list a line's collaborators (all of them for its owner, yourself for a collaborator)",
+  usage: "batolin collaborator ls [<line>]",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 1) throw new UsageError("takes at most one line");
+    const line = positionals.length === 1 ? lineArg(positionals, 0) : undefined;
+    const client = await operator(ctx, "collaborator ls");
+    const r = await list(ctx, client, line);
+    if (r.stale && !ctx.json) {
+      ctx.stderr.write(
+        "batolin: warning: the cloud cannot be reached: the list may be out of date\n",
+      );
+    }
+    ctx.emit(r, () =>
+      r.collaborators.length === 0
+        ? `${r.line} has no collaborators`
+        : table(
+            ["NAME", "USER", "PREFIX"],
+            r.collaborators.map((c) => [shown(c.name), shown(c.user), c.prefix]),
+          ),
+    );
+    return EXIT.ok;
+  },
+};
+
+export function collaboratorRmCommand(deps: WaitDeps = {}): Command {
+  return {
+    name: "collaborator rm",
+    summary: "remove a collaborator from a line on the cloud (confirmed on the cloud's page)",
+    usage: "batolin collaborator rm <line> <user> [--timeout <seconds>]",
+    options: { timeout: { type: "string" } },
+    async run(ctx, { values, positionals }) {
+      if (positionals.length !== 2) throw new UsageError("takes a line and a user");
+      const line = lineArg(positionals, 0);
+      const user = positionals[1] as string;
+      if (!isStableUser(user)) {
+        throw new UsageError("the user is a stable user identifier, <provider id>:<account>");
+      }
+      const ms = timeoutMs(values["timeout"]);
+      const client = await operator(ctx, "collaborator rm");
+      return proposeAndWait(
+        ctx,
+        client,
+        removal(line, user, ms, `${user} is removed from ${line}`),
+        deps,
+      );
+    },
+  };
+}
+
+export const collaboratorRm: Command = collaboratorRmCommand();
+
+export function lineLeaveCommand(deps: WaitDeps = {}): Command {
+  return {
+    name: "line leave",
+    summary: "leave a line on the cloud you are a collaborator on (confirmed on the cloud's page)",
+    usage: "batolin line leave <line> [--timeout <seconds>]",
+    options: { timeout: { type: "string" } },
+    async run(ctx, { values, positionals }) {
+      if (positionals.length !== 1) throw new UsageError("takes one line");
+      const line = lineArg(positionals, 0);
+      const ms = timeoutMs(values["timeout"]);
+      const client = await operator(ctx, "line leave");
+      const r = await list(ctx, client, line);
+      if (r.view === "owner") {
+        throw new RequestError({
+          code: "bad_request",
+          message: `you own ${line}: its owner cannot leave it`,
+        });
+      }
+      if (r.self === null) {
+        throw new RequestError({
+          code: "offline",
+          message: "this device's user is not known yet: connect to the cloud first",
+        });
+      }
+      // Once it is done, this device is out of the line; proposal.get still answers (5.10).
+      return proposeAndWait(ctx, client, removal(line, r.self, ms, `you have left ${line}`), deps);
+    },
+  };
+}
+
+export const lineLeave: Command = lineLeaveCommand();
+
+/** What collaborator rm and line leave submit (5.10 collaborator.remove: {line, user}). */
+function removal(line: string, user: string, ms: number, done: string) {
+  return {
+    kind: "collaborator.remove",
+    params: { line, user },
+    asked: `To remove ${user} from ${line}`,
+    what: "the removal",
+    unchanged: `${user} stays a collaborator`,
+    ms,
+    done,
+  };
+}

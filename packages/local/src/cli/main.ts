@@ -14,6 +14,12 @@ import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
 import { capSet } from "./commands/cap.ts";
+import {
+  collaboratorLs,
+  collaboratorRm,
+  inviteCreate,
+  lineLeave,
+} from "./commands/collaborators.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
@@ -99,6 +105,10 @@ export const COMMANDS: readonly Command[] = [
   subLs,
   subRm,
   wait,
+  inviteCreate,
+  collaboratorLs,
+  collaboratorRm,
+  lineLeave,
 ];
 
 export interface Io {

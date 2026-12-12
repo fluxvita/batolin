@@ -8,8 +8,13 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { DEVICE_KEY_FILE, type DeviceKey, deviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
-import { type ProposalChannel, proposalHandlers } from "../src/local/cloud-proposals.ts";
+import {
+  type ProposalChannel,
+  type ProposalOptions,
+  proposalHandlers,
+} from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
+import type { CachedLine } from "../src/local/store/cloud-lines.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
@@ -31,7 +36,14 @@ interface Rig {
 }
 
 /** A joined device (cloud.json for its key) and a channel that answers from `replies`. */
-function rig(t: TestContext, { join: joinIt = true } = {}): Rig {
+function rig(
+  t: TestContext,
+  {
+    join: joinIt = true,
+    lines,
+    connected,
+  }: { join?: boolean; lines?: ProposalOptions["lines"]; connected?: () => boolean } = {},
+): Rig {
   const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
   const key = deviceKey(home);
   if (joinIt)
@@ -51,7 +63,13 @@ function rig(t: TestContext, { join: joinIt = true } = {}): Rig {
     },
   };
   const handlers = new Map<string, RequestHandler>(
-    proposalHandlers({ home, channel, now: () => NOW }),
+    proposalHandlers({
+      home,
+      channel,
+      now: () => NOW,
+      ...(lines === undefined ? {} : { lines }),
+      ...(connected === undefined ? {} : { connected }),
+    }),
   );
   const call = async (op: string, frame: Record<string, unknown>, caller = OPERATOR) =>
     (handlers.get(op) as RequestHandler)({
@@ -321,5 +339,92 @@ describe("cloud.propose and line.rules", () => {
       refusedWith("bad_request", /rules push/),
     );
     assert.equal(r.sent.length, 0);
+  });
+});
+
+describe("collaborator.list", () => {
+  const alice = "corp:alice";
+  const bob = "corp:bob";
+  /** A cache with line `ops` pulled (or not), as `view` and `collaborators` say. */
+  function cache(o: Partial<CachedLine> | null, self: string | null = alice) {
+    return {
+      get: (line: string) =>
+        line !== "ops" || o === null
+          ? null
+          : ({
+              pulledAt: 1,
+              view: "owner",
+              owner: alice,
+              collaborators: [],
+              ...o,
+            } as CachedLine),
+      selfUser: () => self,
+    };
+  }
+
+  // Fails if the list is not the cache's (all of them on the owner's device), with the owner,
+  // this device's user and whether it may be out of date; or the line is not the caller's when
+  // not given.
+  it("the cache's, with owner, self and stale", async (t) => {
+    const collaborators = [{ user: bob, name: "Bob", prefix: "b-" }];
+    const r = rig(t, { lines: cache({ collaborators }), connected: () => false });
+    assert.deepEqual(await r.call("collaborator.list", { line: "ops" }), {
+      line: "ops",
+      view: "owner",
+      owner: alice,
+      self: alice,
+      collaborators,
+      stale: true,
+    });
+    const onOps: Caller = { kind: "operator", line: "ops" };
+    const fresh = rig(t, { lines: cache({ collaborators }), connected: () => true });
+    const r2 = (await fresh.call("collaborator.list", {}, onOps)) as {
+      line: string;
+      stale: boolean;
+    };
+    assert.deepEqual([r2.line, r2.stale], ["ops", false]);
+    assert.equal(r.sent.length + fresh.sent.length, 0, "the cloud is not asked");
+  });
+
+  // Fails if a line not on the cloud is not not_found, one not pulled yet not offline, a device
+  // not joined not not_found, or a session may read the list.
+  it("not_found, offline, not_allowed", async (t) => {
+    const r = rig(t, { lines: cache(null) });
+    await assert.rejects(
+      r.call("collaborator.list", { line: "ops" }),
+      refusedWith("not_found", /has no collaborators/),
+    );
+    const unpulled = rig(t, { lines: cache({ pulledAt: null }) });
+    await assert.rejects(
+      unpulled.call("collaborator.list", { line: "ops" }),
+      refusedWith("offline"),
+    );
+    const alone = rig(t, { join: false, lines: cache({}) });
+    await assert.rejects(
+      alone.call("collaborator.list", { line: "ops" }),
+      refusedWith("not_found"),
+    );
+    const seat: Caller = { kind: "seat", line: "ops", name: "w", instance: "1.1" };
+    await assert.rejects(
+      r.call("collaborator.list", { line: "ops" }, seat),
+      refusedWith("not_allowed"),
+    );
+    await assert.rejects(r.call("collaborator.list", { line: "Ops!" }), refusedWith("bad_request"));
+  });
+
+  // Fails if a device may not submit invite.create or collaborator.remove (5.10's table).
+  it("invite.create and collaborator.remove submitted", async (t) => {
+    for (const [kind, params] of [
+      ["invite.create", { line: "ops", prefix: "b-", bind: null, expires_in: 3600 }],
+      ["collaborator.remove", { line: "ops", user: bob }],
+    ] as const) {
+      const r = rig(t);
+      r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` });
+      assert.deepEqual(await r.call("cloud.propose", { kind, params }), {
+        proposal_id: ID,
+        confirm_url: `${ORIGIN}/confirm/${ID}`,
+      });
+      assert.equal(r.sent[0]?.op, "proposal.submit", kind);
+    }
   });
 });
