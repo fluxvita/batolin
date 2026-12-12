@@ -31,7 +31,13 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
-import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import {
+  confirmWhere,
+  type Submitted,
+  showable,
+  type WaitDeps,
+  waitForProposal,
+} from "../proposal-wait.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { revoked } from "./device-reset-key.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
@@ -390,7 +396,7 @@ async function revokeDevice(
     return EXIT.error;
   };
   let c: Client;
-  let submitted: { proposal_id: string; confirm_url: string };
+  let submitted: Submitted;
   try {
     c = client ?? (await ctx.connect({ ignoreDisabled: true }));
     submitted = (await c.request(
@@ -409,11 +415,11 @@ async function revokeDevice(
         : `the revocation of ${file.device_id} could not be submitted: ${why}`,
     );
   }
-  if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+  if (!showable(submitted)) {
     return unrevoked("the local process's answer to cloud.propose cannot be shown");
   }
   say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
-  say(`  ${submitted.confirm_url}`);
+  say(`  ${confirmWhere(submitted)}`);
   if (force) {
     ctx.stderr.write(`${UNREVOKED}\n`);
     return "forced";

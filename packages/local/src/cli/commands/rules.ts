@@ -4,7 +4,13 @@
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import {
+  confirmWhere,
+  type Submitted,
+  showable,
+  type WaitDeps,
+  waitForProposal,
+} from "../proposal-wait.ts";
 import { onLine } from "../text.ts";
 
 export interface CheckResult {
@@ -115,17 +121,18 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
         throw new UsageError("--timeout is whole seconds");
       }
       const client = await ctx.connect();
-      let submitted: { proposal_id: string; confirm_url: string };
+      let submitted: Submitted;
       try {
-        submitted = (await client.request("rules.push", { line }, { signal: ctx.signal })) as {
-          proposal_id: string;
-          confirm_url: string;
-        };
+        submitted = (await client.request(
+          "rules.push",
+          { line },
+          { signal: ctx.signal },
+        )) as Submitted;
       } catch (err) {
         showProblems(ctx, err);
         throw err;
       }
-      if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+      if (!showable(submitted)) {
         throw new RequestError({
           code: "internal",
           message: "the local process's answer to rules.push cannot be shown",
@@ -134,7 +141,7 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
       ctx.emit({ state: "pending", ...submitted }, () =>
         [
           `To change the rules of ${line}, confirm at:`,
-          `  ${submitted.confirm_url}`,
+          `  ${confirmWhere(submitted)}`,
           "Waiting for the confirmation… (the rules in effect stay until then)",
         ].join("\n"),
       );
