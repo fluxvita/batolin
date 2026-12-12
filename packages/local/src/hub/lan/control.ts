@@ -15,6 +15,7 @@ import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { initNetwork } from "./accounts.ts";
+import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import {
   CERT_FILE,
@@ -186,6 +187,10 @@ export interface HubStatus {
   online_devices: number | null;
   /** The hub process's log. */
   log: string;
+  /** hub.json's allow_idle_sleep (the latest hub start's --allow-idle-sleep). */
+  allow_idle_sleep: boolean;
+  /** The running process's request not to sleep while idle; null when it is not running. */
+  idle_sleep: AwakeState | null;
 }
 
 /**
@@ -211,6 +216,8 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     epoch: hub.file.epoch,
     admin: adminOf(dir),
     online_devices: live?.online_devices ?? null,
+    allow_idle_sleep: hub.file.allow_idle_sleep === true,
+    idle_sleep: live?.idle_sleep ?? null,
     log: join(dir, HUB_LOG),
   };
 }
@@ -245,7 +252,7 @@ function adminOf(dir: string): string | null {
 function askStatus(
   addr: { port: number; key: string },
   der: Buffer,
-): Promise<{ online_devices: number } | null> {
+): Promise<{ online_devices: number; idle_sleep: AwakeState | null } | null> {
   return new Promise((resolve) => {
     const req = request(
       {
@@ -271,10 +278,10 @@ function askStatus(
         });
         res.on("end", () => {
           try {
-            const o = JSON.parse(body) as { online_devices?: unknown };
+            const o = JSON.parse(body) as { online_devices?: unknown; idle_sleep?: unknown };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
-                ? { online_devices: o.online_devices }
+                ? { online_devices: o.online_devices, idle_sleep: awakeStateOf(o.idle_sleep) }
                 : null,
             );
           } catch {
@@ -347,4 +354,14 @@ function undoFirstStart(dir: string): void {
       // Not a file (a directory in its place): left for the person to see.
     }
   }
+}
+
+/** The process's idle_sleep, as it says it; null when it is not one. */
+function awakeStateOf(v: unknown): AwakeState | null {
+  const o = v as { state?: unknown; reason?: unknown } | null;
+  if (o?.state === "requested" || o?.state === "allowed") return { state: o.state };
+  if (o?.state === "unavailable" && typeof o.reason === "string") {
+    return { state: "unavailable", reason: o.reason };
+  }
+  return null;
 }
