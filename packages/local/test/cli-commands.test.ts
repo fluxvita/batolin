@@ -65,6 +65,16 @@ describe("batolin send (4.6, 4.13)", () => {
     ]);
   });
 
+  // Fails if a subject (a Thread's, with a dot) is taken as a seat's name: 4.6 answers on a
+  // Thread with batolin send <subject>.
+  it("a subject: published to it as given", async (t) => {
+    const { w, env } = await setup(t);
+    const r = await cli(["send", "t.ci.build", "-"], env, "on the thread\n");
+    assert.equal(r.code, 0, r.stderr);
+    const m = w.store.getMessage(r.stdout.split("\n")[0] as string);
+    assert.deepEqual([m?.subject, m?.body], ["t.ci.build", "on the thread\n"]);
+  });
+
   // Fails if a wrong command line is not exit 2, or the local process's refusals are not exit
   // 1 with their code.
   it("usage and refusals", async (t) => {
