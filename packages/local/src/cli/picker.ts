@@ -268,3 +268,38 @@ export async function typeLine(
   );
   return typeof r === "string" ? r : r.line;
 }
+
+/**
+ * A secret typed after `prompt` (a passphrase), in raw mode and never echoed: printable
+ * characters added, backspace removes one, Enter gives it as typed (not trimmed: spaces are
+ * part of a passphrase); Ctrl-C or Ctrl-D give null.
+ */
+export async function readSecret(
+  term: Terminal,
+  prompt: string,
+): Promise<string | null | "eof" | "interrupted" | "no_raw"> {
+  let text = "";
+  const r = await rawKeys<{ secret: string | null }>(
+    term,
+    (typed, key) => {
+      if (quits(key)) {
+        term.output.write("\n");
+        return { secret: null };
+      }
+      if (key.name === "return" || key.name === "enter") {
+        term.output.write("\n");
+        return { secret: text };
+      }
+      if (key.name === "backspace") {
+        text = [...text].slice(0, -1).join("");
+        return undefined;
+      }
+      if (typed !== undefined && key.ctrl !== true && key.meta !== true && !/\p{Cc}/u.test(typed)) {
+        text += typed;
+      }
+      return undefined;
+    },
+    () => term.output.write(visible(prompt)),
+  );
+  return typeof r === "string" ? r : r.secret;
+}
