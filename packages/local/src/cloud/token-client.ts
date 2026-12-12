@@ -63,6 +63,8 @@ export interface TokenClientOptions {
   audience?: string;
   now?: () => number;
   timeoutMs?: number;
+  /** Ends a request at once when aborted (Ctrl-C), not at the timeout. */
+  signal?: AbortSignal;
 }
 
 export class TokenClient {
@@ -118,7 +120,13 @@ export class TokenClient {
         body: new URLSearchParams(form).toString(),
         // A token never goes to another address than the one asked.
         redirect: "error",
-        signal: AbortSignal.timeout(this.o.timeoutMs ?? REQUEST_TIMEOUT_MS),
+        signal:
+          this.o.signal === undefined
+            ? AbortSignal.timeout(this.o.timeoutMs ?? REQUEST_TIMEOUT_MS)
+            : AbortSignal.any([
+                AbortSignal.timeout(this.o.timeoutMs ?? REQUEST_TIMEOUT_MS),
+                this.o.signal,
+              ]),
       });
       text = await readCapped(res, MAX_REPLY_BYTES);
     } catch (err) {
