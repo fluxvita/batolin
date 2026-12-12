@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { test } from "node:test";
+import { byPrefix } from "@fluxvita/batolin-protocol/rules.ts";
 import { CloudStartError, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
+import { partiesOf } from "../src/control/collaborators.ts";
 import { ControlPlane, inviteCodeHash } from "../src/control/plane.ts";
 import { openStores } from "../src/storage.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
@@ -967,4 +969,20 @@ test("provider ids: recorded in the login's transaction", async (t) => {
     }),
   );
   assert.equal(users(), before);
+});
+
+// Fails if the cloud's resolver of whose a name is (its one source, 6.1) says anything but what
+// its collaborator list's prefixes say: the cloud's checks must not change with it.
+test("partiesOf: whose a name is, by the list's prefixes", async (t) => {
+  const s = await team(t);
+  await join(s, await invite(s, "b-"));
+  await join(s, await invite(s, "c-"), s.carol);
+  const parties = partiesOf(s.r.cloud.stores.control, "team");
+  assert.ok(parties.ownerOf !== undefined);
+  const prefixes = byPrefix(parties.collaborators);
+  for (const name of ["b-x", "c-1", "orch", "bc", "c"]) {
+    assert.equal(parties.ownerOf(name), prefixes(name), name);
+  }
+  assert.equal(parties.ownerOf("b-x"), "corp:bob");
+  assert.equal(parties.ownerOf("orch"), null);
 });
