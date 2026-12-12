@@ -386,7 +386,7 @@ describe("batolin ui: the prefix", () => {
   // headers, or with a CORS header.
   it("the shell and its files without a credential, every response with the headers", async (t) => {
     const s = await start(t);
-    for (const name of ["", "app.js", "boot.js", "text.js", "app.css", "icon.svg"]) {
+    for (const name of ["", "app.js", "boot.js", "model.js", "text.js", "app.css", "icon.svg"]) {
       const r = await http(s.port, { path: `${s.base}${name}`, headers: { host: s.host } });
       assert.equal(r.status, 200, name);
       assertSecurityHeaders(r, s.port, name || "shell");

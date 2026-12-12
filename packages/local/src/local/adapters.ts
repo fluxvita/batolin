@@ -467,6 +467,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * The session name the host lists for a seat's live instance (4.14 `session_name`, operators
+   * only), from the latest session list; null when none is known.
+   */
+  sessionName(line: string, seat: string): string | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    return this.listed.get(instance.host)?.find((x) => listedAs(instance, x))?.name ?? null;
+  }
+
+  /**
    * The session name of a seat's live instance when it does not match the seat (4.14
    * `name_mismatch`, 4.2), from the latest session list; null when it matches, or none is known.
    */

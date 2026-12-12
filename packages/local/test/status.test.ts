@@ -131,6 +131,9 @@ describe("the state object (4.14)", () => {
         name_mismatch: null,
         launcher: null,
         open: null,
+        // An operator's only (4.14): no host session here, so neither is known.
+        session_name: null,
+        account: null,
       },
     );
     ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
@@ -493,7 +496,8 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
   });
 
   // Fails if, after lost, the names of other devices (a line on the cloud) are not sent again
-  // with the rest before synced: a remote seat its latest state, a remote source unknown.
+  // with the rest before synced: a remote seat its latest state, a remote source unknown; or an
+  // operator's remote seat lacks session_name and account (null: not known here).
   it("after lost, the other devices' names sent again too", async (t) => {
     const unwatched: string[] = [];
     const f = await lineFollow(t, {
@@ -506,7 +510,7 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
         { kind: "source", name: "gh-2", holder: 1 },
       ],
       watch: (_line, seat) => () => unwatched.push(seat),
-      latest: (line, seat) => ({ line, seat, state: "working" }),
+      latest: (line, seat) => ({ line, seat, state: "working", instance: `${seat}#1` }),
     });
     await f.w.seat("bot");
     await f.open();
@@ -519,12 +523,54 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
       )?.["state"];
     assert.deepEqual(f.seen(), ["state:bot", "state:w-2", "state:gh-2", "synced"]);
     assert.deepEqual([state("w-2"), state("gh-2")], ["working", "unknown"]);
+    // To an operator, a seat on another device has session_name and account, both null (4.14).
+    const w2 = f.sent.find(
+      (e) => (e.fields["status"] as Record<string, unknown> | undefined)?.["seat"] === "w-2",
+    )?.fields["status"] as Record<string, unknown>;
+    assert.deepEqual([w2["session_name"], w2["account"]], [null, null]);
     f.sent.length = 0;
     f.lose();
     await until(() => f.seen().includes("synced"));
     assert.deepEqual(f.seen(), ["state:bot", "state:w-2", "state:gh-2", "synced"]);
     f.close();
     assert.deepEqual(unwatched, ["w-2"], "closed: the remote seat no longer watched");
+  });
+
+  // Fails if status.get naming a seat on another device gives an operator no session_name and
+  // account (null: not known here, whatever came with it), or gives a seat either, also when
+  // the object came with them.
+  it("a remote seat named in status.get: both null for an operator, absent for a seat", async (t) => {
+    const f = await lineFollow(t, {
+      isRemote: (_line, seat) => seat === "w-2",
+      // As a peer of another version (or one that should not) might send it: with both.
+      get: async (line, seat) => ({
+        line,
+        seat,
+        state: "idle",
+        instance: "w-2#1",
+        session_name: "elsewhere",
+        account: "/Users/someone-else/.claude",
+      }),
+      follow: async () => () => {},
+      wait: async () => null,
+      names: () => [],
+      watch: () => () => {},
+      latest: () => null,
+    });
+    const get = f.status.handlers().find(([op]) => op === "status.get")?.[1];
+    assert.ok(get);
+    const ask = async (caller: Record<string, unknown>) =>
+      (
+        (await get({
+          conn: {} as Conn,
+          caller,
+          request: { id: "g", op: "status.get", frame: { seat: "w-2" } },
+        } as unknown as RequestContext)) as Record<string, unknown>[]
+      )[0] as Record<string, unknown>;
+    const op = await ask({ kind: "operator", line: "default" });
+    assert.deepEqual([op["session_name"], op["account"]], [null, null]);
+    const seat = await ask({ kind: "seat", line: "default", name: "bot" });
+    assert.equal("session_name" in seat || "account" in seat, false);
   });
 
   // Fails if a seat unregistered and registered again before the names are looked at is taken
