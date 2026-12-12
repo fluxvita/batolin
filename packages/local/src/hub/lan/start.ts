@@ -32,6 +32,7 @@ import { Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
+import { listenProblem } from "./addresses.ts";
 import { pemOf } from "./certificate.ts";
 import { readHub } from "./hub-data.ts";
 
@@ -51,6 +52,8 @@ export interface LanHub {
   port: number;
   /** Every origin it answers on now: 127.0.0.1's first, then its LAN address's. */
   origins(): string[];
+  /** What each server is bound to, as the system says (`<address>:<port>`, IPv6 in brackets). */
+  bound(): string[];
   control: DatabaseSync;
   relay: DatabaseSync;
   deviceAuth: DeviceAuth;
@@ -109,171 +112,198 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   const undo = () => {
     for (const f of cleanup.reverse()) f();
   };
-  let hub: ReturnType<typeof readHub>;
-  let stores: { control: DatabaseSync; relay: DatabaseSync };
+  const servers: Server[] = [];
+  /** Stops every server and drops its connections (device connections are closed before). */
+  const closeServers = () =>
+    Promise.all(
+      servers.map(
+        (s) =>
+          new Promise<void>((resolve) => {
+            s.close(() => resolve());
+            s.closeAllConnections();
+          }),
+      ),
+    ).then(() => {});
+  // Everything from here on is undone if any of it fails: nothing is left held.
   try {
     sweepReplaceTemps(checked.path, ADDR_FILE);
-    hub = readHub(checked.path);
+    const hub = readHub(checked.path);
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
     }
-    stores = openLanStores(checked.path);
-  } catch (err) {
-    undo();
-    throw err;
-  }
-  const { control: db, relay: relayDb } = stores;
-  cleanup.push(() => {
-    relayDb.close();
-    db.close();
-  });
-  const token = randomBytes(16).toString("hex");
-  // 127.0.0.1 and the LAN address (none while it is gone, 5.11), at one port.
-  const hosts = [
-    "127.0.0.1",
-    ...(hub.file.listen.address === null ? [] : [hub.file.listen.address]),
-  ];
-  let port = hub.file.port;
-  const origins = () => hosts.map((h) => `https://${hostForUrl(h)}:${port}`);
-  const deviceAuth = new DeviceAuth({
-    origin: `https://127.0.0.1:${port}`,
-    origins,
-    db,
-    admission: lanAdmission(db),
-    ...now,
-  });
-  // Events to devices go through the connection layer, made below.
-  let devices: DeviceServer | null = null;
-  const admission = lanAdmission(db);
-  const controlPlane = new ControlPlane({
-    db,
-    log,
-    toDevice: (device, event) => devices?.deliver(device, event),
-    providers: lanProviders,
-    admits: (user) => admission.admits(user),
-    ...now,
-  });
-  const notices = new Notices(db, options.now, log);
-  // A LAN hub has several addresses: its proposals name the network (5.11).
-  const proposals = new Proposals({
-    db,
-    origin: `lan:${hub.file.network_id}`,
-    control: controlPlane,
-    log,
-    ...now,
-  });
-  // No device authorization (the device code flow is a public deployment's): renewal only.
-  const tokens = new TokenEndpoint(deviceAuth, options.now, null);
-  const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
-  devices = new DeviceServer({
-    authenticate: (req) => deviceAuth.authenticate(req),
-    auth: deviceAuth,
-    proposals: {
-      submit: (device, jws) => proposals.submitProposal(device, jws),
-      state: async (device, id) => proposals.proposalState(device, id),
-      onDecided: (listener) => proposals.onDecided(listener),
-    },
-    control: controlPlane,
-    channel: controlPlane,
-    relay,
-    notices,
-    log,
-    ...now,
-    ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
-  });
-  cleanup.push(() => {
-    proposals.close();
-    devices?.close();
-  });
-  // 5.11: no web pages and no login on a LAN hub.
-  const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
-  const servers: Server[] = [];
-  try {
+    // readHub checked it; checked again where it is listened on: never 0.0.0.0 or :: (5.11).
+    const lanAddress = hub.file.listen.address;
+    if (lanAddress !== null && listenProblem(lanAddress) !== null) {
+      throw new LanHubStartError(`cannot listen on ${lanAddress}: ${listenProblem(lanAddress)}`);
+    }
+    const stores = openLanStores(checked.path);
+    const { control: db, relay: relayDb } = stores;
+    cleanup.push(() => {
+      relayDb.close();
+      db.close();
+    });
+    startHooks.afterStores();
+    const token = randomBytes(16).toString("hex");
+    // 127.0.0.1 and the LAN address (none while it is gone, 5.11), at one port.
+    const hosts = ["127.0.0.1", ...(lanAddress === null ? [] : [lanAddress])];
+    let port = hub.file.port;
+    const origins = () => hosts.map((h) => `https://${hostForUrl(h)}:${port}`);
+    const admission = lanAdmission(db);
+    const deviceAuth = new DeviceAuth({
+      origin: `https://127.0.0.1:${port}`,
+      origins,
+      db,
+      admission,
+      ...now,
+    });
+    // Events to devices go through the connection layer, made below.
+    let devices: DeviceServer | null = null;
+    const controlPlane = new ControlPlane({
+      db,
+      log,
+      toDevice: (device, event) => devices?.deliver(device, event),
+      providers: lanProviders,
+      admits: (user) => admission.admits(user),
+      ...now,
+    });
+    const notices = new Notices(db, options.now, log);
+    // A LAN hub has several addresses: its proposals name the network (5.11).
+    const proposals = new Proposals({
+      db,
+      origin: `lan:${hub.file.network_id}`,
+      control: controlPlane,
+      log,
+      ...now,
+    });
+    const closeProposals = once(() => proposals.close());
+    cleanup.push(closeProposals);
+    // No device authorization (the device code flow is a public deployment's): renewal only.
+    const tokens = new TokenEndpoint(deviceAuth, options.now, null);
+    const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
+    const deviceServer = new DeviceServer({
+      authenticate: (req) => deviceAuth.authenticate(req),
+      auth: deviceAuth,
+      proposals: {
+        submit: (device, jws) => proposals.submitProposal(device, jws),
+        state: async (device, id) => proposals.proposalState(device, id),
+        onDecided: (listener) => proposals.onDecided(listener),
+      },
+      control: controlPlane,
+      channel: controlPlane,
+      relay,
+      notices,
+      log,
+      ...now,
+      ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
+    });
+    devices = deviceServer;
+    const closeDevices = once(() => deviceServer.close());
+    cleanup.push(closeDevices);
+    // 5.11: no web pages and no login on a LAN hub.
+    const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
     for (const host of hosts) {
+      // The health check names the process (its pid and token) only on 127.0.0.1: the token
+      // proves to a process of this user, judging the lock, that the holder is this one.
+      const healthToken = host === "127.0.0.1" ? token : null;
       const server = createServer({ cert: pemOf(hub.der), key: hub.keyPem }, (req, res) => {
-        void handle(req, res, token, routes, log);
+        void handle(req, res, healthToken, routes, log);
       });
       servers.push(server);
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        // The first listen picks the port for 0; the others take the same one.
-        server.listen(port, host, () => {
-          server.off("error", reject);
-          resolve();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          // The first listen picks the port for 0; the others take the same one.
+          server.listen(port, host, () => {
+            server.off("error", reject);
+            resolve();
+          });
         });
-      });
+      } catch (err) {
+        throw new LanHubStartError(
+          `cannot listen on ${hostForUrl(host)}:${port}: ${(err as Error).message}`,
+        );
+      }
       if (servers.length === 1) port = (server.address() as AddressInfo).port;
     }
-  } catch (err) {
-    for (const s of servers) s.close();
-    undo();
-    throw new LanHubStartError(
-      `cannot listen on ${hosts.map((h) => `${hostForUrl(h)}:${port}`).join(", ")}: ${(err as Error).message}`,
-    );
-  }
-  for (const s of servers) devices.attach(s);
-  try {
+    for (const s of servers) deviceServer.attach(s);
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, token, tls: true });
+    cleanup.push(() => removeOwnAddr(checked.path, token));
+    return running();
+
+    function running(): LanHub {
+      log(`listening on ${origins().join(", ")}, data directory ${checked.path}`);
+      const sweeping = setInterval(() => {
+        // Each on its own: one failing does not keep the others from running.
+        const sweeps: [string, () => void][] = [
+          ["devices", () => deviceAuth.sweep()],
+          ["proposals", () => proposals.sweep()],
+          ["notices", () => notices.purge()],
+          ["relay", () => relay.sweep()],
+        ];
+        for (const [name, sweep] of sweeps) {
+          try {
+            sweep();
+          } catch (err) {
+            log(`sweep (${name}): ${String(err)}`);
+          }
+        }
+      }, options.sweepMs ?? LAN_SWEEP_MS);
+      sweeping.unref();
+      const announcing = setInterval(() => {
+        try {
+          proposals.announceDecided();
+        } catch (err) {
+          log(`announcing decisions: ${String(err)}`);
+        }
+      }, LAN_ANNOUNCE_MS);
+      announcing.unref();
+      let closing: Promise<void> | null = null;
+      return {
+        dataDir: checked.path,
+        port,
+        origins,
+        bound: () =>
+          servers.map((s) => {
+            const a = s.address() as AddressInfo;
+            return `${hostForUrl(a.address)}:${a.port}`;
+          }),
+        control: db,
+        relay: relayDb,
+        deviceAuth,
+        controlPlane,
+        proposals,
+        notices,
+        close() {
+          clearInterval(sweeping);
+          clearInterval(announcing);
+          // The device connections end first (their own close, 5.10), then the servers: an open
+          // wss connection is not one closeAllConnections drops, and server.close() would wait.
+          closing ??= (async () => {
+            closeProposals();
+            closeDevices();
+            await closeServers();
+            undo();
+          })();
+          return closing;
+        },
+      };
+    }
   } catch (err) {
-    for (const s of servers) s.close();
+    await closeServers();
     undo();
     throw err;
   }
-  log(`listening on ${origins().join(", ")}, data directory ${checked.path}`);
-  const sweeping = setInterval(() => {
-    // Each on its own: one failing does not keep the others from running.
-    const sweeps: [string, () => void][] = [
-      ["devices", () => deviceAuth.sweep()],
-      ["proposals", () => proposals.sweep()],
-      ["notices", () => notices.purge()],
-      ["relay", () => relay.sweep()],
-    ];
-    for (const [name, sweep] of sweeps) {
-      try {
-        sweep();
-      } catch (err) {
-        log(`sweep (${name}): ${String(err)}`);
-      }
-    }
-  }, options.sweepMs ?? LAN_SWEEP_MS);
-  sweeping.unref();
-  const announcing = setInterval(() => {
-    try {
-      proposals.announceDecided();
-    } catch (err) {
-      log(`announcing decisions: ${String(err)}`);
-    }
-  }, LAN_ANNOUNCE_MS);
-  announcing.unref();
-  let closing: Promise<void> | null = null;
-  return {
-    dataDir: checked.path,
-    port,
-    origins,
-    control: db,
-    relay: relayDb,
-    deviceAuth,
-    controlPlane,
-    proposals,
-    notices,
-    close() {
-      clearInterval(sweeping);
-      clearInterval(announcing);
-      closing ??= Promise.all(
-        servers.map(
-          (s) =>
-            new Promise<void>((resolve) => {
-              s.close(() => resolve());
-              s.closeAllConnections();
-            }),
-        ),
-      )
-        .then(() => {})
-        .finally(() => {
-          removeOwnAddr(checked.path, token);
-          undo();
-        });
-      return closing;
-    },
+}
+
+/** `f`, run the first time only. */
+function once(f: () => void): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    f();
   };
 }
+
+/** Test-only: runs once the databases are open, before anything else is put together. */
+export const startHooks = { afterStores: () => {} };

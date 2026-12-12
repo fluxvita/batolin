@@ -74,7 +74,8 @@ export async function holderAnswers(dir: string, pid: number): Promise<boolean> 
   if (typeof port !== "number" || !Number.isInteger(port) || port <= 0) return false;
   return new Promise((resolve) => {
     // A LAN hub answers over TLS on 127.0.0.1 with its own certificate: what is checked is the
-    // pid and the token it gives (the token is only in its owner's data directory).
+    // pid and the token it gives there (recorded in the data directory, the owner's only; the
+    // hub gives it on 127.0.0.1 only, never on its LAN address).
     const options = { host, port, path: HEALTH_PATH, timeout: HOLDER_PROBE_MS };
     const onAnswer = (res: IncomingMessage) => {
       let body = "";
@@ -115,13 +116,14 @@ export type Route = (
 ) => boolean | Promise<boolean>;
 
 /**
- * Answers a request: the health check (with this process's pid and `token`), else the first
- * route that takes it, else 404. A route that throws fails this request only (500), logged.
+ * Answers a request: the health check (with this process's pid and `token`; `token` null, as on
+ * a LAN hub's LAN address, `{ok}` alone), else the first route that takes it, else 404. A route
+ * that throws fails this request only (500), logged.
  */
 export async function handle(
   req: IncomingMessage,
   res: ServerResponse,
-  token: string,
+  token: string | null,
   routes: readonly Route[],
   log: (line: string) => void,
 ): Promise<void> {
@@ -134,7 +136,7 @@ export async function handle(
     return;
   }
   if (req.method === "GET" && path === HEALTH_PATH) {
-    sendJson(res, 200, { ok: true, pid: process.pid, token });
+    sendJson(res, 200, token === null ? { ok: true } : { ok: true, pid: process.pid, token });
     return;
   }
   try {

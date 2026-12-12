@@ -4,7 +4,15 @@
 // written by hand, and the hub listens on 127.0.0.1 only.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { NetworkInterfaceInfo } from "node:os";
@@ -33,7 +41,7 @@ import {
   readHub,
   writeHubFile,
 } from "../../src/hub/lan/hub-data.ts";
-import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { openLanStores, startHooks, startLanHub } from "../../src/hub/lan/start.ts";
 import { FakeDevice } from "./fake-device.ts";
 
 const iface = (
@@ -85,8 +93,13 @@ describe("the address the hub listens on", () => {
   });
 
   // Fails if --listen takes something that is not an address, a port out of range, or loses
-  // the default port 7443.
+  // the default port 7443 or port 0 (the system picks one, 5.11); or takes an address that is not
+  // one machine's: unspecified (it would listen on every interface), multicast, broadcast, or an
+  // IPv4 address with a leading zero (010.0.0.1 may be read as octal, 8.0.0.1).
   it("--listen", () => {
+    assert.deepEqual(parseListen("10.0.0.5:0"), { address: "10.0.0.5", port: 0 });
+    // Written, a public address is used (5.11).
+    assert.deepEqual(parseListen("8.8.8.8"), { address: "8.8.8.8", port: 7443 });
     assert.deepEqual(parseListen("192.168.1.20"), { address: "192.168.1.20", port: 7443 });
     assert.deepEqual(parseListen("10.0.0.5:8443"), { address: "10.0.0.5", port: 8443 });
     assert.deepEqual(parseListen("[fd00::1]:9000"), { address: "fd00::1", port: 9000 });
@@ -94,8 +107,18 @@ describe("the address the hub listens on", () => {
     for (const bad of [
       "",
       "host.example",
-      "10.0.0.5:0",
       "10.0.0.5:70000",
+      "0.0.0.0",
+      "0.0.0.0:7443",
+      "[::]:7443",
+      "::",
+      "[::ffff:0.0.0.0]:1",
+      "[0:0:0:0:0:0:0:0]",
+      "010.0.0.1",
+      "10.0.0.01",
+      "224.0.0.251",
+      "255.255.255.255",
+      "[ff02::1]:7443",
       "10.0.0.256",
       "10.0.0.5:x",
     ]) {
@@ -268,7 +291,143 @@ function pinned(
 
 const BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
+/** An access token for `device` from the hub (renewal, its certificate pinned). */
+async function tokenOf(
+  h: { cloud: { port: number }; hub: { der: Buffer }; origin: string },
+  device: FakeDevice,
+): Promise<string> {
+  const endpoint = `${h.origin}/oauth/token`;
+  const reply = await pinned(h.cloud.port, h.hub.der, {
+    method: "POST",
+    path: "/oauth/token",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      dpop: await device.proof({ htm: "POST", htu: endpoint }),
+    },
+    body: new URLSearchParams({
+      grant_type: BEARER,
+      assertion: await device.assertion({ aud: endpoint }),
+    }).toString(),
+  });
+  return JSON.parse(reply.body)["access_token"] as string;
+}
+
 describe("the LAN hub's process", () => {
+  // Fails if a hub.json naming an address that is not one machine's (0.0.0.0: every interface)
+  // is listened on: refused when read, before anything listens, and nothing is left held.
+  it("hub.json's address 0.0.0.0 or ::: refused, nothing held", async (t) => {
+    for (const address of ["0.0.0.0", "::", "010.0.0.1"]) {
+      const dir = hubDir(t);
+      const hub = initHub(dir, { networkId: "n", port: 0, listen: LOOPBACK_ONLY });
+      writeHubFile(dir, { ...hub.file, listen: { ...LOOPBACK_ONLY, address, explicit: true } });
+      await assert.rejects(startLanHub(dir, { log: () => {} }), /listen\.address/, address);
+      assert.equal(existsSync(join(dir, "cloud.pid")), false, "the lock is released");
+    }
+  });
+
+  // Fails if a failure after the databases are open leaves the lock or the databases held: a
+  // second start in the same directory must then succeed.
+  it("a failure while it is put together: nothing held", async (t) => {
+    const dir = hubDir(t);
+    initHub(dir, { networkId: "n", port: 0, listen: LOOPBACK_ONLY });
+    startHooks.afterStores = () => {
+      throw new Error("failed midway");
+    };
+    try {
+      await assert.rejects(startLanHub(dir, { log: () => {} }), /failed midway/);
+    } finally {
+      startHooks.afterStores = () => {};
+    }
+    assert.equal(existsSync(join(dir, "cloud.pid")), false, "the lock is released");
+    const again = await startLanHub(dir, { log: () => {} });
+    await again.close();
+  });
+
+  // Fails if close() waits for connected devices to go (it ends them first, as the public
+  // deployment does), or does not release the lock.
+  it("close() with a device connected: returns, releases the lock", async (t) => {
+    const device = await FakeDevice.create();
+    const h = await lanHub(t, device);
+    const token = await tokenOf(h, device);
+    const url = `wss://127.0.0.1:${h.cloud.port}/v1/device`;
+    const ws = new WebSocket(url, {
+      headers: {
+        authorization: `DPoP ${token}`,
+        dpop: await device.proof({ htu: url, accessToken: token }),
+      },
+      ca: [pemOf(h.hub.der)],
+      // The pinned certificate names no host: TLS's chain check is what is relied on here.
+      checkServerIdentity: () => undefined,
+    } as unknown as ConstructorParameters<typeof WebSocket>[2]);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    const closed = await Promise.race([
+      h.cloud.close().then(() => "closed"),
+      new Promise((r) => setTimeout(() => r("still waiting"), 5000)),
+    ]);
+    assert.equal(closed, "closed");
+    assert.equal(existsSync(join(h.dir, "cloud.pid")), false);
+    ws.terminate();
+  });
+
+  // Fails if the health check gives the process's pid and token on its other address (the
+  // LAN's, here ::1 standing in for it: anyone there could read them), or not on 127.0.0.1 (the
+  // lock's judging needs them).
+  it("the health check names the process on 127.0.0.1 only", async (t) => {
+    const dir = hubDir(t);
+    const listen = { ...LOOPBACK_ONLY, address: "::1", explicit: true };
+    const hub = initHub(dir, { networkId: "n", port: 0, listen });
+    let running: Awaited<ReturnType<typeof startLanHub>>;
+    try {
+      running = await startLanHub(dir, { log: () => {} });
+    } catch (err) {
+      if (/EADDRNOTAVAIL|EAFNOSUPPORT/.test(String(err))) return t.skip("no ::1 here");
+      throw err;
+    }
+    t.after(() => running.close());
+    const ask = (host: string) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const req = httpsRequest(
+          {
+            host,
+            port: running.port,
+            path: "/healthz",
+            ca: [pemOf(hub.der)],
+            checkServerIdentity: () => undefined,
+            agent: false,
+          },
+          (res) => {
+            let body = "";
+            res.on("data", (d) => {
+              body += d;
+            });
+            res.on("end", () => resolve(JSON.parse(body)));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    const local = await ask("127.0.0.1");
+    assert.equal(local["pid"], process.pid);
+    assert.equal(typeof local["token"], "string");
+    assert.deepEqual(await ask("::1"), { ok: true });
+    // Bound to exactly these two, never to every interface (0.0.0.0, ::).
+    assert.deepEqual(running.bound(), [`127.0.0.1:${running.port}`, `[::1]:${running.port}`]);
+  });
+
+  // Fails if a LAN chain count that is not a whole number (written by hand, say) is taken as
+  // nothing to run rather than refused.
+  it("a LAN chain count that is not a number: refused", (t) => {
+    const dir = hubDir(t);
+    const s = openLanStores(dir);
+    s.control.prepare("UPDATE meta SET value = 'abc' WHERE key = ?").run(LAN_CHAIN.key);
+    s.relay.close();
+    s.control.close();
+    assert.throws(() => openLanStores(dir), /not a count of steps/);
+  });
+
   // Fails if the hub does not answer over TLS with its own certificate on 127.0.0.1, answers
   // plain HTTP, or serves the public deployment's pages (login, device authorization).
   it("TLS with its certificate; no pages", async (t) => {

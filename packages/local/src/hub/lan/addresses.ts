@@ -68,7 +68,57 @@ export function candidates(
   return out;
 }
 
-/** `--listen <address>[:<port>]` read: an IPv4 or IPv6 address (in brackets with a port). */
+/**
+ * Why `address` cannot be listened on as the hub's one LAN address, or null: it must be one
+ * address of a machine (unicast, specified). Refused: the unspecified addresses (0.0.0.0, ::, and
+ * ::ffff:0.0.0.0), which would listen on every interface; multicast and broadcast addresses; an
+ * IPv4 address with a leading zero in a part (010.0.0.1 may be read as octal elsewhere) or
+ * otherwise not written plainly; anything that is not an address. A public or VPN address written
+ * with --listen is taken (5.11: written, it is used).
+ */
+export function listenProblem(address: string): string | null {
+  const v4 = (ip: string) => {
+    const parts = ip.split(".");
+    if (parts.length !== 4 || !parts.every((x) => /^(0|[1-9]\d{0,2})$/.test(x))) return null;
+    const o = parts.map(Number);
+    return o.every((n) => n <= 255) ? o : null;
+  };
+  const v4Problem = (o: number[]) => {
+    const [a] = o as [number];
+    if (o.every((n) => n === 0)) return "an unspecified address listens on every interface";
+    if (a >= 224 && a <= 239) return "a multicast address";
+    if (o.every((n) => n === 255)) return "the broadcast address";
+    if (a === 0) return "not an address of a machine (0.0.0.0/8)";
+    return null;
+  };
+  if (address.includes(".") && !address.includes(":")) {
+    const o = v4(address);
+    if (o === null) return "not an IPv4 address written plainly (four parts, no leading zeros)";
+    return v4Problem(o);
+  }
+  if (!address.includes(":") || !/^[0-9a-fA-F:.]+$/.test(address)) return "not an address";
+  let canonical: string;
+  try {
+    canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  } catch {
+    return "not an IPv6 address";
+  }
+  if (canonical === "::") return "an unspecified address listens on every interface";
+  if (/^ff/i.test(canonical)) return "a multicast address";
+  // IPv4-mapped (::ffff:a.b.c.d, written by URL as ::ffff:xxxx:xxxx): the IPv4 address's rules.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(canonical);
+  if (mapped !== null) {
+    const hi = Number.parseInt(mapped[1] as string, 16);
+    const lo = Number.parseInt(mapped[2] as string, 16);
+    return v4Problem([hi >> 8, hi & 255, lo >> 8, lo & 255]);
+  }
+  return null;
+}
+
+/**
+ * `--listen <address>[:<port>]` read: an IPv4 or IPv6 address (in brackets with a port) that
+ * listenProblem takes, and a port from 0 (the system picks one, 5.11) to 65535.
+ */
 export function parseListen(value: string): { address: string; port: number } | null {
   let address = value;
   let port = DEFAULT_PORT;
@@ -82,8 +132,6 @@ export function parseListen(value: string): { address: string; port: number } | 
     address = a;
     port = Number(p);
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const v4 = octets(address) !== null;
-  const v6 = !v4 && address.includes(":") && /^[0-9a-fA-F:.]+$/.test(address);
-  return v4 || v6 ? { address, port } : null;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) return null;
+  return listenProblem(address) === null ? { address, port } : null;
 }
