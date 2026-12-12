@@ -647,7 +647,7 @@ flowchart LR
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
-| 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
+| 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
 | 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
@@ -1333,7 +1333,7 @@ flowchart LR
   - `salt` 16 字节、`nonce` 12 字节，`ciphertext` 是密文后接 16 字节的认证标签，三者都是无填充的 base64url。
   - 附加认证数据（AAD）是 `{version, public_jwk, kdf}` 按 RFC 8785（JCS）规范化后的字节：单独换掉 `public_jwk`、改小 `kdf` 的参数，都会解密失败。
   - 解开之后，由私钥算出公钥，核对它等于 `public_jwk`，不等就当作文件坏了。
-  - 口令怎么给：在交互终端里问（设口令时问两次、核对一致）；不在交互终端里时，只从 `--passphrase-file <文件>` 读，文件只有属主能读写、按 4.2 打开，去掉末尾的一个换行（`\n`，它前面紧挨着的一个 `\r` 一并去掉）。去掉之后为空、还含 `\r` 或 `\n`、以 BOM（U+FEFF）开头、或者不是合法的 UTF-8 时，拒绝。不接受命令行参数和环境变量（会留在 shell 的历史和进程列表里），也不接受标准输入（管道里的口令可能被别的进程看到或误用）。`hub start`、`device join`、`device passphrase`、`device confirm-key reset`、`confirm`、`device approve` 都照这一条。只有属主能读写，按 4.2 打开，写到临时文件再改名。读它、问口令、解开私钥、签名的是命令行和 `batolin ui` 的进程，本机进程不读它。数据目录里的文件会话也能改，护栏（8.1 前提 1）：会话换不了中枢登记的公钥，但能把这个文件删掉或换掉，让这台设备确认不了。
+  - 口令怎么给：在交互终端里问（设口令时问两次、核对一致）；不在交互终端里时，只从 `--passphrase-file <文件>` 读，文件只有属主能读写、按 4.2 打开，去掉末尾的一个换行（`\n`，它前面紧挨着的一个 `\r` 一并去掉）。去掉之后为空、还含 `\r` 或 `\n`、以 BOM（U+FEFF）开头、或者不是合法的 UTF-8 时，拒绝。不接受命令行参数和环境变量（会留在 shell 的历史和进程列表里），也不接受标准输入（管道里的口令可能被别的进程看到或误用）。`hub start`、`hub accept`、`device join`、`device passphrase`、`device confirm-key reset`、`confirm` 都照这一条；`device approve` 只在交互终端里用（4.13），不读口令文件。只有属主能读写，按 4.2 打开，写到临时文件再改名。读它、问口令、解开私钥、签名的是命令行和 `batolin ui` 的进程，本机进程不读它。数据目录里的文件会话也能改，护栏（8.1 前提 1）：会话换不了中枢登记的公钥，但能把这个文件删掉或换掉，让这台设备确认不了。
 
 **云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …, "mode": …, "fingerprint": …}`；`mode` 是 `cloud`（公网）或 `lan`（局域网中枢，5.11），不写时是 `cloud`；`fingerprint`、`certificate`、`network_id`、`epoch` 只在 `lan` 时有：钉住的中枢证书指纹（证书 DER 的 SHA-256，写成无填充的 base64url，43 个字符，同 5.10 设备标识的写法）、这张证书本身（DER 的 base64url，无填充，同 `hub.moved` 里的写法），网络标识（无填充的 base64url，22 个字符，5.11）、纪元号，移交和恢复时经签名换成新的（5.11）。设备连中枢分两种情形：
   - 已经钉住的连接：把 `certificate` 作为唯一可信的根交给 TLS（中枢的证书是自签的，`CA:FALSE` 的自签叶子证书可以直接当信任锚），再核对出示的证书 DER 的 SHA-256 等于 `fingerprint`，不核对主机名。不能只靠「握手之后核对指纹」的回调：TLS 先校验证书链，链没过时回调不会被调用。
@@ -2067,13 +2067,13 @@ sequenceDiagram
 | `hub.transfer.commit` | `proposal_id`、`digest` | `{moved}`。旧中枢只在三条都满足时接受：这条连接认定的设备是这份提案的目标；旧中枢仍处在这份提案的「移交中」；`digest` 等于这次流发出的。接受时持久化「已移交」和签好的 `hub.moved`，再在回复里给出它。已经解冻、或者不是目标发来的，回 `transfer_failed`，绝不签出 `hub.moved`；`digest` 不符回 `bad_request`。已经是「已移交」的旧中枢再收到同一份提案的目标发来的 `commit`，原样回同一条 `hub.moved`，不重新签 |
 
 - `proposal.submit` 在局域网里回的 `confirm_url` 为 `null`；命令行改为提示 `batolin confirm <proposal_id>`。
-- 命令行：`batolin device approve <用户码>` 是 `join.claim`，接着显示提案、比对核对码、问口令、`proposal.challenge` 加 `proposal.confirm`；`--list`、`--reject <序号>` 是 `join.list`、`join.reject`。`batolin confirm [<proposal_id>]` 不带 `proposal_id` 时先 `proposal.list` 让人选；`--reject` 是 `proposal.challenge` 加 `proposal.reject`，同样要口令。它们都只有操作者能用（4.13）。
+- 命令行：`batolin device approve <用户码>` 是 `join.claim`，接着显示提案、比对核对码、问口令、`proposal.challenge` 加 `proposal.confirm`。它只在交互终端里用，不在交互终端里是用法错误（退出码 `2`），也没有 `--check-code` 这类非交互的参数：比对核对码的价值在于人亲眼看两块屏幕，非交互的参数会被脚本从新设备的输出里直接抄过来，比对就成了摆设；`--list`、`--reject <序号>` 是 `join.list`、`join.reject`。`batolin confirm [<proposal_id>]` 不带 `proposal_id` 时先 `proposal.list` 让人选；`--reject` 是 `proposal.challenge` 加 `proposal.reject`，同样要口令。它们都只有操作者能用（4.13）。
 
 **移交时交出状态**
 
 - `hub.handover` 两边都确认的那一刻，旧中枢进入「移交中」：
   - 拒绝新的 `hub.handover`（回 `hub_moving`）；同一时刻只有一次移交。
-  - 冻结：此后一切会改状态的操作都回 `hub_moving`（`hub.transfer`、`hub.transfer.commit` 除外，它们有自己的条件，见下）：新的提案和确认，`device.withdraw`、`join.*`、名字和订阅的变化、`msg.send`（设备留着待发出、稍后重发，5.10）、`msg.ack`、`msg.reject`；中继不再下发 `msg.deliver`。已经下发、还没确认的消息，连同队列位置原样交给新中枢；设备在新中枢上的 `hello` 带同样的位置，重复下发的按 4.6 去重。还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）。
+  - 冻结：此后一切会改状态的操作都回 `hub_moving`（`hub.transfer`、`hub.transfer.commit` 除外，它们有自己的条件，见下）：新的提案和确认，`device.withdraw`、`join.*`、名字和订阅的变化、`msg.send`（设备留着待发出、稍后重发，5.10）、`msg.ack`、`msg.reject`；中继不再下发 `msg.deliver`。已经下发、还没确认的消息原样交给新中枢（消息 `id` 和序号不变）。新中枢是新的中继，队列代号是新的（5.10「中继队列」），设备在新中枢上的 `hello` 带的旧位置作废、从头对齐，这些消息再下发一次，设备按消息 `id` 去重（4.6），所以不丢也不重。还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）。
   - 从这一刻起算 10 分钟（初值），到时还没有被接受的 `hub.transfer.commit`，旧中枢解冻，`hub.handover` 以 `failed` 结束（`reason` 为 `transfer_failed`）。
   - 「移交中」（是哪份提案、目标是哪台设备、开始的时刻、目标给的 `address`、`fingerprint`、`certificate`、这次流发出的 `digest`）持久化；旧中枢在移交中重启，起来后照样冻结、照原来的开始时刻计时。
   - 接受 `hub.transfer.commit` 和到时解冻互斥（在同一个事务里判断、或者持同一把锁），两者只有一个生效。

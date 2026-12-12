@@ -32,10 +32,11 @@ import {
 import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { confirmPage } from "../confirm-page.ts";
+import { decide, pendingContent } from "../confirming.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
-import { decideOnHub } from "./confirm.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -524,22 +525,35 @@ export const hubAccept: Command = {
         ctx.emit({ proposals: [] }, () => "no hand-over of the hub to this device to accept");
         return EXIT.error;
       }
-      const decided = await decideOnHub(ctx, {
-        home,
-        networkId: cloud.file.network_id,
-        control,
-        id,
-        kind: "confirm",
-        passphraseFile:
-          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
-        expect: (content) =>
-          content["kind"] !== "hub.handover"
-            ? "not a hand-over of the hub"
-            : (content["params"] as { device?: unknown } | undefined)?.device !== me
-              ? "a hand-over to another device than this one"
-              : null,
-      });
-      if (decided === null) return EXIT.ok;
+      const content = await pendingContent(control, id, "confirm");
+      // Only a hand-over of the hub to this very device is confirmed here; anything else is
+      // refused before the passphrase is asked, and nothing is sent.
+      const refused =
+        content["kind"] !== "hub.handover"
+          ? "not a hand-over of the hub"
+          : (content["params"] as { device?: unknown } | undefined)?.device !== me
+            ? "a hand-over to another device than this one"
+            : null;
+      if (refused !== null) {
+        throw new RequestError({ code: "not_allowed", message: `${refused}: nothing sent` });
+      }
+      // Shown before the passphrase: what is typed for is what is on the screen.
+      ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+      const decided = await decide(
+        ctx,
+        { home, networkId: cloud.file.network_id, control },
+        {
+          id,
+          content,
+          kind: "confirm",
+          passphraseFile:
+            typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
+        },
+      );
+      if (decided === null) {
+        ctx.stderr.write("batolin: nothing sent\n");
+        return EXIT.ok;
+      }
       if (decided["state"] !== "confirmed") {
         ctx.emit(
           decided,

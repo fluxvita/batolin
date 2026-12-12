@@ -1,0 +1,401 @@
+import assert from "node:assert/strict";
+import type { KeyObject } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { type CommandContext, EXIT } from "../src/cli/command.ts";
+import { deviceJoinCommand, lanPendingText } from "../src/cli/commands/device-join.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import { readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { LanJoinError } from "../src/cloud/lan-join.ts";
+import {
+  CONFIRM_KEY_FILE,
+  createConfirmKey,
+  readConfirmKey,
+  signConfirmation,
+} from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
+import { type Channel, hashOf, NETWORK, result, rig } from "./hub/lan-rig.ts";
+
+// `batolin device join --lan` (4.13, 5.11 "设备加入", #182): the confirm key prepared, the join
+// with a committed check code, approved on a member's device, cloud.json written and the local
+// process connected. The hub runs in this process in a temporary directory; the joining device
+// is a sandbox with a temporary BATOLIN_HOME and its own local process.
+
+const PASS = "correct horse battery staple";
+
+/** The command, its standard output given to `onLine` line by line as it comes. */
+async function cli(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  onLine?: (line: string) => void,
+  signal?: AbortSignal,
+) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let partial = "";
+  stdout.on("data", (d: Buffer) => {
+    out.push(d.toString());
+    partial += d.toString();
+    for (let i = partial.indexOf("\n"); i >= 0; i = partial.indexOf("\n")) {
+      onLine?.(partial.slice(0, i));
+      partial = partial.slice(i + 1);
+    }
+  });
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = await main(
+    argv,
+    { env, stdin: Readable.from([]), stdout, stderr, ...(signal === undefined ? {} : { signal }) },
+    COMMANDS,
+  );
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/** The admin claims `userCode` and confirms the approval with their confirm key. */
+async function approve(r: Awaited<ReturnType<typeof rig>>, ch: Channel, userCode: string) {
+  const { proposal_id: id } = result(await ch.ask("join.claim", { user_code: userCode })) as {
+    proposal_id: string;
+  };
+  const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+  const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+    nonce: string;
+  };
+  const signature = signConfirmation(
+    r.members.admin.key as KeyObject,
+    "confirm",
+    NETWORK,
+    hashOf(shown["content"]),
+    nonce,
+  );
+  return result(await ch.ask("proposal.confirm", { proposal_id: id, nonce, signature }));
+}
+
+/** A directory of the test's own, removed after it. */
+function tempDir(t: TestContext): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-pass-")));
+  chmodSync(dir, 0o700);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** The joining device: a sandbox, its passphrase file, its env. */
+function joiner(t: TestContext) {
+  const sb = new Sandbox(t);
+  const passFile = join(tempDir(t), "pass");
+  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  return { sb, passFile, env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" } };
+}
+
+describe("batolin device join --lan (4.13, 5.11)", () => {
+  // Fails if the command does not make the confirm key, join with a committed check code, take
+  // the approval given on a member's device for --account's account, write cloud.json pinned to
+  // the hub's certificate and wait until its local process is connected.
+  it("approved on a member's device: cloud.json written, connected", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const local = inProcessWithStore(t, j.sb, (store) => ({
+      ...localParts(j.sb.paths, store, () => {}),
+      snapshots: new ProcessSnapshots({
+        read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+      }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(j.sb.home));
+    const port = new URL(r.origin).port;
+    const approvals: Promise<unknown>[] = [];
+    const done = await cli(
+      [
+        "device",
+        "join",
+        "--lan",
+        `127.0.0.1:${port}`,
+        "--account",
+        "lan:julian",
+        "--name",
+        "laptop",
+        "--passphrase-file",
+        j.passFile,
+        "--timeout",
+        "20",
+        "--json",
+      ],
+      j.env,
+      (line) => {
+        const f = JSON.parse(line) as Record<string, unknown>;
+        if (f["state"] === "pending") approvals.push(approve(r, admin, f["user_code"] as string));
+      },
+    );
+    assert.equal(done.code, EXIT.ok, done.stderr + done.stdout);
+    const [pending, connected] = done.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.equal(pending.state, "pending");
+    assert.equal(pending.verification_uri, null);
+    assert.match(pending.check_code, /^[0-9A-Z]{5}-[0-9A-Z]{5}$/);
+    assert.equal(connected.state, "connected");
+    assert.deepEqual(await Promise.all(approvals), [{ state: "confirmed" }]);
+    const state = readCloudFile(j.sb.home);
+    assert.ok(state.kind === "present");
+    assert.equal(state.file.mode, "lan");
+    assert.equal(state.file.fingerprint, r.fingerprint);
+    assert.ok(existsSync(join(j.sb.home, CONFIRM_KEY_FILE)));
+  });
+
+  // Fails if the command line takes what 4.13 makes a usage error: a LAN hub's options without
+  // --lan, no address, --pair or --rejoin (not in this version), --account malformed, or no
+  // --account out of a terminal.
+  it("usage errors (exit 2)", async (t) => {
+    const j = joiner(t);
+    for (const args of [
+      ["device", "join", "https://cloud.example", "--account", "lan:julian"],
+      ["device", "join", "https://cloud.example", "--rejoin"],
+      ["device", "join", "--lan", "--account", "lan:julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--pair", "x", "--account", "lan:julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--account", "lan:julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--account", "julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--passphrase-file", j.passFile],
+      ["device", "join", "--lan", "https://127.0.0.1", "--account", "lan:julian"],
+    ]) {
+      const r = await cli(args, j.env);
+      assert.equal(r.code, EXIT.usage, `${args.join(" ")}: ${r.stderr}`);
+    }
+    assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)), "no confirm key made");
+  });
+
+  // Fails if a confirm key made for a join that ends before it is approved is left behind, or a
+  // confirm key that was there already is taken without its passphrase, or removed.
+  it("the confirm key: made and taken away again; one there unlocked, never removed", async (t) => {
+    const j = joiner(t);
+    // Nothing listens there: the join ends before any approval.
+    const nowhere = ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:julian"];
+    const made = await cli([...nowhere, "--passphrase-file", j.passFile], j.env);
+    assert.equal(made.code, EXIT.error, made.stderr);
+    assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)), "the one made here is gone");
+    createConfirmKey(j.sb.home, PASS);
+    const wrong = join(tempDir(t), "wrong");
+    writeFileSync(wrong, "not the passphrase at all\n", { mode: 0o600 });
+    const refused = await cli([...nowhere, "--passphrase-file", wrong], j.env);
+    assert.equal(refused.code, EXIT.error);
+    assert.match(refused.stderr, /nothing sent/);
+    const kept = await cli([...nowhere, "--passphrase-file", j.passFile], j.env);
+    assert.equal(kept.code, EXIT.error, "unreachable");
+    assert.ok(existsSync(join(j.sb.home, CONFIRM_KEY_FILE)), "the one there is kept");
+  });
+});
+
+/** The command's arguments for a join to the rig's hub. */
+const joinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string, account = "lan:julian") => [
+  "device",
+  "join",
+  "--lan",
+  `127.0.0.1:${new URL(r.origin).port}`,
+  "--account",
+  account,
+  "--name",
+  "laptop",
+  "--passphrase-file",
+  passFile,
+  "--json",
+];
+
+const keyOf = (home: string) => readConfirmKey(home)?.public_jwk.x ?? null;
+
+describe("batolin device join --lan: what stays and what goes (#187's review)", () => {
+  // Fails if a session can join a public cloud (4.13: the device commands are operators').
+  it("a session, to a public cloud: not_allowed", async (t) => {
+    const j = joiner(t);
+    const r = await cli(["device", "join", "https://cloud.example"], {
+      ...j.env,
+      CLAUDE_CODE_SESSION_ID: "s",
+    });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_allowed: .*for operators/);
+    assert.equal(readCloudFile(j.sb.home).kind, "absent");
+  });
+
+  // Fails if a session can join a LAN hub (it would know the confirm key's passphrase).
+  it("a session: not_allowed, nothing made", async (t) => {
+    const j = joiner(t);
+    const r = await cli(
+      [
+        "device",
+        "join",
+        "--lan",
+        "127.0.0.1",
+        "--account",
+        "lan:julian",
+        "--passphrase-file",
+        j.passFile,
+      ],
+      { ...j.env, CLAUDE_CODE_SESSION_ID: "s" },
+    );
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_allowed: .*for operators/);
+    assert.equal(keyOf(j.sb.home), null);
+  });
+
+  // Fails if a device joined already is asked a passphrase or given a key, or one joined to
+  // another hub goes further than saying so.
+  it("joined already: nothing asked; joined elsewhere: refused first", async (t) => {
+    const r = await rig(t);
+    const j = joiner(t);
+    const key = deviceKey(j.sb.home);
+    writeCloudFile(j.sb.home, {
+      origin: r.origin,
+      device_id: key.thumbprint,
+      device_name: "laptop",
+      ...LAN_PIN,
+      network_id: NETWORK,
+    });
+    const port = new URL(r.origin).port;
+    // No passphrase file: a passphrase asked out of a terminal would be a usage error.
+    const already = await cli(
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:julian", "--timeout", "1"],
+      j.env,
+    );
+    assert.notEqual(already.code, EXIT.usage, already.stderr);
+    assert.match(already.stderr, /joined .* already/);
+    assert.equal(keyOf(j.sb.home), null, "no key made");
+    const elsewhere = await cli(
+      ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:julian"],
+      j.env,
+    );
+    assert.equal(elsewhere.code, EXIT.error);
+    assert.match(elsewhere.stderr, /not_allowed: this device is registered to/);
+  });
+
+  // Fails if a key made here is left when the join is interrupted before approval, or one
+  // another join made meanwhile is taken away instead.
+  it("interrupted before approval: the key made here goes, another one stays", async (t) => {
+    const r = await rig(t);
+    const j = joiner(t);
+    const stop = new AbortController();
+    const gone = await cli(joinArgs(r, j.passFile), j.env, () => stop.abort(), stop.signal);
+    assert.notEqual(gone.code, EXIT.ok);
+    assert.equal(keyOf(j.sb.home), null, "the one made here is gone");
+    const again = new AbortController();
+    let theirs: string | null = null;
+    const kept = await cli(
+      joinArgs(r, j.passFile),
+      j.env,
+      () => {
+        // Another join replaced the key meanwhile: it is not this one's to take away.
+        unlinkSync(join(j.sb.home, CONFIRM_KEY_FILE));
+        createConfirmKey(j.sb.home, PASS);
+        theirs = keyOf(j.sb.home);
+        again.abort();
+      },
+      again.signal,
+    );
+    assert.notEqual(kept.code, EXIT.ok);
+    assert.ok(theirs !== null);
+    assert.equal(keyOf(j.sb.home), theirs, "the other join's key stays");
+  });
+
+  // Fails if the key made here is taken away once the device is approved (the hub has its public
+  // half): approved into another account (withdrawn), or cloud.json not writable after.
+  it("approved: the key made here stays, whatever fails after", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const other = await cli(joinArgs(r, j.passFile, "lan:maria"), j.env, (line) => {
+      const f = JSON.parse(line) as Record<string, unknown>;
+      if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+    });
+    assert.equal(other.code, EXIT.error);
+    // With --json the error is on standard output.
+    assert.match(other.stdout + other.stderr, /withdrew itself/);
+    assert.notEqual(keyOf(j.sb.home), null, "kept: registered on the hub");
+    const k = joiner(t);
+    const unwritable = await cli(joinArgs(r, k.passFile), k.env, (line) => {
+      const f = JSON.parse(line) as Record<string, unknown>;
+      if (f["state"] !== "pending") return;
+      // cloud.json cannot be written once approved: a directory where it goes.
+      mkdirSync(join(k.sb.home, "cloud.json"));
+      void approve(r, admin, f["user_code"] as string);
+    });
+    assert.equal(unwritable.code, EXIT.error, unwritable.stderr);
+    assert.notEqual(keyOf(k.sb.home), null, "kept: registered on the hub");
+  });
+});
+
+describe("batolin device join --lan interrupted once approved (5.11)", () => {
+  // Fails if Ctrl-C between the token and cloud.json leaves the device valid and unwritten (it
+  // must withdraw), or takes away its confirm key (the hub has its public half).
+  it("withdrawn; the key kept", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const stop = new AbortController();
+    const command = deviceJoinCommand({ onApproved: () => stop.abort() });
+    const ctx = {
+      env: j.env,
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: stop.signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => {
+        throw new Error("not reached");
+      },
+      emit: (f: Record<string, unknown>) => {
+        if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+      },
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const e = await command
+      .run(ctx, {
+        values: {
+          lan: true,
+          account: "lan:julian",
+          name: "laptop",
+          "passphrase-file": j.passFile,
+        } as never,
+        positionals: [`127.0.0.1:${new URL(r.origin).port}`],
+      })
+      .catch((x: LanJoinError) => x);
+    assert.ok(e instanceof Error, "refused");
+    assert.equal((e as LanJoinError).registered, true);
+    assert.equal((e as LanJoinError).withdrawn, true, (e as Error).message);
+    assert.notEqual(keyOf(j.sb.home), null, "the key kept");
+    assert.equal(readCloudFile(j.sb.home).kind, "absent");
+    const db = r.reopen();
+    const row = db.prepare("SELECT revoked_at FROM devices WHERE name = 'laptop'").get() as {
+      revoked_at: string | null;
+    };
+    assert.notEqual(row.revoked_at, null, "withdrawn on the hub");
+  });
+});
+
+describe("the pending text (4.13)", () => {
+  // Fails if the hub's text reaches the terminal with its control characters.
+  it("the user code and check code shown as data", () => {
+    const text = lanPendingText({
+      user_code: "\u001b[2JEVIL",
+      check_code: "\u2028X",
+      verification_uri: null,
+      verification_uri_complete: null,
+      expires_in: 300,
+    });
+    assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
+  });
+});

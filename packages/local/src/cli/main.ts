@@ -22,6 +22,8 @@ import {
 } from "./commands/collaborators.ts";
 import { confirm } from "./commands/confirm.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
+import { deviceApprove } from "./commands/device-approve.ts";
+import { deviceConfirmKeyReset } from "./commands/device-confirm-key-reset.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
@@ -123,6 +125,8 @@ export const COMMANDS: readonly Command[] = [
   reply,
   devicePassphrase,
   confirm,
+  deviceApprove,
+  deviceConfirmKeyReset,
 ];
 
 export interface Io {
