@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { stableIdOf } from "@fluxvita/batolin/src/hub/control/collaborators.ts";
 import { addNotice } from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import { WebSocket } from "ws";
@@ -132,7 +133,9 @@ test("in the cloud: refused without a token; with one, hello and the control cha
   await until(1);
   assert.equal(got[0]?.["ok"], true, JSON.stringify(got[0]));
   assert.equal(got[0]?.["device_id"], r.device.id);
-  assert.equal(got[0]?.["user"], r.user);
+  // The user as 5.10 names one, its stable identifier, never the internal id.
+  assert.equal(got[0]?.["user"], stableIdOf(r.cloud.stores.control, r.user));
+  assert.notEqual(got[0]?.["user"], r.user);
   ws.send(JSON.stringify({ id: "1", op: "sync.pull" }));
   await until(2);
   assert.deepEqual(got[1], { id: "1", ok: true, result: { snapshots: [] } });

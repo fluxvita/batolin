@@ -1263,6 +1263,11 @@ export class ControlPlane implements ControlView {
 
   // ---- helpers ----
 
+  /** A user's stable identifier (`<provider>:<account>`, user_ids), or null: hello's `user`. */
+  stableUser(user: string): string | null {
+    return stableIdOf(this.db, user);
+  }
+
   /** The lines the device takes part in. */
   linesOf(device: string): string[] {
     return (

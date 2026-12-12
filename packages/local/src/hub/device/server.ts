@@ -39,6 +39,11 @@ export const SEND_BUFFER_LIMIT = 16 * 1024 * 1024;
 export interface DeviceControl {
   /** The lines the device takes part in (the `hello` reply). */
   linesOf(device: string): string[];
+  /**
+   * The user's stable identifier (`<provider>:<account>`, 5.10 the `hello` reply's `user`), or
+   * null: then the reply has no `user`. The connection keeps the internal id for itself.
+   */
+  stableUser?(user: string): string | null;
   /** The device's last connection is gone past the grace period (5.5). */
   deviceLost(device: string): void;
   /** A device was revoked: every connection of it ends (5.10). */
@@ -559,12 +564,14 @@ export class DeviceServer {
       this.log(`${c.device}: a newer connection replaced the older`);
       this.end(older, "replaced", "a newer connection of this device took over");
     }
+    // The user as 5.10 names one: its stable identifier, never the internal id.
+    const stable = this.o.control.stableUser?.(c.user) ?? null;
     this.send(c, {
       id: null,
       ok: true,
       v: PROTOCOL_VERSION,
       device_id: c.device,
-      user: c.user,
+      ...(stable === null ? {} : { user: stable }),
       server_time: this.now(),
       limits: { ...LIMITS, inflight_sends: INFLIGHT_SENDS },
       lines,
