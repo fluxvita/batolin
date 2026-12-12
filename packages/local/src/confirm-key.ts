@@ -18,7 +18,6 @@
 import {
   createCipheriv,
   createDecipheriv,
-  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -27,10 +26,26 @@ import {
   scryptSync,
   sign,
 } from "node:crypto";
-import { linkSync, unlinkSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { canonicalJson } from "./cloud/canonical.ts";
-import { createOwnFile, readOwnFile, replaceOwnFile, UnsafeFileError } from "./files.ts";
+import {
+  openOwnFile,
+  readOwnFile,
+  replaceOwnFile,
+  sweepReplaceTemps,
+  syncDirectory,
+  tempName,
+} from "./files.ts";
+import { b64url } from "./hub/jws.ts";
 
 export const CONFIRM_KEY_FILE = "confirm-key.json";
 
@@ -157,22 +172,38 @@ export function createConfirmKey(home: string, passphrase: string): PublicJwk {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const text = sealed(privateKey, passphrase);
   const path = join(home, CONFIRM_KEY_FILE);
-  const temp = join(
-    home,
-    `.${CONFIRM_KEY_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
-  );
+  // A write cut short before (it holds an encrypted private key) is taken away first.
+  sweepReplaceTemps(home, CONFIRM_KEY_FILE);
+  const temp = join(home, tempName(CONFIRM_KEY_FILE));
   try {
-    if (!createOwnFile(temp, text)) throw new UnsafeFileError(`${temp} is there already`);
+    // Written whole and flushed, linked into place, then the directory flushed: a power cut
+    // leaves either no file or the whole one, never an empty one that could not be made again.
+    const fd = openOwnFile(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     try {
       linkSync(temp, path);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+        let link = false;
+        try {
+          link = lstatSync(path).isSymbolicLink();
+        } catch {
+          // Gone meanwhile.
+        }
         throw new ConfirmKeyError(
-          "this device has a confirm key already: only a reset replaces it (batolin device confirm-key reset)",
+          link
+            ? `${path} is a symbolic link: batolin does not write through it; remove it if it is not meant to be there`
+            : "this device has a confirm key already: only a reset replaces it (batolin device confirm-key reset)",
         );
       }
       throw e;
     }
+    syncDirectory(home);
   } finally {
     try {
       unlinkSync(temp);
@@ -289,6 +320,9 @@ export function unlockConfirmKey(file: ConfirmKeyFile, passphrase: string): KeyO
   return privateKey;
 }
 
+/** Run in tests between sealing the key again and checking the file is as it was read. */
+export const changePassphraseForTests: { beforeCheck?: () => void } = {};
+
 /**
  * `batolin device passphrase`: the key unlocked with `old` and sealed again under `next`
  * (fresh salt and nonce; the key itself, and so its public key, unchanged). The file is
@@ -303,6 +337,7 @@ export function changePassphrase(home: string, old: string, next: string): void 
   const file = parseConfirmKey(before);
   if (file === null) throw new ConfirmKeyError(`${path} is not a confirm key file batolin can use`);
   const text = sealed(unlockConfirmKey(file, old), next);
+  changePassphraseForTests.beforeCheck?.();
   if (readOwnFile(path) !== before) {
     throw new ConfirmKeyError("the confirm key file changed meanwhile: nothing was written");
   }
@@ -317,25 +352,35 @@ const DOMAIN: Record<ConfirmKind, string> = {
   reject: "batolin-lan-reject-v1",
 };
 
+/** A network id (5.10): 22 base64url characters, 16 bytes. */
+const NETWORK_ID = /^[A-Za-z0-9_-]{22}$/;
+
 /**
- * The digest a confirmation or rejection signs (5.11): SHA-256 of the domain, 0x00, the
- * network id, the proposal content's SHA-256 (32 bytes, computed by the caller over the content
- * as the hub gave it, JCS) and the nonce (as the hub gave it).
+ * What a confirmation or rejection signs (5.11): the domain's UTF-8, 0x00, the network id's 16
+ * bytes, the proposal content's SHA-256 (32 bytes, computed by the caller over the content as
+ * the hub gave it, JCS) and the nonce's bytes. ES256 hashes it once itself (as hub.moved). The
+ * network id and the nonce are decoded strictly: one spelling of each.
  */
-export function confirmationDigest(
+export function confirmationPreimage(
   kind: ConfirmKind,
   networkId: string,
   contentHash: Buffer,
   nonce: string,
 ): Buffer {
-  if (contentHash.length !== 32) throw new Error("the content's hash is 32 bytes");
-  return createHash("sha256")
-    .update(DOMAIN[kind], "utf8")
-    .update(Buffer.from([0]))
-    .update(networkId, "utf8")
-    .update(contentHash)
-    .update(Buffer.from(nonce, "base64url"))
-    .digest();
+  if (contentHash.length !== 32) throw new ConfirmKeyError("the content's hash is 32 bytes");
+  if (!NETWORK_ID.test(networkId))
+    throw new ConfirmKeyError("a network id is 22 base64url characters");
+  let id: Buffer;
+  let n: Buffer;
+  try {
+    id = b64url(networkId);
+    n = b64url(nonce);
+  } catch (e) {
+    throw new ConfirmKeyError(`not base64url: ${(e as Error).message}`);
+  }
+  if (id.length !== 16) throw new ConfirmKeyError("a network id is 16 bytes");
+  if (n.length === 0) throw new ConfirmKeyError("the nonce is empty");
+  return Buffer.concat([Buffer.from(DOMAIN[kind], "utf8"), Buffer.from([0]), id, contentHash, n]);
 }
 
 /** The ES256 signature (r‖s, 64 bytes, base64url) of a confirmation or rejection. */
@@ -346,8 +391,8 @@ export function signConfirmation(
   contentHash: Buffer,
   nonce: string,
 ): string {
-  const digest = confirmationDigest(kind, networkId, contentHash, nonce);
-  return sign("sha256", digest, { key: privateKey, dsaEncoding: "ieee-p1363" }).toString(
+  const preimage = confirmationPreimage(kind, networkId, contentHash, nonce);
+  return sign("sha256", preimage, { key: privateKey, dsaEncoding: "ieee-p1363" }).toString(
     "base64url",
   );
 }

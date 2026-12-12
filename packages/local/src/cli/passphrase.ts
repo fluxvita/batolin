@@ -17,7 +17,11 @@ import { readSecret, type Terminal } from "./picker.ts";
 /** A passphrase file larger than this is not one. */
 const FILE_MAX_BYTES = 8192;
 
-/** The first line of a passphrase file, its line end taken off. */
+/**
+ * A passphrase file's contents, one line end at its end taken off (LF, or CR LF). What is left
+ * must be the passphrase alone: not empty, no other line break, no byte order mark, valid UTF-8;
+ * anything else is a usage error rather than a passphrase quietly not the one meant.
+ */
 export function passphraseFromFile(path: string): string {
   const full = resolve(path);
   let fd: number;
@@ -36,9 +40,26 @@ export function passphraseFromFile(path: string): string {
     if (st.size > FILE_MAX_BYTES) {
       throw new UsageError(`the passphrase file ${full} is too large to be one`);
     }
-    const text = readFileSync(fd, "utf8");
-    const line = text.split("\n")[0] ?? "";
-    return line.endsWith("\r") ? line.slice(0, -1) : line;
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
+    } catch {
+      throw new UsageError(`the passphrase file ${full} is not UTF-8 text`);
+    }
+    if (text.endsWith("\r\n")) text = text.slice(0, -2);
+    else if (text.endsWith("\n")) text = text.slice(0, -1);
+    if (text === "") throw new UsageError(`the passphrase file ${full} is empty`);
+    if (/[\r\n]/.test(text)) {
+      throw new UsageError(
+        `the passphrase file ${full} has more than one line: it holds the passphrase alone`,
+      );
+    }
+    if (text.startsWith("\uFEFF")) {
+      throw new UsageError(
+        `the passphrase file ${full} starts with a byte order mark: save it without one`,
+      );
+    }
+    return text;
   } finally {
     closeSync(fd);
   }

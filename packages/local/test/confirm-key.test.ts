@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { verify } from "node:crypto";
+import { createCipheriv, createDecipheriv, scryptSync, verify } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -20,7 +20,8 @@ import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
   changePassphrase,
-  confirmationDigest,
+  changePassphraseForTests,
+  confirmationPreimage,
   createConfirmKey,
   deriveKey,
   parseConfirmKey,
@@ -174,27 +175,161 @@ describe("the confirm key file (4.15)", () => {
     assert.throws(() => changePassphrase(h, OTHER, "short"), /at least 12/);
   });
 
-  // Fails if the signature does not verify over 5.11's digest with the public key, or a
-  // confirmation's signature passes as a rejection's.
-  it("signatures over 5.11's digest; confirm and reject apart", (t) => {
+  // Fails if the preimage is not 5.11's bytes (the domain, 0x00, the network id's 16 bytes, the
+  // content's 32-byte hash, the nonce's bytes), or ES256 is not over it once: the vector below is
+  // built here byte by byte and the signature checked against it with node:crypto alone. Also
+  // if a confirmation's signature passes as a rejection's, or an id or nonce not strictly
+  // base64url is taken.
+  it("signatures over 5.11's preimage, signed once; confirm and reject apart", (t) => {
     const h = home(t);
     createConfirmKey(h, PASS);
     const f = readConfirmKey(h);
     assert.ok(f);
     const key = unlockConfirmKey(f, PASS);
+    const id = Buffer.alloc(16, 5);
+    const networkId = id.toString("base64url");
     const hash = Buffer.alloc(32, 7);
-    const nonce = Buffer.alloc(32, 9).toString("base64url");
-    const sig = Buffer.from(signConfirmation(key, "confirm", "net-1", hash, nonce), "base64url");
+    const nonceBytes = Buffer.alloc(32, 9);
+    const nonce = nonceBytes.toString("base64url");
+    // The fixed vector: "batolin-lan-confirm-v1", 00, 16 × 05, 32 × 07, 32 × 09.
+    const vector = Buffer.from(
+      `${Buffer.from("batolin-lan-confirm-v1", "utf8").toString("hex")}00${"05".repeat(16)}${"07".repeat(32)}${"09".repeat(32)}`,
+      "hex",
+    );
+    assert.equal(vector.length, 22 + 1 + 16 + 32 + 32);
+    assert.deepEqual(confirmationPreimage("confirm", networkId, hash, nonce), vector);
+    const sig = Buffer.from(signConfirmation(key, "confirm", networkId, hash, nonce), "base64url");
     assert.equal(sig.length, 64);
-    const ok = (kind: "confirm" | "reject") =>
-      verify(
-        "sha256",
-        confirmationDigest(kind, "net-1", hash, nonce),
-        { key: publicKeyOf(f.public_jwk), dsaEncoding: "ieee-p1363" },
-        sig,
+    const pub = { key: publicKeyOf(f.public_jwk), dsaEncoding: "ieee-p1363" as const };
+    assert.equal(verify("sha256", vector, pub, sig), true, "ES256 over the preimage itself");
+    const rejectVector = Buffer.concat([
+      Buffer.from("batolin-lan-reject-v1", "utf8"),
+      Buffer.from([0]),
+      id,
+      hash,
+      nonceBytes,
+    ]);
+    assert.equal(verify("sha256", rejectVector, pub, sig), false, "not a rejection's");
+    const rejected = signConfirmation(key, "reject", networkId, hash, nonce);
+    assert.equal(verify("sha256", rejectVector, pub, Buffer.from(rejected, "base64url")), true);
+    for (const [bad, n] of [
+      ["net-1", nonce],
+      [`${networkId}A`, nonce],
+      [networkId.replace(/.$/, "B"), nonce],
+      [networkId, "a+b="],
+      [networkId, `${nonce.slice(0, -1)}B`],
+    ] as const) {
+      assert.throws(
+        () => confirmationPreimage("confirm", bad, hash, n),
+        ConfirmKeyError,
+        `${bad} ${n}`,
       );
-    assert.equal(ok("confirm"), true);
-    assert.equal(ok("reject"), false);
+    }
+  });
+
+  // Fails if the file is not sealed with 4.15's AAD (the JCS text of version, public_jwk and
+  // kdf): it is opened here independently, with node:crypto and that AAD, and without it fails.
+  it("sealed with 4.15's AAD: opened independently", (t) => {
+    const h = home(t);
+    createConfirmKey(h, PASS);
+    const f = fileOf(h);
+    const key = scryptSync(
+      Buffer.from(PASS.normalize("NFC"), "utf8"),
+      Buffer.from(f.kdf.salt, "base64url"),
+      32,
+      {
+        N: f.kdf.N,
+        r: f.kdf.r,
+        p: f.kdf.p,
+        maxmem: 256 * 1024 * 1024,
+      },
+    );
+    const data = Buffer.from(f.ciphertext, "base64url");
+    const open = (aad: Buffer | null) => {
+      const d = createDecipheriv("aes-256-gcm", key, Buffer.from(f.nonce, "base64url"));
+      if (aad !== null) d.setAAD(aad);
+      d.setAuthTag(data.subarray(data.length - 16));
+      return Buffer.concat([d.update(data.subarray(0, data.length - 16)), d.final()]);
+    };
+    const jwk = f.public_jwk;
+    const kdf = f.kdf;
+    // RFC 8785 for these members: keys sorted, no whitespace, written out here by hand.
+    const jcs =
+      `{"kdf":{"N":${kdf.N},"name":"scrypt","p":${kdf.p},"r":${kdf.r},"salt":"${kdf.salt}"},` +
+      `"public_jwk":{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"},"version":1}`;
+    const plain = JSON.parse(open(Buffer.from(jcs, "utf8")).toString("utf8"));
+    assert.equal(plain.d.length > 0, true);
+    assert.throws(() => open(null), "without the AAD it does not open");
+  });
+
+  // Fails if a key that does not match the file's public key is taken: a file sealed (AAD
+  // and all) around another key's public half, which only the check of the key unlocked refuses.
+  it("the key unlocked must be the file's public key's", (t) => {
+    const h = home(t);
+    createConfirmKey(h, PASS);
+    const mine = readConfirmKey(h);
+    assert.ok(mine);
+    const privateJwk = unlockConfirmKey(mine, PASS).export({ format: "jwk" });
+    const other = home(t);
+    createConfirmKey(other, PASS);
+    const head = { version: 1, public_jwk: fileOf(other).public_jwk, kdf: mine.kdf };
+    const aad =
+      `{"kdf":{"N":${head.kdf.N},"name":"scrypt","p":${head.kdf.p},"r":${head.kdf.r},"salt":"${head.kdf.salt}"},` +
+      `"public_jwk":{"crv":"P-256","kty":"EC","x":"${head.public_jwk.x}","y":"${head.public_jwk.y}"},"version":1}`;
+    const key = scryptSync(Buffer.from(PASS, "utf8"), Buffer.from(head.kdf.salt, "base64url"), 32, {
+      N: head.kdf.N,
+      r: head.kdf.r,
+      p: head.kdf.p,
+      maxmem: 256 * 1024 * 1024,
+    });
+    const nonce = Buffer.alloc(12, 3);
+    const c = createCipheriv("aes-256-gcm", key, nonce);
+    c.setAAD(Buffer.from(aad, "utf8"));
+    const ct = Buffer.concat([
+      c.update(Buffer.from(JSON.stringify(privateJwk), "utf8")),
+      c.final(),
+      c.getAuthTag(),
+    ]);
+    write(h, { ...head, nonce: nonce.toString("base64url"), ciphertext: ct.toString("base64url") });
+    const f = readConfirmKey(h);
+    assert.ok(f);
+    assert.throws(
+      () => unlockConfirmKey(f, PASS),
+      /not this device's, or the confirm key file was changed/,
+    );
+  });
+
+  // Fails if a passphrase change writes over a file changed while it ran.
+  it("a passphrase change: not over a file changed meanwhile", (t) => {
+    const h = home(t);
+    createConfirmKey(h, PASS);
+    const other = home(t);
+    createConfirmKey(other, PASS);
+    const replaced = readFileSync(join(other, CONFIRM_KEY_FILE), "utf8");
+    changePassphraseForTests.beforeCheck = () =>
+      writeFileSync(join(h, CONFIRM_KEY_FILE), replaced, { mode: 0o600 });
+    t.after(() => {
+      delete changePassphraseForTests.beforeCheck;
+    });
+    assert.throws(() => changePassphrase(h, PASS, OTHER), /changed meanwhile/);
+    assert.equal(readFileSync(join(h, CONFIRM_KEY_FILE), "utf8"), replaced);
+  });
+
+  // Fails if a dangling link in the file's place is reported as a key already there, or a
+  // temporary file left by a write cut short (an encrypted private key) is never removed.
+  it("a link in its place said as one; a leftover temporary file swept", (t) => {
+    const h = home(t);
+    symlinkSync(join(h, "nowhere"), join(h, CONFIRM_KEY_FILE));
+    assert.throws(() => createConfirmKey(h, PASS), /is a symbolic link/);
+    const clean = home(t);
+    const left = join(clean, `.${CONFIRM_KEY_FILE}.4242.0123456789ab.tmp`);
+    writeFileSync(left, "{}", { mode: 0o600 });
+    createConfirmKey(clean, PASS);
+    assert.equal(existsSync(left), false);
+    assert.deepEqual(
+      readdirSync(clean).filter((n) => n.endsWith(".tmp")),
+      [],
+    );
   });
 });
 
@@ -242,13 +377,36 @@ describe("asking for a passphrase (5.11)", () => {
     assert.deepEqual(y.modes, [true, false]);
   });
 
-  // Fails if a passphrase file others may read, a link, or one with no line is taken; or the
-  // first line is not read with its line end taken off.
-  it("from a file: owner only, not a link; its first line", (t) => {
+  // Fails if a passphrase file others may read or a link is taken; if one line end at the end
+  // (LF, CR LF) is not taken off; or if what is left is not the passphrase alone and is taken
+  // anyway: empty, another line (also a blank first one), a byte order mark, not UTF-8.
+  it("from a file: owner only, not a link; the passphrase alone", (t) => {
     const dir = new Sandbox(t).home;
     const path = join(dir, "pass.txt");
-    writeFileSync(path, `${PASS}\r\nsecond line\n`, { mode: 0o600 });
-    assert.equal(passphraseFromFile(path), PASS);
+    const put = (data: string | Buffer) => writeFileSync(path, data, { mode: 0o600 });
+    for (const [data, got] of [
+      [`${PASS}\n`, PASS],
+      [`${PASS}\r\n`, PASS],
+      [PASS, PASS],
+      [` ${PASS} \n`, ` ${PASS} `],
+    ] as const) {
+      put(data);
+      assert.equal(passphraseFromFile(path), got, JSON.stringify(data));
+    }
+    for (const [data, why] of [
+      ["", /is empty/],
+      ["\n", /is empty/],
+      [`${PASS}\nsecond line\n`, /more than one line/],
+      [`\n${PASS}\n`, /more than one line/],
+      [`${PASS}\n\n`, /more than one line/],
+      [`${PASS}\r`, /more than one line/],
+      [`\uFEFF${PASS}\n`, /byte order mark/],
+      [Buffer.from([0x70, 0x61, 0xff, 0x0a]), /not UTF-8/],
+    ] as const) {
+      put(data);
+      assert.throws(() => passphraseFromFile(path), why, JSON.stringify(String(data)));
+    }
+    put(`${PASS}\n`);
     chmodSync(path, 0o640);
     assert.throws(() => passphraseFromFile(path), /may be read by others/);
     chmodSync(path, 0o600);
@@ -306,6 +464,17 @@ describe("batolin device passphrase (4.13)", () => {
     });
     assert.equal(session.code, EXIT.error);
     assert.match(session.stderr, /not_allowed/);
+    // The current passphrase checked first: a wrong one fails before the new one is asked for.
+    const wrongFile = join(dir, "wrong");
+    writeFileSync(wrongFile, `${OTHER}\n`, { mode: 0o600 });
+    const wrong = await cli(["device", "passphrase", "--passphrase-file", wrongFile], env);
+    assert.equal(wrong.code, EXIT.error, wrong.stderr);
+    assert.match(wrong.stderr, /not this device's/);
+    // A new passphrase too short: a usage error, nothing changed.
+    const shortFile = join(dir, "short");
+    writeFileSync(shortFile, "short\n", { mode: 0o600 });
+    const tooShort = await cli([...args, "--new-passphrase-file", shortFile], env);
+    assert.equal(tooShort.code, EXIT.usage, tooShort.stderr);
     const r = await cli([...args, "--new-passphrase-file", newFile], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     const f = readConfirmKey(h);
@@ -315,17 +484,33 @@ describe("batolin device passphrase (4.13)", () => {
 });
 
 describe("the local process never reads the confirm key (4.14 cloud.control)", () => {
-  // Fails if any module of the local process imports the confirm key's module (the passphrase
-  // and the private key are the command line's alone).
-  it("no import of confirm-key.ts under src/local/", () => {
-    const root = join(import.meta.dirname, "..", "src", "local");
+  // Fails if anything the local process loads (every module under src/local/ and all they
+  // import, followed through relative imports) imports the confirm key's module: the passphrase
+  // and the private key are the command line's alone.
+  it("not in what src/local/ imports, all the way down", () => {
+    const src = join(import.meta.dirname, "..", "src");
     const walk = (dir: string): string[] =>
       readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-        e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+        e.isDirectory()
+          ? walk(join(dir, e.name))
+          : e.name.endsWith(".ts")
+            ? [join(dir, e.name)]
+            : [],
       );
-    const importers = walk(root).filter(
-      (f) => f.endsWith(".ts") && /confirm-key\.ts["']/.test(readFileSync(f, "utf8")),
-    );
-    assert.deepEqual(importers, []);
+    const seen = new Set<string>();
+    const todo = walk(join(src, "local"));
+    while (todo.length > 0) {
+      const file = todo.pop() as string;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const text = readFileSync(file, "utf8");
+      for (const m of text.matchAll(/(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+\.ts)["']/g)) {
+        todo.push(join(file, "..", m[1] as string));
+      }
+    }
+    assert.ok(seen.size > 50, "the walk found the local process's modules");
+    assert.ok(seen.has(join(src, "files.ts")), "and followed them out of src/local/");
+    assert.equal(seen.has(join(src, "confirm-key.ts")), false);
+    assert.equal(seen.has(join(src, "cli", "passphrase.ts")), false);
   });
 });

@@ -5,7 +5,13 @@
 // command's environment and process tree: it needs no local process, and never asks one.
 
 import { RequestError } from "../../client.ts";
-import { ConfirmKeyError, changePassphrase, readConfirmKey } from "../../confirm-key.ts";
+import {
+  ConfirmKeyError,
+  changePassphrase,
+  passphraseProblem,
+  readConfirmKey,
+  unlockConfirmKey,
+} from "../../confirm-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
@@ -38,19 +44,30 @@ export const devicePassphrase: Command = {
         });
       }
       const file = (v: unknown) => (typeof v === "string" ? v : undefined);
+      const given = (v: unknown) => file(v);
+      const nothing = () => {
+        ctx.stderr.write("batolin: nothing changed\n");
+        return EXIT.ok;
+      };
       const old = await askPassphrase(ctx, {
         prompt: "Current passphrase of this device's confirm key",
-        file: file(values["passphrase-file"]),
+        file: given(values["passphrase-file"]),
         option: "--passphrase-file",
       });
-      if (old === null) return EXIT.ok;
+      if (old === null) return nothing();
+      // The current one checked before a new one is asked for.
+      const current = readConfirmKey(home);
+      if (current === null) throw new ConfirmKeyError("this device has no confirm key");
+      unlockConfirmKey(current, old);
       const next = await askPassphrase(ctx, {
         prompt: "New passphrase",
         fresh: true,
-        file: file(values["new-passphrase-file"]),
+        file: given(values["new-passphrase-file"]),
         option: "--new-passphrase-file",
       });
-      if (next === null) return EXIT.ok;
+      if (next === null) return nothing();
+      const problem = passphraseProblem(next);
+      if (problem !== null) throw new UsageError(problem);
       changePassphrase(home, old, next);
     } catch (e) {
       if (e instanceof ConfirmKeyError) {
