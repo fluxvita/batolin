@@ -22,11 +22,10 @@ import {
   deliverable,
   limitsFor,
   mayPublishByRules,
-  openedFor,
   type Parties,
-  partyOf,
   type Rules,
-  route,
+  reachable,
+  routeAcrossUsers,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import { ControlError } from "../control/errors.ts";
@@ -351,17 +350,11 @@ export class Relay {
       }
       return to.name === publisher ? [] : [to];
     }
-    const byUser = new Map<string | null, typeof snap.subscriptions>();
-    for (const s of snap.subscriptions) {
-      if (s.seat === publisher || seatOf(s.seat) === undefined || !reaches(s.seat)) continue;
-      const user = partyOf(s.seat, parties);
-      byUser.set(user, [...(byUser.get(user) ?? []), s]);
-    }
-    const seats = new Set<string>();
-    for (const subs of byUser.values()) {
-      for (const name of route(snap.rules, env.subject, subs, null, parties)) seats.add(name);
-    }
-    return [...seats].map(seatOf).filter((n): n is NameRecord => n !== undefined);
+    // Only the seats registered now: a subscription of one released is not routed to.
+    const registered = snap.subscriptions.filter((s) => seatOf(s.seat) !== undefined);
+    return routeAcrossUsers(snap.rules, env.subject, registered, env.from.name, publisher, parties)
+      .map(seatOf)
+      .filter((n): n is NameRecord => n !== undefined);
   }
 
   /**
@@ -945,17 +938,6 @@ export class Relay {
       throw err;
     }
   }
-}
-
-/**
- * Whether a message from the name `from` may reach the seat `to` (6.2): both the same user's, or
- * an `open` entry from `from`'s user and name to `to`'s. The delivery mode's cap is the
- * recipient device's to apply.
- */
-function reachable(rules: Rules, parties: Parties, from: string, to: string): boolean {
-  const a = partyOf(from, parties);
-  const b = partyOf(to, parties);
-  return a === b || openedFor(rules, { user: a, name: from }, { user: b, name: to }) !== null;
 }
 
 /**

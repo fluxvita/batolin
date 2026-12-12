@@ -1225,6 +1225,62 @@ export function route(
 }
 
 /**
+ * The cap an `open` entry puts on a message from the name `from` to the seat `to` (6.2), whose
+ * users `parties` says: null when both are the same user's (`open` is not theirs to cap), else
+ * `openedFor`'s (the most intrusive `deliver` matching both ends), null too when nothing opens
+ * it. Whether it may go at all is `reachable`'s.
+ */
+export function openedCap(
+  rules: Rules,
+  parties: Parties,
+  from: string,
+  to: string,
+): DeliveryMode | null {
+  const a = partyOf(from, parties);
+  const b = partyOf(to, parties);
+  return a === b ? null : openedFor(rules, { user: a, name: from }, { user: b, name: to });
+}
+
+/**
+ * Whether a message from the name `from` may reach the seat `to` (6.2): both the same user's,
+ * or an `open` entry from `from`'s user and name to `to`'s. A boundary where the relay checks
+ * it; a guardrail on a device.
+ */
+export function reachable(rules: Rules, parties: Parties, from: string, to: string): boolean {
+  return (
+    partyOf(from, parties) === partyOf(to, parties) || openedCap(rules, parties, from, to) !== null
+  );
+}
+
+/**
+ * Which seats a Thread message from the name `from` (a seat or a source; `publisher` is its seat
+ * name, or null for a source) goes to, across users (4.4, 6.2): the publisher's own
+ * subscriptions and those of seats it cannot reach are taken out first; then, for each user
+ * apart, `route` over theirs: their normal subscriptions that match, or if there is none their
+ * fallback ones. One user's subscriptions never take another's fallback's message.
+ */
+export function routeAcrossUsers(
+  rules: Rules,
+  subject: string,
+  subscriptions: readonly Subscription[],
+  from: string,
+  publisher: string | null,
+  parties: Parties = NO_PARTIES,
+): string[] {
+  const byUser = new Map<string | null, Subscription[]>();
+  for (const s of subscriptions) {
+    if (s.seat === publisher || !reachable(rules, parties, from, s.seat)) continue;
+    const user = partyOf(s.seat, parties);
+    byUser.set(user, [...(byUser.get(user) ?? []), s]);
+  }
+  const seats = new Set<string>();
+  for (const subs of byUser.values()) {
+    for (const name of route(rules, subject, subs, null, parties)) seats.add(name);
+  }
+  return [...seats];
+}
+
+/**
  * Whether `source` may ask `sub.exists` about `pattern`: one of its publish entries contains it.
  */
 export function mayAskExists(
