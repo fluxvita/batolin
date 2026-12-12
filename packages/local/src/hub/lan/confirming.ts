@@ -43,6 +43,8 @@ export const CONFIRMING_OPS: ReadonlySet<string> = new Set([
 export interface HandoverConfirmations {
   confirmer(proposalId: string, initiatorUser: string): { user: string; first: boolean } | null;
   confirmFirst(proposalId: string, params: HandoverParams): void;
+  /** Rejected while staged (withdrawn, or not taken): the staged record goes. */
+  withdrawn(proposalId: string): void;
   awaiting(user: string): string[];
 }
 
@@ -98,16 +100,20 @@ export class Confirming implements LanOps {
   }
 
   /**
-   * The proposal `user`'s account may decide now, or null: its own pending proposal, but for a
-   * hub.handover: the administrator (its initiator) first, then the target's account, never the
-   * other way round nor one for the other.
+   * The proposal `user`'s account may decide now (`kind`: a confirmation or a rejection; neither
+   * said, either), or null: its own pending proposal, but for a hub.handover: the administrator
+   * (its initiator) first, then the target's account, never the other way round nor one for the
+   * other; except that once the administrator has confirmed, until the target's account does, the
+   * administrator may still reject it (5.11 "撤回": withdraw it), never confirm it again.
    */
-  private decidable(user: string, id: string): StoredProposal | null {
+  private decidable(user: string, id: string, kind?: ConfirmKind): StoredProposal | null {
     const p = this.o.proposals.get(id);
     if (p !== null && p.content.kind === "hub.handover" && this.o.handover !== undefined) {
       const initiator = p.content.initiator.user;
       const who = this.o.handover.confirmer(id, initiator);
-      if (who === null || who.user !== user) return null;
+      if (who === null) return null;
+      const withdrawing = !who.first && user === initiator && kind !== "confirm";
+      if (who.user !== user && !withdrawing) return null;
       return this.o.proposals.confirmable(initiator, id);
     }
     return this.o.proposals.confirmable(user, id);
@@ -193,8 +199,8 @@ export class Confirming implements LanOps {
     if (key === null) {
       throw new ProtocolError("not_allowed", "this device has no confirm key in force");
     }
-    // Its account must be the one that may confirm this proposal now.
-    const proposal = this.decidable(c.user, id);
+    // Its account must be the one that may decide this proposal so now.
+    const proposal = this.decidable(c.user, id, kind);
     if (proposal === null) {
       throw new ProtocolError("not_allowed", `this device's account may not decide ${id} now`);
     }
@@ -237,7 +243,10 @@ export class Confirming implements LanOps {
     }
     const as = proposal.content.kind === "hub.handover" ? owner : c.user;
     if (kind === "reject") {
-      return { state: this.o.proposals.reject(as, id) ? "rejected" : "not_pending" };
+      const rejected = this.o.proposals.reject(as, id);
+      // A staged hand-over withdrawn or not taken: its staged record goes with it.
+      if (rejected && proposal.content.kind === "hub.handover") this.o.handover?.withdrawn(id);
+      return { state: rejected ? "rejected" : "not_pending" };
     }
     // The device it is confirmed on, by its name: notices' `by` (5.11).
     const on = this.o.db.prepare("SELECT name FROM devices WHERE id = ?").get(c.device) as

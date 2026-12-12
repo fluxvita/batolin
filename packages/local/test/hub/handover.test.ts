@@ -90,8 +90,9 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     )["proposal_id"] as string;
     assert.equal(code(await r.decide(maria, r.members.other, id)), "not_found", "not hers yet");
     assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
-    // The administrator again: not the account to confirm now (the target's is).
-    assert.equal(code(await r.decide(admin, r.members.admin, id)), "not_found");
+    // The administrator again: not the account to confirm now (the target's is). It may still
+    // withdraw it (a rejection, below), so the refusal is the decision's, not the challenge's.
+    assert.equal(code(await r.decide(admin, r.members.admin, id)), "not_allowed");
     const listed = result(await maria.ask("proposal.list")) as unknown as { proposal_id: string }[];
     assert.deepEqual(
       listed.map((p) => p.proposal_id),
@@ -134,6 +135,91 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     ]) {
       assert.equal(code(await maria.ask(op, {})), "hub_moving", op);
     }
+  });
+
+  // Fails if a hand-over the administrator confirmed cannot be withdrawn before the target's
+  // account confirms (5.11 "撤回": a signed rejection), or is left half-done: rejected, its
+  // staged record gone, and the target's confirmation then finding nothing; nothing frozen.
+  it("withdrawn by the administrator before the target confirms", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const maria = await r.connect(r.members.other);
+    const id = result(
+      await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
+    )["proposal_id"] as string;
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, id, "reject")), {
+      state: "rejected",
+    });
+    assert.equal(code(await r.decide(maria, r.members.other, id)), "not_found");
+    const staged = r.reopen().prepare("SELECT count(*) AS n FROM lan_handovers").get() as {
+      n: number;
+    };
+    assert.equal(staged.n, 0);
+    // Nothing frozen: a change goes through.
+    assert.equal(
+      (
+        await r.submit(admin, r.members.admin, "device.revoke", {
+          device: r.members.spare.device.id,
+        })
+      )["ok"],
+      true,
+    );
+  });
+
+  // Fails if the target's account cannot turn the hand-over down (a signed rejection), or its
+  // staged record is left; or if the administrator could withdraw once the target confirmed
+  // (frozen: no going back).
+  it("turned down by the target's account; after its confirmation, no withdrawing", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const maria = await r.connect(r.members.other);
+    const submit = async () =>
+      result(
+        await r.submit(admin, r.members.admin, "hub.handover", {
+          device: r.members.other.device.id,
+        }),
+      )["proposal_id"] as string;
+    const first = await submit();
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, first)), { state: "pending" });
+    assert.deepEqual(result(await r.decide(maria, r.members.other, first, "reject")), {
+      state: "rejected",
+    });
+    assert.equal(
+      (r.reopen().prepare("SELECT count(*) AS n FROM lan_handovers").get() as { n: number }).n,
+      0,
+    );
+    const second = await submit();
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, second)), { state: "pending" });
+    assert.deepEqual(result(await r.decide(maria, r.members.other, second)), {
+      state: "confirmed",
+    });
+    // Confirmed by the target (frozen now): nothing left to decide, no challenge for it.
+    assert.equal(code(await r.decide(admin, r.members.admin, second, "reject")), "not_found");
+    const p = result(await admin.ask("proposal.show", { proposal_id: second }));
+    assert.equal(p["state"], "confirmed");
+  });
+
+  // Fails if hub.handover does not take its target by name among the administrator's own
+  // devices, or takes one of another account by name (a name means one's own), or takes both
+  // or neither.
+  it("the target by name: the administrator's own; another account's by id only", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const submit = (params: Record<string, unknown>) =>
+      r.submit(admin, r.members.admin, "hub.handover", params);
+    const byName = result(await submit({ device_name: "spare" }));
+    const shown = result(await admin.ask("proposal.show", { proposal_id: byName["proposal_id"] }));
+    assert.equal(
+      (shown["content"] as { params: { device: string } }).params.device,
+      r.members.spare.device.id,
+    );
+    assert.equal(code(await submit({ device_name: "other" })), "not_found");
+    assert.equal(code(await submit({})), "bad_request");
+    assert.equal(
+      code(await submit({ device: r.members.other.device.id, device_name: "other" })),
+      "bad_request",
+    );
   });
 
   // Fails if a hand-over to a device of the administrator's own account cannot be confirmed by

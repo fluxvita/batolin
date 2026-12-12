@@ -10,6 +10,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ControlError } from "../control/errors.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
+import { namedDevice } from "./device-param.ts";
 
 /** The LAN chain's fifth step: devices marked for rejoining; joins that are rejoins. */
 export const LAN_REJOINS = `
@@ -31,15 +32,6 @@ export interface RejoinParams {
   /** Its name then, and its account (lan:<name>): what the confirmation page shows. */
   device_name: string;
   account: string;
-}
-
-const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
-
-interface DeviceRow {
-  id: string;
-  user: string;
-  name: string;
-  revoked_at: string | null;
 }
 
 /** The administrator's user id (meta lan_admin; accounts.ts lanAdmin, not imported: a cycle). */
@@ -69,28 +61,7 @@ export function checkRejoin(
   by: { user: string; device: string | null },
   params: Record<string, unknown>,
 ): RejoinParams {
-  const keys = Object.keys(params);
-  const byId = keys.length === 1 && keys[0] === "device" && typeof params["device"] === "string";
-  const byName =
-    keys.length === 1 && keys[0] === "device_name" && typeof params["device_name"] === "string";
-  if (!byId && !byName) {
-    throw new ControlError("bad_request", "device.rejoin takes {device} or {device_name}");
-  }
-  let d: DeviceRow | undefined;
-  if (byId) {
-    const id = params["device"] as string;
-    if (!DEVICE_ID.test(id)) throw new ControlError("bad_request", "params.device is a device id");
-    d = db.prepare("SELECT id, user, name, revoked_at FROM devices WHERE id = ?").get(id) as
-      | DeviceRow
-      | undefined;
-  } else {
-    // A name is the submitter's own account's: unique there among the devices not revoked.
-    d = db
-      .prepare(
-        "SELECT id, user, name, revoked_at FROM devices WHERE user = ? AND name = ? AND revoked_at IS NULL",
-      )
-      .get(by.user, params["device_name"] as string) as DeviceRow | undefined;
-  }
+  const d = namedDevice(db, "device.rejoin", by.user, params);
   const admin = adminOf(db) === by.user;
   // Not there, revoked, or another account's for anyone but the administrator: all alike, so
   // that a member cannot find out which ids are devices of others.
