@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { signConfirmation } from "../../src/confirm-key.ts";
+import { ControlError } from "../../src/hub/control/errors.ts";
+import { ControlPlane } from "../../src/hub/control/plane.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
+import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { joinCheckCode } from "../../src/hub/lan/join-check-code.ts";
+import { openLanStores } from "../../src/hub/lan/start.ts";
+import { Proposals } from "../../src/hub/proposals/proposals.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { type Channel, code, hashOf, NETWORK, result, rig } from "./lan-rig.ts";
 
@@ -271,5 +279,51 @@ describe("a device joining a LAN hub (5.11)", () => {
     assert.equal(auth.status, 404);
     const rejoin = await r.post("/lan/join/commit", { ...commitForm(j), rejoin: "true" }, j.device);
     assert.equal(rejoin.json["error"], "invalid_grant");
+  });
+});
+
+describe("device.approve's params by deployment (5.10, 5.11)", () => {
+  // Fails if a LAN hub takes an approval without the confirm key and the check code (it would
+  // register a device with no confirm key), or a public deployment takes one with them.
+  it("a LAN hub's carry confirm_key and check_code; a public deployment's do not", (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-approve-")));
+    chmodSync(dir, 0o700);
+    const stores = openLanStores(dir);
+    t.after(() => {
+      stores.relay.close();
+      stores.control.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const db = stores.control;
+    const { user } = initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+    const control = new ControlPlane({ db, log: () => {} });
+    const base = {
+      device_name: "laptop",
+      device: Buffer.alloc(32, 1).toString("base64url"),
+      authorized_at: 1_800_000_000,
+      source: "192.0.2.7",
+    };
+    const lanParams = {
+      ...base,
+      confirm_key: Buffer.alloc(32, 2).toString("base64url"),
+      check_code: "0WW6K-1XQ2A",
+    };
+    const make = (p: Proposals, params: Record<string, unknown>) =>
+      p.create({ kind: "device.approve", params } as never, { user, device: null });
+    const refused = (err: unknown) => err instanceof ControlError && err.code === "bad_request";
+    const lan = new Proposals({ db, origin: "lan:x", control, approvingIn: () => {} });
+    t.after(() => lan.close());
+    for (const missing of ["confirm_key", "check_code"] as const) {
+      const { [missing]: _gone, ...rest } = lanParams;
+      assert.throws(() => make(lan, rest), refused, `LAN without ${missing}`);
+    }
+    assert.throws(() => make(lan, base), refused, "LAN without either");
+    assert.throws(() => make(lan, { ...lanParams, check_code: "0ww6k-1xq2a" }), refused);
+    assert.ok(make(lan, lanParams).proposal_id);
+    const cloud = new Proposals({ db, origin: "https://cloud.example", control });
+    t.after(() => cloud.close());
+    assert.throws(() => make(cloud, lanParams), refused, "public with both");
+    assert.throws(() => make(cloud, { ...base, check_code: "0WW6K-1XQ2A" }), refused);
+    assert.ok(make(cloud, base).proposal_id);
   });
 });

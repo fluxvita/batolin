@@ -328,7 +328,9 @@ export interface ProposalsOptions {
   refused?: { kinds: readonly string[]; why: string };
   /**
    * A deployment's own records of a device approved, in the confirmation's transaction (a LAN
-   * hub's confirm key, 5.11): throwing fails the proposal and records nothing. None by default.
+   * hub's confirm key, 5.11): throwing fails the proposal and records nothing. Given (a LAN hub),
+   * device.approve's params must carry confirm_key and check_code; not given, must not. None by
+   * default.
    */
   approvingIn?: (proposalId: string, params: DeviceApproveParams) => void;
   now?: () => number;
@@ -969,8 +971,10 @@ export class Proposals {
     switch (p.kind) {
       case "device.approve": {
         const g = given as Record<string, unknown>;
-        // A LAN hub's two, both or neither.
-        const lan = g["confirm_key"] !== undefined || g["check_code"] !== undefined;
+        // By deployment: a LAN hub's (approvingIn given) carries both, always; a public
+        // deployment's neither. An approval without a confirm key would register a device
+        // without one.
+        const lan = this.o.approvingIn !== undefined;
         only([
           "device_name",
           "device",
