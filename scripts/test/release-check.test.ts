@@ -324,20 +324,31 @@ test("each fault found", (t) => {
   }
 });
 
+/** importProblems over files written for it, under src/ in a temporary directory. */
+function scan(files: Record<string, string>): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "rc-imports-"));
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, "src", name)), { recursive: true });
+      writeFileSync(join(dir, "src", name), text);
+    }
+    return importProblems(join(dir, "src"), "src").sort();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Fails if a module of @fluxvita/batolin may load a development dependency (ws, jose) or any
 // package but the protocol, by any form of import (static, export … from, import type, dynamic,
 // spread over lines), or if what only looks like an import (a comment, a string, a property
-// named from) counts; or the repository's own sources have one (0028).
+// named from, a regex) counts; or the repository's own sources have one (0028).
 test("imports: node:, its own files and the protocol only", () => {
-  const dir = mkdtempSync(join(tmpdir(), "rc-imports-"));
-  try {
-    mkdirSync(join(dir, "sub"));
-    writeFileSync(
-      join(dir, "a.ts"),
-      [
+  assert.deepEqual(
+    scan({
+      "a.ts": [
         'import { x } from "node:fs";',
         'import { y } from "./b.ts";',
-        'import type { Z } from "../c.ts";',
+        'import type { Z } from "./c.ts";',
         'import { p } from "@fluxvita/batolin-protocol/limits.ts";',
         'import { jwtVerify } from "jose";',
         "import {",
@@ -345,17 +356,17 @@ test("imports: node:, its own files and the protocol only", () => {
         '} from "ws";',
         'import type { T } from "some-types";',
         'import "side-effect";',
+        'import * as all from "star";',
         '// import { nope } from "commented";',
         '/* import { nope } from "blocked"; */',
         "const s = 'import { fake } from \"in-a-string\"';",
         'const r = row["from"];',
+        "const meta = import.meta.url;",
         "",
       ].join("\n"),
-    );
-    writeFileSync(
-      join(dir, "sub", "b.js"),
-      [
+      "sub/b.js": [
         'export * from "leaked";',
+        'export * as ns from "leaked-ns";',
         'export { q } from "./ok.js";',
         'export type { R } from "typed-leak";',
         'const m = await import("dynamic-leak");',
@@ -363,39 +374,105 @@ test("imports: node:, its own files and the protocol only", () => {
         'const k = await import("./fine.js");',
         "",
       ].join("\n"),
-    );
-    assert.deepEqual(importProblems(dir, "src").sort(), [
+    }),
+    [
       "src/a.ts: imports jose",
       "src/a.ts: imports side-effect",
       "src/a.ts: imports some-types",
+      "src/a.ts: imports star",
       "src/a.ts: imports ws",
+      "src/sub/b.js: an import that is not of a known form",
       "src/sub/b.js: imports dynamic-leak",
       "src/sub/b.js: imports leaked",
-      "src/sub/b.js: imports something not a string literal",
+      "src/sub/b.js: imports leaked-ns",
       "src/sub/b.js: imports typed-leak",
-    ]);
-    for (const ok of [
-      "node:crypto",
-      "./x.ts",
-      "../y.ts",
-      "@fluxvita/batolin-protocol",
-      "@fluxvita/batolin-protocol/a.ts",
-    ]) {
-      assert.equal(allowedImport(ok), true, ok);
-    }
-    for (const bad of [
-      "jose",
-      "ws",
-      "@fluxvita/batolin-cloud/x.ts",
-      "@fluxvita/batolin-protocolx",
-      "fs",
-    ]) {
-      assert.equal(allowedImport(bad), false, bad);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    ],
+  );
   const root = fileURLToPath(new URL("../..", import.meta.url));
   assert.deepEqual(importProblems(join(root, "packages/local/src")), [], "the repository's own");
-  assert.ok(moduleSpecifiers('import {\n  a,\n} from "node:fs";\n').includes("node:fs"));
+});
+
+// Fails if any of these ways around the scan (each found in review) gets an import through:
+// a line comment after the statement; a string holding "/*" before it; a regex holding quotes
+// before it; a relative path out of the sources; createRequire; getBuiltinModule; require();
+// an import in a form not understood; a .mts or .cts file.
+test("imports: the ways around it are caught", () => {
+  const cases: [string, Record<string, string>, string][] = [
+    [
+      "a trailing comment",
+      { "a.ts": 'import { a } from "jose"; // the reference\n' },
+      "src/a.ts: imports jose",
+    ],
+    [
+      "/* in a string",
+      { "a.ts": 'const s = "/*";\nimport { b } from "jose";\nconst e = "*/";\n' },
+      "src/a.ts: imports jose",
+    ],
+    [
+      "quotes in a regex",
+      { "a.ts": 'const r = /["\'`]/g;\nimport { c } from "jose";\n' },
+      "src/a.ts: imports jose",
+    ],
+    [
+      "out of the sources",
+      { "deep/a.ts": 'import x from "../../node_modules/jose/dist/index.js";\n' },
+      "src/deep/a.ts: imports ../../node_modules/jose/dist/index.js",
+    ],
+    [
+      "createRequire",
+      {
+        "a.ts":
+          'import { createRequire } from "node:module";\nconst j = createRequire(import.meta.url)("jose");\n',
+      },
+      "src/a.ts: createRequire",
+    ],
+    [
+      "getBuiltinModule",
+      { "a.ts": 'const m = process.getBuiltinModule("node:module");\n' },
+      "src/a.ts: getBuiltinModule",
+    ],
+    ["require()", { "a.cts": 'const j = require("jose");\n' }, "src/a.cts: require()"],
+    [
+      "import x = require()",
+      { "a.ts": 'import j = require("jose");\n' },
+      "src/a.ts: an import that is not of a known form",
+    ],
+    // A backquote in a regex: read as a template, it would run to the end and hide the import.
+    [
+      "a backquote in a regex",
+      { "a.ts": 'const r = /`/;\nimport { c } from "jose";\nconst z = 1;\n' },
+      "src/a.ts: imports jose",
+    ],
+    [".mts", { "a.mts": 'import { a } from "jose";\n' }, "src/a.mts: imports jose"],
+  ];
+  for (const [what, files, expected] of cases) {
+    assert.ok(scan(files).includes(expected), `${what}: ${JSON.stringify(scan(files))}`);
+  }
+  // Not imports: "import(" inside a string or a template, a template's text.
+  assert.deepEqual(
+    scan({
+      "a.ts": [
+        'const s = "await import(x)";',
+        'const t = `import(${name}) from "jose"`;',
+        "const u = `/*`;",
+        'import { ok } from "./fine.ts";',
+        "",
+      ].join("\n"),
+    }),
+    [],
+  );
+  // A relative path that stays under the sources is allowed; one that leaves them is not.
+  assert.equal(allowedImport("../x.ts", "/r/src/a/b.ts", "/r/src"), true);
+  assert.equal(allowedImport("../../x.ts", "/r/src/a/b.ts", "/r/src"), false);
+  assert.equal(allowedImport("./x.ts"), true, "without a file to resolve against");
+  for (const bad of [
+    "jose",
+    "ws",
+    "@fluxvita/batolin-cloud/x.ts",
+    "@fluxvita/batolin-protocolx",
+    "fs",
+  ]) {
+    assert.equal(allowedImport(bad), false, bad);
+  }
+  assert.deepEqual(moduleSpecifiers('import {\n  a,\n} from "node:fs";\n').specifiers, ["node:fs"]);
 });

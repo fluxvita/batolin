@@ -16,7 +16,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { JwsError, type PublicJwk, thumbprint } from "@fluxvita/batolin/src/hub/jws.ts";
+import { JwsError, type PublicJwk, publicKey, thumbprint } from "@fluxvita/batolin/src/hub/jws.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ProposalExecutor, Proposals } from "../proposals/proposals.ts";
 import { sessionHash } from "../web/accounts.ts";
@@ -585,7 +585,10 @@ export class Registration {
 
 const notAdmitted = "<p>This account is not on this deployment's admission list.</p>";
 
-/** The device's public key: an EC P-256 JWK with no private part. */
+/**
+ * The device's public key: exactly a P-256 public JWK ({kty, crv, x, y}, canonical coordinates,
+ * nothing else), as a DPoP proof's header must be (0028): one key, one thumbprint.
+ */
 function deviceJwk(value: string | null): PublicJwk {
   let jwk: unknown;
   try {
@@ -593,27 +596,12 @@ function deviceJwk(value: string | null): PublicJwk {
   } catch {
     throw new GrantError(400, "invalid_request", "device_jwk is not JSON");
   }
-  const k = jwk as Record<string, unknown> | null;
-  if (
-    typeof k !== "object" ||
-    k === null ||
-    k["kty"] !== "EC" ||
-    k["crv"] !== "P-256" ||
-    typeof k["x"] !== "string" ||
-    typeof k["y"] !== "string" ||
-    "d" in k
-  ) {
-    throw new GrantError(400, "invalid_request", "device_jwk is not a public P-256 key");
-  }
-  const clean: PublicJwk = { kty: "EC", crv: "P-256", x: k["x"], y: k["y"] };
-  // Its coordinates canonical and a point on the curve: one key, one thumbprint (0028).
   try {
-    thumbprint(clean);
+    return publicKey(jwk).jwk;
   } catch (err) {
     if (!(err instanceof JwsError)) throw err;
     throw new GrantError(400, "invalid_request", `device_jwk: ${err.message}`);
   }
-  return clean;
 }
 
 /** The name a device gives itself: trimmed, at most 64 bytes, every character visible. */

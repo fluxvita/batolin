@@ -4,7 +4,7 @@
 // the problems (exit 1) or nothing (exit 0).
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** What is published, by package directory; every other package is private. */
@@ -77,52 +77,188 @@ export function workspacePackages(root: string): { dir: string; manifest: Manife
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Everything wrong with the release set in the repository at `root`. */
 /**
- * What a module of `@fluxvita/batolin` may load (0028): a `node:` module, a file of its own
- * (a relative path), or the protocol package. A development dependency (`ws`, `jose`) imported
- * by mistake passes the typecheck and the tests, and breaks only once the package is installed.
+ * What a module of `@fluxvita/batolin` may load (0028): a `node:` module, the protocol package,
+ * or a file of its own, a relative path that stays under the package's sources (`root`). A
+ * development dependency (`ws`, `jose`) imported by mistake passes the typecheck and the tests,
+ * and breaks only once the package is installed.
  */
-export function allowedImport(specifier: string): boolean {
-  return (
-    specifier.startsWith("node:") ||
-    specifier.startsWith("./") ||
-    specifier.startsWith("../") ||
-    specifier === "@fluxvita/batolin-protocol" ||
-    specifier.startsWith("@fluxvita/batolin-protocol/")
-  );
+export function allowedImport(specifier: string, from?: string, root?: string): boolean {
+  if (specifier.startsWith("node:")) return true;
+  if (specifier === "@fluxvita/batolin-protocol") return true;
+  if (specifier.startsWith("@fluxvita/batolin-protocol/")) return true;
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return false;
+  if (from === undefined || root === undefined) return true;
+  // Resolved, it must stay under the sources: not ../../node_modules/jose/…
+  const target = resolve(dirname(from), specifier);
+  const rel = relative(resolve(root), target);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+/** What a source file is, read as JavaScript: its code with strings as placeholders. */
+interface Lexed {
+  /** The code, comments removed, each string or template literal written `"#<n>"`. */
+  code: string;
+  /** The literals' contents, by n (a template's raw text, `${…}` parts included). */
+  strings: string[];
 }
 
 /**
- * The modules a source file loads: the specifier of each `import … from`, bare `import "…"`,
- * `import type`, `export * from`, `export { … } from` (statements at the start of a line, as the
- * formatter writes them, read to their end), and of each `import("…")`; `null` among them for an
- * `import(` of anything but a string literal (what it loads cannot be checked). Block comments
- * are dropped first, and line comments for the dynamic ones.
+ * Splits `text` into code and literals: line and block comments dropped; '…', "…" and `…`
+ * (with `${…}` parts read as code, nested) replaced by placeholders; a regular expression
+ * literal (a `/` where an expression starts) kept as code but its contents never taken for a
+ * quote or a comment. Enough to find imports without being fooled by what is in a string or a
+ * comment; not a parser.
  */
-export function moduleSpecifiers(text: string): (string | null)[] {
-  const out: (string | null)[] = [];
-  const lines = text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] as string;
-    if (/^import(?!\s*\()\b|^export\s*(\*|\{|type\s*\{)/.test(line)) {
-      let statement = line;
-      while (!/;\s*$/.test(statement) && i + 1 < lines.length) statement += `\n${lines[++i]}`;
-      const m =
-        /\bfrom\s*["']([^"']+)["']\s*(with\s*\{[^}]*\}\s*)?;\s*$/.exec(statement) ??
-        /^import\s*["']([^"']+)["']/.exec(statement);
-      if (m !== null) out.push(m[1] as string);
-      continue;
+export function lex(text: string): Lexed {
+  let code = "";
+  const strings: string[] = [];
+  let i = 0;
+  /** The last code character that is not white space (a `/` after it starts a regex or not). */
+  let last = "";
+  const regexBefore = (c: string, word: string) =>
+    c === "" ||
+    "(,=:[!&|?{};+-*%<>~^".includes(c) ||
+    /^(return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(word);
+  const lastWord = () => /([A-Za-z_$][\w$]*)\s*$/.exec(code)?.[1] ?? "";
+  const quoted = (q: string) => {
+    let out = "";
+    i++;
+    while (i < text.length && text[i] !== q) {
+      if (text[i] === "\\") {
+        out += text.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (text[i] === "\n" && q !== "`") break;
+      out += text[i];
+      i++;
     }
-    const code = line.replace(/(^|\s)\/\/.*$/, "");
-    for (const d of code.matchAll(/\bimport\s*\(\s*(["'`]?)([^"'`)]*)/g)) {
-      out.push(d[1] === '"' || d[1] === "'" ? (d[2] as string) : null);
+    i++;
+    return out;
+  };
+  const template = (): string => {
+    // At the backquote. `${…}` parts are code, recursively.
+    let raw = "";
+    i++;
+    while (i < text.length && text[i] !== "`") {
+      if (text[i] === "\\") {
+        raw += text.slice(i, i + 2);
+        i += 2;
+      } else if (text[i] === "$" && text[i + 1] === "{") {
+        i += 2;
+        let depth = 1;
+        const start = code.length;
+        code += " (";
+        while (i < text.length && depth > 0) {
+          if (text[i] === "}" && --depth === 0) break;
+          if (text[i] === "{") depth++;
+          step();
+        }
+        code += ") ";
+        raw += `\${${code.slice(start + 2, code.length - 2)}}`;
+        i++;
+      } else {
+        raw += text[i];
+        i++;
+      }
+    }
+    i++;
+    return raw;
+  };
+  const step = () => {
+    const c = text[i] as string;
+    const next = text[i + 1];
+    if (c === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+    } else if (c === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 2;
+      code += " ";
+    } else if (c === "'" || c === '"') {
+      strings.push(quoted(c));
+      code += `"#${strings.length - 1}"`;
+      last = '"';
+    } else if (c === "`") {
+      const n = strings.length;
+      strings.push("");
+      strings[n] = template();
+      code += `"#${n}"`;
+      last = '"';
+    } else if (c === "/" && regexBefore(last, lastWord())) {
+      // A regular expression literal: to its unescaped closing /, outside a [class].
+      let inClass = false;
+      code += c;
+      i++;
+      while (i < text.length && text[i] !== "\n") {
+        const d = text[i] as string;
+        code += d;
+        i++;
+        if (d === "\\") {
+          code += text[i] ?? "";
+          i++;
+        } else if (d === "[") inClass = true;
+        else if (d === "]") inClass = false;
+        else if (d === "/" && !inClass) break;
+      }
+      last = "/";
+    } else {
+      code += c;
+      if (!/\s/.test(c)) last = c;
+      i++;
+    }
+  };
+  while (i < text.length) step();
+  return { code, strings };
+}
+
+/** Each form an import takes, in the code as lex() gives it (literals as "#<n>"). */
+const STATIC_IMPORT = [
+  // import x from "…"; import { a } from "…"; import type { T } from "…"; import * as m from "…"
+  /\bimport\s+(?:type\s+)?[\w$\s{},*]*?\bfrom\s*"#(\d+)"/g,
+  // import "…"
+  /\bimport\s*"#(\d+)"/g,
+  // export * from "…"; export * as m from "…"; export { a } from "…"; export type { T } from "…"
+  /\bexport\s+(?:type\s+)?(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*"#(\d+)"/g,
+  // import("…")
+  /\bimport\s*\(\s*"#(\d+)"\s*[,)]/g,
+];
+
+/**
+ * What a source file loads, and what in it cannot be checked: the specifiers of its imports
+ * (static, `export … from`, `import type`, `import("…")`), and problems for an `import(` of
+ * anything but a string literal, an import statement in a form not understood, a `from "…"`
+ * that belongs to none, and the ways around imports (createRequire, getBuiltinModule).
+ */
+export function moduleSpecifiers(text: string): { specifiers: string[]; problems: string[] } {
+  const { code, strings } = lex(text);
+  const specifiers: string[] = [];
+  const problems: string[] = [];
+  const covered = new Set<number>();
+  for (const re of STATIC_IMPORT) {
+    for (const m of code.matchAll(re)) {
+      specifiers.push(strings[Number(m[1])] as string);
+      for (let k = m.index; k < m.index + m[0].length; k++) covered.add(k);
     }
   }
-  return out;
+  // Every `import` keyword (but import.meta) and every `from "…"` belongs to one of those forms.
+  for (const m of code.matchAll(/\bimport\b(?!\s*\.)/g)) {
+    if (!covered.has(m.index)) problems.push("an import that is not of a known form");
+  }
+  for (const m of code.matchAll(/\bfrom\s*"#\d+"/g)) {
+    if (!covered.has(m.index)) problems.push("a from clause that is not of a known form");
+  }
+  // Loading without import: a require made from a module's URL, or the module system itself.
+  if (/\bcreateRequire\b/.test(code)) problems.push("createRequire");
+  if (/\bgetBuiltinModule\b/.test(code)) problems.push("getBuiltinModule");
+  if (/\brequire\s*\(/.test(code)) problems.push("require()");
+  return { specifiers, problems };
 }
 
-/** Every import of a file under `dir` (.ts, .js) that `allowedImport` refuses, as problems. */
+/** The source files a package's sources are made of. */
+const SOURCE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+/** Every import of a source file under `dir` that is not allowed, as problems (0028). */
 export function importProblems(dir: string, label: string = dir): string[] {
   const problems: string[] = [];
   const walk = (d: string, rel: string) => {
@@ -130,10 +266,11 @@ export function importProblems(dir: string, label: string = dir): string[] {
       const path = join(d, entry.name);
       const shown = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(path, shown);
-      else if (/\.(ts|js)$/.test(entry.name)) {
-        for (const spec of moduleSpecifiers(readFileSync(path, "utf8"))) {
-          if (spec === null) problems.push(`${shown}: imports something not a string literal`);
-          else if (!allowedImport(spec)) problems.push(`${shown}: imports ${spec}`);
+      else if (SOURCE.test(entry.name)) {
+        const found = moduleSpecifiers(readFileSync(path, "utf8"));
+        for (const p of found.problems) problems.push(`${shown}: ${p}`);
+        for (const spec of found.specifiers) {
+          if (!allowedImport(spec, path, dir)) problems.push(`${shown}: imports ${spec}`);
         }
       }
     }
@@ -142,6 +279,7 @@ export function importProblems(dir: string, label: string = dir): string[] {
   return problems;
 }
 
+/** Everything wrong with the release set in the repository at `root`. */
 export function releaseProblems(root: string): string[] {
   const problems: string[] = [];
   const packages = workspacePackages(root);
