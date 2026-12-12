@@ -6,7 +6,9 @@
 // local process to be connected to the cloud (local.status's cloud.state, 4.14) before it
 // reports success.
 
+import { unlinkSync } from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
 import {
@@ -16,8 +18,21 @@ import {
   joinCloud,
   type Pending,
 } from "../../cloud/join.ts";
+import { joinLan, LanJoinError } from "../../cloud/lan-join.ts";
+import {
+  CONFIRM_KEY_FILE,
+  ConfirmKeyError,
+  createConfirmKey,
+  type PublicJwk,
+  passphraseProblem,
+  readConfirmKey,
+  unlockConfirmKey,
+} from "../../confirm-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { askPassphrase } from "../passphrase.ts";
+import { type Terminal, typeLine, visible } from "../picker.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -44,15 +59,28 @@ export interface JoinDeps {
 export function deviceJoinCommand(deps: JoinDeps = {}): Command {
   return {
     name: "device join",
-    summary: "register this device with a cloud (the device code flow, or a join key)",
+    summary: "register this device with a cloud (the device code flow, or a join key) or a LAN hub",
     usage:
-      "batolin device join <cloud address> [--name <name>] [--join-key -] [--timeout <seconds>]",
+      "batolin device join <cloud address> [--name <name>] [--join-key -] [--timeout <seconds>]\n" +
+      "       batolin device join --lan <address>[:<port>] [--account lan:<name>] [--name <name>] " +
+      "[--passphrase-file <path>] [--timeout <seconds>]",
     options: {
       name: { type: "string" },
       "join-key": { type: "string" },
       timeout: { type: "string" },
+      lan: { type: "boolean" },
+      pair: { type: "string" },
+      rejoin: { type: "boolean" },
+      account: { type: "string" },
+      "passphrase-file": { type: "string" },
     },
     async run(ctx, { values, positionals }) {
+      const lan = values["lan"] === true;
+      // 5.11: --pair and --rejoin are a LAN hub's; --account and the passphrase are its too.
+      for (const o of ["pair", "rejoin", "account", "passphrase-file"]) {
+        if (!lan && values[o] !== undefined) throw new UsageError(`--${o} goes with --lan`);
+      }
+      if (lan) return joinLanCommand(ctx, values, positionals, deps);
       if (positionals.length !== 1) throw new UsageError("takes the cloud's address");
       let address: ReturnType<typeof cloudAddress>;
       try {
@@ -157,4 +185,198 @@ async function waitConnected(ctx: CommandContext, ms: number, deps: JoinDeps): P
     // Interrupted (Ctrl-C) at once, not at the timeout.
     await abortableSleep(deps.statusPollMs ?? STATUS_POLL_MS, ctx.signal);
   }
+}
+
+/** A local account (5.11 "人"), as --account names it. */
+const LAN_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
+
+/** `<address>[:<port>]` as https://host:port (the hub's port by default). */
+function lanOrigin(given: string): string {
+  let url: URL;
+  try {
+    url = new URL(`https://${given}`);
+  } catch {
+    throw new UsageError("the hub's address is <address>[:<port>]");
+  }
+  if (
+    url.username !== "" ||
+    url.password !== "" ||
+    (url.pathname !== "/" && url.pathname !== "") ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    given.includes("://")
+  ) {
+    throw new UsageError("the hub's address is <address>[:<port>]");
+  }
+  return `https://${url.hostname}:${url.port === "" ? DEFAULT_PORT : url.port}`;
+}
+
+const isTerminal = (ctx: CommandContext) =>
+  (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+  (ctx.stdout as { isTTY?: boolean }).isTTY === true;
+
+/**
+ * `batolin device join --lan` (4.13, 5.11 "设备加入"): the confirm key first (confirm-key.json's,
+ * unlocked once to show it is the person's; else a new one under a new passphrase), then the
+ * join with a committed check code (cloud/lan-join.ts), then the wait for the local process. A
+ * confirm key made here is taken away again if the join ends before the device is approved.
+ */
+async function joinLanCommand(
+  ctx: CommandContext,
+  values: Record<string, unknown>,
+  positionals: string[],
+  deps: JoinDeps,
+): Promise<number> {
+  if (values["join-key"] !== undefined) throw new UsageError("--join-key is a public cloud's");
+  if (values["pair"] !== undefined) {
+    throw new UsageError("--pair (a pairing code) is not in this version of batolin");
+  }
+  if (values["rejoin"] !== undefined) {
+    throw new UsageError("--rejoin is not in this version of batolin");
+  }
+  if (positionals.length === 0) {
+    throw new UsageError("give the hub's address: batolin device join --lan <address>[:<port>]");
+  }
+  if (positionals.length > 1) throw new UsageError("takes one address");
+  const origin = lanOrigin(positionals[0] as string);
+  const account = typeof values["account"] === "string" ? values["account"] : null;
+  if (account !== null && !LAN_ACCOUNT.test(account)) {
+    throw new UsageError("--account is lan:<name>, the account as the hub names it");
+  }
+  const tty = isTerminal(ctx);
+  if (!tty && account === null) {
+    throw new UsageError(
+      "not in a terminal: say which account this device is to be approved into, with --account lan:<name>",
+    );
+  }
+  const name = (typeof values["name"] === "string" ? values["name"] : hostname()).trim();
+  const problem = deviceNameProblem(name);
+  if (problem !== null) throw new UsageError(`${problem} (give one with --name)`);
+  const timeoutS = values["timeout"] === undefined ? CONNECT_WAIT_S : Number(values["timeout"]);
+  if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
+    throw new UsageError("--timeout is whole seconds");
+  }
+  const home = prepareHome(resolveHome(ctx.env)).path;
+  const file =
+    typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
+  const key = await confirmKeyFor(ctx, home, file);
+  if (key === null) {
+    ctx.stderr.write("batolin: nothing sent\n");
+    return EXIT.ok;
+  }
+  let joined: Awaited<ReturnType<typeof joinLan>>;
+  try {
+    joined = await joinLan({
+      home,
+      origin,
+      name,
+      confirmJwk: key.jwk,
+      account,
+      recognize: async (approved) => {
+        const term: Terminal = {
+          input: ctx.stdin as Terminal["input"],
+          output: ctx.stdout,
+          signal: ctx.signal,
+        };
+        const answer = await typeLine(
+          term,
+          `This device was approved into the account ${approved}. Is it yours? [y/N] `,
+        );
+        return typeof answer === "string" && /^y(es)?$/i.test(answer);
+      },
+      signal: ctx.signal,
+      onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
+      ...(deps.now === undefined ? {} : { now: deps.now }),
+      ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+    });
+  } catch (err) {
+    // Made here and never registered: taken away (5.11). Registered (then withdrawn), it stays.
+    if (key.made && !(err instanceof LanJoinError && err.registered)) removeConfirmKey(home);
+    throw err;
+  }
+  const { device_id: deviceId, device_name: deviceName } = joined.file;
+  if (joined.already) {
+    ctx.stderr.write(`batolin: this device has joined ${origin} already\n`);
+  }
+  await waitConnected(ctx, timeoutS * 1000, deps);
+  ctx.emit(
+    { state: "connected", origin, device_id: deviceId, device_name: deviceName },
+    () => `joined the LAN hub ${origin} as “${deviceName}” (${deviceId}); connected`,
+  );
+  return EXIT.ok;
+}
+
+/**
+ * The confirm key a join registers (5.11 "设备加入" step 0): confirm-key.json's when there is
+ * one, unlocked once (a key its person can no longer unlock is not registered); else a new one
+ * under a new passphrase. Null when the person gives up.
+ */
+async function confirmKeyFor(
+  ctx: CommandContext,
+  home: string,
+  file: string | undefined,
+): Promise<{ jwk: PublicJwk; made: boolean } | null> {
+  let had: ReturnType<typeof readConfirmKey>;
+  try {
+    had = readConfirmKey(home);
+  } catch (e) {
+    if (e instanceof ConfirmKeyError) {
+      throw new RequestError({ code: "bad_request", message: `${e.message}: nothing sent` });
+    }
+    throw e;
+  }
+  if (had !== null) {
+    const passphrase = await askPassphrase(ctx, {
+      prompt: "Passphrase of this device's confirm key",
+      file,
+      option: "--passphrase-file",
+    });
+    if (passphrase === null) return null;
+    try {
+      unlockConfirmKey(had, passphrase);
+    } catch (e) {
+      if (e instanceof ConfirmKeyError) {
+        throw new RequestError({
+          code: "bad_request",
+          message: `${e.message}: nothing sent. A passphrase forgotten: batolin device confirm-key reset`,
+        });
+      }
+      throw e;
+    }
+    return { jwk: had.public_jwk, made: false };
+  }
+  const passphrase = await askPassphrase(ctx, {
+    prompt: "A passphrase for this device's confirm key (it confirms what you approve)",
+    fresh: true,
+    file,
+    option: "--passphrase-file",
+  });
+  if (passphrase === null) return null;
+  const problem = passphraseProblem(passphrase);
+  if (problem !== null) throw new UsageError(problem);
+  try {
+    return { jwk: createConfirmKey(home, passphrase), made: true };
+  } catch (e) {
+    if (e instanceof ConfirmKeyError) {
+      throw new RequestError({ code: "bad_request", message: e.message });
+    }
+    throw e;
+  }
+}
+
+function removeConfirmKey(home: string): void {
+  try {
+    unlinkSync(join(home, CONFIRM_KEY_FILE));
+  } catch {
+    // Gone already.
+  }
+}
+
+/** What the person reads: the hub's user code shown as data (checked by joinLan too). */
+function lanPendingText(p: Pending): string {
+  return [
+    `To approve this device, run on another device of yours: batolin device approve ${visible(p.user_code)}`,
+    `Check that it shows this check code: ${visible(p.check_code)}`,
+    "If it shows another, refuse there. Waiting for the approval…",
+  ].join("\n");
 }
