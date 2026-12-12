@@ -54,6 +54,9 @@ describe("cloud.json", () => {
     writeCloudFile(sb.home, { ...FILE, origin: "HTTPS://Batolin.Example.com:443" });
     assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: FILE });
     assert.equal(statSync(join(sb.home, CLOUD_FILE)).mode & 0o777, 0o600);
+    // mode (4.15): lan kept; cloud, as absent, not written back.
+    writeCloudFile(sb.home, { ...FILE, mode: "lan" });
+    assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: { ...FILE, mode: "lan" } });
     writeCloudFile(sb.home, { ...FILE, device_name: "desk" });
     assert.deepEqual(readCloudFile(sb.home), {
       kind: "present",
@@ -96,6 +99,7 @@ describe("cloud.json", () => {
       ["device_id characters", { ...good, device_id: `${"A".repeat(42)}=` }],
       ["no device_name", { ...good, device_name: "" }],
       ["device_name over 64 bytes", { ...good, device_name: "é".repeat(33) }],
+      ["a mode that is none", { ...good, mode: "hub" }],
     ];
     for (const [what, doc] of bad) {
       writeFileSync(path, typeof doc === "string" ? doc : JSON.stringify(doc), { mode: 0o600 });

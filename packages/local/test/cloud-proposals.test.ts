@@ -33,6 +33,8 @@ interface Rig {
   sent: { op: string; params: Record<string, unknown> }[];
   replies: unknown[];
   call: (op: string, frame: Record<string, unknown>, caller?: Caller) => Promise<unknown>;
+  /** The control connection's number the channel reports (cloud.control). */
+  connection: { id: number | null };
 }
 
 /** A joined device (cloud.json for its key) and a channel that answers from `replies`. */
@@ -42,12 +44,24 @@ function rig(
     join: joinIt = true,
     lines,
     connected,
-  }: { join?: boolean; lines?: ProposalOptions["lines"]; connected?: () => boolean } = {},
+    mode,
+  }: {
+    join?: boolean;
+    lines?: ProposalOptions["lines"];
+    connected?: () => boolean;
+    mode?: "cloud" | "lan";
+  } = {},
 ): Rig {
   const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
   const key = deviceKey(home);
   if (joinIt)
-    writeCloudFile(home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
+    writeCloudFile(home, {
+      origin: ORIGIN,
+      device_id: key.thumbprint,
+      device_name: "box",
+      ...(mode === undefined ? {} : { mode }),
+    });
+  const connection: Rig["connection"] = { id: 1 };
   const sent: Rig["sent"] = [];
   const replies: unknown[] = [];
   const channel: ProposalChannel = {
@@ -61,6 +75,7 @@ function rig(
       }
       return { id: "c1", ok: true, result: r };
     },
+    connectionId: () => connection.id,
   };
   const handlers = new Map<string, RequestHandler>(
     proposalHandlers({
@@ -76,7 +91,7 @@ function rig(
       caller,
       request: { id: "1", op, frame: { id: "1", op, ...frame } },
     } as unknown as RequestContext);
-  return { home, key, sent, replies, call };
+  return { home, key, sent, replies, call, connection };
 }
 
 function refusedWith(code: string, message?: RegExp) {
@@ -435,5 +450,87 @@ describe("collaborator.list", () => {
       });
       assert.equal(r.sent[0]?.op, "proposal.submit", kind);
     }
+  });
+});
+
+describe("cloud.control (4.14, 5.11)", () => {
+  const SEAT: Caller = { kind: "seat", line: "default", name: "dev", instance: "1.1" };
+
+  // Fails if anything but the fixed list is forwarded, a caller other than an operator may use
+  // it, a device on the public cloud or not joined has it forwarded, or params that are not an
+  // object are.
+  it("the list only, operators only, a LAN hub only", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    for (const op of ["proposal.submit", "device.withdraw", "hub.transfer", "msg.send", 7]) {
+      await assert.rejects(r.call("cloud.control", { op }), refusedWith("not_allowed"), String(op));
+    }
+    await assert.rejects(
+      r.call("cloud.control", { op: "join.list" }, SEAT),
+      refusedWith("not_allowed"),
+    );
+    await assert.rejects(
+      r.call("cloud.control", { op: "join.list", params: [1] }),
+      refusedWith("bad_request"),
+    );
+    const pub = rig(t);
+    await assert.rejects(
+      pub.call("cloud.control", { op: "join.list" }),
+      refusedWith("not_allowed", /LAN hub/),
+    );
+    const none = rig(t, { join: false });
+    await assert.rejects(none.call("cloud.control", { op: "join.list" }), refusedWith("not_found"));
+    assert.deepEqual([...r.sent, ...pub.sent, ...none.sent], [], "nothing forwarded");
+  });
+
+  // Fails if the op or its params are not forwarded as given, or the hub's reply (a list, an
+  // object, a refusal) does not come back as it is.
+  it("forwarded as given; the hub's reply as it is", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    const listed = [
+      { index: 1, device_name: "laptop", address: "192.0.2.7", created: 1, rejoin: false },
+    ];
+    r.replies.push(listed, { proposal_id: ID });
+    assert.deepEqual(await r.call("cloud.control", { op: "join.list" }), listed);
+    assert.deepEqual(
+      await r.call("cloud.control", { op: "join.claim", params: { user_code: "ABCD-EFGH" } }),
+      { proposal_id: ID },
+    );
+    assert.deepEqual(r.sent, [
+      { op: "join.list", params: {} },
+      { op: "join.claim", params: { user_code: "ABCD-EFGH" } },
+    ]);
+    r.replies.push({
+      frame: { id: "c1", ok: false, error: { code: "bad_credential", message: "no" } },
+    });
+    await assert.rejects(
+      r.call("cloud.control", {
+        op: "proposal.confirm",
+        params: { proposal_id: ID, nonce: "n", signature: "s" },
+      }),
+      refusedWith("bad_credential"),
+    );
+  });
+
+  // Fails if a confirm or reject after a reconnection (the challenge's nonce bound to the old
+  // connection) is forwarded instead of refused, or one on the same connection is refused.
+  it("the challenge's connection: an answer after a reconnection refused", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    const answer = (op: string) =>
+      r.call("cloud.control", { op, params: { proposal_id: ID, nonce: "n", signature: "s" } });
+    r.replies.push({ nonce: "n", expires_in: 300 }, { state: "confirmed" });
+    await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+    assert.deepEqual(await answer("proposal.confirm"), { state: "confirmed" });
+    for (const op of ["proposal.confirm", "proposal.reject"]) {
+      r.replies.push({ nonce: "n", expires_in: 300 });
+      await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+      r.connection.id = (r.connection.id ?? 0) + 1;
+      const before = r.sent.length;
+      await assert.rejects(answer(op), refusedWith("bad_request", /proposal\.challenge/), op);
+      assert.equal(r.sent.length, before, `${op} not forwarded`);
+    }
+    // A new challenge on the new connection: answered.
+    r.replies.push({ nonce: "m", expires_in: 300 }, { state: "rejected" });
+    await r.call("cloud.control", { op: "proposal.challenge", params: { proposal_id: ID } });
+    assert.deepEqual(await answer("proposal.reject"), { state: "rejected" });
   });
 });

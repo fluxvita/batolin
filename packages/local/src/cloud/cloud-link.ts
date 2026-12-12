@@ -75,6 +75,8 @@ export interface Link {
   ): Promise<Record<string, unknown>>;
   /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
   skew(): number | null;
+  /** The current connection's number, null while not connected (CloudConnection). */
+  connectionId?(): number | null;
 }
 
 /**
@@ -381,6 +383,11 @@ export class CloudLink {
   }
 
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
+  /** The control connection's number now: it changes with every new connection; null: none. */
+  connectionId(): number | null {
+    return this.current?.link.connectionId?.() ?? null;
+  }
+
   deviceId(): string | null {
     return this.current?.file.device_id ?? null;
   }

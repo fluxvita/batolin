@@ -1,5 +1,6 @@
 // `<data directory>/cloud.json` (4.15 "云端登记"): which cloud this device joined,
-// `{"version": 1, "origin": …, "device_id": …, "device_name": …}`. `batolin device join`
+// `{"version": 1, "origin": …, "device_id": …, "device_name": …, "mode": …}` (`mode` `cloud`, the
+// public deployment, or `lan`, a LAN hub, 5.11; absent: `cloud`). `batolin device join`
 // writes it once it has a token; the local process reads it, and connects once it is there.
 // Only the owner may read or write it, it is opened as 4.2 says, and written to a temporary
 // file then renamed. A session can change files in the data directory too: a guardrail (8.1,
@@ -22,6 +23,8 @@ export interface CloudFile {
   /** The device id the cloud knows this device by (its key's thumbprint). */
   device_id: string;
   device_name: string;
+  /** `cloud` (the public deployment) or `lan` (a LAN hub, 5.11); absent in the file: `cloud`. */
+  mode?: "cloud" | "lan";
 }
 
 export type CloudFileState =
@@ -66,7 +69,7 @@ export function parseCloudFile(text: string): CloudFile | string {
     return "not a JSON object";
   }
   const o = value as Record<string, unknown>;
-  const keys = ["version", "origin", "device_id", "device_name"];
+  const keys = ["version", "origin", "device_id", "device_name", "mode"];
   const unknown = Object.keys(o).find((k) => !keys.includes(k));
   if (unknown !== undefined) return `unknown key ${JSON.stringify(unknown)}`;
   if (o["version"] !== 1) return "version must be 1";
@@ -87,7 +90,9 @@ export function parseCloudFile(text: string): CloudFile | string {
   if (typeof name !== "string" || name === "" || Buffer.byteLength(name) > MAX_DEVICE_NAME_BYTES) {
     return `device_name must be a string of 1 to ${MAX_DEVICE_NAME_BYTES} bytes`;
   }
-  return { origin, device_id: id, device_name: name };
+  const mode = o["mode"] ?? "cloud";
+  if (mode !== "cloud" && mode !== "lan") return "mode must be cloud or lan";
+  return { origin, device_id: id, device_name: name, ...(mode === "lan" ? { mode } : {}) };
 }
 
 /**

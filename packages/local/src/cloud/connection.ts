@@ -275,6 +275,17 @@ export class CloudConnection {
     else p.reject(err ?? new ConnectionLost("the connection went"));
   }
 
+  /** How many connections have been made (each hello taken counts one). */
+  private connections = 0;
+
+  /**
+   * The current connection's number (4.14 cloud.control: a proposal's challenge is bound to the
+   * connection it was given on), or null while not connected.
+   */
+  connectionId(): number | null {
+    return this.stateNow === "connected" ? this.connections : null;
+  }
+
   private setState(state: ConnectionState): void {
     if (state === this.stateNow) return;
     this.stateNow = state;
@@ -392,6 +403,7 @@ export class CloudConnection {
   private helloTaken(link: Link, reply: Record<string, unknown>): void {
     this.timers.clearTimeout(link.helloTimer);
     link.helloDone = true;
+    this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
     this.setState("connected");
     this.call("onHello", () => this.o.onHello(reply));

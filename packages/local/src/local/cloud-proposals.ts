@@ -9,6 +9,13 @@
 //
 // collaborator.list (4.14, 6.1) reads the collaborators of a line on the cloud from the cache
 // (sync.pull's: all of them on the owner's device, its own entry on a collaborator's).
+//
+// cloud.control (4.14, 5.11) forwards a fixed list of a LAN hub's control channel operations for
+// the command line (device approve, confirm): the local process never touches a passphrase or
+// a confirm key; what it forwards for a confirmation is the signature made on the command
+// line's side. A challenge's nonce is bound to the control connection it came on, so the number
+// of that connection is kept per proposal: a confirm or reject after a reconnection is refused
+// here (bad_request, the command line starts again from proposal.challenge), not forwarded.
 
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -38,6 +45,26 @@ const PROPOSAL_STATES: readonly string[] = [
   "cancelled",
 ];
 
+/** The operations cloud.control forwards (4.14): a LAN hub's, nothing else. */
+export const CONTROL_OPS: readonly string[] = [
+  "join.list",
+  "join.reject",
+  "join.claim",
+  "proposal.list",
+  "proposal.show",
+  "proposal.challenge",
+  "proposal.confirm",
+  "proposal.reject",
+];
+
+/** The operations that answer a challenge: on the connection it was given on only. */
+const ANSWERS: readonly string[] = ["proposal.confirm", "proposal.reject"];
+
+/** How long a challenge's connection is remembered (the hub's nonces live 5 minutes). */
+const CHALLENGE_KEPT_MS = 5 * 60_000;
+/** At most this many challenges remembered at once (the oldest go first). */
+const CHALLENGES_KEPT = 256;
+
 /** A proposal id as the cloud makes them. */
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 
@@ -49,6 +76,8 @@ export interface ProposalChannel {
    * whose `sent` says whether the request went out.
    */
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The control connection's number now (CloudLink.connectionId); null: not connected. */
+  connectionId?(): number | null;
 }
 
 /**
@@ -176,7 +205,66 @@ export async function submitProposal(
 
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
+  // proposal_id → the connection its last challenge was given on, and when.
+  const challenges = new Map<string, { connection: number | null; at: number }>();
+  const forget = (t: number) => {
+    for (const [id, c] of challenges) {
+      if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
+    }
+    while (challenges.size > CHALLENGES_KEPT) {
+      const oldest = challenges.keys().next().value as string;
+      challenges.delete(oldest);
+    }
+  };
   return [
+    [
+      "cloud.control",
+      async ({ caller, request }: RequestContext) => {
+        operatorOnly(caller, "cloud.control");
+        const op = request.frame["op"];
+        if (typeof op !== "string" || !CONTROL_OPS.includes(op)) {
+          throw new ProtocolError(
+            "not_allowed",
+            `cloud.control forwards only ${CONTROL_OPS.join(", ")}`,
+          );
+        }
+        const given = request.frame["params"] ?? {};
+        if (given === null || typeof given !== "object" || Array.isArray(given)) {
+          throw new ProtocolError("bad_request", "params must be an object");
+        }
+        const params = given as Record<string, unknown>;
+        const { file } = joined(o.home);
+        if ((file.mode ?? "cloud") !== "lan") {
+          throw new ProtocolError(
+            "not_allowed",
+            `${op} is a LAN hub's: this device is joined to a public cloud`,
+          );
+        }
+        const channel = linked(o.channel);
+        const t = now();
+        forget(t);
+        const id = params["proposal_id"];
+        const connection = channel.connectionId?.() ?? null;
+        if (ANSWERS.includes(op) && typeof id === "string") {
+          const challenged = challenges.get(id);
+          if (challenged !== undefined && challenged.connection !== connection) {
+            challenges.delete(id);
+            throw new ProtocolError(
+              "bad_request",
+              "the connection to the hub changed since the challenge: ask for a new one (proposal.challenge) and sign again",
+            );
+          }
+        }
+        const result = await ask(channel, op, params);
+        if (typeof id === "string") {
+          // Kept by the connection it was asked on: one that changed meanwhile has the hub's
+          // nonce bound to the old one.
+          if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
+          else if (ANSWERS.includes(op)) challenges.delete(id);
+        }
+        return result;
+      },
+    ],
     [
       "cloud.propose",
       async ({ caller, request }: RequestContext) => {
