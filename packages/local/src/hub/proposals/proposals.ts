@@ -265,7 +265,19 @@ export type ProposalRequest =
 export type ProposalParams =
   | { kind: "device.approve"; params: DeviceApproveParams }
   | { kind: "device.revoke"; params: { device: string; device_name: string } }
-  | { kind: "line.create"; params: { name: string; rules: string; devices_shown: DeviceShown[] } }
+  | {
+      kind: "line.create";
+      params: {
+        name: string;
+        rules: string;
+        devices_shown: DeviceShown[];
+        /**
+         * The device that submitted it (its name then), which joins the line as it is created
+         * (5.10); null when made on a page. Absent in a proposal made before it was added.
+         */
+        joining?: { device: string; name: string } | null;
+      };
+    }
   | { kind: "line.rules"; params: LineRulesParams }
   | { kind: "invite.create"; params: InviteCreateParams }
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
@@ -928,9 +940,22 @@ export class Proposals {
       case "device.revoke":
         ops.revokeDevice(content.params.device, by);
         return undefined;
-      case "line.create":
+      case "line.create": {
         ops.createLine(user, content.params);
+        const joining = content.params.joining ?? null;
+        if (joining !== null) {
+          // In this same transaction: the device that submitted it takes part in the line too,
+          // besides the lines it took part in (a device.lines adding it). A device revoked
+          // since fails the whole proposal (not_allowed): nothing is created.
+          const had = (
+            this.o.db
+              .prepare("SELECT line FROM device_lines WHERE device = ? ORDER BY line")
+              .all(joining.device) as { line: string }[]
+          ).map((r) => r.line);
+          ops.setDeviceLines(joining.device, [...had, content.params.name]);
+        }
         return undefined;
+      }
       case "line.rules":
         ops.changeRules(user, content.params);
         return undefined;
@@ -1149,10 +1174,24 @@ export class Proposals {
           // In use: whose is not said (5.10).
           throw new ControlError("line_taken", "the line name is in use");
         }
+        // The device that submits it joins the line with it (5.10), named as it is now; one
+        // given by the device itself is an unknown param above (bad_request).
+        const joining =
+          by.device === null
+            ? null
+            : {
+                device: by.device,
+                name: (
+                  this.o.db.prepare("SELECT name FROM devices WHERE id = ?").get(by.device) as {
+                    name: string;
+                  }
+                ).name,
+              };
         return {
           name,
           rules,
           devices_shown: this.devicesShown(parsed.devices.map((d) => d.device)),
+          joining,
         };
       }
       case "line.rules": {

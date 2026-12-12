@@ -20,7 +20,7 @@ import { deviceApproveCommand } from "../../src/cli/commands/device-approve.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import type { Client } from "../../src/client.ts";
 import { type CloudFile, readCloudFile } from "../../src/cloud/cloud-file.ts";
-import { hubDir, runningHub, stopHub } from "../../src/hub/lan/control.ts";
+import { hubDir, runningHub } from "../../src/hub/lan/control.ts";
 import type { AddressCheck } from "../../src/hub/lan/moved.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
@@ -81,6 +81,13 @@ export interface Computer {
    * gets its standard output line by line as it comes; `signal` stands for Ctrl-C.
    */
   cli(argv: string[], o?: { onLine?: (line: string) => void; signal?: AbortSignal }): Promise<Ran>;
+  /**
+   * Notes the pid of the hub running here (one started otherwise than by cli(), say through the
+   * local protocol's hub.accept), to stop it after the test.
+   */
+  noteHub(): Promise<void>;
+  /** The pids of the hubs noted, to be stopped after the test. */
+  hubPids(): number[];
   /** An operator's connection to this computer's local process (closed after the test). */
   operator(): Promise<Client>;
   /** A local protocol request as an operator: its result. */
@@ -112,20 +119,19 @@ export async function computer(
   name: string,
   o: { addressCheck?: AddressCheck } = {},
 ): Promise<Computer> {
-  // The hub this computer starts (hub start, hub accept), stopped after the test by its pid:
-  // registered before the sandbox, whose own cleanup removes the data directory the hub's pid
-  // is read from (after hooks run in the order they are registered).
-  let homeOf: string | null = null;
+  // The hubs this computer starts (hub start, hub accept), their pids noted as soon as they run
+  // and stopped after the test by them: nothing read from the data directory then, which may be
+  // gone already.
+  const hubs = new Set<number>();
   t.after(async () => {
-    if (homeOf === null) return;
-    const dir = hubDir(homeOf);
-    const pid = await runningHub(dir);
-    if (pid === null) return;
-    if (processAlive(pid)) await stopHub(dir);
-    if (processAlive(pid)) process.kill(pid, "SIGKILL");
+    for (const pid of hubs) await stopByPid(pid);
   });
   const sb = new Sandbox(t);
-  homeOf = sb.home;
+  /** Notes the pid of the hub running in this computer's data directory, if one is. */
+  const noteHub = async () => {
+    const pid = await runningHub(hubDir(sb.home));
+    if (pid !== null) hubs.add(pid);
+  };
   const passFile = join(tempDir(t, "bl-pass-"), "pass");
   writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
   const local = inProcessWithStore(t, sb, (store) => ({
@@ -179,9 +185,13 @@ export async function computer(
         },
         COMMANDS,
       );
+      // A hub this command started (hub start, hub accept): its pid noted now.
+      await noteHub();
       return { code, stdout: out.join(""), stderr: err.join("") };
     },
     operator,
+    noteHub,
+    hubPids: () => [...hubs],
     async request(op, params = {}) {
       shared ??= await operator();
       return shared.request(op, params);
@@ -212,4 +222,13 @@ export async function computer(
     },
   };
   return self;
+}
+
+/** Stops the process `pid` (a hub this test started): SIGTERM, then SIGKILL after 5 s. */
+async function stopByPid(pid: number): Promise<void> {
+  if (!processAlive(pid)) return;
+  process.kill(pid, "SIGTERM");
+  const end = Date.now() + 5_000;
+  while (processAlive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  if (processAlive(pid)) process.kill(pid, "SIGKILL");
 }
