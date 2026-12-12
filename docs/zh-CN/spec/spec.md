@@ -994,7 +994,7 @@ flowchart LR
 | `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
 | `collaborator.list` | O | 可选 `line` | `{line, view, owner, self, collaborators, stale}`：`line` 不写时是当前 line（4.13「当前 line」）。`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；`owner` 是所有者的稳定标识（同 `sync.pull`）；`self` 是这台设备的用户的稳定标识（`hello` 回复里的 `user`，5.10）；`collaborators` 是本机缓存的协作者名单 `[{user, name, prefix}]`（`sync.pull` 的 `collaborators`：所有者的设备是全部，协作者的设备只有他自己）；`stale` 为 `true` 表示这台设备现在连不上云端，名单可能已经过时。没有登记到云端回 `not_found`；这条 line 是本机的（没有参加，包括 `default`）回 `not_found`，`message` 说明它不是联网的 line、没有协作者；参加了但还没拉到过这条 line 的快照（刚参加、一直连不上）回 `offline`。名单里有协作者的显示名、稳定标识和前缀，只给操作者，会话里调用回 `not_allowed`：这是护栏（同 4.2 的认定）；协作者的设备上本来就只缓存他自己那一项，那是云端裁的，是边界（6.2） | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
-| `cloud.control` | O | `op`、`params` | 中枢对这个操作的回复，原样转回：本机进程经它的控制通道把 `{op, params}` 转给中枢（5.11「控制通道里多出来的操作」），命令行不另开到中枢的连接（同 `cloud.propose`）。`op` 只能是这份写死的清单里的一个：`join.list`、`join.reject`、`join.claim`、`proposal.list`、`proposal.show`、`proposal.challenge`、`proposal.confirm`、`proposal.reject`；清单之外的回 `not_allowed`，本机进程不转发。这些操作只在局域网中枢上有：`cloud.json` 的 `mode` 是 `cloud`（公网部署）时一律回 `not_allowed`，`message` 说明只在局域网中枢上有。没有登记到中枢时回 `not_found`，连不上时回 `offline`。随机数和这条控制连接绑定（`proposal.challenge`），所以同一份提案的 `proposal.challenge` 和随后的 `proposal.confirm` 或 `proposal.reject` 要在同一条连接上：中途重连了，回 `bad_request`，命令行从 `proposal.challenge` 重来。本机进程不碰口令和确认私钥：签名在命令行一侧做（5.11「人在场」），经这里交给中枢的只有签好的 `signature` | 4.13、5.11 |
+| `cloud.control` | O | `operation`、`params` | 中枢对这个操作的回复，原样转回：本机进程经它的控制通道把 `{op: operation, params}` 转给中枢（参数不叫 `op`：`op`、`id` 是帧自己的字段，不能做请求参数，4.14）（5.11「控制通道里多出来的操作」），命令行不另开到中枢的连接（同 `cloud.propose`）。`operation` 只能是这份写死的清单里的一个：`join.list`、`join.reject`、`join.claim`、`proposal.list`、`proposal.show`、`proposal.challenge`、`proposal.confirm`、`proposal.reject`；清单之外的回 `not_allowed`，本机进程不转发。这些操作只在局域网中枢上有：`cloud.json` 的 `mode` 是 `cloud`（公网部署）时一律回 `not_allowed`，`message` 说明只在局域网中枢上有。没有登记到中枢时回 `not_found`，连不上时回 `offline`。随机数和这条控制连接绑定（`proposal.challenge`），所以同一份提案的 `proposal.challenge` 和随后的 `proposal.confirm` 或 `proposal.reject` 要在同一条连接上：中途重连了，回 `bad_request`，命令行从 `proposal.challenge` 重来。本机进程不碰口令和确认私钥：签名在命令行一侧做（5.11「人在场」），经这里交给中枢的只有签好的 `signature` | 4.13、5.11 |
 | `stream.close` | 任何 | `stream` | — | |
 
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
@@ -1833,6 +1833,7 @@ sequenceDiagram
 
 - 规则、订阅表、名字或保留期限变了，云端给参加这条 line 的设备推 `{"event":"sync.changed","line":…,"version":…}`，设备收到后对这条 line 做一次 `sync.pull`。版本只比较相等，不比较大小。
 - 设备参加的 line 变了（`device.lines` 确认之后，或者 `collaborator.remove` 让它退出了一条 line），云端推 `{"event":"lines.changed","lines":[…]}`。
+- 局域网中枢移交了（5.11「移交中枢」），推 `{"event":"hub.moved","moved":{"content":…,"signature":…}}`：`content` 是被签的那份内容 JCS 字节的 base64url（设备先核签名，再解析它，不自己重新规范化），`signature` 是 `r‖s` 的 base64url。旧中枢在 `hub.transfer.commit` 被接受时推给在线的设备；之后对来连它的设备，在升级之后、`hello` 之前推，再结束连接。只在局域网中枢上有。
 - 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…,"reason":…}`，只推给交这份提案的设备。
 - 给这个用户的所有设备推、离线时放进下一次 `hello` 的 `notices` 的通知：`{"event":"passkey.added","at":…}`、`{"event":"device.added","at":…,"device_name":…,"method":"device_code"|"join_key"}`、`{"event":"passkey.reset","at":…}`、`{"event":"passkey.removed","at":…}`、`{"event":"passkey.counter_regressed","at":…}`。本机进程写进运行记录（`notice`，4.14），命令行下一次以操作者身份运行时显著提示（4.14 `hello` 的 `cloud_notices`）。这些通知是护栏：那台设备上被注入的会话可以压下本地的提示。
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
@@ -1987,8 +1988,8 @@ sequenceDiagram
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
   2. 旧中枢把完整的状态（账号、设备、确认密钥的公钥、line、规则、名字、订阅、通知、中继队列）经两边已经钉住的连接交给新中枢。
-  3. 旧中枢给每一台设备推一条 `hub.moved`：内容是 `{v, network_id, epoch, address, fingerprint, certificate, at, exp}` 按 RFC 8785（JCS）规范化后的字节（`certificate` 是新中枢证书 DER 的 base64url，`fingerprint` 必须是它的 SHA-256），`epoch` 是旧纪元号加一，`exp` 是 `at` 加 7 天（初值）；签名用旧证书的私钥，前像是域串 `"batolin-hub-moved-v1"`（UTF-8）、一个 `0x00`、内容的 JCS 字节，依次拼接；对前像做 ES256 签名（签名运算内部哈希一次，不另外先哈希），签名是 64 字节的 `r‖s`。设备核对签名（用它钉住的公钥）、`network_id` 是自己的、`epoch` 比自己记下的大、没过期，然后把新证书和指纹写进 `cloud.json`、记下新的纪元号，改连新地址（用新证书钉住），照 5.10「重连之后的顺序」接上。
-  4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。
+  3. 旧中枢给每一台设备推一条 `hub.moved`：内容是 `{v, network_id, epoch, address, fingerprint, certificate, at, exp}`（`at`、`exp` 是 Unix 秒的整数，同签名提案内容里的时间） 按 RFC 8785（JCS）规范化后的字节（`certificate` 是新中枢证书 DER 的 base64url，`fingerprint` 必须是它的 SHA-256），`epoch` 是旧纪元号加一，`exp` 是 `at` 加 7 天（初值）；签名用旧证书的私钥，前像是域串 `"batolin-hub-moved-v1"`（UTF-8）、一个 `0x00`、内容的 JCS 字节，依次拼接；对前像做 ES256 签名（签名运算内部哈希一次，不另外先哈希），签名是 64 字节的 `r‖s`。设备核对签名（用它钉住的公钥）、`network_id` 是自己的、`epoch` 比自己记下的大、没过期，然后把新证书和指纹写进 `cloud.json`、记下新的纪元号，改连新地址（用新证书钉住），照 5.10「重连之后的顺序」接上。
+  4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
 - 换过钉的设备拒绝 `epoch` 比自己记下的小的中枢：对它们，旧中枢之后即使还在，也冒充不了新中枢。还没换钉的设备仍认旧证书：持旧私钥的人（`exp` 之后没删私钥的旧中枢主人、偷到备份又知道备份口令的人）能冒充中枢，或者签一条纪元号很大的 `hub.moved`，让设备之后拒绝正当的新中枢。被这样锁住的设备，照下面「过了 `exp` 才回来的设备」重新加入：重新加入经人比对核对码换钉，纪元号以新中枢的为准，不和记下的比。
 - 地址变了：设备连不上钉住的地址时，在 mDNS 里找 `network_id` 相同的中枢，试它广播的地址。对方出示的证书就是钉住的那张（例如中枢机器换了 IP），只更新地址；证书不同时，只有对方出示一条用钉住的公钥签名、`network_id` 相同、纪元号更高、没过期的 `hub.moved`，而且它出示的证书就是 `hub.moved` 里的那张，设备才换钉，否则断开，不交出任何东西。恢复出来的中枢、移交后的新中枢都在连上来的设备面前出示自己的那条 `hub.moved`。
 - 移交时还离线、过了 `exp` 才回来的设备：连旧地址失败（或者旧中枢已经不在），`batolin doctor` 报出。设备归属的那个人在他另一台已经连上新中枢的设备上交 `device.rejoin`，把这台设备的记录标为「待重新加入」；这台设备执行 `batolin device join --lan <新地址> --rejoin`，走一遍核对码，由他确认后换钉。它的名字、line、订阅、确认密钥照旧。这个人没有别的设备时，由管理员交同一份提案，核对码也由管理员在他的设备上比对：设备私钥和确认密钥都没变，中枢核对加入请求里的设备指纹、确认公钥指纹和记录里的一致，比对只是为了让这台设备认准新中枢，不改变它归谁。
@@ -2046,13 +2047,13 @@ sequenceDiagram
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。`index` 是中枢给的序号，在这条请求过期之前不变 |
 | `join.reject` | `index` | —：清掉这条请求，新设备那边轮询得到 `access_denied` |
 | `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
-| `proposal.list` | — | 调用方这台设备的账号此刻能确认的、`pending` 的提案：`[{proposal_id, kind, created, expires_at}]` |
+| `proposal.list` | — | 调用方这台设备的账号此刻能确认的、`pending` 的提案：`[{proposal_id, kind, created, expires_at}]`，`created`、`expires_at` 都是 Unix 毫秒的整数，同控制通道里别的时间（`server_time` 等）；签过名的提案内容里的时间照旧是 Unix 秒，`created` 由它乘 1000 得来 |
 | `proposal.show` | `proposal_id` | 提案对象：5.10「确认页」上显示的各项，以及提案内容本身（`content`）。调用方的账号不是能确认它的，也不是交它的那台设备，回 `not_found`。设备自己按 RFC 8785（JCS）算 `content` 的 SHA-256，用它去签，不用中枢给的哈希：显示的和签名的是同一份东西，被攻破的中枢换不掉 |
 | `proposal.challenge` | `proposal_id` | `{nonce, expires_in}`：32 字节随机数（base64url），和这份提案、这条连接绑定，5 分钟（初值）内只能用一次，确认和拒绝共用；同一份提案在同一条连接上再要一次，旧的作废 |
 | `proposal.confirm` | `proposal_id`、`nonce`、`signature` | `{state, reason}`。`signature` 是确认私钥对 5.11「人在场」那个哈希的 ES256 签名（`r‖s`，64 字节，base64url）。中枢按 5.11 的顺序检查，不符回 `not_allowed`；签名不对回 `bad_credential`；随机数不对、过期、用过回 `bad_request`。通过后照 5.10「确认」原子地执行，结果同 `proposal.decided` |
 | `proposal.reject` | `proposal_id`、`nonce`、`signature` | `{state}`：能确认它的人拒绝。和确认一样要确认密钥的签名，前像和签法同确认（5.11「人在场」），只是域串换成 `"batolin-lan-reject-v1"`，检查同 `proposal.confirm`。只拿到设备私钥的人既确认不了，也拒绝不了 |
 | `device.withdraw` | — | —：吊销调用方这台设备自己，不要确认：它的名字释放、确认密钥作废，连接以 `revoked` 结束。用于新设备的本人不认批给它的账号、或者加入时核对不一致（5.11「设备加入」）。中枢正在移交、回 `hub_moving` 时，新设备不写 `cloud.json`，按 5.10 的退避重试：移交失败，旧中枢解冻后照常放弃；移交成功，它在连接上收到 `hub.moved`，用它在这次加入里记下的指纹核对签名，连上新中枢再放弃自己。重试到 30 分钟（初值）还没成，命令行说明这台设备在中枢上仍然有效，请那个账号的人在别的设备上吊销它（`device.revoke`）。拷走了设备私钥的人也能对那台合法设备这样做，后果是那台设备要重新加入，是护栏 |
-| `hub.transfer` | `proposal_id`、`address`、`fingerprint` | 开一条流（4.14 的流）：中枢状态分块发出，事件 `{event: "hub.chunk", stream, seq, table, rows}`，最后一个是 `{event: "hub.chunk", stream, seq, done: true, digest}`。`address`、`fingerprint` 是目标设备上新中枢的。只在下面「移交时交出状态」的条件下接受，否则回 `not_allowed` |
+| `hub.transfer` | `proposal_id`、`address`、`fingerprint`、`certificate` | 开一条流（4.14 的流）：中枢状态分块发出，事件 `{event: "hub.chunk", stream, seq, table, rows}`，最后一个是 `{event: "hub.chunk", stream, seq, done: true, digest}`。`address`、`fingerprint`、`certificate`（DER 的 base64url）是目标设备上新中枢的。旧中枢先核对：`fingerprint` 等于 `certificate` 的 SHA-256，证书过 4.15 `cloud.json` 对证书的同一套校验，`address` 是 `https://<IP>[:<端口>]`；任何一样不对回 `bad_request`，不打开流，也不占「同一份提案只能开一次流」的机会。其余只在下面「移交时交出状态」的条件下接受，否则回 `not_allowed` |
 | `hub.transfer.commit` | `proposal_id`、`digest` | `{moved}`。旧中枢只在三条都满足时接受：这条连接认定的设备是这份提案的目标；旧中枢仍处在这份提案的「移交中」；`digest` 等于这次流发出的。接受时持久化「已移交」和签好的 `hub.moved`，再在回复里给出它。已经解冻、或者不是目标发来的，回 `transfer_failed`，绝不签出 `hub.moved`；`digest` 不符回 `bad_request`。已经是「已移交」的旧中枢再收到同一份提案的目标发来的 `commit`，原样回同一条 `hub.moved`，不重新签 |
 
 - `proposal.submit` 在局域网里回的 `confirm_url` 为 `null`；命令行改为提示 `batolin confirm <proposal_id>`。
@@ -2064,13 +2065,13 @@ sequenceDiagram
   - 拒绝新的 `hub.handover`（回 `hub_moving`）；同一时刻只有一次移交。
   - 冻结：此后一切会改状态的操作都回 `hub_moving`（`hub.transfer`、`hub.transfer.commit` 除外，它们有自己的条件，见下）：新的提案和确认，`device.withdraw`、`join.*`、名字和订阅的变化、`msg.send`（设备留着待发出、稍后重发，5.10）、`msg.ack`、`msg.reject`；中继不再下发 `msg.deliver`。已经下发、还没确认的消息，连同队列位置原样交给新中枢；设备在新中枢上的 `hello` 带同样的位置，重复下发的按 4.6 去重。还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）。
   - 从这一刻起算 10 分钟（初值），到时还没有被接受的 `hub.transfer.commit`，旧中枢解冻，`hub.handover` 以 `failed` 结束（`reason` 为 `transfer_failed`）。
-  - 「移交中」（是哪份提案、目标是哪台设备、开始的时刻、这次流发出的 `digest`）持久化；旧中枢在移交中重启，起来后照样冻结、照原来的开始时刻计时。
+  - 「移交中」（是哪份提案、目标是哪台设备、开始的时刻、目标给的 `address`、`fingerprint`、`certificate`、这次流发出的 `digest`）持久化；旧中枢在移交中重启，起来后照样冻结、照原来的开始时刻计时。
   - 接受 `hub.transfer.commit` 和到时解冻互斥（在同一个事务里判断、或者持同一把锁），两者只有一个生效。
 - 目标设备的本机进程执行 `batolin hub accept` 的后半段：
   1. 在目标设备上初始化新中枢的数据目录：新证书，`network_id` 沿用，先不对外听，也不广播。
   2. 经目标设备已经钉住旧中枢的那条控制连接发 `hub.transfer`。旧中枢检查三件，不符回 `not_allowed`：这条连接认定的设备，就是这份两边已确认的 `hub.handover` 的目标；旧中枢正处在这份提案的「移交中」，没有别的移交、也不是「已移交」；同一份提案只能开一次这条流。
   3. 旧中枢按表分块发出全部状态。`digest` 是 `SHA-256(块_1 ‖ 块_2 ‖ …)`，每块的字节是 4 字节大端的长度加上这块 `{seq, table, rows}` 按 JCS 规范化后的字节（最后那个 `done` 不算在内）。
-  4. 目标设备把各块写进新中枢的存储，核对 `digest`，发 `hub.transfer.commit`。旧中枢核对 `digest`，先持久化「已移交」和签好的 `hub.moved`（`epoch` 为旧值加一，地址和指纹是目标在 `hub.transfer` 里给的），再在回复里给出 `moved`。
+  4. 目标设备把各块写进新中枢的存储，核对 `digest`，发 `hub.transfer.commit`。旧中枢核对 `digest`，先持久化「已移交」和签好的 `hub.moved`（`epoch` 为旧值加一，地址、指纹和证书是目标在 `hub.transfer` 里给的、记在「移交中」里的那几样），再在回复里给出 `moved`。
   5. 目标设备核对 `moved` 的签名、地址和指纹就是自己给的、`epoch` 是旧值加一，然后才起新中枢对外听、广播，自己的本机进程改连 `https://127.0.0.1:<端口>`（上面「地址与监听」）。旧中枢之后照 5.11 过程第 3、4 步，给每台设备推这条 `hub.moved`。
 - `hub.transfer.commit` 是唯一的分界：旧中枢持久化「已移交」之前，网络仍属于旧中枢，任何失败（断开、`digest` 不对、超时）都回到上面的解冻，目标设备删掉没完成的新中枢数据目录，设备什么都没收到；目标在拿到 `moved` 之前不对外听，所以不会有设备连上一个旧中枢不认的新中枢。目标发了 `commit` 却没收到回复（断线、崩溃）时，重新连旧中枢：已移交的旧中枢对来连它的设备只推那条 `hub.moved`（5.11 过程第 4 步），目标从那里拿到它，照第 5 步继续；旧中枢还在「移交中」的，目标用同一个 `digest` 重发 `hub.transfer.commit`；回 `transfer_failed` 的（已经解冻），照失败处理。
 
