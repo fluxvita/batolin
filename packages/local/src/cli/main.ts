@@ -22,6 +22,7 @@ import {
 } from "./commands/collaborators.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
+import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
 import { guide } from "./commands/guide.ts";
@@ -116,6 +117,7 @@ export const COMMANDS: readonly Command[] = [
   collaboratorRm,
   lineLeave,
   reply,
+  devicePassphrase,
 ];
 
 export interface Io {
