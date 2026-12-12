@@ -211,13 +211,7 @@ export class Messages {
     // never unknown_name). A name this device holds, or declares, is not this step's.
     const seen = parseSubject(subject);
     const to = seen.ok && seen.value.kind === "seat" ? seen.value.seat : null;
-    const cloud = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
-    if (
-      to !== null &&
-      cloud?.shared?.(line) === true &&
-      !cloud.named(line, to) &&
-      !this.o.policy.isDeclared(line, to)
-    ) {
+    if (to !== null && this.unseen(line, to)) {
       const reason = `no seat ${to} on line ${line} that this sender may reach`;
       this.record({
         ts: new Date(this.now()).toISOString(),
@@ -478,6 +472,15 @@ export class Messages {
     const fallback = p["fallback"] ?? false;
     if (typeof fallback !== "boolean") throw bad("fallback must be a boolean");
     const line = seat.line;
+    // 6.2: a seat's state is subscribed to by its name only where the name is seen; one not seen
+    // answers as not there (not_allowed, as publishing to it does).
+    const named = parseSubject(pattern);
+    if (named.ok && named.value.kind === "sys_seat" && this.unseen(line, named.value.seat)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `no seat ${named.value.seat} on line ${line} whose state this seat may follow`,
+      );
+    }
     const rules = this.rulesOf(line);
     const verdict = maySubscribeByRules(rules, seat.name, pattern, this.partiesOf(line));
     if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
@@ -775,6 +778,8 @@ export class Messages {
   sendSeatState(n: SeatStateNotice, to?: readonly string[]): void {
     const rules = this.o.rules.rules(n.line).rules;
     if (rules === null) return;
+    // 6.2: the state of a name this device does not see goes to no one here.
+    if (this.unseen(n.line, n.seat)) return;
     this.sync(n.line);
     const subject = `$sys.seat.${n.seat}`;
     const recipients = route(
@@ -1201,6 +1206,20 @@ export class Messages {
     return parties === NO_PARTIES
       ? route(rules, subject, subscriptions, publisher, parties)
       : routeAcrossUsers(rules, subject, subscriptions, from, publisher, parties);
+  }
+
+  /**
+   * Whether `name` on `line` is not seen by this device (6.2): on a line on the cloud shared with
+   * collaborators, a name neither in the cache, nor held, nor declared here. Such a name answers
+   * as not there.
+   */
+  private unseen(line: string, name: string): boolean {
+    const cloud = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
+    return (
+      cloud?.shared?.(line) === true &&
+      !cloud.named(line, name) &&
+      !this.o.policy.isDeclared(line, name)
+    );
   }
 
   /** Whose the names on `line` are (6.2): none but on a line on the cloud with collaborators. */

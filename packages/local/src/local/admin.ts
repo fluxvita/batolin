@@ -229,10 +229,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
             `no seat or source ${seat} on line ${line} to explain`,
           );
         }
-        // explain takes no parties: it is given the rules that judge this name alone, as a full
-        // document (read as a view, its own name would be nobody's seen and allow nothing).
-        const own = rulesFor(view.rules, seat, parties);
-        return { text: explain({ ...own, view: "full" }, line, seat) };
+        return { text: explain(view.rules, line, seat, parties) };
       },
     ],
     [

@@ -32,7 +32,13 @@ const BOB = "corp:bob";
 /** Bob's view of the line: version 3, his grant only (seats, and Threads under t.x). */
 const VIEW = {
   version: 3,
-  grants: [{ user: BOB, publish: { allow: ["seat.*", "t.x.>"] }, subscribe: { allow: ["t.x.>"] } }],
+  grants: [
+    {
+      user: BOB,
+      publish: { allow: ["seat.*", "t.x.>"] },
+      subscribe: { allow: ["t.x.>", "$sys.seat.*"] },
+    },
+  ],
   // What concerns Bob: the owner's a-open may reach his b-dev, at most turn.
   open: [{ from: { match: ["a-open"] }, to: { user: BOB, match: ["b-dev"] }, deliver: "turn" }],
 };
@@ -411,5 +417,39 @@ describe("requests on a shared line", () => {
   it("status.get of a name not seen: not_found", async (t) => {
     const s = await serve(t);
     assert.equal(code(await s.op.request("status.get", { seat: "a-hidden" })), "not_found");
+  });
+});
+
+describe("a seat's state on a shared line", () => {
+  // Fails if a seat may subscribe to the state of a name this device does not see (it must answer
+  // as not there, not_allowed), or may not to one it sees.
+  it("sub.add $sys.seat of a name not seen: not_allowed", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    const hidden = await dev.request("sub.add", { subject: "$sys.seat.a-hidden" });
+    assert.equal(code(hidden), "not_allowed");
+    assert.match(JSON.stringify(hidden), /whose state this seat may follow/);
+    ok(await dev.request("sub.add", { subject: "$sys.seat.a-open" }));
+  });
+
+  // Fails if the state of a name this device does not see is told to a seat here (subscribed to
+  // every seat's state), or that of one it sees is not.
+  it("$sys.seat notices: none of a name not seen", async (t) => {
+    const s = await serve(t);
+    const dev = await s.seat("b-dev");
+    ok(await dev.request("sub.add", { subject: "$sys.seat.*" }));
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const told = () =>
+      s.store.messaging
+        .deliveriesIn("ops", ["queued"])
+        .filter((d) => d.seat === "b-dev")
+        .map((d) => d.subject);
+    for (const seat of ["a-hidden", "a-open"]) {
+      messages.sendSeatState({ line: "ops", seat, state: "idle", launcher: null });
+    }
+    assert.deepEqual(
+      told().filter((x) => x.startsWith("$sys.seat.a-")),
+      ["$sys.seat.a-open"],
+    );
   });
 });
