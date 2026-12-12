@@ -439,7 +439,7 @@ export class UiServer {
       timer: null,
       follows: new Map(),
     };
-    s.conn = completeUpgrade(
+    const conn = completeUpgrade(
       req,
       socket,
       {
@@ -455,6 +455,9 @@ export class UiServer {
       },
       { "Cache-Control": "no-store" },
     );
+    // The peer ended its side meanwhile: nothing is recorded.
+    if (conn === null) return;
+    s.conn = conn;
     this.sockets.add(s);
     this.unauthenticated++;
     s.timer = this.timers.setTimeout(() => {

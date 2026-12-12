@@ -106,14 +106,20 @@ export function upgradeProblem(req: IncomingMessage): string | null {
 /**
  * Answers a handshake upgradeProblem found nothing wrong with (101, no extension, no
  * subprotocol, `headers` added) and makes the server's end of the connection on `socket`. The
- * caller starts it (`start(head)`) once it has recorded it: frames may come at once.
+ * caller starts it (`start(head)`) once it has recorded it: frames may come at once. Null, the
+ * socket destroyed and nothing written, when the peer has already ended its side or the
+ * socket is gone (while the server was checking the request, say).
  */
 export function completeUpgrade(
   req: IncomingMessage,
   socket: Duplex,
   o: Omit<ConnectionOptions, "role">,
   headers: Record<string, string> = {},
-): WebSocketConnection {
+): WebSocketConnection | null {
+  if (socket.destroyed || socket.readableEnded || !socket.readable || !socket.writable) {
+    socket.destroy();
+    return null;
+  }
   const lines = [
     "HTTP/1.1 101 Switching Protocols",
     "Upgrade: websocket",
@@ -362,6 +368,11 @@ export class WebSocketConnection {
 
   private control(opcode: number, payload: Buffer): boolean {
     if (opcode === 0x9) {
+      // Pongs are written whether or not the peer reads: a peer sending pings and reading
+      // nothing would grow the write buffer without bound. Past the bound, it is failed.
+      if (this.socket.writableLength + payload.length + 2 > this.maxBuffered) {
+        return this.fail(CLOSE.abnormal, "pings while not reading");
+      }
       if (!this.closed) this.socket.write(frame(this.role, 0xa, payload));
       return this.handle("ping", () => this.h.ping());
     }

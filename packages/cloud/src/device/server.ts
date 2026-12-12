@@ -355,7 +355,10 @@ export class DeviceServer {
     let c: Conn | null = null;
     const ws = completeUpgrade(req, socket, {
       maxMessageBytes: this.frameLimit + 1,
-      maxBufferedBytes: Number.MAX_SAFE_INTEGER,
+      // send() ends a reader past sendBufferLimit; the connection's own bound (pongs too) is
+      // that and one frame, so a peer sending pings and reading nothing is ended as well.
+      maxBufferedBytes: (this.o.sendBufferLimit ?? SEND_BUFFER_LIMIT) + this.frameLimit + 1024,
+      log: this.log,
       binary: (data) => {
         if (c !== null) this.message(c, data, true);
       },
@@ -370,6 +373,8 @@ export class DeviceServer {
         },
       },
     });
+    // The peer ended its side while it was being checked: nothing is recorded.
+    if (ws === null) return;
     c = this.opened(ws, device, user, expiresAt);
     ws.start(head);
   }
@@ -1032,8 +1037,9 @@ function reject(
   body: string,
 ): void {
   const reason =
-    { 401: "Unauthorized", 404: "Not Found", 429: "Too Many Requests" }[status] ??
-    "Internal Server Error";
+    { 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 429: "Too Many Requests" }[
+      status
+    ] ?? "Internal Server Error";
   const lines = [
     `HTTP/1.1 ${status} ${reason}`,
     ...Object.entries({

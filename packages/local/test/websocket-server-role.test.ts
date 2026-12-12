@@ -6,7 +6,12 @@ import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
-import { type PeerClosed, upgradeProblem, WebSocketConnection } from "../src/websocket.ts";
+import {
+  completeUpgrade,
+  type PeerClosed,
+  upgradeProblem,
+  WebSocketConnection,
+} from "../src/websocket.ts";
 
 /** A server end on a stand-in socket: bytes are fed by hand, what it writes is kept. */
 function serverEnd() {
@@ -219,5 +224,65 @@ describe("upgradeProblem", () => {
     ] as const) {
       assert.notEqual(upgradeProblem(req({ ...good, [k]: v })), null, `${k}: ${v}`);
     }
+  });
+});
+
+describe("a peer that does not read", () => {
+  // Fails if pings from a peer that reads nothing make the server write pongs without bound
+  // (the pongs pile up in the write buffer): past maxBufferedBytes the connection is failed.
+  it("pings while not reading: failed at the bound", () => {
+    const socket = new Duplex({
+      read() {},
+      // Never completes: everything written stays buffered, as with a peer not reading.
+      write() {},
+      highWaterMark: 1,
+    });
+    let closed: PeerClosed | null = null;
+    const conn = new WebSocketConnection(socket, {
+      role: "server",
+      maxBufferedBytes: 2000,
+      handlers: {
+        message: () => {},
+        ping: () => {},
+        close: (c) => {
+          closed = c;
+        },
+      },
+    });
+    conn.start(Buffer.alloc(0));
+    const ping = cframe(0x9, "p".repeat(100));
+    for (let i = 0; i < 100 && closed === null && !socket.destroyed; i++) socket.emit("data", ping);
+    assert.ok(socket.writableLength <= 2000 + 102, `buffered ${socket.writableLength}`);
+    assert.equal((closed as PeerClosed | null)?.code ?? (socket.destroyed ? 1006 : null), 1006);
+  });
+
+  // Fails if a socket whose peer already ended its side (while the server checked the request)
+  // is answered 101 and kept: it would hold its place until a timeout.
+  it("a peer that already ended: not upgraded", () => {
+    const written: Buffer[] = [];
+    const socket = new Duplex({
+      read() {},
+      write(chunk: Buffer, _enc, cb) {
+        written.push(chunk);
+        cb();
+      },
+    });
+    socket.push(null);
+    socket.resume();
+    return new Promise<void>((resolve) => {
+      socket.once("end", () => {
+        const req = {
+          method: "GET",
+          headers: { "sec-websocket-key": Buffer.alloc(16, 1).toString("base64") },
+        } as unknown as IncomingMessage;
+        const conn = completeUpgrade(req, socket, {
+          handlers: { message() {}, ping() {}, close() {} },
+        });
+        assert.equal(conn, null);
+        assert.equal(written.length, 0, "no 101");
+        assert.equal(socket.destroyed, true);
+        resolve();
+      });
+    });
   });
 });
