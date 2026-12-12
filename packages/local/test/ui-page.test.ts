@@ -167,7 +167,7 @@ describe("opening a session", () => {
     const r = await call(fetch, "CRED", "line.list", {}, "ops");
     assert.deepEqual(r, { ok: false, status: 403, error: { code: "session" } });
     assert.deepEqual(
-      (seen[0]?.["headers"] as Record<string, string>)["Authorization"],
+      ((seen[0]?.["headers"] ?? {}) as Record<string, string>)["Authorization"],
       "Bearer CRED",
     );
     assert.deepEqual(JSON.parse(String(seen[0]?.["body"])), {
