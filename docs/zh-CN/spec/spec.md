@@ -1788,7 +1788,7 @@ sequenceDiagram
 
 - 设备主动连 `wss://<云端>/v1/device`，握手请求带 `Authorization: DPoP <访问令牌>` 和 `DPoP: <证明>`（`htm` 是 `GET`，`htu` 是这个地址，按上面「令牌」里的规范形式，带访问令牌的 `ath`）。证明的公钥指纹必须等于令牌的 `cnf.jkt`。令牌无效、过期、设备已吊销、用户不在准入名单里，回 HTTP 401，带 `WWW-Authenticate: DPoP error="…"`，响应体是 `{"batolin_error": …, "server_time": …}`（`token_expired`、`revoked`、`reregister_required`、`not_admitted`、`bad_credential` 之一），不升级。
 - 每条 WebSocket 文本消息是一帧，一个 JSON 对象，UTF-8，结尾的换行可有可无。请求、回复的形状和本机协议一样（4.14：`op`、`id`、`ok`、`error`，`hello` 的回复字段在顶层）；这条连接上的事件（`auth_expiring`、`msg.deliver`、`sync.changed` 等）属于整条连接，不带 `stream`，只有 `status.follow` 开的流带。帧与正文的上限和本机协议相同，云端可以在 `hello` 的 `limits` 里给出更小的正文上限。二进制消息、超过上限的帧，云端回 `frame_too_large` 并断开；远远超出上限的帧，云端可以不发错误帧，直接以 WebSocket 关闭码 `1009` 关闭。
-- 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced` 等），再以 WebSocket 关闭码 `1008` 关闭。
+- 云端结束连接时先发一个 `id` 为 `null` 的错误帧（`error.code` 是 `token_expired`、`revoked`、`replaced`、`shutdown`、`internal` 等，见下面「错误码」），再以 WebSocket 关闭码 `1008` 关闭。公网部署的云端自己关闭时发 `internal`；局域网中枢 `hub stop` 时发 `shutdown`（5.11）。
 - 第一帧是 `hello`，之前发别的请求回 `bad_request` 并断开，和本机协议一样。握手成功后 10 秒（初值）内没发 `hello` 的，云端以 `bad_request` 结束连接；同一台设备握手成功、还没发 `hello` 的连接最多 4 条（初值），再多的握手回 HTTP 429。这些是流量控制，不是安全措施。`hello`：`{"op":"hello","v":1,"device":{"version":"…","rules_versions":[1,2]},"queue":{"id":"…","seq":…}|null}`，`rules_versions` 是设备认得的规则文件版本（4.15），不写按 `[1]`；`queue` 是设备上次确认到的中继队列位置（见下面「中继队列」）。回复：`{v, device_id, user, server_time, limits, lines, notices}`：`limits` 另含 `inflight_sends`（这条连接上同时在途的 `msg.send` 最多几条，初值 64；超过的回 `limit_reached`，设备当临时错误重发，连接不断）。`msg.send` 之外的请求（`auth.renew`、`proposal.submit`、`proposal.get` 等）在一条连接上同时在途的最多 16 个（初值），超过的同样回 `limit_reached`；这些都是流量控制；`lines` 是这台设备参加的 line 的名字；`notices` 是设备离线期间积下的通知（见下面「控制通道」里给用户所有设备推的那几种），设备离线也不会错过。版本不支持时回 `error` 并带 `supported`，和本机协议一样。
 - 访问令牌到期前 5 分钟，云端发 `{"event":"auth_expiring"}`；设备续期后发 `auth.renew`，参数 `access_token` 和一个新的 DPoP 证明（`htm` 为 `GET`，`htu` 和握手相同，带新令牌的 `ath`，`jti` 进同一张防重放表）。新令牌的 `cnf.jkt` 和 `sub` 必须等于这条连接认定的设备，否则回 `bad_credential` 并断开。到期时还没换上的，云端以 `token_expired` 结束连接。
 - 心跳：云端每 30 秒发一次 WebSocket 的 ping，连续两次没有 pong 就认为断了。设备超过 75 秒没收到 ping，或者一个请求 30 秒没有回复，也认为断了，立即重连（合上盖子再打开时，连接可能看着还在，实际早就不通了）。设备醒来或网络变化时立即重连，并把退避复位。断开之后云端那边的宽限期（初值 60 秒）和 `unknown` 见 5.5。设备断线后按退避重连（初值 1 秒，每次加倍，上限 5 分钟，加随机抖动）。
@@ -1897,6 +1897,7 @@ sequenceDiagram
 | `reregister_required` | 离线超过上限（5.1），要重新登记 |
 | `not_admitted` | 设备的用户不在准入名单里（暂停），连接结束，之后续期也失败，加回名单后恢复 |
 | `replaced` | 同一台设备的新连接取代了这一条 |
+| `shutdown` | 局域网中枢停止了（`hub stop`，5.11），连接结束；设备照「中枢不在线」处理，按退避重连 |
 | `snapshot_changed` | 分页的 `sync.pull` 翻页期间版本变了，从头重拉 |
 | `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
 | `transfer_failed` | 局域网中枢的移交在交出状态时失败（`hub.handover` 的 `failed` 的 `reason`，5.11「移交时交出状态」） |
@@ -2009,7 +2010,7 @@ sequenceDiagram
 - 中枢是一个单独的进程（随 `@fluxvita/batolin` 发布，5.11 开头），数据在执行 `batolin hub start` 的那个操作系统用户的数据目录下的 `hub/` 里。第一次 `hub start` 先初始化：生成证书和 `network_id`、`epoch` 设为 1、问管理员账号的名字（不在交互终端里要 `--admin <名字>`）、给这台机器自己的成员设备生成确认密钥并登记为管理员的设备（5.11「人在场」）、在 `hub/` 里写下 `enabled` 标记，然后起中枢进程，打印加入命令。之后的 `hub start` 只起进程，已经在跑就说明一声，退出码 `0`。
 - 中枢进程在后台运行，和本机进程一样不挂在终端上；按 4.2 在 `hub/` 里持有一把锁，同一个数据目录只能跑一个。
 - 拉起：有 `enabled` 标记、中枢进程没在跑时，这个操作系统用户下任何会拉起本机进程的命令和 hook（4.14）顺带拉起中枢进程，所以中枢那台机器开机后，第一次用到 batolin 时中枢就回来了。拉起时的环境照 4.14 拉起本机进程那样处理：清掉调用方会话的环境变量和 `BATOLIN_*`，脱离调用方的进程树。中枢用单独的操作系统用户跑时，那个用户之下没有会话和 hook，要人在那个用户下执行 `batolin hub start`，或者自己把它设成开机启动；batolin 不替人装开机启动项。
-- `batolin hub stop`：中枢给所有设备连接发 `end`（`reason` 为 `shutdown`，同 5.10 的关闭顺序），存好状态退出，并去掉 `enabled` 标记（之后不再被顺带拉起，要 `hub start`）。别的设备照「中枢不在线」处理。
+- `batolin hub stop`：中枢以 `shutdown` 结束所有设备连接（5.10「连接」的关闭顺序：`id` 为 `null` 的错误帧，再关闭），存好状态退出，并去掉 `enabled` 标记（之后不再被顺带拉起，要 `hub start`）。别的设备照「中枢不在线」处理。
 - `batolin hub status`：在不在跑、听的地址和端口、证书指纹、`network_id`、`epoch`、管理员、在线的设备数、待批的加入请求数。`--json` 输出同样的字段。
 - 睡眠：中枢进程运行时，向系统请求不要因为空闲而睡眠（macOS 的电源断言，Linux 有 `systemd-inhibit` 时用它），合上盖子、人手动睡眠照常睡。`hub start --allow-idle-sleep` 不请求。请求失败不影响运行，`doctor` 给 `info`。
 - 和 `uninstall`（4.13）：这台机器是中枢时，`uninstall` 先列出这一点和后果（别的设备都会失去中枢），推荐先移交；照做时它同样停掉中枢进程，`enabled` 标记留在 `hub/` 里，数据目录里的 `disabled` 标记也挡住中枢的顺带拉起。`--purge` 遇到 `hub/` 时不删，除非另带 `--purge-hub`：删掉中枢的数据等于解散这个网络（之后只能强制接管）。
