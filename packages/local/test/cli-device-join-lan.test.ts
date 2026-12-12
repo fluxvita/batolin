@@ -218,6 +218,18 @@ const joinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string, account 
 const keyOf = (home: string) => readConfirmKey(home)?.public_jwk.x ?? null;
 
 describe("batolin device join --lan: what stays and what goes (#187's review)", () => {
+  // Fails if a session can join a public cloud (4.13: the device commands are operators').
+  it("a session, to a public cloud: not_allowed", async (t) => {
+    const j = joiner(t);
+    const r = await cli(["device", "join", "https://cloud.example"], {
+      ...j.env,
+      CLAUDE_CODE_SESSION_ID: "s",
+    });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_allowed: .*for operators/);
+    assert.equal(readCloudFile(j.sb.home).kind, "absent");
+  });
+
   // Fails if a session can join a LAN hub (it would know the confirm key's passphrase).
   it("a session: not_allowed, nothing made", async (t) => {
     const j = joiner(t);

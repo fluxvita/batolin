@@ -76,6 +76,15 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       "passphrase-file": { type: "string" },
     },
     async run(ctx, { values, positionals }) {
+      // Operators only (4.13 "接入命令": the device commands). On a LAN hub, a session that made
+      // the confirm key would know its passphrase and confirm anything in the person's name.
+      if (await isSession(ctx, null)) {
+        throw new RequestError({
+          code: "not_allowed",
+          message:
+            "batolin device join is for operators: run it in a terminal not started from a session",
+        });
+      }
       const lan = values["lan"] === true;
       // 5.11: --pair and --rejoin are a LAN hub's; --account and the passphrase are its too.
       for (const o of ["pair", "rejoin", "account", "passphrase-file"]) {
@@ -256,15 +265,6 @@ async function joinLanCommand(
   const timeoutS = values["timeout"] === undefined ? CONNECT_WAIT_S : Number(values["timeout"]);
   if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
     throw new UsageError("--timeout is whole seconds");
-  }
-  // Operators only (4.13, 5.11): a session that made the confirm key would know its passphrase,
-  // and confirm anything in the person's name.
-  if (await isSession(ctx, null)) {
-    throw new RequestError({
-      code: "not_allowed",
-      message:
-        "batolin device join --lan is for operators: run it in a terminal not started from a session",
-    });
   }
   const home = prepareHome(resolveHome(ctx.env)).path;
   // Joined already, or to another hub: said before any passphrase is asked or key made.
