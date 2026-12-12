@@ -4,18 +4,21 @@
 // hub.moved's exp. Against a hub started in this process; the target is a device of the rig.
 
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { connect as tlsConnect } from "node:tls";
 import { pinnedTls } from "../../src/cloud/pinned.ts";
+import { addLanDevice, addLanUser } from "../../src/hub/lan/accounts.ts";
 import { certify, fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
+import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { HANDED_OVER, Handover, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { checkMoved, MOVED_S } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
 import type { Proposals } from "../../src/hub/proposals/proposals.ts";
+import { FakeDevice } from "./fake-device.ts";
 import { type Channel, code, NETWORK, result, rig } from "./lan-rig.ts";
 
 /** A clock the test moves. */
@@ -49,9 +52,9 @@ async function moving(r: Rig, target: "other" | "spare" = "other") {
   });
   const id = result(submitted)["proposal_id"] as string;
   assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
-  // The target's account: maria on her device; julian (the spare is his) on his own.
-  const [second, signer] = target === "other" ? [by, r.members.other] : [admin, r.members.admin];
-  assert.deepEqual(result(await r.decide(second, signer, id)), { state: "confirmed" });
+  // Second, on the target device itself with its own confirm key (5.11): maria's `other`, or
+  // julian's `spare`.
+  assert.deepEqual(result(await r.decide(by, r.members[target], id)), { state: "confirmed" });
   return { admin, target: by, id };
 }
 
@@ -135,6 +138,68 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     ]) {
       assert.equal(code(await maria.ask(op, {})), "hub_moving", op);
     }
+  });
+
+  // Fails if an account that is neither the administrator nor the target's can see, be
+  // challenged for, confirm or reject a hand-over, before the first confirmation or after it
+  // (withdrawing is its initiator's alone).
+  it("a third account: nothing, before the first confirmation or after", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const db = r.reopen();
+    const ana = { device: await FakeDevice.create(), key: null as KeyObject | null };
+    const k = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const j = k.publicKey.export({ format: "jwk" });
+    addLanDevice(db, { id: ana.device.id, user: addLanUser(db, "ana"), name: "ana-box" });
+    addConfirmKey(db, { device: ana.device.id, jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
+    ana.key = k.privateKey;
+    const third = await r.connect(ana);
+    const id = result(
+      await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
+    )["proposal_id"] as string;
+    const nothing = async (when: string) => {
+      assert.equal(code(await third.ask("proposal.show", { proposal_id: id })), "not_found", when);
+      assert.equal(
+        code(await third.ask("proposal.challenge", { proposal_id: id })),
+        "not_found",
+        when,
+      );
+      for (const kind of ["confirm", "reject"] as const) {
+        assert.equal(code(await r.decide(third, ana, id, kind)), "not_found", `${when} ${kind}`);
+      }
+    };
+    await nothing("before");
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    await nothing("after");
+  });
+
+  // Fails if the second confirmation may come from another device of the target's account than
+  // the target itself (5.11): the hub would freeze with the target not taking it over. To a
+  // device of the administrator's own account: the administrator's device may not confirm it
+  // second (may_confirm false, not_allowed); the target device does, and the hub freezes.
+  it("the second confirmation: the target device itself", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const spare = await r.connect(r.members.spare);
+    const id = result(
+      await r.submit(admin, r.members.admin, "hub.handover", { device_name: "spare" }),
+    )["proposal_id"] as string;
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    const listed = (await admin.ask("proposal.list")) as Record<string, unknown>;
+    const mine = (
+      result(listed) as unknown as { proposal_id: string; may_confirm: boolean }[]
+    ).find((p) => p.proposal_id === id);
+    assert.equal(mine?.may_confirm, false);
+    assert.equal(code(await r.decide(admin, r.members.admin, id)), "not_allowed");
+    assert.deepEqual(result(await r.decide(spare, r.members.spare, id)), { state: "confirmed" });
+    assert.equal(
+      code(
+        await r.submit(admin, r.members.admin, "device.revoke", {
+          device: r.members.other.device.id,
+        }),
+      ),
+      "hub_moving",
+    );
   });
 
   // Fails if a hand-over the administrator confirmed cannot be withdrawn before the target's
@@ -250,8 +315,9 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     );
   });
 
-  // Fails if the second confirmation starts a hand-over to a target revoked, or whose confirm key
-  // went, since the proposal was made: it fails instead, nothing frozen.
+  // Fails if a hand-over to a target revoked, or whose confirm key went, since the proposal was
+  // made can still be confirmed second: the target device itself confirms it (5.11), and with
+  // no key in force it cannot; nothing frozen.
   it("the target checked again at the second confirmation", async (t) => {
     for (const change of [
       "UPDATE devices SET revoked_at = '2026-12-13T00:00:00Z' WHERE id = ?",
@@ -259,6 +325,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     ]) {
       const r = await rig(t);
       const admin = await r.connect(r.members.admin);
+      const target = await r.connect(r.members.spare);
       const spare = r.members.spare.device.id;
       const id = result(await r.submit(admin, r.members.admin, "hub.handover", { device: spare }))[
         "proposal_id"
@@ -266,8 +333,8 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
       const db = r.reopen();
       db.prepare(change).run(spare);
-      const second = result(await r.decide(admin, r.members.admin, id));
-      assert.equal(second["state"], "failed", change);
+      const second = await r.decide(target, r.members.spare, id);
+      assert.notEqual(second["ok"], true, change);
       const after = await r.submit(admin, r.members.admin, "device.revoke", {
         device: r.members.other.device.id,
       });

@@ -607,6 +607,24 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(staged(), 0);
   });
 
+  // Fails if hub handover or device rejoin, off a terminal and without --passphrase-file,
+  // submits a proposal it then cannot confirm (4.13): a usage error first, nothing submitted.
+  it("off a terminal, no --passphrase-file: a usage error, nothing submitted", async (t) => {
+    const { r, j } = await joined(t);
+    const proposals = () =>
+      (r.reopen().prepare("SELECT count(*) AS n FROM proposals").get() as { n: number }).n;
+    const before = proposals();
+    for (const args of [
+      ["hub", "handover", "spare"],
+      ["device", "rejoin", "spare"],
+    ]) {
+      const done = await cli(args, j.env);
+      assert.equal(done.code, EXIT.usage, `${args.join(" ")}: ${done.stderr}`);
+      assert.match(done.stderr, /--passphrase-file/);
+    }
+    assert.equal(proposals(), before);
+  });
+
   // Fails if a device that never joined a LAN hub, or has no confirm key, is taken to rejoin:
   // nothing sent, nothing made.
   it("nothing to rejoin: refused, nothing made", async (t) => {

@@ -41,6 +41,18 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
         throw new UsageError("a device id is 43 base64url characters");
       }
       const params = typeof id === "string" ? { device: id } : { device_name: positionals[0] };
+      // The passphrase must be to be had before anything is submitted: off a terminal, only from
+      // --passphrase-file (4.13). Else a usage error, nothing sent.
+      const passphraseFile =
+        typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
+      const tty =
+        (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+        (ctx.stdout as { isTTY?: boolean }).isTTY === true;
+      if (passphraseFile === undefined && !tty && deps.passphrase === undefined) {
+        throw new UsageError(
+          "not in a terminal: give the passphrase in a file only you can read, with --passphrase-file <path>",
+        );
+      }
       const d = await lanDevice(ctx, "batolin hub handover");
       const client = await ctx.connect();
       const submitted = (await client.request(
@@ -59,12 +71,13 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
         id: proposalId,
         content,
         kind: "confirm",
-        passphraseFile:
-          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
+        passphraseFile,
         ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
       });
       if (decided === null) {
-        ctx.stderr.write("batolin: nothing sent; the proposal stays pending until it expires\n");
+        ctx.stderr.write(
+          `batolin: not confirmed; proposal ${proposalId} stays pending until it expires: batolin confirm ${proposalId}\n`,
+        );
         return EXIT.ok;
       }
       const p = (content["params"] ?? {}) as Record<string, unknown>;
