@@ -589,7 +589,8 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
-              current_line: store?.currentLine() ?? "default",
+              // Null until set (4.13: start asks for it only then); commands use default meanwhile.
+              current_line: store?.currentLine() ?? null,
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
