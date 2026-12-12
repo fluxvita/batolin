@@ -19,6 +19,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { ControlError } from "../control/errors.ts";
+import type { ControlPlane } from "../control/plane.ts";
 import { rememberProof } from "../device/dpop.ts";
 import {
   countFailure,
@@ -73,12 +74,19 @@ export const JOINS_MAX = 32;
 /** Commits a minute per source address (as device_authorization, 5.10). */
 export const COMMITS_PER_MINUTE = 10;
 
-export const JOINING_OPS: ReadonlySet<string> = new Set(["join.claim"]);
+export const JOINING_OPS: ReadonlySet<string> = new Set([
+  "join.list",
+  "join.reject",
+  "join.claim",
+  "device.withdraw",
+]);
 
 export interface JoiningOptions {
   db: DatabaseSync;
   registration: Registration;
   proposals: Proposals;
+  /** device.withdraw revokes the caller's device through it (its confirm key with it). */
+  control: Pick<ControlPlane, "inTransaction">;
   /** The hub certificate's fingerprint (SHA-256 of the DER, base64url), as hub.json has it. */
   fingerprint: string;
   networkId: string;
@@ -334,9 +342,84 @@ export class Joining implements LanOps {
 
   // ---- join.claim ----
 
-  /** LanOps: join.claim (the only one so far). */
-  handle(c: DeviceConnection, _op: string, params: Record<string, unknown>): unknown {
-    return this.claim(c, params);
+  /** LanOps: join.list, join.reject, join.claim, device.withdraw. */
+  handle(c: DeviceConnection, op: string, params: Record<string, unknown>): unknown {
+    switch (op) {
+      case "join.list":
+        return this.list();
+      case "join.reject":
+        return this.reject(params);
+      case "device.withdraw":
+        return this.withdraw(c);
+      default:
+        return this.claim(c, params);
+    }
+  }
+
+  /** Revealed joins waiting for approval, a claimed one included: not their user codes. */
+  private waiting(now: number): {
+    index: number;
+    device_name: string;
+    source: string;
+    created: number;
+  }[] {
+    return this.o.db
+      .prepare(
+        `SELECT j.rowid AS "index", j.device_name, j.source, j.created FROM lan_joins j
+         JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
+         LEFT JOIN proposals p ON p.id = a.proposal_id
+         WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
+           AND (p.id IS NULL OR p.state = 'pending')
+         ORDER BY j.rowid`,
+      )
+      .all(now) as { index: number; device_name: string; source: string; created: number }[];
+  }
+
+  /**
+   * join.list (5.11): every member may see them, to clear one when someone fills the places.
+   * The index is the row's, the same until it expires.
+   */
+  private list() {
+    return this.waiting(this.now()).map((w) => ({
+      index: w.index,
+      device_name: w.device_name,
+      address: w.source,
+      created: new Date(w.created).toISOString(),
+      rejoin: false,
+    }));
+  }
+
+  /** join.reject (5.11): the join voided; the new device's poll gets access_denied. */
+  private reject(params: Record<string, unknown>): Record<string, never> {
+    const index = params["index"];
+    const now = this.now();
+    if (
+      typeof index !== "number" ||
+      !Number.isSafeInteger(index) ||
+      !this.waiting(now).some((w) => w.index === index)
+    ) {
+      throw new ProtocolError("not_found", "no join is waiting with this index");
+    }
+    this.o.db.prepare("UPDATE lan_joins SET voided = ? WHERE rowid = ?").run(now, index);
+    return {};
+  }
+
+  /**
+   * device.withdraw (5.11): the caller's own device revoked, without a confirmation: its names
+   * released, its confirm key revoked with it, its connections ended with `revoked`.
+   */
+  private withdraw(c: DeviceConnection): Record<string, never> {
+    this.o.control.inTransaction((ops) => ops.revokeDevice(c.device));
+    return {};
+  }
+
+  /** Whether the join a device code was given for was voided (join.reject): access_denied. */
+  voided(deviceCodeHash: string): boolean {
+    return (
+      this.o.db
+        .prepare("SELECT 1 FROM lan_joins WHERE device_code_hash = ? AND voided IS NOT NULL")
+        .get(deviceCodeHash) !== undefined
+    );
   }
 
   private claim(c: DeviceConnection, params: Record<string, unknown>): { proposal_id: string } {

@@ -405,6 +405,75 @@ describe("a device joining a LAN hub (5.11)", () => {
   });
 });
 
+describe("members and pending joins (5.11)", () => {
+  // Fails if join.list leaves out a revealed join, lists one only committed, shows a user code,
+  // or join.reject does not clear it (the new device's poll denied, the list empty after).
+  it("join.list and join.reject", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.spare);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    const k = await joiner();
+    assert.equal((await r.post("/lan/join/commit", commitForm(k, "desk"), k.device)).status, 200);
+    const listed = result(await ch.ask("join.list")) as unknown as Record<string, unknown>[];
+    assert.equal(listed.length, 1, "the committed one is not listed");
+    const [one] = listed as [Record<string, unknown>];
+    assert.deepEqual(Object.keys(one).sort(), [
+      "address",
+      "created",
+      "device_name",
+      "index",
+      "rejoin",
+    ]);
+    assert.equal(one["device_name"], "laptop");
+    assert.equal(one["address"], "127.0.0.1");
+    assert.equal(one["rejoin"], false);
+    assert.ok(!JSON.stringify(listed).includes(String(reveal["user_code"]).replace("-", "")));
+    assert.equal(
+      code(await ch.ask("join.reject", { index: (one["index"] as number) + 1000 })),
+      "not_found",
+    );
+    assert.deepEqual(result(await ch.ask("join.reject", { index: one["index"] })), {});
+    assert.deepEqual(result(await ch.ask("join.list")), []);
+    assert.equal(code(await ch.ask("join.reject", { index: one["index"] })), "not_found", "gone");
+    const denied = await poll(r, j, reveal["device_code"] as string);
+    assert.equal(denied.json["error"], "access_denied");
+  });
+
+  // Fails if device.withdraw leaves the device or its confirm key in force, or its connection
+  // open.
+  it("device.withdraw: the device itself revoked, its confirm key with it", async (t) => {
+    let ahead = 0;
+    const r = await rig(t, { now: () => Date.now() + ahead });
+    const admin = await r.connect(r.members.admin);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    assert.deepEqual((await approve(r, admin, reveal["user_code"] as string)).done, {
+      state: "confirmed",
+    });
+    ahead = 6_000;
+    assert.equal((await poll(r, j, reveal["device_code"] as string)).status, 200);
+    const joined = await r.connect({ device: j.device, key: j.confirmKey });
+    await joined.ask("device.withdraw");
+    // Ended by the hub at once; not by this test giving up.
+    const ended = await Promise.race([
+      joined.closed.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+    ]);
+    assert.ok(ended, "the connection ended");
+    assert.ok(
+      joined.unasked.some((f) => JSON.stringify(f).includes('"revoked"')),
+      JSON.stringify(joined.unasked),
+    );
+    const db = r.reopen();
+    const row = db.prepare("SELECT revoked_at FROM devices WHERE id = ?").get(j.device.id) as {
+      revoked_at: string | null;
+    };
+    assert.notEqual(row.revoked_at, null);
+    assert.equal(currentConfirmKey(db, j.device.id), null);
+  });
+});
+
 describe("device.approve's params by deployment (5.10, 5.11)", () => {
   // Fails if a LAN hub takes an approval without the confirm key and the check code (it would
   // register a device with no confirm key), or a public deployment takes one with them.
