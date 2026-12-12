@@ -34,6 +34,8 @@ import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.t
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { pemOf } from "./certificate.ts";
+import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
+import { Confirming } from "./confirming.ts";
 import { readHub } from "./hub-data.ts";
 
 /** How often the sweeps run (expired tokens, proposals, notices, relay messages). */
@@ -179,6 +181,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     });
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
+    // Proposals confirmed on the devices (5.11 "人在场"); a revoked device's confirm key goes
+    // with it (its checks look at the device itself too, so nothing is signed in between).
+    const confirming = new Confirming({
+      db,
+      proposals,
+      networkId: hub.file.network_id,
+      ...now,
+    });
+    cleanup.push(controlPlane.onRevoked((device) => revokeConfirmKeysOfDevice(db, device)));
     // No device authorization (the device code flow is a public deployment's): renewal only.
     const tokens = new TokenEndpoint(deviceAuth, options.now, null);
     const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
@@ -192,6 +203,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       },
       control: controlPlane,
       channel: controlPlane,
+      lanOps: confirming,
       relay,
       notices,
       log,

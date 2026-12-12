@@ -27,7 +27,6 @@ import {
   ConfirmKeyError,
   changePassphrase,
   changePassphraseForTests,
-  confirmationPreimage,
   createConfirmKey,
   deriveKey,
   parseConfirmKey,
@@ -37,6 +36,7 @@ import {
   unlockConfirmKey,
 } from "../src/confirm-key.ts";
 import { prepareHome } from "../src/home.ts";
+import { confirmationPreimage, PreimageError } from "../src/hub/lan/confirm-preimage.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
@@ -227,7 +227,7 @@ describe("the confirm key file (4.15)", () => {
     ] as const) {
       assert.throws(
         () => confirmationPreimage("confirm", bad, hash, n),
-        ConfirmKeyError,
+        PreimageError,
         `${bad} ${n}`,
       );
     }
