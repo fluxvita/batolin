@@ -5,10 +5,8 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { collaboratorsOf, stableIdOf } from "../control/collaborators.ts";
-import { ControlError } from "../control/errors.ts";
-import { MAX_FORM_BYTES, readForm, sameOrigin, send, shown } from "../web/http.ts";
-import { loggedIn, type Pages, page } from "../web/pages.ts";
+import { collaboratorsOf, stableIdOf } from "@fluxvita/batolin/src/hub/control/collaborators.ts";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
 import {
   INVITE_DEFAULT_S,
   INVITE_MAX_S,
@@ -16,7 +14,9 @@ import {
   JOIN_KEY_MAX_S,
   type ProposalRequest,
   type Proposals,
-} from "./proposals.ts";
+} from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
+import { MAX_FORM_BYTES, readForm, sameOrigin, send, shown } from "../web/http.ts";
+import { loggedIn, type Pages, page } from "../web/pages.ts";
 
 /** The lifetimes offered for a join key, in seconds. */
 const JOIN_KEY_CHOICES: [number, string][] = [

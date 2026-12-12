@@ -7,14 +7,14 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
-import { ControlError } from "../src/control/errors.ts";
 import { Accounts } from "../src/web/accounts.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { PasskeyStore } from "../src/web/passkey-store.ts";
 import { FakeAuthenticator, type Faults } from "./fake-authenticator.ts";
-import { FakeDevice } from "./fake-device.ts";
 
 export const ORIGIN = "https://batolin.example.com";
 export type T = { after: (fn: () => void | Promise<void>) => void };

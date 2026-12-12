@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { addNotice } from "@fluxvita/batolin/src/hub/device/notices.ts";
+import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import { WebSocket } from "ws";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
-import { addNotice } from "../src/device/notices.ts";
 import { Accounts } from "../src/web/accounts.ts";
-import { FakeDevice } from "./fake-device.ts";
 
 // The device connection layer in the cloud process (5.10): a device's handshake checked by the
 // cloud's own authentication, then its control channel served by the cloud's control plane.

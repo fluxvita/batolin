@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { ControlPlane, type ControlView } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import { Relay } from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { ulid } from "@fluxvita/batolin/src/ulid.ts";
-import { ControlPlane, type ControlView } from "../src/control/plane.ts";
-import { Relay } from "../src/relay/relay.ts";
 import { openStores } from "../src/storage.ts";
 
 export const A1 = { device: "a1", user: "alice" };

@@ -7,9 +7,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import { JOIN_KEY_DEFAULT_S } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import type { Cloud } from "../src/cloud.ts";
-import { ControlError } from "../src/control/errors.ts";
-import { JOIN_KEY_DEFAULT_S } from "../src/proposals/proposals.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { FakeAuthenticator } from "./fake-authenticator.ts";
 import { assertion, confirm, get, ORIGIN, post, refusal, rig } from "./proposal-rig.ts";
@@ -771,7 +771,7 @@ test("line.create: devices_shown, the page lists what is given by name, rechecke
     { device: phone.id, name: "phone", revoked: false },
   ]);
   const page = (await get(r.cloud, `/confirm/${made.proposal_id}`, alice.session)).body;
-  const { checkCode } = await import("../src/device/register.ts");
+  const { checkCode } = await import("@fluxvita/batolin/src/hub/device/register.ts");
   assert.match(page, /The hub <code>orch<\/code>; bound to “phone”/);
   assert.match(
     page,

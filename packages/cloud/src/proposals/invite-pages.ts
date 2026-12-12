@@ -9,12 +9,16 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { collaboratorOn, stableIdOf, userOfStableId } from "../control/collaborators.ts";
-import { ControlError } from "../control/errors.ts";
-import { inviteCodeHash } from "../control/plane.ts";
+import {
+  collaboratorOn,
+  stableIdOf,
+  userOfStableId,
+} from "@fluxvita/batolin/src/hub/control/collaborators.ts";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import { inviteCodeHash } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import type { Proposals } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import { cookieOf, sameOrigin, send, setCookie, shown } from "../web/http.ts";
 import { loggedIn, type Pages, page } from "../web/pages.ts";
-import type { Proposals } from "./proposals.ts";
 
 export interface InvitePagesOptions {
   origin: string;

@@ -8,13 +8,13 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { Admission } from "@fluxvita/batolin/src/hub/device/auth.ts";
 import {
   type AdmissionEntry,
   type CloudConfig,
   type ProviderConfig,
   parseConfig,
 } from "./config.ts";
-import type { Admission } from "./device/auth.ts";
 
 /** What a provider said of a user at their last login. */
 export interface Identity {

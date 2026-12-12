@@ -9,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import { addNotice, NOTICE_KEEP_MS, Notices } from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
-import { ControlError } from "../src/control/errors.ts";
-import { addNotice, NOTICE_KEEP_MS, Notices } from "../src/device/notices.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 
 type T = { after: (fn: () => void | Promise<void>) => void };
@@ -202,7 +202,7 @@ test("seq under the write lock: two processes, no repeat, no gap", async (t) => 
   const r = rig(t);
   const sqlite = new URL("../../local/src/sqlite.ts", import.meta.url).href;
   const storage = new URL("../src/storage.ts", import.meta.url).href;
-  const notices = new URL("../src/device/notices.ts", import.meta.url).href;
+  const notices = import.meta.resolve("@fluxvita/batolin/src/hub/device/notices.ts");
   const script = `
     import { openDatabase } from ${JSON.stringify(sqlite)};
     import { CONTROL_MIGRATIONS } from ${JSON.stringify(storage)};

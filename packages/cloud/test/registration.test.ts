@@ -6,13 +6,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { OFFLINE_LIMIT_MS } from "@fluxvita/batolin/src/hub/device/auth.ts";
+import { checkCode, USER_CODE_ALPHABET } from "@fluxvita/batolin/src/hub/device/register.ts";
+import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import type { Cloud } from "../src/cloud.ts";
-import { OFFLINE_LIMIT_MS } from "../src/device/auth.ts";
-import { checkCode, USER_CODE_ALPHABET } from "../src/device/register.ts";
 import { sessionHash } from "../src/web/accounts.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { FakeAuthenticator } from "./fake-authenticator.ts";
-import { FakeDevice } from "./fake-device.ts";
 import { confirm, get, ORIGIN, post, rig } from "./proposal-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
@@ -537,7 +537,9 @@ test("a warning at start without client_ip_header", async (t) => {
 // base32, as two groups of 5 (vectors computed apart from this code), or user codes are read
 // otherwise than case, hyphens and spaces ignored.
 test("the check code and the user code", async () => {
-  const { readUserCode, showUserCode } = await import("../src/device/register.ts");
+  const { readUserCode, showUserCode } = await import(
+    "@fluxvita/batolin/src/hub/device/register.ts"
+  );
   assert.equal(checkCode("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), "000G4-0R40M");
   assert.equal(checkCode("__________________________________________8"), "ZZZZZ-ZZZZZ");
   assert.equal(checkCode("3ExETK_6Yg0_EP3s4mqsWqWIQs0kXT7vw9BdhKIRyWE"), "VH648-K5FZ9");

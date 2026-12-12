@@ -9,8 +9,8 @@
 // slips: a guardrail.
 
 import type { DatabaseSync } from "node:sqlite";
+import type { Providers } from "@fluxvita/batolin/src/hub/control/plane.ts";
 import type { ProviderConfig } from "./config.ts";
-import type { Providers } from "./control/plane.ts";
 
 /** The client id is part of the binding for these kinds only. */
 const PER_CLIENT = new Set(["feishu", "oidc"]);

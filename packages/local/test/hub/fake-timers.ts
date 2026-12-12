@@ -1,6 +1,6 @@
 // A fake clock for timers the cloud takes injected.
 
-import type { Timers } from "../src/device/liveness.ts";
+import type { Timers } from "../../src/hub/device/liveness.ts";
 
 /** A fake clock: `advance(ms)` runs what falls due, in order. */
 export function fakeTimers() {

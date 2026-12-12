@@ -12,7 +12,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { checkTimes, JwsError, publicKey, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
+import { checkTimes, JwsError, publicKey, verifyJws } from "../jws.ts";
 import { purgeExpired, REPLAY_KEEP_MS, rememberJti, rememberProof, verifyProof } from "./dpop.ts";
 import { countRate } from "./register.ts";
 

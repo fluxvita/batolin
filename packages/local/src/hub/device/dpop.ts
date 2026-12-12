@@ -9,8 +9,8 @@
 // assertions' jtis, under their own prefix.
 
 import type { DatabaseSync } from "node:sqlite";
-import { checkTimes, JwsError, type PublicJwk, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
 import { accessTokenHash, canonicalUrl } from "@fluxvita/batolin-protocol/dpop.ts";
+import { checkTimes, JwsError, type PublicJwk, verifyJws } from "../jws.ts";
 
 /** How far a proof's iat may be from the cloud's clock (5.10: 60 s). */
 export const DPOP_SKEW_S = 60;

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
+import type { ControlPlane, ControlView } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import type {
+  DeliverPayload,
+  Downlink,
+  QueueEvent,
+} from "@fluxvita/batolin/src/hub/relay/relay.ts";
 import { ulid } from "@fluxvita/batolin/src/ulid.ts";
-import { ControlError } from "../src/control/errors.ts";
-import type { ControlPlane, ControlView } from "../src/control/plane.ts";
-import type { DeliverPayload, Downlink, QueueEvent } from "../src/relay/relay.ts";
 import { A1, A2, env, NOW, rig } from "./relay-rig.ts";
 
 // The relay's downward path (5.10 下行): a device's queue pushed in order with its queue id and

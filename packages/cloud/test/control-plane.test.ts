@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
-import { ControlError } from "../src/control/errors.ts";
+import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
 import {
   ControlPlane,
   type DeviceEvent,
   type ReleasedName,
   rulesFor,
-} from "../src/control/plane.ts";
+} from "@fluxvita/batolin/src/hub/control/plane.ts";
+import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part

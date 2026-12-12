@@ -9,16 +9,20 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import {
+  ACCESS_TOKEN_MS,
+  DeviceAuth,
+  OFFLINE_LIMIT_MS,
+} from "@fluxvita/batolin/src/hub/device/auth.ts";
+import { canonicalUrl } from "@fluxvita/batolin/src/hub/device/dpop.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
+import { FakeDevice } from "@fluxvita/batolin/test/hub/fake-device.ts";
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, type JWK, SignJWT } from "jose";
 import { AdmissionList, userAdmission } from "../src/admission.ts";
 import { type Cloud, startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
-import { ACCESS_TOKEN_MS, DeviceAuth, OFFLINE_LIMIT_MS } from "../src/device/auth.ts";
-import { canonicalUrl } from "../src/device/dpop.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 import { Accounts } from "../src/web/accounts.ts";
-import { FakeDevice } from "./fake-device.ts";
 
 const ORIGIN = "https://batolin.example.com";
 const CONNECT = "wss://batolin.example.com/v1/device";

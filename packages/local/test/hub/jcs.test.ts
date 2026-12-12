@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canonicalize, JcsError } from "../src/proposals/jcs.ts";
+import { canonicalize, JcsError } from "../../src/hub/proposals/jcs.ts";
 
 const fromHex = (hex: string) => Buffer.from(hex, "hex").readDoubleBE(0);
 

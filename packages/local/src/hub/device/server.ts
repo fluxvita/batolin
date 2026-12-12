@@ -7,14 +7,10 @@
 
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
-import {
-  completeUpgrade,
-  upgradeProblem,
-  type WebSocketConnection,
-} from "@fluxvita/batolin/src/websocket.ts";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS, PROTOCOL_VERSION, SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { errorReply, okReply } from "@fluxvita/batolin-protocol/wire.ts";
+import { completeUpgrade, upgradeProblem, type WebSocketConnection } from "../../websocket.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane, DeviceEvent, SeatStatus } from "../control/plane.ts";
 import type { Downlink, QueuePosition, Relay } from "../relay/relay.ts";

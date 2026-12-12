@@ -27,6 +27,8 @@ import { TokenClient } from "@fluxvita/batolin/src/cloud/token-client.ts";
 import { dial } from "@fluxvita/batolin/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@fluxvita/batolin/src/device-key.ts";
 import { pathsFor, prepareHome } from "@fluxvita/batolin/src/home.ts";
+import { verifyProof } from "@fluxvita/batolin/src/hub/device/dpop.ts";
+import { addNotice } from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "@fluxvita/batolin/src/local/callers.ts";
 import { LocalProcess, localParts } from "@fluxvita/batolin/src/local/process.ts";
 import { memoryAdoption, RulesStore } from "@fluxvita/batolin/src/local/rules-store.ts";
@@ -34,8 +36,6 @@ import { Store } from "@fluxvita/batolin/src/local/store/store.ts";
 import { LocalLog } from "@fluxvita/batolin/src/log.ts";
 import { startCloud } from "../src/cloud.ts";
 import { parseConfig } from "../src/config.ts";
-import { verifyProof } from "../src/device/dpop.ts";
-import { addNotice } from "../src/device/notices.ts";
 import { Accounts } from "../src/web/accounts.ts";
 
 const ORIGIN = "https://batolin.example.com";

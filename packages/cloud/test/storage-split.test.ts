@@ -18,8 +18,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import {
+  collaboratorsOf,
+  stableIdOf,
+  userOfStableId,
+} from "@fluxvita/batolin/src/hub/control/collaborators.ts";
 import { openDatabase, StoreError } from "@fluxvita/batolin/src/sqlite.ts";
-import { collaboratorsOf, stableIdOf, userOfStableId } from "../src/control/collaborators.ts";
 import {
   backupHooks,
   CONTROL_MIGRATIONS,
