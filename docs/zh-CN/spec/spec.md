@@ -647,7 +647,7 @@ flowchart LR
 | 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
-| 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，之后用 `batolin confirm` 确认。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id <设备标识>` |
+| 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，当场确认（下面「局域网上交了就当场确认」）。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id <设备标识>` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
@@ -788,6 +788,7 @@ flowchart LR
   - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
   - 规则以控制面为准，本机文件只是待提交的草稿（所有者的设备上；协作者的设备上本机文件什么都不是，6.2）。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。`rules pull`、`rules push` 和本机的 `line init`、`rules forget` 只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
   - `batolin line share <line>`：把一条本机的 line 联网。先照 `rules check` 检查它的规则文件，再按 5.10「交给控制面的规则」的要求（例如 `devices` 只能写这个用户名下的设备）；不合格就停下，什么都不交。合格的，经 `cloud.propose` 交 `line.create`（`name` 是 line 名，`rules` 是规则文件的原文），打印确认的办法（公网是确认地址，局域网是 `batolin confirm <proposal_id>`），之后和 `rules push` 一样等到结果，退出码和 `--json` 也一样。确认之后这条 line 在控制面上建好，这台设备同时参加了它（5.10 `line.create`），本机的规则文件照 5.0「第一次参加一条 line」成为草稿，状态和 `rules pull` 之后相同。名字在部署里已被占用时，提案回 `line_taken`。这条 line 已经是联网的、或者这台设备没有登记到云端时，回 `bad_request`。
+  - **局域网上交了就当场确认**：命令行经 `cloud.propose` 交了提案之后（`line share`、`device lines add`、`remove`、`device rejoin`、`hub handover`、`rules push`、`device reset-key` 等），连的是局域网中枢、而调用方这台设备的账号正是这份提案此刻的确认人时，不用另跑一条命令：当场照 `batolin confirm` 的流程走，取回中枢存的提案内容、显示确认页、问口令、用本机的确认密钥确认（或者人选拒绝）。确认人是别的账号时（例如 `hub.handover` 的第二次确认归目标所属的账号，管理员替别人的设备交的 `device.rejoin`），只做自己那一份，打印还要谁在哪台设备上执行 `batolin confirm <proposal_id>`，然后照常等结果。不在交互终端里时，口令照 4.15 从 `--passphrase-file` 读，读不到就只交不确认，打印 `batolin confirm <proposal_id>`。公网部署照旧打印确认地址，在网页上确认。
   - `batolin device lines` 列出这台设备参加的联网的 line（同 `hello` 的 `lines`）。`batolin device lines add <line>`、`batolin device lines remove <line>` 经 `cloud.propose` 交 `device.lines`：参数是这台设备参加的完整列表，加上或去掉这一条；之后同 `rules push` 等到结果。由设备归属的那个人确认（5.10）；他得是这条 line 的所有者或协作者，否则提交时回 `not_allowed`。退出时这台设备在那条 line 上的名字按 5.0 注销。名字叫 `device lines`，不叫 `line leave`：`line leave` 是协作者离开一条 line（他的所有设备一起退出，`collaborator.remove`），这里只是一台设备进出。
 
 ### 4.14 本机协议
@@ -1993,7 +1994,7 @@ sequenceDiagram
 
 **移交中枢**
 
-- 管理员发起：`batolin hub handover <目标设备>`，用确认密钥确认；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
+- 管理员发起：`batolin hub handover <目标设备>`，交 `hub.handover` 并当场用确认密钥做第一次确认（4.13「局域网上交了就当场确认」）；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
   2. 旧中枢把完整的状态（账号、设备、确认密钥的公钥、line、规则、名字、订阅、通知、中继队列）经两边已经钉住的连接交给新中枢。
@@ -2009,7 +2010,7 @@ sequenceDiagram
   4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
 - 换过钉的设备拒绝 `epoch` 比自己记下的小的中枢：对它们，旧中枢之后即使还在，也冒充不了新中枢。还没换钉的设备仍认旧证书：持旧私钥的人（`exp` 之后没删私钥的旧中枢主人、偷到备份又知道备份口令的人）能冒充中枢，或者签一条纪元号很大的 `hub.moved`，让设备之后拒绝正当的新中枢。被这样锁住的设备，照下面「过了 `exp` 才回来的设备」重新加入：重新加入经人比对核对码换钉，纪元号以新中枢的为准，不和记下的比。
 - 地址变了：设备连不上钉住的地址时，在 mDNS 里找 `network_id` 相同的中枢，试它广播的地址。对方出示的证书就是钉住的那张（例如中枢机器换了 IP），只更新地址；证书不同时，只有对方出示一条用钉住的公钥签名、`network_id` 相同、纪元号更高、没过期的 `hub.moved`，而且它出示的证书就是 `hub.moved` 里的那张，设备才换钉，否则断开，不交出任何东西。恢复出来的中枢、移交后的新中枢都在连上来的设备面前出示自己的那条 `hub.moved`。
-- 移交时还离线、过了 `exp` 才回来的设备：连旧地址失败（或者旧中枢已经不在），`batolin doctor` 报出。设备归属的那个人在他另一台已经连上新中枢的设备上执行 `batolin device rejoin <设备名>`（或 `--id <设备标识>`），交 `device.rejoin`，用 `batolin confirm` 确认，把这台设备的记录标为「待重新加入」。这个标记 24 小时（初值，护栏）后过期，之后要再交一次；批准了、或者这台设备被吊销时清掉。这台设备执行 `batolin device join --lan <新地址> --rejoin`，走一遍核对码，由他确认后换钉。它的名字、line、订阅、确认密钥照旧。这个人没有别的设备时，由管理员交同一份提案，核对码也由管理员在他的设备上比对：设备私钥和确认密钥都没变，中枢核对加入请求里的设备指纹、确认公钥指纹和记录里的一致，比对只是为了让这台设备认准新中枢，不改变它归谁。
+- 移交时还离线、过了 `exp` 才回来的设备：连旧地址失败（或者旧中枢已经不在），`batolin doctor` 报出。设备归属的那个人在他另一台已经连上新中枢的设备上执行 `batolin device rejoin <设备名>`（或 `--id <设备标识>`），交 `device.rejoin` 并当场确认（4.13「局域网上交了就当场确认」），把这台设备的记录标为「待重新加入」。这个标记 24 小时（初值，护栏）后过期，之后要再交一次；批准了、或者这台设备被吊销时清掉。这台设备执行 `batolin device join --lan <新地址> --rejoin`，走一遍核对码，由他确认后换钉。它的名字、line、订阅、确认密钥照旧。这个人没有别的设备时，由管理员交同一份提案，核对码也由管理员在他的设备上比对：设备私钥和确认密钥都没变，中枢核对加入请求里的设备指纹、确认公钥指纹和记录里的一致，比对只是为了让这台设备认准新中枢，不改变它归谁。
 
 **旧中枢不在了：强制接管、备份和恢复**
 
