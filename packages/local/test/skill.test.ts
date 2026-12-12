@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -16,6 +18,7 @@ import { describe, it, type TestContext } from "node:test";
 import { skillCheck } from "../src/cli/commands/doctor.ts";
 import {
   applySkill,
+  applySkillForTests,
   planSkillInstall,
   planSkillRemove,
   skillOwner,
@@ -186,5 +189,66 @@ describe("doctor on the skill (4.13)", () => {
       skillCheck(b.dir, skillState(b.dir, "claude-code", "0.2.0", ID))?.code,
       "skill_linked",
     );
+  });
+});
+
+describe("the skill after review (4.13)", () => {
+  // Fails if an older command line writes over a newer skill (or one whose version cannot be
+  // compared), which doctor would call current.
+  it("never back to an older version", (t) => {
+    const a = account(t);
+    install(a.dir, "2.0.0");
+    assert.equal(install(a.dir, "1.0.0"), "unchanged");
+    assert.equal(skillOwner(readFileSync(a.file, "utf8"))?.version, "2.0.0");
+    writeFileSync(a.file, skillText("2.0.0", ID).replace("batolin: 2.0.0", "batolin: next"));
+    assert.equal(install(a.dir, "1.0.0"), "unchanged", "not comparable: left");
+  });
+
+  // Fails if a version field with characters outside a version's (an escape sequence) is read.
+  it("the version field: a version's characters only", () => {
+    assert.equal(skillOwner(`---\nbatolin: 1.0\u001b[31m ${ID}\n---\n`), null);
+  });
+
+  // Fails if a FIFO put in place of SKILL.md between the plan and the removal hangs the command
+  // (it must fail at once) or is removed.
+  it("a FIFO in its place: failed, at once", (t) => {
+    const a = account(t);
+    install(a.dir);
+    const plan = planSkillRemove(a.dir, "claude-code", ID);
+    rmSync(a.file);
+    execFileSync("mkfifo", [a.file]);
+    applySkill(plan, a.dir);
+    assert.equal(plan.result, "failed");
+    assert.ok(lstatSync(a.file).isFIFO(), "left as it is");
+  });
+
+  // Fails if the skill's directory replaced by a link after the checks gets the skill (or a
+  // temporary file) written through it.
+  it("its directory switched to a link before the write: failed, nothing there", (t) => {
+    const a = account(t);
+    const elsewhere = join(a.dir, "..", "elsewhere");
+    mkdirSync(elsewhere);
+    applySkillForTests.beforeWrite = (own) => {
+      rmSync(own, { recursive: true });
+      symlinkSync(elsewhere, own);
+    };
+    t.after(() => {
+      delete applySkillForTests.beforeWrite;
+    });
+    assert.equal(install(a.dir), "failed");
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+
+  // Fails if a temporary file left by a write killed halfway makes the account occupied for
+  // good, or keeps the directory from going on removal.
+  it("a temporary file left behind: not in the way", (t) => {
+    const a = account(t);
+    const own = join(a.dir, "skills", "batolin");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, ".SKILL.md.batolin-4242.tmp"), "half");
+    assert.equal(install(a.dir), "added");
+    writeFileSync(join(own, ".SKILL.md.batolin-4243.tmp"), "half");
+    assert.equal(remove(a.dir), "removed");
+    assert.equal(existsSync(own), false);
   });
 });

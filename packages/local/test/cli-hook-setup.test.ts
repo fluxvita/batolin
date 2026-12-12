@@ -309,9 +309,10 @@ describe("batolin hook install", () => {
     assert.equal(existsSync(s.file), false);
     const no = await run(["hook", "install"], s.env, { tty: true, text: "n\n" });
     assert.equal(no.code, EXIT.ok);
-    assert.match(no.stderr, /Write batolin's hooks into this file\? \[Y\/n\]/);
+    assert.match(no.stderr, /Write the hooks \(1 file\) and batolin's skill \(1 file\)\? \[Y\/n\]/);
     assert.match(no.stdout, /declined: nothing written/);
     assert.equal(existsSync(s.file), false);
+    assert.equal(existsSync(join(s.dir, "skills")), false, "nor the skill");
     const ended = await run(["hook", "install"], s.env, { tty: true, text: "" });
     assert.match(ended.stdout, /declined/, "the end of input is not a yes");
     assert.equal(existsSync(s.file), false);
@@ -736,5 +737,20 @@ describe("the fixed entry the local process writes (4.13)", () => {
     assert.match(target.main, /[\\/]cli[\\/]main\.[jt]s$/);
     const text = readFileSync(hookEntryPath(s.sb.home), "utf8");
     assert.ok(text.includes(`BATOLIN_HOME='${s.sb.home}'`));
+  });
+});
+
+describe("batolin hook install: the skill alone asked for", () => {
+  // Fails if the question leaves the skill out when only it is to be written, a no writes it,
+  // or hooks already there are reported as declined.
+  it("the skill named; a no leaves it out and the hooks unchanged", async (t) => {
+    const s = await serve(t);
+    assert.equal((await run(["hook", "install", "--yes"], s.env)).code, EXIT.ok);
+    rmSync(join(s.dir, "skills"), { recursive: true });
+    const no = await run(["hook", "install", "--json"], s.env, { tty: true, text: "n\n" });
+    assert.match(no.stderr, /Write batolin's skill \(1 file\)\? \[Y\/n\]/);
+    const [item] = items(no.stdout) as unknown as { result: string; skill: string }[];
+    assert.deepEqual([item?.result, item?.skill], ["unchanged", "skipped"]);
+    assert.equal(existsSync(join(s.dir, "skills", "batolin", "SKILL.md")), false);
   });
 });

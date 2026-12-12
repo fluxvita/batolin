@@ -14,6 +14,7 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -43,14 +44,14 @@ description: How to work with other agent sessions through batolin. Read it when
 batolin: ${version} ${dataId}
 ---
 
-batolin passes messages between agent sessions on this computer: sessions take part as seats,
-send each other work, wait for each other, and get the messages sent to them.
+batolin passes messages between agent sessions: sessions take part as seats, send each other
+work, wait for each other, and get the messages sent to them.
 
 Run \`batolin guide\` first and follow it: it says how to see the seats, hand work over, wait,
 read what is sent to you and reply, and take part as a seat.
 
-This file is batolin's: batolin start and batolin hook install write it, and changes made to it
-are overwritten.
+This file is batolin's: batolin start, batolin account add and batolin hook install write it,
+and changes made to it are overwritten.
 `;
 }
 
@@ -59,7 +60,8 @@ export function skillOwner(text: string): { version: string; dataId: string } | 
   if (!text.startsWith("---\n")) return null;
   const end = text.indexOf("\n---\n", 3);
   if (end < 0) return null;
-  const m = /^batolin: (\S+) ([0-9a-f]{16})$/m.exec(text.slice(4, end + 1));
+  // A version's characters only: the field is shown in messages.
+  const m = /^batolin: ([0-9A-Za-z.+-]{1,64}) ([0-9a-f]{16})$/m.exec(text.slice(4, end + 1));
   return m === null ? null : { version: m[1] as string, dataId: m[2] as string };
 }
 
@@ -77,6 +79,45 @@ export interface SkillPlan<R extends string> {
 }
 
 const euid = (): number => process.geteuid?.() ?? -1;
+
+/** The temporary file a write of the skill uses in its directory (one per process). */
+const TEMP_RE = /^\.SKILL\.md\.batolin-\d+\.tmp$/;
+const tempName = () => `.SKILL.md.batolin-${process.pid}.tmp`;
+
+/** Run in tests between the checks and the write (a directory switched to a link meanwhile). */
+export const applySkillForTests: { beforeWrite?: (dir: string) => void } = {};
+
+/**
+ * A regular file's text, opened without following a link and without blocking (a FIFO put
+ * there meanwhile would otherwise hang the command); anything else is refused.
+ */
+function readRegular(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${path} is not a regular file`);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The entries of the skill's own directory other than batolin's temporary files. */
+function othersIn(dir: string): string[] {
+  return readdirSync(dir).filter((n) => !TEMP_RE.test(n) && n !== "SKILL.md");
+}
+
+/** Removes temporary files of batolin's left in `dir` (a write killed halfway). */
+function clearTemps(dir: string): void {
+  for (const n of readdirSync(dir)) {
+    if (!TEMP_RE.test(n)) continue;
+    const path = join(dir, n);
+    try {
+      if (lstatSync(path).isFile()) unlinkSync(path);
+    } catch {
+      // Gone.
+    }
+  }
+}
 
 /** lstat, or null when not there. */
 function entry(path: string) {
@@ -156,16 +197,25 @@ export function planSkillInstall(
     const st = entry(place.file);
     if (st === null) {
       // Its own directory holding something else (another skill named batolin): not ours.
-      if (entry(place.own) !== null && readdirSync(place.own).length > 0) {
+      if (entry(place.own) !== null && othersIn(place.own).length > 0) {
         return end("occupied", `${place.own} holds something else: left alone`);
       }
       plan.change = { original: null, text, mode: 0o644 };
       return end("added", "batolin's skill put there");
     }
-    const original = readFileSync(place.file, "utf8");
+    const original = readRegular(place.file);
     const owner = skillOwner(original);
     if (owner === null || owner.dataId !== dataId) {
       return end("occupied", `${place.file} is not this batolin's: left alone`);
+    }
+    // Never back to an older one: a newer command line wrote it (or the versions cannot be
+    // compared), and this one leaves it.
+    const order = compareVersions(owner.version, version);
+    if (order === null || order > 0) {
+      return end(
+        "unchanged",
+        `batolin's skill of version ${owner.version} is there: left as it is`,
+      );
     }
     if (original === text) return end("unchanged", "batolin's skill is there already");
     plan.change = { original, text, mode: st.mode & 0o777 };
@@ -200,7 +250,7 @@ export function planSkillRemove(
         : end("kept", blocked.message);
     }
     if (entry(place.file) === null) return end("unchanged", "there is no skill of batolin's");
-    const original = readFileSync(place.file, "utf8");
+    const original = readRegular(place.file);
     const owner = skillOwner(original);
     if (dataId === null || owner === null || owner.dataId !== dataId) {
       return end("kept", `${place.file} is not this batolin's: left alone`);
@@ -217,7 +267,17 @@ function current(file: string): { text: string | null } | { why: string } {
   const st = entry(file);
   if (st === null) return { text: null };
   if (st.isSymbolicLink()) return { why: "it became a symbolic link while this ran" };
-  return { text: readFileSync(file, "utf8") };
+  try {
+    return { text: readRegular(file) };
+  } catch (e) {
+    return { why: `it is not a regular file now: ${(e as Error).message}` };
+  }
+}
+
+/** A directory's identity (device and inode), or null when it is not a directory itself. */
+function dirId(dir: string): string | null {
+  const st = entry(dir);
+  return st === null || st.isSymbolicLink() || !st.isDirectory() ? null : `${st.dev}:${st.ino}`;
 }
 
 /**
@@ -239,6 +299,7 @@ export function applySkill<R extends string>(plan: SkillPlan<R>, configDir: stri
       if (now.text !== change.original) return void fail("it changed while this ran; run it again");
       unlinkSync(file);
       try {
+        clearTemps(own);
         rmdirSync(own);
       } catch {
         // Not empty, or gone: left.
@@ -252,29 +313,50 @@ export function applySkill<R extends string>(plan: SkillPlan<R>, configDir: stri
         chmodSync(dir, dirMode);
       }
     }
-    // Checked again now they are there: none of them a link, none another user's.
+    // Checked again now they are there: none of them a link, none another user's. The
+    // directory's identity is kept: whatever replaces it later (a link to elsewhere) is told.
     const blocked = obstacle({ skills, own, file });
     if (blocked !== null) return void fail(blocked.message);
-    const temp = join(own, `.SKILL.md.batolin-${process.pid}.tmp`);
-    rmSync(temp, { force: true });
-    const fd = openSync(
-      temp,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      change.mode,
-    );
+    const at = dirId(own);
+    if (at === null) return void fail(`${own} is not a directory now`);
+    clearTemps(own);
+    applySkillForTests.beforeWrite?.(own);
+    const temp = join(own, tempName());
+    const same = () => dirId(own) === at;
+    let written: { dev: number; ino: number } | null = null;
     try {
-      writeSync(fd, change.text);
-      fchmodSync(fd, change.mode);
-      fsyncSync(fd);
+      if (!same()) return void fail("its directory changed while this ran; run it again");
+      const fd = openSync(
+        temp,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        change.mode,
+      );
+      try {
+        writeSync(fd, change.text);
+        fchmodSync(fd, change.mode);
+        fsyncSync(fd);
+        const st = fstatSync(fd);
+        written = { dev: st.dev, ino: st.ino };
+      } finally {
+        closeSync(fd);
+      }
+      const now = current(file);
+      if ("why" in now) return void fail(now.why);
+      if (now.text !== change.original) return void fail("it changed while this ran; run it again");
+      if (!same()) return void fail("its directory changed while this ran; run it again");
+      renameSync(temp, file);
+      // Renamed into the directory checked, and nowhere else: else taken back out.
+      const placed = entry(file);
+      if (!same() || placed === null || placed.ino !== written.ino || placed.dev !== written.dev) {
+        if (placed !== null && placed.ino === written.ino && placed.dev === written.dev) {
+          rmSync(file, { force: true });
+        }
+        return void fail("its directory changed while this ran; run it again");
+      }
     } finally {
-      closeSync(fd);
-    }
-    const now = current(file);
-    if ("why" in now || now.text !== change.original) {
+      // The temporary file never stays (gone already once renamed).
       rmSync(temp, { force: true });
-      return void fail("why" in now ? now.why : "it changed while this ran; run it again");
     }
-    renameSync(temp, file);
   } catch (e) {
     fail(`it could not be written: ${(e as Error).message}`);
   }

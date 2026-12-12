@@ -583,17 +583,26 @@ async function runHooks(
   if (toWrite.length > 0 && values["yes"] !== true) {
     const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
     if (!interactive) throw new UsageError(`${name} needs --yes when not run in a terminal`);
-    const files = toWrite.length === 1 ? "this file" : `these ${toWrite.length} files`;
-    const question =
-      mode === "install"
-        ? `Write batolin's hooks into ${files}?`
-        : `Take batolin's hooks out of ${files}?`;
+    // What is asked names both: the hooks in the settings files, and batolin's skill.
+    const hooks = toWrite.filter((p) => p.write !== null).length;
+    const skills = toWrite.filter((p) => p.skill?.change != null).length;
+    const what = [
+      ...(hooks === 0 ? [] : [hooks === 1 ? "the hooks (1 file)" : `the hooks (${hooks} files)`]),
+      ...(skills === 0
+        ? []
+        : [skills === 1 ? "batolin's skill (1 file)" : `batolin's skill (${skills} files)`]),
+    ].join(" and ");
+    const question = mode === "install" ? `Write ${what}?` : `Take out ${what}?`;
     if (!(await confirm(ctx, question))) {
       for (const p of toWrite) {
-        p.write = null;
-        p.out.result = "declined";
-        p.out.message = "nothing written: you said no";
-        if (p.skill !== null) {
+        // A directory whose hooks needed nothing keeps its result (unchanged); only one that
+        // was to be written is declined.
+        if (p.write !== null) {
+          p.write = null;
+          p.out.result = "declined";
+          p.out.message = "nothing written: you said no";
+        }
+        if (p.skill !== null && p.skill.change !== null) {
           p.skill.change = null;
           p.out.skill = mode === "install" ? "skipped" : "unchanged";
         }
