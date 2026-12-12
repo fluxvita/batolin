@@ -167,3 +167,45 @@ describe("confirm keys on a LAN hub (5.11)", () => {
     );
   });
 });
+
+describe("the confirm key notices (5.11: confirm_key.added, confirm_key.revoked)", () => {
+  /** The account's notices' events after the hub's first start, in order, with device names. */
+  const told = (db: ReturnType<typeof hub>, user: string, from: number) =>
+    (
+      db
+        .prepare("SELECT event FROM user_notices WHERE user_id = ? AND id > ? ORDER BY id")
+        .all(user, from) as { event: string }[]
+    ).map((r) => {
+      const e = JSON.parse(r.event) as { event: string; device_name: string };
+      return `${e.event} ${e.device_name}`;
+    });
+  const last = (db: ReturnType<typeof hub>) =>
+    (db.prepare("SELECT coalesce(max(id), 0) AS id FROM user_notices").get() as { id: number }).id;
+  const userOf = (db: ReturnType<typeof hub>) =>
+    (db.prepare("SELECT user FROM devices WHERE id = 'dev-1'").get() as { user: string }).user;
+
+  // Fails if registering a key, revoking a device's, revoking an account's, or a reset's change
+  // of key does not tell the account's devices, naming the device.
+  it("added, revoked by device, revoked by account, replaced", (t) => {
+    const db = hub(t);
+    const user = userOf(db);
+    let from = last(db);
+    addConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
+    assert.deepEqual(told(db, user, from), ["confirm_key.added box"]);
+    from = last(db);
+    replaceConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
+    assert.deepEqual(told(db, user, from), ["confirm_key.revoked box", "confirm_key.added box"]);
+    from = last(db);
+    revokeConfirmKeysOfDevice(db, "dev-1");
+    assert.deepEqual(told(db, user, from), ["confirm_key.revoked box"]);
+    from = last(db);
+    assert.equal(revokeConfirmKeysOfDevice(db, "dev-1"), 0);
+    assert.deepEqual(told(db, user, from), [], "nothing revoked, nothing told");
+    addConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
+    from = last(db);
+    revokeConfirmKeysOfUser(db, user);
+    // The hub machine's device (its key from the first start) and dev-1.
+    assert.equal(told(db, user, from).length, 2);
+    assert.ok(told(db, user, from).every((e) => e.startsWith("confirm_key.revoked ")));
+  });
+});

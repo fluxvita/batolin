@@ -20,7 +20,8 @@ import { Registration } from "../device/registration.ts";
 import type { LanOps } from "../device/server.ts";
 import { DeviceServer } from "../device/server.ts";
 import { TokenEndpoint } from "../device/token-endpoint.ts";
-import { sendJson } from "../http.ts";
+import { readJson, sendJson } from "../http.ts";
+import { type PublicJwk, publicKey } from "../jws.ts";
 import {
   ADDR_FILE,
   HolderRequests,
@@ -45,9 +46,16 @@ import { Confirming } from "./confirming.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
+import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
+
+/**
+ * `batolin hub user reset --local` (5.11 "忘了口令"): 127.0.0.1 only, the holder's request; the
+ * running hub checks the device is connected from this machine and changes its own state.
+ */
+export const HUB_USER_RESET_PATH = "/v1/hub/user-reset";
 
 /** How often the sweeps run (expired tokens, proposals, notices, relay messages). */
 export const LAN_SWEEP_MS = 10_000;
@@ -347,6 +355,49 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       });
       return true;
     };
+    const userReset: Route = async (req, res, path) => {
+      if (path !== HUB_USER_RESET_PATH) return false;
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: "method_not_allowed" });
+        return true;
+      }
+      if (!holderRequests.check(req.headers.authorization, req.method ?? "", req.url ?? "/")) {
+        sendJson(res, 401, { error: "unauthorized" });
+        return true;
+      }
+      const body = await readJson(req, 16 * 1024);
+      const name = body?.["name"];
+      const device = body?.["device_id"];
+      let jwk: PublicJwk;
+      try {
+        jwk = publicKey(body?.["public_jwk"]).jwk as PublicJwk;
+      } catch {
+        sendJson(res, 400, {
+          error: "bad_request",
+          message: "public_jwk is not a P-256 public JWK",
+        });
+        return true;
+      }
+      if (typeof name !== "string" || typeof device !== "string") {
+        sendJson(res, 400, { error: "bad_request", message: "name and device_id are strings" });
+        return true;
+      }
+      try {
+        const done = resetAdminLocally(db, {
+          name,
+          device,
+          jwk,
+          onThisMachine: (d) => deviceServer.fromLoopback(d),
+          ...(options.now === undefined ? {} : { now: new Date(options.now()) }),
+        });
+        log(`the administrator ${name}'s confirm key reset locally (device ${device})`);
+        sendJson(res, 200, done);
+      } catch (e) {
+        if (!(e instanceof LocalResetRefused)) throw e;
+        sendJson(res, 409, { error: e.code, message: e.message });
+      }
+      return true;
+    };
     for (const host of hosts) {
       // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
       // user judges the lock; on the LAN address, {ok} alone.
@@ -359,7 +410,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
             req,
             res,
             healthKey,
-            host === "127.0.0.1" ? [status, ...routes] : routes,
+            host === "127.0.0.1" ? [status, userReset, ...routes] : routes,
             log,
           );
         },
