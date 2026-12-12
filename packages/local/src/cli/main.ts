@@ -14,6 +14,12 @@ import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
 import { accountAdd, accountLs, accountRm } from "./commands/account.ts";
 import { capSet } from "./commands/cap.ts";
+import {
+  collaboratorLs,
+  collaboratorRm,
+  inviteCreate,
+  lineLeave,
+} from "./commands/collaborators.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
@@ -29,6 +35,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
+import { reply } from "./commands/reply.ts";
 import {
   rulesCheck,
   rulesExplain,
@@ -45,9 +52,10 @@ import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
+import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
-import { sessionHint } from "./session-env.ts";
+import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
 export { sessionHint };
 
@@ -94,11 +102,17 @@ export const COMMANDS: readonly Command[] = [
   send,
   start,
   status,
+  ui,
   uninstall,
   subAdd,
   subLs,
   subRm,
   wait,
+  inviteCreate,
+  collaboratorLs,
+  collaboratorRm,
+  lineLeave,
+  reply,
 ];
 
 export interface Io {
@@ -107,6 +121,8 @@ export interface Io {
   stdout: Writable;
   stderr: Writable;
   signal?: AbortSignal;
+  /** In place of the process tree check (tests run inside whatever session runs them). */
+  inHostSession?: () => Promise<boolean>;
 }
 
 interface Globals {
@@ -202,6 +218,7 @@ export async function main(
     stderr: io.stderr,
     signal,
     json: globals.json,
+    inHostSession: io.inHostSession ?? processTreeForTests.inHostSession ?? (() => inHostSession()),
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
@@ -401,7 +418,8 @@ async function readAll(stream: Readable): Promise<string> {
 // Run as a program (also through a symlink, as a package manager installs `bin`).
 if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
   const controller = new AbortController();
-  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  // SIGHUP too: a terminal hung up (ssh gone) must not be left in raw mode by start's lists.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(sig, () => controller.abort(new Error(sig)));
   }
   process.exitCode = await main(process.argv.slice(2), {

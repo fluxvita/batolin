@@ -22,6 +22,7 @@ import {
 import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
 import { type HookDeps, type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { sessionSettings } from "../src/adapters/claude-code/launch.ts";
+import { NOTE } from "../src/local/format.ts";
 import { VERSION } from "../src/version.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
@@ -365,12 +366,12 @@ test("the session hint falls back to the environment", () => {
 const BATCH_A = {
   ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
   mode: "passive",
-  text: "batolin: 1 message for seat dev on line default\n\nA\n",
+  text: `batolin: 1 message for dev on line default. ${NOTE}\n\nA\n`,
 };
 const BATCH_B = {
   ids: ["01JDZ3M1Q2V7W5M9T4N6B1C0XB"],
   mode: "passive",
-  text: "batolin: 1 message for seat dev on line default\n\nB\n",
+  text: `batolin: 1 message for dev on line default. ${NOTE}\n\nB\n`,
 };
 
 test("batches are joined with one empty line and nothing else", () => {
@@ -384,6 +385,8 @@ test("batches are joined with one empty line and nothing else", () => {
     },
   });
   assert.equal(renderPromptContext([]), "");
+  // Each batch keeps its own head (4.6: one head per batch, a blank line between batches).
+  assert.equal(joinBatches([BATCH_A, BATCH_B]).split("batolin: 1 message for dev").length, 3);
 });
 
 test("batchesOf drops malformed batches", () => {

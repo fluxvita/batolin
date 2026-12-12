@@ -829,6 +829,8 @@ test("a session's settings: its path, hooks, environment, and cleared session va
 });
 
 test("parseSeatName recognizes only <line>:<seat>", () => {
+  // 4.3: system is reserved, never a seat's name.
+  assert.equal(parseSeatName("default:system"), null);
   assert.deepEqual(parseSeatName("default:dev"), { line: "default", seat: "dev" });
   assert.deepEqual(parseSeatName("ops_2:build-bot"), { line: "ops_2", seat: "build-bot" });
   for (const name of [

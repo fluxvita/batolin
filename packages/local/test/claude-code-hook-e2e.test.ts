@@ -103,8 +103,8 @@ describe("the hook against a real local process", () => {
     const out = await hook("UserPromptSubmit", env, w.sb.home);
     assert.notEqual(out, "", "the hook brought something in");
     const context = JSON.parse(out).hookSpecificOutput.additionalContext as string;
-    assert.match(context, new RegExp(`batolin message ${String(one["id"])}`));
-    assert.match(context, new RegExp(`batolin message ${String(two["id"])}`));
+    assert.match(context, new RegExp(`batolin ${String(one["id"])} from `));
+    assert.match(context, new RegExp(`batolin ${String(two["id"])} from `));
     assert.match(context, /first task/);
     assert.match(context, /second task/);
     assert.equal(await hook("UserPromptSubmit", env, w.sb.home), "", "nothing left to take");

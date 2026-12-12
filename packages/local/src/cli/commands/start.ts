@@ -17,13 +17,15 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
-import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
-import { CLI_ENTRY, writeHookEntry } from "../../hook-entry.ts";
+import { type Check, checkText, countLevels } from "../../checks.ts";
+import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
+import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import { rulesFileOf } from "../../local/line-files.ts";
 import { VERSION } from "../../version.ts";
 import {
   type Command,
@@ -32,7 +34,14 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
-import { sessionVarsInEnv } from "../session-env.ts";
+import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
+import {
+  isSession,
+  looksLikeAccount,
+  NotRecorded,
+  refuseSessionDir,
+  SetupRecorder,
+} from "../setup-run.ts";
 import { doctor } from "./doctor.ts";
 import { hookInstall } from "./hook-setup.ts";
 
@@ -48,6 +57,8 @@ export interface Account {
   scan: string | null;
   /** hook install's result for its directory (or absent); null when not selected. */
   hook: string | null;
+  /** hook install's result for batolin's skill in it (4.13); null when not selected. */
+  skill: string | null;
 }
 
 /** What the command uses that tests replace. */
@@ -72,20 +83,6 @@ function real(path: string): string {
 function isDir(path: string): boolean {
   try {
     return lstatSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/** Whether `dir` looks like a Claude Code account directory: projects/ or .claude.json in it. */
-function looksLikeAccount(dir: string): boolean {
-  try {
-    if (statSync(join(dir, "projects")).isDirectory()) return true;
-  } catch {
-    // No projects/.
-  }
-  try {
-    return statSync(join(dir, ".claude.json")).isFile();
   } catch {
     return false;
   }
@@ -158,7 +155,15 @@ export function candidates(
     const key = real(dir);
     if (seen.has(key)) return;
     seen.add(key);
-    accounts.push({ host: HOST, config_dir: key, found_by, selected, scan: null, hook: null });
+    accounts.push({
+      host: HOST,
+      config_dir: key,
+      found_by,
+      selected,
+      scan: null,
+      hook: null,
+      skill: null,
+    });
   };
   const configured = (status.configured_accounts ?? []).filter((a) => a.host === HOST);
   // The directories the local process gives (4.14 config_dir: the default account by its home
@@ -279,6 +284,10 @@ export async function localProcess(
   if (was === VERSION) return { client, replaced: false };
   say(`the local process runs version ${was}; replacing it with ${VERSION}`);
   // The fixed entry first: a hook firing before the new one is up starts this version.
+  // Recorded first, as every change of a setup command (4.13): a session's that cannot be is not
+  // made.
+  const session = await isSession(ctx, client);
+  await new SetupRecorder(ctx, client, session, "start").before([hookEntryPath(home)]);
   const entry = (deps.writeEntry ?? writeHookEntry)(home, {
     node: process.execPath,
     main: CLI_ENTRY,
@@ -327,6 +336,40 @@ export async function localProcess(
   return { client, replaced: true };
 }
 
+/**
+ * Stops the local process this command started (by its pid from local.status: a session may
+ * not ask it to stop, 4.14), waiting a little for it to go. Best effort.
+ */
+async function stopStarted(ctx: CommandContext, client: Client): Promise<void> {
+  try {
+    const { pid } = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      pid: number;
+    };
+    client.close();
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // Gone, or not ours to stop.
+  }
+}
+
+/** Whether line.init's not_allowed is a line on the cloud's (its rules are not written here). */
+export async function onCloud(
+  ctx: CommandContext,
+  client: Client,
+  line: string,
+  err: RequestError,
+): Promise<boolean> {
+  if (err.code !== "not_allowed") return false;
+  try {
+    const shown = (await client.request("rules.show", { line }, { signal: ctx.signal })) as {
+      source?: string;
+    };
+    return shown.source === "cloud" || shown.source === "view" || shown.source === "stale";
+  } catch {
+    return false;
+  }
+}
+
 export function startCommand(deps: StartDeps = {}): Command {
   return {
     name: "start",
@@ -338,17 +381,36 @@ export function startCommand(deps: StartDeps = {}): Command {
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
-      // Operators only (4.13): told before anything is started, also with no local process.
-      const vars = sessionVarsInEnv(ctx.env);
-      if (vars.length > 0) {
+      // Sessions too (4.13 "接入命令"), as if not in a terminal. Told before anything is started
+      // when this environment is a session's; again once connected, by the connection.
+      const yes = values["yes"] === true;
+      // Who the caller is before anything is started: the running local process's
+      // identification, or with none (as after uninstall) this environment and process tree.
+      let running: Client | null = null;
+      try {
+        running = await ctx.connect({ autospawn: false, ignoreDisabled: true });
+      } catch (e) {
+        if (!(e instanceof LocalUnavailable)) throw e;
+      }
+      const preSession = await isSession(ctx, running);
+      // batolin disabled by uninstall: a session may not undo that (a message could make it).
+      const homePath = resolveHome(ctx.env);
+      if (isDisabled(homePath) && preSession) {
         throw new RequestError({
           code: "not_allowed",
-          message: `batolin start is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
+          message:
+            "batolin was disabled on purpose (batolin uninstall): a session does not enable it again; the person who disabled it runs batolin start in a terminal",
         });
       }
-      const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
-      const yes = values["yes"] === true;
-      if (!interactive && !yes) {
+      const sessionChecks = () => {
+        if (!yes) throw new UsageError("batolin start needs --yes when a session runs it");
+      };
+      if (preSession) sessionChecks();
+      // A terminal: standard input and output both (4.13), and not a session's.
+      const tty =
+        (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+        (ctx.stdout as { isTTY?: boolean }).isTTY === true;
+      if (!tty && !yes) {
         throw new UsageError("batolin start needs --yes when not run in a terminal");
       }
       const homeDir = ctx.env["HOME"] ?? "";
@@ -361,6 +423,11 @@ export function startCommand(deps: StartDeps = {}): Command {
         }
         return dir;
       });
+      // A session's own directories: account directories outside any git working tree (4.13).
+      const checkGiven = () => {
+        for (const dir of given) refuseSessionDir(dir, "batolin start --account");
+      };
+      if (preSession) checkGiven();
       // --line is a global option (it also names the connection's line): taken from there.
       const lineGiven = ctx.line;
       if (lineGiven !== undefined && !isName(lineGiven)) {
@@ -376,8 +443,22 @@ export function startCommand(deps: StartDeps = {}): Command {
       // one that cannot be started leaves batolin disabled, not enabled with nothing running).
       const home = prepareHome(resolveHome(ctx.env)).path;
       const { client, replaced } = await localProcess(ctx, home, deps, say);
-      if (client.caller.kind !== "operator") {
-        throw new RequestError({ code: "not_allowed", message: "batolin start is for operators" });
+      const session = await isSession(ctx, client);
+      if (session && !preSession) {
+        sessionChecks();
+        checkGiven();
+      }
+      const interactive = tty && !session;
+      const recorder = new SetupRecorder(ctx, client, session, "start");
+      // A session not told by its environment, known only now: the mark stays all the same, and
+      // the local process this run started goes again (uninstall left none running).
+      if (session && isDisabled(home)) {
+        if (running === null) await stopStarted(ctx, client);
+        throw new RequestError({
+          code: "not_allowed",
+          message:
+            "batolin was disabled on purpose (batolin uninstall): a session does not enable it again; the person who disabled it runs batolin start in a terminal",
+        });
       }
       try {
         unlinkSync(join(home, DISABLED_FILE));
@@ -388,7 +469,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
         pid: number;
         version: string;
-        current_line?: string;
+        current_line?: string | null;
         configured_accounts?:
           | { host: string; env: Record<string, string>; config_dir?: string | null }[]
           | null;
@@ -400,43 +481,24 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The accounts.
       const { accounts, add } = candidates(status, given, homeDir);
+      const term: Terminal = {
+        input: ctx.stdin as Terminal["input"],
+        output: ctx.stdout,
+        signal: ctx.signal,
+      };
       if (interactive && !yes) {
-        for (;;) {
-          say("Accounts batolin looks for sessions in ([x] to take in):");
-          accounts.forEach((a, i) => {
-            const there = isDir(a.config_dir) ? "" : " (not used yet)";
-            say(`  ${i + 1}. [${a.selected ? "x" : " "}] ${a.config_dir}  (${a.found_by})${there}`);
-          });
-          ctx.stderr.write(
-            "Enter to go on; numbers to change (e.g. 2 3); or the path of one not found: ",
-          );
-          const answer = await lines.next();
-          if (answer === null || answer === "") break;
-          if (/^[\d\s,]+$/.test(answer)) {
-            for (const n of answer.split(/[\s,]+/).filter(Boolean)) {
-              const a = accounts[Number(n) - 1];
-              if (a !== undefined && a.found_by !== "default") a.selected = !a.selected;
-            }
-          } else {
-            const dir = real(expandHome(answer, homeDir));
-            if (!isDir(dir)) {
-              say(`${dir} does not exist: open Claude Code once with this account first`);
-            } else if (looksLikeAccount(dir)) {
-              add(dir, "given", true);
-            } else {
-              ctx.stderr.write(
-                `${dir} does not look like a Claude Code account directory (no projects/ or .claude.json): take it in anyway? [y/N] `,
-              );
-              const sure = ((await lines.next()) ?? "").toLowerCase();
-              if (sure === "y" || sure === "yes") add(dir, "given", true);
-            }
-          }
+        const picked = await pickAccounts(term, lines, accounts, add, homeDir);
+        if (picked === "aborted") {
+          lines.close();
+          say("nothing done: you gave up");
+          return EXIT.ok;
         }
       }
       for (const a of accounts.filter((x) => x.selected)) {
         if (!isDir(a.config_dir)) {
           a.scan = "absent";
           a.hook = "absent";
+          a.skill = "skipped";
           if (a.found_by === "default") {
             say(
               `${a.config_dir} is not used yet: open Claude Code once with this account, then run batolin start again`,
@@ -447,6 +509,12 @@ export function startCommand(deps: StartDeps = {}): Command {
         if (a.found_by === "default" || a.found_by === "scan") {
           a.scan = "unchanged";
         } else {
+          // Recorded first; a session's change that cannot be recorded is not made (4.13).
+          const config = join(home, "config.json");
+          await recorder.before(
+            [config],
+            [{ host: HOST, config_dir: a.config_dir, action: "add" }],
+          );
           try {
             const r = (await client.request(
               "account.add",
@@ -454,52 +522,92 @@ export function startCommand(deps: StartDeps = {}): Command {
               { signal: ctx.signal },
             )) as { changed: boolean };
             a.scan = r.changed ? "added" : "unchanged";
+            recorder.changed(`${a.config_dir} taken in`);
           } catch (err) {
             a.scan = "failed";
             failed = true;
+            await recorder.failed([config], "config.json was not changed");
             say(`${a.config_dir}: not taken in: ${(err as Error).message}`);
             continue;
           }
         }
-        const hook = await quietly(ctx, hookInstall, { "config-dir": [a.config_dir], yes: true });
-        const results = Array.isArray(hook.result) ? (hook.result as { result: string }[]) : [];
+        // The directories --account names were checked above; the ones found are not named by
+        // the caller, so not checked again (4.13: "它给出的任何目录").
+        let hook: { code: number; result: unknown };
+        try {
+          hook = await quietly(ctx, hookInstall, {
+            "config-dir": [a.config_dir],
+            yes: true,
+            "setup-command": "start",
+            "setup-found": true,
+          });
+        } catch (err) {
+          // A change that could not be recorded first stops start (4.13); anything else is
+          // this account's failure, and start goes on to the summary.
+          if (err instanceof NotRecorded) throw err;
+          hook = { code: EXIT.error, result: null };
+          say(`${a.config_dir}: hook not installed: ${(err as Error).message}`);
+        }
+        const results = Array.isArray(hook.result)
+          ? (hook.result as { result: string; skill?: string }[])
+          : [];
         a.hook = results[0]?.result ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
-        if (a.hook === "failed" || a.hook === "skipped") failed = true;
+        a.skill = results[0]?.skill ?? (hook.code === EXIT.ok ? "unchanged" : "failed");
+        if (a.hook === "failed" || a.hook === "skipped" || a.skill === "failed") failed = true;
         const odd = looksLikeAccount(a.config_dir)
           ? ""
           : " (does not look like an account directory)";
-        say(`${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}${odd}`);
+        say(
+          `${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}; skill ${a.skill}${odd}`,
+        );
       }
 
-      // 3. The current line.
-      let line = lineGiven ?? status.current_line ?? "default";
-      if (lineGiven === undefined && interactive && !yes) {
-        for (;;) {
-          ctx.stderr.write(`The line for this project [${line}]: `);
-          const answer = await lines.next();
-          if (answer === null || answer === "") break;
-          if (isName(answer)) {
-            line = answer;
-            break;
+      // 3. The current line: asked only while it was never set (4.13); --line sets it any time;
+      // with --yes or not in a terminal, never set becomes default.
+      const current = status.current_line ?? null;
+      let line: string;
+      if (lineGiven !== undefined) line = lineGiven;
+      else if (current !== null) line = current;
+      else if (interactive && !yes) {
+        const asked = await askLine(term, lines);
+        if (asked === null) {
+          lines.close();
+          say("the current line is not set: you gave up (batolin line use <line> sets it)");
+          return EXIT.ok;
+        }
+        line = asked;
+      } else line = "default";
+      if (lineGiven !== undefined || current === null) {
+        let rulesFile: string | null = null;
+        const path = join(home, rulesFileOf(line));
+        await recorder.before([path]);
+        try {
+          const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
+            path: string;
+            reason?: string | null;
+          };
+          // adopted_missing: an adopted file gone, nothing written (rules forget goes back to
+          // the default); its path is not shown as if it were there.
+          if (init.reason === "adopted_missing") {
+            say(
+              `the rules file of ${line} was adopted and is gone: nothing written (batolin rules forget ${line} goes back to the default)`,
+            );
+          } else rulesFile = init.path;
+        } catch (err) {
+          // On the cloud its rules are the control plane's: nothing to write here. Only then;
+          // any other refusal is a failure (4.13), told by the line's rules source.
+          if (!(err instanceof RequestError && (await onCloud(ctx, client, line, err)))) {
+            failed = true;
+            await recorder.failed([path], "the rules file was not written");
+            say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
           }
-          say("a line name is [a-z0-9_-]+, at most 64 bytes");
         }
+        await recorder.before([]);
+        await client.request("line.use", { line }, { signal: ctx.signal });
+        say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
+      } else {
+        say(`current line: ${line} (batolin line use <line> changes it)`);
       }
-      let rulesFile: string | null = null;
-      try {
-        const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
-          path: string;
-        };
-        rulesFile = init.path;
-      } catch (err) {
-        // On the cloud: its rules are the control plane's; nothing to write here.
-        if (!(err instanceof RequestError && err.code === "not_allowed")) {
-          failed = true;
-          say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
-        }
-      }
-      await client.request("line.use", { line }, { signal: ctx.signal });
-      say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
 
       lines.close();
 
@@ -530,19 +638,129 @@ export function startCommand(deps: StartDeps = {}): Command {
 
 export const start: Command = startCommand();
 
-/** doctor's errors and warnings, as lines. */
-function doctorFindings(result: unknown): string[] {
+/**
+ * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
+ * for batolin doctor).
+ */
+export function doctorFindings(result: unknown): string[] {
   if (result === null || typeof result !== "object") return [];
-  const r = result as {
-    rules?: { problems?: { severity: string; file: string; message: string }[] };
-    warnings?: { message: string }[];
-    cloud?: { severity: string; message: string }[];
-    builtin_adapters?: { severity: string; message: string }[];
-  };
-  return [
-    ...(r.rules?.problems ?? []).map((p) => `${p.severity}: ${p.file}: ${p.message}`),
-    ...(r.cloud ?? []).map((f) => `${f.severity}: ${f.message}`),
-    ...(r.builtin_adapters ?? []).map((f) => `${f.severity}: ${f.message}`),
-    ...(r.warnings ?? []).map((w) => `warning: ${w.message}`),
-  ];
+  const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
+    (c) => c !== null && typeof c === "object",
+  );
+  const shown = checks.filter((c) => c.level === "error" || c.level === "warning").map(checkText);
+  const info = countLevels(checks).info;
+  if (info > 0) {
+    shown.push(
+      `${info} more note${info === 1 ? "" : "s"}: batolin doctor shows ${info === 1 ? "it" : "them"}`,
+    );
+  }
+  return shown;
+}
+
+/** How an account was found, in words for the list. */
+const FOUND_BY: Record<FoundBy, string> = {
+  // Locked in the list: the default account is always in (space does nothing on it).
+  default: "the default account, always in",
+  scan: "taken in before",
+  resident: "a running session uses it",
+  home: "found under your home directory",
+  given: "added by you",
+};
+
+/** The host's name as a list's group title. */
+const HOST_TITLE = "Claude Code";
+
+/**
+ * Step 2 in a terminal (4.13): the accounts as a checklist grouped by host, with a last entry to
+ * add a path; without raw mode, one [Y/n] question each. Selections are changed in place;
+ * "aborted" when the person gave up (Ctrl-C, Ctrl-D, the input ending): nothing is written.
+ * A signal ends it with AbortedError (the terminal restored first).
+ */
+async function pickAccounts(
+  term: Terminal,
+  lines: Lines,
+  accounts: Account[],
+  add: (dir: string, found_by: FoundBy, selected: boolean) => void,
+  homeDir: string,
+): Promise<"done" | "aborted"> {
+  let cursor = 0;
+  for (;;) {
+    const items = accounts.map((a) => ({
+      label: `${a.config_dir}  (${FOUND_BY[a.found_by]}${isDir(a.config_dir) ? "" : ", not used yet"})`,
+      selected: a.selected,
+      locked: a.found_by === "default",
+    }));
+    const r = await checklist(term, [{ title: HOST_TITLE, items }], "Add a path…", cursor);
+    items.forEach((it, i) => {
+      (accounts[i] as Account).selected = it.selected;
+    });
+    cursor = r.cursor;
+    if (r.ending === "no_raw") return askEach(term, lines, accounts);
+    if (r.ending === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (r.ending === "aborted" || r.ending === "eof") return "aborted";
+    if (r.ending === "done") return "done";
+    // Add a path: the host first (only one so far: not asked), then the path. Ctrl-C or Ctrl-D
+    // here go back to the list; the input ending gives up.
+    const typed = await typeLine(term, "The account's configuration directory: ");
+    if (typed === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (typed === "eof") return "aborted";
+    if (typed === null || typed === "no_raw" || typed === "") continue;
+    const dir = real(expandHome(typed, homeDir));
+    if (!isDir(dir)) {
+      term.output.write(
+        `${visible(dir)} does not exist: open Claude Code once with this account first\n`,
+      );
+    } else if (looksLikeAccount(dir)) {
+      add(dir, "given", true);
+    } else {
+      const sure = await typeLine(
+        term,
+        `${dir} does not look like a Claude Code account directory (no projects/ or .claude.json): take it in anyway? [y/N] `,
+      );
+      if (sure === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+      if (sure === "eof") return "aborted";
+      if (sure === "y" || sure === "yes") add(dir, "given", true);
+    }
+  }
+}
+
+/** Without raw mode: one question each, its default the selection (Enter keeps it). */
+async function askEach(
+  term: Terminal,
+  lines: Lines,
+  accounts: Account[],
+): Promise<"done" | "aborted"> {
+  for (const a of accounts) {
+    if (a.found_by === "default") continue;
+    term.output.write(
+      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+    );
+    const answer = await lines.next();
+    if (answer === null) return "aborted";
+    const v = answer.toLowerCase();
+    if (v === "y" || v === "yes") a.selected = true;
+    else if (v === "n" || v === "no") a.selected = false;
+  }
+  return "done";
+}
+
+/**
+ * Step 3's question (4.13), asked once: the current line, which commands that name no line use;
+ * not tied to a project or directory. Enter is default. Null when the person gave up.
+ */
+async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
+  const prompt =
+    "The current line: commands that do not name a line use it, whatever directory you are in [default]: ";
+  for (;;) {
+    let answer = await typeLine(term, prompt);
+    if (answer === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (answer === "no_raw") {
+      term.output.write(prompt);
+      answer = await lines.next();
+    }
+    if (answer === null || answer === "eof") return null;
+    if (answer === "") return "default";
+    if (isName(answer)) return answer;
+    term.output.write("a line name is [a-z0-9_-]+, at most 64 bytes\n");
+  }
 }

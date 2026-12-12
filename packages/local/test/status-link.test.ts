@@ -500,7 +500,7 @@ describe("seats on other devices", () => {
     await assert.rejects(
       remote.get("ops", "w-2"),
       (e: unknown) =>
-        (e as ProtocolError).code === "offline" && /on another device/.test((e as Error).message),
+        (e as ProtocolError).code === "offline" && /not on this device/.test((e as Error).message),
     );
     answers.push({ ok: true, result: { state: "nope" } });
     await assert.rejects(

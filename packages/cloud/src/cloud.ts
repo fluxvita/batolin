@@ -23,6 +23,7 @@ import { ConfirmPages } from "./proposals/confirm-pages.ts";
 import { InvitePages } from "./proposals/invite-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
 import { StartPages } from "./proposals/start-pages.ts";
+import { checkProviderIds } from "./provider-ids.ts";
 import { Relay } from "./relay/relay.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
@@ -127,6 +128,22 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     releasePidLock(lockPath);
     throw err;
   }
+  // Each provider id once used still means the same identity source (5.10 providers).
+  let wrongProviders: string[];
+  try {
+    wrongProviders = checkProviderIds(stores.control, config.providers);
+  } catch (err) {
+    stores.close();
+    releasePidLock(lockPath);
+    throw err;
+  }
+  if (wrongProviders.length > 0) {
+    stores.close();
+    releasePidLock(lockPath);
+    throw new CloudStartError(
+      `the identity providers do not match what was used: ${wrongProviders.join("; ")}`,
+    );
+  }
   const warning = admissionWarning(config);
   if (warning !== null) log(`warning: ${warning}`);
   if (config.clientIpHeader === null) {
@@ -135,7 +152,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
         "a reverse proxy the per-address limits apply to everyone at once",
     );
   }
-  const accounts = new Accounts(stores.control, options.now);
+  const accounts = new Accounts(stores.control, options.now, config.providers);
   const admission = new AdmissionList(config, options.configFile ?? null, log);
   const pages = new Pages({ origin: config.origin, accounts, admission, log });
   const passkeyStore = new PasskeyStore(stores.control, options.now);
@@ -152,6 +169,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     db: stores.control,
     log,
     toDevice: (device, event) => devices?.deliver(device, event),
+    providers: config.providers,
     admits: (user) => {
       const account = accounts.account(user);
       return account !== null && admission.admits(account);

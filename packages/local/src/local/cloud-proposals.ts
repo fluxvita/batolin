@@ -6,13 +6,18 @@
 //
 // The device name in a proposal's content is the cloud's to fill in when it creates it; params
 // go as given and the cloud checks them.
+//
+// collaborator.list (4.14, 6.1) reads the collaborators of a line on the cloud from the cache
+// (sync.pull's: all of them on the owner's device, its own entry on a collaborator's).
 
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
+import type { CloudLines } from "./store/cloud-lines.ts";
 
 /** The kinds a device may submit (5.10's table: "设备的 proposal.submit"). */
 export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
@@ -20,6 +25,8 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "join_key.issue",
   "line.create",
   "device.lines",
+  "invite.create",
+  "collaborator.remove",
 ];
 
 const PROPOSAL_STATES: readonly string[] = [
@@ -88,6 +95,10 @@ export interface ProposalOptions {
   /** The control channel; null when this local process has no cloud link (not_found). */
   channel: ProposalChannel | null;
   now?: () => number;
+  /** The cache of the lines on the cloud (collaborator.list); absent: no store. */
+  lines?: Pick<CloudLines, "get" | "selfUser">;
+  /** Whether the control channel is connected (collaborator.list's `stale`). */
+  connected?: () => boolean;
 }
 
 export function operatorOnly(caller: Caller, op: string): void {
@@ -198,6 +209,38 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           params as Record<string, unknown>,
           now(),
         );
+      },
+    ],
+    [
+      "collaborator.list",
+      ({ caller, request }: RequestContext) => {
+        operatorOnly(caller, "collaborator.list");
+        const given = request.frame["line"];
+        if (given !== undefined && !isName(given)) {
+          throw new ProtocolError("bad_request", "line must be a line name");
+        }
+        // Not given: the current line (an operator's connection is on it unless --line).
+        const line = given ?? ("line" in caller ? caller.line : "default");
+        joined(o.home);
+        const cached = o.lines?.get(line) ?? null;
+        if (cached === null) {
+          throw new ProtocolError(
+            "not_found",
+            `${line} is not a line on the cloud taken part in: it has no collaborators`,
+          );
+        }
+        if (cached.pulledAt === null) {
+          throw new ProtocolError("offline", `${line} has not been pulled from the cloud yet`);
+        }
+        return {
+          line,
+          // A cloud before collaborators says neither: the line is this device's user's.
+          view: cached.view ?? "owner",
+          owner: cached.owner,
+          self: o.lines?.selfUser() ?? null,
+          collaborators: cached.collaborators,
+          stale: o.connected?.() !== true,
+        };
       },
     ],
     [

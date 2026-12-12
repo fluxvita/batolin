@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -22,11 +23,18 @@ import {
   startCommand,
 } from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { LocalUnavailable } from "../src/client.ts";
+import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
-import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
 
 assertNotRoot();
 
@@ -102,6 +110,7 @@ describe("batolin start", () => {
       selected: true,
       scan: "unchanged",
       hook: "added",
+      skill: "added",
     });
     const work = byDir.get(join(s.home, ".claude-accounts", "work")) as Record<string, unknown>;
     assert.deepEqual([work["found_by"], work["selected"], work["hook"]], ["home", false, null]);
@@ -137,21 +146,79 @@ describe("batolin start", () => {
     assert.deepEqual(config.adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: s.elsewhere }]);
   });
 
-  // Fails if, not in a terminal and without --yes, it is not a usage error, or a session may
-  // run it, or it does not take the disabled mark away.
-  it("refused: no terminal without --yes, a session; the disabled mark taken away", async (t) => {
+  // Fails if, not in a terminal and without --yes, it is not a usage error; a session may run
+  // it without --yes, or while batolin is disabled (the mark must stay: a message could
+  // otherwise undo the person's uninstall); or an operator's does not take the mark away.
+  it("--yes; a session not while disabled; the disabled mark taken away", async (t) => {
     const s = await serve(t);
     assert.equal((await cli(["start"], s.env)).code, EXIT.usage);
-    const session = await cli(["start", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
-    assert.equal(session.code, EXIT.error);
-    assert.match(session.stderr, /for operators, not sessions .*CLAUDE_CODE_SESSION_ID/);
+    const bySession = await cli(["start"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(bySession.code, EXIT.usage, "a session: --yes, also in a terminal");
+    const reg = await cli(["seat", "register", "dev", "--json"], s.env);
+    const seat = { ...s.env, BATOLIN_CREDENTIAL: JSON.parse(reg.stdout).credential as string };
     writeFileSync(join(s.sb.home, "disabled"), "");
+    // With the local process running, the connection decides who the caller is.
+    const refused = await cli(["start", "--yes"], seat);
+    assert.equal(refused.code, EXIT.error, refused.stderr);
+    assert.match(refused.stderr, /not_allowed: batolin was disabled on purpose/);
+    assert.equal(existsSync(join(s.sb.home, "disabled")), true, "the mark stays");
     const r = await cli(["start", "--yes", "--line", "proj"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     assert.equal(existsSync(join(s.sb.home, "disabled")), false);
     assert.match(r.stdout, /batolin was disabled: enabled again/);
   });
 });
+
+describe("batolin start: a session known only once connected", () => {
+  // Fails if a session the local process recognises (its environment has no session variables,
+  // and no local process ran before start started one) may take the disabled mark away: the
+  // person's uninstall would be undone by a message. The mark must stay, start refused.
+  it("disabled: refused after connecting, the mark kept, the started process stopped", async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, "disabled"), "");
+    const asked: string[] = [];
+    // Stands for the local process this start brought up: it must be stopped again.
+    const started = spawn("sleep", ["30"], { stdio: "ignore" });
+    t.after(() => started.kill("SIGKILL"));
+    const gone = new Promise((r) => started.once("exit", r));
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: false,
+      emit: () => {},
+      signal: new AbortController().signal,
+      connect: async (o: { autospawn?: boolean } = {}) => {
+        // None running before: the first look finds nothing, so the environment decides.
+        if (o.autospawn === false) throw new LocalUnavailable("not running");
+        return {
+          caller: { kind: "unclaimed", line: "default" },
+          request: async (op: string) => {
+            asked.push(op);
+            return op === "local.status" ? { version: VERSION, pid: started.pid } : {};
+          },
+          close: () => {},
+        };
+      },
+    } as unknown as CommandContext;
+    await assert.rejects(
+      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
+    );
+    assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
+    const stopped = await Promise.race([gone.then(() => true), until5s()]);
+    assert.equal(stopped, true, "the local process it started was stopped");
+    assert.deepEqual(
+      asked.filter((op) => op !== "local.status"),
+      [],
+      "nothing asked of it",
+    );
+  });
+});
+
+/** False after five seconds. */
+const until5s = () => new Promise<boolean>((r) => setTimeout(() => r(false), 5000));
 
 describe("batolin start: a local process of another version", () => {
   /** A ctx whose connections answer local.status with the versions given, in turn. */
@@ -201,7 +268,13 @@ describe("batolin start: a local process of another version", () => {
     const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
     assert.equal(r.replaced, true);
     assert.ok(Date.now() - started < 5_000, "not waited out");
-    assert.deepEqual(race.asked.slice(0, 3), ["local.status", "writeEntry", "local.stop"]);
+    // The entry's change recorded before it is made (4.13 "接入命令").
+    assert.deepEqual(race.asked.slice(0, 4), [
+      "local.status",
+      "setup.record",
+      "writeEntry",
+      "local.stop",
+    ]);
     const unsafe = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
     await localProcess(
@@ -241,7 +314,7 @@ describe("batolin start: a local process of another version", () => {
     const said: string[] = [];
     const r = await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 1000 }, (s) => said.push(s));
     assert.equal(r.replaced, true);
-    assert.deepEqual(ok.asked, ["local.status", "local.stop", "local.status"]);
+    assert.deepEqual(ok.asked, ["local.status", "setup.record", "local.stop", "local.status"]);
     assert.deepEqual(readHookEntry(ok.sb.home), {
       node: realpathSync(process.execPath),
       main: realpathSync(CLI_ENTRY),
@@ -254,40 +327,6 @@ describe("batolin start: a local process of another version", () => {
     );
     const same = ctxWith(t, [VERSION]);
     assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {})).replaced, false);
-  });
-});
-
-describe("batolin start in a terminal", () => {
-  // Fails if, asked once, a number does not change whether that account is taken in, a path does
-  // not add one, Enter does not go on, or the line answered is not the current line.
-  it("numbers change the selection, a path adds one; the line asked for", async (t) => {
-    const s = await serve(t);
-    const stdin = new PassThrough();
-    (stdin as unknown as { isTTY: boolean }).isTTY = true;
-    // 2: the guessed .claude-accounts/work; then a path not found; Enter; the line.
-    stdin.end(`2\n${s.elsewhere}\n\nproj2\n`);
-    const out: string[] = [];
-    const stdout = new PassThrough();
-    stdout.on("data", (d: Buffer) => out.push(d.toString()));
-    const code = await main(["start", "--json"], {
-      env: s.env,
-      stdin,
-      stdout,
-      stderr: new PassThrough(),
-    });
-    await new Promise((r) => setImmediate(r));
-    assert.ok(code === EXIT.ok || code === EXIT.problems, String(code));
-    const json = JSON.parse(out.join("").trim().split("\n").at(-1) as string);
-    const pick = (dir: string) =>
-      json.accounts.find((a: { config_dir: string }) => a.config_dir === dir) as Record<
-        string,
-        unknown
-      >;
-    assert.deepEqual(
-      [pick(join(s.home, ".claude-accounts", "work"))["selected"], pick(s.elsewhere)["found_by"]],
-      [true, "given"],
-    );
-    assert.equal(json.line, "proj2");
   });
 });
 
@@ -336,30 +375,239 @@ describe("batolin start: the accounts listed", () => {
     const ok = await cli(["start", "--yes", "--account", "~/plain", "--line", "p"], s.env);
     assert.match(
       ok.stdout,
-      new RegExp(`${plain}: taken in; hook \\w+ \\(does not look like an account directory\\)`),
+      new RegExp(
+        `${plain}: taken in; hook \\w+; skill \\w+ \\(does not look like an account directory\\)`,
+      ),
     );
   });
 });
 
-describe("batolin start in a terminal: paths typed", () => {
-  // Fails if a typed ~ is not the home directory, a directory not there is taken in, or one that
-  // does not look like an account is taken in without a second yes (or refused with one).
-  it("~ expanded; not there refused; not account-like asked again", async (t) => {
+/** A terminal for start: input and output marked as terminals, raw mode recorded. */
+function terminal(o: { raw?: boolean } = {}) {
+  const stdin = new PassThrough() as PassThrough & {
+    isTTY: boolean;
+    isRaw: boolean;
+    setRawMode?: (raw: boolean) => void;
+  };
+  stdin.isTTY = true;
+  stdin.isRaw = false;
+  const modes: boolean[] = [];
+  if (o.raw !== false) {
+    stdin.setRawMode = (raw: boolean) => {
+      modes.push(raw);
+      stdin.isRaw = raw;
+    };
+  }
+  const stdout = new PassThrough() as PassThrough & { isTTY: boolean };
+  stdout.isTTY = true;
+  let out = "";
+  let seen = 0;
+  stdout.on("data", (d: Buffer) => {
+    out += d.toString();
+  });
+  return {
+    stdin,
+    stdout,
+    modes,
+    out: () => out,
+    /** Waits until the output shows `text` past what was already matched, then types `keys`. */
+    async type(text: string, keys: string) {
+      await until(() => out.indexOf(text, seen) >= 0, 10_000);
+      seen = out.indexOf(text, seen) + text.length;
+      stdin.write(keys);
+    },
+  };
+}
+
+/** `p`, or a failure saying `what` after `ms`: a wrong start waits for keys forever. */
+function within<T>(p: Promise<T>, what: string, ms = 8_000): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(what)), ms).unref()),
+  ]);
+}
+
+const KEY = { up: "\x1b[A", down: "\x1b[B", space: " ", enter: "\r", ctrlC: "\x03", ctrlD: "\x04" };
+
+/** Runs start in `term`, its last JSON output parsed (null without --json). */
+async function startIn(
+  s: Awaited<ReturnType<typeof serve>>,
+  term: ReturnType<typeof terminal>,
+  argv: string[],
+  signal?: AbortSignal,
+  asJson = true,
+) {
+  const code = await main(["start", ...(asJson ? ["--json"] : []), ...argv], {
+    env: s.env,
+    stdin: term.stdin,
+    stdout: term.stdout,
+    stderr: new PassThrough(),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  await new Promise((r) => setImmediate(r));
+  // The JSON is last; a prompt answered without a raw terminal leaves no newline before it.
+  const out = term.out();
+  const at = out.lastIndexOf('{"local"');
+  let json: Record<string, unknown> | null = null;
+  try {
+    json = at < 0 ? null : JSON.parse(out.slice(at));
+  } catch {
+    // Not JSON: gave up before the end.
+  }
+  return { code, json };
+}
+
+const dirsOf = (json: Record<string, unknown> | null) =>
+  ((json?.["accounts"] ?? []) as { config_dir: string; selected: boolean }[])
+    .filter((a) => a.selected)
+    .map((a) => a.config_dir);
+
+describe("batolin start in a terminal: the checklist", () => {
+  // Fails if the arrow keys and space do not change what is taken in, Enter does not go on, the
+  // line is not asked when never set (and set to what is typed), or the terminal is not left in
+  // the mode it was in.
+  it("down, space, Enter; the line asked once", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, []);
+    await term.type("Add a path", KEY.down + KEY.space + KEY.enter);
+    await term.type("The current line", "proj2\r");
+    const { code, json } = await run;
+    assert.ok(code === EXIT.ok || code === EXIT.problems, String(code));
+    assert.ok(dirsOf(json).includes(join(s.home, ".claude-accounts", "work")));
+    assert.equal(json?.["line"], "proj2");
+    assert.equal(term.modes.at(-1), false, "the terminal restored");
+    assert.match(term.out(), /Claude Code\n/);
+  });
+
+  // Fails if a path added that does not exist is taken in, one that does not look like an account
+  // is taken in without a yes, or Ctrl-C while adding a path does not go back to the list.
+  it("Add a path: not there refused; asked again; Ctrl-C back to the list", async (t) => {
     const s = await serve(t);
     mkdirSync(join(s.home, "plain"));
-    mkdirSync(join(s.home, "plain2"));
-    const stdin = new PassThrough();
-    (stdin as unknown as { isTTY: boolean }).isTTY = true;
-    stdin.end("~/nope\n~/plain\ny\n~/plain2\n\n\nproj\n");
-    const out: string[] = [];
-    const stdout = new PassThrough();
-    stdout.on("data", (d: Buffer) => out.push(d.toString()));
-    await main(["start", "--json"], { env: s.env, stdin, stdout, stderr: new PassThrough() });
-    await new Promise((r) => setImmediate(r));
-    const json = JSON.parse(out.join("").trim().split("\n").at(-1) as string);
-    const dirs = json.accounts.map((a: { config_dir: string }) => a.config_dir);
-    assert.ok(dirs.includes(join(s.home, "plain")), "taken in after a second yes");
-    assert.ok(!dirs.includes(join(s.home, "plain2")), "not without it");
-    assert.ok(!dirs.includes(join(s.home, "nope")), "not there");
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p"]);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "~/nope\r");
+    // Back on the list, still on "Add a path".
+    await term.type("does not exist", KEY.enter);
+    await term.type("configuration directory", KEY.ctrlC);
+    await term.type("Add a path", KEY.enter);
+    await term.type("configuration directory", "~/plain\r");
+    await term.type("take it in anyway", "y\r");
+    await term.type("Add a path", KEY.enter);
+    const { json } = await run;
+    const dirs = dirsOf(json);
+    assert.ok(dirs.includes(join(s.home, "plain")), dirs.join());
+    assert.ok(!dirs.includes(join(s.home, "nope")));
+    assert.equal(term.modes.at(-1), false);
+  });
+
+  // Fails if Ctrl-C (or Ctrl-D) on the list does not give up with exit 0, or anything is written:
+  // no account taken in, the current line not set.
+  it("Ctrl-C or Ctrl-D on the list: nothing done, exit 0", async (t) => {
+    for (const key of [KEY.ctrlC, KEY.ctrlD]) {
+      const s = await serve(t);
+      const term = terminal();
+      const run = startIn(s, term, [], undefined, false);
+      await term.type("Add a path", KEY.down + KEY.space + key);
+      const { code } = await within(run, "start did not end once the person gave up");
+      assert.equal(code, EXIT.ok);
+      assert.match(term.out(), /nothing done: you gave up/);
+      assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "no hook");
+      const status = await cli(["local", "status", "--json"], s.env);
+      assert.equal(JSON.parse(status.stdout).current_line, null, "the line not set");
+      assert.equal(term.modes.at(-1), false);
+    }
+  });
+
+  // Fails if the input ending on the list does not give up (exit 0, nothing done).
+  it("the input ending on the list: gives up", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, [], undefined, false);
+    await term.type("Add a path", "");
+    term.stdin.end();
+    const { code } = await run;
+    assert.equal(code, EXIT.ok);
+    assert.match(term.out(), /nothing done: you gave up/);
+  });
+
+  // Fails if a terminal on standard input alone (output redirected) counts as a terminal: it is
+  // not one (4.13), so without --yes it is a usage error.
+  it("output not a terminal: --yes needed", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const code = await within(
+      main(["start"], {
+        env: s.env,
+        stdin: term.stdin,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      }),
+      "start took a redirected output for a terminal and waited for keys",
+    );
+    assert.equal(code, EXIT.usage);
+  });
+
+  // Fails if the input ending while a path is typed does not give up (exit 0, nothing done)
+  // the way Ctrl-C there does not: Ctrl-C goes back to the list, the end of input gives up.
+  it("the input ending while adding a path: gives up", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, [], undefined, false);
+    await term.type("Add a path", KEY.up + KEY.enter);
+    await term.type("configuration directory", "");
+    term.stdin.end();
+    const { code } = await run;
+    assert.equal(code, EXIT.ok);
+    assert.match(term.out(), /nothing done: you gave up/);
+    assert.equal(term.modes.at(-1), false);
+  });
+
+  // Fails if a signal (SIGINT, SIGTERM) while the list is up does not end start as interrupted
+  // with the terminal restored first.
+  it("a signal: interrupted, the terminal restored", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const stop = new AbortController();
+    const run = startIn(s, term, [], stop.signal);
+    await until(() => term.out().includes("Add a path"), 10_000);
+    stop.abort(new Error("SIGTERM"));
+    const { code } = await run;
+    assert.equal(code, 130, "interrupted");
+    assert.deepEqual(term.modes, [true, false]);
+  });
+
+  // Fails if, without raw mode, each account is not asked with its selection as the default, or
+  // the line is not asked.
+  it("no raw mode: one question each", async (t) => {
+    const s = await serve(t);
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in", "y\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    assert.ok(dirsOf(json).includes(join(s.home, ".claude-accounts", "work")));
+    assert.equal(json?.["line"], "default");
+  });
+
+  // Fails if a current line set before is asked again (it is only shown, with how to change it),
+  // or --yes in a terminal with none set asks instead of setting default.
+  it("the line: shown once set; --yes sets default without asking", async (t) => {
+    const s = await serve(t);
+    // Set, even to default: not asked again (only never set is asked).
+    await cli(["line", "use", "default"], s.env);
+    const term = terminal();
+    const run = startIn(s, term, []);
+    await term.type("Add a path", KEY.enter);
+    const { json } = await within(run, "start asked for a current line that was set already");
+    assert.equal(json?.["line"], "default");
+    assert.doesNotMatch(term.out(), /The current line:/);
+    const fresh = await serve(t);
+    const yes = terminal();
+    const r = await startIn(fresh, yes, ["--yes"]);
+    assert.equal(r.json?.["line"], "default");
+    assert.doesNotMatch(yes.out(), /The current line:/);
   });
 });

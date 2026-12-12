@@ -15,20 +15,27 @@
 // seat that could not be registered, with its last_error, from its state object (asked of the
 // lines with seats: line.list does not say which lines are on the cloud). What the cloud gives
 // (a problem, a last_error) is shown without characters that are not seen as they are, and cut.
+//
+// Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
+// `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
 import { join } from "node:path";
+import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { UNSEEN } from "../../cloud/join.ts";
-import { isDisabled, resolveEndpoint } from "../../home.ts";
+import { existingDataDirId } from "../../data-id.ts";
+import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { hookEntryProblems } from "../../hook-entry.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hookChecks } from "../hook-check.ts";
+import { isSession } from "../setup-run.ts";
+import { type SkillState, skillState } from "../skill.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
-import { type CheckResult, checkExit, formatProblems } from "./rules.ts";
+import { type CheckResult, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
 interface OnlineAdapter {
@@ -43,29 +50,11 @@ interface OnlineAdapter {
   default_capabilities: { push: string[] } | null;
 }
 
-/** A warning: it does not change the exit code (4.13: only errors do). */
-interface Warning {
-  kind:
-    | "no_adapter"
-    | "unlisted"
-    | "account_env_cleared"
-    | "resident_env"
-    | "not_registered"
-    | "remote_follow_limit"
-    | "turn_unavailable"
-    | "hook_missing"
-    | "hook_older"
-    | "hook_entry"
-    | "no_hook"
-    | "name_mismatch"
-    | "host_untrusted"
-    | "version_differs"
-    | "disabled"
-    | "current_line_gone";
-  /** The host kind; for not_registered the line; for version_differs `local`. */
-  host: string;
-  message: string;
-}
+/**
+ * A finding of doctor's own checks: a Check with what it is about in `host` (the host kind; for
+ * not_registered and the like the line; for version_differs `local`; for the cloud `cloud`).
+ */
+type Finding = Check & { host: string };
 
 /** local.status's cloud (4.14), as doctor reads it. */
 interface CloudStatus {
@@ -76,12 +65,6 @@ interface CloudStatus {
   skew_ms?: number | null;
   /** Remote seats whose $sys.seat is not followed for the cap (5.10, !237). */
   remote_follow_dropped?: { line: string; seat: string }[];
-}
-
-/** A finding of the cloud checks: an error changes the exit code (5), a warning does not. */
-export interface CloudCheck {
-  severity: "error" | "warning";
-  message: string;
 }
 
 /** A resident process as local.status gives it (4.11), with the fields doctor reads. */
@@ -102,17 +85,18 @@ const ACCESS_ENV =
   /^(ANTHROPIC_\w+|CLAUDE_CODE_USE_\w+|AWS_\w+|GOOGLE_APPLICATION_CREDENTIALS|GOOGLE_CLOUD_\w+|CLOUD_ML_\w+|VERTEX_\w+|AZURE_\w+)$/;
 
 /**
- * The resident processes' variables beyond the base ones (4.11 as of !268): a warning, with what
- * it does and what to do, only for those that change an instance's network or account (proxies
- * and certificates, the way to the model, the adapter's account_env, BATOLIN_*). The rest (a
+ * The resident processes' variables beyond the base ones (4.11), by what they do: the way to the
+ * model and BATOLIN_* a warning, with what to do; proxies and certificates (either case) info:
+ * background sessions go on using them, which is usually meant. The adapter's account_env
+ * variables are not extra: info saying which account the process serves. The rest (a
  * terminal's, a desktop's) are notes with --verbose; --json has them all in local.status.
  */
 export function residentChecks(
   resident: readonly ResidentStatus[],
   adapters: readonly { host: string; account_env: string[] }[],
   verbose: boolean,
-): { warnings: Warning[]; notes: string[] } {
-  const warnings: Warning[] = [];
+): { checks: Finding[]; notes: string[] } {
+  const checks: Finding[] = [];
   const notes: string[] = [];
   for (const r of resident) {
     if (r.env_read === "none") {
@@ -122,33 +106,40 @@ export function residentChecks(
     const account = new Set(
       adapters.filter((a) => a.host === r.host).flatMap((a) => a.account_env),
     );
-    const kind = (name: string): string | null =>
-      NETWORK_ENV.test(name)
-        ? "network"
-        : ACCESS_ENV.test(name)
-          ? "access to the model"
-          : account.has(name)
-            ? "the account"
-            : name.startsWith("BATOLIN_")
-              ? "batolin"
-              : null;
-    // The account variables it carries are its host_env, not among the extra ones; a non-empty
-    // one picks an account for every session it serves. Only their names are shown.
-    const accountVars = Object.entries(r.host_env ?? {})
-      .filter(([, v]) => v !== "")
-      .map(([name]) => ({ name, session_only: false }));
-    const flagged = [...accountVars, ...r.extra_env.filter((e) => kind(e.name) !== null)];
-    const rest = r.extra_env.filter((e) => kind(e.name) === null);
     const how =
       r.env_read === "best_effort"
         ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
         : "";
-    if (flagged.length > 0) {
-      const names = flagged.map((e) => `${e.name} (${kind(e.name)})`).join(", ");
-      warnings.push({
-        kind: "resident_env",
+    // Which account it serves, when not the default one: its host_env (the account_env
+    // variables it carries), with their values (a configuration directory, not a secret), shown
+    // as text from elsewhere.
+    const serves = Object.entries(r.host_env ?? {}).filter(([, v]) => v !== "");
+    if (serves.length > 0) {
+      checks.push({
+        level: "info",
+        code: "resident_account",
         host: r.host,
-        message: `the ${r.host} resident process ${r.pid} carries ${names}${how}: every background session it serves gets them, and they change where it connects or which account it uses; stop the host's resident process and start it again from a clean terminal`,
+        message: `the ${r.host} resident process ${r.pid} serves ${serves.map(([k, v]) => `${k}=${shown(v)}`).join(" ")}${how}`,
+      });
+    }
+    const extra = r.extra_env.filter((e) => !account.has(e.name));
+    const access = extra.filter((e) => ACCESS_ENV.test(e.name) || e.name.startsWith("BATOLIN_"));
+    const network = extra.filter((e) => NETWORK_ENV.test(e.name));
+    const rest = extra.filter((e) => !access.includes(e) && !network.includes(e));
+    if (access.length > 0) {
+      checks.push({
+        level: "warning",
+        code: "resident_env",
+        host: r.host,
+        message: `the ${r.host} resident process ${r.pid} carries ${access.map((e) => e.name).join(", ")}${how}: every background session it serves gets them, and they change how it reaches the model or which batolin it talks to; stop the host's resident process and start it again from a clean terminal`,
+      });
+    }
+    if (network.length > 0) {
+      checks.push({
+        level: "info",
+        code: "resident_proxy",
+        host: r.host,
+        message: `the ${r.host} resident process ${r.pid} carries ${network.map((e) => e.name).join(", ")}${how}: background sessions go on using these proxy and certificate settings; if you did not set them on purpose, stop the host's resident process and start it again from a clean terminal`,
       });
     }
     if (verbose && rest.length > 0) {
@@ -160,7 +151,7 @@ export function residentChecks(
       notes.push(`the ${r.host} resident process ${r.pid} also carries: ${names}${how}`);
     }
   }
-  return { warnings, notes };
+  return { checks, notes };
 }
 
 /** local.status's builtin_adapters (4.14), as doctor reads them. */
@@ -179,17 +170,19 @@ interface BuiltinAdapterStatus {
 export function builtinChecks(
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
-): CloudCheck[] {
-  const found: CloudCheck[] = [];
+): Finding[] {
+  const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
-    const severity = declaredHosts.includes(b.host) ? "error" : "warning";
+    const level = declaredHosts.includes(b.host) ? "error" : "warning";
     const why =
       b.state === "unavailable"
         ? "its host's command is not on PATH"
         : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
     found.push({
-      severity,
+      level,
+      code: "builtin_adapter",
+      host: b.host,
       message: `the built-in ${b.host} adapter is not running: ${why}; to use an external adapter instead, set adapters.${b.host}.builtin to false in config.json`,
     });
   }
@@ -197,35 +190,46 @@ export function builtinChecks(
 }
 
 /** The cloud checks of 4.13 on local.status's cloud. */
-export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
+export function cloudChecks(c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
-  const out: CloudCheck[] = [];
+  const out: Finding[] = [];
+  const host = "cloud";
   const at = c.origin ?? "the cloud";
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
     out.push({
-      severity: "error",
+      level: "error",
+      code: "cloud_unusable",
+      host,
       message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
     });
   }
   if (c.state === "revoked") {
     out.push({
-      severity: "error",
+      level: "error",
+      code: "cloud_revoked",
+      host,
       message: `this device is revoked on ${at}: batolin device reset-key, then batolin device join ${at}`,
     });
   } else if (c.state === "reregister_required") {
     out.push({
-      severity: "error",
+      level: "error",
+      code: "cloud_reregister_required",
+      host,
       message: `this device was offline longer than ${at} allows: join again with batolin device join ${at}`,
     });
   } else if (c.state === "replaced") {
     out.push({
-      severity: "warning",
+      level: "warning",
+      code: "cloud_replaced",
+      host,
       message: "another connection replaced this device's: batolin device connect",
     });
   } else if (c.state === "not_admitted") {
     out.push({
-      severity: "warning",
+      level: "warning",
+      code: "cloud_not_admitted",
+      host,
       message: `your account is not on ${at}'s admission list: suspended until it is again`,
     });
   }
@@ -233,7 +237,9 @@ export function cloudChecks(c: CloudStatus | undefined): CloudCheck[] {
   if (skew !== null && Math.abs(skew) > 30_000) {
     const s = Math.round(Math.abs(skew) / 1000);
     out.push({
-      severity: Math.abs(skew) > 60_000 ? "error" : "warning",
+      level: Math.abs(skew) > 60_000 ? "error" : "warning",
+      code: "clock_skew",
+      host,
       message: `this machine's clock is ${s} s ${skew > 0 ? "behind" : "ahead of"} ${at}'s (the cloud takes proofs within 60 s)`,
     });
   }
@@ -266,14 +272,15 @@ interface SeatObject {
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
  * reported (`take` empty); a seat failed because the host was not trusted in its directory.
  */
-export function seatChecks(objects: readonly SeatObject[]): Warning[] {
-  const found: Warning[] = [];
+export function seatChecks(objects: readonly SeatObject[]): Finding[] {
+  const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
     const take = o.capabilities?.take ?? [];
     if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
       found.push({
-        kind: "no_hook",
+        level: "warning",
+        code: "no_hook",
         host: o.host,
         message: `${where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install`,
       });
@@ -282,7 +289,8 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
     // of instance does not follow renames.
     if (typeof o.name_mismatch === "string") {
       found.push({
-        kind: "name_mismatch",
+        level: "warning",
+        code: "name_mismatch",
         host: o.host ?? o.line,
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
       });
@@ -290,7 +298,8 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
     if (o.launcher?.code === "host_untrusted") {
       const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
       found.push({
-        kind: "host_untrusted",
+        level: "warning",
+        code: "host_untrusted",
         host: o.line,
         message: `${where} failed: the host has not been trusted in ${dir}; open the host there once and accept the trust prompt, then run batolin seat clear ${o.seat} --line ${o.line}`,
       });
@@ -301,15 +310,17 @@ export function seatChecks(objects: readonly SeatObject[]): Warning[] {
 
 /**
  * An online adapter whose default capabilities lack `turn` (4.11: Claude Code on a version not
- * in the table of versions `later` was probed on): a warning, with the probe to run.
+ * in the table of versions `later` was probed on): info, worded by what it means for the person
+ * first, with the probe to run if they want it.
  */
-export function turnChecks(adapters: readonly OnlineAdapter[]): Warning[] {
+export function turnChecks(adapters: readonly OnlineAdapter[]): Finding[] {
   return adapters
     .filter((a) => a.default_capabilities !== null && !a.default_capabilities.push.includes("turn"))
     .map((a) => ({
-      kind: "turn_unavailable" as const,
+      level: "info" as const,
+      code: "turn_unavailable",
       host: a.host,
-      message: `turn is not available with this ${a.host} version (it was not probed): messages delivered at the end of a turn fall back to the start of the next one (with the hook) or interrupt; run batolin doctor --probe to probe it`,
+      message: `this ${a.host} version has not been probed for delivering a message at the start of a session's next turn (turn): messages are delivered when the session is idle, or the session takes them itself, and everything works as usual; to enable it, run batolin doctor --probe (it starts a test session and uses a little of your usage)`,
     }));
 }
 
@@ -320,8 +331,291 @@ export function turnChecks(adapters: readonly OnlineAdapter[]): Warning[] {
 function envText(env: Record<string, string>): string {
   const vars = Object.entries(env)
     .filter(([, v]) => v !== "")
-    .map(([k, v]) => `${k}=${v}`);
+    .map(([k, v]) => `${k}=${shown(v)}`);
   return vars.length === 0 ? "the default environment" : vars.join(" ");
+}
+
+/** doctor --json's result (4.13). */
+export interface DoctorJson {
+  command_line: { version: string };
+  local: unknown;
+  rules: CheckResult;
+  checks: Check[];
+  device_key: ReturnType<typeof deviceKeyJson>;
+}
+
+/** doctor's finding on batolin's skill in an account directory (4.13), or null when fine. */
+export function skillCheck(dir: string, state: SkillState | null): Finding | null {
+  const file = join(dir, "skills", "batolin", "SKILL.md");
+  switch (state) {
+    case "absent":
+      return {
+        level: "warning",
+        code: "skill_missing",
+        host: "claude-code",
+        message: `batolin's skill is not in ${dir}: sessions of this account are not pointed at batolin guide when it matters; run batolin start`,
+      };
+    case "older":
+      return {
+        level: "info",
+        code: "skill_older",
+        host: "claude-code",
+        message: `batolin's skill in ${file} is of an older version: batolin start updates it`,
+      };
+    case "occupied":
+      return {
+        level: "warning",
+        code: "skill_occupied",
+        host: "claude-code",
+        message: `${file} is something else (not this batolin's): batolin leaves it alone; batolin guide works without the skill`,
+      };
+    case "linked":
+      return {
+        level: "warning",
+        code: "skill_linked",
+        host: "claude-code",
+        message: `${join(dir, "skills")} (or a directory in it) is a symbolic link, often into a repository that gets committed: batolin does not write its skill through it; put it there yourself if you want it (batolin guide works without it)`,
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * What doctor finds (4.13): the --json result, and its text. The command line's and batolin
+ * ui's ("doctor 的结果": the checks are the command line's library, shared).
+ */
+export async function doctorReport(
+  ctx: CommandContext,
+  verbose: boolean,
+): Promise<{ json: DoctorJson; text: () => string; problems: boolean }> {
+  // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
+  // reason. It starts the local process if needed: whether it can start is part of the check.
+  // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
+  // not for a session: it could then install the hooks back (4.13 "接入命令").
+  const home = resolveHome(ctx.env);
+  const sessionWhileDisabled = isDisabled(home) && (await isSession(ctx, null));
+  const client = await ctx.connect(
+    sessionWhileDisabled ? { autospawn: false, ignoreDisabled: true } : { ignoreDisabled: true },
+  );
+  // A local process older than this command line may lack the newer fields: doctor still
+  // reports what it has.
+  const local = (await client.request("local.status")) as Omit<
+    LocalStatus,
+    "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
+  > &
+    Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
+      adapters?: OnlineAdapter[];
+      builtin_adapters?: BuiltinAdapterStatus[];
+    };
+  const rules = (await client.request("rules.check")) as CheckResult;
+  const adapters = local.adapters ?? [];
+  const checks: Finding[] = [];
+  // First: batolin uninstall left it disabled (4.13), until batolin start.
+  const dataDir = resolveEndpoint(ctx.env).home;
+  if (dataDir !== null && isDisabled(dataDir)) {
+    checks.push({
+      level: "warning",
+      code: "disabled",
+      host: "local",
+      message:
+        "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+    });
+  }
+
+  // The hosts of declared seats with no adapter online: those seats are not started (4.14).
+  const online = new Set(adapters.map((a) => a.host));
+  for (const host of (local.declared_hosts ?? []).filter((h) => !online.has(h))) {
+    checks.push({
+      level: "warning",
+      code: "no_adapter",
+      host,
+      message: `no ${host} adapter is online: the seats declared with kind ${host} will not be started`,
+    });
+  }
+  for (const a of adapters) {
+    for (const env of a.unlisted) {
+      checks.push({
+        level: "warning",
+        code: "unlisted",
+        host: a.host,
+        message: `the ${a.host} adapter cannot list the sessions in ${envText(env)}: sessions there are not visible`,
+      });
+    }
+  }
+
+  // A session-only variable is cleared from every instance (4.11); one an adapter selects the
+  // account by would start instances under the wrong account. Online adapters only: an offline
+  // adapter's account_env is not in local.status.
+  for (const a of adapters) {
+    for (const e of (local.session_only_env ?? []).filter((x) => a.account_env.includes(x.name))) {
+      checks.push({
+        level: "warning",
+        code: "account_env_cleared",
+        host: e.host,
+        message: e.builtin
+          ? `${e.name} is in batolin's built-in list of ${e.host} session variables, but the ${a.host} adapter selects the account by it: it is cleared from every instance`
+          : `the ${e.host} adapter declared ${e.name} session-only, but the ${a.host} adapter selects the account by it: it is cleared from every instance`,
+      });
+    }
+  }
+
+  // The resident processes (4.11): the variables beyond the base ones their environment passes
+  // on to every background session. A warning only for those that change an instance's
+  // network or account; the rest are notes with --verbose, and in --json (local.status).
+  const resident = residentChecks(local.resident_processes ?? [], adapters, verbose);
+  checks.push(...resident.checks);
+  const notes = [...resident.notes];
+
+  // turn not available on the host's version (4.11).
+  checks.push(...turnChecks(adapters));
+
+  // The hooks in the person's Claude Code settings (4.13): in each directory hook install
+  // writes by default, there and runnable. Directories that are not there are not reported.
+  const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
+  const own = hookOwner(ctx);
+  // batolin's skill in each of them (4.13 "会话怎么知道 batolin"): this data directory's, by its
+  // identifier (read only: doctor makes none).
+  let dataId: string | null = null;
+  try {
+    dataId = existingDataDirId(own.home);
+  } catch {
+    // Unreadable: as if none; data directory checks say why.
+  }
+  for (const dir of hookDirs(ctx, accounts).dirs) {
+    for (const w of hookChecks(dir, own)) {
+      checks.push({ level: "warning", code: w.kind, host: "claude-code", message: w.message });
+    }
+    const skill = skillCheck(dir, skillState(dir, "claude-code", VERSION, dataId));
+    if (skill !== null) checks.push(skill);
+  }
+  // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
+  // temporary place, this command line's version, paths that pass the ownership check.
+  for (const message of hookEntryProblems(own.home)) {
+    checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
+  }
+
+  // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
+  // lines on the cloud the declared seats that could not be registered (4.13).
+  const cloud = (local as { cloud?: CloudStatus }).cloud;
+  const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
+  for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
+    const there = await ctx.connect({ line });
+    const objects = (await there.request("status.get")) as SeatObject[];
+    checks.push(...seatChecks(objects));
+    if (cloud === undefined || cloud.state === "none") continue;
+    for (const o of objects) {
+      const l = o.launcher;
+      if (l?.code !== "not_registered" || l.last_error == null) continue;
+      checks.push({
+        level: "warning",
+        code: "not_registered",
+        host: line,
+        message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
+      });
+    }
+  }
+
+  // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
+  // one warning per line, naming them.
+  const dropped = new Map<string, string[]>();
+  for (const d of cloud?.remote_follow_dropped ?? []) {
+    dropped.set(d.line, [...(dropped.get(d.line) ?? []), d.seat]);
+  }
+  for (const [line, seats] of dropped) {
+    checks.push({
+      level: "warning",
+      code: "remote_follow_limit",
+      host: line,
+      message: `on line ${line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
+    });
+  }
+
+  // The local process started by another version than this command line's (4.13): after an
+  // upgrade it runs its old code until it is stopped.
+  if (local.version !== VERSION) {
+    checks.push({
+      level: "warning",
+      code: "version_differs",
+      host: "local",
+      message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
+    });
+  }
+
+  // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
+  // setting stays, and commands without a line look at a line with nothing on it.
+  const current = (local as { current_line?: unknown }).current_line;
+  if (typeof current === "string" && current !== "default") {
+    try {
+      await client.request("rules.show", { line: current });
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "unknown_name") {
+        checks.push({
+          level: "warning",
+          code: "current_line_gone",
+          host: current,
+          // Never there and retired cannot be told apart here: one warning, worded for both.
+          message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
+        });
+      }
+    }
+  }
+
+  // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
+  const builtins = local.builtin_adapters ?? [];
+  const device = deviceKeyIn(ctx.env);
+  // Everything found, by level within each kind of check (4.13): the cloud's, the built-in
+  // adapters', the device key's, the rules files' and config.json's (rules.check), then the
+  // rest above.
+  const all: Check[] = [
+    ...cloudChecks(cloud),
+    ...builtinChecks(builtins, local.declared_hosts ?? []),
+    ...(device.kind === "unusable"
+      ? [
+          {
+            level: "error" as const,
+            code: "device_key",
+            message: deviceKeyText(device),
+          },
+        ]
+      : []),
+    ...rulesChecks(rules),
+    ...checks,
+  ];
+  const counts = countLevels(all);
+  const json: DoctorJson = {
+    command_line: { version: VERSION },
+    local,
+    rules,
+    checks: all,
+    device_key: deviceKeyJson(device),
+  };
+  const text = () =>
+    [
+      `data directory: ${local.data_dir} (checks passed)`,
+      `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
+      `command line: version ${VERSION}`,
+      // Unusable, it is among the findings below, as an error.
+      ...(device.kind === "unusable" ? [] : [deviceKeyText(device)]),
+      `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
+      `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
+      ...formatProblems(rules)
+        .split("\n")
+        .map((l) => `  ${l}`),
+      ...builtins.map(
+        (b) => `built-in adapter: ${b.host} ${b.state}${b.pid === null ? "" : ` (pid ${b.pid})`}`,
+      ),
+      `adapters: ${adapters.length === 0 ? "none online" : `${adapters.length} online`}`,
+      ...adapters.map(
+        (a) =>
+          `  ${a.host}${a.version === null ? "" : ` ${a.version}`}${a.builtin ? " (built in)" : ""}, online since ${a.online_since}`,
+      ),
+      // The rules files' are listed above, with where they are.
+      ...all.filter((c) => c.code !== "rules").map(checkText),
+      ...notes.map((n) => `note: ${n}`),
+      `${counts.error} error${counts.error === 1 ? "" : "s"}, ${counts.warning} warning${counts.warning === 1 ? "" : "s"}, ${counts.info} info`,
+    ].join("\n");
+  return { json, text, problems: hasErrors(all) };
 }
 
 export const doctor: Command = {
@@ -346,208 +640,8 @@ export const doctor: Command = {
     ) {
       throw new UsageError("--yes, --cwd and --timeout go with --probe");
     }
-    // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
-    // reason. It starts the local process if needed: whether it can start is part of the check.
-    // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall).
-    const client = await ctx.connect({ ignoreDisabled: true });
-    // A local process older than this command line may lack the newer fields: doctor still
-    // reports what it has.
-    const local = (await client.request("local.status")) as Omit<
-      LocalStatus,
-      "declared_hosts" | "session_only_env" | "resident_processes" | "builtin_adapters"
-    > &
-      Partial<Pick<LocalStatus, "declared_hosts" | "session_only_env" | "resident_processes">> & {
-        adapters?: OnlineAdapter[];
-        builtin_adapters?: BuiltinAdapterStatus[];
-      };
-    const rules = (await client.request("rules.check")) as CheckResult;
-    const adapters = local.adapters ?? [];
-    const warnings: Warning[] = [];
-    // First: batolin uninstall left it disabled (4.13), until batolin start.
-    const dataDir = resolveEndpoint(ctx.env).home;
-    if (dataDir !== null && isDisabled(dataDir)) {
-      warnings.push({
-        kind: "disabled",
-        host: "local",
-        message:
-          "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
-      });
-    }
-
-    // The hosts of declared seats with no adapter online: those seats are not started (4.14).
-    const online = new Set(adapters.map((a) => a.host));
-    for (const host of (local.declared_hosts ?? []).filter((h) => !online.has(h))) {
-      warnings.push({
-        kind: "no_adapter",
-        host,
-        message: `no ${host} adapter is online: the seats declared with kind ${host} will not be started`,
-      });
-    }
-    for (const a of adapters) {
-      for (const env of a.unlisted) {
-        warnings.push({
-          kind: "unlisted",
-          host: a.host,
-          message: `the ${a.host} adapter cannot list the sessions in ${envText(env)}: sessions there are not visible`,
-        });
-      }
-    }
-
-    // A session-only variable is cleared from every instance (4.11); one an adapter selects the
-    // account by would start instances under the wrong account. Online adapters only: an offline
-    // adapter's account_env is not in local.status.
-    for (const a of adapters) {
-      for (const e of (local.session_only_env ?? []).filter((x) =>
-        a.account_env.includes(x.name),
-      )) {
-        warnings.push({
-          kind: "account_env_cleared",
-          host: e.host,
-          message: e.builtin
-            ? `${e.name} is in batolin's built-in list of ${e.host} session variables, but the ${a.host} adapter selects the account by it: it is cleared from every instance`
-            : `the ${e.host} adapter declared ${e.name} session-only, but the ${a.host} adapter selects the account by it: it is cleared from every instance`,
-        });
-      }
-    }
-
-    // The resident processes (4.11): the variables beyond the base ones their environment passes
-    // on to every background session. A warning only for those that change an instance's
-    // network or account; the rest are notes with --verbose, and in --json (local.status).
-    const resident = residentChecks(
-      local.resident_processes ?? [],
-      adapters,
-      values["verbose"] === true,
-    );
-    warnings.push(...resident.warnings);
-    const notes = [...resident.notes];
-
-    // turn not available on the host's version (4.11).
-    warnings.push(...turnChecks(adapters));
-
-    // The hooks in the person's Claude Code settings (4.13): in each directory hook install
-    // writes by default, there and runnable. Directories that are not there are not reported.
-    const accounts = (local as { configured_accounts?: ConfiguredAccounts }).configured_accounts;
-    const own = hookOwner(ctx);
-    for (const dir of hookDirs(ctx, accounts).dirs) {
-      for (const w of hookChecks(dir, own)) {
-        warnings.push({ ...w, host: "claude-code" });
-      }
-    }
-    // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
-    // temporary place, this command line's version, paths that pass the ownership check.
-    for (const message of hookEntryProblems(own.home)) {
-      warnings.push({ kind: "hook_entry", host: "claude-code", message });
-    }
-
-    // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
-    // lines on the cloud the declared seats that could not be registered (4.13).
-    const cloud = (local as { cloud?: CloudStatus }).cloud;
-    const cloudFound = cloudChecks(cloud);
-    const lines = (await client.request("line.list")) as { line: string; seats?: number }[];
-    for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
-      const there = await ctx.connect({ line });
-      const objects = (await there.request("status.get")) as SeatObject[];
-      warnings.push(...seatChecks(objects));
-      if (cloud === undefined || cloud.state === "none") continue;
-      for (const o of objects) {
-        const l = o.launcher;
-        if (l?.code !== "not_registered" || l.last_error == null) continue;
-        warnings.push({
-          kind: "not_registered",
-          host: line,
-          message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
-        });
-      }
-    }
-
-    // Remote seats whose $sys.seat changes do not come, past the cloud follows' cap (5.10):
-    // one warning per line, naming them.
-    const dropped = new Map<string, string[]>();
-    for (const d of cloud?.remote_follow_dropped ?? []) {
-      dropped.set(d.line, [...(dropped.get(d.line) ?? []), d.seat]);
-    }
-    for (const [line, seats] of dropped) {
-      warnings.push({
-        kind: "remote_follow_limit",
-        host: line,
-        message: `on line ${line}, the $sys.seat of seats on other devices is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
-      });
-    }
-
-    // The local process started by another version than this command line's (4.13): after an
-    // upgrade it runs its old code until it is stopped.
-    if (local.version !== VERSION) {
-      warnings.push({
-        kind: "version_differs",
-        host: "local",
-        message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
-      });
-    }
-
-    // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
-    // setting stays, and commands without a line look at a line with nothing on it.
-    const current = (local as { current_line?: unknown }).current_line;
-    if (typeof current === "string" && current !== "default") {
-      try {
-        await client.request("rules.show", { line: current });
-      } catch (err) {
-        if (err instanceof RequestError && err.code === "unknown_name") {
-          warnings.push({
-            kind: "current_line_gone",
-            host: current,
-            // Never there and retired cannot be told apart here: one warning, worded for both.
-            message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
-          });
-        }
-      }
-    }
-
-    // The device key (5.1): its thumbprint, none yet, or refused (an error: it is not made again).
-    const builtins = local.builtin_adapters ?? [];
-    const builtinFound = builtinChecks(builtins, local.declared_hosts ?? []);
-
-    const device = deviceKeyIn(ctx.env);
-    const json = {
-      command_line: { version: VERSION },
-      local,
-      rules,
-      warnings,
-      cloud: cloudFound,
-      builtin_adapters: builtinFound,
-      device_key: deviceKeyJson(device),
-    };
-    ctx.emit(json, () =>
-      [
-        `data directory: ${local.data_dir} (checks passed)`,
-        `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
-        `command line: version ${VERSION}`,
-        deviceKeyText(device),
-        `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
-        ...cloudFound.map((f) => `  ${f.severity}: ${f.message}`),
-        `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
-        ...formatProblems(rules)
-          .split("\n")
-          .map((l) => `  ${l}`),
-        ...builtins.map(
-          (b) => `built-in adapter: ${b.host} ${b.state}${b.pid === null ? "" : ` (pid ${b.pid})`}`,
-        ),
-        ...builtinFound.map((f) => `  ${f.severity}: ${f.message}`),
-        `adapters: ${adapters.length === 0 ? "none online" : `${adapters.length} online`}`,
-        ...adapters.map(
-          (a) =>
-            `  ${a.host}${a.version === null ? "" : ` ${a.version}`}${a.builtin ? " (built in)" : ""}, online since ${a.online_since}`,
-        ),
-        ...warnings.map((w) => `warning: ${w.message}`),
-        ...notes.map((n) => `note: ${n}`),
-      ].join("\n"),
-    );
-    if (
-      device.kind === "unusable" ||
-      cloudFound.some((f) => f.severity === "error") ||
-      builtinFound.some((f) => f.severity === "error")
-    ) {
-      return EXIT.problems;
-    }
-    return checkExit(rules);
+    const report = await doctorReport(ctx, values["verbose"] === true);
+    ctx.emit(report.json, report.text);
+    return report.problems ? EXIT.problems : EXIT.ok;
   },
 };

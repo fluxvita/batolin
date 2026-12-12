@@ -23,7 +23,7 @@
 
 ## 12. 还没有依据的地方
 
-- Codex 的入口实测（Claude Code、dsh 之外的宿主都只有二手材料）：[#35](https://github.com/fluxvita/batolin/issues/35)
+- Codex、Antigravity 的入口实测，挡 0.3.0：[#35](https://github.com/fluxvita/batolin/issues/35)、[#110](https://github.com/fluxvita/batolin/issues/110)
 - 所有标「初值」的数字：[#36](https://github.com/fluxvita/batolin/issues/36)
 - Claude Code 的行为大多只在 2.1.326、2.1.330 上测过一次，1.0 之前在当时的版本上重测：[#37](https://github.com/fluxvita/batolin/issues/37)
 - `acceptEdits`、`dontAsk` 会不会扣住经收件 socket 送入的消息：[#38](https://github.com/fluxvita/batolin/issues/38)

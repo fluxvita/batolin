@@ -18,6 +18,7 @@ import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { LauncherView } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
+import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatState, States } from "./states.ts";
@@ -75,6 +76,13 @@ export interface SeatStatus {
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
+  /**
+   * Operators only (status.get, status.follow; never to a seat or a source, nor to the cloud):
+   * the session name its host reports for the live instance, and the instance's account (its
+   * configuration directory, as local.status's config_dir), null when not known (4.14).
+   */
+  session_name?: string | null;
+  account?: string | null;
 }
 
 /** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
@@ -120,6 +128,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number; name: string | null }[];
+  /** The session name its host lists for its live instance (Adapters.sessionName). */
+  sessionName?: (line: string, seat: string) => string | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -210,6 +220,8 @@ interface LineFollow {
   /** The names of other devices it follows (a line on the cloud, 5.10). */
   remote: Map<string, RemoteName>;
   emit: (object: StatusObject) => void;
+  /** How a state object goes to this follow's caller (Status.shownTo). */
+  shown: (object: StatusObject) => StatusObject;
   chain: Promise<void>;
 }
 
@@ -629,6 +641,20 @@ export class Status {
   }
 
   /**
+   * The lines that exist on this device (4.15 "一个 line 存在"): a declared seat, a registered
+   * seat or source, or a directory under lines/. line.list's, and the `line` events' (4.14).
+   */
+  existingLines(): string[] {
+    return [
+      ...new Set([
+        ...this.lines(),
+        ...this.o.store.identities.sourceLines(),
+        ...(this.o.lineDirs?.() ?? []),
+      ]),
+    ].sort();
+  }
+
+  /**
    * line.list (4.14): an operator sees every line on this device, a seat or an unclaimed session
    * its own. A line exists while it has a declared seat, a registered seat or a registered
    * source. Counts: seats (registered or declared) and sources; the run log's accepted and
@@ -636,13 +662,7 @@ export class Status {
    */
   private async lineList(ctx: RequestContext): Promise<unknown> {
     const caller = this.reader(ctx.caller);
-    const all = [
-      ...new Set([
-        ...this.lines(),
-        ...this.o.store.identities.sourceLines(),
-        ...(this.o.lineDirs?.() ?? []),
-      ]),
-    ].sort();
+    const all = this.existingLines();
     const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
     const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
     const out = [];
@@ -675,7 +695,8 @@ export class Status {
     const name = ctx.request.frame["seat"];
     // A seat on another device, named (4.14, !227: not among a line's own).
     if (isName(name) && this.o.remote?.isRemote(line, name)) {
-      return [await this.o.remote.get(line, name)];
+      const object = await this.o.remote.get(line, name);
+      return [isSeatObject(object) ? this.shownTo(ctx.caller)(object) : object];
     }
     const targets =
       name === undefined
@@ -685,11 +706,44 @@ export class Status {
           ]
         : [this.target(line, name)];
     const out: StatusObject[] = [];
+    const shown = this.shownTo(ctx.caller);
     for (const k of targets) {
       const object = await this.current(k);
-      if (object !== null) out.push(object);
+      if (object !== null) out.push(shown(object));
     }
     return out;
+  }
+
+  /**
+   * How state objects go to `caller`: to an operator, a seat's with session_name and account
+   * added (4.14: an account's path is for operators, 4.2), both null for a seat on another
+   * device or without a live instance here; to others as they are.
+   */
+  private shownTo(caller: Caller): (o: StatusObject) => StatusObject {
+    // Not an operator: never the two, also from an object that came with them (a remote seat's,
+    // from a peer of another version or one that should not have sent them).
+    if (caller.kind !== "operator") {
+      return (o) => {
+        if (!("session_name" in o) && !("account" in o)) return o;
+        const { session_name: _n, account: _a, ...rest } = o as SeatStatus;
+        return rest;
+      };
+    }
+    return (o) => {
+      if (!("instance" in o)) return o;
+      const record = this.o.store.identities.seat(o.line, o.seat);
+      const instance =
+        record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
+      if (instance === null) return { ...o, session_name: null, account: null };
+      return {
+        ...o,
+        session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
+        account:
+          instance.host === null || instance.hostEnv === null
+            ? null
+            : accountDir(instance.host, instance.hostEnv),
+      };
+    };
   }
 
   /** A seat's current state object (the status reporter's), or null when it has none here. */
@@ -717,7 +771,8 @@ export class Status {
   private async follow(ctx: RequestContext, stream: Stream): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
     // Without `seats`: the whole line, those that appear later included (4.14).
-    if (!("seats" in ctx.request.frame)) return this.followLine(line, stream);
+    const shown = this.shownTo(ctx.caller);
+    if (!("seats" in ctx.request.frame)) return this.followLine(line, stream, shown);
     const seats = ctx.request.frame["seats"];
     if (!Array.isArray(seats) || seats.length === 0) {
       throw bad("seats must be a non-empty array of seat or source names");
@@ -738,7 +793,8 @@ export class Status {
       try {
         const stop = await (remote as NonNullable<typeof remote>).follow(line, s, {
           state: (object) => {
-            if (!stream.closed) stream.emit("state", { status: object });
+            const status = isSeatObject(object) ? shown(object) : object;
+            if (!stream.closed) stream.emit("state", { status });
           },
           end: (reason) => {
             if (!stream.closed) stream.end(reason);
@@ -752,7 +808,7 @@ export class Status {
         throw err;
       }
     }
-    const emit = (object: StatusObject) => stream.emit("state", { status: object });
+    const emit = (object: StatusObject) => stream.emit("state", { status: shown(object) });
     const sendAll = async () => {
       for (const k of targets) {
         const object = await this.current(k);
@@ -774,15 +830,20 @@ export class Status {
    * its current value, one no longer there a `gone`. After `lost`, the current values again and
    * `synced`, without `gone`: a name not sent again is gone. Ends only when closed.
    */
-  private async followLine(line: string, stream: Stream): Promise<unknown> {
+  private async followLine(
+    line: string,
+    stream: Stream,
+    shown: (o: StatusObject) => StatusObject,
+  ): Promise<unknown> {
     const f: LineFollow = {
       line,
       stream,
       names: new Map(),
       remote: new Map(),
       emit: (object) => {
-        if (!stream.closed) stream.emit("state", { status: object });
+        if (!stream.closed) stream.emit("state", { status: shown(object) });
       },
+      shown,
       chain: Promise.resolve(),
     };
     this.lineFollows.add(f);
@@ -930,7 +991,8 @@ export class Status {
   }
 
   private emitRaw(f: LineFollow, object: unknown): void {
-    if (!f.stream.closed) f.stream.emit("state", { status: object });
+    const status = isSeatObject(object) ? f.shown(object) : object;
+    if (!f.stream.closed) f.stream.emit("state", { status });
   }
 
   /**
@@ -992,11 +1054,12 @@ export class Status {
   private async wait(ctx: RequestContext): Promise<unknown> {
     const line = this.reader(ctx.caller).line;
     const p = ctx.request.frame;
-    // A seat on another device: after needs its delivery history, which is not reported (5.10).
+    // A seat not on this device (another device's, or another user's, 6.2): after needs its
+    // delivery history, which is not reported (5.10).
     if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"]) && p["after"] !== undefined) {
       throw new ProtocolError(
         "not_allowed",
-        `${p["seat"]} is on another device: seat.wait with after is not available for it`,
+        `${p["seat"]} is not on this device: seat.wait with after is not available for it`,
       );
     }
     if (isName(p["seat"]) && this.o.remote?.isRemote(line, p["seat"])) {
@@ -1029,6 +1092,13 @@ export class Status {
     const now = await this.current(k);
     if (now === null) throw new ProtocolError("not_found", `no seat or source ${k.name}`);
     let start: number | null = after === undefined ? Date.parse(now.since) : null;
+    // Without `after`, the step the seat is in now, as an entry (its state and since, looked for
+    // from the latest back): a step before it with the same time (two changes within one
+    // millisecond) is history, not a change since (#90).
+    const from =
+      after === undefined
+        ? k.history.findLast((e) => e.state === now.state && e.ts === start)
+        : undefined;
     return new Promise((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       const finish = () => {
@@ -1061,7 +1131,7 @@ export class Status {
           }
           if (start === null) return;
         }
-        const met = this.met(k, start, wanted);
+        const met = this.met(k, start, wanted, from);
         if (met === null) return;
         finish();
         resolve({ ...(k.object as StatusObject), state: met.state, since: iso(met.ts) });
@@ -1200,11 +1270,15 @@ export class Status {
   }
 
   /**
-   * The first step at or after `start` whose state is in `wanted`. A state the seat was already
-   * in before `start` does not count: after a message's turn started, only what came after.
+   * The first step whose state is in `wanted`: from the entry `from` on when it is given and
+   * still in the history (by place, not time: steps may share a millisecond); otherwise at or
+   * after `start`. A state the seat was in before does not count: after a message's turn
+   * started, or from the state the wait began in, only what came after.
    */
-  private met(k: Known, start: number, wanted: ReadonlySet<string>): Entry | null {
-    return k.history.find((e) => e.ts >= start && wanted.has(e.state)) ?? null;
+  private met(k: Known, start: number, wanted: ReadonlySet<string>, from?: Entry): Entry | null {
+    const at = from === undefined ? -1 : k.history.indexOf(from);
+    const steps = at === -1 ? k.history.filter((e) => e.ts >= start) : k.history.slice(at);
+    return steps.find((e) => wanted.has(e.state)) ?? null;
   }
 }
 
@@ -1222,4 +1296,9 @@ function noticeSignature(o: SeatStatus): string {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/** Whether a state object (as it came, maybe from the cloud) is a seat's: it has `instance`. */
+function isSeatObject(o: unknown): o is SeatStatus {
+  return typeof o === "object" && o !== null && "instance" in o && "seat" in o;
 }

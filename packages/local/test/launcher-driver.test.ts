@@ -1163,3 +1163,18 @@ test("stopAll: one that did not stop in time is unmarked", (t) => {
   w.launcher();
   assert.equal(w.adapters.stops.length, stops, "not stopped by the next one");
 });
+
+// Fails if a run: always seat is started while the data directory has the disabled mark (4.13
+// uninstall: a local process doctor or a hook brought up must not bring back what uninstall
+// stopped), or is not started once the mark is gone.
+test("disabled: nothing started; started once the mark is gone", (t) => {
+  const w = world(t, ONE);
+  let disabled = true;
+  const l = w.launcher({ disabled: () => disabled });
+  assert.equal(w.adapters.launches.length, 0);
+  l.poke();
+  assert.equal(w.adapters.launches.length, 0, "not on a later plan either");
+  disabled = false;
+  l.poke();
+  assert.equal(w.adapters.launches.length, 1);
+});

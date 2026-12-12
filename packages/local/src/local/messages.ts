@@ -21,8 +21,16 @@ import {
   mayAskExists,
   mayPublishByRules,
   maySubscribeByRules,
+  NO_PARTIES,
+  nameMatches,
+  openedCap,
+  type Parties,
+  partyOf,
   type Rules,
+  reachable,
   route,
+  routeAcrossUsers,
+  type Subscription,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
@@ -59,7 +67,8 @@ const bytes = (text: string) => ENCODER.encode(text).length;
 
 /** The rules of a line: null when the line's rules are invalid (everything is refused, 4.15). */
 export interface RulesSource {
-  rules(line: string): { rules: Rules | null; refusal: string };
+  /** `parties`: whose the names are (6.2); none (NO_PARTIES) when not given. */
+  rules(line: string): { rules: Rules | null; refusal: string; parties?: Parties };
 }
 
 /** No rules file loaded (in-process tests): every line has the defaults. */
@@ -107,6 +116,11 @@ export interface RelayPort {
   named(line: string, seat: string): boolean;
   /** Whether this device holds `seat` there. */
   holds(line: string, seat: string): boolean;
+  /**
+   * Whether `line` is shared with collaborators as far as this device knows (6.2): names not in
+   * the cache are then not seen, and answered as not there. Absent: never.
+   */
+  shared?(line: string): boolean;
   /** Messages were put out for the relay (after their commit): send them. */
   sent(): void;
 }
@@ -165,7 +179,8 @@ export class Messages {
 
   /**
    * msg.publish (4.14), its checks in 4.15's order: the subject's shape (`bad_request`), the
-   * body's size (`body_too_large`), the rules (`not_allowed`), the recipient's name
+   * body's size (`body_too_large`), on a shared line on the cloud whether the recipient is seen
+   * (`not_allowed`, 6.2), the rules (`not_allowed`), the recipient's name
    * (`unknown_name`), dedup (the original's id, `duplicate: true`), the recipients' queues
    * (`queue_full` only when every recipient is full, 4.10).
    */
@@ -192,9 +207,27 @@ export class Messages {
         `seat ${caller.name} is declared on line ${line}, which is on the cloud, and not registered there yet`,
       );
     }
+    // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
+    // name not in the cache is not seen, answered as not there (not_allowed, before the rules,
+    // never unknown_name). A name this device holds, or declares, is not this step's.
+    const seen = parseSubject(subject);
+    const to = seen.ok && seen.value.kind === "seat" ? seen.value.seat : null;
+    if (to !== null && this.unseen(line, to)) {
+      const reason = `no seat ${to} on line ${line} that this sender may reach`;
+      this.record({
+        ts: new Date(this.now()).toISOString(),
+        type: "rejected",
+        line,
+        subject,
+        from: fromOf(caller),
+        reason,
+      });
+      throw new ProtocolError("not_allowed", reason);
+    }
     const rules = this.rulesOf(line);
+    const parties = this.partiesOf(line);
     const actor = { kind: caller.kind, name: caller.name };
-    const verdict = mayPublishByRules(rules, actor, subject);
+    const verdict = mayPublishByRules(rules, actor, subject, parties);
     if (!verdict.ok) {
       this.record({
         ts: new Date(this.now()).toISOString(),
@@ -261,19 +294,36 @@ export class Messages {
     if (here) recipients = [inbox as string];
     else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
     else if (relay !== null) {
-      const all = route(rules, subject, this.subscriptionsOf(line), publisher).filter(
-        (s) => s !== publisher,
-      );
+      const all = this.route(
+        rules,
+        subject,
+        this.subscriptionsOf(line),
+        caller.name,
+        publisher,
+        parties,
+      ).filter((s) => s !== publisher);
       recipients = all.filter(ours);
       elsewhere = all.length - recipients.length;
-    } else recipients = route(rules, subject, this.liveSubscriptions(line), publisher);
+    } else
+      recipients = this.route(
+        rules,
+        subject,
+        this.liveSubscriptions(line),
+        caller.name,
+        publisher,
+        parties,
+      );
     const sender: Sender = `${caller.kind}:${caller.name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
     const limited: RunEvent[] = [];
-    // 4.10: a seat's own messages are not delivered to it.
-    for (const seat of recipients.filter((s) => s !== publisher)) {
-      const full = this.queueFull(line, seat, sender, rules);
+    // 4.10: a seat's own messages are not delivered to it. 6.2, as a defence: the seats here are
+    // this device's user's, as is the publisher, so none is another user's to need `open`; were
+    // one to be (a name not in the cache, taken as nobody's known), it is not delivered here.
+    for (const seat of recipients.filter(
+      (s) => s !== publisher && reachable(rules, parties, caller.name, s),
+    )) {
+      const full = this.queueFull(line, seat, sender, rules, parties);
       if (full !== null) {
         reports.push({ seat, mode: null, limited_by: full });
         limited.push({
@@ -288,11 +338,23 @@ export class Messages {
         });
         continue;
       }
-      const top = ceiling(rules, seat, subject, {
-        deliver: message.deliver as DeliveryMode,
-        origin: message.origin as "session" | "external",
-        capSet: store.messaging.caps(line, seat),
-      });
+      const top = acrossUsers(
+        ceiling(
+          rules,
+          seat,
+          subject,
+          {
+            deliver: message.deliver as DeliveryMode,
+            origin: message.origin as "session" | "external",
+            capSet: store.messaging.caps(line, seat),
+          },
+          parties,
+        ),
+        rules,
+        parties,
+        caller.name,
+        seat,
+      );
       deliveries.push({ seat, sender, bytes: size, ceiling: top });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
     }
@@ -344,8 +406,9 @@ export class Messages {
     seat: string,
     sender: Sender,
     rules: Rules,
+    parties: Parties = NO_PARTIES,
   ): QueueLimitedBy | null {
-    const limits = limitsFor(rules, seat);
+    const limits = limitsFor(rules, seat, parties);
     const u = this.o.store.messaging.queueUsage(line, seat, sender);
     // As 4.10 says it: refused once the queue already is at its limit, or the sender already
     // holds half of it; the message itself may then take either a little past.
@@ -411,7 +474,21 @@ export class Messages {
     if (typeof fallback !== "boolean") throw bad("fallback must be a boolean");
     const line = seat.line;
     const rules = this.rulesOf(line);
-    const verdict = maySubscribeByRules(rules, seat.name, pattern);
+    // 6.2: a seat's state is subscribed to by its name only within the names this user may see,
+    // whether the name exists yet or not (a subscription may come before the seat); outside
+    // them it answers as not there, the same either way.
+    const named = parseSubject(pattern);
+    if (
+      named.ok &&
+      named.value.kind === "sys_seat" &&
+      outOfView(rules, this.partiesOf(line), named.value.seat)
+    ) {
+      throw new ProtocolError(
+        "not_allowed",
+        `no seat ${named.value.seat} on line ${line} whose state this seat may follow`,
+      );
+    }
+    const verdict = maySubscribeByRules(rules, seat.name, pattern, this.partiesOf(line));
     if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     this.sync(line);
     const messaging = this.o.store.messaging;
@@ -553,10 +630,11 @@ export class Messages {
     if (typeof pattern !== "string" || !isPattern(pattern))
       throw bad("subject must be a subject or a pattern");
     const rules = this.rulesOf(caller.line);
-    const may = mayAskExists(rules, caller.name, pattern);
+    const parties = this.partiesOf(caller.line);
+    const may = mayAskExists(rules, caller.name, pattern, parties);
     if (!may.ok) throw new ProtocolError("not_allowed", may.reason);
     this.sync(caller.line);
-    return { exists: exists(rules, pattern, this.liveSubscriptions(caller.line)) };
+    return { exists: exists(rules, pattern, this.liveSubscriptions(caller.line), parties) };
   }
 
   /**
@@ -599,6 +677,7 @@ export class Messages {
   sync(line: string): void {
     const view = this.o.rules.rules(line);
     const rules = view.rules;
+    const parties = view.parties ?? NO_PARTIES;
     if (rules === null || this.synced.get(line) === rules) return;
     const store = this.o.store;
     const messaging = store.messaging;
@@ -613,14 +692,16 @@ export class Messages {
       if (!onCloud) {
         messaging.replaceStatic(line, rules.subscriptions);
         for (const s of messaging.subscriptions(line)) {
-          if (s.static || maySubscribeByRules(rules, s.seat, s.subject).ok) continue;
+          if (s.static || maySubscribeByRules(rules, s.seat, s.subject, parties).ok) continue;
           messaging.removeSubscription(line, s.seat, s.subject);
           notices.push({ kind: "subscription_removed", seat: s.seat, pattern: s.subject });
         }
       }
       const dropped = messaging
         .deliveriesIn(line, ["queued", "failed"])
-        .filter((d) => !mayReceive(rules, d.seat, d.subject));
+        .filter(
+          (d) => !mayReceive(rules, d.seat, d.subject, parties) || !stillReaches(rules, parties, d),
+        );
       messaging.dropDeliveries(dropped);
       const counts = new Map<string, { seat: string; subject: string; count: number }>();
       const ts = new Date(this.now()).toISOString();
@@ -663,10 +744,10 @@ export class Messages {
     gone: readonly { seat: string; subject: string }[],
     heldHere: (seat: string) => boolean,
   ): void {
-    const rules = this.o.rules.rules(line).rules;
+    const { rules, parties } = this.o.rules.rules(line);
     if (rules === null) return;
     for (const g of gone) {
-      if (!heldHere(g.seat) || maySubscribeByRules(rules, g.seat, g.subject).ok) continue;
+      if (!heldHere(g.seat) || maySubscribeByRules(rules, g.seat, g.subject, parties).ok) continue;
       this.sendNotice(line, rules, {
         kind: "subscription_removed",
         seat: g.seat,
@@ -703,11 +784,17 @@ export class Messages {
   sendSeatState(n: SeatStateNotice, to?: readonly string[]): void {
     const rules = this.o.rules.rules(n.line).rules;
     if (rules === null) return;
+    // 6.2: the state of a name this device does not see goes to no one here.
+    if (this.unseen(n.line, n.seat)) return;
     this.sync(n.line);
     const subject = `$sys.seat.${n.seat}`;
-    const recipients = route(rules, subject, this.liveSubscriptions(n.line), null).filter(
-      (s) => to === undefined || to.includes(s),
-    );
+    const recipients = route(
+      rules,
+      subject,
+      this.liveSubscriptions(n.line),
+      null,
+      this.partiesOf(n.line),
+    ).filter((s) => to === undefined || to.includes(s));
     if (recipients.length === 0) return;
     const one: Notice = {
       kind: "seat_state",
@@ -754,11 +841,17 @@ export class Messages {
       body,
       sig: null,
     };
-    const top = ceiling(rules, to, subject, {
-      deliver: "now",
-      origin: "system",
-      capSet: this.o.store.messaging.caps(line, to),
-    });
+    const top = ceiling(
+      rules,
+      to,
+      subject,
+      {
+        deliver: "now",
+        origin: "system",
+        capSet: this.o.store.messaging.caps(line, to),
+      },
+      this.partiesOf(line),
+    );
     return {
       message,
       delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
@@ -822,7 +915,7 @@ export class Messages {
     const store = this.o.store;
     const line = message.line;
     const refused: { seat: string; reason: string }[] = [];
-    const rules = this.o.rules.rules(line).rules;
+    const { rules, parties = NO_PARTIES } = this.o.rules.rules(line);
     const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
     const sender: Sender =
       message.from.kind === "system" ? "system" : `${message.from.kind}:${message.from.name}`;
@@ -839,16 +932,29 @@ export class Messages {
       }
       // Delivered here before the records were kept (from a version without them).
       if (store.messaging.delivery(message.id, seat) !== null) continue;
-      const reason = this.refusal(message, seat, acceptedAt, window, holds, rules, sender);
+      const reason = this.refusal(message, seat, acceptedAt, window, holds, rules, sender, parties);
       if (reason !== null) {
         refused.push({ seat, reason });
         continue;
       }
-      const top = ceiling(rules as Rules, seat, message.subject, {
-        deliver: message.deliver as DeliveryMode,
-        origin: message.origin as "session" | "external",
-        capSet: store.messaging.caps(line, seat),
-      });
+      const top = acrossUsers(
+        ceiling(
+          rules as Rules,
+          seat,
+          message.subject,
+          {
+            deliver: message.deliver as DeliveryMode,
+            origin: message.origin as "session" | "external",
+            capSet: store.messaging.caps(line, seat),
+          },
+          parties,
+        ),
+        rules as Rules,
+        parties,
+        // A notice of the system's is no user's to cap across (refused above if not here).
+        message.from.kind === "system" ? seat : message.from.name,
+        seat,
+      );
       deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
       records.push(seat);
     }
@@ -893,14 +999,28 @@ export class Messages {
     holds: (seat: string) => boolean,
     rules: Rules | null,
     sender: Sender,
+    parties: Parties,
   ): string | null {
     if (!holds(seat)) return "not_allowed";
     if (!this.seatExists(message.line, seat)) return "not_allowed";
     // The rules here, as the device's own check (5.3): no rules (invalid, not pulled) refuse.
-    if (rules === null || !mayReceive(rules, seat, message.subject)) return "not_allowed";
-    if (!senderMay(rules, message)) return "not_allowed";
+    if (rules === null || !mayReceive(rules, seat, message.subject, parties)) return "not_allowed";
+    // Across users only where an open entry lets this sender reach this seat (6.2): a name not
+    // known is nobody's known, so it reaches no one of another user.
+    if (message.from.kind !== "system" && !reachable(rules, parties, message.from.name, seat)) {
+      return "not_allowed";
+    }
+    // The sender's own rules, except across users on a collaborator's device: its view has no
+    // rules of another user's names (they allow nothing there), and what lets them in is `open`
+    // alone, checked below (6.2).
+    const across =
+      message.from.kind !== "system" &&
+      partyOf(message.from.name, parties) !== partyOf(seat, parties);
+    if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
+      return "not_allowed";
+    }
     if (this.now() - acceptedAt > window) return "expired";
-    if (this.queueFull(message.line, seat, sender, rules) !== null) return "queue_full";
+    if (this.queueFull(message.line, seat, sender, rules, parties) !== null) return "queue_full";
     return null;
   }
 
@@ -1076,6 +1196,43 @@ export class Messages {
     return cloud.table(line).find((s) => s.seat === seat && s.subject === pattern) ?? null;
   }
 
+  /**
+   * A Thread's recipients by the subscriptions (4.4, 4.15): on a shared line, across users only
+   * where `open` lets `from` reach the seat, and fallbacks judged per user (6.2,
+   * routeAcrossUsers); elsewhere as before.
+   */
+  private route(
+    rules: Rules,
+    subject: string,
+    subscriptions: readonly Subscription[],
+    from: string,
+    publisher: string | null,
+    parties: Parties,
+  ): string[] {
+    return parties === NO_PARTIES
+      ? route(rules, subject, subscriptions, publisher, parties)
+      : routeAcrossUsers(rules, subject, subscriptions, from, publisher, parties);
+  }
+
+  /**
+   * Whether `name` on `line` is not seen by this device (6.2): on a line on the cloud shared with
+   * collaborators, a name neither in the cache, nor held, nor declared here. Such a name answers
+   * as not there.
+   */
+  private unseen(line: string, name: string): boolean {
+    const cloud = this.o.relay?.isJoined(line) === true ? this.o.relay : null;
+    return (
+      cloud?.shared?.(line) === true &&
+      !cloud.named(line, name) &&
+      !this.o.policy.isDeclared(line, name)
+    );
+  }
+
+  /** Whose the names on `line` are (6.2): none but on a line on the cloud with collaborators. */
+  private partiesOf(line: string): Parties {
+    return this.o.rules.rules(line).parties ?? NO_PARTIES;
+  }
+
   private rulesOf(line: string): Rules {
     const view = this.o.rules.rules(line);
     if (view.rules === null) throw new ProtocolError("not_allowed", view.refusal);
@@ -1114,15 +1271,67 @@ export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): 
  * Its own inbox and notices always pass.
  */
 /** Whether the rules here let the sender publish the message's subject (5.3 as of !242). */
-function senderMay(rules: Rules, message: StoredMessage): boolean {
-  const f = message.from;
-  if (f.kind === "system") return false;
-  return mayPublishByRules(rules, { kind: f.kind, name: f.name }, message.subject).ok;
+/**
+ * A ceiling across users (6.2): the less intrusive of `mode` and what `open` allows from `from`
+ * to `to`; unchanged for the same user's (openedCap null then). Whether it may reach at all is
+ * reachable's.
+ */
+function acrossUsers(
+  mode: DeliveryMode,
+  rules: Rules,
+  parties: Parties,
+  from: string,
+  to: string,
+): DeliveryMode {
+  const cap = openedCap(rules, parties, from, to);
+  if (cap === null) return mode;
+  return MODES.indexOf(cap) > MODES.indexOf(mode) ? cap : mode;
 }
 
-function mayReceive(rules: Rules, seat: string, subject: string): boolean {
+/**
+ * Whether `name` is outside the names a collaborator may see (6.2): on its device, neither in its
+ * own prefix nor matched by the other side of an `open` entry it is a side of. The owner sees
+ * every name; a line not shared is the old path. The control plane judges the same (#95).
+ */
+function outOfView(rules: Rules, parties: Parties, name: string): boolean {
+  if (rules.view !== "collaborator" || parties === NO_PARTIES) return false;
+  // A collaborator's device is given its own entry only (5.10 sync.pull).
+  const own = parties.collaborators[0];
+  if (own === undefined) return true;
+  if (name.startsWith(own.prefix)) return false;
+  return !rules.open.some(
+    (o) =>
+      (o.from.user === own.user && nameMatches(o.to.match, name)) ||
+      (o.to.user === own.user && nameMatches(o.from.match, name)),
+  );
+}
+
+/**
+ * Whether a queued delivery's sender may still reach its seat (6.2): the same user's, or an
+ * `open` entry still lets it (a removed one drops what it let in, 4.4). The system's always.
+ */
+function stillReaches(
+  rules: Rules,
+  parties: Parties,
+  d: { sender: Sender; seat: string },
+): boolean {
+  if (d.sender === "system") return true;
+  const name = d.sender.slice(d.sender.indexOf(":") + 1);
+  return reachable(rules, parties, name, d.seat);
+}
+
+function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {
+  const f = message.from;
+  if (f.kind === "system") return false;
+  return mayPublishByRules(rules, { kind: f.kind, name: f.name }, message.subject, parties).ok;
+}
+
+function mayReceive(rules: Rules, seat: string, subject: string, parties: Parties): boolean {
   // A seat's own inbox and notices pass both checks (4.3: they bypass the lists).
-  return deliverable(rules, seat, subject) && maySubscribeByRules(rules, seat, subject).ok;
+  return (
+    deliverable(rules, seat, subject, parties) &&
+    maySubscribeByRules(rules, seat, subject, parties).ok
+  );
 }
 
 function fromOf(caller: {

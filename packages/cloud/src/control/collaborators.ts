@@ -5,6 +5,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import {
+  byPrefix,
   entriesOverlap,
   type NameEntry,
   type Parties,
@@ -56,7 +57,7 @@ export function collaboratorsOf(db: DatabaseSync, line: string): Collaborator[] 
       .prepare(
         `SELECT c.user_id, c.prefix, i.provider, i.subject, i.display_name
          FROM collaborators c JOIN user_identities i ON i.user_id = c.user_id
-         WHERE c.line = ? ORDER BY c.added, c.user_id`,
+         WHERE c.line = ? ORDER BY c.added, c.rowid`,
       )
       .all(line) as {
       user_id: string;
@@ -75,9 +76,12 @@ export function collaboratorsOf(db: DatabaseSync, line: string): Collaborator[] 
 
 /** Who a line's names belong to, as the rules code takes it (6.1). */
 export function partiesOf(db: DatabaseSync, line: string): Parties {
-  return {
-    collaborators: collaboratorsOf(db, line).map((c) => ({ user: c.user, prefix: c.prefix })),
-  };
+  const collaborators = collaboratorsOf(db, line).map((c) => ({
+    user: c.user,
+    prefix: c.prefix,
+  }));
+  // Whose a name is, from the one source the cloud has: its list, by prefix (6.1).
+  return { collaborators, ownerOf: byPrefix(collaborators) };
 }
 
 /** The collaborator a cloud user is on a line, or null. */

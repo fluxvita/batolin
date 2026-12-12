@@ -94,7 +94,7 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
-        current_line: "default",
+        current_line: null,
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],
         builtin_adapters: [],
@@ -314,13 +314,11 @@ describe("batolin doctor", () => {
     );
     const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json).sort(), [
-      "builtin_adapters",
-      "cloud",
+      "checks",
       "command_line",
       "device_key",
       "local",
       "rules",
-      "warnings",
     ]);
     assert.equal(json.rules.ok, false);
   });

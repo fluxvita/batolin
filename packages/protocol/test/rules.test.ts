@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   boundDevice,
+  byPrefix,
   ceiling,
   DEFAULT_RULES,
   deliverable,
@@ -19,13 +20,17 @@ import {
   maySubscribeByRules,
   NO_PARTIES,
   nameListed,
+  openedCap,
   openedFor,
   type Parties,
   type Problem,
   partyOf,
   type Rules,
+  reachable,
   route,
+  routeAcrossUsers,
   type SeatDirectory,
+  type Subscription,
   validateRules,
 } from "../src/rules.ts";
 import type { Actor } from "../src/subjects.ts";
@@ -984,4 +989,220 @@ test("grants and open on a line only on this device: warnings", () => {
       ["warning", "/open"],
     ],
   );
+});
+
+// Fails if whose a name is comes from anything but the resolver when one is given (the prefixes
+// say otherwise here, both ways); if without one it is not by the prefixes as before; or if a
+// collaborator's name is judged by their grant only when it is in a prefix the caller knows.
+test("ownerOf: whose a name is by the resolver when given, else by the prefixes", () => {
+  const r = rules({
+    version: 3,
+    seats: [{ match: ["a-y"], publish: { allow: ["t.>"] } }],
+    grants: [
+      { user: ALICE, publish: { allow: ["seat.*", "t.a.>"] } },
+      { user: BOB, publish: { allow: ["seat.*", "t.b.>"] } },
+    ],
+  });
+  // The resolver: b-x is alice's, a-y the owner's, zed bob's (in no prefix at all).
+  const said: Record<string, string | null> = { "b-x": ALICE, "a-y": null, zed: BOB };
+  const resolved: Parties = { ...PARTIES, ownerOf: (n) => said[n] ?? null };
+  assert.equal(partyOf("b-x", resolved), ALICE);
+  assert.equal(partyOf("a-y", resolved), null);
+  assert.equal(partyOf("zed", resolved), BOB);
+  const pub = (name: string, subject: string, parties: Parties) =>
+    mayPublishByRules(r, { kind: "seat", name }, subject, parties).ok;
+  assert.equal(pub("b-x", "t.a.1", resolved), true, "alice's grant");
+  assert.equal(pub("b-x", "t.b.1", resolved), false, "not bob's");
+  assert.equal(pub("a-y", "t.x.1", resolved), true, "the owner's keys");
+  assert.equal(pub("zed", "t.b.1", resolved), true, "bob's grant, without a prefix");
+  // Without a resolver: by the prefixes, as before.
+  assert.equal(partyOf("b-x", PARTIES), BOB);
+  assert.equal(pub("b-x", "t.b.1", PARTIES), true);
+  assert.equal(pub("a-y", "t.x.1", PARTIES), false, "alice's grant: no t.x");
+  // byPrefix: by where a name starts, the first prefix listed that it starts with; nothing
+  // listed, nothing a collaborator's.
+  const b = byPrefix([{ user: BOB, prefix: "b-" }]);
+  assert.equal(b("b-1"), BOB);
+  assert.equal(b("a-b-1"), null, "a prefix in the middle is not one");
+  assert.equal(b("b"), null);
+  const overlapping = byPrefix([
+    { user: ALICE, prefix: "x-" },
+    { user: BOB, prefix: "x-y" },
+  ]);
+  assert.equal(overlapping("x-y1"), ALICE, "the first listed");
+  assert.equal(byPrefix([])("b-1"), null);
+  assert.equal(byPrefix([])("anything"), null);
+  // A user the resolver gives who is not listed, on full rules (not a view): judged as a
+  // collaborator without a grant, by the defaults (seat.* only), never by the owner's keys.
+  const stranger: Parties = { ...PARTIES, ownerOf: () => "github:999" };
+  assert.equal(partyOf("a-y", stranger), "github:999");
+  assert.equal(pub("a-y", "seat.x", stranger), true, "the default: seat.*");
+  assert.equal(pub("a-y", "t.x.1", stranger), false, "not the owner's t.>");
+  // A resolver that throws: its error, as it is.
+  const broken: Parties = {
+    ...PARTIES,
+    ownerOf: () => {
+      throw new Error("no cache");
+    },
+  };
+  assert.throws(() => partyOf("a-y", broken), /no cache/);
+  assert.throws(() => pub("a-y", "seat.x", broken), /no cache/);
+});
+
+// Fails if, in a collaborator's view, a name the resolver gives to another collaborator (one the
+// view does not list) is judged by the defaults instead of allowing nothing.
+test("ownerOf in a view: another collaborator's name allows nothing", () => {
+  const view = validateRules(
+    JSON.stringify({ version: 3, grants: [{ user: ALICE, publish: { allow: ["seat.*"] } }] }),
+    "team",
+    "cloud:team",
+  ).rules as Rules;
+  const viewed = { ...view, view: "collaborator" as const };
+  const mine: Parties = {
+    collaborators: [{ user: ALICE, prefix: "a-" }],
+    ownerOf: (n) => (n.startsWith("a-") ? ALICE : n.startsWith("b-") ? BOB : null),
+  };
+  const pub = (name: string) =>
+    mayPublishByRules(viewed, { kind: "seat", name }, "seat.x", mine).ok;
+  assert.equal(pub("a-dev"), true, "its own, by its grant");
+  assert.equal(pub("b-dev"), false, "another collaborator's: nothing");
+  assert.equal(pub("orch"), false, "the owner's: nothing");
+});
+
+// Fails if a message across users is reachable without an open entry for it (either way), or
+// not with one; if the same user's is not reachable whatever open says; or if openedCap is not
+// null for the same user, or not the most intrusive deliver of the entries matching both ends.
+test("reachable and openedCap: the same user, or what open opens", () => {
+  const r = rules({
+    version: 3,
+    grants: [{ user: BOB }],
+    open: [
+      { from: { match: ["orch"] }, to: { user: BOB, match: ["b-1"] }, deliver: "hold" },
+      { from: { match: [{ prefix: "o" }] }, to: { user: BOB, match: ["b-1"] }, deliver: "turn" },
+    ],
+  });
+  const p: Parties = { collaborators: [{ user: BOB, prefix: "b-" }] };
+  assert.equal(reachable(r, p, "orch", "ops"), true, "the owner's own");
+  assert.equal(reachable(r, p, "b-1", "b-2"), true, "bob's own");
+  assert.equal(openedCap(r, p, "orch", "ops"), null);
+  assert.equal(openedCap(r, p, "b-1", "b-2"), null);
+  assert.equal(reachable(r, p, "orch", "b-1"), true);
+  assert.equal(openedCap(r, p, "orch", "b-1"), "turn", "the more intrusive of hold and turn");
+  assert.equal(reachable(r, p, "orch", "b-2"), false, "b-2 not opened");
+  assert.equal(openedCap(r, p, "orch", "b-2"), null);
+  assert.equal(reachable(r, p, "b-1", "orch"), false, "one way only");
+  assert.equal(reachable(r, p, "ops", "b-1"), true, "by the prefix entry");
+  assert.equal(openedCap(r, p, "ops", "b-1"), "turn");
+});
+
+// Fails if a Thread across users reaches a seat no open entry lets it reach; if the publisher's
+// own subscription is routed to it or counts as a normal one; if one user's normal subscription
+// keeps another user's fallback from getting it, or a user's own normal one does not; or if a
+// normal subscription its deny filters counts as matching.
+test("routeAcrossUsers: reachable seats only, fallback for each user apart", () => {
+  const r = rules({
+    version: 3,
+    grants: [{ user: BOB, subscribe: { deny: ["t.a.secret"] } }],
+    open: [{ from: { match: ["orch"] }, to: { user: BOB, match: ["b-1", "b-2"] } }],
+  });
+  const p: Parties = { collaborators: [{ user: BOB, prefix: "b-" }] };
+  const sub = (seat: string, subject: string, fallback = false): Subscription => ({
+    seat,
+    subject,
+    fallback,
+  });
+  const go = (
+    subs: Subscription[],
+    subject = "t.a.x",
+    from = "orch",
+    publisher: string | null = from,
+  ) => routeAcrossUsers(r, subject, subs, from, publisher, p).sort();
+  // The owner's normal one does not take bob's fallback.
+  assert.deepEqual(go([sub("ops", "t.a.>"), sub("b-1", "t.a.>", true)]), ["b-1", "ops"]);
+  // Bob's own normal one does: his fallback stays quiet.
+  assert.deepEqual(go([sub("b-2", "t.a.>"), sub("b-1", "t.a.>", true)]), ["b-2"]);
+  // The publisher's own normal subscription neither gets it nor counts.
+  assert.deepEqual(go([sub("orch", "t.a.>"), sub("ops", "t.a.>", true)]), ["ops"]);
+  // A source (no publishing seat) of the same name: its seat's subscription is another seat's.
+  assert.deepEqual(go([sub("orch", "t.a.>")], "t.a.x", "orch", null), ["orch"]);
+  // Not reached: from ops, nothing is opened to bob.
+  assert.deepEqual(go([sub("b-1", "t.a.>")], "t.a.x", "ops"), []);
+  // Filtered by deny: not a match, so the same user's fallback gets it (here the owner's: ops
+  // may not take t.a.secret, orch's fallback does; from a source, no publishing seat).
+  const denied = rules({
+    version: 3,
+    seats: [{ match: ["ops"], subscribe: { deny: ["t.a.secret"] } }],
+  });
+  assert.deepEqual(
+    routeAcrossUsers(
+      denied,
+      "t.a.secret",
+      [sub("ops", "t.a.>"), sub("orch", "t.>", true)],
+      "gh",
+      null,
+      p,
+    ),
+    ["orch"],
+  );
+});
+
+// Fails if explain, given the parties, judges a name otherwise than the other checks do: in a
+// collaborator's view, its own name not by its grant (the broker's way round was to rewrite the
+// view as full rules), another's or the owner's as anything but not allowed; on the full rules,
+// a collaborator's name by the owner's keys.
+test("explain with parties: as rulesFor judges the name", () => {
+  const doc = {
+    version: 3,
+    limits: { seat_hour: 9 },
+    grants: [
+      { user: ALICE, publish: { allow: ["seat.*", "t.a.>"] }, subscribe: { allow: ["t.a.>"] } },
+    ],
+  };
+  const view = { ...rules(doc), view: "collaborator" as const };
+  const mine: Parties = {
+    collaborators: [{ user: ALICE, prefix: "a-" }],
+    ownerOf: (n) => (n.startsWith("a-") ? ALICE : n.startsWith("b-") ? BOB : null),
+  };
+  const own = explain(view, "team", "a-dev", mine);
+  assert.match(
+    own,
+    new RegExp(`a name of the collaborator ${ALICE}: judged by their grants entry`),
+  );
+  assert.match(own, /may publish to: seat\.\*, t\.a\.>/);
+  assert.match(own, /may subscribe to patterns contained in: t\.a\.>/);
+  assert.match(own, /limits: .*seat_hour 9/);
+  for (const other of ["b-dev", "orch"]) {
+    const text = explain(view, "team", other, mine);
+    assert.match(text, /not covered by this collaborator's view of the rules: nothing is allowed/);
+    assert.doesNotMatch(text, /may publish to/);
+  }
+  // On the full rules (the owner's device), a collaborator's name by their grant too.
+  const full = explain(
+    rules({ ...doc, seats: [{ match: ["orch"], publish: { allow: ["t.>"] } }] }),
+    "team",
+    "a-dev",
+    PARTIES,
+  );
+  assert.match(full, /may publish to: seat\.\*, t\.a\.>/);
+  assert.doesNotMatch(full, /matched seats\[\] entries/);
+});
+
+// Fails if system is taken as a seat or source name written out anywhere in the rules, the
+// problem does not say it is reserved, or a prefix or pattern that could match system is
+// refused (it only matches no real seat).
+test("the reserved name system (4.3): refused written out; a prefix that would match it is fine", () => {
+  for (const doc of [
+    { version: 1, names: ["system"] },
+    { version: 1, sources: { system: { publish: ["t.a.b.>"] } } },
+    { version: 1, seats: [{ match: ["system"] }] },
+    { version: 1, subscriptions: [{ seat: "system", subject: "t.a" }] },
+    { version: 1, star: { hub: "system" }, seats: [{ match: ["system"] }] },
+  ]) {
+    const errors = rejected(doc);
+    assert.ok(
+      errors.some((p) => /reserved/.test(p.message)),
+      `${JSON.stringify(doc)}: ${JSON.stringify(errors)}`,
+    );
+  }
+  rules({ version: 1, names: [{ prefix: "s" }], seats: [{ match: [{ prefix: "sys" }] }] });
 });

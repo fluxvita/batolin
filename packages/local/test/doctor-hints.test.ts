@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 
-// doctor's onboarding hints (4.11 as !260 gives them), all warnings: a session a person opened
-// without the hook, a seat failed because the host was not trusted in its directory, and turn
-// not available on the host's version.
+// doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
+// failed because the host was not trusted in its directory (warnings), and turn not available on
+// the host's version (info).
 
 const seat = (over: Record<string, unknown>) => ({ line: "default", seat: "orch", ...over });
 
@@ -14,7 +14,7 @@ test("seatChecks: a session you opened without the hook", () => {
   const opened = { instance: "1.1", host: "claude-code", open: null };
   const found = seatChecks([seat({ ...opened, capabilities: { take: [] } })]);
   assert.deepEqual(
-    found.map((w) => w.kind),
+    found.map((w) => w.code),
     ["no_hook"],
   );
   assert.match(found[0]?.message ?? "", /seat orch on line default .*batolin hook install/);
@@ -38,7 +38,7 @@ test("seatChecks: a seat failed because the host was not trusted", () => {
     seat({ seat: "tester", launcher: { code: "host_untrusted", cwd: "/home/alice/projects/app" } }),
   ]);
   assert.deepEqual(
-    found.map((w) => w.kind),
+    found.map((w) => w.code),
     ["host_untrusted"],
   );
   assert.match(
@@ -50,8 +50,9 @@ test("seatChecks: a seat failed because the host was not trusted", () => {
   assert.deepEqual(seatChecks([seat({ launcher: { code: "requires_missing" } })]), []);
 });
 
-// Fails if an adapter without turn in its default capabilities is not told to probe, or one
-// with turn, or an older local process giving no capabilities, is.
+// Fails if an adapter without turn in its default capabilities is not told to probe, as info
+// that says first what it means for the person (it works as usual) and what the probe costs; or
+// one with turn, or an older local process giving no capabilities, is.
 test("turnChecks: turn not available on the host's version", () => {
   const adapter = (push: string[] | null) => ({
     host: "claude-code",
@@ -64,10 +65,13 @@ test("turnChecks: turn not available on the host's version", () => {
   });
   const found = turnChecks([adapter(["now"])]);
   assert.deepEqual(
-    found.map((w) => w.kind),
-    ["turn_unavailable"],
+    found.map((w) => [w.level, w.code]),
+    [["info", "turn_unavailable"]],
   );
-  assert.match(found[0]?.message ?? "", /batolin doctor --probe/);
+  const message = found[0]?.message ?? "";
+  assert.match(message, /^this claude-code version has not been probed/);
+  assert.match(message, /everything works as usual/);
+  assert.match(message, /batolin doctor --probe \(it starts a test session and uses a little/);
   assert.deepEqual(turnChecks([adapter(["now", "turn"])]), []);
   assert.deepEqual(turnChecks([adapter(null)]), []);
 });
@@ -79,7 +83,7 @@ test("seatChecks: a session named otherwise than its seat", () => {
     seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: "default:qa" }),
   ]);
   assert.deepEqual(
-    found.map((w) => w.kind),
+    found.map((w) => w.code),
     ["name_mismatch"],
   );
   assert.match(

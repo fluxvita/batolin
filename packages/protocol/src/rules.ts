@@ -5,7 +5,7 @@
 // src/local/rules-store.ts.
 
 import { type JsonValue, parseJson, pointerOf } from "./json-strict.ts";
-import { isName } from "./names.ts";
+import { isName, isReservedName, RESERVED_REASON } from "./names.ts";
 import {
   type Actor,
   contains,
@@ -305,9 +305,14 @@ class Checker {
     return value;
   }
 
+  /** A seat or source name written out (a prefix is not one): `system` is reserved (4.3). */
   name(value: JsonValue | undefined, path: Path): string | null {
     if (typeof value !== "string" || !isName(value)) {
       this.error(path, "must be a name: [a-z0-9_-]+, at most 64 bytes");
+      return null;
+    }
+    if (isReservedName(value)) {
+      this.error(path, `must not be a reserved name: ${RESERVED_REASON}`);
       return null;
     }
     return value;
@@ -544,6 +549,10 @@ function grantsOf(c: Checker, value: JsonValue): Grant[] {
           c.error(where, "a source name must be a name: [a-z0-9_-]+, at most 64 bytes");
           continue;
         }
+        if (isReservedName(name)) {
+          c.error(where, `a source name must not be a reserved name: ${RESERVED_REASON}`);
+          continue;
+        }
         const s = c.object(spec, where, ["publish"], ["publish"]);
         const list =
           s?.["publish"] === undefined ? null : c.patternList(s["publish"], [...where, "publish"]);
@@ -690,6 +699,10 @@ export function validateRules(
       const path = ["sources", name];
       if (!isName(name)) {
         c.error(path, "a source name must be a name: [a-z0-9_-]+, at most 64 bytes");
+        continue;
+      }
+      if (isReservedName(name)) {
+        c.error(path, `a source name must not be a reserved name: ${RESERVED_REASON}`);
         continue;
       }
       const o = c.object(spec, path, ["publish"], ["publish"]);
@@ -937,19 +950,35 @@ function warnings(c: Checker, rules: Rules, line: string, directory: SeatDirecto
 
 /**
  * Who the names of a line belong to (6.1): its collaborators, each with the name prefix that is
- * theirs. Every other name is the owner's. From the control plane (5.10 sync.pull
- * `collaborators`); a collaborator's device knows only its own entry.
+ * theirs, from the control plane (5.10 sync.pull `collaborators`; a collaborator's device knows
+ * only its own entry). Whose a name is comes from one source: `ownerOf` when given (the control
+ * plane's list by prefix on the cloud, `sync.pull`'s `names[].user` on a device), else the
+ * prefixes. Every name no collaborator has is the owner's.
  */
 export interface Parties {
   collaborators: readonly { user: string; prefix: string }[];
+  /**
+   * The user a name belongs to (a collaborator's stable identifier), or null for the owner's.
+   * Absent: by the collaborators' prefixes.
+   */
+  ownerOf?: (name: string) => string | null;
+}
+
+/** Whose a name is by the collaborators' prefixes (6.1): the resolver the control plane uses. */
+export function byPrefix(
+  collaborators: readonly { user: string; prefix: string }[],
+): (name: string) => string | null {
+  return (name) => collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null;
 }
 
 /** A line without collaborators: every name is the owner's. */
 export const NO_PARTIES: Parties = { collaborators: [] };
 
-/** The collaborator whose prefix `name` is in, or null: the owner's name (6.1). */
+/** The collaborator `name` belongs to, or null: the owner's name (6.1). By `ownerOf` if given. */
 export function partyOf(name: string, parties: Parties = NO_PARTIES): string | null {
-  return parties.collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null;
+  // What the resolver gives, as it is (its errors too). Never `?? null` here: an unknown would
+  // become the owner's, and the owner's keys give more than a collaborator's grant.
+  return (parties.ownerOf ?? byPrefix(parties.collaborators))(name);
 }
 
 /** Rules that allow nothing: what a collaborator's view says of names it does not see. */
@@ -976,17 +1005,21 @@ const NOTHING: Rules = {
 };
 
 /**
- * The rules that judge what `name` may do itself (4.15, 6.2): the owner's keys for the owner's
- * names; for a collaborator's name, that user's `grants` entry alone, as one `seats[]` entry over
- * the prefix (publishing by default only to `seat.*`, not to Threads), with the top-level
- * `limits`. In a collaborator's view, a name of anyone else is not seen: nothing is allowed by
- * it (that side is the relay's to check, 5.3). Whether a message may cross users at all is
- * `openedFor`'s.
+ * The rules that judge what `name` may do itself (4.15, 6.2): whose it is by `partyOf`; the
+ * owner's keys for the owner's names; for a collaborator's name, that user's `grants` entry
+ * alone, as one `seats[]` entry for the name (publishing by default only to `seat.*`, not to
+ * Threads), with the top-level `limits`. In a collaborator's view, a name of anyone else (the
+ * owner, or a collaborator not its own) is not seen: nothing is allowed by it (that side is the
+ * relay's to check, 5.3). Whether a message may cross users at all is `openedFor`'s.
  */
 export function rulesFor(rules: Rules, name: string, parties: Parties = NO_PARTIES): Rules {
   const user = partyOf(name, parties);
   if (user === null) return rules.view === "collaborator" ? NOTHING : rules;
-  const prefix = parties.collaborators.find((c) => c.user === user)?.prefix as string;
+  // In a view, only its collaborator is seen: another's names, whatever says whose they are,
+  // allow nothing here (their absent grant is not the defaults).
+  if (rules.view === "collaborator" && !parties.collaborators.some((c) => c.user === user)) {
+    return NOTHING;
+  }
   const grant = rules.grants.find((g) => g.user === user);
   return {
     version: rules.version,
@@ -995,7 +1028,8 @@ export function rulesFor(rules: Rules, name: string, parties: Parties = NO_PARTI
     star: null,
     seats: [
       {
-        match: [{ prefix }],
+        // This name alone: whose it is was settled above, whatever its prefix.
+        match: [{ exact: name }],
         publish: {
           allow: grant?.publish.allow ?? [...COLLABORATOR_PUBLISH_ALLOW],
           deny: grant?.publish.deny ?? [],
@@ -1204,6 +1238,65 @@ export function route(
 }
 
 /**
+ * The cap an `open` entry puts on a message from the name `from` to the seat `to` (6.2): what
+ * `openedFor` says for the users `parties` gives (the most intrusive `deliver` matching both
+ * ends), or null when nothing opens it. Null for two names of the same user too: valid rules
+ * have no entry with one user on both sides (4.15 `open`). Whether it may go at all is
+ * `reachable`'s.
+ */
+export function openedCap(
+  rules: Rules,
+  parties: Parties,
+  from: string,
+  to: string,
+): DeliveryMode | null {
+  return openedFor(
+    rules,
+    { user: partyOf(from, parties), name: from },
+    { user: partyOf(to, parties), name: to },
+  );
+}
+
+/**
+ * Whether a message from the name `from` may reach the seat `to` (6.2): both the same user's,
+ * or an `open` entry from `from`'s user and name to `to`'s. A boundary where the relay checks
+ * it; a guardrail on a device.
+ */
+export function reachable(rules: Rules, parties: Parties, from: string, to: string): boolean {
+  return (
+    partyOf(from, parties) === partyOf(to, parties) || openedCap(rules, parties, from, to) !== null
+  );
+}
+
+/**
+ * Which seats a Thread message from the name `from` (a seat or a source; `publisher` is its seat
+ * name, or null for a source) goes to, across users (4.4, 6.2): the publisher's own
+ * subscriptions and those of seats it cannot reach are taken out first; then, for each user
+ * apart, `route` over theirs: their normal subscriptions that match, or if there is none their
+ * fallback ones. One user's subscriptions never take another's fallback's message.
+ */
+export function routeAcrossUsers(
+  rules: Rules,
+  subject: string,
+  subscriptions: readonly Subscription[],
+  from: string,
+  publisher: string | null,
+  parties: Parties = NO_PARTIES,
+): string[] {
+  const byUser = new Map<string | null, Subscription[]>();
+  for (const s of subscriptions) {
+    if (s.seat === publisher || !reachable(rules, parties, from, s.seat)) continue;
+    const user = partyOf(s.seat, parties);
+    byUser.set(user, [...(byUser.get(user) ?? []), s]);
+  }
+  const seats = new Set<string>();
+  for (const subs of byUser.values()) {
+    for (const name of route(rules, subject, subs, null, parties)) seats.add(name);
+  }
+  return [...seats];
+}
+
+/**
  * Whether `source` may ask `sub.exists` about `pattern`: one of its publish entries contains it.
  */
 export function mayAskExists(
@@ -1308,7 +1401,11 @@ export function limitsFor(
   seat: string,
   parties: Parties = NO_PARTIES,
 ): Record<LimitName, number> {
-  const rules = rulesFor(all, seat, parties);
+  return limitsOf(rulesFor(all, seat, parties), seat);
+}
+
+/** limitsFor over rules already narrowed to the seat's party (rulesFor): applied once only. */
+function limitsOf(rules: Rules, seat: string): Record<LimitName, number> {
   const out: Record<LimitName, number> = { ...INITIAL_LIMITS, ...rules.limits };
   for (const r of entriesFor(rules, seat)) {
     for (const k of ["seat_hour", "sender_seat_hour"] as const) {
@@ -1328,28 +1425,48 @@ export function nameListed(rules: Rules, name: string): boolean {
 
 // ---- explain ----
 
-/** A human-readable account of what the rules let `seat` do (4.14 `rules.explain`). */
-export function explain(rules: Rules, line: string, seat: string): string {
+/**
+ * A human-readable account of what the rules let `seat` do (4.14 `rules.explain`), judged as the
+ * other checks judge it: by `rulesFor` with `parties` (6.2), once. Without them, every name is
+ * the owner's, as before.
+ */
+export function explain(
+  all: Rules,
+  line: string,
+  seat: string,
+  parties: Parties = NO_PARTIES,
+): string {
   const out: string[] = [`Rules for seat ${seat} on line ${line}:`];
-  out.push(
-    rules.names === null
-      ? "- names: any name may register or be claimed"
-      : `- names: ${nameListed(rules, seat) ? "this name is allowed" : "this name is not allowed (unless declared in the local configuration)"}`,
-  );
+  const rules = rulesFor(all, seat, parties);
+  if (rules === NOTHING) {
+    // A collaborator's view, a name not theirs: what it may do is not in it (6.2).
+    out.push("- not covered by this collaborator's view of the rules: nothing is allowed by it");
+    return `${out.join("\n")}\n`;
+  }
+  const user = partyOf(seat, parties);
   const entries = entriesFor(rules, seat);
-  out.push(
-    entries.length === 0
-      ? "- matched seats[] entries: none"
-      : `- matched seats[] entries: ${entries.map((r) => rules.seats.indexOf(r)).join(", ")}`,
-  );
-  const pub = listsFor(rules, seat, "publish");
+  if (user !== null) {
+    out.push(`- a name of the collaborator ${user}: judged by their grants entry alone`);
+  } else {
+    out.push(
+      rules.names === null
+        ? "- names: any name may register or be claimed"
+        : `- names: ${nameListed(rules, seat) ? "this name is allowed" : "this name is not allowed (unless declared in the local configuration)"}`,
+    );
+    out.push(
+      entries.length === 0
+        ? "- matched seats[] entries: none"
+        : `- matched seats[] entries: ${entries.map((r) => rules.seats.indexOf(r)).join(", ")}`,
+    );
+  }
+  const pub = listsOf(rules, seat, "publish");
   out.push(
     `- may publish to: ${pub.allow.join(", ") || "nothing"}${pub.deny.length ? `; except: ${pub.deny.join(", ")}` : ""}`,
   );
   if (rules.star !== null && rules.star.hub !== seat) {
     out.push(`- star preset: among seat subjects, only seat.${rules.star.hub}`);
   }
-  const sub = listsFor(rules, seat, "subscribe");
+  const sub = listsOf(rules, seat, "subscribe");
   out.push(
     `- may subscribe to patterns contained in: ${sub.allow.join(", ") || "nothing"}${sub.deny.length ? `; except those contained in: ${sub.deny.join(", ")}` : ""}`,
   );
@@ -1362,7 +1479,7 @@ export function explain(rules: Rules, line: string, seat: string): string {
     out.push(
       `- static subscriptions: ${statics.map((s) => `${s.subject}${s.fallback ? " (fallback)" : ""}`).join(", ")}`,
     );
-  const limits = limitsFor(rules, seat);
+  const limits = limitsOf(rules, seat);
   out.push(
     `- limits: ${Object.entries(limits)
       .map(([k, v]) => `${k} ${v}`)

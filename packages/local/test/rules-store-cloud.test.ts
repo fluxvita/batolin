@@ -58,6 +58,9 @@ function cache(lines: Record<string, Partial<CachedLine> | null>) {
       goodVersion: null,
       goodAt: null,
       rulesVersion: null,
+      view: null,
+      owner: null,
+      collaborators: [],
       draftBase: null,
       draftPushed: null,
       rulesProblem: null,
@@ -444,4 +447,20 @@ test("devices: a warning on a line only here; none in a draft; the cloud's versi
   assert.equal(s.state("ops").state, "ok");
   assert.equal(s.publish("ops", w1, "t.x.y").ok, false, "the cloud's rules apply");
   assert.equal(s.publish("ops", w1, "t.y.z").ok, true);
+});
+
+// Fails if the rules a collaborator's device is given are not read as a view (6.2: an absent key
+// is not seen, not its default), or an owner's as full rules.
+test("a collaborator's rules are read as a view; the owner's as full rules", (t) => {
+  const dir = home(t);
+  const s = new RulesStore({
+    home: dir,
+    adoption: memoryAdoption(),
+    cloud: cache({
+      ops: { goodRulesText: JSON.stringify({ version: 3 }), pulledAt: 1, view: "collaborator" },
+      own: { goodRulesText: JSON.stringify({ version: 3 }), pulledAt: 1, view: "owner" },
+    }),
+  });
+  assert.equal(s.view("ops").rules?.view, "collaborator");
+  assert.equal(s.view("own").rules?.view, "full");
 });

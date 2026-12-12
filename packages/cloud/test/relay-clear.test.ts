@@ -96,6 +96,7 @@ describe("a released name (5.0, 5.10)", () => {
       snapshot: (l) => cp.snapshot(l),
       devicesOf: (l) => cp.devicesOf(l),
       deviceInfo: (d) => cp.deviceInfo(d),
+      parties: (l) => cp.parties(l),
       onChange: (f) => cp.onChange(f),
       onReleased: (f) => cp.onReleased((l, rel) => late.push(() => f(l, rel))),
       onRevoked: (f) => cp.onRevoked(f),

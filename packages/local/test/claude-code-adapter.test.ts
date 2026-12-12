@@ -968,7 +968,7 @@ const deliver = (over: Record<string, unknown> = {}): AdapterEvent =>
     ...DEV,
     mode: "now",
     ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
-    text: "batolin: 1 message for seat dev on line default\n",
+    text: "batolin: 1 message for dev on line default.\n",
     ...over,
   }) as AdapterEvent;
 
@@ -979,7 +979,7 @@ test("deliver: written needs nothing more; the probed version allows turn", asyn
     assert.deepEqual(r.host.writes.at(-1), {
       pid: 88327,
       mode: "turn",
-      text: "batolin: 1 message for seat dev on line default\n",
+      text: "batolin: 1 message for dev on line default.\n",
       turnSupported: true,
     });
     assert.equal(r.link.ops("inbox.ack").length, 0);

@@ -6,7 +6,7 @@
 // coarser tiers. A spent wake comes back when it leaves the window. All of it is a guardrail.
 
 import type { DeliveryMode, LimitName } from "@fluxvita/batolin-protocol/rules.ts";
-import { DEFAULT_RULES, limitsFor } from "@fluxvita/batolin-protocol/rules.ts";
+import { DEFAULT_RULES, limitsFor, NO_PARTIES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { RulesSource } from "./messages.ts";
 import type { Store } from "./store/store.ts";
 import type { WakeScope } from "./store/usage.ts";
@@ -165,8 +165,8 @@ export class CountedUsage implements UsageLimits {
 
   /** The limits that apply to `seat` (the line's, tightened by its entries; 4.15). */
   private limits(line: string, seat: string | null): Record<LimitName, number> {
-    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    return limitsFor(rules, seat ?? "");
+    const { rules, parties = NO_PARTIES } = this.o.rules.rules(line);
+    return limitsFor(rules ?? DEFAULT_RULES, seat ?? "", parties);
   }
 }
 

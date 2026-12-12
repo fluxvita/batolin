@@ -12,7 +12,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { importJWK, jwtVerify } from "jose";
+import { checkTimes, JwsError, publicKey, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
 import type { AdmissionList, Identity } from "../admission.ts";
 import type { Accounts } from "../web/accounts.ts";
 import { purgeExpired, REPLAY_KEEP_MS, rememberJti, rememberProof, verifyProof } from "./dpop.ts";
@@ -76,6 +76,9 @@ export interface DeviceAuthOptions {
   admission: AdmissionList;
   now?: () => number;
 }
+
+/** The longest renewal assertion taken (bytes). */
+const ASSERTION_MAX_BYTES = 8192;
 
 const hash = (token: string) => createHash("sha256").update(token).digest("base64url");
 
@@ -178,23 +181,27 @@ export class DeviceAuth {
     if (assertion === null) return this.oauthError(400, "invalid_request", "no assertion");
     let claims: Record<string, unknown>;
     try {
-      const key = await importJWK(proof.jwk, "ES256");
-      const verified = await jwtVerify(assertion, key, {
-        algorithms: ["ES256"],
-        audience: this.tokenEndpoint,
-        currentDate: new Date(now),
-        requiredClaims: ["iss", "sub", "aud", "exp", "iat", "jti"],
+      // Signed by the proof's key, which is then in no header (typ JWT, 5.10).
+      const verified = verifyJws(assertion, {
+        typ: "JWT",
+        key: publicKey(proof.jwk).key,
+        maxBytes: ASSERTION_MAX_BYTES,
       });
-      claims = verified.payload as Record<string, unknown>;
+      claims = verified.payload;
+      checkTimes(claims, now);
+      for (const name of ["iss", "sub", "aud", "exp", "iat", "jti"]) {
+        if (!(name in claims)) throw new JwsError(`the assertion has no ${name}`, "claims");
+      }
     } catch (err) {
-      return this.oauthError(
-        400,
-        "invalid_grant",
-        `the assertion does not verify: ${(err as Error).message}`,
-      );
+      if (!(err instanceof JwsError)) throw err;
+      return this.oauthError(400, "invalid_grant", `the assertion does not verify: ${err.message}`);
     }
+    // The audience is the token endpoint, alone (a string, not a list naming it among others).
     if (typeof claims["aud"] !== "string") {
       return this.oauthError(400, "invalid_grant", "the assertion's aud is not the endpoint alone");
+    }
+    if (claims["aud"] !== this.tokenEndpoint) {
+      return this.oauthError(400, "invalid_grant", "the assertion's aud is not this endpoint");
     }
     if (claims["iss"] !== proof.jkt || claims["sub"] !== proof.jkt) {
       return this.oauthError(

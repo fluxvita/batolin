@@ -751,3 +751,27 @@ test("device_authorization: a parameter twice; IPv4-mapped counted as IPv4", asy
   });
   assert.equal(eleventh.status, 429, "one address, however written");
 });
+
+// Fails if a device_jwk that is not exactly a P-256 public key in its canonical spelling is
+// taken (0028, as a DPoP proof's header): a coordinate whose unused bits are set (the same key
+// to node:crypto, another thumbprint) or another member; refused as the request's own
+// (invalid_request), not later as the proof's.
+test("device_authorization: device_jwk exactly a canonical public key", async (t) => {
+  const r = await rig(t);
+  const d = await FakeDevice.create(r.clock);
+  for (const [what, jwk] of [
+    ["a loosely spelled x", { ...d.jwk, x: loose(d.jwk.x as string) }],
+    ["a loosely spelled y", { ...d.jwk, y: loose(d.jwk.y as string) }],
+    ["another member", { ...d.jwk, use: "sig" }],
+  ] as const) {
+    const res = await authorize(r, d, "laptop", { fields: { device_jwk: JSON.stringify(jwk) } });
+    assert.equal(res.status, 400, what);
+    assert.equal(res.body["error"], "invalid_request", what);
+  }
+});
+
+/** A coordinate with its last character's unused bits set: the same bytes, another spelling. */
+function loose(c: string): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  return `${c.slice(0, -1)}${alphabet[alphabet.indexOf(c.at(-1) as string) ^ 1]}`;
+}

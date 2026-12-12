@@ -6,7 +6,12 @@
 // Pure: no node:net, no node:fs. Reading the file is in src/local/config-store.ts.
 
 import { type JsonValue, parseJson, pointerOf } from "@fluxvita/batolin-protocol/json-strict.ts";
-import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
+import {
+  DEFAULT_LINE,
+  isName,
+  isReservedName,
+  RESERVED_REASON,
+} from "@fluxvita/batolin-protocol/names.ts";
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { BASE_VARIABLES, SESSION_VARIABLES, VARIABLE_NAME } from "../env.ts";
 
@@ -355,7 +360,11 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
       );
       if (o === null) continue;
       const line = o["line"] === undefined ? DEFAULT_LINE : c.name(o["line"], [...path, "line"]);
-      const name = o["name"] === undefined ? null : c.name(o["name"], [...path, "name"]);
+      let name = o["name"] === undefined ? null : c.name(o["name"], [...path, "name"]);
+      if (name !== null && isReservedName(name)) {
+        c.error([...path, "name"], `must not be a reserved name: ${RESERVED_REASON}`);
+        name = null;
+      }
       const kind = o["kind"] === undefined ? null : c.name(o["kind"], [...path, "kind"]);
       let run: Run | null = null;
       if (o["run"] !== undefined) {

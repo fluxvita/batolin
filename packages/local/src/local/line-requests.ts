@@ -30,6 +30,9 @@ export interface Defaulted {
 /** The keys whose default only leaving them out can say (4.15 "不写时"), in the file's order. */
 const ABSENT_KEYS = ["names", "sources", "star", "seats", "subscriptions", "manage", "devices"];
 
+/** A grant's keys whose default only leaving them out can say (4.15 `grants`), in order. */
+const GRANT_KEYS = ["publish", "subscribe", "caps", "limits", "sources"];
+
 const LIMIT_ORDER: readonly LimitName[] = [
   "seat_hour",
   "sender_seat_hour",
@@ -50,7 +53,9 @@ function lists(l: Lists): Record<string, unknown> | null {
 
 /**
  * The rules as a 4.15 document with only the keys that have a value, the line's limits filled in
- * with their initial values; and what was defaulted.
+ * with their initial values; and what was defaulted. A collaborator's view (6.2) lists as
+ * defaulted only what is in it: the limits, and the keys its own grant does not write; what is
+ * outside the view is not "不写时", and not listed.
  */
 export function rulesDocument(rules: Rules): {
   rules: Record<string, unknown>;
@@ -100,8 +105,44 @@ export function rulesDocument(rules: Rules): {
   if (rules.devices.length > 0) {
     doc["devices"] = rules.devices.map((d) => ({ device: d.device, match: d.match.map(entry) }));
   }
-  for (const k of ABSENT_KEYS) {
-    if (!(k in doc)) defaulted.push({ path: `/${k}`, written: false });
+  if (rules.grants.length > 0) {
+    doc["grants"] = rules.grants.map((g, i) => {
+      const o: Record<string, unknown> = { user: g.user };
+      const publish = lists(g.publish);
+      if (publish !== null) o["publish"] = publish;
+      const subscribe = lists(g.subscribe);
+      if (subscribe !== null) o["subscribe"] = subscribe;
+      if (g.caps.length > 0) o["caps"] = Object.fromEntries(g.caps.map((c) => [c.pattern, c.mode]));
+      if (Object.keys(g.limits).length > 0) o["limits"] = { ...g.limits };
+      if (g.sources.size > 0) {
+        o["sources"] = Object.fromEntries(
+          [...g.sources].map(([name, list]) => [name, { publish: [...list] }]),
+        );
+      }
+      // In a view, the grant is this user's own: what it does not write is its default.
+      if (rules.view === "collaborator") {
+        for (const k of GRANT_KEYS) {
+          if (!(k in o)) defaulted.push({ path: `/grants/${i}/${k}`, written: false });
+        }
+      }
+      return o;
+    });
+  }
+  if (rules.open.length > 0) {
+    const side = (x: { user: string | null; match: NameEntry[] }) => ({
+      ...(x.user === null ? {} : { user: x.user }),
+      match: x.match.map(entry),
+    });
+    doc["open"] = rules.open.map((o) => ({
+      from: side(o.from),
+      to: side(o.to),
+      deliver: o.deliver,
+    }));
+  }
+  if (rules.view !== "collaborator") {
+    for (const k of ABSENT_KEYS) {
+      if (!(k in doc)) defaulted.push({ path: `/${k}`, written: false });
+    }
   }
   return { rules: doc, defaulted };
 }
@@ -123,8 +164,9 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
     [
       "line.init",
       ({ caller, request }: RequestContext) => {
-        if (caller.kind !== "operator") {
-          throw new ProtocolError("not_allowed", "line.init is for operators");
+        // start's step 3 (4.13 "接入命令"): sessions too; it writes the default only, never over.
+        if (caller.kind !== "operator" && caller.kind !== "seat" && caller.kind !== "unclaimed") {
+          throw new ProtocolError("not_allowed", "line.init is for seats, sessions and operators");
         }
         const line = request.frame["line"];
         if (!isName(line)) {
@@ -187,16 +229,18 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
         if (v.rules === null || v.state === "invalid" || v.state === "pending") {
           return { line, source: "invalid", rules: null, defaulted: [] };
         }
-        // file: an adopted rules file; default: a line here without one (4.14, 0021). view, a
-        // collaborator's device's view of a line on the cloud (6.2), comes with collaborators.
+        // file: an adopted rules file; default: a line here without one (4.14, 0021); view: a
+        // collaborator's device's view of a line on the cloud (6.2).
         const source =
           v.state === "stale"
             ? "stale"
-            : o.isJoined(line)
-              ? "cloud"
-              : hasFile(o.home, line)
-                ? "file"
-                : "default";
+            : v.rules.view === "collaborator"
+              ? "view"
+              : o.isJoined(line)
+                ? "cloud"
+                : hasFile(o.home, line)
+                  ? "file"
+                  : "default";
         return { line, source, ...rulesDocument(v.rules) };
       },
     ],

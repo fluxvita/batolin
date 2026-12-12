@@ -3,11 +3,19 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { explain, type Problem } from "@fluxvita/batolin-protocol/rules.ts";
+import {
+  byPrefix,
+  explain,
+  NO_PARTIES,
+  type Problem,
+  partyOf,
+} from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
+import { isUnknownUser } from "../cloud/parties.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
+import { compareVersions } from "../semver.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
 import type { BuiltinState } from "./builtin-adapters.ts";
@@ -15,6 +23,8 @@ import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
+import { type SessionOf, setupCaller } from "./setup.ts";
+import type { RunEvent } from "./store/store.ts";
 
 /** 4.14 `local.status`. */
 export interface LocalStatus {
@@ -23,8 +33,8 @@ export interface LocalStatus {
   protocols: number[];
   data_dir: string;
   started_at: string;
-  /** The current line (4.13 "当前 line"): `default` while never set. */
-  current_line: string;
+  /** 4.13 "当前 line": null until set (start or line use); commands without a line use default. */
+  current_line: string | null;
   /** The host kinds the adopted config.json declares seats of, each once. */
   declared_hosts: string[];
   /**
@@ -63,6 +73,12 @@ export interface AdminOptions {
   status: () => LocalStatus | Promise<LocalStatus>;
   /** Stops the local process once the reply has been sent (4.13). */
   stop: () => void;
+  /** This local process's version: a session's local.stop must report a higher one (4.14). */
+  version: string;
+  /** Appends a run log event: the setup event of a session's local.stop (4.14). */
+  append?: (event: RunEvent) => void;
+  /** The session a connection was identified as (4.2), for that event's caller. */
+  sessionOf?: SessionOf;
   /**
    * local.stop with instances (4.14, 4.13 uninstall): the launcher stopped and the instances
    * batolin started asked to stop now; returns them. The process stops once they have, or after
@@ -129,11 +145,38 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     ],
     [
       "local.stop",
-      ({ caller, request }: RequestContext) => {
-        operatorOnly(caller, "local.stop");
+      ({ caller, conn, request }: RequestContext) => {
+        sessionOrOperator(caller, "local.stop");
         const instances = request.frame["instances"];
         if (instances !== undefined && typeof instances !== "boolean") {
           throw new ProtocolError("bad_request", "instances must be true or false");
+        }
+        if (caller.kind !== "operator") {
+          // A session (4.14): only for start to put a newer version in place (never an older
+          // one: two installations would swap it back and forth), never with its instances. The
+          // version is the caller's own word: a guardrail. Written down by this process itself.
+          if (instances === true) {
+            throw new ProtocolError("not_allowed", "a session cannot stop the instances");
+          }
+          const theirs = conn.hello?.client.version;
+          const order = compareVersions(theirs, o.version);
+          if (order === null || order <= 0) {
+            throw new ProtocolError(
+              "not_allowed",
+              `a session may stop the local process (${o.version}) only to start a newer version; this command line is ${typeof theirs === "string" ? theirs : "of no version"}`,
+            );
+          }
+          const who = setupCaller(caller, conn, o.sessionOf ?? (() => null));
+          if (who !== null) {
+            o.append?.({
+              ts: new Date().toISOString(),
+              type: "setup",
+              caller: who,
+              command: "local.stop",
+              files: [],
+              outcome: "intended",
+            });
+          }
         }
         if (instances === true && o.stopWithInstances !== undefined) {
           return { stopping: o.stopWithInstances() };
@@ -209,13 +252,41 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
             text: `The rules of line ${line} have no valid version: no seat may publish, subscribe or register by name there; see batolin rules check.`,
           };
         }
-        return { text: explain(view.rules, line, seat) };
+        // 6.2: on a shared line a name is explained by the rules that judge it (a collaborator's
+        // by their grant); a collaborator's device explains its own user's names only.
+        const known = rules().partiesOf(line);
+        if (known === NO_PARTIES) return { text: explain(view.rules, line, seat) };
+        // The owner's device has every collaborator and prefix: a name not in the cache yet (one
+        // about to be registered, the usual question) is explained by whose prefix it is in, the
+        // owner's otherwise; never as nobody's known (6.2).
+        const parties =
+          view.rules.view === "collaborator"
+            ? known
+            : {
+                ...known,
+                ownerOf: (name: string) => {
+                  const u = partyOf(name, known);
+                  return isUnknownUser(u) ? byPrefix(known.collaborators)(name) : u;
+                },
+              };
+        const user = partyOf(seat, parties);
+        if (
+          view.rules.view === "collaborator" &&
+          !parties.collaborators.some((c) => c.user === user)
+        ) {
+          throw new ProtocolError(
+            "not_found",
+            `no seat or source ${seat} on line ${line} to explain`,
+          );
+        }
+        return { text: explain(view.rules, line, seat, parties) };
       },
     ],
     [
       "line.use",
       ({ caller, request }: RequestContext) => {
-        operatorOnly(caller, "line.use");
+        // A setup command (4.13 "接入命令"): sessions too.
+        sessionOrOperator(caller, "line.use");
         const line = request.frame["line"];
         if (!isName(line)) {
           throw new ProtocolError(

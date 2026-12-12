@@ -1,0 +1,69 @@
+// `batolin reply <id>` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// standard input (so the shell expands nothing in it), and goes to the message's sending seat,
+// seat.<sender>, with reply_to: whether the message was sent to you or on a Thread (to answer on
+// the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
+// mark_read false: looking it up is not reading it, nothing about its delivery changes): not
+// found when it is gone or not visible to the caller (another seat's, which msg.get refuses,
+// included, without its subject); a source or system cannot receive messages. Publishing is
+// checked as any (4.5, 6.2).
+
+import { RequestError } from "../../client.ts";
+import { type Command, UsageError } from "../command.ts";
+
+interface Delivery {
+  seat: string;
+  mode: string | null;
+}
+
+export const reply: Command = {
+  name: "reply",
+  summary: "reply to a message's sending seat, the reply read from standard input",
+  usage: "batolin reply <id>",
+  async run(ctx, { positionals }) {
+    const [id, ...rest] = positionals;
+    if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
+    const client = await ctx.connect();
+    let message: { from?: { kind?: string; name?: string } };
+    try {
+      message = (await client.request(
+        "msg.get",
+        { message_id: id, as: "object", mark_read: false },
+        { signal: ctx.signal },
+      )) as typeof message;
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "not_allowed") {
+        throw new RequestError({ code: "not_found", message: `no message ${id}` });
+      }
+      throw err;
+    }
+    const from = message.from;
+    if (from?.kind !== "seat" || typeof from.name !== "string") {
+      const who = from?.kind === "source" ? `the source ${from.name ?? ""}` : "batolin itself";
+      throw new RequestError({
+        code: "not_allowed",
+        message: `message ${id} is from ${who}, which cannot receive messages`,
+      });
+    }
+    const body = await ctx.readStdin();
+    let result: { id: string; duplicate: boolean; deliveries: Delivery[] };
+    try {
+      result = (await client.request(
+        "msg.publish",
+        { subject: `seat.${from.name}`, body, reply_to: id },
+        { signal: ctx.signal },
+      )) as typeof result;
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "not_allowed") {
+        throw new RequestError({
+          code: "not_allowed",
+          message: `${err.message} (batolin send <seat> --reply-to ${id} - sends it to a seat you may reach)`,
+        });
+      }
+      throw err;
+    }
+    ctx.emit(result, () =>
+      [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
+    );
+    return undefined;
+  },
+};

@@ -22,7 +22,15 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv, stdinText = "") {
   const stderr = new PassThrough();
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const c = await main(argv, { env, stdin: Readable.from([stdinText]), stdout, stderr });
+  // An operator's runs, whatever session runs the tests (its process tree, 4.2).
+  const io = {
+    env,
+    stdin: Readable.from([stdinText]),
+    stdout,
+    stderr,
+    inHostSession: async () => false,
+  };
+  const c = await main(argv, io);
   await new Promise((r) => setImmediate(r));
   return { code: c, stdout: out.join(""), stderr: err.join("") };
 }

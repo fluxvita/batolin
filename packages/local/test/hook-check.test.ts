@@ -275,11 +275,11 @@ it("doctor: every account config.json lists, each once; the older form", async (
   );
   const json = JSON.parse(out.join(""));
   // The entry the local process wrote is hook-entry.test.ts's: its paths are this machine's.
-  const hooks = json.warnings.filter(
-    (w: { kind: string }) => w.kind.startsWith("hook_") && w.kind !== "hook_entry",
+  const hooks = json.checks.filter(
+    (w: { code: string }) => w.code.startsWith("hook_") && w.code !== "hook_entry",
   );
   assert.deepEqual(
-    hooks.map((w: { kind: string; message: string }) => [w.kind, w.message.split(":")[0]]),
+    hooks.map((w: { code: string; message: string }) => [w.code, w.message.split(":")[0]]),
     [
       [
         "hook_missing",

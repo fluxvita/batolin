@@ -91,9 +91,9 @@ describe("batolin doctor: the adapters", () => {
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
     assert.deepEqual(
       // The fixed hook entry (none in this data directory) is hook-entry.test.ts's.
-      json.warnings
-        .filter((w: { kind: string }) => w.kind !== "hook_entry")
-        .map((w: { kind: string; host: string }) => [w.kind, w.host]),
+      json.checks
+        .filter((w: { code: string }) => w.code !== "hook_entry")
+        .map((w: { code: string; host: string }) => [w.code, w.host]),
       [
         ["no_adapter", "claude-code"],
         ["no_adapter", "other-host"],
@@ -121,9 +121,9 @@ describe("batolin doctor: the adapters", () => {
       /\nwarning: the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible\n/,
     );
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
-    assert.ok(json.warnings.some((w: { kind: string }) => w.kind === "unlisted"));
+    assert.ok(json.checks.some((w: { code: string }) => w.code === "unlisted"));
     // Its host has an adapter online: no no_adapter warning for the declared seat.
-    assert.ok(!json.warnings.some((w: { kind: string }) => w.kind === "no_adapter"));
+    assert.ok(!json.checks.some((w: { code: string }) => w.code === "no_adapter"));
     assert.equal(json.local.adapters[0].host, "claude-code");
   });
 
@@ -144,8 +144,8 @@ describe("batolin doctor: the adapters", () => {
     // CLAUDECODE is in the built-in list.
     await online(t, sb.home, testDeclaration("third-host", { account_env: ["CLAUDECODE"] }));
     const json = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
-    const cleared = json.warnings
-      .filter((w: { kind: string }) => w.kind === "account_env_cleared")
+    const cleared = json.checks
+      .filter((w: { code: string }) => w.code === "account_env_cleared")
       .map((w: { message: string }) => w.message)
       .sort();
     assert.deepEqual(cleared, [
@@ -195,23 +195,34 @@ describe("batolin doctor: the adapters", () => {
     await online(t, sb.home, declaration("2.1.330"));
     const r = await cli(["doctor"], env);
     assert.equal(r.code, EXIT.ok, r.stderr);
-    const warning = r.stdout.split("\n").find((l) => l.includes("resident process 7001")) ?? "";
+    const about = r.stdout.split("\n").filter((l) => l.includes("resident process 7001"));
+    // The way to the model and BATOLIN_*: a warning, with what to do.
+    const warning = about.find((l) => l.startsWith("warning: ")) ?? "";
     for (const named of [
-      "HTTPS_PROXY (network)",
-      "ANTHROPIC_BASE_URL (access to the model)",
-      "CLAUDE_CONFIG_DIR (the account)",
-      "BATOLIN_HOME (batolin)",
+      "ANTHROPIC_BASE_URL",
+      "BATOLIN_HOME",
       "read with ps on macOS as a best effort",
       "stop the host's resident process and start it again from a clean terminal",
     ]) {
-      assert.ok(warning.startsWith("warning: ") && warning.includes(named), `${named}: ${warning}`);
+      assert.ok(warning.includes(named), `${named}: ${warning}`);
     }
-    assert.equal(warning.includes("CLAUDECODE") || warning.includes("TERM_PROGRAM"), false);
+    assert.equal(warning.includes("HTTPS_PROXY") || warning.includes("CLAUDE_CONFIG_DIR"), false);
+    // Proxies and certificates: info, that background sessions go on using them.
+    const proxy = about.find((l) => l.startsWith("info: ") && l.includes("HTTPS_PROXY")) ?? "";
+    assert.match(proxy, /background sessions go on using these proxy and certificate settings/);
+    // The account it serves: info, naming it.
+    const account = about.find((l) => l.startsWith("info: ") && l.includes(" serves ")) ?? "";
+    assert.match(account, /serves CLAUDE_CONFIG_DIR=\/h\/\.claude-work/);
+    assert.equal(
+      about.some((l) => l.includes("CLAUDECODE") || l.includes("TERM_PROGRAM")),
+      false,
+      "the rest only with --verbose",
+    );
     assert.equal(r.stdout.includes("also carries"), false, "the rest only with --verbose");
     const verbose = await cli(["doctor", "--verbose"], env);
     assert.match(
       verbose.stdout,
-      /\nnote: the claude-code resident process 7001 also carries: CLAUDECODE \(a session variable, emptied for instances\), TERM_PROGRAM/,
+      /\nnote: the claude-code resident process 7001 also carries: CLAUDECODE \(a session variable, emptied for instances\), TERM_PROGRAM \(read with ps/,
     );
     assert.match(
       r.stdout,
@@ -230,10 +241,7 @@ describe("batolin doctor: the adapters", () => {
         [7002, "none"],
       ],
     );
-    assert.equal(
-      json.warnings.filter((w: { kind: string }) => w.kind === "resident_env").length,
-      1,
-    );
+    assert.equal(json.checks.filter((w: { code: string }) => w.code === "resident_env").length, 1);
   });
 });
 
@@ -267,6 +275,8 @@ describe("batolin doctor: the device key (5.1)", () => {
     chmodSync(join(sb.home, DEVICE_KEY_FILE), 0o644);
     const bad = await cli(["doctor"], env);
     assert.equal(bad.code, 5);
-    assert.match(bad.stdout, /device key: refused: .*mode 644/);
+    // An error, once: among the findings, not also as the device key's line above them.
+    assert.match(bad.stdout, /\nerror: device key: refused: .*mode 644/);
+    assert.equal(bad.stdout.split("device key: refused").length - 1, 1, bad.stdout);
   });
 });

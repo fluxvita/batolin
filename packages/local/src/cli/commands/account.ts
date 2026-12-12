@@ -6,11 +6,13 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
+import { resolveHome } from "../../home.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
+import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
@@ -35,11 +37,8 @@ function realDir(dir: string): string {
   }
 }
 
-/**
- * The connection, for an operator only (4.13). A session is told so from its own environment
- * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
- */
-async function operator(ctx: CommandContext, what: string) {
+/** not_allowed when this environment has a session's variables (4.13), before connecting. */
+export function refuseSession(ctx: CommandContext, what: string): void {
   const vars = sessionVarsInEnv(ctx.env);
   if (vars.length > 0) {
     throw new RequestError({
@@ -47,6 +46,14 @@ async function operator(ctx: CommandContext, what: string) {
       message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
     });
   }
+}
+
+/**
+ * The connection, for an operator only (4.13). A session is told so from its own environment
+ * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
+ */
+export async function operator(ctx: CommandContext, what: string) {
+  refuseSession(ctx, what);
   const client = await ctx.connect();
   if (client.caller.kind !== "operator") {
     throw new RequestError({
@@ -80,29 +87,41 @@ function hookState(ctx: CommandContext, dir: string): "installed" | "not install
   }
 }
 
-export const accountLs: Command = {
-  name: "account ls",
-  summary: "list the accounts batolin looks for sessions in, with their hooks",
-  usage: "batolin account ls [--host <host>]",
-  options: { host: { type: "string" } },
-  async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const { host, variable } = hostOf(values);
-    const client = await operator(ctx, "account ls");
-    const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      configured_accounts?:
-        | { host: string; env: Record<string, string>; config_dir?: string | null }[]
-        | null;
-      adapters?: { host: string; unlisted?: Record<string, string>[] }[];
-    };
-    if (local.configured_accounts === null || local.configured_accounts === undefined) {
-      throw new RequestError({
-        code: "bad_request",
-        message: "config.json is not adopted (batolin rules check says why): no account list",
-      });
-    }
+/** One account as account ls lists it (4.13). */
+export interface AccountRow {
+  host: string;
+  config_dir: string;
+  default: boolean;
+  hook: "installed" | "not installed" | "not there";
+  sessions: "listed" | "cannot list";
+}
+
+/**
+ * The accounts of every host with account commands (or of `only`), as account ls lists them:
+ * the command line's and batolin ui's (4.13), from local.status on an operator's connection.
+ */
+export async function accountRows(
+  ctx: CommandContext,
+  client: Client,
+  only?: string,
+): Promise<AccountRow[]> {
+  const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    configured_accounts?:
+      | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+      | null;
+    adapters?: { host: string; unlisted?: Record<string, string>[] }[];
+  };
+  if (local.configured_accounts === null || local.configured_accounts === undefined) {
+    throw new RequestError({
+      code: "bad_request",
+      message: "config.json is not adopted (batolin rules check says why): no account list",
+    });
+  }
+  const rows: AccountRow[] = [];
+  for (const [host, variable] of Object.entries(DIR_VARIABLE)) {
+    if (only !== undefined && host !== only) continue;
     const mine = local.configured_accounts.filter((a) => a.host === host);
-    const accounts = mine.map((a, i) => {
+    for (const [i, a] of mine.entries()) {
       // The local process's view (its home directory for the default account), not this one's.
       const dir = a.config_dir ?? a.env[variable] ?? "";
       const unlisted = (local.adapters ?? [])
@@ -110,14 +129,29 @@ export const accountLs: Command = {
         .some((ad) =>
           (ad.unlisted ?? []).some((u) => (u[variable] ?? "") === (a.env[variable] ?? "")),
         );
-      return {
+      rows.push({
         host,
         config_dir: dir,
         default: i === 0,
         hook: dir === "" ? "not there" : hookState(ctx, dir),
         sessions: unlisted ? "cannot list" : "listed",
-      };
-    });
+      });
+    }
+  }
+  return rows;
+}
+
+export const accountLs: Command = {
+  name: "account ls",
+  summary: "list the accounts batolin looks for sessions in, with their hooks",
+  usage: "batolin account ls [--host <host>]",
+  options: { host: { type: "string" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const { host } = hostOf(values);
+    // A setup command (4.13 "接入命令"): sessions too.
+    const client = await ctx.connect();
+    const accounts = await accountRows(ctx, client, host);
     ctx.emit(accounts, () =>
       table(
         ["CONFIG DIR", "", "HOOK", "SESSIONS"],
@@ -143,12 +177,28 @@ export const accountAdd: Command = {
         `this directory does not exist: ${dir}: open Claude Code once with this account first`,
       );
     }
-    const client = await operator(ctx, "account add");
-    const r = (await client.request(
-      "account.add",
-      { host, env: { [variable]: dir } },
-      { signal: ctx.signal },
-    )) as { changed: boolean; backup: string | null };
+    // Sessions too (4.13 "接入命令"): as if not in a terminal, an account directory outside any
+    // git working tree only, the change recorded before it is made.
+    const client = await ctx.connect();
+    const session = await isSession(ctx, client);
+    if (session && values["yes"] !== true) {
+      throw new UsageError("account add needs --yes when a session runs it");
+    }
+    if (session) refuseSessionDir(dir, "account add");
+    const recorder = new SetupRecorder(ctx, client, session, "account add");
+    const config = join(resolveHome(ctx.env), "config.json");
+    await recorder.before([config], [{ host, config_dir: dir, action: "add" }]);
+    let r: { changed: boolean; backup: string | null };
+    try {
+      r = (await client.request(
+        "account.add",
+        { host, env: { [variable]: dir } },
+        { signal: ctx.signal },
+      )) as typeof r;
+    } catch (e) {
+      await recorder.failed([config], "config.json was not changed");
+      throw e;
+    }
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
@@ -158,7 +208,11 @@ export const accountAdd: Command = {
     }
     // The other half of taking it in: its hook (as hook install --config-dir).
     const hook = await hookInstall.run(ctx, {
-      values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
+      values: {
+        "config-dir": [dir],
+        "setup-command": "account add",
+        ...(values["yes"] === true ? { yes: true } : {}),
+      },
       positionals: [],
     });
     if (hook !== EXIT.ok) {
@@ -179,12 +233,27 @@ export const accountRm: Command = {
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);
-    const client = await operator(ctx, "account rm");
-    const r = (await client.request(
-      "account.remove",
-      { host, env: { [variable]: dir } },
-      { signal: ctx.signal },
-    )) as { changed: boolean; backup: string | null };
+    // Sessions too (4.13 "接入命令"): as if not in a terminal; taking out is not checked for the
+    // directory (it may be gone); the change recorded before it is made.
+    const client = await ctx.connect();
+    const session = await isSession(ctx, client);
+    if (session && values["yes"] !== true) {
+      throw new UsageError("account rm needs --yes when a session runs it");
+    }
+    const recorder = new SetupRecorder(ctx, client, session, "account rm");
+    const config = join(resolveHome(ctx.env), "config.json");
+    await recorder.before([config], [{ host, config_dir: dir, action: "remove" }]);
+    let r: { changed: boolean; backup: string | null };
+    try {
+      r = (await client.request(
+        "account.remove",
+        { host, env: { [variable]: dir } },
+        { signal: ctx.signal },
+      )) as typeof r;
+    } catch (e) {
+      await recorder.failed([config], "config.json was not changed");
+      throw e;
+    }
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
@@ -196,7 +265,11 @@ export const accountRm: Command = {
     // A directory that is not there has no hook to take out.
     if (!isDirectory(dir)) return EXIT.ok;
     const hook = await hookUninstall.run(ctx, {
-      values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
+      values: {
+        "config-dir": [dir],
+        "setup-command": "account rm",
+        ...(values["yes"] === true ? { yes: true } : {}),
+      },
       positionals: [],
     });
     if (hook !== EXIT.ok) {

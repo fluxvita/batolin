@@ -14,7 +14,7 @@ import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-prot
 import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
-import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks } from "./format.ts";
+import { DEFAULT_TRUNCATE_BYTES, formatBlock, joinBlocks, originCategory } from "./format.ts";
 import { currentMode, type Messages } from "./messages.ts";
 import { BUSY } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
@@ -261,7 +261,7 @@ export class Delivery {
     for (const mode of ["turn", "passive"] as const) {
       for (const external of [false, true]) {
         const group = candidates.filter(
-          (c) => c.mode === mode && (c.message.origin === "external") === external,
+          (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
         );
         let current: { c: Candidate; block: string; size: number }[] = [];
         let blocksSize = 0;
@@ -282,7 +282,7 @@ export class Delivery {
         };
         let stopped = false;
         for (const c of group) {
-          const block = formatBlock({ message: c.message, mode }, options);
+          const block = formatBlock({ message: c.message, mode }, { ...options, recipient: seat });
           this.formatted++;
           if (block === null) continue; // an id that is not a ULID cannot be stored
           const size = Buffer.byteLength(JSON.stringify(block)) - 2;
@@ -456,20 +456,24 @@ export class Delivery {
     for (const mode of ["now", "turn"] as const) {
       for (const external of [false, true]) {
         const pushable = candidates.filter(
-          (c) => c.mode === mode && (c.message.origin === "external") === external,
+          (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
         );
         if (pushable.length === 0) continue;
         // While idle the passive ones of the same kind go along with what wakes the session
         // (they belong to its next turn); a passive one that does not fit waits for the next.
         const along = idle
           ? candidates.filter(
-              (c) => c.mode === "passive" && (c.message.origin === "external") === external,
+              (c) =>
+                c.mode === "passive" && (originCategory(c.message) === "external") === external,
             )
           : [];
         const current: { c: Candidate; block: string }[] = [];
         let blocksSize = 0;
         for (const c of [...pushable, ...along]) {
-          const block = formatBlock({ message: c.message, mode: c.mode }, options);
+          const block = formatBlock(
+            { message: c.message, mode: c.mode },
+            { ...options, recipient: seat },
+          );
           this.formatted++;
           if (block === null) continue;
           const size = Buffer.byteLength(JSON.stringify(block)) - 2;

@@ -9,6 +9,7 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
+import { partiesFor, shared } from "../cloud/parties.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -18,6 +19,7 @@ import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
+  isDisabled,
   type Paths,
   pathsFor,
   prepareHome,
@@ -57,6 +59,7 @@ import {
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
@@ -74,6 +77,7 @@ import {
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { setupHandlers } from "./setup.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
@@ -124,6 +128,8 @@ export class LocalProcess {
   readonly cloud: CloudLink | null;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
+  /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
+  private readonly lineEvents: LineEvents | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -207,6 +213,21 @@ export class LocalProcess {
       // A live instance whose holder is no longer the control plane's ends (4.14 as of !234):
       // looked at whenever the cache of a line changes (a pull landing, a line joined).
       store.cloudLines.onLineChanged((line) => this.endStaleHolders(line, cloudNames));
+      // 6.2: whose the names on a line on the cloud are, for every decision on its rules. This
+      // device's own names (held, or declared and not in the cache yet) are its user's.
+      const policy = extra.policy ?? DEFAULT_POLICY;
+      this.rules?.setParties((line) =>
+        partiesFor(
+          {
+            lines: store.cloudLines,
+            here: (l, name) =>
+              cloudNames.holds(l, "seat", name) ||
+              cloudNames.holds(l, "source", name) ||
+              policy.isDeclared(l, name),
+          },
+          line,
+        ),
+      );
     }
     this.callers = new Callers({
       identities: store?.identities ?? null,
@@ -275,6 +296,7 @@ export class LocalProcess {
                     connected: () => cloud.status().state === "connected",
                     named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
                     holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
+                    shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
                   },
                 }),
@@ -319,6 +341,8 @@ export class LocalProcess {
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
+            sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            ...(extra.frameBytes === undefined ? {} : { frameBytes: extra.frameBytes }),
             ...(this.states === null
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
@@ -398,6 +422,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
+                  sessionName: (line: string, seat: string) =>
+                    this.adapters?.sessionName(line, seat) ?? null,
                 }),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
@@ -459,6 +485,25 @@ export class LocalProcess {
       ])) {
         defaults.appeared(line);
       }
+    }
+    // 4.14 `line` events: the set of lines looked at again where it may change, and now and then.
+    this.lineEvents =
+      store === null || status === null
+        ? null
+        : new LineEvents({
+            lines: () => status.existingLines(),
+            append: (event) => store.appendEvent(event),
+            ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
+          });
+    const lineEvents = this.lineEvents;
+    if (lineEvents !== null && store !== null) {
+      store.identities.onSeatChange(() => lineEvents.check());
+      store.identities.onSourceAdded(() => lineEvents.check());
+      // A rules file's or config.json's state changed: a line directory with it, the file gone
+      // with its directory, or the declared seats (config.json adopted, with its files event).
+      store.onEvent((e) => {
+        if (e.type === "files") lineEvents.check();
+      });
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
@@ -571,7 +616,8 @@ export class LocalProcess {
               protocols: [...SUPPORTED_VERSIONS],
               data_dir: this.paths.home,
               started_at: this.startedAt ?? new Date().toISOString(),
-              current_line: store?.currentLine() ?? "default",
+              // Null until set (4.13: start asks for it only then); commands use default meanwhile.
+              current_line: store?.currentLine() ?? null,
               declared_hosts: [
                 ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
               ].sort(),
@@ -619,22 +665,40 @@ export class LocalProcess {
               }),
             }),
             stop: () => void this.shutdown(),
+            version: VERSION,
+            sessionOf: (conn) => this.callers.sessionIdOf(conn),
+            ...(store === null ? {} : { append: (e) => store.appendEvent(e) }),
             stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
             ...(store === null
               ? {}
-              : { setCurrentLine: (line: string) => store.setCurrentLine(line) }),
+              : {
+                  setCurrentLine: (line: string) => {
+                    const was = store.currentLine();
+                    store.setCurrentLine(line);
+                    if (was !== line) this.lineEvents?.current(line);
+                  },
+                }),
             // 4.15: forgotten, a line here that still exists gets its default rules file again.
             forgotten: (line) => {
               if (this.lineExists(line)) this.defaultRules?.appeared(line);
             },
           }),
           // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
-          // without a cloud link, not_found.
+          // without a cloud link, not_found. collaborator.list from the cache.
           ...proposalHandlers({
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+            ...(store === null ? {} : { lines: store.cloudLines }),
+            connected: () => cloud?.status().state === "connected",
           }),
+          // setup.record (4.14): the run log's setup events, the caller from the connection.
+          ...(store === null
+            ? []
+            : setupHandlers({
+                append: (e) => store.appendEvent(e),
+                sessionOf: (conn) => this.callers.sessionIdOf(conn),
+              })),
           // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
@@ -979,6 +1043,7 @@ export class LocalProcess {
     this.launcher?.stop();
     this.cleanup?.stop();
     this.recorded?.stop();
+    this.lineEvents?.stop();
     this.states?.stop();
     this.status?.stop();
     this.adapters?.shutdown();
@@ -1019,6 +1084,10 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
+  /** The timers the line events' periodic check runs on (tests; null: none). */
+  lineCheckTimers: LineEventsOptions["timers"];
+  /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */
+  frameBytes: number;
   /**
    * The usage limits (4.10; none until they are counted), shared with the launcher's
    * WakeSource.
@@ -1207,6 +1276,7 @@ export function openLauncher(
   },
 ): Launcher {
   return new Launcher({
+    disabled: () => isDisabled(paths.home),
     config: stores.config,
     rules: stores.rules,
     ...(shared.notRegistered === undefined ? {} : { notRegistered: shared.notRegistered }),
@@ -1676,9 +1746,10 @@ function remoteSeats(
 }
 
 /**
- * What a whole-line status.follow needs of the seats on other devices (4.14, 5.10): the cache's
- * names of other devices on a line taken part in, and the remote seats watched within the
- * internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
+ * What a whole-line status.follow needs of the seats not on this device (4.14, 5.10): the
+ * cache's names that are not this device's on a line taken part in (another user's too, `device`
+ * null, 6.2: the cache has only those this device's user sees), and the remote seats watched
+ * within the internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
  */
 function wholeLineRemote(
   store: Store,

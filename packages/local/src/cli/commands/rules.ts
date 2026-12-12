@@ -183,7 +183,23 @@ const ABSENT_MEANS: Record<string, string> = {
   "/subscriptions": "subscriptions is not set: no static subscriptions",
   "/manage": "manage is not set: no seat manages others",
   "/devices": "devices is not set: no name is bound to a device",
+  // A collaborator's own grant (4.15 `grants`), in a view.
+  "/grants/*/publish": "publish is not set: your seats may publish to seat.* only, no Threads",
+  "/grants/*/subscribe":
+    "subscribe is not set: your seats may subscribe to t.>, and to the state of the seats you see",
+  "/grants/*/caps": "caps is not set: no delivery cap beyond the line's",
+  "/grants/*/limits": "limits is not set: the line's limits apply",
+  "/grants/*/sources": "sources is not set: you have no source that may publish",
 };
+
+/** What a defaulted path means: by itself, or as a grant's key whatever its index. */
+function absentMeans(path: string): string {
+  return (
+    ABSENT_MEANS[path] ??
+    ABSENT_MEANS[path.replace(/^\/grants\/\d+\//, "/grants/*/")] ??
+    "not written: its default"
+  );
+}
 
 export const rulesShow: Command = {
   name: "rules show",
@@ -221,7 +237,7 @@ export const rulesShow: Command = {
         `line ${r.line}, from ${from}:`,
         JSON.stringify(r.rules, null, 2),
         ...(filled.length === 0 ? [] : [`initial values filled in: ${filled.join(", ")}`]),
-        ...absent.map((d) => `${d.path}: ${ABSENT_MEANS[d.path] ?? "not written: its default"}`),
+        ...absent.map((d) => `${d.path}: ${absentMeans(d.path)}`),
       ].join("\n");
     });
     return EXIT.ok;

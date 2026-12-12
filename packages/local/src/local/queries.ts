@@ -14,7 +14,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isCanonicalUlid } from "@fluxvita/batolin-protocol/names.ts";
-import { maySubscribeByRules, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
+import { maySubscribeByRules, NO_PARTIES, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
 import {
   isPattern,
   isSubject,
@@ -22,9 +22,10 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import type { RequestContext, StreamHandler } from "./connections.ts";
+import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved } from "./format.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
+import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
@@ -43,12 +44,19 @@ const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
 /** Room left in a frame for the reply around the listed items. */
-const FRAME_MARGIN = 64 * 1024;
+export const FRAME_MARGIN = 64 * 1024;
 /** Rows read at a time when msg.recent scans a line for a pattern. */
 const SCAN_PAGE = 500;
 
 export interface QueriesOptions {
   store: Store;
+  /** The session a connection was identified as (4.2): whose setup events it sees. */
+  sessionOf?: SessionOf;
+  /**
+   * The frame a page of msg.recent or log.query fits in, reply included (4.14: the frame
+   * limit). LIMITS.frame by default; tests give less, to page without writing megabytes.
+   */
+  frameBytes?: number;
   rules: RulesSource;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
@@ -70,6 +78,11 @@ export class Queries {
   constructor(options: QueriesOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+  }
+
+  /** How many bytes of listed items a page takes at most: the frame less the reply's own. */
+  pageBudget(): number {
+    return (this.o.frameBytes ?? LIMITS.frame) - FRAME_MARGIN;
   }
 
   handlers(): [string, (ctx: RequestContext) => unknown][] {
@@ -96,6 +109,8 @@ export class Queries {
     if (typeof id !== "string") throw bad(`${MSG_GET_ID} must be a string`);
     const as = p["as"] ?? "object";
     if (as !== "object" && as !== "text") throw bad("as must be object or text");
+    const markRead = p["mark_read"] ?? true;
+    if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
     const notFound = new ProtocolError("not_found", `no message ${id}`);
     if (!isCanonicalUlid(id)) throw notFound;
     const message = this.o.store.getMessage(id);
@@ -108,12 +123,14 @@ export class Queries {
         `${message.subject} is another seat's; only its own can read it`,
       );
     }
-    // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue.
-    if (caller.kind === "seat") this.confirm(message, caller.name);
+    // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
+    // not with mark_read false (batolin reply looking up the sender, 4.6).
+    if (caller.kind === "seat" && markRead) this.confirm(message, caller.name);
     if (as === "text") {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
         envelopeOnly: seen === "envelope",
+        ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;
       return { text };
@@ -162,7 +179,12 @@ export class Queries {
     const line = caller.line;
     if (caller.kind === "seat") {
       // 4.15: the pattern itself first goes through the subscription check.
-      const verdict = maySubscribeByRules(this.rulesOf(line), caller.name, pattern);
+      const verdict = maySubscribeByRules(
+        this.rulesOf(line),
+        caller.name,
+        pattern,
+        this.o.rules.rules(line).parties ?? NO_PARTIES,
+      );
       if (!verdict.ok) throw new ProtocolError(verdict.code, verdict.reason);
     }
     let before: StoredMessage | undefined;
@@ -179,7 +201,7 @@ export class Queries {
     const out: unknown[] = [];
     let bytes = 0;
     let next: string | null = null;
-    const budget = LIMITS.frame - FRAME_MARGIN;
+    const budget = this.pageBudget();
     const take = (m: StoredMessage): boolean => {
       const seen = this.sight(caller, m);
       if (seen === "none" || seen === "foreign") return true;
@@ -260,7 +282,7 @@ export class Queries {
     const events: RunEvent[] = [];
     let next: string | null = null;
     let bytes = 0;
-    const budget = LIMITS.frame - FRAME_MARGIN;
+    const budget = this.pageBudget();
     scan: for (;;) {
       const page = this.o.store.queryEvents({
         line: caller.line,
@@ -273,19 +295,25 @@ export class Queries {
       if (page.length === 0) break;
       for (const { seq, event } of page) {
         before = seq;
-        if (!this.showsEvent(caller, event)) continue;
+        if (!this.showsEvent(caller, event, ctx.conn)) continue;
         if (
           f.subject !== undefined &&
           !(event.subject !== undefined && matches(f.subject, event.subject))
         ) {
           continue;
         }
-        const size = Buffer.byteLength(JSON.stringify(event));
+        let shown = event;
+        let size = Buffer.byteLength(JSON.stringify(event));
+        // One that alone is over the page (4.14): its stub, so the page always moves on.
+        if (size > budget) {
+          shown = truncatedEvent(event);
+          size = Buffer.byteLength(JSON.stringify(shown));
+        }
         if (events.length >= limit || bytes + size > budget) {
           next = String(seq + 1);
           break scan;
         }
-        events.push(event);
+        events.push(shown);
         bytes += size;
       }
     }
@@ -308,15 +336,17 @@ export class Queries {
     if (f.from !== undefined || f.to !== undefined)
       throw bad("log.follow takes seat and subject only");
     const stop = this.o.store.onEvent((event) => {
-      if (!this.showsEvent(caller, event)) return;
+      if (!this.showsEvent(caller, event, ctx.conn)) return;
       if (f.seat !== undefined && event.seat !== f.seat) return;
       if (
         f.subject !== undefined &&
         !(event.subject !== undefined && matches(f.subject, event.subject))
       )
         return;
-      // `event` names the stream event itself (4.14), so the run log entry goes in `record`.
-      stream.emit("log", { record: event });
+      // `event` names the stream event itself (4.14), so the run log entry goes in `record`;
+      // one over a frame goes as its stub.
+      const fits = Buffer.byteLength(JSON.stringify(event)) <= this.pageBudget();
+      stream.emit("log", { record: fits ? event : truncatedEvent(event) });
     });
     stream.onClose(stop);
     return null;
@@ -365,7 +395,8 @@ export class Queries {
     const view = this.o.rules.rules(caller.line);
     if (view.rules === null) return "none";
     // An unclaimed session has no seat: no `seats` entry matches the empty name.
-    if (!maySubscribeByRules(view.rules, self ?? "", subject).ok) return "none";
+    const parties = view.parties ?? NO_PARTIES;
+    if (!maySubscribeByRules(view.rules, self ?? "", subject, parties).ok) return "none";
     return self === null ? "envelope" : "full";
   }
 
@@ -376,8 +407,18 @@ export class Queries {
   }
 
   /** Whether a run log event is shown to the caller (log.query, log.follow). */
-  private showsEvent(caller: Reader, e: RunEvent): boolean {
-    if (e.line !== undefined && e.line !== caller.line) return false;
+  private showsEvent(caller: Reader, e: RunEvent, conn: Conn): boolean {
+    // setup events (4.14) belong to no line: an operator gets them all; a seat or an unclaimed
+    // session only those it made itself (they name files and account directories).
+    if (e.type === "setup")
+      return (
+        caller.kind === "operator" ||
+        ownSetupEvent(e, caller, conn, this.o.sessionOf ?? (() => null))
+      );
+    // Another line's events are not shown. An operator gets every line's `line` events (4.14),
+    // as line.list gives an operator every line; a seat or an unclaimed session its own only.
+    const anyLine = e.type === "line" && caller.kind === "operator";
+    if (e.line !== undefined && e.line !== caller.line && !anyLine) return false;
     if (e.subject === undefined) return true;
     return (
       this.judge(caller, e.subject, {
@@ -392,6 +433,16 @@ export class Queries {
     if (view.rules === null) throw new ProtocolError("not_allowed", view.refusal);
     return view.rules;
   }
+}
+
+/** A run log event too large for a frame (4.14): its time and type, marked truncated. */
+function truncatedEvent(e: RunEvent): RunEvent {
+  return {
+    ts: e.ts,
+    type: e.type,
+    ...(e.line === undefined ? {} : { line: e.line }),
+    truncated: true,
+  };
 }
 
 /**

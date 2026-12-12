@@ -363,6 +363,24 @@ const CLOUD_LINES_RULES_DRAFT = `
   ALTER TABLE cloud_lines ADD COLUMN draft_pushed TEXT;
 `;
 
+// Who a cloud line is shared with (5.10 sync.pull `view`, `owner`, `collaborators`; 6.1, 6.2):
+// `view` owner or collaborator, `owner` the owner's stable user identifier, `collaborators`
+// [{user, name, prefix}] as JSON (all of them on the owner's device, only its own entry on a
+// collaborator's); null and empty from a cloud before collaborators. `user` of the cache's owner
+// row: this device's user (hello's reply), kept for when it is offline.
+const CLOUD_LINES_PARTIES = `
+  ALTER TABLE cloud_lines ADD COLUMN view TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN owner TEXT;
+  ALTER TABLE cloud_lines ADD COLUMN collaborators TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE cloud_cache_owner ADD COLUMN user TEXT;
+`;
+
+// The run log's setup events (4.13 "接入命令", 4.14 setup.record): who changed what, kept as
+// one JSON object (caller, command, files, accounts, outcome, message).
+const EVENTS_SETUP = `
+  ALTER TABLE events ADD COLUMN setup_json TEXT;
+`;
+
 // The run log's instance (4.14 degraded instance_not_stopped: which instance local.stop with
 // instances could not stop).
 const EVENTS_INSTANCE = `
@@ -639,6 +657,8 @@ export const MIGRATIONS: readonly string[] = [
   LOCAL_SETTINGS,
   EVENTS_INSTANCE,
   INSTANCE_CLAIMED_NAME,
+  CLOUD_LINES_PARTIES,
+  EVENTS_SETUP,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -672,3 +692,6 @@ export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);
 
 /** The index of INSTANCE_HOLDER in MIGRATIONS (tests build the store before it). */
 export const INSTANCE_HOLDER_INDEX = MIGRATIONS.indexOf(INSTANCE_HOLDER);
+
+/** The index of CLOUD_LINES_PARTIES in MIGRATIONS (tests build the store before it). */
+export const CLOUD_LINES_PARTIES_INDEX = MIGRATIONS.indexOf(CLOUD_LINES_PARTIES);

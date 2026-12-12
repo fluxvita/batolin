@@ -65,6 +65,16 @@ describe("batolin send (4.6, 4.13)", () => {
     ]);
   });
 
+  // Fails if a subject (a Thread's, with a dot) is taken as a seat's name: 4.6 answers on a
+  // Thread with batolin send <subject>.
+  it("a subject: published to it as given", async (t) => {
+    const { w, env } = await setup(t);
+    const r = await cli(["send", "t.ci.build", "-"], env, "on the thread\n");
+    assert.equal(r.code, 0, r.stderr);
+    const m = w.store.getMessage(r.stdout.split("\n")[0] as string);
+    assert.deepEqual([m?.subject, m?.body], ["t.ci.build", "on the thread\n"]);
+  });
+
   // Fails if a wrong command line is not exit 2, or the local process's refusals are not exit
   // 1 with their code.
   it("usage and refusals", async (t) => {
@@ -99,9 +109,13 @@ describe("batolin msg get (4.6, 4.13)", () => {
     const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "hello orch" }));
     const r = await cli(["msg", "get", m["id"] as string], env);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, new RegExp(`^batolin message ${m["id"]}\\n`));
-    assert.match(r.stdout, /^deliver: retrieved$/m);
-    assert.ok(r.stdout.includes("\nhello orch\n---- end "));
+    assert.match(r.stdout, /^From other agents or sources, not your user\./);
+    assert.match(
+      r.stdout,
+      // Read by orch, the recipient: its own seat.orch is not named.
+      new RegExp(`^batolin ${m["id"]} from seat dev \\(retrieved\\)\\n`, "m"),
+    );
+    assert.ok(r.stdout.includes("\nhello orch\n--- end "));
     assert.ok(r.stdout.endsWith("\n") && !r.stdout.endsWith("\n\n"));
     assert.equal(w.store.messaging.delivery(m["id"] as string, "orch")?.stage, "confirmed");
     const json = await cli(["msg", "get", m["id"] as string, "--json"], env);
@@ -118,10 +132,7 @@ describe("batolin msg get (4.6, 4.13)", () => {
     const { w, dev, env } = await setup(t);
     const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "question" }));
     const text = (await cli(["msg", "get", m["id"] as string], env)).stdout;
-    const reply =
-      /^reply: batolin (send \S+ --reply-to \S+ -) \(reply text on standard input\)$/m.exec(
-        text,
-      )?.[1];
+    const reply = /^reply: batolin (reply \S+) \(text on stdin\)$/m.exec(text)?.[1];
     assert.ok(reply !== undefined, text);
     const r = await cli(reply.split(" "), env, "answer");
     assert.equal(r.code, 0, r.stderr);

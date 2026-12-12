@@ -4,8 +4,15 @@
 // rules checks that depend on the collaborator list.
 
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join as joinPath } from "node:path";
 import { test } from "node:test";
-import { inviteCodeHash } from "../src/control/plane.ts";
+import { byPrefix } from "@fluxvita/batolin-protocol/rules.ts";
+import { CloudStartError, startCloud } from "../src/cloud.ts";
+import { parseConfig } from "../src/config.ts";
+import { partiesOf } from "../src/control/collaborators.ts";
+import { ControlPlane, inviteCodeHash } from "../src/control/plane.ts";
+import { openStores } from "../src/storage.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import { confirm, get, ORIGIN, refusal, rig } from "./proposal-rig.ts";
 
@@ -557,6 +564,176 @@ test("collaborator.remove: carried out only for the owner or the one leaving", a
   assert.deepEqual(collaborators(s.r), [{ user_id: s.bob.id, prefix: "b-" }]);
 });
 
+/** What a device of `user` is given by sync.pull for team, its pages put together. */
+function pulled(s: Awaited<ReturnType<typeof team>>, device: { id: string }, user: string) {
+  const part = s.r.cloud.control.syncPull(
+    { device: device.id, user, rulesVersions: [1, 2, 3] },
+    { lines: ["team"] },
+  ).snapshots[0] as unknown as Record<string, unknown>;
+  return part;
+}
+
+// Fails if the owner's devices are not given view owner, the owner's identifier, the full rules,
+// every collaborator and every name (6.2: whatever open says); if a collaborator's are given more than their view (6.2: version,
+// limits, their grant, the open entries naming them), anyone else on the list, or names they do
+// not see; or if a name of another user comes with its device, or without its user.
+test("sync.pull: the owner's view and a collaborator's", async (t) => {
+  const s = await withBob(t);
+  await join(s, await invite(s, "c-"), s.carol);
+  s.r.cloud.control.setDeviceLines(s.carols.id, ["team"]);
+  const reg = (d: { id: string }, user: string, name: string) =>
+    s.r.cloud.control.nameRegister(
+      { device: d.id, user, rulesVersions: [1, 2, 3] },
+      { line: "team", kind: "seat", name },
+    );
+  reg(s.laptop, s.alice.id, "orch");
+  reg(s.laptop, s.alice.id, "hidden");
+  reg(s.carols, s.carol.id, "c-dev");
+  const owner = pulled(s, s.laptop, s.alice.id);
+  assert.equal(owner["view"], "owner");
+  assert.equal(owner["owner"], "corp:alice");
+  assert.deepEqual(owner["collaborators"], [
+    { user: "corp:bob", name: "User bob", prefix: "b-" },
+    { user: "corp:carol", name: "User carol", prefix: "c-" },
+  ]);
+  assert.deepEqual((owner["rules"] as { grants: unknown[] }).grants.length, 1);
+  assert.deepEqual(owner["names"], [
+    { kind: "seat", name: "b-dev", device: null, holder: 1, user: "corp:bob" },
+    { kind: "seat", name: "c-dev", device: null, holder: 1, user: "corp:carol" },
+    { kind: "seat", name: "hidden", device: s.laptop.id, holder: 1, user: "corp:alice" },
+    { kind: "seat", name: "orch", device: s.laptop.id, holder: 1, user: "corp:alice" },
+  ]);
+  const bobs = pulled(s, s.bobs, s.bob.id);
+  assert.equal(bobs["view"], "collaborator");
+  assert.equal(bobs["owner"], "corp:alice");
+  assert.deepEqual(bobs["collaborators"], [{ user: "corp:bob", name: "User bob", prefix: "b-" }]);
+  assert.deepEqual(bobs["rules"], {
+    version: 3,
+    grants: [{ user: "corp:bob", publish: { allow: ["seat.*", "t.b.>"] } }],
+    open: [{ from: { match: ["orch"] }, to: { user: "corp:bob", match: [{ prefix: "b-" }] } }],
+  });
+  assert.deepEqual(bobs["names"], [
+    { kind: "seat", name: "b-dev", device: s.bobs.id, holder: 1, user: "corp:bob" },
+    { kind: "seat", name: "orch", device: null, holder: 1, user: "corp:alice" },
+  ]);
+  const carols = pulled(s, s.carols, s.carol.id);
+  assert.deepEqual(carols["rules"], { version: 3, grants: [], open: [] });
+  assert.deepEqual(carols["names"], [
+    { kind: "seat", name: "c-dev", device: s.carols.id, holder: 1, user: "corp:carol" },
+  ]);
+});
+
+// Fails if view, owner or collaborators come on a page other than a line's first, or are
+// missing from it.
+test("sync.pull: view, owner and collaborators on a line's first page only", async (t) => {
+  const s = await withBob(t);
+  for (let i = 0; i < 30; i++) {
+    s.r.cloud.control.nameRegister(
+      { device: s.laptop.id, user: s.alice.id, rulesVersions: [1, 2, 3] },
+      { line: "team", kind: "seat", name: `seat-${String(i).padStart(2, "0")}` },
+    );
+  }
+  const small = new ControlPlane({ db: s.r.cloud.stores.control, frameLimit: 2600 });
+  const caller = { device: s.laptop.id, user: s.alice.id, rulesVersions: [1, 2, 3] };
+  const parts: Record<string, unknown>[] = [];
+  let next: string | undefined;
+  do {
+    const page = small.syncPull(caller, next === undefined ? { lines: ["team"] } : { next });
+    parts.push(...(page.snapshots as unknown as Record<string, unknown>[]));
+    next = page.next;
+  } while (next !== undefined);
+  assert.ok(parts.length > 1, "paged");
+  for (const [i, part] of parts.entries()) {
+    for (const key of ["view", "owner", "collaborators"]) {
+      assert.equal(key in part, i === 0, `${key} in part ${i}`);
+    }
+  }
+});
+
+// Fails if a provider id is not recorded (kind, issuer, and the client id for OIDC) when its
+// first user is created; if a recorded id changed in the configuration (issuer, client id, kind,
+// or gone) does not keep the cloud from starting, saying which; or if a deployment with users
+// and no records refuses to start instead of recording them as configured.
+test("provider ids: recorded when first used, checked at startup", async (t) => {
+  const s = await team(t);
+  const db = s.r.cloud.stores.control;
+  const recorded = () =>
+    (db.prepare("SELECT id, kind, issuer, client_id FROM provider_ids").all() as object[]).map(
+      (r) => ({ ...r }),
+    );
+  const corp = { id: "corp", kind: "oidc", issuer: "https://idp.example.com", client_id: "c" };
+  assert.deepEqual(recorded(), [corp]);
+  const file = joinPath(s.r.dir, "cloud.json");
+  const original = readFileSync(file, "utf8");
+  await s.r.cloud.close();
+  const startWith = async (change: (p: Record<string, unknown>) => void) => {
+    const doc = JSON.parse(original) as { providers: Record<string, unknown>[] };
+    change(doc.providers[0] as Record<string, unknown>);
+    writeFileSync(file, JSON.stringify(doc));
+    try {
+      const c = await startCloud(parseConfig(readFileSync(file, "utf8"), file), {
+        configFile: file,
+        log: () => {},
+        secrets: new Map([
+          ["corp", "s"],
+          ["other", "s"],
+        ]),
+      });
+      await c.close();
+      return "started";
+    } catch (err) {
+      assert.ok(err instanceof CloudStartError, String(err));
+      return err.message;
+    }
+  };
+  assert.match(await startWith((p) => (p["issuer"] = "https://idp.example.org")), /corp: issuer/);
+  assert.match(await startWith((p) => (p["client_id"] = "d")), /corp: client_id/);
+  assert.match(await startWith((p) => (p["id"] = "other")), /corp has been used and is no longer/);
+  assert.equal(await startWith(() => {}), "started");
+  // Users and no records yet: recorded as configured, then started.
+  const again = openStores(joinPath(s.r.dir, "data"));
+  again.control.exec("DELETE FROM provider_ids");
+  again.close();
+  assert.equal(await startWith(() => {}), "started");
+  const after = openStores(joinPath(s.r.dir, "data"));
+  t.after(() => after.close());
+  assert.deepEqual(
+    (
+      after.control
+        .prepare("SELECT id, kind, issuer, client_id FROM provider_ids")
+        .all() as object[]
+    ).map((r) => ({ ...r })),
+    [corp],
+  );
+  // Records kept, and an id used without one (not configured when the records were made, and
+  // configured now, perhaps as another identity source): refused, never recorded as it is now.
+  after.control.exec(
+    `UPDATE user_identities SET provider = 'other', issuer = 'https://elsewhere.example'
+     WHERE subject = 'carol'`,
+  );
+  const doc = JSON.parse(original) as { providers: Record<string, unknown>[] };
+  doc.providers.push({
+    ...(doc.providers[0] as object),
+    id: "other",
+    issuer: "https://elsewhere.example",
+  });
+  writeFileSync(file, JSON.stringify(doc));
+  const start = () =>
+    startCloud(parseConfig(readFileSync(file, "utf8"), file), {
+      configFile: file,
+      log: () => {},
+      secrets: new Map([
+        ["corp", "s"],
+        ["other", "s"],
+      ]),
+    });
+  await assert.rejects(start(), /the provider other has been used and has no record/);
+  // The first time (no records yet), an id used and not configured: refused too.
+  after.control.exec("DELETE FROM provider_ids");
+  writeFileSync(file, original);
+  await assert.rejects(start(), /the provider other has been used and is not configured/);
+});
+
 // Fails if a collaborator's seat is judged by the owner's keys for subscribing (here no
 // subscriptions key: any subject) instead of its grants entry (t.b.> only); or if rules taking a
 // subscription away from a collaborator's seat leave it in place.
@@ -600,17 +777,24 @@ test("sub.add: a collaborator's seat by its grants entry", async (t) => {
   );
 });
 
-// Fails if a collaborator's device can be put on the line through a device.lines proposal, or
-// the devices page offers it, before a collaborator's devices are given their view (sync.pull).
-test("device.lines: not yet for a collaborator's devices", async (t) => {
+// Fails if a collaborator's device cannot be put on the line through a device.lines proposal
+// they confirm, or the devices page does not offer the line; if then sync.pull does not give that
+// device their view; or if a user neither owner nor collaborator can put a device on the line.
+test("device.lines: a collaborator's device, through the proposal", async (t) => {
   const s = await team(t);
   await join(s, await invite(s, "b-"));
+  const page = await get(s.r.cloud, "/devices", s.bob.session);
+  assert.match(page.body, /name="lines" value="team"/);
+  const made = await s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] });
+  const done = await confirm(s.r.cloud, made.proposal_id, s.bob.session, s.bob.authenticator);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const part = pulled(s, s.bobs, s.bob.id);
+  assert.equal(part["view"], "collaborator");
+  assert.deepEqual(part["rules"], { version: 3, grants: [], open: [] });
   assert.equal(
-    await refusal(s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] })),
+    await refusal(s.r.submit(s.carols, "device.lines", { device: s.carols.id, lines: ["team"] })),
     "not_allowed",
   );
-  const page = await get(s.r.cloud, "/devices", s.bob.session);
-  assert.doesNotMatch(page.body, /name="lines" value="team"/);
 });
 
 // Fails if an invitation's code is shorter than 128 bits; if logging in on the way to an
@@ -656,6 +840,51 @@ test("accepting as a new user: first trust", async (t) => {
   assert.match(page.body, /You have no passkey yet/);
 });
 
+// Fails if a provider id is not recorded when an invitation is bound to one of its users, or
+// rules naming one of its users are adopted (each in that write's transaction); or if an
+// invitation can be bound to a user of a provider that is not configured.
+test("provider ids: recorded by a bound invitation and by rules naming users", async (t) => {
+  const s = await team(t);
+  const db = s.r.cloud.stores.control;
+  const ids = () =>
+    (db.prepare("SELECT id FROM provider_ids").all() as { id: string }[]).map((r) => r.id);
+  db.exec("DELETE FROM provider_ids");
+  await invite(s, "z-", "corp:zed");
+  assert.deepEqual(ids(), ["corp"]);
+  // Bound to a provider not configured: refused (it would keep the cloud from starting).
+  const nowhere = await s.r.submit(s.laptop, "invite.create", {
+    line: "team",
+    prefix: "y-",
+    bind: "nowhere:x",
+    expires_in: 3600,
+  });
+  const refused = await confirm(
+    s.r.cloud,
+    nowhere.proposal_id,
+    s.alice.session,
+    s.alice.authenticator,
+  );
+  assert.equal(refused.body["reason"], "bad_request");
+  assert.deepEqual(ids(), ["corp"]);
+  await join(s, await invite(s, "b-"));
+  db.exec("DELETE FROM provider_ids");
+  const base = (
+    db.prepare("SELECT rules_version FROM lines WHERE name = 'team'").get() as {
+      rules_version: string;
+    }
+  ).rules_version;
+  const made = await s.r.submit(s.laptop, "line.rules", {
+    line: "team",
+    base,
+    rules: JSON.stringify({ version: 3, grants: [{ user: "corp:bob" }] }),
+  });
+  assert.equal(
+    (await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator)).status,
+    200,
+  );
+  assert.deepEqual(ids(), ["corp"]);
+});
+
 // Fails if a collaborator with a grants entry cannot leave, or be removed, while the rules still
 // bind a device of the owner's that was revoked since (the rewrite is checked by 4.15 and the
 // list only, not whether the bound devices qualify).
@@ -683,4 +912,77 @@ test("collaborator.remove: a revoked device left in the rules does not stop it",
     assert.deepEqual(rules.grants, []);
     assert.deepEqual(rules.devices, [{ device: spare.id, match: ["ops"] }]);
   }
+});
+
+// Fails if a collaborator's view of the rules carries any of the owner's own keys (names, seats,
+// devices, sources, star, subscriptions) or anything of the top-level limits but its numbers
+// (a $comment there is the owner's).
+test("sync.pull: a collaborator's view has none of the owner's keys", async (t) => {
+  const s = await withBob(t);
+  const owners = {
+    version: 3,
+    names: ["orch", "ops"],
+    seats: [{ match: ["ops"], publish: { allow: ["t.ops.>"] } }],
+    devices: [{ device: s.laptop.id, match: ["orch"] }],
+    sources: { gh: { publish: ["t.gh.>"] } },
+    star: { hub: "orch" },
+    subscriptions: [{ seat: "ops", subject: "t.gh.x" }],
+    limits: { $comment: "the owner's hub is secret-orch on alice-mbp", seat_hour: 5 },
+    grants: [{ user: "corp:bob" }],
+    open: [{ from: { match: ["orch"] }, to: { user: "corp:bob", match: [{ prefix: "b-" }] } }],
+  };
+  const made = await s.r.submit(s.laptop, "line.rules", {
+    line: "team",
+    base: rulesVersion(s.r),
+    rules: JSON.stringify(owners),
+  });
+  const ok = await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(pulled(s, s.bobs, s.bob.id)["rules"], {
+    version: 3,
+    limits: { seat_hour: 5 },
+    grants: [{ user: "corp:bob" }],
+    open: owners.open,
+  });
+});
+
+// Fails if a login's user is created while recording their provider fails (the record is part
+// of the login's own transaction, 5.10 providers).
+test("provider ids: recorded in the login's transaction", async (t) => {
+  const r = await rig(t);
+  const db = r.cloud.stores.control;
+  db.exec(
+    `CREATE TRIGGER no_records BEFORE INSERT ON provider_ids
+     BEGIN SELECT RAISE(ABORT, 'no records'); END`,
+  );
+  const users = () => (db.prepare("SELECT count(*) AS n FROM users").get() as { n: number }).n;
+  const before = users();
+  assert.throws(() =>
+    r.accounts.login({
+      issuer: "https://idp.example.com",
+      subject: "someone",
+      provider: "corp",
+      displayName: null,
+      email: null,
+      emailVerified: false,
+      orgs: [],
+    }),
+  );
+  assert.equal(users(), before);
+});
+
+// Fails if the cloud's resolver of whose a name is (its one source, 6.1) says anything but what
+// its collaborator list's prefixes say: the cloud's checks must not change with it.
+test("partiesOf: whose a name is, by the list's prefixes", async (t) => {
+  const s = await team(t);
+  await join(s, await invite(s, "b-"));
+  await join(s, await invite(s, "c-"), s.carol);
+  const parties = partiesOf(s.r.cloud.stores.control, "team");
+  assert.ok(parties.ownerOf !== undefined);
+  const prefixes = byPrefix(parties.collaborators);
+  for (const name of ["b-x", "c-1", "orch", "bc", "c"]) {
+    assert.equal(parties.ownerOf(name), prefixes(name), name);
+  }
+  assert.equal(parties.ownerOf("b-x"), "corp:bob");
+  assert.equal(parties.ownerOf("orch"), null);
 });

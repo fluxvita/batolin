@@ -29,6 +29,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { HOST } from "../../adapters/claude-code/declaration.ts";
 import {
   entryHookSettings,
   type HookOwner,
@@ -37,13 +38,15 @@ import {
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
-import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { dataDirId, existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { sessionVarsInEnv } from "../session-env.ts";
+import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
+import { applySkill, planSkillInstall, planSkillRemove, type SkillPlan } from "../skill.ts";
 
 /** Whose hooks these commands work on: this command's data directory. */
 export function hookOwner(ctx: CommandContext): HookOwner {
@@ -91,6 +94,11 @@ interface DirResult {
   message: string;
   /** The copy of the file as it was, or null (nothing written, or no file before). */
   backup: string | null;
+  /**
+   * batolin's skill in this directory (4.13): install added, updated, unchanged, occupied,
+   * skipped or failed; uninstall removed, unchanged, kept or failed.
+   */
+  skill: string;
 }
 
 /** One directory's plan: its result so far, and what to write when it is to be written. */
@@ -98,6 +106,8 @@ interface DirPlan {
   out: DirResult;
   changes: string[];
   write: { original: string | null; mode: number; text: string } | null;
+  /** The skill's plan (4.13), carried out after the hooks. */
+  skill: SkillPlan<string> | null;
 }
 
 /**
@@ -205,17 +215,27 @@ function stamp(now: Date): string {
 }
 
 /** Copies `file` to a new name beside it; returns that name. */
-function backUp(file: string, now: Date): string {
+/**
+ * The name the copy of `file` is to take: the first free one, known before anything is written
+ * so the setup record names it (4.13). writeDir copies to exactly it.
+ */
+function backupName(file: string, now: Date): string {
   const base = `${file}.batolin-backup-${stamp(now)}`;
-  for (let n = 1; ; n++) {
+  for (let n = 1; n <= 100; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
     try {
-      copyFileSync(file, name, constants.COPYFILE_EXCL);
+      lstatSync(name);
+    } catch {
       return name;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST" || n >= 100) throw e;
     }
   }
+  throw new Error(`no free name for a copy of ${file}`);
+}
+
+/** Copies `file` to `name`, which must not exist (EEXIST: someone took it meanwhile). */
+function backUp(file: string, name: string): string {
+  copyFileSync(file, name, constants.COPYFILE_EXCL);
+  return name;
 }
 
 /**
@@ -259,8 +279,9 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     result: "failed",
     message: "",
     backup: null,
+    skill: mode === "install" ? "skipped" : "unchanged",
   };
-  const plan: DirPlan = { out, changes: [], write: null };
+  const plan: DirPlan = { out, changes: [], write: null, skill: null };
   const end = (result: DirResult["result"], message: string): DirPlan => {
     out.result = result;
     out.message = message;
@@ -329,14 +350,18 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
   );
 }
 
+/** Run in tests between the checks and the write (a directory switched to a link meanwhile). */
+export const writeDirForTests: { beforeWrite?: (dir: string) => void } = {};
+
 /**
  * Writes one planned directory: a temporary file renamed over the settings file, after checking
  * the file is as it was read (the host may have written it meanwhile: nothing of that is
  * overwritten) and is still not a symbolic link, and keeping a copy of it. A failure is this
  * directory's alone.
  */
-function writeDir(plan: DirPlan): void {
+function writeDir(plan: DirPlan, backup: string | null): void {
   const { out } = plan;
+  writeDirForTests.beforeWrite?.(out.config_dir);
   const w = plan.write as NonNullable<DirPlan["write"]>;
   const temp = join(out.config_dir, `.settings.json.batolin-${process.pid}.tmp`);
   try {
@@ -380,7 +405,21 @@ function writeDir(plan: DirPlan): void {
         "it became a symbolic link while this ran; replacing it would break the link. Add the hooks yourself: `batolin hook print`";
       return;
     }
-    if (w.original !== null) out.backup = backUp(out.settings, new Date());
+    // The directory still the one checked: none of its parts replaced by a link meanwhile (a
+    // session's checks were on this real path, 4.13).
+    let real: string | null = null;
+    try {
+      real = realpathSync(out.config_dir);
+    } catch {
+      // Gone.
+    }
+    if (real !== out.config_dir) {
+      rmSync(temp, { force: true });
+      out.result = "failed";
+      out.message = "the directory changed while this ran; run it again";
+      return;
+    }
+    if (w.original !== null && backup !== null) out.backup = backUp(out.settings, backup);
     renameSync(temp, out.settings);
   } catch (e) {
     rmSync(temp, { force: true });
@@ -389,30 +428,28 @@ function writeDir(plan: DirPlan): void {
   }
 }
 
-/**
- * The local process if it is running (never started here), after checking the caller is an
- * operator; null when it is not running, after checking by this command's environment that the
- * caller is not a session (4.13). Throws not_allowed for a session.
- */
-async function operatorOnly(ctx: CommandContext, name: string): Promise<Client | null> {
-  let client: Client | null = null;
+/** The skill's line in a directory's text result, or null when there is nothing to say. */
+function skillLine(r: DirResult): string | null {
+  if (r.skill === "unchanged" || (r.skill === "skipped" && r.result === "skipped")) return null;
+  return `  batolin's skill: ${r.skill}`;
+}
+
+/** Whether `dir` is a directory (following links: an account directory may be one). */
+function isDirectory(dir: string): boolean {
   try {
-    client = await ctx.connect({ autospawn: false });
-  } catch (e) {
-    if (!(e instanceof LocalUnavailable)) throw e;
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
   }
-  const vars = sessionVarsInEnv(ctx.env);
-  const session = client !== null ? client.caller.kind !== "operator" : vars.length > 0;
-  if (session) {
-    throw new RequestError({
-      code: "not_allowed",
-      message:
-        client !== null
-          ? `${name} is for operators, not sessions`
-          : `${name} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
-    });
+}
+
+/** `dir`'s real path, or `dir` itself when it has none (not there). */
+function realOrSame(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
   }
-  return client;
 }
 
 /** The default directories of `hook uninstall`: config.json read directly (4.13 step 1). */
@@ -426,6 +463,15 @@ export function uninstallDirs(
   return { dirs: distinct(dirs.filter((d): d is string => d !== null)), note: null };
 }
 
+/**
+ * The command a setup record names: the one run, or the one that ran this as its step (start,
+ * account add, account rm pass `setup-command`, which is no option of these commands).
+ */
+export function setupCommandOf(values: Record<string, unknown>, own: string): string {
+  const c = values["setup-command"];
+  return typeof c === "string" ? c : own;
+}
+
 /** `hook install` and `hook uninstall`: the same steps, the opposite change (4.13). */
 async function runHooks(
   ctx: CommandContext,
@@ -433,7 +479,14 @@ async function runHooks(
   values: Record<string, unknown>,
 ): Promise<number> {
   const name = `hook ${mode}`;
-  const client = await operatorOnly(ctx, name);
+  // Sessions too (4.13 "接入命令"): as if not in a terminal, so --yes; the local process
+  // started, since every change is recorded first; nothing is done when it cannot be reached.
+  // Told before anything is started when this environment is a session's.
+  const needsYes = () => new UsageError(`${name} needs --yes when a session runs it`);
+  if ((await isSession(ctx, null)) && values["yes"] !== true) throw needsYes();
+  const { client, session } = await setupConnection(ctx);
+  if (session && values["yes"] !== true) throw needsYes();
+  const recorder = new SetupRecorder(ctx, client, session, setupCommandOf(values, name));
   const own = hookOwner(ctx);
   if (mode === "install") {
     const note = entryNote(own.home);
@@ -444,7 +497,14 @@ async function runHooks(
   const given = (values["config-dir"] as string[] | undefined) ?? [];
   let dirs: string[];
   if (given.length > 0) {
-    dirs = distinct(given.map((d) => resolve(d)));
+    // By real path from here on: the checks below and the writes are on the same directories.
+    dirs = distinct(given.map((d) => realOrSame(resolve(d))));
+    // A session installing into directories it names: account directories only, never in a
+    // version-controlled working tree (4.13); taking out is not checked (the directory may be
+    // gone). start's own accounts (found, not named by the session) are not checked either.
+    if (session && mode === "install" && values["setup-found"] !== true) {
+      for (const d of dirs) refuseSessionDir(d, name);
+    }
   } else {
     let found: { dirs: string[]; note: string | null };
     if (mode === "install") {
@@ -473,11 +533,35 @@ async function runHooks(
     }
   }
 
-  const plans = dirs.map((d) => planDir(d, mode, own));
+  // Each directory by its real path: what is checked is what is written to (a link switched
+  // meanwhile changes neither), and writeDir checks again just before it replaces the file.
+  const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, own));
+  // batolin's skill in each directory there (4.13 "会话怎么知道 batolin"), by this data
+  // directory's identifier: made when installing, only read when taking out.
+  let dataId: string | null = null;
+  let idProblem: string | null = null;
+  try {
+    dataId = mode === "install" ? dataDirId(own.home) : existingDataDirId(own.home);
+  } catch (e) {
+    idProblem = (e as Error).message;
+  }
+  for (const p of plans) {
+    if (!isDirectory(p.out.config_dir)) continue;
+    if (idProblem !== null) {
+      p.out.skill = "failed";
+      continue;
+    }
+    p.skill =
+      mode === "install"
+        ? planSkillInstall(p.out.config_dir, HOST, VERSION, dataId as string)
+        : planSkillRemove(p.out.config_dir, HOST, dataId);
+    p.out.skill = p.skill.result;
+  }
+
   const out = (text: string) => {
     if (!ctx.json) ctx.stdout.write(`${text}\n`);
   };
-  const toWrite = plans.filter((p) => p.write !== null);
+  const toWrite = plans.filter((p) => p.write !== null || p.skill?.change != null);
   for (const p of plans) {
     const nothing =
       mode === "install"
@@ -493,25 +577,69 @@ async function runHooks(
           : "change";
     out(`${p.out.settings}: ${what}`);
     if (p.write !== null) for (const c of p.changes) out(`  ${c}`);
+    if (p.skill?.change != null) {
+      out(
+        `${p.skill.file}: ${mode === "install" ? "write batolin's skill" : "remove batolin's skill"}`,
+      );
+    }
   }
 
   if (toWrite.length > 0 && values["yes"] !== true) {
     const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
     if (!interactive) throw new UsageError(`${name} needs --yes when not run in a terminal`);
-    const files = toWrite.length === 1 ? "this file" : `these ${toWrite.length} files`;
-    const question =
-      mode === "install"
-        ? `Write batolin's hooks into ${files}?`
-        : `Take batolin's hooks out of ${files}?`;
+    // What is asked names both: the hooks in the settings files, and batolin's skill.
+    const hooks = toWrite.filter((p) => p.write !== null).length;
+    const skills = toWrite.filter((p) => p.skill?.change != null).length;
+    const what = [
+      ...(hooks === 0 ? [] : [hooks === 1 ? "the hooks (1 file)" : `the hooks (${hooks} files)`]),
+      ...(skills === 0
+        ? []
+        : [skills === 1 ? "batolin's skill (1 file)" : `batolin's skill (${skills} files)`]),
+    ].join(" and ");
+    const question = mode === "install" ? `Write ${what}?` : `Take out ${what}?`;
     if (!(await confirm(ctx, question))) {
       for (const p of toWrite) {
-        p.write = null;
-        p.out.result = "declined";
-        p.out.message = "nothing written: you said no";
+        // A directory whose hooks needed nothing keeps its result (unchanged); only one that
+        // was to be written is declined.
+        if (p.write !== null) {
+          p.write = null;
+          p.out.result = "declined";
+          p.out.message = "nothing written: you said no";
+        }
+        if (p.skill !== null && p.skill.change !== null) {
+          p.skill.change = null;
+          p.out.skill = mode === "install" ? "skipped" : "unchanged";
+        }
       }
     }
   }
-  for (const p of plans) if (p.write !== null) writeDir(p);
+  for (const p of plans) {
+    if (p.write === null) continue;
+    // Recorded first, the copy of the file as it was included; a session's change that cannot
+    // be recorded is not made (4.13).
+    const backup = p.write.original === null ? null : backupName(p.out.settings, new Date());
+    await recorder.before(backup === null ? [p.out.settings] : [p.out.settings, backup]);
+    writeDir(p, backup);
+    if (p.out.result === "failed") await recorder.failed([p.out.settings], p.out.message);
+    else recorder.changed(p.out.settings);
+  }
+  // The skills, each on its own after the hooks; recorded first like any change (4.13).
+  for (const p of plans) {
+    const skill = p.skill;
+    if (skill === null || skill.change === null || skill.file === null) continue;
+    // A directory whose hooks failed now (changed meanwhile, replaced by a link) gets nothing
+    // more: its skill is not written either.
+    if (p.out.result === "failed") {
+      skill.change = null;
+      p.out.skill = mode === "install" ? "skipped" : "unchanged";
+      continue;
+    }
+    await recorder.before([skill.file]);
+    applySkill(skill, p.out.config_dir);
+    p.out.skill = skill.result;
+    if (skill.result === "failed") await recorder.failed([skill.file], skill.message);
+    else recorder.changed(skill.file);
+  }
 
   const results = plans.map((p) => p.out);
   ctx.emit(results, () =>
@@ -520,11 +648,15 @@ async function runHooks(
         [
           `${r.settings}: ${r.result}: ${r.message}`,
           ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+          ...(skillLine(r) === null ? [] : [skillLine(r) as string]),
         ].join("\n"),
       )
       .join("\n"),
   );
-  return results.some((r) => r.result === "failed" || r.result === "skipped")
+  // A skill occupied or skipped is said and left for doctor; one that failed fails, as a hook.
+  return results.some(
+    (r) => r.result === "failed" || r.result === "skipped" || r.skill === "failed",
+  )
     ? EXIT.error
     : EXIT.ok;
 }
