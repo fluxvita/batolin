@@ -104,19 +104,26 @@ async function rig(t: TestContext, o: { noKey?: readonly string[]; now?: () => n
   };
   const stores = openLanStores(dir);
   const db = stores.control;
+  const newKey = () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const j = publicKey.export({ format: "jwk" });
+    return { privateKey, jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } };
+  };
+  // The admin's device: registered with its key by the first start, as hub start does.
+  const adminKey = newKey();
+  members.admin.key = adminKey.privateKey;
   const { user } = initNetwork(db, {
     admin: "julian",
-    device: { id: members.admin.device.id, name: "box" },
+    device: { id: members.admin.device.id, name: "box", confirmKey: adminKey.jwk },
   });
   addLanDevice(db, { id: members.spare.device.id, user, name: "spare" });
   const maria = addLanUser(db, "maria");
   addLanDevice(db, { id: members.other.device.id, user: maria, name: "other" });
   for (const [name, m] of Object.entries(members)) {
-    if (o.noKey?.includes(name)) continue;
-    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const j = publicKey.export({ format: "jwk" });
-    addConfirmKey(db, { device: m.device.id, jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
-    m.key = privateKey;
+    if (name === "admin" || o.noKey?.includes(name)) continue;
+    const k = newKey();
+    addConfirmKey(db, { device: m.device.id, jwk: k.jwk });
+    m.key = k.privateKey;
   }
   stores.relay.close();
   db.close();
@@ -424,10 +431,12 @@ describe("a device's revocation takes its confirm key in the same transaction (5
       rmSync(dir, { recursive: true, force: true });
     });
     const db = stores.control;
-    initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
     const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const j = publicKey.export({ format: "jwk" });
-    addConfirmKey(db, { device: "dev-1", jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
+    initNetwork(db, {
+      admin: "julian",
+      device: { id: "dev-1", name: "box", confirmKey: { kty: "EC", crv: "P-256", x: j.x, y: j.y } },
+    });
     const revoked = () =>
       (
         db.prepare("SELECT revoked_at FROM devices WHERE id = 'dev-1'").get() as {

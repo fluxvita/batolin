@@ -93,6 +93,8 @@ export interface ConnectionOptions {
   dial(o: DialOptions): Promise<DialResult>;
   /** Tests only: where dial() connects (see DialOptions.connect). */
   connect?: DialOptions["connect"];
+  /** A LAN hub's pinned certificate: every dial takes these TLS options (4.15, 5.11). */
+  tls?: DialOptions["tls"];
   /** The relay queue position last acknowledged (hello's `queue`), or null. */
   queue(): { id: string; seq: number } | null;
   /** hello's reply (its top-level fields), once per connection. */
@@ -368,6 +370,7 @@ export class CloudConnection {
       handlers,
       log: this.o.log,
       ...(this.o.connect === undefined ? {} : { connect: this.o.connect }),
+      ...(this.o.tls === undefined ? {} : { tls: this.o.tls }),
     });
     if (link.gone) {
       if (dialled.ok) dialled.socket.close(1000, "given up");

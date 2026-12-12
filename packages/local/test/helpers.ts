@@ -18,7 +18,9 @@ import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { processTreeForTests } from "../src/cli/session-env.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
+import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
+import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -602,3 +604,18 @@ export function writeFileSync(
   fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   fs.writeFileSync(path, data, options);
 }
+
+/**
+ * A LAN hub's pinned fields of cloud.json (4.15), for tests: a real certificate made once, its
+ * fingerprint, a network identifier and epoch 1.
+ */
+export const LAN_PIN = (() => {
+  const der = makeCertificate("test-hub").der;
+  return {
+    mode: "lan" as const,
+    certificate: der.toString("base64url"),
+    fingerprint: certificateFingerprint(der),
+    network_id: "AAAAAAAAAAAAAAAAAAAAAA",
+    epoch: 1,
+  };
+})();

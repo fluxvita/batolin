@@ -1,11 +1,15 @@
 // `<data directory>/cloud.json` (4.15 "云端登记"): which cloud this device joined,
 // `{"version": 1, "origin": …, "device_id": …, "device_name": …, "mode": …}` (`mode` `cloud`, the
-// public deployment, or `lan`, a LAN hub, 5.11; absent: `cloud`). `batolin device join`
+// public deployment, or `lan`, a LAN hub, 5.11; absent: `cloud`). A LAN hub's also has the pinned
+// certificate (`certificate`, its DER in base64url) and its fingerprint (`fingerprint`, the DER's
+// SHA-256 in base64url, which must be the certificate's), `network_id` and `epoch`; a public
+// deployment's has none of them. `batolin device join`
 // writes it once it has a token; the local process reads it, and connects once it is there.
 // Only the owner may read or write it, it is opened as 4.2 says, and written to a temporary
 // file then renamed. A session can change files in the data directory too: a guardrail (8.1,
 // premise 1). No token is kept here or anywhere on disk.
 
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { openOwnFile, replaceOwnFile } from "../files.ts";
@@ -25,6 +29,22 @@ export interface CloudFile {
   device_name: string;
   /** `cloud` (the public deployment) or `lan` (a LAN hub, 5.11); absent in the file: `cloud`. */
   mode?: "cloud" | "lan";
+  /** A LAN hub's (and only there): the pinned certificate's DER SHA-256, base64url. */
+  fingerprint?: string;
+  /** A LAN hub's: the pinned certificate, its DER in base64url (no padding). */
+  certificate?: string;
+  /** A LAN hub's: its network's identifier, 128 bits in base64url. */
+  network_id?: string;
+  /** A LAN hub's: its epoch, from 1. */
+  epoch?: number;
+}
+
+/** The LAN hub's keys, all of them there in `lan` mode and none in `cloud` mode. */
+const LAN_KEYS = ["fingerprint", "certificate", "network_id", "epoch"] as const;
+
+/** A certificate's DER and the fingerprint written for it, as 4.15 writes them. */
+export function certificateFingerprint(der: Buffer): string {
+  return createHash("sha256").update(der).digest("base64url");
 }
 
 export type CloudFileState =
@@ -69,7 +89,7 @@ export function parseCloudFile(text: string): CloudFile | string {
     return "not a JSON object";
   }
   const o = value as Record<string, unknown>;
-  const keys = ["version", "origin", "device_id", "device_name", "mode"];
+  const keys = ["version", "origin", "device_id", "device_name", "mode", ...LAN_KEYS];
   const unknown = Object.keys(o).find((k) => !keys.includes(k));
   if (unknown !== undefined) return `unknown key ${JSON.stringify(unknown)}`;
   if (o["version"] !== 1) return "version must be 1";
@@ -92,7 +112,36 @@ export function parseCloudFile(text: string): CloudFile | string {
   }
   const mode = o["mode"] ?? "cloud";
   if (mode !== "cloud" && mode !== "lan") return "mode must be cloud or lan";
-  return { origin, device_id: id, device_name: name, ...(mode === "lan" ? { mode } : {}) };
+  const base = { origin, device_id: id, device_name: name };
+  if (mode === "cloud") {
+    const lanKey = LAN_KEYS.find((k) => k in o);
+    if (lanKey !== undefined) return `${lanKey} is only for mode lan`;
+    return base;
+  }
+  const missing = LAN_KEYS.find((k) => !(k in o));
+  if (missing !== undefined) return `mode lan needs ${missing}`;
+  const { fingerprint, certificate, network_id: network, epoch } = o;
+  if (typeof fingerprint !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(fingerprint)) {
+    return "fingerprint must be a SHA-256 in base64url (43 characters)";
+  }
+  if (typeof certificate !== "string" || !/^[A-Za-z0-9_-]+$/.test(certificate)) {
+    return "certificate must be base64url without padding";
+  }
+  const der = Buffer.from(certificate, "base64url");
+  // Only the canonical spelling: the same bytes written back give the same text.
+  if (der.length === 0 || der.toString("base64url") !== certificate) {
+    return "certificate must be base64url without padding";
+  }
+  if (certificateFingerprint(der) !== fingerprint) {
+    return "fingerprint is not the certificate's SHA-256";
+  }
+  if (typeof network !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(network)) {
+    return "network_id must be 128 bits in base64url (22 characters)";
+  }
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
+    return "epoch must be a whole number from 1";
+  }
+  return { ...base, mode, fingerprint, certificate, network_id: network, epoch };
 }
 
 /**
