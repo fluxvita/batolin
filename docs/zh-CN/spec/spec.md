@@ -653,6 +653,8 @@ flowchart LR
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
+| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；批准设备；建账号并生成配对码；移交、接受移交、强制接管；备份与恢复；重设密码 | `batolin hub start`、`batolin hub approve <用户码>`、`batolin hub invite <名字> --prefix <前缀>`、`batolin hub handover <设备>`、`batolin hub accept`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>`、`batolin hub password reset <名字>` |
+| 局域网中枢上，用自己的密码确认一份提案（5.11「人在场」） | `batolin confirm <proposal_id>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
 | 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
@@ -956,7 +958,7 @@ flowchart LR
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason`（给人看的说明）；可选 `code`：有固定语法的失败类别，本机进程据此决定怎么处理，现在只有 `host_untrusted`（宿主要求人先在这个工作目录里接受信任，启动器把席位标为 `failed`，`launcher` 为 `host_untrusted`，不计入退避的重试）；没有 `code` 或者不认识的，按普通的启动失败处理 | — | 4.8 |
 | `adapter.exited` | A | `line`；`seat`；`instance` | — | 4.8 |
-| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, current_line, adapters, builtin_adapters, declared_hosts, configured_accounts, session_only_env, paused_accounts, resident_processes, cloud}`：`builtin_adapters` 是自带的适配器，每种宿主一项 `{host, state, pid, last_exit, next_start_at}`：`state` 是 `running`（连着）、`starting`（拉起了还没 `hello`）、`backoff`（退出了，等 `next_start_at` 再拉）、`unavailable`（宿主的可执行文件不在 `PATH` 上）、`disabled`（`builtin` 为 `false`）、`waiting_external`（`builtin` 刚改成 `true`，还有外部适配器连着，等它断开再拉）、`stopping` 之一；`last_exit` 是上一次退出的退出码或信号名，拉起本身失败（找不到或执行不了可执行文件）时为 `spawn_failed`，没退出过为 `null`；`cloud` 是 `{state, origin, device_id, problem, skew_ms, remote_follow_dropped}`：`remote_follow_dropped` 是因为到了上限、本机进程没有为它们合成 `$sys.seat` 的远端席位（5.10），`[{line, seat}]`，没有时为空数组；`problem` 是 `cloud.json` 或设备密钥为什么用不了（字符串，没有问题时为 `null`）；`skew_ms` 是最近一次从云端拿到的 `server_time` 和本机时钟的差（毫秒，还没拿到时为 `null`）；`state` 是 `none`（没有 `cloud.json`）、`unusable`（有 `cloud.json`，但它或设备密钥用不了，这时 `problem` 不为 `null`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10）；`none` 时其余四项都为 `null`，`unusable` 时 `origin`、`device_id` 是从 `cloud.json` 读得出的值，读不出为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`current_line` 是当前 line（4.13），从没设过时为 `null`（这时不带 `line` 的操作者连接用 `default`）；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`configured_accounts` 是采用的本机配置里 `adapters` 列出的账号环境，每种宿主先是它的 `env`、再是 `scan` 的每一项，每项 `{host, env, config_dir}`，`config_dir` 是本机进程认定的这个账号的配置目录（真实路径；默认账号按本机进程自己的主目录算），batolin 不认识这种宿主的目录变量时为 `null`，`batolin account ls` 显示的就是它（`batolin hook install` 据此决定装进哪些配置目录，4.13），没有采用过本机配置（不合格）时为 `null`，`env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
+| `local.status` | S、U、O | — | `{pid, version, protocols, data_dir, started_at, current_line, adapters, builtin_adapters, declared_hosts, configured_accounts, session_only_env, paused_accounts, resident_processes, cloud}`：`builtin_adapters` 是自带的适配器，每种宿主一项 `{host, state, pid, last_exit, next_start_at}`：`state` 是 `running`（连着）、`starting`（拉起了还没 `hello`）、`backoff`（退出了，等 `next_start_at` 再拉）、`unavailable`（宿主的可执行文件不在 `PATH` 上）、`disabled`（`builtin` 为 `false`）、`waiting_external`（`builtin` 刚改成 `true`，还有外部适配器连着，等它断开再拉）、`stopping` 之一；`last_exit` 是上一次退出的退出码或信号名，拉起本身失败（找不到或执行不了可执行文件）时为 `spawn_failed`，没退出过为 `null`；`cloud` 是 `{state, mode, origin, device_id, problem, skew_ms, remote_follow_dropped}`（`mode` 同 `cloud.json`，没有 `cloud.json` 时为 `null`）：`remote_follow_dropped` 是因为到了上限、本机进程没有为它们合成 `$sys.seat` 的远端席位（5.10），`[{line, seat}]`，没有时为空数组；`problem` 是 `cloud.json` 或设备密钥为什么用不了（字符串，没有问题时为 `null`）；`skew_ms` 是最近一次从云端拿到的 `server_time` 和本机时钟的差（毫秒，还没拿到时为 `null`）；`state` 是 `none`（没有 `cloud.json`）、`unusable`（有 `cloud.json`，但它或设备密钥用不了，这时 `problem` 不为 `null`）、`connecting`、`connected`、`offline`（连不上，在退避重连）、`replaced`、`revoked`、`reregister_required`、`not_admitted` 之一（5.10）；`none` 时其余四项都为 `null`，`unusable` 时 `origin`、`device_id` 是从 `cloud.json` 读得出的值，读不出为 `null`；`resident_processes` 是宿主的常驻进程（4.11「常驻进程带进来的环境」），每项 `{host, pid, host_env, env_read, extra_env}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面：`env_read` 是 `full`（读到了）、`best_effort`（macOS 上尽力解析的）或 `none`（读不到，这时 `host_env` 为 `null`、`extra_env` 为空）；`extra_env` 是 `[{name, session_only}]`，只有名字；没有在线的适配器或没有这样的进程时为空数组；`paused_accounts` 是暂停中的账号（4.16），每项 `{kind, host_env, reason, since, until, seat}`，`host_env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`current_line` 是当前 line（4.13），从没设过时为 `null`（这时不带 `line` 的操作者连接用 `default`）；`declared_hosts` 是采用的本机配置里声明了席位的宿主种类（去重）；`configured_accounts` 是采用的本机配置里 `adapters` 列出的账号环境，每种宿主先是它的 `env`、再是 `scan` 的每一项，每项 `{host, env, config_dir}`，`config_dir` 是本机进程认定的这个账号的配置目录（真实路径；默认账号按本机进程自己的主目录算），batolin 不认识这种宿主的目录变量时为 `null`，`batolin account ls` 显示的就是它（`batolin hook install` 据此决定装进哪些配置目录，4.13），没有采用过本机配置（不合格）时为 `null`，`env` 里有配置目录的路径，同一个操作系统用户之下给出它是护栏（8.1 前提 1），不上报控制面；`session_only_env` 是本机进程记下的全部会话变量（4.11），每项 `{host, name, builtin}`，`builtin` 表示来自本机进程自带的清单，否则来自那种宿主的适配器声明过的，包括现在不在线的；`adapters` 是在线的适配器，每项 `{host, version, builtin, online_since, host_process, default_capabilities, account_env, permission_modes, skip_permission_modes, session_env, session_only_env, host_tags, open_command, scan, unlisted}`，即它在 `hello` 里的声明、当前要扫描的环境，以及 `unlisted`：`scan` 里上一次 `adapter.sessions` 没进 `listed` 的环境（`host_env` 的数组，都列得出来时为空，4.14「适配器」）；`batolin doctor` 据此做 4.15 里依赖宿主的检查，以及「声明的席位的宿主没有适配器在线」「记下的会话变量里有某个适配器 `account_env` 里的变量」这类运行状况的提示 | 4.13 |
 | `local.stop` | O | 可选 `instances`（布尔，默认 `false`） | —：回复之后本机进程按 4.13 停止。`instances` 为 `true` 时（4.13 `uninstall`），先停启动器、再经各自的适配器停掉 batolin 启动的全部实例（4.14「停止」），最多等 30 秒（初值），然后不论停没停完都退出；不改任何席位的设置（不同于 `seat.stop`）。回复里带 `{stopping: [{line, seat, instance}]}`；没有适配器在线、到时还没停下的实例写进运行记录（`degraded`，`reason` 为 `instance_not_stopped`），命令行在 `uninstall` 的汇总里逐个列出，提示人自己关掉 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
 | `cloud.propose` | O | `kind`、`params` | `{proposal_id, confirm_url}`：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
@@ -1289,7 +1291,7 @@ flowchart LR
 - 依赖宿主的几项要等适配器接入时才能校验：`kind` 有没有对应的适配器；`adapters.<宿主>.env` 是否只用了适配器 `account_env` 里的变量；`permission_mode` 是否在适配器声明的 `permission_modes` 里；`env`、`env_pass` 有没有碰适配器 `session_only_env` 里的变量（碰了，实例里命令行带出的会话提示就是伪造的；带进子会话标记，实例还会从宿主的会话列表里消失，4.11）。拼实例的环境时，这些变量一律不取。不合格的，这种宿主的声明和设置不采用（它的席位标为 `failed` 并写明原因），别的宿主自己的声明和设置不受连累，名字照旧保留为事先声明的。会话变量按本机进程记下的全部来查（4.11），所以一个宿主的适配器声明过的会话变量，另一个宿主的席位在 `env`、`env_pass` 里写了同样算错。
 - Claude Code 实测过 `priority: later` 的宿主版本表（4.11）不在这里：适配器自带一份，`batolin doctor --probe` 实测通过的版本记在数据目录里另一个由 batolin 自己写的文件中（`claude-code-later.json`，4.11），人不需要编辑它。
 
-**云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …}`。由 `batolin device join` 在拿到令牌之后写，batolin 自己写、人不需要编辑；只有属主能读写，按 4.2 打开，写到临时文件再改名。本机进程按文件的标识缓存读取（和本机配置一样），文件一出现就去连云端。访问令牌不落盘：本机进程每次启动和每次到期前用设备私钥签的断言续期（5.10），所以磁盘上除了私钥没有别的凭据。`batolin device reset-key` 换掉密钥时一并删掉这个文件。这个文件被删掉，或者换成了别的云端、别的设备标识时，本机为原来那个云端存的缓存（规则、订阅、名字、本机待发出）一并清掉；待发出里还没发出去的消息丢掉，各写一条 `not_sent` 运行记录，发件方是席位时给它 `not_sent` 的系统通知（4.6）：它们没有发出去，不是被中继拒收。数据目录里的文件会话也能改，这是护栏（8.1 前提 1）。
+**云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …, "mode": …, "fingerprint": …}`；`mode` 是 `cloud`（公网）或 `lan`（局域网中枢，5.11），不写时是 `cloud`；`fingerprint` 只在 `lan` 时有，是钉住的中枢证书指纹（SHA-256，十六进制），移交时经签名换成新的（5.11）。由 `batolin device join` 在拿到令牌之后写，batolin 自己写、人不需要编辑；只有属主能读写，按 4.2 打开，写到临时文件再改名。本机进程按文件的标识缓存读取（和本机配置一样），文件一出现就去连云端。访问令牌不落盘：本机进程每次启动和每次到期前用设备私钥签的断言续期（5.10），所以磁盘上除了私钥没有别的凭据。`batolin device reset-key` 换掉密钥时一并删掉这个文件。这个文件被删掉，或者换成了别的云端、别的设备标识时，本机为原来那个云端存的缓存（规则、订阅、名字、本机待发出）一并清掉；待发出里还没发出去的消息丢掉，各写一条 `not_sent` 运行记录，发件方是席位时给它 `not_sent` 的系统通知（4.6）：它们没有发出去，不是被中继拒收。数据目录里的文件会话也能改，这是护栏（8.1 前提 1）。
 
 **保留的键名与版本**
 
@@ -1388,7 +1390,7 @@ flowchart LR
 
 ## 5. 联网层
 
-多台设备时加上这一层。
+多台设备时加上这一层。它有两种部署：公网的云端（5.1–5.10，身份提供方加通行密钥，要公网机器、域名和证书），和局域网中枢（5.11，一台成员设备兼任，本地账号加密码）。下面说「云端」「控制面」「中继」，两种部署都适用，5.11 只写局域网的不同之处。
 
 **加上这一层后，本机层有这些变化：**
 
@@ -1688,7 +1690,7 @@ sequenceDiagram
   - 验证：`clientDataJSON.type` 是 `webauthn.get`；挑战、`origin` 精确匹配；`rpIdHash` 是依赖方标识的哈希；UP、UV 标志都在；签名对得上登记时的公钥；签名计数为 0 表示认证器不支持计数，不比较，不为 0 而倒退了拒绝这次确认，并通知这个用户的所有设备（`passkey.counter_regressed`）。
 - **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device, device_name}`（在网页上发起的，`device`、`device_name` 为 `null`；`device_name` 是创建提案那一刻这台设备的名字），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。`exp` 是 `created` 加 15 分钟（初值），网页上发起的和设备交的一样；设备交的提案另取它 JWS 里的 `exp` 和这个两者较早的；`device.approve` 取它那个设备码的过期时刻（`expires_in`）。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
 - **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次；变成 `confirmed` 和执行在同一个事务里。人也可以在确认页上拒绝，提案变成 `rejected`。
-- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked` 或 `passkey_reset`。确认页显示状态和原因。
+- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`、`passkey_reset`，局域网中枢上另有 `password_reset`、`hub_moved`（5.11）。确认页显示状态和原因。
 - 提案种类，每一种只能从写明的地方发起：
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
@@ -1852,12 +1854,84 @@ sequenceDiagram
 | `replaced` | 同一台设备的新连接取代了这一条 |
 | `snapshot_changed` | 分页的 `sync.pull` 翻页期间版本变了，从头重拉 |
 | `line_taken` | 建 line 时这个名字在部署里已被占用（不说是谁的） |
+| `hub_moving` | 局域网中枢正在移交（5.11），暂不接受新的提案；稍后连新中枢再交 |
 | `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
 | `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
 | `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。4.14 里也有它 |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
+
+### 5.11 局域网中枢
+
+联网层的另一种部署：不要公网机器、域名、证书机构和身份提供方，由团队里一台成员设备兼任中枢。中枢跑的就是云端那个程序，以 `lan` 模式运行：控制面、中继、5.10 的连接和队列、规则和名字的归属、多人（第 6 章）都照用，不同的只是地址和证书怎么来、人是谁、人在场怎么验。一个部署要么是公网的，要么是局域网的，不混用；一台设备同一时刻只连一个（`cloud.json` 记着是哪一种，4.15）。
+
+**中枢**
+
+- 任何一台成员设备都能当中枢。默认是组网的那台：`batolin hub start` 在这台设备上起一个中枢进程，和本机进程并列，数据放在数据目录下的 `hub/` 里，只有属主能访问（4.2）。这台设备自己的本机进程照常作为一台设备，经回环地址连它。
+- 中枢听局域网地址上的一个端口（初值 7443），用 HTTPS 和 `wss`，证书是中枢第一次启动时自己生成的（P-256），私钥只在中枢的数据目录里。没有证书机构可以依靠，设备靠「钉住」认中枢：加入时记下证书的指纹，之后只认这个指纹（下面「设备加入」）。
+- 中枢上存着这个网络的全部账号、设备、line、规则、名字、订阅表，以及经它转发、还没被收下的消息正文（5.6）。所以全体成员都要信任中枢那台机器和它的操作系统用户（第 8 章）。
+- 中枢那台机器上的会话，和中枢是同一个操作系统用户时，能直接改中枢的存储，下面说的密码在那台机器上挡不住它（8.1 前提 1）。所以建议中枢机器上不跑会话，或者用一个单独的操作系统用户跑中枢（`batolin hub start` 在中枢的数据目录属于另一个用户时照常工作）。
+- 消息都经中枢中转，设备之间不直连：离线时消息要有地方存（5.3），跨用户的检查要在中继上执行才是边界（6.2）。
+- 中枢关机或离开网络时，和云端连不上一样（5.5、5.10「离线时」）：各设备照本机缓存继续工作，要发出的先存着，跨设备的消息停住，中枢回来后补上。
+
+**发现**
+
+- 中枢在局域网里用 mDNS 广播一个 `_batolin._tcp` 服务，带网络名和证书指纹的前 10 个字符。`batolin device join` 不带地址时去找，找到几个就列出来让人选。
+- 发现只是方便：有的网络挡组播、开了客户端隔离，跨网段也找不到。所以 `batolin hub start` 总是打印一条完整的加入命令（`batolin device join https://<地址>:<端口>`），别的设备照抄即可。
+- 广播里的东西不可信：任何设备都能广播同名的服务。认中枢靠的是下面的核对码和指纹，不靠发现。
+
+**人**
+
+- 人是中枢上的本地账号，稳定标识写成 `lan:<名字>`（提供方 id 固定为 `lan`，4.15 `grants`；名字合名字的语法）。第一个账号在 `batolin hub start` 时建，是这个网络的**管理员**：能批准设备、建账号、发起移交。别的账号由管理员建（下面「邀请」）。
+- 每个账号有一个密码。中枢只存它的慢哈希（scrypt，参数初值 N=2^17、r=8、p=1，带随机盐），不存明文。密码至少 12 个字符（初值）。改密码要先输入旧的；全忘了，由中枢机器上的操作者执行 `batolin hub password reset <名字>` 重设，重设时这个账号所有还在 `pending` 的提案作废（`cancelled`，`reason` 为 `password_reset`），并通知这个账号的所有设备（同 5.10 的通行密钥重置）。
+- 没有准入名单：只有管理员建过账号的人才进得来。
+
+**人在场：用密码确认**
+
+- 5.10 的提案照用（种类表里 `passkey.add`、`passkey.remove` 不用，换成 `password.change`）。要人确认的提案，由能确认它的那个人，在他自己的任何一台已经加入的设备上确认：`batolin confirm <proposal_id>`（或者 `batolin ui`）从中枢取回提案对象，照 5.10「确认页」的内容显示，人输入自己的密码。
+- 设备把（`proposal_id`，提案内容的 SHA-256，密码）经钉住证书的连接交给中枢。中枢核对密码（常量时间），核对内容的哈希就是这份提案，然后照 5.10「确认」原子地执行一次。输错的计数和锁定照 5.10 的用户码（按账号、按设备分别计，5 次锁 15 分钟，初值）。
+- 设备码流程里的 `device.approve` 同样：管理员在中枢本机或自己的设备上执行 `batolin hub approve <用户码>`，看到核对码，输入管理员密码。
+- 这道确认的强度：密码挡得住别的设备、网络上的人，是边界；挡不住同一个操作系统用户之下能偷看输入、或者能改中枢存储的进程，那是护栏（8.1 前提 1），和通行密钥放在同一台电脑上（5.1）一样。
+
+**设备加入**
+
+- `batolin device join <地址>`：设备生成或沿用自己的密钥（5.10），连上中枢，记下中枢证书的指纹（这时还没有核对），走设备码流程（5.10）：设备上显示用户码和**核对码**。核对码由设备公钥的指纹和中枢证书的指纹一起算出来（两者拼接后的 SHA-256，用 Crockford base32 编码，取前 10 个字符，分成两组）：管理员在中枢那边看到的核对码和设备上显示的一致，就同时证明了「批准的是这台设备」和「这台设备连的是真中枢」。中间人能看到用户码，但他必须同时冒充中枢和这台设备，算出来的核对码对不上。
+- 管理员批准时选这台设备归哪个账号。批准之后，设备才把刚才记下的指纹写进 `cloud.json`，之后只认它；中枢证书变了（不是下面「移交」里那种经签名的变更）就拒绝连接，`batolin doctor` 报 `error`。
+- 核对码靠人比对，是护栏（同 5.10）；比对过、钉住之后，同一个局域网里的陌生设备冒充不了中枢、读不了消息，是边界。
+
+**邀请：多人**
+
+- 第 6 章的邀请在局域网里这样落：管理员执行 `batolin hub invite <名字> --prefix <前缀>`（输入管理员密码），中枢建一个还没设密码的账号 `lan:<名字>`，生成一个**配对码**：一个至少 128 位的随机密钥，加上中枢证书指纹的前 16 个字符。配对码只显示在管理员的终端里，管理员用自己的方式交给同事。有效期 24 小时（初值），只能用一次，可以作废。
+- 同事在自己的设备上执行 `batolin device join <地址> --invite <配对码>`：设备先核对中枢证书的指纹和配对码里的前缀一致（不一致就停，说明可能连错或者被冒充），再把密钥交给中枢；中枢核对后，这台设备登记到新账号，同事在这一步设密码（在自己的终端里输入两次）。这一步就是 5.10 的 `invite.accept`，配对码同时代替了逐台批准和核对码比对：指纹前缀挡住中间人，密钥证明他拿到了配对码。
+- 之后照第 6 章：所有者在规则里放开（`open`、`grants`），用所有者的密码确认。协作者离开（`collaborator.remove`，他本人发起）用他自己的密码确认；它只会收紧，也可以不经确认直接执行，这里为了和 5.10 一致仍要确认。
+- 配对码泄露的后果同 6.1 的邀请链接：拿到的人在过期前可以抢先用它，成为这个账号。所以配对码要当面或经可信的渠道交，用掉之后马上失效。
+
+**移交中枢**
+
+- 管理员发起：`batolin hub handover <目标设备>`，目标是一台已经加入的设备。目标设备归另一个账号时，管理员的身份随之移交给那个账号：中枢那台机器能读到全部消息正文，只有管理员该在那里。
+- 两边都确认：管理员用自己的密码确认发起；目标设备上的人执行 `batolin hub accept`，用他自己的密码确认，并为自己的设备起中枢（同 `hub start`，生成新的证书）。
+- 过程：
+  1. 旧中枢冻结：新的提案回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`）；中继不再接受 `msg.send`（回临时错误，设备留着待发出、稍后重发，5.10）。
+  2. 旧中枢把完整的状态（账号和密码哈希、设备、line、规则、名字、订阅、通知、中继队列）经两边已经钉住的连接交给新中枢，新中枢核对完整后起来。
+  3. 旧中枢给每一台设备推一条用旧证书的私钥签名的 `hub.moved`：`{address, fingerprint, at}`。设备核对签名（用它钉住的旧证书的公钥），换钉成新指纹，改连新地址，照 5.10「重连之后的顺序」接上。不用人再配对一次：新中枢的可信，来自旧中枢的签名。
+  4. 旧中枢之后只回答一件事：对来连它的设备推同一条 `hub.moved`，保留 7 天（初值），给移交时离线的设备。之后停止。
+- 在途的消息：中继队列原样移交，设备没收到确认的上行照常重发，去重吸收重复的（5.10）。
+- 移交是要人确认的操作，确认用密码（上面）。签名换钉对已经钉住旧中枢的设备是边界：没有旧中枢的私钥，伪造不出 `hub.moved`。
+
+**旧中枢不在了：强制接管**
+
+- 旧中枢关机不回来、设备丢了、数据坏了时，没有它的签名，信任链就断了。`batolin hub takeover --force` 在一台设备上起一个新中枢，等于重新组网：
+  - 新中枢从这台设备的缓存里恢复能恢复的：line、规则、这台设备看得到的名字和订阅表（5.10 `sync.pull` 拉到过的）；
+  - 账号只有执行它的人自己，他成为管理员；别的人、别的设备要重新加入（核对码或配对码），规则里 `grants`、`open` 写着的旧账号标识，在那个人重新加入、用回同一个名字之前不生效；
+  - 旧中枢里排着、还没送出的消息丢失。
+- 旧中枢之后又回来了，还连着它的设备和已经换到新中枢的设备成了两个网络。新中枢的设备不再认旧中枢的证书；`batolin doctor` 在两边都看得到对方的 mDNS 广播时提示「同名的另一个中枢」（`warning`）。
+- 为了让这种时候少丢东西，`batolin hub backup <文件>` 把中枢的状态导出成一个文件（含密码哈希和中继队列，只有属主能读），`batolin hub restore <文件>` 在别的设备上恢复，恢复出来的中枢沿用原来的证书和私钥，设备不用重新配对。备份文件里有全部的消息正文和证书私钥，保管它就是保管整个网络。
+
+**和公网部署的关系**
+
+- 同一套规则和协议。一个网络从局域网换到公网（或反过来）不是无缝的：设备要在新的部署里重新登记，line 和规则可以照搬原文，但 `grants`、`open` 里的 `lan:<名字>` 要换成公网的账号标识。`batolin hub export-rules` 导出全部 line 的规则原文，供人手工改了再在新部署里建。
+- 局域网中枢没有入站通道和托管连接器（5.7）以外的差别；入站通道照 5.7，地址是中枢的局域网地址。
 
 ---
 
@@ -1990,6 +2064,8 @@ flowchart LR
 
 | 情况 | 能做到什么 | 什么能限制它 |
 |---|---|---|
+| 局域网里的陌生设备（咖啡馆 Wi-Fi、同网段的别人），面对局域网中枢 | 看得到有个中枢在（mDNS 广播），能发起加入；没有管理员批准、没有配对码就进不来；冒充不了中枢，读不了消息 | 加入时的核对码或配对码里的指纹前缀（核对靠人，护栏），之后钉住证书（边界）；确认要账号密码（对别的设备是边界，5.11） |
+| 局域网中枢那台机器，或者它上面同一个操作系统用户之下的会话 | 能读经它转发的消息正文、全部规则和名字，能改它的存储（包括批准、改规则） | 全体成员要信任中枢那台机器；建议中枢机器不跑会话，或者用单独的操作系统用户跑中枢；不是边界（前提 1，5.11） |
 | 一条内容被攻击者控制的外部事件 | 进入订阅了那个 Thread 的会话的上下文；那个会话如果照做，就成了下一行 | 连接器的作者规则；默认不唤醒、不走 Claude Code 的 socket；随机标记的分隔行，以及对 `external` 正文的处理（4.6）。**会话读了之后照不照做，取决于宿主和模型** |
 | 被注入的会话 | 前提 1 里列的全部：改本机配置和规则（包括启动方式、模板、上限、给自己管理权限）、读走并取走本设备任何席位的消息、冒用本设备任何席位和来源发消息、把席位换给别的会话；绕开 batolin，用宿主自己的跨会话消息直接发给本机的别的会话，不受规则、用量上限和运行记录约束（4.11）；联网后还能把设备的私钥和令牌拷走，注入结束后对方仍能冒充这台设备 | 宿主的权限设置和沙箱（前提 2）。用量上限只在它没有去改配置时有效。发生过注入就当设备密钥已经泄露：吊销，重新登记 |
 | 被注入的管理席位 | 同上一行；不改配置时，在模板的上限内生成会话并给它们发消息 | 同上。固定的首轮文案限制的是「没有去改配置的」情形 |
