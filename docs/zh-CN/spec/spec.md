@@ -646,7 +646,7 @@ flowchart LR
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；连局域网中枢（5.11）时走带承诺的核对码，带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>` |
-| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
+| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
@@ -1325,7 +1325,13 @@ flowchart LR
 - 依赖宿主的几项要等适配器接入时才能校验：`kind` 有没有对应的适配器；`adapters.<宿主>.env` 是否只用了适配器 `account_env` 里的变量；`permission_mode` 是否在适配器声明的 `permission_modes` 里；`env`、`env_pass` 有没有碰适配器 `session_only_env` 里的变量（碰了，实例里命令行带出的会话提示就是伪造的；带进子会话标记，实例还会从宿主的会话列表里消失，4.11）。拼实例的环境时，这些变量一律不取。不合格的，这种宿主的声明和设置不采用（它的席位标为 `failed` 并写明原因），别的宿主自己的声明和设置不受连累，名字照旧保留为事先声明的。会话变量按本机进程记下的全部来查（4.11），所以一个宿主的适配器声明过的会话变量，另一个宿主的席位在 `env`、`env_pass` 里写了同样算错。
 - Claude Code 实测过 `priority: later` 的宿主版本表（4.11）不在这里：适配器自带一份，`batolin doctor --probe` 实测通过的版本记在数据目录里另一个由 batolin 自己写的文件中（`claude-code-later.json`，4.11），人不需要编辑它。
 
-**确认密钥**：`<数据目录>/confirm-key.json`，只在局域网中枢上有（5.11「人在场」）：`{"version": 1, "public_jwk": …, "kdf": {"name": "scrypt", "N": …, "r": …, "p": …, "salt": …}, "nonce": …, "ciphertext": …}`。`public_jwk` 是确认公钥（JWK，P-256）；私钥的 JWK 经口令派生的密钥用 AES-256-GCM 加密成 `ciphertext`，`salt`、`nonce` 是 base64url。只有属主能读写，按 4.2 打开，写到临时文件再改名。读它、问口令、解开私钥、签名的是命令行和 `batolin ui` 的进程，本机进程不读它。数据目录里的文件会话也能改，护栏（8.1 前提 1）：会话换不了中枢登记的公钥，但能把这个文件删掉或换掉，让这台设备确认不了。
+**确认密钥**：`<数据目录>/confirm-key.json`，只在局域网中枢上有（5.11「人在场」）：`{"version": 1, "public_jwk": …, "kdf": {"name": "scrypt", "N": …, "r": …, "p": …, "salt": …}, "nonce": …, "ciphertext": …}`。`public_jwk` 是确认公钥（JWK，P-256）；私钥的 JWK 经口令派生的密钥用 AES-256-GCM 加密成 `ciphertext`。换一个实现也要能读，所以细节写死：
+  - 口令先做 Unicode NFC 规范化，再按 UTF-8 编码交给 scrypt；长度按码点数算，至少 12、至多 1024。
+  - `kdf.name` 只能是 `scrypt`。`N` 是 2 的幂，在 2^14 到 2^18 之间（写入时用 2^17）；`r` 在 1 到 16 之间（写入时用 8）；`p` 在 1 到 4 之间（写入时用 1）；派生 32 字节的密钥。读到界外的参数，在算 scrypt 之前就拒绝：否则一个被改过的文件能让命令行算到内存耗尽。
+  - `salt` 16 字节、`nonce` 12 字节，`ciphertext` 是密文后接 16 字节的认证标签，三者都是无填充的 base64url。
+  - 附加认证数据（AAD）是 `{version, public_jwk, kdf}` 按 RFC 8785（JCS）规范化后的字节：单独换掉 `public_jwk`、改小 `kdf` 的参数，都会解密失败。
+  - 解开之后，由私钥算出公钥，核对它等于 `public_jwk`，不等就当作文件坏了。
+  - 口令怎么给：在交互终端里问（设口令时问两次、核对一致）；不在交互终端里时，只从 `--passphrase-file <文件>` 读，文件只有属主能读写、按 4.2 打开，去掉末尾的一个换行。不接受命令行参数和环境变量（会留在 shell 的历史和进程列表里），也不接受标准输入（管道里的口令可能被别的进程看到或误用）。`hub start`、`device join`、`device passphrase`、`device confirm-key reset`、`confirm`、`device approve` 都照这一条。只有属主能读写，按 4.2 打开，写到临时文件再改名。读它、问口令、解开私钥、签名的是命令行和 `batolin ui` 的进程，本机进程不读它。数据目录里的文件会话也能改，护栏（8.1 前提 1）：会话换不了中枢登记的公钥，但能把这个文件删掉或换掉，让这台设备确认不了。
 
 **云端登记**：`<数据目录>/cloud.json`，记这台设备登记到了哪个云端：`{"version": 1, "origin": …, "device_id": …, "device_name": …, "mode": …, "fingerprint": …}`；`mode` 是 `cloud`（公网）或 `lan`（局域网中枢，5.11），不写时是 `cloud`；`fingerprint`、`certificate`、`network_id`、`epoch` 只在 `lan` 时有：钉住的中枢证书指纹（证书 DER 的 SHA-256，写成无填充的 base64url，43 个字符，同 5.10 设备标识的写法）、这张证书本身（DER 的 base64url，无填充，同 `hub.moved` 里的写法），网络标识、纪元号，移交和恢复时经签名换成新的（5.11）。设备连中枢分两种情形：
   - 已经钉住的连接：把 `certificate` 作为唯一可信的根交给 TLS（中枢的证书是自签的，`CA:FALSE` 的自签叶子证书可以直接当信任锚），再核对出示的证书 DER 的 SHA-256 等于 `fingerprint`，不核对主机名。不能只靠「握手之后核对指纹」的回调：TLS 先校验证书链，链没过时回调不会被调用。
@@ -1929,7 +1935,7 @@ sequenceDiagram
 
 **人在场：确认密钥**
 
-- 公网部署用通行密钥证明「人在场」（5.1）。局域网里没有域名，用不了通行密钥，换成每台设备上的一把**确认密钥**：一对 P-256 密钥，私钥用这台设备上的人自己设的**口令**加密后存在数据目录里（口令经 scrypt 派生密钥，参数初值 N=2^17、r=8、p=1，再用 AES-256-GCM 加密；口令至少 12 个字符，初值，护栏）。公钥登记在中枢上，归这台设备所属的账号。
+- 公网部署用通行密钥证明「人在场」（5.1）。局域网里没有域名，用不了通行密钥，换成每台设备上的一把**确认密钥**：一对 P-256 密钥，私钥用这台设备上的人自己设的**口令**加密后存在数据目录里（口令经 scrypt 派生密钥，再用 AES-256-GCM 加密；口令至少 12 个字符，护栏；文件格式和参数见 4.15 `confirm-key.json`）。公钥登记在中枢上，归这台设备所属的账号。
 - 确认密钥在设备加入**之前**生成：设备在发起设备码流程（或者用配对码交出密钥）之前，先让人设口令、生成确认密钥，它的公钥随加入请求一起交给中枢，写进 `device.approve` 的参数，也算进核对码（下面）。批准的那一刻，中枢登记的就是人比对过的那一把，没有「批准之后再补登记」的空档。网络里第一台设备（中枢那台）在 `hub start` 时同样先生成再登记。
 - 一台设备至多一把确认密钥，登记之后只有重设（下面「忘了口令」）能换；设备的令牌、设备私钥都换不了它。拷走了设备私钥的人能以这台设备的身份收发，但不能给它登记一把自己的确认密钥。
 - 确认一份提案：能确认它的那个人，在他自己的一台设备上执行 `batolin confirm <proposal_id>`（或在 `batolin ui` 里），设备从中枢取回提案对象，照 5.10「确认页」的内容显示；人输入这台设备上的口令，设备在本地解开确认私钥（命令行或 `batolin ui` 的进程自己读口令、解开私钥、签名，本机进程不经手口令和私钥，签好的 `r‖s` 经 4.14 `cloud.control` 交给中枢），对 `SHA-256("batolin-lan-confirm-v1" ‖ 0x00 ‖ network_id ‖ 提案内容的 SHA-256 ‖ 随机数)` 签名（提案内容的 SHA-256 由设备自己对取回的内容按 JCS 算，下面 `proposal.show`）（随机数由中枢给，和这份提案、这条设备连接绑定，只能用一次；不像 5.10 那样绑定网页会话），交给中枢。口令和私钥都不离开这台设备，中枢只存公钥，被攻破的中枢、备份、中间人都拿不到任何人的口令。
