@@ -21,6 +21,7 @@ import { lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { type Check, checkText, countLevels } from "../../checks.ts";
 import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../../hook-entry.ts";
@@ -530,19 +531,21 @@ export function startCommand(deps: StartDeps = {}): Command {
 
 export const start: Command = startCommand();
 
-/** doctor's errors and warnings, as lines. */
-function doctorFindings(result: unknown): string[] {
+/**
+ * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
+ * for batolin doctor).
+ */
+export function doctorFindings(result: unknown): string[] {
   if (result === null || typeof result !== "object") return [];
-  const r = result as {
-    rules?: { problems?: { severity: string; file: string; message: string }[] };
-    warnings?: { message: string }[];
-    cloud?: { severity: string; message: string }[];
-    builtin_adapters?: { severity: string; message: string }[];
-  };
-  return [
-    ...(r.rules?.problems ?? []).map((p) => `${p.severity}: ${p.file}: ${p.message}`),
-    ...(r.cloud ?? []).map((f) => `${f.severity}: ${f.message}`),
-    ...(r.builtin_adapters ?? []).map((f) => `${f.severity}: ${f.message}`),
-    ...(r.warnings ?? []).map((w) => `warning: ${w.message}`),
-  ];
+  const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
+    (c) => c !== null && typeof c === "object",
+  );
+  const shown = checks.filter((c) => c.level === "error" || c.level === "warning").map(checkText);
+  const info = countLevels(checks).info;
+  if (info > 0) {
+    shown.push(
+      `${info} more note${info === 1 ? "" : "s"}: batolin doctor shows ${info === 1 ? "it" : "them"}`,
+    );
+  }
+  return shown;
 }
