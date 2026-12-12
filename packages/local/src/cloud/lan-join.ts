@@ -33,6 +33,15 @@ import { dial } from "./websocket.ts";
 
 /** The polling interval when the hub names none (RFC 8628: 5 s). */
 const DEFAULT_INTERVAL_S = 5;
+/**
+ * The bounds taken from a hub, which is not trusted yet: the polling interval (slow_down's too)
+ * within 1 to 60 s, the device code's life at most 15 minutes. Without them a hub in the middle
+ * could have the device wait forever, or (an interval past setTimeout's range) poll in a loop.
+ */
+export const MAX_INTERVAL_S = 60;
+export const MAX_EXPIRES_S = 900;
+/** A user code as a hub shows it (5.10: eight consonants, two groups of four). */
+const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 /** How long withdrawing waits for the hub (its answer, or the connection's end). */
 export const WITHDRAW_MS = 15_000;
 
@@ -100,7 +109,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   const sleep = o.sleep ?? abortableSleep;
   const key = deviceKey(o.home);
   const observing = observingFetch();
-  const client = new TokenClient({ key, address, fetch: observing.fetch, now });
+  const client = new TokenClient({ key, address, fetch: observing.fetch, now, signal: o.signal });
   const post = (path: string, form: Record<string, string>) =>
     client.post(`${address.origin}${path}`, form);
 
@@ -133,6 +142,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   if (
     typeof code !== "string" ||
     typeof userCode !== "string" ||
+    !USER_CODE.test(userCode) ||
     typeof given !== "string" ||
     typeof expiresIn !== "number" ||
     !Number.isSafeInteger(expiresIn) ||
@@ -162,18 +172,18 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   }
   let interval =
     typeof b["interval"] === "number" && Number.isSafeInteger(b["interval"]) && b["interval"] > 0
-      ? b["interval"]
+      ? Math.min(b["interval"], MAX_INTERVAL_S)
       : DEFAULT_INTERVAL_S;
   o.onPending({
     user_code: userCode,
     verification_uri: null,
     verification_uri_complete: null,
     check_code: checkCode,
-    expires_in: expiresIn,
+    expires_in: Math.min(expiresIn, MAX_EXPIRES_S),
   });
 
   // Polled until approved, refused or expired.
-  const deadline = now() + expiresIn * 1000;
+  const deadline = now() + Math.min(expiresIn, MAX_EXPIRES_S) * 1000;
   let body: Record<string, unknown>;
   let sent: number;
   for (;;) {
@@ -197,7 +207,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     }
     if (reply.kind === "error" && reply.error === "authorization_pending") continue;
     if (reply.kind === "error" && reply.error === "slow_down") {
-      interval += 5;
+      interval = Math.min(interval + 5, MAX_INTERVAL_S);
       continue;
     }
     throw refusal(reply, "the device was not approved");

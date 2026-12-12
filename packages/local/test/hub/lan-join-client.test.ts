@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import type { KeyObject } from "node:crypto";
+import { createHash, type KeyObject } from "node:crypto";
 import { createServer as httpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { describe, it, type TestContext } from "node:test";
+import { cloudAddress } from "../../src/cloud/address.ts";
 import { readCloudFile } from "../../src/cloud/cloud-file.ts";
-import { joinLan, type LanJoinError } from "../../src/cloud/lan-join.ts";
+import { joinLan, type LanJoinError, withdrawDevice } from "../../src/cloud/lan-join.ts";
 import { createConfirmKey, signConfirmation } from "../../src/confirm-key.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
 import { fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
@@ -120,6 +122,9 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
   // saying no; the question interrupted) writes cloud.json or stays valid on the hub.
   for (const [what, o] of [
     ["--account another", { account: "lan:maria" }],
+    // Exactly the same text: not by case, not with spaces.
+    ["--account in another case", { account: "lan:Julian" }],
+    ["--account with spaces", { account: " lan:julian " }],
     ["not recognized", { recognize: async () => false }],
     [
       "interrupted while asked",
@@ -165,13 +170,21 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
  */
 async function fakeHub(
   t: TestContext,
-  o: { checkCode?: string; token?: (real: Record<string, unknown>) => Record<string, unknown> },
+  o: {
+    checkCode?: string;
+    token?: (real: Record<string, unknown>) => Record<string, unknown>;
+    /** Changes the reveal's reply (its interval, its life, its user code). */
+    reveal?: (real: Record<string, unknown>) => Record<string, unknown>;
+    /** Every poll answered with this OAuth error (authorization_pending, slow_down). */
+    pollError?: string;
+  },
 ) {
   const cert = makeCertificate("fake-hub");
   const fingerprint = fingerprintOf(cert.der);
   const nH = Buffer.alloc(32, 7).toString("base64url");
   let joining: { device: string; confirm: string } | null = null;
   const seen: string[] = [];
+  const forms: Record<string, URLSearchParams> = {};
   const server = httpsServer({ cert: pemOf(cert.der), key: cert.keyPem }, (req, res) => {
     let body = "";
     req.on("data", (c) => {
@@ -180,6 +193,7 @@ async function fakeHub(
     req.on("end", () => {
       const form = new URLSearchParams(body);
       seen.push(req.url ?? "");
+      forms[req.url ?? ""] = form;
       res.setHeader("content-type", "application/json");
       if (req.url === "/lan/join/commit") {
         const jwk = JSON.parse(form.get("device_jwk") ?? "{}");
@@ -199,15 +213,17 @@ async function fakeHub(
             nD: form.get("n_d") ?? "",
             nH,
           });
-        res.end(
-          JSON.stringify({
-            device_code: "dc",
-            user_code: "BCDF-GHJK",
-            check_code: code,
-            interval: 1,
-            expires_in: 300,
-          }),
-        );
+        const real = {
+          device_code: "dc",
+          user_code: "BCDF-GHJK",
+          check_code: code,
+          interval: 1,
+          expires_in: 300,
+        };
+        res.end(JSON.stringify(o.reveal ? o.reveal(real) : real));
+      } else if (req.url === "/oauth/token" && o.pollError !== undefined) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: o.pollError }));
       } else if (req.url === "/oauth/token") {
         const real = {
           access_token: "t",
@@ -233,7 +249,13 @@ async function fakeHub(
     server.closeAllConnections();
     server.close();
   });
-  return { origin: `https://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
+  return {
+    origin: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    seen,
+    forms,
+    fingerprint,
+    der: cert.der,
+  };
 }
 
 describe("joining a LAN hub that is not what it says (5.11)", () => {
@@ -272,4 +294,111 @@ describe("joining a LAN hub that is not what it says (5.11)", () => {
       assert.equal(readCloudFile(d.sb.home).kind, "absent");
     });
   }
+});
+
+describe("what a hub not trusted yet may ask of a joining device (5.11)", () => {
+  // Fails if the commit carries n_d (the hub would see it before giving n_h).
+  it("the commit carries the hash only, the reveal n_d", async (t) => {
+    const hub = await fakeHub(t, { checkCode: "00000-00000" });
+    const d = device(t, hub.origin);
+    await joinLan(d.options()).catch(() => {});
+    const commit = hub.forms["/lan/join/commit"] as URLSearchParams;
+    assert.deepEqual([...commit.keys()].sort(), [
+      "commit",
+      "confirm_jwk",
+      "device_jwk",
+      "device_name",
+      "rejoin",
+    ]);
+    const reveal = hub.forms["/lan/join/reveal"] as URLSearchParams;
+    const nD = Buffer.from(reveal.get("n_d") ?? "", "base64url");
+    assert.equal(
+      createHash("sha256").update(nD).digest("base64url"),
+      commit.get("commit"),
+      "the commit is SHA-256(n_d)",
+    );
+  });
+
+  // Fails if a hub's interval, slow_down or device code life is taken past its bounds (a device
+  // made to wait forever, or to poll in a loop).
+  it("interval and slow_down at most 60 s, a device code at most 15 minutes", async (t) => {
+    for (const [what, o] of [
+      [
+        "a huge interval",
+        {
+          reveal: (r: Record<string, unknown>) => ({ ...r, interval: 1e15, expires_in: 1e9 }),
+          pollError: "authorization_pending",
+        },
+      ],
+      [
+        "slow_down without end",
+        {
+          reveal: (r: Record<string, unknown>) => ({ ...r, expires_in: 1e9 }),
+          pollError: "slow_down",
+        },
+      ],
+    ] as const) {
+      const hub = await fakeHub(t, o);
+      const c = clock();
+      const waits: number[] = [];
+      // Bounded, a device code lasts at most 15 minutes of 60 s polls: 16 waits. Past 30, the
+      // test stops it (so an unbounded one fails here, not at the test's timeout).
+      const stop = new AbortController();
+      const d = device(t, hub.origin, {
+        now: c.now,
+        sleep: (ms, signal) => {
+          waits.push(ms);
+          if (waits.length > 30) stop.abort();
+          return c.sleep(ms, signal);
+        },
+      });
+      const e = await joinLan(d.options({ signal: stop.signal })).catch((x: LanJoinError) => x);
+      assert.ok(waits.length <= 30, `${what}: still polling after ${waits.length} waits`);
+      assert.equal((e as LanJoinError).code, "expired_token", what);
+      assert.ok(
+        waits.length > 0 && waits.every((w) => w >= 1000 && w <= 60_000),
+        `${what}: ${waits}`,
+      );
+      const total = waits.reduce((a, b) => a + b, 0);
+      assert.ok(total <= 900_000 + 60_000, `${what}: waited ${total} ms in all`);
+    }
+  });
+
+  // Fails if a user code not of 5.10's form is shown to the person.
+  it("a user code not of the form: given up before it is shown", async (t) => {
+    const hub = await fakeHub(t, {
+      reveal: (r) => ({ ...r, user_code: "\u001b[2Jbatolin device approve EVIL" }),
+    });
+    const d = device(t, hub.origin);
+    let shown = false;
+    await assert.rejects(joinLan(d.options({ onPending: () => (shown = true) })));
+    assert.equal(shown, false);
+  });
+
+  // Fails if the withdrawal's connection is not held to the certificate the join saw.
+  it("withdrawing: another certificate gets nothing", async (t) => {
+    const other = makeCertificate("other-hub");
+    let bytes = 0;
+    const server = httpsServer({ cert: pemOf(other.der), key: other.keyPem }, () => {});
+    server.on("secureConnection", (sock) => sock.on("data", (b: Buffer) => (bytes += b.length)));
+    // Refused at once, so a withdrawal that got this far fails quickly (and is counted).
+    server.on("upgrade", (_req, sock) =>
+      sock.end("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const seenCert = makeCertificate("seen-hub");
+    const sb = new Sandbox(t);
+    const ok = await withdrawDevice(
+      cloudAddress(`https://127.0.0.1:${(server.address() as AddressInfo).port}`),
+      deviceKey(sb.home),
+      "a-token",
+      { certificate: seenCert.der.toString("base64url"), fingerprint: fingerprintOf(seenCert.der) },
+    );
+    assert.equal(ok, false);
+    assert.equal(bytes, 0, "no token, no proof reached it");
+  });
 });
