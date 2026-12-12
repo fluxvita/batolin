@@ -37,13 +37,12 @@ import {
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
-import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { sessionVarsInEnv } from "../session-env.ts";
+import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 
 /** Whose hooks these commands work on: this command's data directory. */
 export function hookOwner(ctx: CommandContext): HookOwner {
@@ -389,32 +388,6 @@ function writeDir(plan: DirPlan): void {
   }
 }
 
-/**
- * The local process if it is running (never started here), after checking the caller is an
- * operator; null when it is not running, after checking by this command's environment that the
- * caller is not a session (4.13). Throws not_allowed for a session.
- */
-async function operatorOnly(ctx: CommandContext, name: string): Promise<Client | null> {
-  let client: Client | null = null;
-  try {
-    client = await ctx.connect({ autospawn: false });
-  } catch (e) {
-    if (!(e instanceof LocalUnavailable)) throw e;
-  }
-  const vars = sessionVarsInEnv(ctx.env);
-  const session = client !== null ? client.caller.kind !== "operator" : vars.length > 0;
-  if (session) {
-    throw new RequestError({
-      code: "not_allowed",
-      message:
-        client !== null
-          ? `${name} is for operators, not sessions`
-          : `${name} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
-    });
-  }
-  return client;
-}
-
 /** The default directories of `hook uninstall`: config.json read directly (4.13 step 1). */
 export function uninstallDirs(
   ctx: CommandContext,
@@ -426,6 +399,15 @@ export function uninstallDirs(
   return { dirs: distinct(dirs.filter((d): d is string => d !== null)), note: null };
 }
 
+/**
+ * The command a setup record names: the one run, or the one that ran this as its step (start,
+ * account add, account rm pass `setup-command`, which is no option of these commands).
+ */
+export function setupCommandOf(values: Record<string, unknown>, own: string): string {
+  const c = values["setup-command"];
+  return typeof c === "string" ? c : own;
+}
+
 /** `hook install` and `hook uninstall`: the same steps, the opposite change (4.13). */
 async function runHooks(
   ctx: CommandContext,
@@ -433,7 +415,14 @@ async function runHooks(
   values: Record<string, unknown>,
 ): Promise<number> {
   const name = `hook ${mode}`;
-  const client = await operatorOnly(ctx, name);
+  // Sessions too (4.13 "接入命令"): as if not in a terminal, so --yes; the local process
+  // started, since every change is recorded first; nothing is done when it cannot be reached.
+  // Told before anything is started when this environment is a session's.
+  const needsYes = () => new UsageError(`${name} needs --yes when a session runs it`);
+  if (isSession(ctx, null) && values["yes"] !== true) throw needsYes();
+  const { client, session } = await setupConnection(ctx);
+  if (session && values["yes"] !== true) throw needsYes();
+  const recorder = new SetupRecorder(ctx, client, session, setupCommandOf(values, name));
   const own = hookOwner(ctx);
   if (mode === "install") {
     const note = entryNote(own.home);
@@ -445,6 +434,9 @@ async function runHooks(
   let dirs: string[];
   if (given.length > 0) {
     dirs = distinct(given.map((d) => resolve(d)));
+    // A session installing into directories it names: account directories only, never in a
+    // git working tree (4.13); taking out is not checked (the directory may be gone).
+    if (session && mode === "install") for (const d of dirs) refuseSessionDir(d, name);
   } else {
     let found: { dirs: string[]; note: string | null };
     if (mode === "install") {
@@ -511,7 +503,14 @@ async function runHooks(
       }
     }
   }
-  for (const p of plans) if (p.write !== null) writeDir(p);
+  for (const p of plans) {
+    if (p.write === null) continue;
+    // Recorded first; a session's change that cannot be recorded is not made (4.13).
+    await recorder.before([p.out.settings]);
+    writeDir(p);
+    if (p.out.result === "failed") await recorder.failed([p.out.settings], p.out.message);
+    else recorder.changed(p.out.settings);
+  }
 
   const results = plans.map((p) => p.out);
   ctx.emit(results, () =>

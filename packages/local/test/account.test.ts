@@ -206,8 +206,7 @@ describe("batolin account: what goes wrong", () => {
 
   // Fails if add writes anything for a directory that is not there (or is not a usage error),
   // rm of one not there does not take it out of scan with exit 0, a hook that cannot be
-  // installed or removed is not said with what to do next, or a session is not refused from its
-  // own environment.
+  // installed or removed is not said with what to do next, or a session may not list them.
   it("a directory not there; a hook that fails; a session", async (t) => {
     const s = await serve(t, { version: 1 });
     const e = { BATOLIN_HOME: s.sb.home, HOME: s.accounts, PATH: "/usr/bin:/bin" };
@@ -239,12 +238,9 @@ describe("batolin account: what goes wrong", () => {
     assert.equal(rm.code, EXIT.ok, rm.stderr);
     assert.equal(fileOf(s.sb.home).adapters["claude-code"].scan, undefined);
 
+    // A setup command (4.13 "接入命令"): a session may list the accounts.
     const session = await cli(["account", "ls"], { ...e, CLAUDE_CODE_SESSION_ID: "x" });
-    assert.equal(session.code, EXIT.error);
-    assert.match(
-      session.stderr,
-      /not_allowed: account ls is for operators: .*CLAUDE_CODE_SESSION_ID/,
-    );
+    assert.equal(session.code, EXIT.ok, session.stderr);
   });
 });
 

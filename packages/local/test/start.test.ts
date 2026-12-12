@@ -144,15 +144,22 @@ describe("batolin start", () => {
     assert.deepEqual(config.adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: s.elsewhere }]);
   });
 
-  // Fails if, not in a terminal and without --yes, it is not a usage error, or a session may
-  // run it, or it does not take the disabled mark away.
-  it("refused: no terminal without --yes, a session; the disabled mark taken away", async (t) => {
+  // Fails if, not in a terminal and without --yes, it is not a usage error; a session may run
+  // it without --yes, or while batolin is disabled (the mark must stay: a message could
+  // otherwise undo the person's uninstall); or an operator's does not take the mark away.
+  it("--yes; a session not while disabled; the disabled mark taken away", async (t) => {
     const s = await serve(t);
     assert.equal((await cli(["start"], s.env)).code, EXIT.usage);
-    const session = await cli(["start", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
-    assert.equal(session.code, EXIT.error);
-    assert.match(session.stderr, /for operators, not sessions .*CLAUDE_CODE_SESSION_ID/);
+    const bySession = await cli(["start"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(bySession.code, EXIT.usage, "a session: --yes, also in a terminal");
+    const reg = await cli(["seat", "register", "dev", "--json"], s.env);
+    const seat = { ...s.env, BATOLIN_CREDENTIAL: JSON.parse(reg.stdout).credential as string };
     writeFileSync(join(s.sb.home, "disabled"), "");
+    // With the local process running, the connection decides who the caller is.
+    const refused = await cli(["start", "--yes"], seat);
+    assert.equal(refused.code, EXIT.error, refused.stderr);
+    assert.match(refused.stderr, /not_allowed: batolin was disabled on purpose/);
+    assert.equal(existsSync(join(s.sb.home, "disabled")), true, "the mark stays");
     const r = await cli(["start", "--yes", "--line", "proj"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     assert.equal(existsSync(join(s.sb.home, "disabled")), false);

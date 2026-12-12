@@ -15,6 +15,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -85,7 +86,7 @@ async function serve(t: TestContext, config?: (home: string) => Record<string, u
     PATH: `${join(home, ".local", "bin")}:/usr/bin:/bin`,
   };
   const wanted = entryHookSettings(sb.home);
-  return { sb, home, dir, bin, file: join(dir, "settings.json"), env, wanted };
+  return { sb, local, home, dir, bin, file: join(dir, "settings.json"), env, wanted };
 }
 
 const backups = (dir: string) =>
@@ -319,16 +320,24 @@ describe("batolin hook install", () => {
     assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
   });
 
-  // Fails if a session (a caller other than an operator) can install, or anything is written
-  // when it tries.
-  it("a session: not_allowed, nothing written", async (t) => {
+  // Fails if a session (4.13 "接入命令") may install without --yes (even in a terminal), or its
+  // change is not recorded before it is made, naming the caller as the connection is.
+  it("a session: with --yes only; recorded first, by the connection's caller", async (t) => {
     const s = await serve(t);
     const reg = await run(["seat", "register", "dev", "--json"], s.env);
     const credential = JSON.parse(reg.stdout).credential as string;
-    const r = await run(["hook", "install", "--yes"], { ...s.env, BATOLIN_CREDENTIAL: credential });
-    assert.equal(r.code, EXIT.error);
-    assert.match(r.stderr, /not_allowed/);
+    const env = { ...s.env, BATOLIN_CREDENTIAL: credential };
+    const asked = await run(["hook", "install"], env, { tty: true, text: "y\n" });
+    assert.equal(asked.code, EXIT.usage, asked.stderr);
     assert.equal(existsSync(s.file), false);
+    const r = await run(["hook", "install", "--yes"], env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.ok(existsSync(s.file));
+    const records = s.local.store?.events().filter((e) => e.type === "setup") ?? [];
+    assert.deepEqual(
+      records.map((e) => [e.caller, e.command, e.files, e.outcome]),
+      [[{ seat: "dev", line: "default" }, "hook install", [s.file], "intended"]],
+    );
   });
 
   // Fails if CLAUDE_CONFIG_DIR in the command's environment is not among the directories, or
@@ -598,24 +607,23 @@ function idle(t: TestContext, config?: (home: string) => Record<string, unknown>
   return { sb, home, dir, file: join(dir, "settings.json"), env };
 }
 
-describe("without a local process: hook install and uninstall do not start one", () => {
-  // Fails if hook install starts the local process (the data directory gets its socket), or with
-  // none running does not judge the caller by the session variables in its environment (a
-  // session: not_allowed, with how to get round it), or does not fall back to the command's own
-  // directory with a warning that the local process is not running.
+describe("without a local process: an operator's hook install and uninstall start none", () => {
+  // Fails if an operator's hook install starts the local process (the data directory gets its
+  // socket), or with none running does not judge the caller by the session variables in its
+  // environment (a session's changes are recorded, so it needs the local process: one that cannot
+  // be started, here disabled, leaves nothing written), or does not fall back to the command's
+  // own directory with a warning that the local process is not running.
   it("install: the caller by its environment; only its own directory", async (t) => {
     const s = idle(t, (home) => configWith({ scan: [{ CLAUDE_CONFIG_DIR: join(home, "w") }] }));
     mkdirSync(join(s.home, "w"));
+    writeFileSync(join(s.sb.home, "disabled"), "", { mode: 0o600 });
     const session = await run(["hook", "install", "--yes"], {
       ...s.env,
       CLAUDE_CODE_SESSION_ID: "a-session",
     });
-    assert.equal(session.code, EXIT.error);
-    assert.match(
-      session.stderr,
-      /not_allowed: hook install is for operators.*CLAUDE_CODE_SESSION_ID.*clear them/s,
-    );
+    assert.equal(session.code, EXIT.unreachable, session.stderr);
     assert.equal(existsSync(s.file), false);
+    unlinkSync(join(s.sb.home, "disabled"));
     const r = await run(["hook", "install", "--yes", "--json"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.match(r.stderr, /the local process is not running.*only this command's own/s);

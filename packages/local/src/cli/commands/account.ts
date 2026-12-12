@@ -7,10 +7,12 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Client, RequestError } from "../../client.ts";
+import { resolveHome } from "../../home.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
+import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
@@ -147,7 +149,8 @@ export const accountLs: Command = {
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const { host } = hostOf(values);
-    const client = await operator(ctx, "account ls");
+    // A setup command (4.13 "接入命令"): sessions too.
+    const client = await ctx.connect();
     const accounts = await accountRows(ctx, client, host);
     ctx.emit(accounts, () =>
       table(
@@ -174,12 +177,28 @@ export const accountAdd: Command = {
         `this directory does not exist: ${dir}: open Claude Code once with this account first`,
       );
     }
-    const client = await operator(ctx, "account add");
-    const r = (await client.request(
-      "account.add",
-      { host, env: { [variable]: dir } },
-      { signal: ctx.signal },
-    )) as { changed: boolean; backup: string | null };
+    // Sessions too (4.13 "接入命令"): as if not in a terminal, an account directory outside any
+    // git working tree only, the change recorded before it is made.
+    const client = await ctx.connect();
+    const session = isSession(ctx, client);
+    if (session && values["yes"] !== true) {
+      throw new UsageError("account add needs --yes when a session runs it");
+    }
+    if (session) refuseSessionDir(dir, "account add");
+    const recorder = new SetupRecorder(ctx, client, session, "account add");
+    const config = join(resolveHome(ctx.env), "config.json");
+    await recorder.before([config], [{ host, config_dir: dir, action: "add" }]);
+    let r: { changed: boolean; backup: string | null };
+    try {
+      r = (await client.request(
+        "account.add",
+        { host, env: { [variable]: dir } },
+        { signal: ctx.signal },
+      )) as typeof r;
+    } catch (e) {
+      await recorder.failed([config], "config.json was not changed");
+      throw e;
+    }
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
@@ -189,7 +208,11 @@ export const accountAdd: Command = {
     }
     // The other half of taking it in: its hook (as hook install --config-dir).
     const hook = await hookInstall.run(ctx, {
-      values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
+      values: {
+        "config-dir": [dir],
+        "setup-command": "account add",
+        ...(values["yes"] === true ? { yes: true } : {}),
+      },
       positionals: [],
     });
     if (hook !== EXIT.ok) {
@@ -210,12 +233,27 @@ export const accountRm: Command = {
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);
-    const client = await operator(ctx, "account rm");
-    const r = (await client.request(
-      "account.remove",
-      { host, env: { [variable]: dir } },
-      { signal: ctx.signal },
-    )) as { changed: boolean; backup: string | null };
+    // Sessions too (4.13 "接入命令"): as if not in a terminal; taking out is not checked for the
+    // directory (it may be gone); the change recorded before it is made.
+    const client = await ctx.connect();
+    const session = isSession(ctx, client);
+    if (session && values["yes"] !== true) {
+      throw new UsageError("account rm needs --yes when a session runs it");
+    }
+    const recorder = new SetupRecorder(ctx, client, session, "account rm");
+    const config = join(resolveHome(ctx.env), "config.json");
+    await recorder.before([config], [{ host, config_dir: dir, action: "remove" }]);
+    let r: { changed: boolean; backup: string | null };
+    try {
+      r = (await client.request(
+        "account.remove",
+        { host, env: { [variable]: dir } },
+        { signal: ctx.signal },
+      )) as typeof r;
+    } catch (e) {
+      await recorder.failed([config], "config.json was not changed");
+      throw e;
+    }
     if (!ctx.json) {
       ctx.stdout.write(
         r.changed
@@ -227,7 +265,11 @@ export const accountRm: Command = {
     // A directory that is not there has no hook to take out.
     if (!isDirectory(dir)) return EXIT.ok;
     const hook = await hookUninstall.run(ctx, {
-      values: { "config-dir": [dir], ...(values["yes"] === true ? { yes: true } : {}) },
+      values: {
+        "config-dir": [dir],
+        "setup-command": "account rm",
+        ...(values["yes"] === true ? { yes: true } : {}),
+      },
       positionals: [],
     });
     if (hook !== EXIT.ok) {
