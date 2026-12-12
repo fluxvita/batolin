@@ -114,3 +114,22 @@ export async function waitForProposal(
 export function printable(text: unknown): boolean {
   return typeof text === "string" && text !== "" && !/[\s\p{Cc}\p{Cf}]/u.test(text);
 }
+
+/** A submitted proposal: its confirmation page, or null on a LAN hub (5.11: no web pages). */
+export interface Submitted {
+  proposal_id: string;
+  confirm_url: string | null;
+}
+
+/** Whether a submitted proposal's id and page can go to a terminal as they are. */
+export function showable(s: Submitted): boolean {
+  return printable(s.proposal_id) && (s.confirm_url === null || printable(s.confirm_url));
+}
+
+/**
+ * Where the person confirms it: its page; on a LAN hub, `batolin confirm <id>` on one of their
+ * devices (5.11).
+ */
+export function confirmWhere(s: Submitted): string {
+  return s.confirm_url ?? `batolin confirm ${s.proposal_id} (on one of your devices)`;
+}

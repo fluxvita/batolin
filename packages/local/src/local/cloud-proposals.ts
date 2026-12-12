@@ -183,11 +183,21 @@ export async function submitProposal(
   kind: string,
   params: Record<string, unknown>,
   now: number,
-): Promise<{ proposal_id: string; confirm_url: string }> {
-  const proposal = proposalSubmission(key, { kind, params, origin: file.origin, now });
+): Promise<{ proposal_id: string; confirm_url: string | null }> {
+  // A LAN hub's proposals name its network, not an address (5.11), and it has no pages: its
+  // confirm_url is null, confirmed with batolin confirm on a device.
+  const lan = file.mode === "lan";
+  const aud = lan ? `lan:${file.network_id}` : file.origin;
+  const proposal = proposalSubmission(key, { kind, params, origin: aud, now });
   const r = await ask(channel, "proposal.submit", { proposal });
   const id = r["proposal_id"];
   const url = r["confirm_url"];
+  if (lan) {
+    if (typeof id !== "string" || !PROPOSAL_ID.test(id) || url !== null) {
+      throw new ProtocolError("internal", "the hub's reply to proposal.submit is not one");
+    }
+    return { proposal_id: id, confirm_url: null };
+  }
   // The address the person is sent to: the cloud's own confirmation page, nothing else, and
   // nothing a terminal would take for more than text.
   if (
