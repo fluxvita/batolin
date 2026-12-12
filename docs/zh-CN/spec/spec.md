@@ -748,9 +748,9 @@ flowchart LR
   - **显示**：一切来自 batolin 数据的字符串（消息正文、会话名、席位名、主题、`waiting_for`、规则原文）都按纯文本放进页面（文本节点），不当 HTML 解释；控制字符和改变书写方向的字符显示成可见的记号，不让它们改变页面的样子。
   - **转发的范围**：界面进程把浏览器的请求转成本机协议的请求，只转一份写死的清单里的请求，清单之外的回 `403`。只读的清单：`local.status`、`line.list`、`status.get`、`status.follow`、`queue.list`、`msg.get`、`log.query`、`log.follow`、`rules.show`、`rules.check`、`account` 的列表（同 `account ls`）、`doctor` 的结果（见下）。可写的请求（`rules.read`、`rules.write`、`line.use`、`account.add`、`account.remove`、`seat.start`、`seat.stop`、`seat.clear`）在实现时一个个加进清单。实时的部分（状态、运行记录）用 WebSocket 推给页面。
   - **看到什么**：
-    - line 的列表和当前 line（`line.list`，之后按运行记录的 `line` 事件更新）；选一条 line，看它的席位和来源的实时状态（整条 line 的 `status.follow`）：会话名、宿主、账号、在不在跑、在等什么、用量余量、名字和席位对不上的标记；
+    - line 的列表和当前 line（`line.list`，之后按运行记录的 `line` 事件更新）；选一条 line，看它的席位和来源的实时状态（整条 line 的 `status.follow`）：会话名、宿主、账号（状态对象只给操作者的 `session_name`、`account`）、在不在跑、在等什么、用量余量、名字和席位对不上的标记；
     - 运行记录的实时流（`log.follow`），按席位、主题筛，点开一条看正文（操作者看得到正文，4.15）；
-    - 每个席位的排队和送达：先用 `queue.list` 取一次，之后按运行记录事件（`accepted`、`handed`、`confirmed`、`failed`、`expired` 等）跟着更新；这些事件对不出全部变化（交出后被标为未确认、`hold` 和排队之间的来回、一轮边界上自然结束的），所以收到 `lost`、`state`、`exited`、`files` 事件时，以及每 30 秒（初值），重新取一次 `queue.list`；
+    - 每个席位的排队和送达：先用 `queue.list` 取一次，之后收到和这个席位有关的运行记录事件（`accepted`、`handed`、`confirmed`、`failed`、`expired`、`lost`、`state`、`exited` 等）和 `files` 事件时，重新取一次 `queue.list`，不按事件自己推算阶段（事件对不出全部变化：交出后被标为未确认、`hold` 和排队之间的来回、一轮边界上自然结束的）；短时间里的多个事件合并成一次重取（例如 300 毫秒内的，初值），另外每 30 秒（初值）也重取一次；
     - 账号和 hook，按宿主分组（同 `account ls`）；
     - `doctor` 的结果，按 `error`、`warning`、`info` 分组；
     - 实际生效的规则（`rules.show`），默认值标出来。
@@ -895,6 +895,7 @@ flowchart LR
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
+- `session_name`、`account` 只给操作者：`session_name` 是宿主报的这个实例当前的会话名（宿主不给会话名、没有实例时为 `null`）；`account` 是这个实例所用账号的配置目录，口径同 `local.status` 的 `configured_accounts[].config_dir`（真实路径；默认账号也写出它的真实路径，按本机进程自己的主目录算，不写成 `null`），batolin 不认识这种宿主的目录变量、没有实例时为 `null`。席位和来源调用 `status.get`、`status.follow` 时，对象里没有这两个键：账号的路径只给操作者（同 4.2），会话名也是人起的、不属于席位之间要看的东西。别的设备上的席位这两项为 `null`。
 - 别的设备上的席位（联网的 line，5.10），状态对象里只有云端给的几项有值：`line`、`seat`、`state`、`since`、`instance`、`waiting_for`、`capabilities`；其余字段照样出现，都是 `null`（数组字段为空数组），客户端按同一个形状解析。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。
 - `usage` 是这个席位或来源的余量：席位给 `seat_hour`、`line_day`、`queue_messages`、`queue_bytes`；来源给 `line_external_day`、`line_day`。按发送方的那几档（`sender_seat_hour`、按发送方分摊的队列）不放，太多。`left` 是剩多少；`resets_at` 是下一份额度回来的时刻（窗口里最早被扣的那次加上窗口长度），额度满着时为 `null`；队列两档按条数和字节算，不按时间回补，`resets_at` 总是 `null`。`usage[].limit` 和 `limited_by` 的取值对应 4.10 的各档，名字与规则文件一致（4.15）：`seat_hour`、`sender_seat_hour`、`line_external_day`、`line_day`、`queue_messages`、`queue_bytes`；以及只出现在 `limited_by` 里的 `sender_queue_messages`、`sender_queue_bytes`（这个发送方在收件队列里已经占了一半，4.10）。
