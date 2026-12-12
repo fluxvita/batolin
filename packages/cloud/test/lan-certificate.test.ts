@@ -98,10 +98,10 @@ describe("the hub's certificate", () => {
     // keyUsage digitalSignature, critical; basicConstraints CA:FALSE, critical (their DER).
     assert.ok(der.includes(Buffer.from("0603551d0f0101ff040403020780", "hex")));
     assert.ok(der.includes(Buffer.from("0603551d130101ff04023000", "hex")));
-    assert.equal(new Date(x.validFrom).toISOString(), "2026-12-12T10:20:30.000Z");
+    assert.equal(new Date(x.validFrom).toISOString(), "2026-12-11T10:20:30.000Z", "a day before");
     assert.equal(
       new Date(x.validTo).toISOString(),
-      `${2026 + VALIDITY_YEARS}-12-12T10:20:30.000Z`,
+      `${2026 + VALIDITY_YEARS}-12-11T10:20:30.000Z`,
       "GeneralizedTime past 2049",
     );
     assert.equal(x.publicKey.asymmetricKeyDetails?.namedCurve, "prime256v1");
@@ -156,6 +156,16 @@ describe("pinning it with Node (measured)", () => {
     assert.equal(s.seen.requests, 1);
     // The byte count works (so (b)'s "0 bytes" means something).
     assert.ok(s.seen.bytes > 0);
+  });
+
+  // Fails if a device whose clock is behind the hub's (here: the hub's 30 minutes ahead when it
+  // made its certificate) refuses it as not yet valid: TLS checks a pinned certificate's dates.
+  it("a device's clock behind the hub's: still taken", async (t) => {
+    const ahead = new Date(Date.now() + 30 * 60_000);
+    const cert = { ...makeCertificate("ahead", ahead) };
+    const s = await serve(t, cert);
+    const r = await pinnedGet(s.port, cert);
+    assert.equal(r.ok, true, r.ok ? "" : r.error.message);
   });
 
   // (b) Fails if, against a server presenting another certificate, anything of the request (its

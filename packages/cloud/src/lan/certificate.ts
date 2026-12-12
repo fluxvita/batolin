@@ -25,6 +25,13 @@ import {
 /** How long the certificate is valid (5.11 with 0026: never renewed). */
 export const VALIDITY_YEARS = 100;
 
+/**
+ * How far before its making the certificate is valid from. A pinned certificate's validity is
+ * still checked by TLS: a device whose clock is behind the hub's would otherwise refuse it as
+ * not yet valid (CERT_NOT_YET_VALID). One day for now; the specification will say.
+ */
+export const BACKDATE_MS = 24 * 60 * 60 * 1000;
+
 // --- DER (X.690), only what a certificate needs -------------------------------------------------
 
 function length(n: number): Buffer {
@@ -111,7 +118,8 @@ export function pemOf(der: Buffer): string {
 
 /**
  * A new self-signed certificate for a hub, named `batolin hub <name>` (its network's identifier,
- * so that two hubs' certificates are told apart when looked at), valid from `now` for 100 years.
+ * so that two hubs' certificates are told apart when looked at), valid from a day before `now`
+ * for 100 years.
  */
 export function makeCertificate(name: string, now: Date = new Date()): HubCertificate {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
@@ -130,7 +138,7 @@ export function certify(
 ): { der: Buffer; fingerprint: string } {
   const algorithm = seq(oid(ECDSA_WITH_SHA256));
   const dn = seq(set(seq(oid(COMMON_NAME), utf8(`batolin hub ${name}`))));
-  const notBefore = new Date(Math.floor(now.getTime() / 1000) * 1000);
+  const notBefore = new Date(Math.floor((now.getTime() - BACKDATE_MS) / 1000) * 1000);
   const notAfter = new Date(notBefore);
   notAfter.setUTCFullYear(notAfter.getUTCFullYear() + VALIDITY_YEARS);
   const extensions = explicit(
