@@ -20,7 +20,7 @@
 - **代码这样分**：
   - 两种部署都用的核心（存储、控制面、中继、提案的状态机、设备的令牌和连接、通知、JCS）从 `packages/cloud` 挪进 `packages/local/src/hub/`，加上只有局域网用的部分（自签证书、加入的端点、设备上确认、移交、mDNS）。
   - `packages/cloud` 只留公网部署独有的：网页、登录与身份提供方、通行密钥、确认页、公网的配置和启动入口。它照旧 `private`，照旧 import `@fluxvita/batolin/src/…`（现在包括 `hub/`）。依赖方向只有 cloud → batolin，不成环。
-  - `hub/` 不进 `@fluxvita/batolin` 的 `exports`：它不是对外的接口。
+  - `hub/` 不是对外的接口，不作任何承诺。`@fluxvita/batolin` 现在没有 `exports` 字段，cloud 正是靠这一点引用 `src/`；以后加 `exports` 时，要排除 `hub/`，同时给 cloud 的引用留出路（例如只在仓库里的 `exports` 放开，发布出去的 `publishConfig.exports` 不含）。
 - **提案的确认方式是注入的。** 提案的状态机只有一个（5.10）；谁来确认、怎么证明人在场，由部署注入：公网部署是网页加通行密钥，局域网是设备上的确认密钥（5.11）。核心不知道网页和通行密钥。
 - **搬之前先在 `packages/cloud` 里把核心和网页拆开。** 现在核心里引用网页一侧的地方：
   - `proposals/proposals.ts` 引用 `web/passkey-store`、`web/webauthn`、`web/http`：抽成上面那个「确认方」接口；
