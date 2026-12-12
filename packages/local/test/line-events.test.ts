@@ -2,11 +2,12 @@
 // current one; and log.query and log.follow, filtering by a line, showing every line's.
 
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { LineEvents } from "../src/local/line-events.ts";
+import { Signal } from "../src/local/process.ts";
 import type { RunEvent } from "../src/local/store/store.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { ok, world } from "./world.ts";
@@ -72,7 +73,9 @@ describe("line events in the local process", () => {
   /** A local process whose periodic line check runs when `tick` is called. */
   async function setup(t: Parameters<typeof world>[0]) {
     let tick = () => {};
+    const planned = new Signal();
     const w = await world(t, { version: 1 }, () => ({
+      planned,
       lineCheckTimers: {
         setInterval: (fn: () => void) => {
           tick = fn;
@@ -88,7 +91,7 @@ describe("line events in the local process", () => {
         .filter((e) => e.type === "line")
         .reverse()
         .map((e) => [e.line, e.action]);
-    return { w, tick: () => tick(), lineEvents };
+    return { w, tick: () => tick(), lineEvents, planned };
   }
 
   // Fails if a directory made under lines/ by hand, and then removed, is not told of at the next
@@ -119,6 +122,58 @@ describe("line events in the local process", () => {
       hostStart: null,
     });
     assert.deepEqual(lineEvents(), [["qa", "appeared"]]);
+  });
+
+  // Fails if a source registered on a new line does not make it appear at once (without the
+  // periodic check): the onSourceAdded trigger.
+  it("a source registered on a new line: appeared at once", async (t) => {
+    const { w, lineEvents } = await setup(t);
+    w.store.identities.issueCredential("source", "ci", "build");
+    assert.deepEqual(lineEvents(), [["ci", "appeared"]]);
+  });
+
+  // Fails if a seat declared in config.json on a new line does not appear as soon as the
+  // configuration is adopted (without the periodic check): its `files` event is the trigger.
+  it("a seat declared on a new line: appeared when config.json is adopted", async (t) => {
+    const { w, lineEvents, planned } = await setup(t);
+    writeFileSync(
+      join(w.sb.home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        seats: [
+          {
+            line: "ops",
+            name: "dev",
+            kind: "claude-code",
+            run: "always",
+            start: { argv: ["claude"], cwd: "/srv" },
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    planned.fire();
+    assert.deepEqual(lineEvents(), [["ops", "appeared"]]);
+  });
+
+  // Fails if a line directory removed by hand is not told of as removed once a rules file event
+  // (`files`) comes for it (without the periodic check): the files trigger.
+  it("a line directory removed: removed at the files event", async (t) => {
+    const { w, tick, lineEvents } = await setup(t);
+    const dir = join(w.sb.home, "lines", "ops");
+    mkdirSync(dir, { mode: 0o700 });
+    tick();
+    rmSync(dir, { recursive: true });
+    w.store.appendEvent({
+      ts: new Date().toISOString(),
+      type: "files",
+      file: "lines/ops/rules.json",
+      reason: "forgotten",
+    });
+    assert.deepEqual(lineEvents(), [
+      ["ops", "appeared"],
+      ["ops", "removed"],
+    ]);
   });
 
   // Fails if line.use does not tell of the current line changing, or tells of it again when it

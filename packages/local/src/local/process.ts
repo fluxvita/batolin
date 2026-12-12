@@ -494,8 +494,8 @@ export class LocalProcess {
     if (lineEvents !== null && store !== null) {
       store.identities.onSeatChange(() => lineEvents.check());
       store.identities.onSourceAdded(() => lineEvents.check());
-      extra.planned?.on(() => lineEvents.check());
-      // A rules file's state changed (a directory with it, or the file gone with its directory).
+      // A rules file's or config.json's state changed: a line directory with it, the file gone
+      // with its directory, or the declared seats (config.json adopted, with its files event).
       store.onEvent((e) => {
         if (e.type === "files") lineEvents.check();
       });
