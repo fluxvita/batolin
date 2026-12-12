@@ -652,3 +652,105 @@ describe("notices (5.10)", () => {
     assert.equal(r.clock.pending(), 0, "nothing left scheduled");
   });
 });
+
+/** A client's frame: FIN, masked (as a client must). */
+function masked(opcode: number, payload: Buffer | string): Buffer {
+  const p = typeof payload === "string" ? Buffer.from(payload) : payload;
+  const key = Buffer.from([7, 1, 3, 5]);
+  const len =
+    p.length < 126
+      ? Buffer.from([0x80 | p.length])
+      : Buffer.from([0x80 | 126, p.length >> 8, p.length & 0xff]);
+  const body = Buffer.from(p.map((x, i) => x ^ (key[i & 3] as number)));
+  return Buffer.concat([Buffer.from([0x80 | opcode]), len, key, body]);
+}
+
+/** A handshake written by hand on a raw socket, `after` written in the same write. */
+function rawHandshake(
+  r: Rig,
+  o: { device?: string; key?: string; after?: Buffer; end?: boolean } = {},
+): { sock: Socket; got: () => string; closed: Promise<void> } {
+  const sock = tcp(r.port, "127.0.0.1");
+  let got = "";
+  sock.on("data", (d) => {
+    got += d.toString("latin1");
+  });
+  sock.on("error", () => {});
+  const closed = new Promise<void>((resolve) => sock.once("close", () => resolve()));
+  const request = [
+    "GET /v1/device HTTP/1.1",
+    `Host: 127.0.0.1:${r.port}`,
+    "Upgrade: websocket",
+    "Connection: Upgrade",
+    `Sec-WebSocket-Key: ${o.key ?? Buffer.alloc(16, 9).toString("base64")}`,
+    "Sec-WebSocket-Version: 13",
+    `Authorization: DPoP ${o.device ?? "a1"}`,
+    "",
+    "",
+  ].join("\r\n");
+  sock.write(Buffer.concat([Buffer.from(request), o.after ?? Buffer.alloc(0)]));
+  if (o.end === true) sock.end();
+  return { sock, got: () => got, closed };
+}
+
+describe("the handshake on a raw socket", () => {
+  // Fails if a frame that comes in the same packet as the handshake (the HTTP server hands it
+  // over as `head`) is lost: here the hello, answered.
+  it("a hello in the handshake's packet is answered", async (t) => {
+    const r = await rig(t);
+    const c = rawHandshake(r, { after: masked(0x1, JSON.stringify(hello())) });
+    t.after(() => c.sock.destroy());
+    for (let i = 0; i < 200 && !c.got().includes('"ok":true'); i++) await tick(5);
+    assert.match(c.got(), /^HTTP\/1\.1 101 /);
+    assert.match(c.got(), /"ok":true/);
+  });
+
+  // Fails if the cloud takes a handshake that is not RFC 6455's (here: a key that is not 16
+  // bytes) once authenticated, or refuses it with another status than 400 Bad Request.
+  it("not RFC 6455's handshake: 400 Bad Request", async (t) => {
+    const r = await rig(t);
+    const c = rawHandshake(r, { key: "c2hvcnQ=" });
+    await c.closed;
+    assert.match(c.got(), /^HTTP\/1\.1 400 Bad Request\r\n/);
+  });
+
+  // Fails if a client that ends its side while its handshake is checked is still answered 101
+  // and kept, holding its place among those waiting for hello (here: the only one).
+  it("a peer gone during the check holds no place", async (t) => {
+    // The check takes a while (as a real one, with the database), and the peer ends meanwhile.
+    const slow: Authenticate = async (req) => {
+      await tick(100);
+      return authenticate(req);
+    };
+    const r = await rig(t, { helloWaitingPerDevice: 1, authenticate: slow });
+    const gone = rawHandshake(r, { end: true });
+    await gone.closed;
+    assert.doesNotMatch(gone.got(), / 101 /);
+    const next = await client(r, "a1");
+    t.after(() => next.ws.close());
+    next.send(hello());
+    const [reply] = await next.frames(1);
+    assert.equal(reply?.["ok"], true, "the place was free");
+  });
+
+  // Fails if a device that sends pings and reads nothing makes the cloud buffer pongs without
+  // bound: past the send buffer's limit and a frame, the connection is ended.
+  it("pings while not reading: ended", async (t) => {
+    const r = await rig(t, { sendBufferLimit: 1000, frameLimit: 1000 });
+    const c = rawHandshake(r);
+    t.after(() => c.sock.destroy());
+    for (let i = 0; i < 200 && !c.got().includes(" 101 "); i++) await tick(5);
+    c.sock.pause();
+    const ping = masked(0x9, Buffer.alloc(125, 1));
+    let ended = false;
+    void c.closed.then(() => {
+      ended = true;
+    });
+    for (let i = 0; i < 40_000 && !ended; i++) {
+      c.sock.write(ping);
+      if (i % 500 === 0) await tick(1);
+    }
+    for (let i = 0; i < 400 && !ended; i++) await tick(5);
+    assert.equal(ended, true, "the connection was ended");
+  });
+});

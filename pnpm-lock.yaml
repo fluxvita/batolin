@@ -196,13 +196,13 @@ importers:
       oauth4webapi:
         specifier: 3.8.9
         version: 3.8.9
-      ws:
-        specifier: 8.23.0
-        version: 8.23.0
     devDependencies:
       '@types/ws':
         specifier: 8.18.2
         version: 8.18.2
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0
 
   packages/local:
     dependencies:
