@@ -31,9 +31,12 @@ import {
   readCloudFile,
   writeCloudFile,
 } from "../../src/cloud/cloud-file.ts";
+import type { CloudHandler, Link, LinkParams } from "../../src/cloud/cloud-link.ts";
 import type { StreamHandlers } from "../../src/cloud/streams.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV, prepareHome } from "../../src/home.ts";
-import { readAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { readAcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { makeCertificate } from "../../src/hub/lan/certificate.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import { TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
@@ -46,6 +49,9 @@ import {
   listenProblemNow,
   ownMoved,
 } from "../../src/local/hub-accept.ts";
+import { localParts } from "../../src/local/process.ts";
+import { ProcessSnapshots } from "../../src/local/proctree.ts";
+import { identity, inProcessWithStore, Sandbox, until } from "../helpers.ts";
 import { type Channel, code, LOOPBACK_TOO, NETWORK, result, rig } from "./lan-rig.ts";
 
 const LISTEN = {
@@ -633,5 +639,79 @@ describe("loopback, refused unless given in-process", () => {
       );
     }
     assert.deepEqual(asked, []);
+  });
+});
+
+describe("the local process and its own hub.moved", () => {
+  // Fails if the local process's cloud link does not ask ownMoved (local/process.ts): a commit's
+  // answer lost, the hub.moved the old hub pushes for this machine's hand-over would then point
+  // this device at the new hub's LAN address instead of 127.0.0.1, and handover.json would stay
+  // `committing`.
+  it("claimed: 127.0.0.1, the commit recorded", async (t) => {
+    const sb = new Sandbox(t);
+    const old = makeCertificate("old-hub");
+    const neu = makeCertificate("new-hub");
+    const key = deviceKey(sb.home);
+    writeCloudFile(sb.home, {
+      origin: "https://127.0.0.1:1",
+      device_id: key.thumbprint,
+      device_name: "other",
+      mode: "lan",
+      certificate: old.der.toString("base64url"),
+      fingerprint: certificateFingerprint(old.der),
+      network_id: NETWORK,
+      epoch: 1,
+    });
+    const address = "https://192.0.2.7:7443";
+    const dir = prepareHome(hubDir(sb.home), undefined, { socket: false }).path;
+    writeAcceptRecord(dir, {
+      v: 1,
+      proposal_id: "p".repeat(22),
+      stage: "committing",
+      address,
+      fingerprint: certificateFingerprint(neu.der),
+      port: 7443,
+      old_certificate: old.der.toString("base64url"),
+      old_epoch: 1,
+    });
+    let handlers: readonly CloudHandler[] | null = null;
+    const makeLink = (lp: LinkParams): Link => {
+      handlers = lp.handlers ?? [];
+      return {
+        state: "connected",
+        start() {},
+        stop() {},
+        wake() {},
+        connectNow() {},
+        request: async () => ({}),
+        skew: () => null,
+      } as unknown as Link;
+    };
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...localParts(sb.paths, store, () => {}, undefined, makeLink),
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(sb.home));
+    await until(() => handlers !== null, 10_000);
+    const at = Math.floor(Date.now() / 1000);
+    const moved = signMoved(old.keyPem, {
+      v: 1,
+      network_id: NETWORK,
+      epoch: 2,
+      address,
+      fingerprint: certificateFingerprint(neu.der),
+      certificate: neu.der.toString("base64url"),
+      at,
+      exp: at + 3600,
+    });
+    const taken = (handlers as unknown as readonly CloudHandler[]).some(
+      (h) => h.event?.({ event: "hub.moved", moved }) === true,
+    );
+    assert.ok(taken);
+    await new Promise((res) => setImmediate(res));
+    const f = readCloudFile(sb.home);
+    assert.equal(f.kind === "present" ? f.file.origin : null, "https://127.0.0.1:7443");
+    assert.equal(readAcceptRecord(dir)?.stage, "committed");
   });
 });

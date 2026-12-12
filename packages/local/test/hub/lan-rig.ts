@@ -31,12 +31,12 @@ const LOOPBACK_ONLY = {
 
 /**
  * The address check of hub.moved and hub.transfer (movedAddressProblem) that also takes
- * loopback (127.0.0.1, ::1): for hubs on one machine, given in-process only.
+ * loopback (127.0.0.0/8, ::1): for hubs on one machine, given in-process only.
  */
 export const LOOPBACK_TOO: AddressCheck = (address) => {
   const problem = movedAddressProblem(address);
   if (problem === null) return null;
-  const loop = /^https:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(String(address));
+  const loop = /^https:\/\/(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\])(:\d+)?$/.test(String(address));
   return loop && /not one other devices reach/.test(problem) ? null : problem;
 };
 
