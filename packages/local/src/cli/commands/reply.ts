@@ -1,9 +1,11 @@
 // `batolin reply <id>` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, with reply_to: whether the message was sent to you or on a Thread (to answer on
-// the Thread, batolin send <subject>). The sender is read from the stored message (msg.get):
-// not found when it is gone or not visible to the caller; a source or system cannot receive
-// messages. Publishing is checked as any (4.5, 6.2).
+// the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
+// mark_read false: looking it up is not reading it, nothing about its delivery changes): not
+// found when it is gone or not visible to the caller (another seat's, which msg.get refuses,
+// included, without its subject); a source or system cannot receive messages. Publishing is
+// checked as any (4.5, 6.2).
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
@@ -21,11 +23,19 @@ export const reply: Command = {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     const client = await ctx.connect();
-    const message = (await client.request(
-      "msg.get",
-      { message_id: id, as: "object" },
-      { signal: ctx.signal },
-    )) as { from?: { kind?: string; name?: string } };
+    let message: { from?: { kind?: string; name?: string } };
+    try {
+      message = (await client.request(
+        "msg.get",
+        { message_id: id, as: "object", mark_read: false },
+        { signal: ctx.signal },
+      )) as typeof message;
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "not_allowed") {
+        throw new RequestError({ code: "not_found", message: `no message ${id}` });
+      }
+      throw err;
+    }
     const from = message.from;
     if (from?.kind !== "seat" || typeof from.name !== "string") {
       const who = from?.kind === "source" ? `the source ${from.name ?? ""}` : "batolin itself";

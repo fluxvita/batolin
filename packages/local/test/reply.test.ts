@@ -52,7 +52,10 @@ describe("batolin reply", () => {
       "msg.publish": { id: "01JDZ3M1AAAAAAAAAAAAAAAAAA", duplicate: false, deliveries: [] },
     });
     await run(r.ctx);
-    assert.deepEqual(r.asked[0], { op: "msg.get", params: { message_id: ID, as: "object" } });
+    assert.deepEqual(r.asked[0], {
+      op: "msg.get",
+      params: { message_id: ID, as: "object", mark_read: false },
+    });
     assert.deepEqual(r.asked[1]?.params, {
       subject: "seat.orch",
       body: "the answer",
@@ -70,11 +73,24 @@ describe("batolin reply", () => {
     }
   });
 
-  // Fails if a message not found (gone, or not visible) is answered otherwise than not_found, or
-  // the rules' refusal does not name the way still open.
+  // Fails if a message not found (gone, or not visible: another seat's included) is answered
+  // otherwise than not_found or names its subject, or the rules' refusal does not name the way
+  // still open.
   it("not_found passed on; the rules' refusal with its fallback", async () => {
     const gone = rig({ "msg.get": new RequestError({ code: "not_found", message: "no message" }) });
     await assert.rejects(run(gone.ctx), refused("not_found"));
+    // Another seat's message (msg.get: not_allowed, naming its subject): not_found, no subject.
+    const foreign = rig({
+      "msg.get": new RequestError({
+        code: "not_allowed",
+        message: "seat.boss is another seat's; only its own can read it",
+      }),
+    });
+    await assert.rejects(
+      run(foreign.ctx),
+      (e: unknown) => refused("not_found")(e) && !/seat\.boss/.test((e as Error).message),
+    );
+    assert.equal(foreign.asked.length, 1);
     const denied = rig({
       "msg.get": { id: ID, subject: "seat.dev", from: { kind: "seat", name: "boss" } },
       "msg.publish": new RequestError({ code: "not_allowed", message: "seat.boss is not allowed" }),

@@ -106,6 +106,8 @@ export class Queries {
     if (typeof id !== "string") throw bad(`${MSG_GET_ID} must be a string`);
     const as = p["as"] ?? "object";
     if (as !== "object" && as !== "text") throw bad("as must be object or text");
+    const markRead = p["mark_read"] ?? true;
+    if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
     const notFound = new ProtocolError("not_found", `no message ${id}`);
     if (!isCanonicalUlid(id)) throw notFound;
     const message = this.o.store.getMessage(id);
@@ -118,8 +120,9 @@ export class Queries {
         `${message.subject} is another seat's; only its own can read it`,
       );
     }
-    // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue.
-    if (caller.kind === "seat") this.confirm(message, caller.name);
+    // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
+    // not with mark_read false (batolin reply looking up the sender, 4.6).
+    if (caller.kind === "seat" && markRead) this.confirm(message, caller.name);
     if (as === "text") {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
