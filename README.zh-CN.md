@@ -23,16 +23,14 @@ batolin 不调用模型，也不决定谁做什么：由调度方（一个担任
 
 ## 试一下
 
-最省事的办法：对你的 Claude Code 会话说「帮我安装一下 https://github.com/fluxvita/batolin」。它会照英文 README 开头写给 Agent 的步骤做，需要你决定的（line 叫什么、接入哪些别的账号）会先问你。
-
-自己装的话，需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在 `PATH` 上）。在你自己的终端里：
+需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在 `PATH` 上）。在你自己的终端里：
 
 ```sh
 npm install --global @fluxvita/batolin@next   # 现在是预发布版，所以带 @next
 btl start                                     # btl 是 batolin 的短名
 ```
 
-`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。它还在每个账号里放一份 batolin 的 skill，会话遇到派活、等别的会话这类任务时会自己去读用法。然后在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `btl status` 会把两个都列成席位。然后在 `orch` 里说：
+`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。然后在两个终端里各开一个 Claude Code 会话，给它们起名：第一个里运行 `/rename default:orch`，第二个里运行 `/rename default:review`。几秒后 `btl status` 会把两个都列成席位。然后在 `orch` 里说：
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
