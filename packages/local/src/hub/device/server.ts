@@ -119,6 +119,16 @@ export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
  * has none, and they are unknown there. A connection is the key of what is bound to it (a
  * challenge's nonce): `closed` is told when it ends.
  */
+/** A LAN operation's result sent before `after` runs (device.withdraw: answered, then revoked). */
+export class AfterReply {
+  readonly result: unknown;
+  readonly after: () => void;
+  constructor(result: unknown, after: () => void) {
+    this.result = result;
+    this.after = after;
+  }
+}
+
 export interface LanOps {
   readonly ops: ReadonlySet<string>;
   /** Answers `op`; `streams` opens a stream under this request's id (hub.transfer, 5.11). */
@@ -738,6 +748,18 @@ export class DeviceServer {
           },
           (err) => this.failed(c, id, frame, err),
         );
+      return;
+    }
+    if (answered instanceof AfterReply) {
+      this.send(c, okReply(id, answered.result));
+      try {
+        answered.after();
+      } catch (err) {
+        this.log(
+          `${String(frame["op"])} from ${c.device}, after its reply: ${(err as Error).stack ?? err}`,
+        );
+        this.end(c, "internal", "internal error");
+      }
       return;
     }
     this.send(c, okReply(id, answered));

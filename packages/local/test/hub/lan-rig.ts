@@ -39,9 +39,9 @@ export class Channel {
   private readonly ws: WebSocket;
   private readonly waiting = new Map<string, (f: Record<string, unknown>) => void>();
   private n = 0;
-  /** Frames that answer no request: events (stream chunks, hub.moved), ends (id null). */
-  readonly events: Record<string, unknown>[] = [];
-  /** Resolves once the connection is closed. */
+  /** Frames not answering a request (events, the end frame), in order. */
+  readonly unasked: Record<string, unknown>[] = [];
+  /** Settled when the connection has closed. */
   readonly closed: Promise<void>;
   constructor(ws: WebSocket) {
     this.ws = ws;
@@ -57,7 +57,7 @@ export class Channel {
       const id = f["id"];
       const w = typeof id === "string" ? this.waiting.get(id) : this.waiting.get("hello");
       if (w === undefined) {
-        this.events.push(f);
+        this.unasked.push(f);
         return;
       }
       this.waiting.delete(typeof id === "string" ? id : "hello");
@@ -89,7 +89,7 @@ export class Channel {
   ): Promise<Record<string, unknown> | null> {
     const end = Date.now() + ms;
     for (;;) {
-      const f = this.events.find(pred);
+      const f = this.unasked.find(pred);
       if (f !== undefined || Date.now() >= end) return f ?? null;
       await new Promise((r) => setTimeout(r, 10));
     }

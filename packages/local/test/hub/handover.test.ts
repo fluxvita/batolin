@@ -69,7 +69,7 @@ async function transfer(
   const stream = reply["id"];
   const done = await ch.event((f) => f["stream"] === stream && f["done"] === true, 10_000);
   assert.ok(done !== null, "the transfer ended");
-  const chunks = ch.events.filter((f) => f["stream"] === stream && f["done"] !== true);
+  const chunks = ch.unasked.filter((f) => f["stream"] === stream && f["done"] !== true);
   return { chunks, done };
 }
 
