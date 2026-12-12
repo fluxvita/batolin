@@ -51,6 +51,7 @@ import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
+import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
 import { sessionHint } from "./session-env.ts";
@@ -100,6 +101,7 @@ export const COMMANDS: readonly Command[] = [
   send,
   start,
   status,
+  ui,
   uninstall,
   subAdd,
   subLs,
