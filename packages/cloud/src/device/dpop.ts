@@ -9,8 +9,8 @@
 // assertions' jtis, under their own prefix.
 
 import type { DatabaseSync } from "node:sqlite";
+import { checkTimes, JwsError, type PublicJwk, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
 import { accessTokenHash, canonicalUrl } from "@fluxvita/batolin-protocol/dpop.ts";
-import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 
 /** How far a proof's iat may be from the cloud's clock (5.10: 60 s). */
 export const DPOP_SKEW_S = 60;
@@ -32,7 +32,7 @@ export interface Expected {
 /** A proof that holds in every part but its jti, which is not yet remembered. */
 export interface Proof {
   jkt: string;
-  jwk: JWK;
+  jwk: PublicJwk;
   jti: string;
   iat: number;
 }
@@ -80,22 +80,18 @@ export async function verifyProof(
   if (typeof proof !== "string" || proof.length > 8192)
     return { ok: false, reason: "no DPoP proof" };
   let payload: Record<string, unknown>;
-  let header: Record<string, unknown>;
+  let jwk: PublicJwk;
+  let jkt: string;
   try {
-    const result = await jwtVerify(proof, EmbeddedJWK, {
-      typ: "dpop+jwt",
-      algorithms: ["ES256"],
-      currentDate: new Date(now),
-    });
-    payload = result.payload as Record<string, unknown>;
-    header = result.protectedHeader as Record<string, unknown>;
+    // A public P-256 key in the header (never one carrying its private part), ES256, typ exact.
+    const result = verifyJws(proof, { typ: "dpop+jwt", key: "embedded", maxBytes: 8192 });
+    checkTimes(result.payload, now);
+    payload = result.payload;
+    jwk = result.jwk as PublicJwk;
+    jkt = result.jkt as string;
   } catch (err) {
-    return { ok: false, reason: `the proof does not verify: ${(err as Error).message}` };
-  }
-  const jwk = header["jwk"] as JWK | undefined;
-  // A public P-256 key: never one carrying its private part.
-  if (jwk === undefined || jwk.kty !== "EC" || jwk.crv !== "P-256" || "d" in jwk) {
-    return { ok: false, reason: "the proof's key is not a public P-256 key" };
+    if (!(err instanceof JwsError)) throw err;
+    return { ok: false, reason: `the proof does not verify: ${err.message}` };
   }
   if (payload["htm"] !== expected.htm)
     return { ok: false, reason: "htm is not the request's method" };
@@ -122,6 +118,5 @@ export async function verifyProof(
   } else if (payload["ath"] !== undefined) {
     return { ok: false, reason: "ath without a token" };
   }
-  const jkt = await calculateJwkThumbprint(jwk, "sha256");
   return { ok: true, jkt, jwk, jti, iat };
 }

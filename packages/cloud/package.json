@@ -26,11 +26,11 @@
     "@fluxvita/batolin": "workspace:*",
     "@fluxvita/batolin-protocol": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
-    "jose": "6.2.19",
     "oauth4webapi": "3.8.9"
   },
   "devDependencies": {
     "@types/ws": "8.18.2",
+    "jose": "6.2.19",
     "ws": "8.23.0"
   }
 }

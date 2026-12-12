@@ -300,6 +300,27 @@ test("renewal: a device-signed assertion and a proof by the same key", async (t)
 
 // Fails if a revoked device, one offline past the limit, or one whose user is off the list
 // renews, or the answer does not say which (batolin_error).
+// Fails if an assertion without one of the claims 5.10 requires (iss, sub, aud, exp, iat, jti)
+// is taken: without exp, say, nothing bounds how long it is valid; or a DPoP proof carrying an
+// exp already past is (a JWT's time claims hold where present).
+test("renewal: every required claim; a proof's exp", async (t) => {
+  const r = await rig(t);
+  const proof = () => r.device.proof({ htm: "POST", htu: TOKEN });
+  for (const name of ["iss", "sub", "aud", "exp", "iat", "jti"] as const) {
+    const assertion = await r.device.assertion({ aud: TOKEN, omit: [name] });
+    const res = await renew(r, { grant_type: BEARER, assertion }, await proof());
+    assert.equal(res.status, 400, name);
+    assert.equal(res.body["error"], "invalid_grant", name);
+  }
+  const past = Math.floor(r.clock() / 1000) - 1;
+  const res = await renew(
+    r,
+    { grant_type: BEARER, assertion: await r.device.assertion({ aud: TOKEN }) },
+    await r.device.proof({ htm: "POST", htu: TOKEN, exp: past }),
+  );
+  assert.equal(res.body["error"], "invalid_dpop_proof", "an expired proof");
+});
+
 test("renewal: revoked, reregister_required, not_admitted", async (t) => {
   const r = await rig(t);
   const attempt = async () =>

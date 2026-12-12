@@ -78,6 +78,70 @@ export function workspacePackages(root: string): { dir: string; manifest: Manife
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Everything wrong with the release set in the repository at `root`. */
+/**
+ * What a module of `@fluxvita/batolin` may load (0028): a `node:` module, a file of its own
+ * (a relative path), or the protocol package. A development dependency (`ws`, `jose`) imported
+ * by mistake passes the typecheck and the tests, and breaks only once the package is installed.
+ */
+export function allowedImport(specifier: string): boolean {
+  return (
+    specifier.startsWith("node:") ||
+    specifier.startsWith("./") ||
+    specifier.startsWith("../") ||
+    specifier === "@fluxvita/batolin-protocol" ||
+    specifier.startsWith("@fluxvita/batolin-protocol/")
+  );
+}
+
+/**
+ * The modules a source file loads: the specifier of each `import … from`, bare `import "…"`,
+ * `import type`, `export * from`, `export { … } from` (statements at the start of a line, as the
+ * formatter writes them, read to their end), and of each `import("…")`; `null` among them for an
+ * `import(` of anything but a string literal (what it loads cannot be checked). Block comments
+ * are dropped first, and line comments for the dynamic ones.
+ */
+export function moduleSpecifiers(text: string): (string | null)[] {
+  const out: (string | null)[] = [];
+  const lines = text.replace(/\/\*[\s\S]*?\*\//g, "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    if (/^import(?!\s*\()\b|^export\s*(\*|\{|type\s*\{)/.test(line)) {
+      let statement = line;
+      while (!/;\s*$/.test(statement) && i + 1 < lines.length) statement += `\n${lines[++i]}`;
+      const m =
+        /\bfrom\s*["']([^"']+)["']\s*(with\s*\{[^}]*\}\s*)?;\s*$/.exec(statement) ??
+        /^import\s*["']([^"']+)["']/.exec(statement);
+      if (m !== null) out.push(m[1] as string);
+      continue;
+    }
+    const code = line.replace(/(^|\s)\/\/.*$/, "");
+    for (const d of code.matchAll(/\bimport\s*\(\s*(["'`]?)([^"'`)]*)/g)) {
+      out.push(d[1] === '"' || d[1] === "'" ? (d[2] as string) : null);
+    }
+  }
+  return out;
+}
+
+/** Every import of a file under `dir` (.ts, .js) that `allowedImport` refuses, as problems. */
+export function importProblems(dir: string, label: string = dir): string[] {
+  const problems: string[] = [];
+  const walk = (d: string, rel: string) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const path = join(d, entry.name);
+      const shown = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(path, shown);
+      else if (/\.(ts|js)$/.test(entry.name)) {
+        for (const spec of moduleSpecifiers(readFileSync(path, "utf8"))) {
+          if (spec === null) problems.push(`${shown}: imports something not a string literal`);
+          else if (!allowedImport(spec)) problems.push(`${shown}: imports ${spec}`);
+        }
+      }
+    }
+  };
+  walk(dir, label);
+  return problems;
+}
+
 export function releaseProblems(root: string): string[] {
   const problems: string[] = [];
   const packages = workspacePackages(root);
@@ -205,6 +269,8 @@ export function releaseProblems(root: string): string[] {
       problems.push(".changeset/config.json: private packages are versioned or tagged");
     }
   }
+  // @fluxvita/batolin's modules load nothing but node:, its own files and the protocol (0028).
+  problems.push(...importProblems(join(root, "packages/local/src"), "packages/local/src"));
   // The VERSION line itself, as release-version.ts writes it: not some line that mentions it.
   const lines = readFileSync(join(root, "packages/local/src/version.ts"), "utf8")
     .split("\n")

@@ -190,9 +190,6 @@ importers:
       '@simplewebauthn/server':
         specifier: 14.1.0
         version: 14.1.0
-      jose:
-        specifier: 6.2.19
-        version: 6.2.19
       oauth4webapi:
         specifier: 3.8.9
         version: 3.8.9
@@ -200,6 +197,9 @@ importers:
       '@types/ws':
         specifier: 8.18.2
         version: 8.18.2
+      jose:
+        specifier: 6.2.19
+        version: 6.2.19
       ws:
         specifier: 8.23.0
         version: 8.23.0

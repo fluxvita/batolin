@@ -21,6 +21,8 @@ export interface ProofParts {
   /** Signed by this device's key instead (a proof by another key than the header's). */
   signer?: FakeDevice;
   ath?: string;
+  /** An exp claim (a DPoP proof has none; a JWT library checks one that is there). */
+  exp?: number;
 }
 
 export class FakeDevice {
@@ -71,6 +73,7 @@ export class FakeDevice {
         ? undefined
         : createHash("sha256").update(p.accessToken).digest("base64url"));
     if (ath !== undefined) payload["ath"] = ath;
+    if (p.exp !== undefined) payload["exp"] = p.exp;
     const signer = p.signer ?? this;
     return new SignJWT(payload)
       .setProtectedHeader({ alg: "ES256", typ: p.typ ?? "dpop+jwt", jwk: p.jwk ?? this.jwk })
@@ -104,15 +107,22 @@ export class FakeDevice {
     lifetime?: number;
     iat?: number;
     jti?: string;
+    /** Claims left out (each is required). */
+    omit?: readonly ("iss" | "sub" | "aud" | "exp" | "iat" | "jti")[];
   }): Promise<string> {
     const iat = o.iat ?? Math.floor(this.now() / 1000);
-    return new SignJWT({ jti: o.jti ?? randomBytes(16).toString("base64url") })
-      .setProtectedHeader({ alg: "ES256" })
-      .setIssuer(o.iss ?? this.id)
-      .setSubject(o.sub ?? this.id)
-      .setAudience(o.aud)
-      .setIssuedAt(iat)
-      .setExpirationTime(iat + (o.lifetime ?? 30))
+    const claims: Record<string, unknown> = {
+      jti: o.jti ?? randomBytes(16).toString("base64url"),
+      iss: o.iss ?? this.id,
+      sub: o.sub ?? this.id,
+      aud: o.aud,
+      iat,
+      exp: iat + (o.lifetime ?? 30),
+    };
+    for (const name of o.omit ?? []) delete claims[name];
+    // typ JWT, as the device's own (local's cloud/proofs.ts) and 0028 require.
+    return new SignJWT(claims)
+      .setProtectedHeader({ alg: "ES256", typ: "JWT" })
       .sign(this.privateKey);
   }
 }

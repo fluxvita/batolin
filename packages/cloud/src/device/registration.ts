@@ -16,7 +16,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
-import { calculateJwkThumbprint, type JWK } from "jose";
+import { JwsError, type PublicJwk, thumbprint } from "@fluxvita/batolin/src/hub/jws.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ProposalExecutor, Proposals } from "../proposals/proposals.ts";
 import { sessionHash } from "../web/accounts.ts";
@@ -537,10 +537,10 @@ export class Registration {
   }
 
   /** The DPoP proof checked for `htu`, its key `jwk`'s: the key's thumbprint and the proof. */
-  private async provenKey(req: IncomingMessage, htu: string, jwk: JWK, now: number) {
+  private async provenKey(req: IncomingMessage, htu: string, jwk: PublicJwk, now: number) {
     const proof = await verifyProof(single(req.headersDistinct, "dpop"), { htm: "POST", htu }, now);
     if (!proof.ok) throw new GrantError(400, "invalid_dpop_proof", proof.reason);
-    const jkt = await calculateJwkThumbprint(jwk, "sha256");
+    const jkt = thumbprint(jwk);
     if (proof.jkt !== jkt) {
       throw new GrantError(400, "invalid_dpop_proof", "the proof is not by device_jwk's key");
     }
@@ -586,7 +586,7 @@ export class Registration {
 const notAdmitted = "<p>This account is not on this deployment's admission list.</p>";
 
 /** The device's public key: an EC P-256 JWK with no private part. */
-function deviceJwk(value: string | null): JWK {
+function deviceJwk(value: string | null): PublicJwk {
   let jwk: unknown;
   try {
     jwk = JSON.parse(value ?? "");
@@ -605,7 +605,15 @@ function deviceJwk(value: string | null): JWK {
   ) {
     throw new GrantError(400, "invalid_request", "device_jwk is not a public P-256 key");
   }
-  return { kty: "EC", crv: "P-256", x: k["x"], y: k["y"] };
+  const clean: PublicJwk = { kty: "EC", crv: "P-256", x: k["x"], y: k["y"] };
+  // Its coordinates canonical and a point on the curve: one key, one thumbprint (0028).
+  try {
+    thumbprint(clean);
+  } catch (err) {
+    if (!(err instanceof JwsError)) throw err;
+    throw new GrantError(400, "invalid_request", `device_jwk: ${err.message}`);
+  }
+  return clean;
 }
 
 /** The name a device gives itself: trimmed, at most 64 bytes, every character visible. */

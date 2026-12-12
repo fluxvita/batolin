@@ -7,7 +7,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Manifest, releaseProblems } from "../release-check.ts";
+import {
+  allowedImport,
+  importProblems,
+  type Manifest,
+  moduleSpecifiers,
+  releaseProblems,
+} from "../release-check.ts";
 
 type T = { after: (fn: () => void) => void };
 
@@ -316,4 +322,80 @@ test("each fault found", (t) => {
       `${label}: ${JSON.stringify(problems)}`,
     );
   }
+});
+
+// Fails if a module of @fluxvita/batolin may load a development dependency (ws, jose) or any
+// package but the protocol, by any form of import (static, export … from, import type, dynamic,
+// spread over lines), or if what only looks like an import (a comment, a string, a property
+// named from) counts; or the repository's own sources have one (0028).
+test("imports: node:, its own files and the protocol only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rc-imports-"));
+  try {
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(
+      join(dir, "a.ts"),
+      [
+        'import { x } from "node:fs";',
+        'import { y } from "./b.ts";',
+        'import type { Z } from "../c.ts";',
+        'import { p } from "@fluxvita/batolin-protocol/limits.ts";',
+        'import { jwtVerify } from "jose";',
+        "import {",
+        "  WebSocket,",
+        '} from "ws";',
+        'import type { T } from "some-types";',
+        'import "side-effect";',
+        '// import { nope } from "commented";',
+        '/* import { nope } from "blocked"; */',
+        "const s = 'import { fake } from \"in-a-string\"';",
+        'const r = row["from"];',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(dir, "sub", "b.js"),
+      [
+        'export * from "leaked";',
+        'export { q } from "./ok.js";',
+        'export type { R } from "typed-leak";',
+        'const m = await import("dynamic-leak");',
+        "const n = await import(name);",
+        'const k = await import("./fine.js");',
+        "",
+      ].join("\n"),
+    );
+    assert.deepEqual(importProblems(dir, "src").sort(), [
+      "src/a.ts: imports jose",
+      "src/a.ts: imports side-effect",
+      "src/a.ts: imports some-types",
+      "src/a.ts: imports ws",
+      "src/sub/b.js: imports dynamic-leak",
+      "src/sub/b.js: imports leaked",
+      "src/sub/b.js: imports something not a string literal",
+      "src/sub/b.js: imports typed-leak",
+    ]);
+    for (const ok of [
+      "node:crypto",
+      "./x.ts",
+      "../y.ts",
+      "@fluxvita/batolin-protocol",
+      "@fluxvita/batolin-protocol/a.ts",
+    ]) {
+      assert.equal(allowedImport(ok), true, ok);
+    }
+    for (const bad of [
+      "jose",
+      "ws",
+      "@fluxvita/batolin-cloud/x.ts",
+      "@fluxvita/batolin-protocolx",
+      "fs",
+    ]) {
+      assert.equal(allowedImport(bad), false, bad);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  assert.deepEqual(importProblems(join(root, "packages/local/src")), [], "the repository's own");
+  assert.ok(moduleSpecifiers('import {\n  a,\n} from "node:fs";\n').includes("node:fs"));
 });
