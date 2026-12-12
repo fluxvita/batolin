@@ -22,7 +22,7 @@ import {
   startCommand,
 } from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { LocalUnavailable } from "../src/client.ts";
+import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
@@ -164,6 +164,48 @@ describe("batolin start", () => {
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     assert.equal(existsSync(join(s.sb.home, "disabled")), false);
     assert.match(r.stdout, /batolin was disabled: enabled again/);
+  });
+});
+
+describe("batolin start: a session known only once connected", () => {
+  // Fails if a session the local process recognises (its environment has no session variables,
+  // and no local process ran before start started one) may take the disabled mark away: the
+  // person's uninstall would be undone by a message. The mark must stay, start refused.
+  it("disabled: refused after connecting, the mark kept", async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, "disabled"), "");
+    const asked: string[] = [];
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: false,
+      emit: () => {},
+      signal: new AbortController().signal,
+      connect: async (o: { autospawn?: boolean } = {}) => {
+        // None running before: the first look finds nothing, so the environment decides.
+        if (o.autospawn === false) throw new LocalUnavailable("not running");
+        return {
+          caller: { kind: "unclaimed", line: "default" },
+          request: async (op: string) => {
+            asked.push(op);
+            return op === "local.status" ? { version: VERSION } : {};
+          },
+          close: () => {},
+        };
+      },
+    } as unknown as CommandContext;
+    await assert.rejects(
+      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
+    );
+    assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
+    assert.deepEqual(
+      asked.filter((op) => op !== "local.status"),
+      [],
+      "nothing asked of it",
+    );
   });
 });
 
