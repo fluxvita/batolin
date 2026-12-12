@@ -103,24 +103,55 @@ jobs:
       - id: publish
         if: steps.due.outputs.publish == 'true'
         run: pnpm changeset publish
-      # The package tags (`changeset tag` makes those missing, a package published by an earlier
-      # run included) and v<version>, made without any token: changeset tag is code from
-      # node_modules.
+      # The package tags and v<version>, on the commit published (those missing: a run again, or
+      # one that published only one package before, finds some there), made here with git alone
+      # and without any token. Not with `changeset tag`: it reports a tag created whether or not
+      # `git tag` succeeded, and on the runner, which has no git identity, its annotated tags
+      # failed (0.1.0: only v0.1.0 was pushed). The tagger is named; each tag is checked.
       - id: tags
         if: steps.publish.outcome == 'success'
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
           version="$(node -p 'require("./packages/local/package.json").version')"
-          pnpm exec changeset tag
-          git rev-parse -q --verify "refs/tags/v${version}" >/dev/null || git tag "v${version}"
-      # Pushed with the job's token, in this step alone, which runs nothing but git.
+          head="$(git rev-parse HEAD)"
+          tags="@fluxvita/batolin@${version} @fluxvita/batolin-protocol@${version} v${version}"
+          for t in $tags; do
+            if git rev-parse -q --verify "refs/tags/${t}" >/dev/null; then
+              if [ "$(git rev-parse "refs/tags/${t}^{commit}")" != "$head" ]; then
+                echo "::error::the tag ${t} is on another commit"
+                exit 1
+              fi
+            else
+              git tag -a "$t" -m "$t"
+            fi
+            [ "$(git rev-parse "refs/tags/${t}^{commit}")" = "$head" ]
+          done
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+      # Pushed with the job's token, in this step alone, which runs nothing but git: these tags by
+      # name (not --tags), then read back from GitHub, each on the commit published.
       - if: steps.tags.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::${auth}"
+          head="$(git rev-parse HEAD)"
+          refs=""
+          for t in $TAGS; do refs="${refs} refs/tags/${t}"; done
+          # shellcheck disable=SC2086 # the refs are split on purpose; tag names have no spaces
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            push origin --tags
+            push origin $refs
+          for t in $TAGS; do
+            got="$(git ls-remote origin "refs/tags/${t}^{}" | cut -f1)"
+            [ -n "$got" ] || got="$(git ls-remote origin "refs/tags/${t}" | cut -f1)"
+            if [ "$got" != "$head" ]; then
+              echo "::error::the tag ${t} is not on GitHub on the commit published"
+              exit 1
+            fi
+          done
       # `next` follows a release: `changeset publish` moves `latest` only, so `@next` would stay on
       # the last prerelease, older than `@latest`. release-due.ts refuses a version older than one
       # released, so neither moves back.

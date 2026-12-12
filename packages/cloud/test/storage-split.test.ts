@@ -28,6 +28,7 @@ import {
   backupHooks,
   CONTROL_MIGRATIONS,
   conversionHooks,
+  convertLegacy,
   LEGACY_CONTROL_MIGRATIONS,
   openControl,
   WEB_CONTROL_MIGRATIONS,
@@ -298,6 +299,18 @@ function schema(db: DatabaseSync) {
 }
 
 describe("converting: the schema, and what can go wrong", () => {
+  // Fails if the conversion leaves a database at other counts than the chains had at the split:
+  // the core chain's 11 steps (up to COLLABORATORS) and the web chain's 4 (up to PROVIDER_IDS).
+  // Written down as numbers: they are taken from the chains' order, which a reordering changes.
+  it("converted, it is at core 11 and web 4", (t) => {
+    const path = join(dir(t), "control.db");
+    const db = legacy(path, LEGACY_CONTROL_MIGRATIONS.length);
+    t.after(() => db.isOpen && db.close());
+    convertLegacy(db, path);
+    assert.equal(version(db), 11);
+    assert.equal(meta(db, "web_schema"), "4");
+  });
+
   // Fails if a converted database's schema (tables, columns, indexes, their SQL) differs in
   // anything from a new database's, at any step of the single chain it is converted from.
   it("the same schema as a new database, from every step 3 to 14", (t) => {

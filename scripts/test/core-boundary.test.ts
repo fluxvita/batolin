@@ -17,7 +17,14 @@ const SRC = join(ROOT, "packages/local/src");
 const HUB = join(SRC, "hub");
 
 /** The package's files outside hub/ that the hub may load, by path under packages/local/src. */
-const SHARED = ["websocket.ts", "protocol/hello.ts"];
+const SHARED = [
+  "websocket.ts",
+  "protocol/hello.ts",
+  "sqlite.ts",
+  "files.ts",
+  "home.ts",
+  "local/lock.ts",
+];
 
 function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
