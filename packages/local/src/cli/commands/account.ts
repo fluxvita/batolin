@@ -35,11 +35,8 @@ function realDir(dir: string): string {
   }
 }
 
-/**
- * The connection, for an operator only (4.13). A session is told so from its own environment
- * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
- */
-export async function operator(ctx: CommandContext, what: string) {
+/** not_allowed when this environment has a session's variables (4.13), before connecting. */
+export function refuseSession(ctx: CommandContext, what: string): void {
   const vars = sessionVarsInEnv(ctx.env);
   if (vars.length > 0) {
     throw new RequestError({
@@ -47,6 +44,14 @@ export async function operator(ctx: CommandContext, what: string) {
       message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
     });
   }
+}
+
+/**
+ * The connection, for an operator only (4.13). A session is told so from its own environment
+ * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
+ */
+export async function operator(ctx: CommandContext, what: string) {
+  refuseSession(ctx, what);
   const client = await ctx.connect();
   if (client.caller.kind !== "operator") {
     throw new RequestError({
