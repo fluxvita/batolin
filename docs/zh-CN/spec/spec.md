@@ -639,6 +639,8 @@ flowchart LR
 | 让本机进程忘掉一份采用过的规则文件；line 还在时重新写出默认规则文件，这也是回到默认规则的办法（4.15） | `batolin rules forget <line>` |
 | 还没有席位时先建一条 line，生成它的默认规则文件，供人先改规则再开会话 | `batolin line init <line>` |
 | 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
+| 把一条本机的 line 联网：以它的规则文件为第一份规则建 line，这台设备一并参加（5.10 `line.create`）。只有操作者能用 | `batolin line share <line>` |
+| 让这台设备参加或退出一条联网的 line（5.10 `device.lines`）。只有操作者能用 | `batolin device lines`、`batolin device lines add <line>`、`batolin device lines remove <line>` |
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
@@ -785,6 +787,8 @@ flowchart LR
 - 联网后同样的命令照常可用，范围有两处变化：
   - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
   - 规则以控制面为准，本机文件只是待提交的草稿（所有者的设备上；协作者的设备上本机文件什么都不是，6.2）。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。`rules pull`、`rules push` 和本机的 `line init`、`rules forget` 只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
+  - `batolin line share <line>`：把一条本机的 line 联网。先照 `rules check` 检查它的规则文件，再按 5.10「交给控制面的规则」的要求（例如 `devices` 只能写这个用户名下的设备）；不合格就停下，什么都不交。合格的，经 `cloud.propose` 交 `line.create`（`name` 是 line 名，`rules` 是规则文件的原文），打印确认的办法（公网是确认地址，局域网是 `batolin confirm <proposal_id>`），之后和 `rules push` 一样等到结果，退出码和 `--json` 也一样。确认之后这条 line 在控制面上建好，这台设备同时参加了它（5.10 `line.create`），本机的规则文件照 5.0「第一次参加一条 line」成为草稿，状态和 `rules pull` 之后相同。名字在部署里已被占用时，提案回 `line_taken`。这条 line 已经是联网的、或者这台设备没有登记到云端时，回 `bad_request`。
+  - `batolin device lines` 列出这台设备参加的联网的 line（同 `hello` 的 `lines`）。`batolin device lines add <line>`、`batolin device lines remove <line>` 经 `cloud.propose` 交 `device.lines`：参数是这台设备参加的完整列表，加上或去掉这一条；之后同 `rules push` 等到结果。由设备归属的那个人确认（5.10）；他得是这条 line 的所有者或协作者，否则提交时回 `not_allowed`。退出时这台设备在那条 line 上的名字按 5.0 注销。名字叫 `device lines`，不叫 `line leave`：`line leave` 是协作者离开一条 line（他的所有设备一起退出，`collaborator.remove`），这里只是一台设备进出。
 
 ### 4.14 本机协议
 
@@ -1746,9 +1750,9 @@ sequenceDiagram
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
-| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` |
+| `line.create` | 网页，或设备的 `proposal.submit`（本机经 `batolin line share`） | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` 和 `joining`（见下） |
 | `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`（`base` 那一版规则的原文）、`devices_shown`、`users_shown` 和 `names_released` |
-| `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
+| `device.lines` | 网页，或设备的 `proposal.submit`（本机经 `batolin device lines add`、`remove`） | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
 | `invite.create` | 网页，或设备的 `proposal.submit` | 这条 line 的所有者 | `{line, prefix, bind, expires_in}`：line 名；给对方的名字前缀（非空，合名字的语法）；`bind` 是绑定的用户（`<提供方 id>:<账号标识>`，4.15 `grants`）或 `null`；有效期（整数秒，3600 到 2592000，网页上默认 604800 即 7 天，初值）。网页上填的是用户名或邮箱时，页面先解析成稳定的标识、显示出来，再建提案；设备交的要直接写稳定的标识。云端创建提案时加上 `bind_shown` |
@@ -1758,7 +1762,7 @@ sequenceDiagram
 
 - `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带上表 `passkey.add` 那一行的各项；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
-- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。云端创建提案时加上 `devices_shown`（见下）。确认页先列这份规则按名字授出的东西：每个来源、中枢、管理席位，和它绑定的设备（名字和核对码，取自 `devices_shown`）。执行时在同一个事务里复查 `devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。
+- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。云端创建提案时加上 `devices_shown`（见下）。确认页先列这份规则按名字授出的东西：每个来源、中枢、管理席位，和它绑定的设备（名字和核对码，取自 `devices_shown`）。执行时在同一个事务里复查 `devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。从设备交的 `line.create`，交它的那台设备在同一个事务里一并参加这条 line（等于同时执行了一份把它加上的 `device.lines`），确认页写明这一点：云端创建提案时加上 `joining`（`{device, name}`，取创建那一刻的设备名，同 `devices_shown`），从网页建的为 `null`，不加任何设备。设备自己带了 `joining`，回 `bad_request`。
 - **交给控制面的规则**（`line.create` 的第一份规则、`line.rules` 的新规则）：
   - 是规则文件的原文，一个字符串，和本机的规则文件一样按 4.15 严格校验，只是不查跨文件的冲突（那是规则文件和本机配置之间的事，云端没有本机配置）。用原文而不是 JSON 对象：重复的键要拒收，而对象在解析时已经丢掉了重复的键，校验就和 `rules check` 对不上了。原文最长 256 KiB（初值）。控制面存原文，`sync.pull` 下发解析后的对象。
   - 4.15 之外，控制面还查：`star` 的 `hub`、`manage` 里每项的 `seat` 都要被 `devices` 的某一项匹配到（5.0）；`sources` 里的来源名可以绑定，不绑定的任何设备都登记不了，只能由入站通道（5.7）用；`devices` 里的每台设备都要是这条 line 的所有者名下、没被吊销的设备，不要求它已经参加了这条 line；规则里 `grants`、`open` 之外的键引用到的名字和前缀，都不能与协作者的前缀重叠（判法同下面「前缀不重叠」；「引用到」也包括这些键的主题里写出的席位名，即 `seat.`、`$sys.seat.`、`$sys.notice.` 后面那一段是字面名字的），这样所有者的键只管所有者的名字；`grants` 和 `open` 里写的 `user` 都要是这条 line 当前的协作者，名字都要在那个用户的范围里（4.15）；这几项不合格的回 `bad_request`，`message` 用 JSON Pointer 指出是哪一项；不支持 4.9 的实现见到 `manage` 拒收（4.15）。
