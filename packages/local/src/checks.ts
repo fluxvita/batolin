@@ -54,7 +54,11 @@ export function hasErrors(checks: readonly Check[]): boolean {
   return checks.some((c) => c.level === "error");
 }
 
-/** A finding in one line: `<level>: <message>`. */
+/**
+ * A finding in one line: `<level>: [<file>: ]<message>`, the file when it has one (a rules file's
+ * problem: several files may have them).
+ */
 export function checkText(c: Check): string {
-  return `${c.level}: ${c.message}`;
+  const file = c["file"];
+  return `${c.level}: ${typeof file === "string" ? `${file}: ` : ""}${c.message}`;
 }

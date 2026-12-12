@@ -46,6 +46,11 @@ test("countLevels, hasErrors, checkText", () => {
   assert.equal(hasErrors([...some, of("error")]), true);
   assert.deepEqual(countLevels([]), { error: 0, warning: 0, info: 0 });
   assert.equal(checkText(of("warning")), "warning: a warning");
+  // With a file (a rules file's problem): which one, as several may have problems.
+  assert.equal(
+    checkText({ level: "error", code: "rules", message: "bad", file: "lines/x/rules.json" }),
+    "error: lines/x/rules.json: bad",
+  );
 });
 
 // Fails if start's step 4 lists doctor's info one by one, or drops an error or a warning, or does
@@ -57,11 +62,13 @@ test("start's doctor step: errors and warnings listed, info counted", () => {
       { level: "warning", code: "b", message: "a warning" },
       { level: "error", code: "c", message: "an error" },
       { level: "info", code: "d", message: "another note" },
+      { level: "error", code: "rules", message: "not valid", file: "lines/ops/rules.json" },
     ],
   };
   assert.deepEqual(doctorFindings(result), [
     "warning: a warning",
     "error: an error",
+    "error: lines/ops/rules.json: not valid",
     "2 more notes: batolin doctor shows them",
   ]);
   assert.deepEqual(doctorFindings({ checks: [] }), []);

@@ -107,15 +107,18 @@ export function residentChecks(
       r.env_read === "best_effort"
         ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
         : "";
-    // Which account it serves: its host_env (the account_env variables it carries), with their
-    // values (a configuration directory, not a secret).
+    // Which account it serves, when not the default one: its host_env (the account_env
+    // variables it carries), with their values (a configuration directory, not a secret), shown
+    // as text from elsewhere.
     const serves = Object.entries(r.host_env ?? {}).filter(([, v]) => v !== "");
-    checks.push({
-      level: "info",
-      code: "resident_account",
-      host: r.host,
-      message: `the ${r.host} resident process ${r.pid} serves ${serves.length === 0 ? "the default account" : serves.map(([k, v]) => `${k}=${v}`).join(" ")}${how}`,
-    });
+    if (serves.length > 0) {
+      checks.push({
+        level: "info",
+        code: "resident_account",
+        host: r.host,
+        message: `the ${r.host} resident process ${r.pid} serves ${serves.map(([k, v]) => `${k}=${shown(v)}`).join(" ")}${how}`,
+      });
+    }
     const extra = r.extra_env.filter((e) => !account.has(e.name));
     const access = extra.filter((e) => ACCESS_ENV.test(e.name) || e.name.startsWith("BATOLIN_"));
     const network = extra.filter((e) => NETWORK_ENV.test(e.name));
@@ -325,7 +328,7 @@ export function turnChecks(adapters: readonly OnlineAdapter[]): Finding[] {
 function envText(env: Record<string, string>): string {
   const vars = Object.entries(env)
     .filter(([, v]) => v !== "")
-    .map(([k, v]) => `${k}=${v}`);
+    .map(([k, v]) => `${k}=${shown(v)}`);
   return vars.length === 0 ? "the default environment" : vars.join(" ");
 }
 
@@ -528,7 +531,7 @@ export const doctor: Command = {
             {
               level: "error" as const,
               code: "device_key",
-              message: `the device key cannot be used: ${deviceKeyText(device)}`,
+              message: deviceKeyText(device),
             },
           ]
         : []),
@@ -548,7 +551,8 @@ export const doctor: Command = {
         `data directory: ${local.data_dir} (checks passed)`,
         `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
         `command line: version ${VERSION}`,
-        deviceKeyText(device),
+        // Unusable, it is among the findings below, as an error.
+        ...(device.kind === "unusable" ? [] : [deviceKeyText(device)]),
         `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
         `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
         ...formatProblems(rules)

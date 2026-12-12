@@ -275,6 +275,8 @@ describe("batolin doctor: the device key (5.1)", () => {
     chmodSync(join(sb.home, DEVICE_KEY_FILE), 0o644);
     const bad = await cli(["doctor"], env);
     assert.equal(bad.code, 5);
-    assert.match(bad.stdout, /device key: refused: .*mode 644/);
+    // An error, once: among the findings, not also as the device key's line above them.
+    assert.match(bad.stdout, /\nerror: device key: refused: .*mode 644/);
+    assert.equal(bad.stdout.split("device key: refused").length - 1, 1, bad.stdout);
   });
 });
