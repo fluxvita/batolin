@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels } from "../../checks.ts";
-import { type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../../hook-entry.ts";
 import { VERSION } from "../../version.ts";
@@ -33,6 +33,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { checklist, type Terminal, typeLine, visible } from "../picker.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { doctor } from "./doctor.ts";
 import { hookInstall } from "./hook-setup.ts";
@@ -347,7 +348,10 @@ export function startCommand(deps: StartDeps = {}): Command {
           message: `batolin start is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
         });
       }
-      const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
+      // A terminal: standard input and output both (4.13).
+      const interactive =
+        (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+        (ctx.stdout as { isTTY?: boolean }).isTTY === true;
       const yes = values["yes"] === true;
       if (!interactive && !yes) {
         throw new UsageError("batolin start needs --yes when not run in a terminal");
@@ -389,7 +393,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
         pid: number;
         version: string;
-        current_line?: string;
+        current_line?: string | null;
         configured_accounts?:
           | { host: string; env: Record<string, string>; config_dir?: string | null }[]
           | null;
@@ -401,37 +405,17 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The accounts.
       const { accounts, add } = candidates(status, given, homeDir);
+      const term: Terminal = {
+        input: ctx.stdin as Terminal["input"],
+        output: ctx.stdout,
+        signal: ctx.signal,
+      };
       if (interactive && !yes) {
-        for (;;) {
-          say("Accounts batolin looks for sessions in ([x] to take in):");
-          accounts.forEach((a, i) => {
-            const there = isDir(a.config_dir) ? "" : " (not used yet)";
-            say(`  ${i + 1}. [${a.selected ? "x" : " "}] ${a.config_dir}  (${a.found_by})${there}`);
-          });
-          ctx.stderr.write(
-            "Enter to go on; numbers to change (e.g. 2 3); or the path of one not found: ",
-          );
-          const answer = await lines.next();
-          if (answer === null || answer === "") break;
-          if (/^[\d\s,]+$/.test(answer)) {
-            for (const n of answer.split(/[\s,]+/).filter(Boolean)) {
-              const a = accounts[Number(n) - 1];
-              if (a !== undefined && a.found_by !== "default") a.selected = !a.selected;
-            }
-          } else {
-            const dir = real(expandHome(answer, homeDir));
-            if (!isDir(dir)) {
-              say(`${dir} does not exist: open Claude Code once with this account first`);
-            } else if (looksLikeAccount(dir)) {
-              add(dir, "given", true);
-            } else {
-              ctx.stderr.write(
-                `${dir} does not look like a Claude Code account directory (no projects/ or .claude.json): take it in anyway? [y/N] `,
-              );
-              const sure = ((await lines.next()) ?? "").toLowerCase();
-              if (sure === "y" || sure === "yes") add(dir, "given", true);
-            }
-          }
+        const picked = await pickAccounts(term, lines, accounts, add, homeDir);
+        if (picked === "aborted") {
+          lines.close();
+          say("nothing done: you gave up");
+          return EXIT.ok;
         }
       }
       for (const a of accounts.filter((x) => x.selected)) {
@@ -472,35 +456,40 @@ export function startCommand(deps: StartDeps = {}): Command {
         say(`${a.config_dir}: ${a.scan === "added" ? "taken in" : "in"}; hook ${a.hook}${odd}`);
       }
 
-      // 3. The current line.
-      let line = lineGiven ?? status.current_line ?? "default";
-      if (lineGiven === undefined && interactive && !yes) {
-        for (;;) {
-          ctx.stderr.write(`The line for this project [${line}]: `);
-          const answer = await lines.next();
-          if (answer === null || answer === "") break;
-          if (isName(answer)) {
-            line = answer;
-            break;
+      // 3. The current line: asked only while it was never set (4.13); --line sets it any time;
+      // with --yes or not in a terminal, never set becomes default.
+      const current = status.current_line ?? null;
+      let line: string;
+      if (lineGiven !== undefined) line = lineGiven;
+      else if (current !== null) line = current;
+      else if (interactive && !yes) {
+        const asked = await askLine(term, lines);
+        if (asked === null) {
+          lines.close();
+          say("the current line is not set: you gave up (batolin line use <line> sets it)");
+          return EXIT.ok;
+        }
+        line = asked;
+      } else line = "default";
+      if (lineGiven !== undefined || current === null) {
+        let rulesFile: string | null = null;
+        try {
+          const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
+            path: string;
+          };
+          rulesFile = init.path;
+        } catch (err) {
+          // On the cloud: its rules are the control plane's; nothing to write here.
+          if (!(err instanceof RequestError && err.code === "not_allowed")) {
+            failed = true;
+            say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
           }
-          say("a line name is [a-z0-9_-]+, at most 64 bytes");
         }
+        await client.request("line.use", { line }, { signal: ctx.signal });
+        say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
+      } else {
+        say(`current line: ${line} (batolin line use <line> changes it)`);
       }
-      let rulesFile: string | null = null;
-      try {
-        const init = (await client.request("line.init", { line }, { signal: ctx.signal })) as {
-          path: string;
-        };
-        rulesFile = init.path;
-      } catch (err) {
-        // On the cloud: its rules are the control plane's; nothing to write here.
-        if (!(err instanceof RequestError && err.code === "not_allowed")) {
-          failed = true;
-          say(`the rules file of ${line} could not be written: ${(err as Error).message}`);
-        }
-      }
-      await client.request("line.use", { line }, { signal: ctx.signal });
-      say(`current line: ${line}${rulesFile === null ? "" : ` (rules: ${rulesFile})`}`);
 
       lines.close();
 
@@ -548,4 +537,112 @@ export function doctorFindings(result: unknown): string[] {
     );
   }
   return shown;
+}
+
+/** How an account was found, in words for the list. */
+const FOUND_BY: Record<FoundBy, string> = {
+  // Locked in the list: the default account is always in (space does nothing on it).
+  default: "the default account, always in",
+  scan: "taken in before",
+  resident: "a running session uses it",
+  home: "found under your home directory",
+  given: "added by you",
+};
+
+/** The host's name as a list's group title. */
+const HOST_TITLE = "Claude Code";
+
+/**
+ * Step 2 in a terminal (4.13): the accounts as a checklist grouped by host, with a last entry to
+ * add a path; without raw mode, one [Y/n] question each. Selections are changed in place;
+ * "aborted" when the person gave up (Ctrl-C, Ctrl-D, the input ending): nothing is written.
+ * A signal ends it with AbortedError (the terminal restored first).
+ */
+async function pickAccounts(
+  term: Terminal,
+  lines: Lines,
+  accounts: Account[],
+  add: (dir: string, found_by: FoundBy, selected: boolean) => void,
+  homeDir: string,
+): Promise<"done" | "aborted"> {
+  let cursor = 0;
+  for (;;) {
+    const items = accounts.map((a) => ({
+      label: `${a.config_dir}  (${FOUND_BY[a.found_by]}${isDir(a.config_dir) ? "" : ", not used yet"})`,
+      selected: a.selected,
+      locked: a.found_by === "default",
+    }));
+    const r = await checklist(term, [{ title: HOST_TITLE, items }], "Add a path…", cursor);
+    items.forEach((it, i) => {
+      (accounts[i] as Account).selected = it.selected;
+    });
+    cursor = r.cursor;
+    if (r.ending === "no_raw") return askEach(term, lines, accounts);
+    if (r.ending === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (r.ending === "aborted" || r.ending === "eof") return "aborted";
+    if (r.ending === "done") return "done";
+    // Add a path: the host first (only one so far: not asked), then the path. Ctrl-C or Ctrl-D
+    // here go back to the list; the input ending gives up.
+    const typed = await typeLine(term, "The account's configuration directory: ");
+    if (typed === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (typed === "eof") return "aborted";
+    if (typed === null || typed === "no_raw" || typed === "") continue;
+    const dir = real(expandHome(typed, homeDir));
+    if (!isDir(dir)) {
+      term.output.write(
+        `${visible(dir)} does not exist: open Claude Code once with this account first\n`,
+      );
+    } else if (looksLikeAccount(dir)) {
+      add(dir, "given", true);
+    } else {
+      const sure = await typeLine(
+        term,
+        `${dir} does not look like a Claude Code account directory (no projects/ or .claude.json): take it in anyway? [y/N] `,
+      );
+      if (sure === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+      if (sure === "eof") return "aborted";
+      if (sure === "y" || sure === "yes") add(dir, "given", true);
+    }
+  }
+}
+
+/** Without raw mode: one question each, its default the selection (Enter keeps it). */
+async function askEach(
+  term: Terminal,
+  lines: Lines,
+  accounts: Account[],
+): Promise<"done" | "aborted"> {
+  for (const a of accounts) {
+    if (a.found_by === "default") continue;
+    term.output.write(
+      `Take in ${a.config_dir} (${FOUND_BY[a.found_by]})? ${a.selected ? "[Y/n]" : "[y/N]"} `,
+    );
+    const answer = await lines.next();
+    if (answer === null) return "aborted";
+    const v = answer.toLowerCase();
+    if (v === "y" || v === "yes") a.selected = true;
+    else if (v === "n" || v === "no") a.selected = false;
+  }
+  return "done";
+}
+
+/**
+ * Step 3's question (4.13), asked once: the current line, which commands that name no line use;
+ * not tied to a project or directory. Enter is default. Null when the person gave up.
+ */
+async function askLine(term: Terminal, lines: Lines): Promise<string | null> {
+  const prompt =
+    "The current line: commands that do not name a line use it, whatever directory you are in [default]: ";
+  for (;;) {
+    let answer = await typeLine(term, prompt);
+    if (answer === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
+    if (answer === "no_raw") {
+      term.output.write(prompt);
+      answer = await lines.next();
+    }
+    if (answer === null || answer === "eof") return null;
+    if (answer === "") return "default";
+    if (isName(answer)) return answer;
+    term.output.write("a line name is [a-z0-9_-]+, at most 64 bytes\n");
+  }
 }

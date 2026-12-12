@@ -413,7 +413,8 @@ async function readAll(stream: Readable): Promise<string> {
 // Run as a program (also through a symlink, as a package manager installs `bin`).
 if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
   const controller = new AbortController();
-  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  // SIGHUP too: a terminal hung up (ssh gone) must not be left in raw mode by start's lists.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(sig, () => controller.abort(new Error(sig)));
   }
   process.exitCode = await main(process.argv.slice(2), {
