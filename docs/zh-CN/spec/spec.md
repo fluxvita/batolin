@@ -645,7 +645,7 @@ flowchart LR
 | 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
-| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
@@ -1968,7 +1968,7 @@ sequenceDiagram
 **设备加入：带承诺的核对码**
 
 - `batolin device join --lan <地址>[:<端口>]`：设备生成或沿用自己的密钥（5.10），连上中枢，拿到中枢的证书，然后和中枢做一次带承诺的短串核对（同 ZRTP、蓝牙数字比对的做法）：
-  0. 设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用；解不开就停下，什么都不发。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
+  0. 由本人在自己的终端里执行（4.13：只有操作者能用；会话里的 Agent 可以告诉他怎么做，不能替他执行）。设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用；解不开就停下，什么都不发。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
   1. 设备生成 32 字节随机数 `n_d`，先只发它的哈希 `SHA-256(n_d)`；
   2. 中枢生成 32 字节随机数 `n_h`，发给设备；
   3. 设备再发 `n_d`，中枢核对它的哈希。
