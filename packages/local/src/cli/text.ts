@@ -63,17 +63,18 @@ function setupParts(e: Record<string, unknown>): string[] {
     e["caller"] === "operator"
       ? "operator"
       : c.seat !== undefined
-        ? `seat:${String(c.line)}:${String(c.seat)}`
+        ? `seat:${JSON.stringify(c.line)}:${JSON.stringify(c.seat)}`
         : "session_id" in c
           ? `session:${JSON.stringify(c.session_id)}`
           : "-";
-  parts.push(`caller=${who}`, `command=${String(e["command"] ?? "-")}`);
-  parts.push(`outcome=${String(e["outcome"] ?? "intended")}`);
+  parts.push(`caller=${who}`, `command=${JSON.stringify(e["command"] ?? null)}`);
+  parts.push(`outcome=${JSON.stringify(e["outcome"] ?? "intended")}`);
   for (const f of Array.isArray(e["files"]) ? e["files"] : [])
     parts.push(`file=${JSON.stringify(f)}`);
   for (const a of Array.isArray(e["accounts"]) ? e["accounts"] : []) {
     const o = a as { host?: unknown; config_dir?: unknown; action?: unknown };
-    parts.push(`account=${String(o.action)}:${String(o.host)}:${JSON.stringify(o.config_dir)}`);
+    const fields = [o.action, o.host, o.config_dir].map((v) => JSON.stringify(v ?? null));
+    parts.push(`account=${fields.join(":")}`);
   }
   if (e["message"] !== undefined) parts.push(`message=${JSON.stringify(e["message"])}`);
   return parts;

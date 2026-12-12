@@ -23,7 +23,7 @@ import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
-import { setupCaller } from "./setup.ts";
+import { type SessionOf, setupCaller } from "./setup.ts";
 import type { RunEvent } from "./store/store.ts";
 
 /** 4.14 `local.status`. */
@@ -77,6 +77,8 @@ export interface AdminOptions {
   version: string;
   /** Appends a run log event: the setup event of a session's local.stop (4.14). */
   append?: (event: RunEvent) => void;
+  /** The session a connection was identified as (4.2), for that event's caller. */
+  sessionOf?: SessionOf;
   /**
    * local.stop with instances (4.14, 4.13 uninstall): the launcher stopped and the instances
    * batolin started asked to stop now; returns them. The process stops once they have, or after
@@ -164,7 +166,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
               `a session may stop the local process (${o.version}) only to start a newer version; this command line is ${typeof theirs === "string" ? theirs : "of no version"}`,
             );
           }
-          const who = setupCaller(caller, conn);
+          const who = setupCaller(caller, conn, o.sessionOf ?? (() => null));
           if (who !== null) {
             o.append?.({
               ts: new Date().toISOString(),

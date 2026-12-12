@@ -125,7 +125,8 @@ describe("account.add and account.remove", () => {
   });
 
   // Fails if an invalid config.json is changed (it must be fixed first), a variable that is not
-  // an account variable is taken, or a session may not change accounts (4.13 "接入命令").
+  // an account variable is taken, or a session may not change accounts (4.13 "接入命令"), or
+  // may take in a directory that is not there or is in a git working tree.
   it("refused: an invalid config.json, another variable; a session may", async (t) => {
     const s = await serve(t, { version: 1, nope: 1 });
     const work = join(s.accounts, "work");
@@ -142,6 +143,19 @@ describe("account.add and account.remove", () => {
     await session.helloReply({ pid: 999_999_999 });
     assert.equal(result(await session.request("account.add", env(work)))["changed"], true);
     assert.equal(result(await session.request("account.remove", env(work)))["changed"], true);
+    // A session straight to the socket, past the command line's checks (4.13): no directory
+    // that is not there, none in a git working tree; an operator's are not checked so.
+    const project = join(s.accounts, "proj");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    mkdirSync(join(project, ".claude"));
+    for (const dir of [join(s.accounts, "missing"), join(project, ".claude")]) {
+      assert.equal(code(await session.request("account.add", env(dir))), "not_allowed", dir);
+    }
+    assert.equal(fileOf(fine.sb.home).adapters?.["claude-code"]?.scan, undefined, "nothing added");
+    assert.equal(
+      result(await fine.op.request("account.add", env(join(project, ".claude"))))["changed"],
+      true,
+    );
   });
 });
 
