@@ -362,7 +362,7 @@ export interface ProposalsOptions {
    * device.approve's params must carry confirm_key and check_code; not given, must not. None by
    * default.
    */
-  approvingIn?: (proposalId: string, params: DeviceApproveParams) => void;
+  approvingIn?: (proposalId: string, params: DeviceApproveParams, by: string | null) => void;
   /** A LAN hub's own kinds (5.11); without them they are not taken (not_allowed). */
   lanKinds?: LanKinds;
   now?: () => number;
@@ -629,7 +629,12 @@ export class Proposals {
    * longer owning a line): all is rolled back, and the proposal is failed with the error's code
    * as its reason.
    */
-  confirm(userId: string, proposalId: string): Confirmation {
+  confirm(
+    userId: string,
+    proposalId: string,
+    /** The name of the device it is confirmed on (a LAN hub's; null on a page): notices' `by`. */
+    by: string | null = null,
+  ): Confirmation {
     const now = this.now();
     const voided: string[] = [];
     let initiator: string | null = null;
@@ -656,7 +661,7 @@ export class Proposals {
           // Under a savepoint: a failure undoes the operation alone, and the proposal is
           // recorded as failed in this same transaction (5.10).
           ops.attempt(() => {
-            secret = this.perform(proposalId, content, ops, now);
+            secret = this.perform(proposalId, content, ops, now, by);
             if (content.kind === "device.revoke") {
               // Its pending proposals are cancelled with the revocation, in this transaction.
               voided.push(...this.voidPending(content.params.device, now));
@@ -876,6 +881,7 @@ export class Proposals {
     content: ProposalContent,
     ops: ConfirmedOps,
     now: number,
+    by: string | null = null,
   ): { join_key: string } | { invite_url: string } | undefined {
     const user = content.initiator.user;
     switch (content.kind) {
@@ -888,10 +894,10 @@ export class Proposals {
           by: "device_code",
           now,
         });
-        this.o.approvingIn?.(proposalId, content.params);
+        this.o.approvingIn?.(proposalId, content.params, by);
         return undefined;
       case "device.revoke":
-        ops.revokeDevice(content.params.device);
+        ops.revokeDevice(content.params.device, by);
         return undefined;
       case "line.create":
         ops.createLine(user, content.params);

@@ -51,7 +51,8 @@ export interface ConfirmedOps {
   /** `line.rules`, confirmed by `user` (5.10): the new rules in place of those at `base`. */
   changeRules(user: string, p: { line: string; base: string; rules: string }): void;
   setDeviceLines(device: string, lines: string[]): void;
-  revokeDevice(device: string): void;
+  /** `by`: the name of the device the revocation was confirmed on, or null (notices' `by`). */
+  revokeDevice(device: string, by?: string | null): void;
   /**
    * `invite.create`, confirmed by `user` (5.10): an open invitation; its code, to be shown once
    * on the result page.
@@ -234,7 +235,7 @@ export interface ControlPlaneOptions {
    * A deployment's own records of a device to revoke with it, in the revocation's transaction:
    * a LAN hub's confirm key (5.11). None by default.
    */
-  revokingIn?: (device: string) => void;
+  revokingIn?: (device: string, by: string | null) => void;
 }
 
 /**
@@ -349,7 +350,7 @@ export class ControlPlane implements ControlView {
   private readonly frameLimit: number;
   private readonly admits: (user: string) => boolean;
   private readonly providers: Providers | null;
-  private readonly revokingIn: (device: string) => void;
+  private readonly revokingIn: (device: string, by: string | null) => void;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -456,7 +457,7 @@ export class ControlPlane implements ControlView {
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
       removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
       setDeviceLines: (device, lines) => after.push(this.setDeviceLinesIn(device, lines)),
-      revokeDevice: (device) => after.push(this.revokeDeviceIn(device)),
+      revokeDevice: (device, by) => after.push(this.revokeDeviceIn(device, by ?? null)),
       attempt: (fn) => {
         const mark = after.length;
         this.db.exec("SAVEPOINT attempt");
@@ -820,7 +821,7 @@ export class ControlPlane implements ControlView {
     };
   }
 
-  private revokeDeviceIn(device: string): () => void {
+  private revokeDeviceIn(device: string, by: string | null = null): () => void {
     const released: { line: string; names: ReleasedName[]; version: number }[] = [];
     this.device(device);
     // Every line it holds a name on, whether or not it still takes part in it.
@@ -838,7 +839,7 @@ export class ControlPlane implements ControlView {
       .run(this.ts(), device);
     // In this same transaction: what the deployment keeps of the device goes with it, or none of
     // the revocation happens.
-    this.revokingIn(device);
+    this.revokingIn(device, by);
     return () => {
       for (const r of released) this.changed(r.line, r.version, r.names);
       this.endFollowsOf(device, [], "revoked");

@@ -62,19 +62,18 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
   if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0 || at > MAX_AT_S) {
     return `${event} ${seq}: at must be Unix seconds`;
   }
-  if (event === "confirm_key.added" || event === "confirm_key.revoked") {
+  if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
+    // by: the device it was confirmed on, by its name; null when none (5.11).
+    const by = f["by"];
+    if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+      return `${event} ${seq}: by is not a device name, nor null`;
+    }
+    if (event === "user.reset") return { seq, event, at, device_name: null, method: by };
     const name = f["device_name"];
     if (typeof name !== "string" || deviceNameProblem(name) !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
-    return { seq, event, at, device_name: name, method: null };
-  }
-  if (event === "user.reset") {
-    const by = f["by"];
-    if (typeof by !== "string" || by === "" || by.length > 64 || /[^\x21-\x7e]/.test(by)) {
-      return `${event} ${seq}: by is not a name`;
-    }
-    return { seq, event, at, device_name: null, method: by };
+    return { seq, event, at, device_name: name, method: by };
   }
   if (event !== "device.added") {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };

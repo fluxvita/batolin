@@ -190,14 +190,26 @@ describe("the confirm key notices (5.11: confirm_key.added, confirm_key.revoked)
     const db = hub(t);
     const user = userOf(db);
     let from = last(db);
-    addConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
+    addConfirmKey(db, { device: "dev-1", jwk: confirmJwk(), by: "phone" });
     assert.deepEqual(told(db, user, from), ["confirm_key.added box"]);
+    const lastBy = () =>
+      (
+        JSON.parse(
+          (
+            db.prepare("SELECT event FROM user_notices ORDER BY id DESC LIMIT 1").get() as {
+              event: string;
+            }
+          ).event,
+        ) as { by: unknown }
+      ).by;
+    assert.equal(lastBy(), "phone", "by: the device it was confirmed on");
     from = last(db);
     replaceConfirmKey(db, { device: "dev-1", jwk: confirmJwk() });
     assert.deepEqual(told(db, user, from), ["confirm_key.revoked box", "confirm_key.added box"]);
     from = last(db);
     revokeConfirmKeysOfDevice(db, "dev-1");
     assert.deepEqual(told(db, user, from), ["confirm_key.revoked box"]);
+    assert.equal(lastBy(), null, "by none: null");
     from = last(db);
     assert.equal(revokeConfirmKeysOfDevice(db, "dev-1"), 0);
     assert.deepEqual(told(db, user, from), [], "nothing revoked, nothing told");

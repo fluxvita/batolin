@@ -68,7 +68,8 @@ export function resetAdminLocally(
       if (e instanceof ConfirmKeyRefused) throw new LocalResetRefused("refused", e.message);
       throw e;
     }
-    addNotice(db, admin, { event: "user.reset", by: "local" }, now.getTime());
+    // By no device: done on the hub's machine, not confirmed on one (5.11).
+    addNotice(db, admin, { event: "user.reset", by: null }, now.getTime());
     db.exec("COMMIT");
     return { revoked };
   } catch (err) {

@@ -24,7 +24,10 @@ export interface Notice {
   at: number;
   /** device.added, confirm_key.added, confirm_key.revoked: the device's name. */
   device_name: string | null;
-  /** device.added: how it joined (device_code, join_key); user.reset: by whom (`by`). */
+  /**
+   * device.added: how it joined (device_code, join_key); confirm_key.added, confirm_key.revoked,
+   * user.reset: the device it was confirmed on (`by`), or null.
+   */
   method: string | null;
 }
 

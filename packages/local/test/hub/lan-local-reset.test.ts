@@ -26,6 +26,20 @@ function newJwk() {
   };
 }
 
+/** The notices recorded for julian (the administrator), as kept. */
+function recordedFor(
+  db: ReturnType<Awaited<ReturnType<typeof rig>>["reopen"]>,
+): Record<string, unknown>[] {
+  return (
+    db
+      .prepare(
+        `SELECT n.event FROM user_notices n JOIN lan_accounts a ON a.user_id = n.user_id
+         WHERE a.name = 'julian' ORDER BY n.id`,
+      )
+      .all() as { event: string }[]
+  ).map((r) => JSON.parse(r.event) as Record<string, unknown>);
+}
+
 /** The notices recorded for julian (the administrator), their events in order. */
 function noticesOf(db: ReturnType<Awaited<ReturnType<typeof rig>>["reopen"]>): string[] {
   return (
@@ -63,6 +77,12 @@ describe("the administrator's confirm key reset on the hub's machine (5.11)", ()
       "confirm_key.added",
       "user.reset",
     ]);
+    // Done on the hub's machine, confirmed on no device: by null in each (5.11).
+    assert.ok(
+      recordedFor(db)
+        .slice(before)
+        .every((e) => e["by"] === null),
+    );
     // The new key confirms; the old one no longer does.
     const id = await r.propose(admin);
     const content = result(await admin.ask("proposal.show", { proposal_id: id }))["content"];
@@ -188,8 +208,15 @@ describe("the confirm key notices (5.11)", () => {
       nonce,
     );
     result(await admin.ask("proposal.confirm", { proposal_id: id, nonce, signature }));
-    const after = noticesOf(r.reopen()).slice(before);
-    assert.ok(after.includes("confirm_key.revoked"), after.join(", "));
+    const after = recordedFor(r.reopen()).slice(before);
+    // by: the administrator's device the revocation was confirmed on.
+    assert.ok(
+      after.some(
+        (e) =>
+          e["event"] === "confirm_key.revoked" && e["device_name"] === "spare" && e["by"] === "box",
+      ),
+      JSON.stringify(after),
+    );
   });
 });
 

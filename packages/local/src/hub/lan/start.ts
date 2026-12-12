@@ -220,7 +220,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       providers: lanProviders,
       admits: (user) => admission.admits(user),
       // A revoked device's confirm key goes with it, in the revocation's transaction (5.11).
-      revokingIn: (device) => revokeConfirmKeysOfDevice(db, device),
+      revokingIn: (device, by) => revokeConfirmKeysOfDevice(db, device, undefined, by),
       ...now,
     });
     const notices = new Notices(db, options.now, log);
@@ -257,7 +257,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       control: controlPlane,
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       // A joined device's confirm key, registered with it (5.11 "设备加入").
-      approvingIn: (id, params) => joining.approvingIn(id, params),
+      approvingIn: (id, params, by) => joining.approvingIn(id, params, by),
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),

@@ -170,7 +170,13 @@ describe("a device joining a LAN hub (5.11)", () => {
       db.prepare("SELECT event FROM user_notices ORDER BY id").all() as { event: string }[]
     ).map((n) => JSON.parse(n.event) as { event: string; device_name?: string });
     assert.ok(
-      events.some((e) => e.event === "confirm_key.added" && e.device_name === "laptop"),
+      // by: the administrator's device it was approved on (5.11).
+      events.some(
+        (e) =>
+          e.event === "confirm_key.added" &&
+          e.device_name === "laptop" &&
+          (e as { by?: unknown }).by === "box",
+      ),
       JSON.stringify(events),
     );
   });
@@ -487,8 +493,9 @@ describe("members and pending joins (5.11)", () => {
     // Its confirm key's revocation told (5.11 confirm_key.revoked).
     assert.ok(
       (db.prepare("SELECT event FROM user_notices").all() as { event: string }[]).some((n) => {
-        const e = JSON.parse(n.event) as { event: string; device_name?: string };
-        return e.event === "confirm_key.revoked" && e.device_name === "laptop";
+        const e = JSON.parse(n.event) as { event: string; device_name?: string; by?: unknown };
+        // Withdrawn by itself: confirmed on no device (by null, 5.11).
+        return e.event === "confirm_key.revoked" && e.device_name === "laptop" && e.by === null;
       }),
     );
     const spare = db
