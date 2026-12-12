@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-A setup command run by a session that cleared its session variables, in a session the adapter does not list (so the local process takes it for an operator), is still treated as a session: the command line asks its own process tree (4.2) too, and applies the session's checks.
+A session that clears its session variables is still treated as a session by the setup commands. In a session the adapter does not list, the local process takes such a caller for an operator; the command line now asks its own process tree (4.2) too, and applies the session's checks.
