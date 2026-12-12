@@ -19,11 +19,27 @@ import { type Channel, hashOf, NETWORK, result, rig } from "./lan-rig.ts";
 // network).
 
 const PASS = "correct horse battery staple";
-const quick = (_ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    if (signal.aborted) reject(new Error("aborted"));
-    else setTimeout(resolve, 20);
-  });
+
+/**
+ * A clock the hub and the device share, moved on by each wait instead of waiting: the device
+ * polls at the interval the hub asks (a poll too soon is slow_down, and the next one too), without
+ * the test taking that long.
+ */
+function clock() {
+  let ahead = 0;
+  return {
+    now: () => Date.now() + ahead,
+    sleep: (ms: number, signal: AbortSignal) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error("aborted"));
+          return;
+        }
+        ahead += ms;
+        setTimeout(resolve, 10);
+      }),
+  };
+}
 
 /** The admin claims `userCode` and confirms the approval with their confirm key. */
 async function approve(r: Awaited<ReturnType<typeof rig>>, ch: Channel, userCode: string) {
@@ -45,7 +61,7 @@ async function approve(r: Awaited<ReturnType<typeof rig>>, ch: Channel, userCode
 }
 
 /** A device's home with a confirm key, and joinLan's options against `origin`. */
-function device(t: TestContext, origin: string) {
+function device(t: TestContext, origin: string, c: ReturnType<typeof clock> = clock()) {
   const sb = new Sandbox(t);
   const confirmJwk = createConfirmKey(sb.home, PASS);
   return {
@@ -60,7 +76,8 @@ function device(t: TestContext, origin: string) {
       recognize: async () => true,
       signal: new AbortController().signal,
       onPending: () => {},
-      sleep: quick,
+      sleep: c.sleep,
+      now: c.now,
       ...o,
     }),
   };
@@ -71,9 +88,10 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
   // approval, or cloud.json is not written with the certificate this join saw, the network and
   // the epoch; or its confirm key is not the one registered.
   it("approved and recognized: cloud.json written, pinned to what it saw", async (t) => {
-    const r = await rig(t);
+    const c = clock();
+    const r = await rig(t, { now: c.now });
     const admin = await r.connect(r.members.admin);
-    const d = device(t, r.origin);
+    const d = device(t, r.origin, c);
     let code: string | null = null;
     const joined = await joinLan(
       d.options({
@@ -113,9 +131,10 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
     ],
   ] as const) {
     it(`${what}: withdrawn, nothing written`, async (t) => {
-      const r = await rig(t);
+      const c = clock();
+      const r = await rig(t, { now: c.now });
       const admin = await r.connect(r.members.admin);
-      const d = device(t, r.origin);
+      const d = device(t, r.origin, c);
       let id = "";
       const failed = await joinLan(
         d.options({
