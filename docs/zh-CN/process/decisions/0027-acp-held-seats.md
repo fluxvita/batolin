@@ -47,6 +47,13 @@ ACP（Agent Client Protocol）让一个客户端起一个 Agent 子进程，经 
 
 ## 还没定的
 
+dsh 0.2.2-rc.5 的读码（`research/dsh.md`）带出的几条，ACP 适配器要照着设计：
+
+- **不能凭 `stopReason` 判断一轮成败。** dsh 把出错、被挡、中止都映射成 `end_turn`。ACP 席位的「结束」照 4.14 算作交出的消息结束，但成败要另外判断，或者照实写成「不知道」。别的 Agent 怎么映射，要逐个看。
+- **同一会话同时只有一个 `session/prompt`。** dsh 对第二个直接报错。所以 ACP 席位的送达方式只有「下一轮」：一轮还在跑时，新消息在 batolin 这边排队，等回复之后再发；没有 `now`。
+- **权限选项可能只有「允许一次」「拒绝一次」。** dsh 只给这两个，所以「只回 `allow_once`」的做法和它天然相合；别的 Agent 给出 `allow_always` 时，batolin 照样不选它。
+- **会话的接手。** dsh 没有 `session/load`，但 ACP 建的会话和别的 profile 存在同一处，`dsh headless --session-id` 能续接。「不做壳」的例外能不能缩小，各家不同，要实测。
+
 - 清单的写法：按工具种类（读文件、写文件、执行命令）加路径前缀、命令前缀？ACP 的 `toolCall` 里有多少结构化信息，各家 Agent 不一样，要看实测。
 - ACP 席位的状态怎么对应 4.11：在 `session/prompt` 等回复是 `working`，回复之后是 `idle`；权限请求在 batolin 内部当场答掉，不出现 `blocked`。
 - 宿主的 resume 能不能打开 ACP 起的会话（「不做壳」例外能缩到多小）。
