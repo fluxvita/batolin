@@ -314,13 +314,11 @@ describe("batolin doctor", () => {
     );
     const json = JSON.parse((await run(["doctor", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json).sort(), [
-      "builtin_adapters",
-      "cloud",
+      "checks",
       "command_line",
       "device_key",
       "local",
       "rules",
-      "warnings",
     ]);
     assert.equal(json.rules.ok, false);
   });
