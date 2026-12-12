@@ -1,0 +1,478 @@
+// A device joining a LAN hub with a committed check code (5.11 "设备加入", "加入的端点"):
+// POST /lan/join/commit and /lan/join/reveal, then the device polls the token endpoint with the
+// device code it got (Registration's grant, as 5.10's); join.claim on a member's control channel
+// makes the device.approve proposal its account's person confirms with their confirm key.
+//
+// The device commits to n_d (its SHA-256) before it sees n_h, and reveals n_d after: neither side
+// can choose its value knowing the other's, so a man in the middle making both sides show the same
+// code can only guess (2^-50 a try). The check code binds the device key, the confirm key and the
+// certificate the device saw. The confirm key is registered with the device, in the approval's
+// transaction (approvingIn): the one the person compared, never one given afterwards.
+//
+// Pending joins are limited (5.11's initial values, guardrails): 2 per source address and 32 in
+// all; a commit not revealed lasts 60 s, a revealed one 5 minutes; commits are rate limited per
+// source address as device_authorization is. Wrong user codes in join.claim are counted per
+// account and device, 5 then locked for 15 minutes; a code claimed already is as wrong.
+
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { ControlError } from "../control/errors.ts";
+import { rememberProof } from "../device/dpop.ts";
+import {
+  countFailure,
+  countRate,
+  keyRefusal,
+  lockedUntil,
+  readUserCode,
+  showUserCode,
+  sourceAddress,
+  sourceKey,
+} from "../device/register.ts";
+import {
+  deviceJwk,
+  deviceName,
+  GrantError,
+  POLL_INTERVAL_S,
+  type Registration,
+} from "../device/registration.ts";
+import type { DeviceConnection, LanOps } from "../device/server.ts";
+import { readForm, sendJson } from "../http.ts";
+import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
+import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
+import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
+import { joinCheckCode } from "./join-check-code.ts";
+
+/** The LAN chain's third step: joins in progress, their confirm keys and committed values. */
+export const LAN_JOINS = `
+  CREATE TABLE lan_joins (
+    join_id          TEXT PRIMARY KEY,
+    device           TEXT NOT NULL,
+    confirm_jwk      TEXT NOT NULL,
+    confirm_key      TEXT NOT NULL,
+    device_name      TEXT NOT NULL,
+    source           TEXT NOT NULL,
+    commit_hash      TEXT NOT NULL,
+    n_h              TEXT NOT NULL,
+    created          INTEGER NOT NULL,
+    expires          INTEGER NOT NULL,
+    device_code_hash TEXT UNIQUE,
+    check_code       TEXT,
+    voided           INTEGER
+  ) STRICT;
+  CREATE INDEX lan_joins_by_expiry ON lan_joins (expires);
+`;
+
+/** A commit not revealed lasts this long; a revealed join (its device code) this long (5.11). */
+export const COMMIT_S = 60;
+export const JOIN_S = 300;
+/** Pending joins per source address and in all (5.11's initial values, guardrails). */
+export const JOINS_PER_SOURCE = 2;
+export const JOINS_MAX = 32;
+/** Commits a minute per source address (as device_authorization, 5.10). */
+export const COMMITS_PER_MINUTE = 10;
+
+export const JOINING_OPS: ReadonlySet<string> = new Set(["join.claim"]);
+
+export interface JoiningOptions {
+  db: DatabaseSync;
+  registration: Registration;
+  proposals: Proposals;
+  /** The hub certificate's fingerprint (SHA-256 of the DER, base64url), as hub.json has it. */
+  fingerprint: string;
+  networkId: string;
+  epoch: number;
+  now?: () => number;
+}
+
+const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest();
+
+/** 32 bytes in base64url, strictly; else invalid_request naming `name`. */
+function bytes32(form: URLSearchParams, name: string): Buffer {
+  let b: Buffer;
+  try {
+    b = b64url(form.get(name) ?? "");
+  } catch {
+    throw new GrantError(400, "invalid_request", `${name} is not base64url`);
+  }
+  if (b.length !== 32) throw new GrantError(400, "invalid_request", `${name} is 32 bytes`);
+  return b;
+}
+
+export class Joining implements LanOps {
+  readonly ops = JOINING_OPS;
+  private readonly o: JoiningOptions;
+  private readonly now: () => number;
+
+  constructor(options: JoiningOptions) {
+    this.o = options;
+    this.now = options.now ?? Date.now;
+  }
+
+  // ---- POST /lan/join/commit, /lan/join/reveal ----
+
+  /** Answers the request; false if it is not one of these. */
+  async route(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
+    if (path !== "/lan/join/commit" && path !== "/lan/join/reveal") return false;
+    if (req.method !== "POST") {
+      res.setHeader("allow", "POST");
+      sendJson(res, 405, { error: "invalid_request", error_description: "POST only" });
+      return true;
+    }
+    let answer: { status: number; body: Record<string, unknown>; headers?: Record<string, string> };
+    try {
+      const form = await readForm(req);
+      if (form === null) {
+        throw new GrantError(400, "invalid_request", "a form-encoded body is expected");
+      }
+      const repeated = [...new Set(form.keys())].find((k) => form.getAll(k).length > 1);
+      if (repeated !== undefined) {
+        throw new GrantError(400, "invalid_request", `${repeated} is given more than once`);
+      }
+      const body =
+        path === "/lan/join/commit" ? await this.commit(req, form) : await this.reveal(req, form);
+      answer = { status: 200, body };
+    } catch (err) {
+      answer = this.o.registration.refusal(err);
+    }
+    for (const [name, value] of Object.entries(answer.headers ?? {})) res.setHeader(name, value);
+    sendJson(res, answer.status, answer.body);
+    return true;
+  }
+
+  /**
+   * Joins taking a place now: not voided, not expired, not done, their approval not decided; of
+   * `source`'s when given, counted by its key as the rate is (an IPv6 address by its /64: one host
+   * has the whole /64 to choose from).
+   */
+  private pending(now: number, source?: string): number {
+    const rows = this.o.db
+      .prepare(
+        `SELECT j.source FROM lan_joins j
+         LEFT JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
+         LEFT JOIN proposals p ON p.id = a.proposal_id
+         WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
+           AND (p.id IS NULL OR p.state = 'pending')`,
+      )
+      .all(now) as { source: string }[];
+    if (source === undefined) return rows.length;
+    const key = sourceKey(source);
+    return rows.filter((r) => sourceKey(r.source) === key).length;
+  }
+
+  private async commit(req: IncomingMessage, form: URLSearchParams) {
+    const now = this.now();
+    const db = this.o.db;
+    const source = sourceAddress(req, null);
+    if (countRate(db, "lan_join_commit", sourceKey(source), 60_000, now) > COMMITS_PER_MINUTE) {
+      throw new GrantError(
+        429,
+        "temporarily_unavailable",
+        "too many joins from this address",
+        "limit_reached",
+        60,
+      );
+    }
+    const jwk = deviceJwk(form.get("device_jwk"));
+    const name = deviceName(form.get("device_name"));
+    let confirm: PublicJwk;
+    try {
+      confirm = publicKey(JSON.parse(form.get("confirm_jwk") ?? "")).jwk;
+    } catch (err) {
+      if (!(err instanceof JwsError) && !(err instanceof SyntaxError)) throw err;
+      throw new GrantError(400, "invalid_request", "confirm_jwk is not a P-256 public JWK");
+    }
+    const commit = bytes32(form, "commit");
+    const rejoin = form.get("rejoin");
+    if (rejoin !== null && rejoin !== "true" && rejoin !== "false") {
+      throw new GrantError(400, "invalid_request", "rejoin is true or false");
+    }
+    if (rejoin === "true") {
+      // Rejoining (5.11 "移交中枢") needs a record marked for it: none is, before hand-over.
+      throw new GrantError(400, "invalid_grant", "this device is not marked for rejoining");
+    }
+    const device = await this.o.registration.provenKey(req, "/lan/join/commit", jwk, now);
+    const refusal = keyRefusal(db, device.jkt, now);
+    if (refusal !== null) {
+      throw new GrantError(
+        400,
+        "access_denied",
+        refusal === "revoked"
+          ? "this device's key was revoked: it is never registered again"
+          : "this device is registered already",
+        refusal,
+      );
+    }
+    const confirmKey = thumbprint(confirm);
+    // Two keys: the device key signing a confirmation would leave the passphrase guarding nothing.
+    if (confirmKey === device.jkt) {
+      throw new GrantError(400, "invalid_request", "the confirm key is the device key: two keys");
+    }
+    // A device approved before that never got its token joins again with the confirm key it was
+    // approved with (5.10: approved again, its record overwritten); another key only by a reset.
+    const before = db
+      .prepare("SELECT last_renewed FROM devices WHERE id = ? AND revoked_at IS NULL")
+      .get(device.jkt) as { last_renewed: number | null } | undefined;
+    const registered = currentConfirmKey(db, device.jkt);
+    const again =
+      before !== undefined && before.last_renewed === null && registered?.thumbprint === confirmKey;
+    if (registered !== null && !again) {
+      throw new GrantError(
+        400,
+        "invalid_request",
+        "this device has a confirm key already: only a reset replaces it",
+      );
+    }
+    if (!again && db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(confirmKey)) {
+      throw new GrantError(400, "invalid_request", "this confirm key is registered already");
+    }
+    if (!rememberProof(db, device.proof, now)) {
+      throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
+    }
+    if (this.pending(now, source) >= JOINS_PER_SOURCE || this.pending(now) >= JOINS_MAX) {
+      throw new GrantError(
+        429,
+        "temporarily_unavailable",
+        "too many joins are pending: wait, or have a member clear one (batolin device approve --reject)",
+        "limit_reached",
+        60,
+      );
+    }
+    db.prepare("DELETE FROM lan_joins WHERE expires <= ?").run(now - 3_600_000);
+    const joinId = randomBytes(16).toString("base64url");
+    const nH = randomBytes(32).toString("base64url");
+    db.prepare(
+      `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
+         commit_hash, n_h, created, expires)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      joinId,
+      device.jkt,
+      JSON.stringify(confirm),
+      confirmKey,
+      name,
+      source,
+      commit.toString("base64url"),
+      nH,
+      now,
+      now + COMMIT_S * 1000,
+    );
+    return { join_id: joinId, n_h: nH, network_id: this.o.networkId, expires_in: COMMIT_S };
+  }
+
+  private async reveal(req: IncomingMessage, form: URLSearchParams) {
+    const now = this.now();
+    const db = this.o.db;
+    const row = db
+      .prepare(
+        `SELECT join_id, device, confirm_key, device_name, source, commit_hash, n_h FROM lan_joins
+         WHERE join_id = ? AND expires > ? AND voided IS NULL AND device_code_hash IS NULL`,
+      )
+      .get(form.get("join_id") ?? "", now) as
+      | {
+          join_id: string;
+          device: string;
+          confirm_key: string;
+          device_name: string;
+          source: string;
+          commit_hash: string;
+          n_h: string;
+        }
+      | undefined;
+    if (row === undefined) throw new GrantError(400, "invalid_grant", "no such join");
+    // By the key that committed, or nothing changes: whoever knows the join id cannot void it.
+    const proof = await this.o.registration.proofFor(req, "/lan/join/reveal", now);
+    if (!proof.ok) throw new GrantError(400, "invalid_dpop_proof", proof.reason);
+    if (proof.jkt !== row.device) {
+      throw new GrantError(400, "invalid_dpop_proof", "the proof is not by the joining key");
+    }
+    if (!rememberProof(db, proof, now)) {
+      throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
+    }
+    const nD = bytes32(form, "n_d");
+    if (!timingSafeEqual(sha256(nD), b64url(row.commit_hash))) {
+      db.prepare("UPDATE lan_joins SET voided = ? WHERE join_id = ?").run(now, row.join_id);
+      throw new GrantError(400, "invalid_grant", "n_d is not what was committed: the join is void");
+    }
+    const checkCode = joinCheckCode({
+      device: row.device,
+      confirmKey: row.confirm_key,
+      certificate: this.o.fingerprint,
+      nD: nD.toString("base64url"),
+      nH: row.n_h,
+    });
+    const deviceCode = randomBytes(32).toString("base64url");
+    let userCode: string;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      userCode = this.o.registration.record(
+        deviceCode,
+        row.device,
+        row.device_name,
+        row.source,
+        now,
+        JOIN_S,
+      );
+      db.prepare(
+        `UPDATE lan_joins SET device_code_hash = ?, check_code = ?, expires = ?
+         WHERE join_id = ?`,
+      ).run(sha256(deviceCode).toString("base64url"), checkCode, now + JOIN_S * 1000, row.join_id);
+      db.exec("COMMIT");
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
+    return {
+      device_code: deviceCode,
+      user_code: showUserCode(userCode),
+      check_code: checkCode,
+      interval: POLL_INTERVAL_S,
+      expires_in: JOIN_S,
+    };
+  }
+
+  // ---- join.claim ----
+
+  /** LanOps: join.claim (the only one so far). */
+  handle(c: DeviceConnection, _op: string, params: Record<string, unknown>): unknown {
+    return this.claim(c, params);
+  }
+
+  private claim(c: DeviceConnection, params: Record<string, unknown>): { proposal_id: string } {
+    const now = this.now();
+    const db = this.o.db;
+    const keys: [string, string][] = [["lan_join_claim", `${c.user}\n${c.device}`]];
+    if (lockedUntil(db, keys, now) > now) {
+      throw new ProtocolError(
+        "limit_reached",
+        "too many wrong user codes from this device: wait a quarter of an hour",
+      );
+    }
+    const typed = params["user_code"];
+    const code = typeof typed === "string" ? readUserCode(typed) : null;
+    // Unclaimed, unexpired, not done, of a join not voided: any other is as a wrong code.
+    const row =
+      code === null
+        ? undefined
+        : (db
+            .prepare(
+              `SELECT a.user_code, a.device, a.device_name, a.source, a.created, a.expires,
+                 j.confirm_key, j.check_code
+               FROM device_authorizations a JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
+               WHERE a.user_code = ? AND a.expires > ? AND a.consumed IS NULL
+                 AND a.user_id IS NULL AND j.voided IS NULL`,
+            )
+            .get(code, now) as
+            | {
+                user_code: string;
+                device: string;
+                device_name: string;
+                source: string;
+                created: number;
+                expires: number;
+                confirm_key: string;
+                check_code: string;
+              }
+            | undefined);
+    if (row === undefined) {
+      countFailure(db, keys, now);
+      throw new ProtocolError("not_found", "no join is pending with this user code");
+    }
+    let made: { proposal_id: string } | null = null;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const claimed = db
+        .prepare(
+          "UPDATE device_authorizations SET user_id = ? WHERE user_code = ? AND user_id IS NULL",
+        )
+        .run(c.user, row.user_code);
+      if (Number(claimed.changes) === 1) {
+        made = this.o.proposals.create(
+          {
+            kind: "device.approve",
+            params: {
+              device_name: row.device_name,
+              device: row.device,
+              authorized_at: Math.floor(row.created / 1000),
+              source: row.source,
+              confirm_key: row.confirm_key,
+              check_code: row.check_code,
+            },
+          },
+          { user: c.user, device: null },
+          // Confirmable as long as the device code lasts.
+          row.expires,
+        );
+        db.prepare("UPDATE device_authorizations SET proposal_id = ? WHERE user_code = ?").run(
+          made.proposal_id,
+          row.user_code,
+        );
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
+    if (made === null) {
+      // Claimed meanwhile by another: as wrong.
+      countFailure(db, keys, now);
+      throw new ProtocolError("not_found", "no join is pending with this user code");
+    }
+    return { proposal_id: made.proposal_id };
+  }
+
+  // ---- the approval and the token ----
+
+  /**
+   * device.approve's part on a LAN hub, in the confirmation's transaction: the confirm key of the
+   * join this approval was made for, its thumbprint the one in the params (the one the person
+   * compared, in the check code), registered with the device. Anything else fails the proposal.
+   */
+  approvingIn(proposalId: string, params: DeviceApproveParams): void {
+    const row = this.o.db
+      .prepare(
+        `SELECT j.confirm_jwk, j.confirm_key FROM device_authorizations a
+         JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
+         WHERE a.proposal_id = ? AND j.voided IS NULL`,
+      )
+      .get(proposalId) as { confirm_jwk: string; confirm_key: string } | undefined;
+    if (row === undefined) {
+      throw new ControlError("not_allowed", "this approval is not of a join on this hub");
+    }
+    const jwk = JSON.parse(row.confirm_jwk) as PublicJwk;
+    if (
+      params.confirm_key === undefined ||
+      params.confirm_key !== row.confirm_key ||
+      thumbprint(jwk) !== params.confirm_key
+    ) {
+      throw new ControlError(
+        "not_allowed",
+        "the confirm key is not the one the join was made with",
+      );
+    }
+    // Approved again (never got its token): the key it was approved with stays.
+    if (currentConfirmKey(this.o.db, params.device)?.thumbprint === params.confirm_key) return;
+    try {
+      addConfirmKey(this.o.db, { device: params.device, jwk, now: new Date(this.now()) });
+    } catch (err) {
+      if (err instanceof ConfirmKeyRefused) throw new ControlError("not_allowed", err.message);
+      throw err;
+    }
+  }
+
+  /** What a token given to a joined device carries besides 5.10's (5.11 "加入的端点"). */
+  tokenExtras(device: string): Record<string, unknown> {
+    const r = this.o.db
+      .prepare(
+        "SELECT a.name FROM devices d JOIN lan_accounts a ON a.user_id = d.user WHERE d.id = ?",
+      )
+      .get(device) as { name: string } | undefined;
+    return {
+      ...(r === undefined ? {} : { account: `lan:${r.name}` }),
+      network_id: this.o.networkId,
+      epoch: this.o.epoch,
+      fingerprint: this.o.fingerprint,
+    };
+  }
+}

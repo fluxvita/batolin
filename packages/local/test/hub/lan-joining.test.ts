@@ -1,0 +1,455 @@
+import assert from "node:assert/strict";
+import {
+  createHash,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+  randomBytes,
+} from "node:crypto";
+import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { signConfirmation } from "../../src/confirm-key.ts";
+import { ControlError } from "../../src/hub/control/errors.ts";
+import { ControlPlane } from "../../src/hub/control/plane.ts";
+import { thumbprint } from "../../src/hub/jws.ts";
+import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import { joinCheckCode } from "../../src/hub/lan/join-check-code.ts";
+import { openLanStores } from "../../src/hub/lan/start.ts";
+import { Proposals } from "../../src/hub/proposals/proposals.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
+import { FakeDevice } from "./fake-device.ts";
+import { type Channel, code, hashOf, NETWORK, result, rig } from "./lan-rig.ts";
+
+// A device joining a LAN hub with a committed check code (5.11 "设备加入"): /lan/join/commit and
+// /lan/join/reveal, the device code polled at the token endpoint, join.claim on a member's
+// device and the device.approve proposal confirmed with that person's confirm key; the joining
+// device's confirm key registered with it. Against a hub started in this process.
+
+const DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+
+/** A device about to join: its key, its confirm key, n_d. */
+async function joiner() {
+  const device = await FakeDevice.create();
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const j = publicKey.export({ format: "jwk" });
+  const confirmJwk = { kty: "EC", crv: "P-256", x: j.x as string, y: j.y as string };
+  const nD = randomBytes(32);
+  return {
+    device,
+    confirmKey: privateKey,
+    confirmJwk,
+    confirmThumbprint: thumbprint(confirmJwk),
+    nD,
+    commit: createHash("sha256").update(nD).digest().toString("base64url"),
+  };
+}
+type Joiner = Awaited<ReturnType<typeof joiner>>;
+
+/** The same device and confirm key joining again: a fresh n_d. */
+function again(j: Joiner): Joiner {
+  const nD = randomBytes(32);
+  return { ...j, nD, commit: createHash("sha256").update(nD).digest().toString("base64url") };
+}
+
+/** Pending joins written as the hub would, from `sources`, lasting a minute. */
+function fill(r: Rig, sources: readonly string[]): void {
+  const db = r.reopen();
+  const now = Date.now();
+  for (const source of sources) {
+    db.prepare(
+      `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
+         commit_hash, n_h, created, expires) VALUES (?, ?, '{}', ?, 'x', ?, 'c', 'n', ?, ?)`,
+    ).run(
+      randomBytes(16).toString("base64url"),
+      randomBytes(32).toString("base64url"),
+      randomBytes(32).toString("base64url"),
+      source,
+      now,
+      now + 60_000,
+    );
+  }
+}
+
+const commitForm = (j: Joiner, name = "laptop") => ({
+  device_jwk: JSON.stringify(j.device.jwk),
+  confirm_jwk: JSON.stringify(j.confirmJwk),
+  device_name: name,
+  commit: j.commit,
+  rejoin: "false",
+});
+
+/** Commit and reveal: the reveal's reply, and n_h. */
+async function commitAndReveal(r: Rig, j: Joiner) {
+  const c = await r.post("/lan/join/commit", commitForm(j), j.device);
+  assert.equal(c.status, 200, JSON.stringify(c.json));
+  const v = await r.post(
+    "/lan/join/reveal",
+    { join_id: c.json["join_id"] as string, n_d: j.nD.toString("base64url") },
+    j.device,
+  );
+  assert.equal(v.status, 200, JSON.stringify(v.json));
+  return { reveal: v.json, nH: c.json["n_h"] as string, commit: c.json };
+}
+
+const poll = (r: Rig, j: Joiner, deviceCode: string) =>
+  r.post(
+    "/oauth/token",
+    { grant_type: DEVICE_CODE, client_id: "batolin", device_code: deviceCode },
+    j.device,
+  );
+
+/** The admin claims `userCode` and confirms the device.approve proposal: its result. */
+async function approve(r: Rig, ch: Channel, userCode: string) {
+  const { proposal_id: id } = result(await ch.ask("join.claim", { user_code: userCode })) as {
+    proposal_id: string;
+  };
+  const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+  const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+    nonce: string;
+  };
+  const signature = signConfirmation(
+    r.members.admin.key as KeyObject,
+    "confirm",
+    NETWORK,
+    hashOf(shown["content"]),
+    nonce,
+  );
+  return {
+    id,
+    shown,
+    done: result(await ch.ask("proposal.confirm", { proposal_id: id, nonce, signature })),
+  };
+}
+
+describe("a device joining a LAN hub (5.11)", () => {
+  // Fails if the hub's check code is not 5.11's over what this join saw, the approval does not
+  // carry the confirm key and the check code, the token is given before it or without the
+  // account, network and certificate, or the confirm key is not registered with the device.
+  it("committed, revealed, claimed, confirmed: joined with its confirm key", async (t) => {
+    let ahead = 0;
+    const r = await rig(t, { now: () => Date.now() + ahead });
+    const ch = await r.connect(r.members.admin);
+    const j = await joiner();
+    const { reveal, nH, commit } = await commitAndReveal(r, j);
+    assert.equal(commit["network_id"], NETWORK);
+    const expected = joinCheckCode({
+      device: j.device.id,
+      confirmKey: j.confirmThumbprint,
+      certificate: r.fingerprint,
+      nD: j.nD.toString("base64url"),
+      nH,
+    });
+    assert.equal(reveal["check_code"], expected);
+    assert.equal(reveal["expires_in"], 300);
+    const deviceCode = reveal["device_code"] as string;
+    assert.equal((await poll(r, j, deviceCode)).json["error"], "authorization_pending");
+    const { shown, done } = await approve(r, ch, reveal["user_code"] as string);
+    const params = (shown["content"] as { params: Record<string, unknown> }).params;
+    assert.equal(params["confirm_key"], j.confirmThumbprint);
+    assert.equal(params["check_code"], expected);
+    assert.equal(params["device"], j.device.id);
+    assert.deepEqual(done, { state: "confirmed" });
+    ahead = 6_000;
+    const token = await poll(r, j, deviceCode);
+    assert.equal(token.status, 200, JSON.stringify(token.json));
+    assert.equal(token.json["device_id"], j.device.id);
+    assert.equal(token.json["account"], "lan:julian");
+    assert.equal(token.json["network_id"], NETWORK);
+    assert.equal(token.json["epoch"], 1);
+    assert.equal(token.json["fingerprint"], r.fingerprint);
+    const db = r.reopen();
+    assert.equal(currentConfirmKey(db, j.device.id)?.thumbprint, j.confirmThumbprint);
+  });
+
+  // Fails if the hub registers a confirm key other than the one the join was made with (and the
+  // person compared, in the check code), or approves the device without it.
+  it("the confirm key changed after the claim: the approval fails, nothing registered", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    const { proposal_id: id } = result(
+      await ch.ask("join.claim", { user_code: reveal["user_code"] }),
+    ) as { proposal_id: string };
+    const other = await joiner();
+    r.reopen()
+      .prepare("UPDATE lan_joins SET confirm_jwk = ? WHERE device = ?")
+      .run(JSON.stringify(other.confirmJwk), j.device.id);
+    const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+    const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+      nonce: string;
+    };
+    const signature = signConfirmation(
+      r.members.admin.key as KeyObject,
+      "confirm",
+      NETWORK,
+      hashOf(shown["content"]),
+      nonce,
+    );
+    const done = result(await ch.ask("proposal.confirm", { proposal_id: id, nonce, signature }));
+    assert.equal(done["state"], "failed");
+    const db = r.reopen();
+    assert.equal(db.prepare("SELECT 1 FROM devices WHERE id = ?").get(j.device.id), undefined);
+    assert.equal(currentConfirmKey(db, j.device.id), null);
+  });
+
+  // Fails if a reveal by another key voids or completes the join, a wrong n_d does not void it,
+  // or a voided join can be revealed again.
+  it("the reveal: by the committing key, n_d as committed, else void", async (t) => {
+    const r = await rig(t);
+    const j = await joiner();
+    const c = await r.post("/lan/join/commit", commitForm(j), j.device);
+    const joinId = c.json["join_id"] as string;
+    const stranger = await FakeDevice.create();
+    const byStranger = await r.post(
+      "/lan/join/reveal",
+      { join_id: joinId, n_d: j.nD.toString("base64url") },
+      stranger,
+    );
+    assert.equal(byStranger.json["error"], "invalid_dpop_proof");
+    const wrong = await r.post(
+      "/lan/join/reveal",
+      { join_id: joinId, n_d: randomBytes(32).toString("base64url") },
+      j.device,
+    );
+    assert.equal(wrong.json["error"], "invalid_grant");
+    const after = await r.post(
+      "/lan/join/reveal",
+      { join_id: joinId, n_d: j.nD.toString("base64url") },
+      j.device,
+    );
+    assert.equal(after.json["error"], "invalid_grant", "void");
+    // A stranger's reveal left a join as it was.
+    const k = await joiner();
+    const c2 = await r.post("/lan/join/commit", commitForm(k), k.device);
+    const form2 = { join_id: c2.json["join_id"] as string, n_d: k.nD.toString("base64url") };
+    assert.equal(
+      (await r.post("/lan/join/reveal", form2, stranger)).json["error"],
+      "invalid_dpop_proof",
+    );
+    assert.equal((await r.post("/lan/join/reveal", form2, k.device)).status, 200);
+  });
+
+  // Fails if a user code is claimed twice, a claimed one is not counted as wrong, wrong ones are
+  // not locked after 5, or a rejected approval still gives the device a token.
+  it("join.claim: once, wrong codes locked after 5; a rejection denies the token", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const spare = await r.connect(r.members.spare);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    const userCode = reveal["user_code"] as string;
+    const { proposal_id: id } = result(await ch.ask("join.claim", { user_code: userCode })) as {
+      proposal_id: string;
+    };
+    assert.equal(code(await ch.ask("join.claim", { user_code: userCode })), "not_found", "claimed");
+    for (let i = 0; i < 3; i++) {
+      assert.equal(code(await ch.ask("join.claim", { user_code: "BCDF-GHJK" })), "not_found");
+    }
+    assert.equal(code(await ch.ask("join.claim", { user_code: "BCDF-GHJK" })), "not_found");
+    assert.equal(code(await ch.ask("join.claim", { user_code: userCode })), "limit_reached");
+    // Counted per account and device: the same account's other device is not locked.
+    assert.equal(code(await spare.ask("join.claim", { user_code: "BCDF-GHJK" })), "not_found");
+    const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+    const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
+      nonce: string;
+    };
+    const signature = signConfirmation(
+      r.members.admin.key as KeyObject,
+      "reject",
+      NETWORK,
+      hashOf(shown["content"]),
+      nonce,
+    );
+    assert.deepEqual(
+      result(await ch.ask("proposal.reject", { proposal_id: id, nonce, signature })),
+      { state: "rejected" },
+    );
+    const denied = await poll(r, j, reveal["device_code"] as string);
+    assert.equal(denied.json["error"], "access_denied");
+  });
+
+  // Fails if pending joins are not limited per source address.
+  it("pending joins: 2 per source address", async (t) => {
+    const r = await rig(t);
+    for (let i = 0; i < 2; i++) {
+      const j = await joiner();
+      assert.equal((await r.post("/lan/join/commit", commitForm(j), j.device)).status, 200);
+    }
+    const third = await joiner();
+    const refused = await r.post("/lan/join/commit", commitForm(third), third.device);
+    assert.equal(refused.status, 429);
+    assert.equal(refused.json["batolin_error"], "limit_reached");
+  });
+
+  // Fails if a source's joins are counted by the exact address rather than as the rate counts
+  // them (an IPv4-mapped address as the IPv4 one, an IPv6 one by its /64).
+  it("pending joins: a source counted by its key", async (t) => {
+    const r = await rig(t);
+    fill(r, ["::ffff:127.0.0.1", "::FFFF:127.0.0.1"]);
+    const j = await joiner();
+    const refused = await r.post("/lan/join/commit", commitForm(j), j.device);
+    assert.equal(refused.status, 429, JSON.stringify(refused.json));
+  });
+
+  // Fails if pending joins are not limited to 32 in all.
+  it("pending joins: 32 in all", async (t) => {
+    const r = await rig(t);
+    fill(
+      r,
+      Array.from({ length: 31 }, (_, i) => `198.51.100.${i + 1}`),
+    );
+    const j = await joiner();
+    assert.equal((await r.post("/lan/join/commit", commitForm(j), j.device)).status, 200);
+    const k = await joiner();
+    const refused = await r.post("/lan/join/commit", commitForm(k), k.device);
+    assert.equal(refused.status, 429, JSON.stringify(refused.json));
+    assert.equal(refused.json["batolin_error"], "limit_reached");
+  });
+
+  // Fails if a commit not revealed lasts past its 60 s.
+  it("a commit not revealed: 60 s", async (t) => {
+    let ahead = 0;
+    const r = await rig(t, { now: () => Date.now() + ahead });
+    const j = await joiner();
+    const c = await r.post("/lan/join/commit", commitForm(j), j.device);
+    ahead = 61_000;
+    const late = await r.post(
+      "/lan/join/reveal",
+      { join_id: c.json["join_id"] as string, n_d: j.nD.toString("base64url") },
+      j.device,
+    );
+    assert.equal(late.json["error"], "invalid_grant");
+  });
+
+  // Fails if a commit is taken with a confirm key registered before (another device's), or with
+  // the device key as the confirm key (the device key could then sign confirmations).
+  it("the confirm key: not registered before, not the device key", async (t) => {
+    const r = await rig(t);
+    const j = await joiner();
+    const theirs = createPublicKey(r.members.admin.key as KeyObject).export({ format: "jwk" });
+    const taken = await r.post(
+      "/lan/join/commit",
+      {
+        ...commitForm(j),
+        confirm_jwk: JSON.stringify({ kty: "EC", crv: "P-256", x: theirs.x, y: theirs.y }),
+      },
+      j.device,
+    );
+    assert.equal(taken.json["error"], "invalid_request");
+    assert.match(String(taken.json["error_description"]), /registered already/);
+    const same = await r.post(
+      "/lan/join/commit",
+      { ...commitForm(j), confirm_jwk: JSON.stringify(j.device.jwk) },
+      j.device,
+    );
+    assert.equal(same.json["error"], "invalid_request");
+    assert.match(String(same.json["error_description"]), /device key/);
+  });
+
+  // Fails if a device approved that never got its token cannot join again with the confirm key
+  // it was approved with (5.10: approved again), or can with another one (only a reset changes
+  // it).
+  it("approved, no token: joins again with its confirm key, not with another", async (t) => {
+    let ahead = 0;
+    const r = await rig(t, { now: () => Date.now() + ahead });
+    const admin = await r.connect(r.members.admin);
+    const j = await joiner();
+    const first = await commitAndReveal(r, j);
+    assert.deepEqual((await approve(r, admin, first.reveal["user_code"] as string)).done, {
+      state: "confirmed",
+    });
+    const other = await joiner();
+    const swapped = { ...again(j), confirmJwk: other.confirmJwk };
+    const refused = await r.post("/lan/join/commit", commitForm(swapped), j.device);
+    assert.equal(refused.json["error"], "invalid_request");
+    const second = await commitAndReveal(r, again(j));
+    assert.deepEqual((await approve(r, admin, second.reveal["user_code"] as string)).done, {
+      state: "confirmed",
+    });
+    ahead = 6_000;
+    const token = await poll(r, j, second.reveal["device_code"] as string);
+    assert.equal(token.status, 200, JSON.stringify(token.json));
+    assert.equal(currentConfirmKey(r.reopen(), j.device.id)?.thumbprint, j.confirmThumbprint);
+  });
+
+  // Fails if a LAN hub takes a join key, has the public deployment's device authorization, or
+  // takes a rejoin with no record marked for it (5.11).
+  it("no join key, no device_authorization, no rejoin unmarked", async (t) => {
+    const r = await rig(t);
+    const j = await joiner();
+    const key = await r.post(
+      "/oauth/token",
+      {
+        grant_type: "urn:batolin:params:oauth:grant-type:join_key",
+        join_key: "x".repeat(43),
+        device_jwk: JSON.stringify(j.device.jwk),
+        device_name: "laptop",
+      },
+      j.device,
+    );
+    assert.equal(key.json["error"], "unsupported_grant_type");
+    const auth = await r.post(
+      "/oauth/device_authorization",
+      { client_id: "batolin", device_jwk: JSON.stringify(j.device.jwk), device_name: "laptop" },
+      j.device,
+    );
+    assert.equal(auth.status, 404);
+    const rejoin = await r.post("/lan/join/commit", { ...commitForm(j), rejoin: "true" }, j.device);
+    assert.equal(rejoin.json["error"], "invalid_grant");
+  });
+});
+
+describe("device.approve's params by deployment (5.10, 5.11)", () => {
+  // Fails if a LAN hub takes an approval without the confirm key and the check code (it would
+  // register a device with no confirm key), or a public deployment takes one with them.
+  it("a LAN hub's carry confirm_key and check_code; a public deployment's do not", (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-approve-")));
+    chmodSync(dir, 0o700);
+    const stores = openLanStores(dir);
+    t.after(() => {
+      stores.relay.close();
+      stores.control.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const db = stores.control;
+    const { user } = initNetwork(db, {
+      admin: "julian",
+      device: { id: "dev-1", name: "box", confirmKey: confirmJwk() },
+    });
+    const control = new ControlPlane({ db, log: () => {} });
+    const base = {
+      device_name: "laptop",
+      device: Buffer.alloc(32, 1).toString("base64url"),
+      authorized_at: 1_800_000_000,
+      source: "192.0.2.7",
+    };
+    const lanParams = {
+      ...base,
+      confirm_key: Buffer.alloc(32, 2).toString("base64url"),
+      check_code: "0WW6K-1XQ2A",
+    };
+    const make = (p: Proposals, params: Record<string, unknown>) =>
+      p.create({ kind: "device.approve", params } as never, { user, device: null });
+    const refused = (err: unknown) => err instanceof ControlError && err.code === "bad_request";
+    const lan = new Proposals({ db, origin: "lan:x", control, approvingIn: () => {} });
+    t.after(() => lan.close());
+    for (const missing of ["confirm_key", "check_code"] as const) {
+      const { [missing]: _gone, ...rest } = lanParams;
+      assert.throws(() => make(lan, rest), refused, `LAN without ${missing}`);
+    }
+    assert.throws(() => make(lan, base), refused, "LAN without either");
+    assert.throws(() => make(lan, { ...lanParams, check_code: "0ww6k-1xq2a" }), refused);
+    assert.ok(make(lan, lanParams).proposal_id);
+    const cloud = new Proposals({ db, origin: "https://cloud.example", control });
+    t.after(() => cloud.close());
+    assert.throws(() => make(cloud, lanParams), refused, "public with both");
+    assert.throws(() => make(cloud, { ...base, check_code: "0WW6K-1XQ2A" }), refused);
+    assert.ok(make(cloud, base).proposal_id);
+  });
+});
