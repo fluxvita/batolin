@@ -6,12 +6,11 @@
 // existing passkey (passkey.add, passkey.remove): a further one is registered with a challenge
 // bound to the proposal id reserved for it, and recorded only when that proposal is confirmed.
 
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
-import type { Proposals } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
+import { newProposalId, type Proposals } from "@fluxvita/batolin/src/hub/proposals/proposals.ts";
 import type { AdmissionList } from "../admission.ts";
 import { type Account, sessionHash } from "./accounts.ts";
 import { register } from "./ceremony.ts";
@@ -149,7 +148,7 @@ export class PasskeyPages {
       userId,
       sessionHash: session,
       // Reserved for this passkey (5.10): the challenge is bound to it.
-      proposalId: randomBytes(16).toString("base64url"),
+      proposalId: newProposalId(),
     });
     const name = account.displayName ?? `${account.provider}:${account.subject}`;
     sendJson(res, 200, registrationOptions(this.rp(), { id: userId, name }, challenge, []));
@@ -223,7 +222,7 @@ export class PasskeyPages {
       purpose: "register",
       userId,
       sessionHash: session,
-      proposalId: randomBytes(16).toString("base64url"),
+      proposalId: newProposalId(),
     });
     const name = account.displayName ?? `${account.provider}:${account.subject}`;
     sendJson(res, 200, registrationOptions(this.rp(), { id: userId, name }, challenge, existing));
