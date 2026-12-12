@@ -22,7 +22,7 @@ import { PassThrough, Readable } from "node:stream";
 import { before, describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CommandContext, EXIT, UsageError } from "../../src/cli/command.ts";
-import { hubAccept } from "../../src/cli/commands/hub.ts";
+import { hubAccept, hubAcceptHooks } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import { type Client, LocalUnavailable } from "../../src/client.ts";
 import {
@@ -38,7 +38,12 @@ import { TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { type MovedContent, signMoved } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
-import { acceptHandover, type HubPort, ownMoved } from "../../src/local/hub-accept.ts";
+import {
+  acceptHandover,
+  type HubPort,
+  listenProblemNow,
+  ownMoved,
+} from "../../src/local/hub-accept.ts";
 import { type Channel, NETWORK, result, rig } from "./lan-rig.ts";
 
 const LISTEN = {
@@ -463,7 +468,12 @@ describe("hub accept's same-user check, before it connects", () => {
   // start the local process, a request (the confirmation, hub.accept). Run on a context made
   // here, whose connection starts nothing.
   it("refused before any connection that could start the local process", async (t) => {
-    if (!(await bindable("::1", PORT))) return t.skip("no ::1 here");
+    // Any address found free (192.0.2.7, a documentation address): what is tested is what comes
+    // before the connection, on any machine.
+    hubAcceptHooks.probe = async () => null;
+    t.after(() => {
+      hubAcceptHooks.probe = listenProblemNow;
+    });
     const r = await rig(t);
     const home = targetHome(t, r);
     const connects: unknown[] = [];
@@ -494,7 +504,7 @@ describe("hub accept's same-user check, before it connects", () => {
     } as unknown as CommandContext;
     await assert.rejects(
       hubAccept.run(ctx, {
-        values: { listen: `[::1]:${PORT}` } as never,
+        values: { listen: `192.0.2.7:${PORT}` } as never,
         positionals: [],
       }),
       (e: unknown) => e instanceof UsageError && /--same-user/.test(e.message),

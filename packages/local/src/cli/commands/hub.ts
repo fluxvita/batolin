@@ -452,6 +452,9 @@ function idleSleep(allow: boolean, live: AwakeState | null): string {
   }
 }
 
+/** Test-only: how hub accept finds the new hub's address and port free (listenProblemNow). */
+export const hubAcceptHooks = { probe: listenProblemNow };
+
 export const hubAccept: Command = {
   name: "hub accept",
   summary: "take a LAN hub over: confirm its hand-over to this device, then run it here",
@@ -489,7 +492,7 @@ export const hubAccept: Command = {
         "the new hub needs an address other devices reach and a port (not 0): --listen <address>[:<port>]",
       );
     }
-    const busy = await listenProblemNow(where.listen.address, where.port);
+    const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
     if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
