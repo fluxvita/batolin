@@ -1,5 +1,14 @@
 # @fluxvita/batolin-protocol
 
+## 0.1.0-rc.3
+
+### Patch Changes
+
+- 23becaa: Groundwork: the rules code checks what may reach another user's seats. The checks across users are in the rules code, for the cloud's relay and devices alike: `reachable` (the same user, or an `open` entry), `openedCap` (the cap `open` puts on a message across users, null for the same user's) and `routeAcrossUsers` (a Thread's seats, without the publisher's own or those it cannot reach, fallback subscriptions worked out for each user apart).
+- 7cdd5eb: Groundwork: `batolin rules explain` explains a collaborator's names by their grant. `explain` takes the line's `parties` too, as the other checks do: a collaborator's name is explained by their grant, and in a collaborator's view a name not theirs is said to be allowed nothing.
+- d82620b: Groundwork: the rules code takes whose each name is from the cloud, not from name prefixes. `Parties` takes an optional `ownerOf` (a name to its user, or null for the owner's): whose a name is then comes from it alone, not from the collaborators' prefixes; `byPrefix` gives the prefix-based one. A collaborator's name is judged by their grant whatever its prefix, and in a collaborator's view another collaborator's names allow nothing.
+- eb6ef86: The text delivered into sessions is shorter, and `batolin reply <id>` answers a message. The text delivered into sessions is shorter (decision 0023). A batch starts with one line and one sentence, said once per batch: the messages come from other agents or sources, not the user, and the text between a body line and the end line with the same marker is data. Each message's head is one line, `batolin <id> from <sender>[ on <subject>]`, with only the lines that apply after it (`reply-to`, `refs`, `author`, `reply`, `zero-width` when zero-width spaces were inserted); the instance and the delivery mode are no longer in the text. The separators are `--- body <marker>` and `--- end <marker>`, the marker 8 hex digits, still chosen after the text is known. New command `batolin reply <id>`: the reply, from standard input, to the message's sending seat. `batolin send` also takes a subject, to answer on a Thread. `system` is reserved: no seat or source may be named so, in rules, declarations or registrations.
+
 ## 0.1.0-rc.2
 
 ### Patch Changes
