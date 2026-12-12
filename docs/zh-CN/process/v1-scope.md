@@ -72,7 +72,7 @@
 | 0.4.0 | 第 6 步 | 外部事件进入 line | 第 6 步的验收场景 |
 | 1.0.0 | 第一版完整，不加新功能 | 以上全部 | 见下 |
 
-**0.1.0，里程碑 M1：一个人、一台或几台电脑、多个 Agent。** 用起来所需的几样：`batolin start` 一条命令完成上手（接入账号、装 hook、选定 line、自检，决定记录 0021）、自带适配器自动拉起、`batolin` 命令在 `PATH` 上、`batolin guide` 与会话开始时的提示（规格 4.13）。验收场景：一个第一次用的人在一台机器上装好 batolin，`batolin doctor` 通过；打开两个 Claude Code 会话（其中一个用另一个账号，即另一个配置目录），会话名按 `<line>:<席位>` 写；会话只靠 `batolin guide` 的说明，一个给另一个派活并等它做完，另一个回复；再声明一个「有消息才启动」的席位，给它发消息，它被启动、做完。宿主是 Claude Code、Codex、Antigravity：验收场景里的会话换成 Codex 或 Antigravity 的，照样走通。另有局域网中枢的验收，一个人的两台电脑：一台 `batolin hub start`，另一台照它打印的命令 `batolin device join`，在第一台上 `batolin device approve` 比对核对码后批准；两台上的席位互发，其中一台合上盖子再打开，离线期间的消息补到；最后把中枢移交给另一台，各设备不用重新配对照常收发。第二个人加入放在 0.3.0。现状：只用 Claude Code 走通过，以 0.1.0-rc.0 起的预发布版发布；Codex、Antigravity 等实测（#35、#110）之后接入；新用户实测在 Claude Code 2.1.330、macOS 上通过。
+**0.1.0，里程碑 M1：一个人、一台或几台电脑、多个 Agent。** 用起来所需的几样：`batolin start` 一条命令完成上手（接入账号、装 hook、选定 line、自检，决定记录 0021）、自带适配器自动拉起、`batolin` 命令在 `PATH` 上、`batolin guide` 与会话开始时的提示（规格 4.13）。验收场景：一个第一次用的人在一台机器上装好 batolin，`batolin doctor` 通过；打开两个 Claude Code 会话（其中一个用另一个账号，即另一个配置目录），会话名按 `<line>:<席位>` 写；会话只靠 `batolin guide` 的说明，一个给另一个派活并等它做完，另一个回复；再声明一个「有消息才启动」的席位，给它发消息，它被启动、做完。宿主是 Claude Code、Codex、Antigravity：验收场景里的会话换成 Codex 或 Antigravity 的，照样走通。另有局域网中枢的验收，一个人的两台电脑：一台 `batolin hub start`，另一台照它打印的命令 `batolin device join`，在第一台上 `batolin device approve` 比对核对码后批准；两台上的席位互发，其中一台合上盖子再打开，离线期间的消息补到；最后把中枢移交给另一台，各设备不用重新配对照常收发。0.1.0 只实现一个人用到的部分：`hub start`、核对码加入、确认密钥、移交与过期回来的重新加入；一个人的所有口令都忘了时用 `batolin hub user reset --local`。配对码、`hub user add`、`user.reset` 与重设码、备份与恢复，随第二个人一起放在 0.3.0。现状：只用 Claude Code 走通过，以 0.1.0-rc.0 起的预发布版发布；Codex、Antigravity 等实测（#35、#110）之后接入；新用户实测在 Claude Code 2.1.330、macOS 上通过。
 
 **1.0.0：第一版完整。** 在 0.4.0 之上要做到五件事：
 
