@@ -29,12 +29,14 @@ import {
   recordAddr,
   removeOwnAddr,
 } from "../process.ts";
-import { Proposals } from "../proposals/proposals.ts";
+import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { pemOf } from "./certificate.ts";
+import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
+import { Confirming } from "./confirming.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, with the token). */
@@ -170,6 +172,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       toDevice: (device, event) => devices?.deliver(device, event),
       providers: lanProviders,
       admits: (user) => admission.admits(user),
+      // A revoked device's confirm key goes with it, in the revocation's transaction (5.11).
+      revokingIn: (device) => revokeConfirmKeysOfDevice(db, device),
       ...now,
     });
     const notices = new Notices(db, options.now, log);
@@ -178,11 +182,19 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db,
       origin: `lan:${hub.file.network_id}`,
       control: controlPlane,
+      refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       log,
       ...now,
     });
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
+    // Proposals confirmed on the devices (5.11 "人在场").
+    const confirming = new Confirming({
+      db,
+      proposals,
+      networkId: hub.file.network_id,
+      ...now,
+    });
     // No device authorization (the device code flow is a public deployment's): renewal only.
     const tokens = new TokenEndpoint(deviceAuth, options.now, null);
     const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
@@ -196,6 +208,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       },
       control: controlPlane,
       channel: controlPlane,
+      lanOps: confirming,
       relay,
       notices,
       log,

@@ -186,6 +186,20 @@ describe("hello (5.10)", () => {
       `unknown request "${"x".repeat(64)}…"`,
       "the op quoted, at most 64 characters of it",
     );
+    // A LAN hub's own operations (5.11) are not a public deployment's: unknown here.
+    const lanOnly = [
+      "proposal.list",
+      "proposal.show",
+      "proposal.challenge",
+      "proposal.confirm",
+      "proposal.reject",
+    ];
+    for (const [i, op] of lanOnly.entries()) a1.send({ id: `l${i}`, op, proposal_id: "x" });
+    const lan = (await a1.frames(3 + lanOnly.length)).slice(3);
+    assert.deepEqual(
+      lan.map((f) => codeOf(f)),
+      lanOnly.map(() => "unknown_op"),
+    );
     assert.equal(r.devices.connectionOf("a1")?.ready, true, "still connected");
   });
 

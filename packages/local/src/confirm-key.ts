@@ -45,7 +45,11 @@ import {
   syncDirectory,
   tempName,
 } from "./files.ts";
-import { b64url } from "./hub/jws.ts";
+import {
+  type ConfirmKind,
+  confirmationPreimage,
+  PreimageError,
+} from "./hub/lan/confirm-preimage.ts";
 
 export const CONFIRM_KEY_FILE = "confirm-key.json";
 
@@ -344,44 +348,7 @@ export function changePassphrase(home: string, old: string, next: string): void 
   replaceOwnFile(home, CONFIRM_KEY_FILE, text);
 }
 
-/** What a signature is over (5.11): confirming or rejecting a proposal. */
-export type ConfirmKind = "confirm" | "reject";
-
-const DOMAIN: Record<ConfirmKind, string> = {
-  confirm: "batolin-lan-confirm-v1",
-  reject: "batolin-lan-reject-v1",
-};
-
-/** A network id (5.10): 22 base64url characters, 16 bytes. */
-const NETWORK_ID = /^[A-Za-z0-9_-]{22}$/;
-
-/**
- * What a confirmation or rejection signs (5.11): the domain's UTF-8, 0x00, the network id's 16
- * bytes, the proposal content's SHA-256 (32 bytes, computed by the caller over the content as
- * the hub gave it, JCS) and the nonce's bytes. ES256 hashes it once itself (as hub.moved). The
- * network id and the nonce are decoded strictly: one spelling of each.
- */
-export function confirmationPreimage(
-  kind: ConfirmKind,
-  networkId: string,
-  contentHash: Buffer,
-  nonce: string,
-): Buffer {
-  if (contentHash.length !== 32) throw new ConfirmKeyError("the content's hash is 32 bytes");
-  if (!NETWORK_ID.test(networkId))
-    throw new ConfirmKeyError("a network id is 22 base64url characters");
-  let id: Buffer;
-  let n: Buffer;
-  try {
-    id = b64url(networkId);
-    n = b64url(nonce);
-  } catch (e) {
-    throw new ConfirmKeyError(`not base64url: ${(e as Error).message}`);
-  }
-  if (id.length !== 16) throw new ConfirmKeyError("a network id is 16 bytes");
-  if (n.length === 0) throw new ConfirmKeyError("the nonce is empty");
-  return Buffer.concat([Buffer.from(DOMAIN[kind], "utf8"), Buffer.from([0]), id, contentHash, n]);
-}
+export type { ConfirmKind };
 
 /** The ES256 signature (r‖s, 64 bytes, base64url) of a confirmation or rejection. */
 export function signConfirmation(
@@ -391,7 +358,13 @@ export function signConfirmation(
   contentHash: Buffer,
   nonce: string,
 ): string {
-  const preimage = confirmationPreimage(kind, networkId, contentHash, nonce);
+  let preimage: Buffer;
+  try {
+    preimage = confirmationPreimage(kind, networkId, contentHash, nonce);
+  } catch (e) {
+    if (e instanceof PreimageError) throw new ConfirmKeyError(e.message);
+    throw e;
+  }
   return sign("sha256", preimage, { key: privateKey, dsaEncoding: "ieee-p1363" }).toString(
     "base64url",
   );

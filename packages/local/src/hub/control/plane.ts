@@ -230,6 +230,11 @@ export interface ControlPlaneOptions {
    * recorded when first used). Without it, every provider id is taken and nothing is recorded.
    */
   providers?: Providers;
+  /**
+   * A deployment's own records of a device to revoke with it, in the revocation's transaction:
+   * a LAN hub's confirm key (5.11). None by default.
+   */
+  revokingIn?: (device: string) => void;
 }
 
 /**
@@ -344,6 +349,7 @@ export class ControlPlane implements ControlView {
   private readonly frameLimit: number;
   private readonly admits: (user: string) => boolean;
   private readonly providers: Providers | null;
+  private readonly revokingIn: (device: string) => void;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -361,6 +367,7 @@ export class ControlPlane implements ControlView {
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
     this.admits = o.admits ?? (() => true);
     this.providers = o.providers ?? null;
+    this.revokingIn = o.revokingIn ?? (() => {});
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -829,6 +836,9 @@ export class ControlPlane implements ControlView {
     this.db
       .prepare("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
       .run(this.ts(), device);
+    // In this same transaction: what the deployment keeps of the device goes with it, or none of
+    // the revocation happens.
+    this.revokingIn(device);
     return () => {
       for (const r of released) this.changed(r.line, r.version, r.names);
       this.endFollowsOf(device, [], "revoked");

@@ -122,3 +122,36 @@ export function currentConfirmKey(
     .get(device) as { thumbprint: string; jwk: string } | undefined;
   return r === undefined ? null : { thumbprint: r.thumbprint, jwk: JSON.parse(r.jwk) as PublicJwk };
 }
+
+/**
+ * Revokes device `device`'s key in force, in the caller's transaction: the device's revocation
+ * (5.11: the confirm key goes with the device), where the control plane calls it inside the
+ * transaction that revokes the device (ControlPlaneOptions.revokingIn). How many were revoked
+ * (0 or 1).
+ */
+export function revokeConfirmKeysOfDevice(
+  db: DatabaseSync,
+  device: string,
+  now = new Date(),
+): number {
+  return Number(
+    db
+      .prepare("UPDATE confirm_keys SET revoked_at = ? WHERE device = ? AND revoked_at IS NULL")
+      .run(now.toISOString(), device).changes,
+  );
+}
+
+/**
+ * Revokes every key in force of account `user`'s devices (user.reset, 5.11 "忘了口令"), in the
+ * caller's transaction. How many were revoked.
+ */
+export function revokeConfirmKeysOfUser(db: DatabaseSync, user: string, now = new Date()): number {
+  return Number(
+    db
+      .prepare(
+        `UPDATE confirm_keys SET revoked_at = ?
+         WHERE revoked_at IS NULL AND device IN (SELECT id FROM devices WHERE user = ?)`,
+      )
+      .run(now.toISOString(), user).changes,
+  );
+}

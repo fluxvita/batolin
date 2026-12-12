@@ -113,8 +113,22 @@ export interface DeviceProposals {
 /** 5.10: `auth_expiring` this long before the access token expires. */
 export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
 
+/**
+ * A LAN hub's own control channel operations (5.11 "控制通道里多出来的操作": proposal.list and
+ * the rest of the confirmations, join.* later), given by the LAN hub only: a public deployment
+ * has none, and they are unknown there. A connection is the key of what is bound to it (a
+ * challenge's nonce): `closed` is told when it ends.
+ */
+export interface LanOps {
+  readonly ops: ReadonlySet<string>;
+  handle(c: DeviceConnection, op: string, params: Record<string, unknown>): unknown;
+  closed?(c: DeviceConnection): void;
+}
+
 export interface DeviceServerOptions {
   authenticate: Authenticate;
+  /** A LAN hub's own operations (5.11); without them they are unknown. */
+  lanOps?: LanOps;
   auth?: ConnectionAuth;
   proposals?: DeviceProposals;
   control: DeviceControl;
@@ -808,6 +822,9 @@ export class DeviceServer {
       default:
         // Known to the local protocol (4.14) or a proposal's kind, but not a device's (5.10):
         // not_allowed. Not known at all: unknown_op.
+        if (typeof op === "string" && this.o.lanOps?.ops.has(op) === true) {
+          return this.o.lanOps.handle(c, op, f);
+        }
         if (typeof op === "string" && NOT_A_DEVICES.has(op)) {
           throw new ProtocolError("not_allowed", `${quoted(op)} is not a device's request`);
         }
@@ -958,6 +975,7 @@ export class DeviceServer {
     for (const f of [...c.streams.values()]) this.closeFollow(c, f);
     if (c.link !== null) this.o.relay?.disconnect(c.link);
     if (!this.all.delete(c)) return;
+    this.o.lanOps?.closed?.(c);
     if (!c.ready) this.unwait(c);
     if (this.current.get(c.device) === c) {
       this.current.delete(c.device);

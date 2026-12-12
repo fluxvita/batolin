@@ -11,6 +11,8 @@ import {
   ConfirmKeyRefused,
   currentConfirmKey,
   replaceConfirmKey,
+  revokeConfirmKeysOfDevice,
+  revokeConfirmKeysOfUser,
 } from "../../src/hub/lan/confirm-keys.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
@@ -131,6 +133,37 @@ describe("confirm keys on a LAN hub (5.11)", () => {
           "INSERT INTO confirm_keys (device, thumbprint, jwk, created) VALUES ('dev-1', 'x', '{}', 'now')",
         )
         .run(),
+    );
+  });
+
+  // Fails if revoking by device touches another device's key, or by account leaves one of the
+  // account's devices' keys in force or touches another account's; or a revoked key is dropped.
+  it("revoked by device, and by account (user.reset)", (t) => {
+    const db = hub(t);
+    const user = (
+      db.prepare("SELECT user FROM devices WHERE id = 'dev-1'").get() as { user: string }
+    ).user;
+    db.prepare("INSERT INTO devices (id, user, name, created) VALUES ('dev-2', ?, 'b', 'now')").run(
+      user,
+    );
+    db.prepare("INSERT INTO users (id, created) VALUES ('u-2', 'now')").run();
+    db.prepare(
+      "INSERT INTO devices (id, user, name, created) VALUES ('dev-3', 'u-2', 'c', 'now')",
+    ).run();
+    for (const d of ["dev-1", "dev-2", "dev-3"]) addConfirmKey(db, { device: d, jwk: jwk() });
+    assert.equal(revokeConfirmKeysOfDevice(db, "dev-2"), 1);
+    assert.equal(currentConfirmKey(db, "dev-2"), null);
+    assert.notEqual(currentConfirmKey(db, "dev-1"), null, "another device's left");
+    assert.equal(revokeConfirmKeysOfDevice(db, "dev-2"), 0, "none in force any more");
+    // The account's devices still in force: dev-1 and the hub machine's (its first start's key).
+    assert.equal(revokeConfirmKeysOfUser(db, user), 2);
+    assert.equal(currentConfirmKey(db, "dev-1"), null);
+    assert.equal(currentConfirmKey(db, "hub-box"), null);
+    assert.notEqual(currentConfirmKey(db, "dev-3"), null, "another account's left");
+    assert.equal(
+      (db.prepare("SELECT count(*) AS n FROM confirm_keys").get() as { n: number }).n,
+      4,
+      "kept as rows",
     );
   });
 });
