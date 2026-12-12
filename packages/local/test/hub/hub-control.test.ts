@@ -15,6 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -41,6 +42,12 @@ import {
 } from "../../src/hub/lan/control.ts";
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import {
+  holderAnswers,
+  holderAuthorization,
+  holderConfirmed,
+  holderMac,
+} from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
@@ -188,8 +195,10 @@ describe("the hub's process", () => {
     assert.equal(await hubStatus(hubDir(home)), null);
   });
 
-  // Fails if the status endpoint answers without the recorded token, or with another one.
-  it("its status endpoint: the recorded token only", async (t) => {
+  // Fails if the status endpoint answers a request not authorized under the recorded key: none,
+  // a bearer token, another key, a ts too old or too far ahead, a nonce used again, the MAC of
+  // another path or method, or not in the form exactly; or refuses the holder's own.
+  it("its status endpoint: the holder's request only", async (t) => {
     const h = hubHome(t);
     await spawned(t, h.home);
     const s = await hubStatus(h.dir);
@@ -215,8 +224,26 @@ describe("the hub's process", () => {
         req.on("error", reject);
         req.end();
       });
-    assert.equal(await ask(), 401);
-    assert.equal(await ask(`Bearer ${"0".repeat(32)}`), 401);
+    const key = JSON.parse(readFileSync(join(h.dir, "cloud.addr"), "utf8")).key as string;
+    const path = "/v1/hub/status";
+    assert.equal(await ask(holderAuthorization(key, "GET", path)), 200);
+    const once = holderAuthorization(key, "GET", path);
+    assert.equal(await ask(once), 200);
+    assert.equal(await ask(once), 401, "a nonce used again");
+    const refused = [
+      undefined,
+      `Bearer ${key}`,
+      holderAuthorization("x".repeat(43), "GET", path),
+      holderAuthorization(key, "GET", path, Date.now() - 60_000),
+      holderAuthorization(key, "GET", path, Date.now() + 60_000),
+      holderAuthorization(key, "GET", "/v1/hub/other"),
+      holderAuthorization(key, "POST", path),
+      holderAuthorization(key, "GET", path).replace(", ", ","),
+      holderAuthorization(key, "GET", path).replace(/ts=\d+/, (m) => `ts=0${m.slice(3)}`),
+    ];
+    for (const authorization of refused) {
+      assert.equal(await ask(authorization), 401, String(authorization));
+    }
     await stopHub(h.dir);
   });
 });
@@ -521,7 +548,7 @@ describe("what is started, and what is stopped", () => {
 
   // Fails if hub stop sends its signal to a process it has not confirmed as the hub: a lock file
   // naming another process, and at the recorded address something that does not answer, answers
-  // garbage, or answers exactly as the hub would (that pid, that token) but over TLS with another
+  // garbage, or answers exactly as the hub would (that pid, its MAC) but over TLS with another
   // certificate than the hub's.
   it("hub stop never signals a process not confirmed as the hub", async (t) => {
     const h = hubHome(t);
@@ -532,14 +559,16 @@ describe("what is started, and what is stopped", () => {
       if (victim.pid !== undefined && processAlive(victim.pid)) victim.kill("SIGKILL");
     });
     const pid = victim.pid as number;
-    const token = "t".repeat(32);
+    const key = "k".repeat(43);
     const impostor = makeCertificate("impostor");
     const servers = {
       silent: createNetServer(() => {}),
       garbage: createNetServer((s) => s.end("HTTP/1.1 200 OK\r\n\r\nnot json")),
-      impostor: createHttpsServer({ cert: pemOf(impostor.der), key: impostor.keyPem }, (_q, r) => {
+      impostor: createHttpsServer({ cert: pemOf(impostor.der), key: impostor.keyPem }, (q, r) => {
+        // Even with the right MAC (as if it had the key): another certificate than the hub's.
+        const nonce = new URL(q.url ?? "/", "https://x").searchParams.get("nonce") ?? "";
         r.setHeader("content-type", "application/json");
-        r.end(JSON.stringify({ ok: true, pid, token }));
+        r.end(JSON.stringify({ ok: true, pid, mac: holderMac(key, nonce, pid) }));
       }),
     };
     for (const [kind, server] of Object.entries(servers)) {
@@ -549,7 +578,7 @@ describe("what is started, and what is stopped", () => {
       writeFileSync(join(h.dir, "cloud.pid"), `${pid}\n`, { mode: 0o600 });
       writeFileSync(
         join(h.dir, "cloud.addr"),
-        JSON.stringify({ pid, host: "127.0.0.1", port, token, tls: true }),
+        JSON.stringify({ pid, host: "127.0.0.1", port, key, tls: true }),
         { mode: 0o600 },
       );
       assert.deepEqual(await stopHub(h.dir, 500), { state: "not_running" }, kind);
@@ -600,5 +629,131 @@ describe("the join command hub start prints", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.join_command, `batolin device join --lan [::1]:${out.port}`);
+  });
+});
+
+describe("a relayed answer", () => {
+  // Fails if an answer relayed from the running hub (something at the recorded port, with the
+  // hub's certificate, passing the nonce on to the hub and its answer back) is taken for anything
+  // but what it is: the hub, by its own pid, running; or is still taken once the hub is gone.
+  // Why such a relay is no impersonation: only the process with the key can answer a fresh nonce,
+  // the key is in no request and no answer, and the MAC covers that process's own pid; a relay
+  // can only hand back the truth, "this pid is the holder and it runs" (process.ts).
+  it("tells the truth while the hub runs, nothing once it is gone", async (t) => {
+    const h = hubHome(t);
+    const pid = await spawned(t, h.home);
+    const real = JSON.parse(readFileSync(join(h.dir, "cloud.addr"), "utf8"));
+    const keyPem = readFileSync(join(h.dir, "key.pem"), "utf8");
+    const { request } = await import("node:https");
+    const relay = createHttpsServer({ cert: pemOf(h.hub.der), key: keyPem }, (q, r) => {
+      const up = request(
+        {
+          host: "127.0.0.1",
+          port: real.port,
+          path: q.url,
+          ca: [pemOf(h.hub.der)],
+          checkServerIdentity: () => undefined,
+          agent: false,
+        },
+        (res) => {
+          r.writeHead(res.statusCode ?? 502, res.headers);
+          res.pipe(r);
+        },
+      );
+      up.on("error", () => {
+        r.writeHead(502);
+        r.end();
+      });
+      up.end();
+    });
+    await new Promise<void>((r) => relay.listen(0, "127.0.0.1", () => r()));
+    t.after(() => relay.close());
+    const relayPort = (relay.address() as AddressInfo).port;
+    writeFileSync(join(h.dir, "cloud.addr"), JSON.stringify({ ...real, port: relayPort }), {
+      mode: 0o600,
+    });
+    assert.equal(await runningHub(h.dir), pid, "the hub, by its own pid");
+    // A relay that also names another process (a victim) in the lock, the address and the
+    // answer's pid: the MAC covers the hub's own pid, so no signal goes to the victim.
+    const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+      stdio: "ignore",
+    });
+    t.after(() => {
+      if (victim.pid !== undefined && processAlive(victim.pid)) victim.kill("SIGKILL");
+    });
+    const lying = createHttpsServer({ cert: pemOf(h.hub.der), key: keyPem }, (q, r) => {
+      const up = request(
+        {
+          host: "127.0.0.1",
+          port: real.port,
+          path: q.url,
+          ca: [pemOf(h.hub.der)],
+          checkServerIdentity: () => undefined,
+          agent: false,
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (d) => {
+            body += d;
+          });
+          res.on("end", () => {
+            r.setHeader("content-type", "application/json");
+            r.end(JSON.stringify({ ...JSON.parse(body), pid: victim.pid }));
+          });
+        },
+      );
+      up.end();
+    });
+    await new Promise<void>((r) => lying.listen(0, "127.0.0.1", () => r()));
+    t.after(() => lying.close());
+    const lyingPort = (lying.address() as AddressInfo).port;
+    writeFileSync(join(h.dir, "cloud.pid"), `${victim.pid}\n`, { mode: 0o600 });
+    writeFileSync(
+      join(h.dir, "cloud.addr"),
+      JSON.stringify({ ...real, pid: victim.pid, port: lyingPort }),
+      { mode: 0o600 },
+    );
+    assert.deepEqual(await stopHub(h.dir, 500), { state: "not_running" });
+    assert.equal(processAlive(victim.pid as number), true, "the victim was not signalled");
+    // Back to the relay for the hub's own pid.
+    writeFileSync(join(h.dir, "cloud.pid"), `${pid}\n`, { mode: 0o600 });
+    writeFileSync(join(h.dir, "cloud.addr"), JSON.stringify({ ...real, port: relayPort }), {
+      mode: 0o600,
+    });
+    process.kill(pid, "SIGTERM");
+    for (let i = 0; i < 100 && processAlive(pid); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await runningHub(h.dir), null, "nothing answers a fresh nonce any more");
+  });
+});
+
+describe("an earlier batolin's recorded address", () => {
+  // Fails if an address recorded by an earlier batolin (a token, no key) is taken as confirmed:
+  // only judging the lock may still go by it (until 0.3.0), never a signal or "running".
+  it("judges the lock only, never confirms", async (t) => {
+    const h = hubHome(t);
+    const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+      stdio: "ignore",
+    });
+    t.after(() => {
+      if (victim.pid !== undefined && processAlive(victim.pid)) victim.kill("SIGKILL");
+    });
+    const pid = victim.pid as number;
+    const older = createHttpServer((_q, r) => {
+      r.setHeader("content-type", "application/json");
+      r.end(JSON.stringify({ ok: true, pid, token: "recorded" }));
+    });
+    await new Promise<void>((r) => older.listen(0, "127.0.0.1", () => r()));
+    t.after(() => older.close());
+    const port = (older.address() as AddressInfo).port;
+    writeFileSync(join(h.dir, "cloud.pid"), `${pid}\n`, { mode: 0o600 });
+    writeFileSync(
+      join(h.dir, "cloud.addr"),
+      JSON.stringify({ pid, host: "127.0.0.1", port, token: "recorded" }),
+      { mode: 0o600 },
+    );
+    assert.equal(await holderAnswers(h.dir, pid), true, "the lock: still told apart");
+    assert.equal(await holderConfirmed(h.dir, pid, null), false, "never confirmed");
+    assert.deepEqual(await stopHub(h.dir, 500), { state: "not_running" });
+    assert.equal(processAlive(pid), true);
   });
 });

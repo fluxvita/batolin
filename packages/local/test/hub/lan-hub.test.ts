@@ -9,6 +9,7 @@ import {
   chmodSync,
   existsSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -44,6 +45,7 @@ import {
   writeHubFile,
 } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores, startHooks, startLanHub } from "../../src/hub/lan/start.ts";
+import { holderAuthorization, holderMac } from "../../src/hub/process.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -441,10 +443,12 @@ describe("the LAN hub's process", () => {
     ws.terminate();
   });
 
-  // Fails if the health check gives the process's pid and token on its other address (the
-  // LAN's, here ::1 standing in for it: anyone there could read them), or not on 127.0.0.1 (the
-  // lock's judging needs them).
-  it("the health check names the process on 127.0.0.1 only", async (t) => {
+  // Fails if the health check answers a nonce (the pid and the holder's MAC) on the other address
+  // (the LAN's, here ::1 standing in for it), or gives anything but {ok} without one, or does not
+  // answer it on 127.0.0.1 (the lock's judging needs it), or with a MAC not under the recorded
+  // key; or the status endpoint is on the LAN address, or not on 127.0.0.1 to the holder's
+  // request.
+  it("the health check answers a nonce on 127.0.0.1 only", async (t) => {
     const dir = hubDir(t);
     const listen = { ...LOOPBACK_ONLY, address: "::1", explicit: true };
     const hub = initHub(dir, { networkId: "n", port: 0, listen });
@@ -456,13 +460,13 @@ describe("the LAN hub's process", () => {
       throw err;
     }
     t.after(() => running.close());
-    const ask = (host: string) =>
+    const ask = (host: string, path = "/healthz") =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
         const req = httpsRequest(
           {
             host,
             port: running.port,
-            path: "/healthz",
+            path,
             ca: [pemOf(hub.der)],
             checkServerIdentity: () => undefined,
             agent: false,
@@ -478,11 +482,17 @@ describe("the LAN hub's process", () => {
         req.on("error", reject);
         req.end();
       });
-    const local = await ask("127.0.0.1");
-    assert.equal(local["pid"], process.pid);
-    assert.equal(typeof local["token"], "string");
-    assert.deepEqual(await ask("::1"), { ok: true });
-    // The process's status: not on the LAN address at all; on 127.0.0.1 only with the token.
+    const key = JSON.parse(readFileSync(join(dir, "cloud.addr"), "utf8")).key as string;
+    const nonce = "N".repeat(43);
+    assert.deepEqual(await ask("127.0.0.1", `/healthz?nonce=${nonce}`), {
+      ok: true,
+      pid: process.pid,
+      mac: holderMac(key, nonce, process.pid),
+    });
+    assert.deepEqual(await ask("127.0.0.1"), { ok: true });
+    assert.deepEqual(await ask("127.0.0.1", "/healthz?nonce=short"), { ok: true });
+    assert.deepEqual(await ask("::1", `/healthz?nonce=${nonce}`), { ok: true });
+    // The process's status: not on the LAN address at all; on 127.0.0.1 to the holder's request.
     const statusOn = (host: string) =>
       new Promise<number>((resolve, reject) => {
         const req = httpsRequest(
@@ -490,7 +500,7 @@ describe("the LAN hub's process", () => {
             host,
             port: running.port,
             path: "/v1/hub/status",
-            headers: { authorization: `Bearer ${local["token"]}` },
+            headers: { authorization: holderAuthorization(key, "GET", "/v1/hub/status") },
             ca: [pemOf(hub.der)],
             checkServerIdentity: () => undefined,
             agent: false,

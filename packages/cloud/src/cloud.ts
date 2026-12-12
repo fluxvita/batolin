@@ -3,7 +3,6 @@
 // process checks its own, the single-instance lock, the two databases, and an HTTP server with
 // a health check only.
 
-import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -21,6 +20,7 @@ import {
   holderAnswers,
   hostForUrl,
   LOCK_FILE,
+  newHolderKey,
   recordAddr,
   removeOwnAddr,
 } from "@fluxvita/batolin/src/hub/process.ts";
@@ -122,7 +122,8 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   });
   if (!locked) throw new CloudStartError(`another cloud process holds ${lockPath}`);
   sweepReplaceTemps(checked.path, ADDR_FILE);
-  const token = randomBytes(16).toString("hex");
+  // The holder's key (ADDR_FILE): in the recorded address only, never sent.
+  const key = newHolderKey();
   let stores: CloudStores;
   try {
     stores = openStores(checked.path);
@@ -286,7 +287,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     void handle(
       req,
       res,
-      token,
+      key,
       [
         (q, r) => pages.handle(q, r),
         (q, r) => login.handle(q, r),
@@ -319,7 +320,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   devices.attach(server);
   const port = (server.address() as AddressInfo).port;
   try {
-    recordAddr(checked.path, { pid: process.pid, host: config.host, port, token });
+    recordAddr(checked.path, { pid: process.pid, host: config.host, port, key });
   } catch (err) {
     server.close();
     stores.close();
@@ -375,7 +376,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
         server.closeAllConnections();
       }).finally(() => {
         stores.close();
-        removeOwnAddr(checked.path, token);
+        removeOwnAddr(checked.path, key);
         releasePidLock(lockPath);
       });
       return closing;

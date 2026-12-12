@@ -4,7 +4,6 @@
 // connect over wss. Its files (hub.json, the certificate and key) are made by `batolin hub
 // start` before this runs; this only reads them.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -21,10 +20,12 @@ import { TokenEndpoint } from "../device/token-endpoint.ts";
 import { sendJson } from "../http.ts";
 import {
   ADDR_FILE,
+  HolderRequests,
   handle,
   holderAnswers,
   hostForUrl,
   LOCK_FILE,
+  newHolderKey,
   type Route,
   recordAddr,
   removeOwnAddr,
@@ -39,7 +40,7 @@ import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 
-/** The process's own status for `batolin hub status` (127.0.0.1 only, with the token). */
+/** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
 
 /** How often the sweeps run (expired tokens, proposals, notices, relay messages). */
@@ -149,7 +150,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db.close();
     });
     startHooks.afterStores();
-    const token = randomBytes(16).toString("hex");
+    // The holder's key (process.ts ADDR_FILE): in the recorded address only, never sent.
+    const key = newHolderKey();
+    const holderRequests = new HolderRequests(key, options.now);
     // 127.0.0.1 and the LAN address (none while it is gone, 5.11), at one port.
     const hosts = ["127.0.0.1", ...(lanAddress === null ? [] : [lanAddress])];
     let port = hub.file.port;
@@ -221,19 +224,17 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
     const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
-    // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, with the token
-    // recorded in the data directory. Not a boundary: 127.0.0.1's health check gives the same
-    // token to any local user who asks (a guardrail against a stray client only; #156 replaces
-    // both with a challenge-response keyed by a secret in the data directory).
+    // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, to a request
+    // authorized with the holder's key (process.ts holderAuthorization: a MAC over the method,
+    // the path, a time and a nonce; the key is never sent). Only a process of the same user can
+    // read the key (the recorded address, the owner's only).
     const status: Route = (req, res, path) => {
       if (path !== HUB_STATUS_PATH) return false;
       if (req.method !== "GET") {
         sendJson(res, 405, { error: "method_not_allowed" });
         return true;
       }
-      const given = Buffer.from(req.headers.authorization ?? "");
-      const expected = Buffer.from(`Bearer ${token}`);
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      if (!holderRequests.check(req.headers.authorization, req.method ?? "", req.url ?? "/")) {
         sendJson(res, 401, { error: "unauthorized" });
         return true;
       }
@@ -241,18 +242,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       return true;
     };
     for (const host of hosts) {
-      // The health check names the process (its pid and token) only on 127.0.0.1, where it tells
-      // a process judging the lock that the holder is the one recorded. It is no secret there:
-      // any local user may ask (#156). On the LAN address: {ok} alone.
-      const healthToken = host === "127.0.0.1" ? token : null;
+      // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
+      // user judges the lock; on the LAN address, {ok} alone.
+      const healthKey = host === "127.0.0.1" ? key : null;
       const server = createServer({ cert: pemOf(hub.der), key: hub.keyPem }, (req, res) => {
-        void handle(
-          req,
-          res,
-          healthToken,
-          host === "127.0.0.1" ? [status, ...routes] : routes,
-          log,
-        );
+        void handle(req, res, healthKey, host === "127.0.0.1" ? [status, ...routes] : routes, log);
       });
       servers.push(server);
       try {
@@ -275,8 +269,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // back to hub.json, so that cloud.json and the join command stay right after a restart.
     if (hub.file.port === 0) writeHubFile(checked.path, { ...hub.file, port });
     for (const s of servers) deviceServer.attach(s);
-    recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, token, tls: true });
-    cleanup.push(() => removeOwnAddr(checked.path, token));
+    recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
+    cleanup.push(() => removeOwnAddr(checked.path, key));
     return running();
 
     function running(): LanHub {
