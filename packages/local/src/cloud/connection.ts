@@ -35,7 +35,7 @@
 import type { DeviceKey } from "../device-key.ts";
 
 /** The rules versions this device acts on, reported in hello (5.10 rules_versions). */
-export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2];
+export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3];
 
 import type { CloudAddress } from "./address.ts";
 import { dpopProof } from "./proofs.ts";
@@ -380,9 +380,8 @@ export class CloudConnection {
       JSON.stringify({
         op: "hello",
         v: 1,
-        // The rules versions this device acts on (4.15, 5.10): the cloud gives no newer. Not 3
-        // yet: the rules code reads it, but nothing here applies a collaborator's view or whose
-        // names are whose (parties), so this device would read version 3 rules wrongly.
+        // The rules versions this device acts on (4.15, 5.10): the cloud gives no newer. 3: a
+        // collaborator's view, and whose each name is (parties) in every decision (6.2).
         device: { version: this.o.version, rules_versions: DEVICE_RULES_VERSIONS },
         queue: this.o.queue(),
       }),
