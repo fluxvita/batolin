@@ -41,7 +41,7 @@ import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { readForm, sendJson } from "../http.ts";
 import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
-import { addConfirmKey, ConfirmKeyRefused } from "./confirm-keys.ts";
+import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
 
 /** The LAN chain's third step: joins in progress, their confirm keys and committed values. */
@@ -141,19 +141,24 @@ export class Joining implements LanOps {
     return true;
   }
 
-  /** Joins taking a place now: not voided, not expired, not done, their approval not decided. */
+  /**
+   * Joins taking a place now: not voided, not expired, not done, their approval not decided; of
+   * `source`'s when given, counted by its key as the rate is (an IPv6 address by its /64: one host
+   * has the whole /64 to choose from).
+   */
   private pending(now: number, source?: string): number {
-    const r = this.o.db
+    const rows = this.o.db
       .prepare(
-        `SELECT count(*) AS n FROM lan_joins j
+        `SELECT j.source FROM lan_joins j
          LEFT JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
-         WHERE j.expires > ?1 AND j.voided IS NULL AND a.consumed IS NULL
-           AND (p.id IS NULL OR p.state = 'pending')
-           AND (?2 IS NULL OR j.source = ?2)`,
+         WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
+           AND (p.id IS NULL OR p.state = 'pending')`,
       )
-      .get(now, source ?? null) as { n: number };
-    return r.n;
+      .all(now) as { source: string }[];
+    if (source === undefined) return rows.length;
+    const key = sourceKey(source);
+    return rows.filter((r) => sourceKey(r.source) === key).length;
   }
 
   private async commit(req: IncomingMessage, form: URLSearchParams) {
@@ -200,7 +205,26 @@ export class Joining implements LanOps {
       );
     }
     const confirmKey = thumbprint(confirm);
-    if (db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(confirmKey)) {
+    // Two keys: the device key signing a confirmation would leave the passphrase guarding nothing.
+    if (confirmKey === device.jkt) {
+      throw new GrantError(400, "invalid_request", "the confirm key is the device key: two keys");
+    }
+    // A device approved before that never got its token joins again with the confirm key it was
+    // approved with (5.10: approved again, its record overwritten); another key only by a reset.
+    const before = db
+      .prepare("SELECT last_renewed FROM devices WHERE id = ? AND revoked_at IS NULL")
+      .get(device.jkt) as { last_renewed: number | null } | undefined;
+    const registered = currentConfirmKey(db, device.jkt);
+    const again =
+      before !== undefined && before.last_renewed === null && registered?.thumbprint === confirmKey;
+    if (registered !== null && !again) {
+      throw new GrantError(
+        400,
+        "invalid_request",
+        "this device has a confirm key already: only a reset replaces it",
+      );
+    }
+    if (!again && db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(confirmKey)) {
       throw new GrantError(400, "invalid_request", "this confirm key is registered already");
     }
     if (!rememberProof(db, device.proof, now)) {
@@ -427,6 +451,8 @@ export class Joining implements LanOps {
         "the confirm key is not the one the join was made with",
       );
     }
+    // Approved again (never got its token): the key it was approved with stays.
+    if (currentConfirmKey(this.o.db, params.device)?.thumbprint === params.confirm_key) return;
     try {
       addConfirmKey(this.o.db, { device: params.device, jwk, now: new Date(this.now()) });
     } catch (err) {
