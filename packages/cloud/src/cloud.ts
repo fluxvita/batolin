@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps } from "@fluxvita/batolin/src/files.ts";
 import { prepareHome } from "@fluxvita/batolin/src/home.ts";
 import { acquirePidLock, releasePidLock } from "@fluxvita/batolin/src/local/lock.ts";
-import { AdmissionList, admissionWarning } from "./admission.ts";
+import { AdmissionList, admissionWarning, userAdmission } from "./admission.ts";
 import type { CloudConfig, ProviderConfig } from "./config.ts";
 import { ControlPlane } from "./control/plane.ts";
 import { DeviceAuth } from "./device/auth.ts";
@@ -23,10 +23,11 @@ import { ConfirmPages } from "./proposals/confirm-pages.ts";
 import { InvitePages } from "./proposals/invite-pages.ts";
 import { Proposals } from "./proposals/proposals.ts";
 import { StartPages } from "./proposals/start-pages.ts";
-import { checkProviderIds } from "./provider-ids.ts";
+import { checkProviderIds, configuredProviders } from "./provider-ids.ts";
 import { Relay } from "./relay/relay.ts";
 import { type CloudStores, openStores } from "./storage.ts";
 import { Accounts } from "./web/accounts.ts";
+import { DevicePages } from "./web/device-pages.ts";
 import { securityHeaders } from "./web/http.ts";
 import { Login } from "./web/login.ts";
 import {
@@ -38,6 +39,7 @@ import {
 } from "./web/oauth-plain.ts";
 import { OidcProvider } from "./web/oidc.ts";
 import { Pages } from "./web/pages.ts";
+import { passkeyKinds } from "./web/passkey-kinds.ts";
 import { PasskeyStore } from "./web/passkey-store.ts";
 import { PasskeyPages } from "./web/passkeys.ts";
 import type { IdentityProvider } from "./web/providers.ts";
@@ -159,8 +161,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   const deviceAuth = new DeviceAuth({
     origin: config.origin,
     db: stores.control,
-    accounts,
-    admission,
+    admission: userAdmission(accounts, admission),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   // Events to devices go through the connection layer, made below once the server is.
@@ -169,7 +170,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     db: stores.control,
     log,
     toDevice: (device, event) => devices?.deliver(device, event),
-    providers: config.providers,
+    providers: configuredProviders(stores.control, config.providers),
     admits: (user) => {
       const account = accounts.account(user);
       return account !== null && admission.admits(account);
@@ -179,6 +180,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
   const notices = new Notices(stores.control, options.now, log);
   const proposals = new Proposals({
     db: stores.control,
+    passkeys: passkeyKinds(stores.control, options.now),
     origin: config.origin,
     control,
     log,
@@ -213,10 +215,15 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     auth: deviceAuth,
     control,
     proposals,
-    pages,
     clientIpHeader: config.clientIpHeader,
     log,
     ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const devicePages = new DevicePages({
+    origin: config.origin,
+    pages,
+    registration,
+    clientIpHeader: config.clientIpHeader,
   });
   const tokens = new TokenEndpoint(deviceAuth, options.now, registration);
   const confirmPages = new ConfirmPages({
@@ -284,6 +291,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
       (q, r) => startPages.handle(q, r),
       (q, r) => invitePages.handle(q, r),
       (q, r) => registration.handle(q, r),
+      (q, r) => devicePages.handle(q, r),
       (q, r, path) => tokens.handle(q, r, path),
     ]);
   });

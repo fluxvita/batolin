@@ -14,6 +14,7 @@ import {
   type ProviderConfig,
   parseConfig,
 } from "./config.ts";
+import type { Admission } from "./device/auth.ts";
 
 /** What a provider said of a user at their last login. */
 export interface Identity {
@@ -132,4 +133,22 @@ export class AdmissionList {
       );
     }
   }
+}
+
+/**
+ * The device authentication's view of admission (device/auth.ts Admission): a user is admitted
+ * when their identity (the cloud's accounts) is on the list.
+ */
+export function userAdmission(
+  accounts: { account(user: string): Identity | null },
+  list: AdmissionList,
+): Admission {
+  const one = (admits: (i: Identity) => boolean) => (user: string) => {
+    const identity = accounts.account(user);
+    return identity !== null && admits(identity);
+  };
+  return {
+    admits: one((i) => list.admits(i)),
+    snapshot: () => one(list.snapshot()),
+  };
 }

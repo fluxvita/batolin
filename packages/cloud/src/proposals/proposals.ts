@@ -22,6 +22,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { checkTimes, JwsError, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
+import { hasUnsafe } from "@fluxvita/batolin/src/hub/text.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import {
@@ -40,9 +41,6 @@ import {
 } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
 import { registerDeviceIn } from "../device/register.ts";
-import { hasUnsafe } from "../web/http.ts";
-import { PasskeyStore } from "../web/passkey-store.ts";
-import { PASSKEY_ALGS } from "../web/webauthn.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
 /** How long a proposal may be confirmed for, from when it is made (5.10: initial value 15 min). */
@@ -313,8 +311,25 @@ export interface ProposalsOptions {
   /** The configured origin: the content's `origin`, submissions' `aud`, the page's address. */
   origin: string;
   control: ProposalExecutor;
+  /**
+   * The two passkey kinds (5.10: passkey.add, passkey.remove), a public deployment's: passkeys
+   * are its web side's. Without it (a LAN hub, 5.11) they are not taken (not_allowed).
+   */
+  passkeys?: PasskeyKinds;
   now?: () => number;
   log?: (line: string) => void;
+}
+
+/** What the passkey kinds need, given by the deployment that has passkeys (proposals' caller). */
+export interface PasskeyKinds {
+  /** passkey.add's params for `user`, checked (throws ControlError). */
+  checkAdd(user: string, params: Record<string, unknown>): PasskeyAddParams;
+  /** passkey.remove's params for `user`, checked (throws ControlError). */
+  checkRemove(user: string, params: Record<string, unknown>): { credential_id: string };
+  /** Performs passkey.add, in the confirmation's transaction (throws ControlError). */
+  add(user: string, params: PasskeyAddParams): void;
+  /** Performs passkey.remove, in the confirmation's transaction (throws ControlError). */
+  remove(user: string, credentialId: string): void;
 }
 
 type DecidedListener = (device: string, proposalId: string, decision: Decision) => void;
@@ -843,38 +858,11 @@ export class Proposals {
         return { join_key: key };
       }
       case "passkey.add": {
-        const p = content.params;
-        const store = new PasskeyStore(this.o.db, this.now);
-        // Unique in the deployment, checked again here: of two adding the same credential, one.
-        const added = store.add({
-          credentialId: p.credential_id,
-          userId: user,
-          publicKey: Buffer.from(p.public_key, "base64url"),
-          alg: p.alg,
-          signCount: 0,
-          aaguid: p.aaguid,
-          backupEligible: p.backup_eligible,
-          backupState: p.backup_state,
-          transports: p.transports,
-        });
-        if (!added) throw new ControlError("not_allowed", "this passkey is recorded already");
-        store.notify(user, { event: "passkey.added" });
+        this.passkeyKinds().add(user, content.params);
         return undefined;
       }
       case "passkey.remove": {
-        const store = new PasskeyStore(this.o.db, this.now);
-        // Not the last one, checked in this transaction: of two removals that would leave none,
-        // one fails.
-        if (store.count(user) < 2) {
-          throw new ControlError("not_allowed", "the last passkey cannot be removed");
-        }
-        const removed = this.o.db
-          .prepare("DELETE FROM passkeys WHERE credential_id = ? AND user_id = ?")
-          .run(content.params.credential_id, user);
-        if (Number(removed.changes) !== 1) {
-          throw new ControlError("not_found", "no such passkey of this user");
-        }
-        store.notify(user, { event: "passkey.removed" });
+        this.passkeyKinds().remove(user, content.params.credential_id);
         return undefined;
       }
     }
@@ -1233,57 +1221,21 @@ export class Proposals {
         }
         return { device_name, expires_in };
       }
-      case "passkey.add": {
-        const keys = [
-          "credential_id",
-          "public_key",
-          "alg",
-          "aaguid",
-          "backup_eligible",
-          "backup_state",
-          "transports",
-        ];
-        only(keys);
-        const g = given as Record<string, unknown>;
-        const b64 = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{1,1400}$/.test(v);
-        if (
-          !b64(g["credential_id"]) ||
-          !b64(g["public_key"]) ||
-          !(PASSKEY_ALGS as readonly number[]).includes(g["alg"] as number) ||
-          typeof g["aaguid"] !== "string" ||
-          typeof g["backup_eligible"] !== "boolean" ||
-          typeof g["backup_state"] !== "boolean" ||
-          !Array.isArray(g["transports"]) ||
-          (g["transports"] as unknown[]).some((x) => typeof x !== "string")
-        ) {
-          throw new ControlError("bad_request", "params are not a registered passkey's");
-        }
-        const store = new PasskeyStore(this.o.db, this.now);
-        // Another is added with an existing one; the first is first trust, not a proposal.
-        if (store.count(user) === 0) {
-          throw new ControlError("not_allowed", "the first passkey is not added by a proposal");
-        }
-        if (store.get(g["credential_id"] as string) !== null) {
-          throw new ControlError("not_allowed", "this passkey is recorded already");
-        }
-        return given as unknown as PasskeyAddParams;
-      }
-      case "passkey.remove": {
-        only(["credential_id"]);
-        const id = given["credential_id"];
-        const store = new PasskeyStore(this.o.db, this.now);
-        const p = typeof id === "string" ? store.get(id) : null;
-        if (p === null || p.userId !== user) {
-          throw new ControlError("not_found", "no such passkey of this user");
-        }
-        if (store.count(user) < 2) {
-          throw new ControlError("not_allowed", "the last passkey cannot be removed");
-        }
-        return { credential_id: id as string };
-      }
+      case "passkey.add":
+        return this.passkeyKinds().checkAdd(user, given);
+      case "passkey.remove":
+        return this.passkeyKinds().checkRemove(user, given);
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }
+  }
+
+  /** The passkey kinds, or not_allowed where there are no passkeys (a LAN hub). */
+  private passkeyKinds(): PasskeyKinds {
+    if (this.o.passkeys === undefined) {
+      throw new ControlError("not_allowed", "passkeys are not used here");
+    }
+    return this.o.passkeys;
   }
 
   /**

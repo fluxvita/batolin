@@ -13,8 +13,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { checkTimes, JwsError, publicKey, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
-import type { AdmissionList, Identity } from "../admission.ts";
-import type { Accounts } from "../web/accounts.ts";
 import { purgeExpired, REPLAY_KEEP_MS, rememberJti, rememberProof, verifyProof } from "./dpop.ts";
 import { countRate } from "./register.ts";
 
@@ -68,12 +66,22 @@ export interface TokenAnswer {
   headers?: Record<string, string>;
 }
 
+/**
+ * Whether a user may hold devices: in a public deployment, their identity on the admission list
+ * (the cloud's accounts and admission.ts); on a LAN hub, every one of its accounts (5.11).
+ */
+export interface Admission {
+  admits(user: string): boolean;
+  /** admits() for many users at once: the list read once, as it is now. */
+  snapshot(): (user: string) => boolean;
+}
+
 export interface DeviceAuthOptions {
   /** The configured origin: the token endpoint and the connection address are under it. */
   origin: string;
   db: DatabaseSync;
-  accounts: Accounts;
-  admission: AdmissionList;
+  /** Whether a user may hold devices now (5.10: the public deployment's admission list). */
+  admission: Admission;
   now?: () => number;
 }
 
@@ -147,7 +155,7 @@ export class DeviceAuth {
    */
   standing(
     device: string,
-    options: { offline: boolean; admits?: (identity: Identity) => boolean },
+    options: { offline: boolean; admits?: (user: string) => boolean },
   ): { user: string } | DeviceRefusal | null {
     const r = this.o.db
       .prepare("SELECT user, created, revoked_at, last_renewed FROM devices WHERE id = ?")
@@ -158,9 +166,8 @@ export class DeviceAuth {
     if (r.revoked_at !== null) return "revoked";
     const last = r.last_renewed ?? Date.parse(r.created);
     if (options.offline && this.now() - last > OFFLINE_LIMIT_MS) return "reregister_required";
-    const account = this.o.accounts.account(r.user);
-    const admits = options.admits ?? ((i: Identity) => this.o.admission.admits(i));
-    if (account === null || !admits(account)) return "not_admitted";
+    const admits = options.admits ?? ((u: string) => this.o.admission.admits(u));
+    if (!admits(r.user)) return "not_admitted";
     return { user: r.user };
   }
 

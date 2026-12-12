@@ -29,8 +29,6 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
-import type { ProviderConfig } from "../config.ts";
-import { recordProviderIdsOf } from "../provider-ids.ts";
 import {
   checkPartiesRules,
   collaboratorOn,
@@ -206,6 +204,16 @@ export interface ReleasedName {
   holder: number;
 }
 
+/**
+ * The identity providers a deployment names users by (5.10 providers): whether one is known,
+ * and recording the ids of those the rules or an invitation name, in the caller's transaction.
+ */
+export interface Providers {
+  known(id: string): boolean;
+  /** Records the providers of these user identifiers (`<provider>:<account>`) as used. */
+  record(users: Iterable<string>): void;
+}
+
 export interface ControlPlaneOptions {
   db: DatabaseSync;
   /** Delivers an event to a device (the connection layer). */
@@ -217,8 +225,11 @@ export interface ControlPlaneOptions {
   log?: (line: string) => void;
   /** Whether a user is on the admission list now (5.1); everyone by default. */
   admits?: (user: string) => boolean;
-  /** The configured identity providers: their ids are recorded when first used (5.10). */
-  providers?: readonly ProviderConfig[];
+  /**
+   * The identity providers users are named by (5.10 providers: a public deployment's, their ids
+   * recorded when first used). Without it, every provider id is taken and nothing is recorded.
+   */
+  providers?: Providers;
 }
 
 /**
@@ -332,7 +343,7 @@ export class ControlPlane implements ControlView {
   private readonly log: (line: string) => void;
   private readonly frameLimit: number;
   private readonly admits: (user: string) => boolean;
-  private readonly providers: readonly ProviderConfig[];
+  private readonly providers: Providers | null;
   private readonly changeListeners = new Set<(line: string, version: number) => void>();
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
@@ -349,7 +360,7 @@ export class ControlPlane implements ControlView {
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: ${line}\n`));
     this.frameLimit = o.frameLimit ?? LIMITS.frame;
     this.admits = o.admits ?? (() => true);
-    this.providers = o.providers ?? [];
+    this.providers = o.providers ?? null;
   }
 
   // ---- users and devices (as far as the control plane needs them) ----
@@ -521,7 +532,7 @@ export class ControlPlane implements ControlView {
       throw err;
     }
     // The providers the rules name are bound from now on (5.10 providers).
-    recordProviderIdsOf(this.db, this.providers, [
+    this.providers?.record([
       ...rules.grants.map((g) => g.user),
       ...rules.open.flatMap((o) => [o.from.user, o.to.user].filter((u) => u !== null)),
     ]);
@@ -581,10 +592,10 @@ export class ControlPlane implements ControlView {
       // Bound to a provider not configured, it could never be accepted, and once recorded as
       // used it would keep the cloud from starting (5.10 providers).
       const id = p.bind.slice(0, p.bind.indexOf(":"));
-      if (this.providers.length > 0 && !this.providers.some((q) => q.id === id)) {
+      if (this.providers !== null && !this.providers.known(id)) {
         throw new ControlError("bad_request", `the bound user's provider ${id} is not configured`);
       }
-      recordProviderIdsOf(this.db, this.providers, [p.bind]);
+      this.providers?.record([p.bind]);
     }
     const code = randomBytes(16).toString("base64url");
     this.db

@@ -3,7 +3,7 @@
 // (jwt-bearer) is DeviceAuth's; the device code and join key grants are Registration's.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readForm, sendJson } from "../web/http.ts";
+import { readForm, sendJson } from "@fluxvita/batolin/src/hub/http.ts";
 import type { DeviceAuth } from "./auth.ts";
 import { DEVICE_CODE_GRANT, JOIN_KEY_GRANT, type Registration } from "./registration.ts";
 

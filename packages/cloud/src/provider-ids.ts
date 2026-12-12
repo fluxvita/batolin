@@ -10,6 +10,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import type { ProviderConfig } from "./config.ts";
+import type { Providers } from "./control/plane.ts";
 
 /** The client id is part of the binding for these kinds only. */
 const PER_CLIENT = new Set(["feishu", "oidc"]);
@@ -112,4 +113,16 @@ export function checkProviderIds(db: DatabaseSync, providers: readonly ProviderC
     }
   }
   return wrong;
+}
+
+/** The control plane's view of the configured providers (control/plane.ts Providers). */
+export function configuredProviders(
+  db: DatabaseSync,
+  providers: readonly ProviderConfig[],
+): Providers {
+  return {
+    // No provider configured (tests): every id is taken, as before.
+    known: (id) => providers.length === 0 || providers.some((p) => p.id === id),
+    record: (users) => recordProviderIdsOf(db, providers, users),
+  };
 }
