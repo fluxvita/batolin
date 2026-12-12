@@ -69,6 +69,12 @@ export interface ConnectionOptions {
   maxBufferedBytes?: number;
   /** Where a handler that threw is reported (the connection is then closed with 1011). */
   log?: (line: string) => void;
+  /**
+   * Asked for every frame as soon as its header is in, before anything is done with it (a ping
+   * is not answered yet): false fails the connection with 1008 (batolin ui: before the
+   * credential, only text is taken).
+   */
+  accepts?: (opcode: number) => boolean;
 }
 
 /** Sec-WebSocket-Accept for a Sec-WebSocket-Key (RFC 6455 4.2.2). */
@@ -96,6 +102,7 @@ export class WebSocketConnection {
   /** How many frames the message being put together came in so far (empty ones too). */
   private partsCount = 0;
   private readonly log: (line: string) => void;
+  private readonly accepts: (opcode: number) => boolean;
   private closeSent = false;
   private over = false;
   private reported = false;
@@ -109,6 +116,7 @@ export class WebSocketConnection {
     this.closeTimeoutMs = o.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
     this.maxBuffered = o.maxBufferedBytes ?? MAX_BUFFERED_BYTES;
     this.log = o.log ?? (() => {});
+    this.accepts = o.accepts ?? (() => true);
   }
 
   /** Whether the connection is over or closing (nothing more is sent). */
@@ -120,6 +128,14 @@ export class WebSocketConnection {
   start(head: Buffer): void {
     this.socket.on("data", (chunk: Buffer) => this.read(chunk));
     this.socket.on("error", () => {});
+    // The peer's end of the stream (a half-close, FIN only): over now, as when the socket goes
+    // without a close frame (1006), rather than waiting on a socket that allows half-open.
+    this.socket.on("end", () => {
+      if (this.over) return;
+      this.over = true;
+      clearTimeout(this.closeTimer);
+      this.socket.destroy();
+    });
     this.socket.on("close", () => {
       this.over = true;
       clearTimeout(this.closeTimer);
@@ -179,6 +195,7 @@ export class WebSocketConnection {
     const fin = (b0 & 0x80) !== 0;
     const opcode = b0 & 0x0f;
     if ((b0 & 0x70) !== 0) return this.fail(CLOSE.protocol, "a reserved bit is set");
+    if (!this.accepts(opcode)) return this.fail(CLOSE.policy, "a frame not taken now");
     const masked = (b1 & 0x80) !== 0;
     if (this.role === "client" && masked) {
       return this.fail(CLOSE.protocol, "the server masked a frame");

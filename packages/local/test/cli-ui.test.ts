@@ -5,7 +5,7 @@
 // the browser command is a stand-in recording its arguments.
 
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync as fsWrite, readdirSync, statSync } from "node:fs";
+import { existsSync, writeFileSync as fsWrite, mkdirSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -16,6 +16,7 @@ import { main } from "../src/cli/main.ts";
 import { BUILT_IN_SESSION_ENV } from "../src/cli/session-env.ts";
 import { DISABLED_FILE } from "../src/home.ts";
 import { localParts } from "../src/local/process.ts";
+import { type CliBackend, MAX_LINE_CONNECTIONS } from "../src/ui/backend.ts";
 import type { UiServer } from "../src/ui/server.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
@@ -25,7 +26,9 @@ async function serve(t: TestContext) {
   const sb = new Sandbox(t);
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
-  return { sb, env: { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv };
+  /** The connections the local process has open now. */
+  const conns = () => (local as unknown as { net: { stats(): unknown[] } }).net.stats().length;
+  return { sb, env: { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv, conns };
 }
 
 /** Runs `batolin ui …` until stop() (its Ctrl-C); the server is handed over once it listens. */
@@ -41,8 +44,12 @@ function runUi(t: TestContext, argv: string[], env: NodeJS.ProcessEnv) {
   const listening = new Promise<UiServer>((r) => {
     resolveServer = r;
   });
+  let backend: CliBackend | null = null;
   const saved = { ...uiHooks };
-  uiHooks.listening = (s) => resolveServer(s);
+  uiHooks.listening = (s, b) => {
+    backend = b;
+    resolveServer(s);
+  };
   t.after(() => {
     Object.assign(uiHooks, saved);
     stop.abort();
@@ -58,9 +65,32 @@ function runUi(t: TestContext, argv: string[], env: NodeJS.ProcessEnv) {
     done,
     listening,
     stop: () => stop.abort(),
+    backend: () => backend as unknown as CliBackend,
     stdout: () => out.join(""),
     stderr: () => err.join(""),
   };
+}
+
+/** The credential, as the page gets it. */
+async function credentialOf(server: UiServer): Promise<string> {
+  const url = new URL(server.url);
+  const r = await fetch(new URL("session", url), {
+    method: "POST",
+    headers: { origin: url.origin },
+    body: JSON.stringify({ token: url.hash.slice("#token=".length) }),
+  });
+  return ((await r.json()) as { credential: string }).credential;
+}
+
+/** One request of the list, as the page makes it. */
+async function api(server: UiServer, credential: string, body: Record<string, unknown>) {
+  const url = new URL(server.url);
+  const r = await fetch(new URL("api", url), {
+    method: "POST",
+    headers: { origin: url.origin, authorization: `Bearer ${credential}` },
+    body: JSON.stringify(body),
+  });
+  return (await r.json()) as { ok: boolean; result?: unknown; error?: { code: string } };
 }
 
 /** The token exchanged, as the page does. */
@@ -186,6 +216,49 @@ describe("batolin ui", () => {
     });
     assert.equal(api.status, 503);
     assert.deepEqual(await api.json(), { ok: false, error: { code: "disabled" } });
+    r.stop();
+    await r.done;
+  });
+
+  // Fails if doctor's connections to the local process are kept (each run would leave one
+  // open until batolin ui exits), or they are this command's own (kept the same way).
+  it("doctor ten times: no connection kept", async (t) => {
+    const { env, conns } = await serve(t);
+    const r = runUi(t, ["--no-open"], env);
+    const server = await r.listening;
+    const credential = await credentialOf(server);
+    const before = conns();
+    for (let i = 0; i < 10; i++) {
+      const d = await api(server, credential, { op: "doctor" });
+      assert.equal(d.ok, true, JSON.stringify(d));
+    }
+    // The closes reach the local process a moment later.
+    for (let i = 0; i < 100 && conns() > before; i++)
+      await new Promise((res) => setTimeout(res, 10));
+    assert.equal(conns(), before, "the local process has as many connections as before");
+    assert.equal(r.backend().openConnections, 1);
+    r.stop();
+    await r.done;
+  });
+
+  // Fails if a line that is not on this device gets a connection (every name asked would add
+  // one), or the connections for lines are not capped.
+  it("line connections: only for lines there, at most MAX_LINE_CONNECTIONS", async (t) => {
+    const { sb, env } = await serve(t);
+    const names = Array.from({ length: MAX_LINE_CONNECTIONS + 3 }, (_, i) => `l${i}`);
+    for (const n of names) mkdirSync(join(sb.home, "lines", n), { recursive: true, mode: 0o700 });
+    const r = runUi(t, ["--no-open"], env);
+    const server = await r.listening;
+    const credential = await credentialOf(server);
+    const none = await api(server, credential, { op: "status.get", line: "nosuch" });
+    assert.deepEqual([none.ok, none.error?.code], [false, "unknown_name"]);
+    assert.equal(r.backend().openConnections, 1, "no connection for a line not there");
+    for (const line of names) {
+      const g = await api(server, credential, { op: "status.get", line });
+      assert.equal(g.ok, true, `${line}: ${JSON.stringify(g)}`);
+      assert.ok(r.backend().openConnections <= 1 + MAX_LINE_CONNECTIONS);
+    }
+    assert.equal(r.backend().openConnections, 1 + MAX_LINE_CONNECTIONS);
     r.stop();
     await r.done;
   });
