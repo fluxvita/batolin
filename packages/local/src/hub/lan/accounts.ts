@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Providers } from "../control/plane.ts";
 import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
+import { LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 
 /** The provider id of local accounts (4.15 `grants`: `lan:<name>`). */
 export const LAN = "lan";
@@ -32,7 +33,11 @@ const LAN_ACCOUNTS = `
  * A LAN hub's own chain beside the core's (decision 0028, as the public deployment's web chain),
  * counted in meta's lan_schema.
  */
-export const LAN_CHAIN: MetaChain = { key: "lan_schema", name: "LAN", steps: [LAN_ACCOUNTS] };
+export const LAN_CHAIN: MetaChain = {
+  key: "lan_schema",
+  name: "LAN",
+  steps: [LAN_ACCOUNTS, LAN_CONFIRM_KEYS],
+};
 
 /** A refusal: what is wrong, in words for a person. */
 export class LanAccountError extends Error {}
