@@ -398,6 +398,18 @@ type DecidedListener = (device: string, proposalId: string, decision: Decision) 
 const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest();
 
 /**
+ * A new proposal id: 16 random bytes in base64url (22 characters), never starting with "-", so
+ * that `batolin confirm <id>` is never taken for an option (#183). An id that would start with it
+ * is drawn again; ids issued before still work after "--".
+ */
+export function newProposalId(): string {
+  for (;;) {
+    const id = randomBytes(16).toString("base64url");
+    if (!id.startsWith("-")) return id;
+  }
+}
+
+/**
  * The challenge a confirmation is made with (5.10):
  * `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ SHA-256(content) ‖ nonce)`, base64url.
  */
@@ -777,7 +789,7 @@ export class Proposals {
           };
     const now = this.now();
     const expires = Math.min(now + PROPOSAL_MS, notAfter);
-    const id = reservedId ?? randomBytes(16).toString("base64url");
+    const id = reservedId ?? newProposalId();
     let content: string;
     try {
       content = canonicalize({
