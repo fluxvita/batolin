@@ -76,7 +76,7 @@ The callback address of a provider is `https://<CLOUD_HOST>/login/<id>/callback`
 
 The proxy terminates TLS for `<CLOUD_HOST>`, forwards everything to the `listen` address, passes WebSocket upgrades (devices connect to `wss://<CLOUD_HOST>/v1/device`), and sets the header named by `client_ip_header`.
 
-It must **not** forward `/healthz`: the health check answers with the process id and the lock token of this run (other processes use it to judge the lock), which are not for the outside. Check health on the machine itself (below).
+There is no need to forward `/healthz`: it is for the machine itself (below). It answers `{"ok":true}` to anyone; asked with a nonce it also answers a MAC that only a process of the same system user, which can read this run's key in the data directory, can check (other processes use it to judge the lock). Nothing in either answer helps someone outside, so forwarding it is harmless, but the example below keeps it off the public address.
 
 With [Caddy](https://caddyserver.com/), which obtains and renews certificates itself and passes upgrades by default:
 
@@ -120,7 +120,7 @@ The process makes its files private (umask 077) in any case. Its log goes to the
 On the machine:
 
 ```sh
-curl -s http://127.0.0.1:8080/healthz        # {"ok":true,…}
+curl -s http://127.0.0.1:8080/healthz        # {"ok":true}
 ```
 
 From outside:

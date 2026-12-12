@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { holderMac } from "@fluxvita/batolin/src/hub/process.ts";
 import { ADDR_FILE, CloudStartError, startCloud } from "../src/cloud.ts";
 import type { CloudConfig } from "../src/config.ts";
 
@@ -104,17 +105,21 @@ test("a holder whose process is gone is taken over", async (t) => {
   await cloud.close();
 });
 
-// Fails if any service answering 200 at the recorded address, or nothing recorded, keeps a lock
-// whose pid now belongs to another process.
-test("a reused pid is taken over: another answer, a wrong token, or nothing recorded", async (t) => {
+// Fails if any service answering 200 at the recorded address (with that pid, and a MAC not under
+// the recorded key; or the old answer's token where a key is recorded), or nothing recorded,
+// keeps a lock whose pid now belongs to another process.
+test("a reused pid is taken over: another answer, a wrong MAC, or nothing recorded", async (t) => {
   const config = await prepared(t);
   const pid = await stranger(t);
-  const other = createServer((_req, res) => {
+  const otherKey = "o".repeat(43);
+  const other = createServer((req, res) => {
+    const nonce = new URL(req.url ?? "/", "http://x").searchParams.get("nonce") ?? "";
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, pid, token: "not-the-recorded-one" }));
+    res.end(JSON.stringify({ ok: true, pid, mac: holderMac(otherKey, nonce, pid), token: "k" }));
   });
   const port = await listening(t, other);
-  for (const addr of [{ pid, host: "127.0.0.1", port, token: "recorded" }, null]) {
+  const recorded = { pid, host: "127.0.0.1", port, key: "r".repeat(43) };
+  for (const addr of [recorded, { ...recorded, token: "k" }, null]) {
     plant(config.dir, pid, addr);
     const cloud = await startCloud(config, quiet);
     assert.equal(readFileSync(join(cloud.dataDir, "cloud.pid"), "utf8"), `${process.pid}\n`);
@@ -132,7 +137,27 @@ test("a holder that does not answer in time is left alone, and its lock kept", a
     // Never answers.
   });
   const port = await listening(t, silent);
-  plant(config.dir, pid, { pid, host: "127.0.0.1", port, token: "recorded" });
+  plant(config.dir, pid, { pid, host: "127.0.0.1", port, key: "r".repeat(43) });
   await assert.rejects(startCloud({ ...config, port }, quiet), refused);
   assert.equal(readFileSync(join(config.dir, "cloud.pid"), "utf8"), `${pid}\n`);
+});
+
+// Fails if a public deployment's process recorded by an earlier batolin (its address with a
+// token, no key), still running and answering as it did, has its lock taken over during an
+// upgrade; or a wrong token keeps it. For judging the lock only (to be removed in 0.3.0).
+test("an earlier batolin's holder (its token) is still told apart", async (t) => {
+  const config = await prepared(t);
+  const pid = await stranger(t);
+  const older = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, pid, token: "recorded" }));
+  });
+  const port = await listening(t, older);
+  plant(config.dir, pid, { pid, host: "127.0.0.1", port, token: "recorded" });
+  await assert.rejects(startCloud(config, quiet), refused);
+  assert.equal(readFileSync(join(config.dir, "cloud.pid"), "utf8"), `${pid}\n`);
+  plant(config.dir, pid, { pid, host: "127.0.0.1", port, token: "another" });
+  const cloud = await startCloud(config, quiet);
+  assert.equal(readFileSync(join(cloud.dataDir, "cloud.pid"), "utf8"), `${process.pid}\n`);
+  await cloud.close();
 });
