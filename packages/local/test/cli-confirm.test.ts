@@ -272,6 +272,8 @@ async function fake(
     env?: NodeJS.ProcessEnv;
     passFile?: boolean;
     args?: string[];
+    /** --reject. */
+    reject?: boolean;
   } = {},
 ) {
   const sb = new Sandbox(t);
@@ -350,8 +352,10 @@ async function fake(
     emit: (r: unknown) => results.push(r),
     readStdin: async () => "",
   } as unknown as CommandContext;
-  const values: Record<string, unknown> =
-    o.passFile === false ? {} : { "passphrase-file": passFile };
+  const values: Record<string, unknown> = {
+    ...(o.passFile === false ? {} : { "passphrase-file": passFile }),
+    ...(o.reject === true ? { reject: true } : {}),
+  };
   const run = () => confirm.run(ctx, { values: values as never, positionals: o.args ?? [id] });
   return { run, ops, nonces, results, err, connected: () => connected, id };
 }
@@ -461,6 +465,45 @@ describe("batolin confirm against a hub that answers otherwise", () => {
       f.run(),
       (e: Error) => !e.message.includes("\u001b") && /x\?\[2Jy/.test(e.message),
     );
+  });
+});
+
+describe("batolin confirm's list: what may be confirmed (5.11)", () => {
+  const listed = [
+    {
+      proposal_id: "W".repeat(22),
+      kind: "hub.handover",
+      created: 0,
+      expires_at: 0,
+      may_confirm: false,
+    },
+    {
+      proposal_id: "C".repeat(22),
+      kind: "device.revoke",
+      created: 0,
+      expires_at: 0,
+      may_confirm: true,
+    },
+  ];
+  const offered = async (t: TestContext, reject: boolean) => {
+    const f = await fake(t, {
+      args: [],
+      reject,
+      answer: (op) => (op === "proposal.list" ? listed : undefined),
+    });
+    const e = (await f.run().catch((x: Error) => x)) as Error;
+    assert.ok(e instanceof UsageError, String(e));
+    return e.message;
+  };
+  // Fails if confirming offers a proposal the hub says this account may not confirm now (a
+  // staged hand-over its administrator may only withdraw), or rejecting leaves it out.
+  it("confirming: only may_confirm; rejecting: all", async (t) => {
+    const confirming = await offered(t, false);
+    assert.match(confirming, /C{22}/);
+    assert.doesNotMatch(confirming, /W{22}/);
+    const rejecting = await offered(t, true);
+    assert.match(rejecting, /C{22}/);
+    assert.match(rejecting, /W{22}/);
   });
 });
 

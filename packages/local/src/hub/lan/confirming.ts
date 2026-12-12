@@ -136,6 +136,9 @@ export class Confirming implements LanOps {
         // Unix milliseconds, as the channel's other times; the content's are seconds (5.11).
         created: p.content.created * 1000,
         expires_at: p.expires,
+        // Whether the caller may confirm it now; listed all the same when it may only reject it
+        // (a staged hand-over its administrator may withdraw, 5.11).
+        may_confirm: this.decidable(c.user, p.id, "confirm") !== null,
       }));
   }
 

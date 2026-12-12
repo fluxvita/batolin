@@ -148,6 +148,19 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
     )["proposal_id"] as string;
     assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    // Listed for both, each told whether it may confirm it now: the administrator may only
+    // withdraw it, maria may confirm it.
+    const mayConfirm = async (ch: typeof admin) =>
+      (
+        result(await ch.ask("proposal.list")) as unknown as {
+          proposal_id: string;
+          may_confirm: boolean;
+        }[]
+      )
+        .filter((p) => p.proposal_id === id)
+        .map((p) => p.may_confirm);
+    assert.deepEqual(await mayConfirm(admin), [false]);
+    assert.deepEqual(await mayConfirm(maria), [true]);
     assert.deepEqual(result(await r.decide(admin, r.members.admin, id, "reject")), {
       state: "rejected",
     });

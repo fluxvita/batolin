@@ -21,6 +21,8 @@ const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 interface Listed {
   proposal_id: string;
   kind: string;
+  /** Whether this account may confirm it now (else it may only reject it). */
+  may_confirm?: boolean;
   created: unknown;
   expires_at: unknown;
 }
@@ -50,7 +52,7 @@ export const confirm: Command = {
     }
     const kind: ConfirmKind = values["reject"] === true ? "reject" : "confirm";
     const d = await lanDevice(ctx, "batolin confirm");
-    const id = given ?? (await choose(ctx, d.control));
+    const id = given ?? (await choose(ctx, d.control, kind));
     if (id === null) return EXIT.ok;
     const content = await pendingContent(d.control, id, kind);
     // Shown before the passphrase: what is typed for is what is on the screen.
@@ -78,10 +80,21 @@ export const confirm: Command = {
 };
 
 /** The proposal to decide: chosen from proposal.list in a terminal; null when given up. */
-async function choose(ctx: CommandContext, control: Control): Promise<string | null> {
-  const listed = (await control("proposal.list")) as unknown as Listed[];
-  if (!Array.isArray(listed) || listed.length === 0) {
-    ctx.emit({ proposals: [] }, () => "nothing to confirm");
+async function choose(
+  ctx: CommandContext,
+  control: Control,
+  kind: ConfirmKind,
+): Promise<string | null> {
+  const all = (await control("proposal.list")) as unknown as Listed[];
+  // Confirming: only those the hub says this account may confirm now (a staged hand-over its
+  // administrator may only withdraw is left out); rejecting: all of them.
+  const listed = !Array.isArray(all)
+    ? []
+    : kind === "confirm"
+      ? all.filter((p) => p.may_confirm !== false)
+      : all;
+  if (listed.length === 0) {
+    ctx.emit({ proposals: [] }, () => `nothing to ${kind}`);
     return null;
   }
   const line = (p: Listed) =>
