@@ -14,7 +14,7 @@
   - Antigravity CLI 原生支持（`agy acp`）；
   - Codex 和 Claude 经适配层支持（`codex-acp` 包着 Codex App Server，`claude-agent-acp` 包着 Claude Agent SDK，都不是它们的交互界面）；
   - Gemini CLI 原生支持，但官方横幅说它已被 Antigravity CLI 取代；
-  - dsh 不在官方列表里，第三方页面提到 `dsh --profile acp`（未验证）。
+  - dsh 不在官方列表里，但包里自带 ACP（`dsh --profile acp`，见 `dsh.md`）。
 
 ## 1. 传输与版本
 
@@ -74,7 +74,7 @@
 | Claude | 适配层 `claude-agent-acp`（npm `@agentclientprotocol/claude-agent-acp`） | 包的是 Claude Agent SDK，不是 Claude Code 的交互界面；支持经 `session/load` 重放、`session/resume`。会话是否出现在 Claude Code 的交互界面里，未验证 | https://github.com/zed-industries/claude-agent-acp |
 | Codex | 适配层 `codex-acp` | 起 Codex App Server 再翻译成 ACP；支持 `session/load` 重放、fork | https://github.com/agentclientprotocol/codex-acp |
 | Goose | 原生，`goose acp`（stdio）；`goose serve` 经 HTTP、WebSocket 提供 ACP | 官方文档页读取时 404，以上只见于第三方镜像（未验证） | https://goose-docs.ai/docs/guides/acp-clients |
-| dsh | 不在官方列表 | 第三方页面提到 `dsh --profile acp` 和社区包 `dsh-acp`（未验证）；要在 dsh 包源码里核对 | https://agentsroom.dev/docs/acp-agents.md |
+| dsh | 原生，`dsh --profile acp`（`dsh acp`），stdio；不在官方列表 | 包源码里核对过（`dsh.md` §1）：有新建、列出、恢复、关闭、prompt、取消，没有 `session/load`；一轮出错也回 `end_turn`；权限只有允许一次、拒绝一次；会话和别的 profile 存在同一处 | `dsh.md` |
 | 其他 | 原生 | GitHub Copilot CLI、OpenCode、Kimi、Kiro、Junie、Qoder、Mistral、Grok、OpenHands、Augment 等；Pi 经适配层 | 官方列表 |
 
 ## 7. 多会话与持久化

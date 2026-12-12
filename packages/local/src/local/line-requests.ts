@@ -164,8 +164,9 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
     [
       "line.init",
       ({ caller, request }: RequestContext) => {
-        if (caller.kind !== "operator") {
-          throw new ProtocolError("not_allowed", "line.init is for operators");
+        // start's step 3 (4.13 "接入命令"): sessions too; it writes the default only, never over.
+        if (caller.kind !== "operator" && caller.kind !== "seat" && caller.kind !== "unclaimed") {
+          throw new ProtocolError("not_allowed", "line.init is for seats, sessions and operators");
         }
         const line = request.frame["line"];
         if (!isName(line)) {

@@ -237,14 +237,37 @@ function onlineAdapters() {
 }
 
 describe("local.stop (4.13, 4.14)", () => {
-  // Fails if a session can stop the local process.
-  it("only an operator may stop it", async (t) => {
+  // Fails if a session can stop the local process other than to put a newer version in place
+  // (the same, an older or no version; with its instances), or one refused stops it anyway.
+  it("a session: only for a newer version, never with the instances", async (t) => {
     const { sb, local } = await serve(t);
     const op = await operator(t, sb);
+    const newer = `${Number(VERSION.split(".")[0]) + 1}.0.0`;
+    const as = async (version: unknown, fields: Record<string, unknown> = { pid: 400 }) => {
+      const conn = await sb.raw();
+      t.after(() => conn.close());
+      await conn.hello({ ...fields, client: { kind: "cli", version } });
+      return conn;
+    };
+    for (const version of [VERSION, "0.0.1", "1.0", undefined, "99.0.0-"]) {
+      const r = await (await as(version)).request("local.stop");
+      assert.equal(code(r), "not_allowed", String(version));
+    }
+    const credential = (
+      (await op.request("seat.register", { name: "dev" }))["result"] as Record<string, string>
+    )["credential"];
+    const all = await (await as(newer, { credential })).request("local.stop", { instances: true });
+    assert.equal(code(all), "not_allowed");
     assert.equal(code(await (await unclaimed(t, sb)).request("local.stop")), "not_allowed");
-    assert.equal(code(await (await seat(t, sb, op, "dev")).request("local.stop")), "not_allowed");
-    assert.equal(existsSync(sb.paths.socket), true);
-    assert.equal(local.connectionStats().length, 3);
+    assert.equal(existsSync(sb.paths.socket), true, "still running");
+    const setups = () => local.store?.events().filter((e) => e.type === "setup") ?? [];
+    assert.equal(setups().length, 0);
+    assert.equal((await (await as(newer, { credential })).request("local.stop"))["ok"], true);
+    assert.deepEqual(
+      setups().map((e) => [e.caller, e.command]),
+      [[{ seat: "dev", line: "default" }, "local.stop"]],
+      "written by the local process itself",
+    );
   });
 
   // Fails if a request in flight goes unanswered, a stream ends without reason shutdown (or
