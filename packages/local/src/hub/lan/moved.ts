@@ -9,8 +9,8 @@
 //
 // hashed once inside the signature (not hashed first), as the 64 bytes r||s in base64url. It
 // travels as `{content, signature}` (5.10 hub.moved), `content` the very JCS bytes signed in
-// base64url: a device checks the signature over them first, then parses them, never
-// canonicalizing anything itself.
+// base64url: a device checks the signature over them first, then parses them, and takes them
+// only in their JCS form.
 //
 // The key is the TLS certificate's: the same private key also signs the hub's TLS handshakes,
 // TLS 1.3 only (the hub takes no other version), in CertificateVerify, whose signed content
@@ -19,6 +19,7 @@
 // other, so a handshake signature is never a hub.moved and a hub.moved never a handshake's.
 
 import { createHash, createPrivateKey, sign, verify, X509Certificate } from "node:crypto";
+import { BlockList } from "node:net";
 import { canonicalize } from "../proposals/jcs.ts";
 import { certificateProblem } from "./certificate.ts";
 
@@ -27,6 +28,30 @@ export const MOVED_DOMAIN = "batolin-hub-moved-v1";
 
 /** How long a hub.moved holds (5.11: initial value 7 days), in seconds. */
 export const MOVED_S = 7 * 24 * 3600;
+
+/** The most a device takes a hub.moved's `at` ahead of its own clock, in seconds. */
+export const MOVED_AHEAD_S = 10 * 60;
+
+/** The longest a hub.moved a device takes may hold (`exp` - `at`), in seconds. */
+export const MOVED_LONGEST_S = 30 * 24 * 3600;
+
+/**
+ * Addresses no other device reaches a new hub at: unspecified, loopback, multicast, broadcast,
+ * link-local (IPv4-mapped IPv6 ones as their IPv4).
+ */
+const NOT_A_HUB = (() => {
+  const b = new BlockList();
+  b.addSubnet("0.0.0.0", 8, "ipv4");
+  b.addSubnet("127.0.0.0", 8, "ipv4");
+  b.addSubnet("169.254.0.0", 16, "ipv4");
+  b.addSubnet("224.0.0.0", 4, "ipv4");
+  b.addAddress("255.255.255.255", "ipv4");
+  b.addAddress("::", "ipv6");
+  b.addAddress("::1", "ipv6");
+  b.addSubnet("fe80::", 10, "ipv6");
+  b.addSubnet("ff00::", 8, "ipv6");
+  return b;
+})();
 
 export interface MovedContent {
   v: 1;
@@ -90,6 +115,9 @@ export function movedAddressProblem(address: unknown): string | null {
   const v6 = url.hostname.startsWith("[");
   if (!v4 && !v6) return "the address is not an IP address";
   if (url.origin !== address) return "the address is not written in its normal form";
+  if (NOT_A_HUB.check(host, v4 ? "ipv4" : "ipv6")) {
+    return "the address is not one other devices reach (unspecified, loopback, multicast, broadcast or link-local)";
+  }
   return null;
 }
 
@@ -131,6 +159,10 @@ export function checkMoved(
   }
   if (c === null || typeof c !== "object" || Array.isArray(c))
     return "the content is not an object";
+  // One spelling only (as a network id's, a JWK's): the bytes signed are the content's JCS form.
+  if (!Buffer.from(canonicalize(c as unknown as Record<string, unknown>), "utf8").equals(bytes)) {
+    return "the content is not in its JCS form";
+  }
   const keys = ["address", "at", "certificate", "epoch", "exp", "fingerprint", "network_id", "v"];
   if (Object.keys(c).sort().join(",") !== keys.join(",") || c.v !== 1) {
     return "the content's members are not hub.moved's";
@@ -141,6 +173,8 @@ export function checkMoved(
     return "its times are not Unix seconds, exp after at";
   }
   if (now >= c.exp) return "expired";
+  if (c.at > now + MOVED_AHEAD_S) return "its at is ahead of this device's clock";
+  if (c.exp - c.at > MOVED_LONGEST_S) return "it holds longer than 30 days";
   const address = movedAddressProblem(c.address);
   if (address !== null) return address;
   if (typeof c.certificate !== "string" || !/^[A-Za-z0-9_-]+$/.test(c.certificate)) {
