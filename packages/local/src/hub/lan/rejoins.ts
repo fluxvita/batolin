@@ -91,14 +91,24 @@ export function checkRejoin(
       )
       .get(by.user, params["device_name"] as string) as DeviceRow | undefined;
   }
-  if (d === undefined || d.revoked_at !== null) {
-    throw new ControlError("not_found", "no such device (or revoked)");
+  const admin = adminOf(db) === by.user;
+  // Not there, revoked, or another account's for anyone but the administrator: all alike, so
+  // that a member cannot find out which ids are devices of others.
+  if (d === undefined || d.revoked_at !== null || (d.user !== by.user && !admin)) {
+    throw new ControlError("not_found", "no such device of yours");
   }
-  if (d.user !== by.user && adminOf(db) !== by.user) {
-    throw new ControlError(
-      "not_allowed",
-      "a device is marked for rejoining by its own account, or by the administrator",
-    );
+  // The administrator on another account's behalf only when that account has no other device
+  // to submit it from (5.11).
+  if (d.user !== by.user) {
+    const others = db
+      .prepare("SELECT 1 FROM devices WHERE user = ? AND id != ? AND revoked_at IS NULL")
+      .get(d.user, d.id);
+    if (others !== undefined) {
+      throw new ControlError(
+        "not_allowed",
+        "that account has another device: have its person submit this from it",
+      );
+    }
   }
   if (currentConfirmKey(db, d.id) === null) {
     throw new ControlError(

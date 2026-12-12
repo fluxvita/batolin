@@ -292,8 +292,11 @@ async function joinLanCommand(
       "not in a terminal: say which account this device is to be approved into, with --account lan:<name>",
     );
   }
-  const name = (typeof values["name"] === "string" ? values["name"] : hostname()).trim();
-  const problem = deviceNameProblem(name);
+  // A rejoin keeps the name it joined with (cloud.json's): this machine's name is not asked.
+  const name = rejoin
+    ? ""
+    : (typeof values["name"] === "string" ? values["name"] : hostname()).trim();
+  const problem = rejoin ? null : deviceNameProblem(name);
   if (problem !== null) throw new UsageError(`${problem} (give one with --name)`);
   const timeoutS = values["timeout"] === undefined ? CONNECT_WAIT_S : Number(values["timeout"]);
   if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {

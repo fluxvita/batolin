@@ -523,6 +523,13 @@ export class Joining implements LanOps {
     // A rejoin is claimed by the device's own account, or by the administrator on its behalf
     // (5.11 "移交中枢"); for anyone else it is as a wrong code.
     const owner = row?.rejoin === 1 ? ownerOf(db, row.device) : null;
+    // A rejoin's approval names the device as registered, never as the joining side says.
+    const registered =
+      row?.rejoin === 1
+        ? (db.prepare("SELECT name FROM devices WHERE id = ?").get(row.device) as
+            | { name: string }
+            | undefined)
+        : undefined;
     const account = owner === null ? null : this.accountName(owner);
     const claimable =
       row !== undefined &&
@@ -545,13 +552,20 @@ export class Joining implements LanOps {
           {
             kind: "device.approve",
             params: {
-              device_name: row.device_name,
+              device_name: registered?.name ?? row.device_name,
               device: row.device,
               authorized_at: Math.floor(row.created / 1000),
               source: row.source,
               confirm_key: row.confirm_key,
               check_code: row.check_code,
-              ...(row.rejoin === 1 ? { rejoin: true as const, account: account as string } : {}),
+              ...(row.rejoin === 1
+                ? {
+                    rejoin: true as const,
+                    account: account as string,
+                    // The administrator approving another account's device (5.11).
+                    on_behalf: owner !== c.user,
+                  }
+                : {}),
             },
           },
           { user: c.user, device: null },

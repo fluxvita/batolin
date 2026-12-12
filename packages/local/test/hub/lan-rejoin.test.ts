@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, type KeyObject, randomBytes } from "node:crypto";
 import { describe, it, type TestContext } from "node:test";
+import { addLanDevice } from "../../src/hub/lan/accounts.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { REJOIN_MARK_MS } from "../../src/hub/lan/rejoins.ts";
 import { type Channel, code, type Member, result, rig } from "./lan-rig.ts";
@@ -108,6 +109,9 @@ describe("device.rejoin (5.11)", () => {
     const params = (shown["content"] as { params: Record<string, unknown> }).params;
     assert.equal(params["rejoin"], true);
     assert.equal(params["account"], "lan:julian");
+    // The name it registered with, not the one its commit said ("ignored").
+    assert.equal(params["device_name"], "spare");
+    assert.equal(params["on_behalf"], false, "julian approves his own device");
     assert.equal(params["device"], spare.device.id);
     assert.deepEqual(await confirm(r, admin, r.members.admin, id), { state: "confirmed" });
     const token = await r.post(
@@ -150,8 +154,10 @@ describe("device.rejoin (5.11)", () => {
     assert.equal(code(await submit(admin, a, { device: "short" })), "bad_request");
     // maria's `other` is not a device of julian's: by name, not found for him.
     assert.equal(code(await submit(admin, a, { device_name: "other" })), "not_found");
-    // julian's box (with a confirm key), by maria: not hers, and she is not the administrator.
-    assert.equal(code(await submit(maria, other, { device: a.device.id })), "not_allowed");
+    // julian's box (with a confirm key), by maria: not hers, and she is not the administrator;
+    // as a device that is not there (she learns nothing of others' ids).
+    assert.equal(code(await submit(maria, other, { device: a.device.id })), "not_found");
+    assert.equal(code(await submit(maria, other, { device: "Z".repeat(43) })), "not_found");
     // spare has no confirm key: it joins anew instead.
     assert.equal(code(await submit(admin, a, { device_name: "spare" })), "not_allowed");
     // The administrator, for maria's device, by its id: taken, maria's account shown.
@@ -224,8 +230,26 @@ describe("device.rejoin (5.11)", () => {
     assert.equal(marked(r, spare.device.id), false);
   });
 
+  // Fails if the administrator marks another account's device while that account has another
+  // device to do it from (5.11: then its person does).
+  it("the administrator, for an account with another device: refused", async (t) => {
+    const { r, admin } = await setup(t);
+    const db = r.reopen();
+    const maria = (
+      db.prepare("SELECT user FROM devices WHERE id = ?").get(r.members.other.device.id) as {
+        user: string;
+      }
+    ).user;
+    addLanDevice(db, { id: "P".repeat(43), user: maria, name: "phone" });
+    const made = await r.submit(admin, r.members.admin, "device.rejoin", {
+      device: r.members.other.device.id,
+    });
+    assert.equal(code(made), "not_allowed");
+    assert.match(JSON.stringify(made), /another device/);
+  });
+
   // Fails if the administrator cannot mark and approve another account's device's rejoin on
-  // its behalf, the approval naming that account.
+  // its behalf, the approval naming that account and saying it is on its behalf.
   it("the administrator, on another account's behalf", async (t) => {
     const { r, admin } = await setup(t);
     const other = r.members.other;
@@ -235,7 +259,8 @@ describe("device.rejoin (5.11)", () => {
       await admin.ask("join.claim", { user_code: reveal["user_code"] }),
     ) as { proposal_id: string };
     const shown = result(await admin.ask("proposal.show", { proposal_id: id }));
-    assert.equal((shown["content"] as { params: { account: string } }).params.account, "lan:maria");
+    const p = (shown["content"] as { params: { account: string; on_behalf: boolean } }).params;
+    assert.deepEqual([p.account, p.on_behalf], ["lan:maria", true]);
     assert.deepEqual(await confirm(r, admin, r.members.admin, id), { state: "confirmed" });
     assert.equal(marked(r, other.device.id), false);
   });

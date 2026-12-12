@@ -142,6 +142,8 @@ export interface DeviceApproveParams {
    */
   rejoin?: true;
   account?: string;
+  /** A rejoin approved by the administrator for another account's device. */
+  on_behalf?: boolean;
 }
 
 /** A passkey being added, as the content holds it (5.10: id, key, AAGUID, BE and BS). */
@@ -1102,11 +1104,12 @@ export class Proposals {
           "authorized_at",
           "source",
           ...(lan ? ["confirm_key", "check_code"] : []),
-          ...(rejoin ? ["rejoin", "account"] : []),
+          ...(rejoin ? ["rejoin", "account", "on_behalf"] : []),
         ]);
         if (
           rejoin &&
           (g["rejoin"] !== true ||
+            typeof g["on_behalf"] !== "boolean" ||
             typeof g["account"] !== "string" ||
             !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(g["account"]))
         ) {

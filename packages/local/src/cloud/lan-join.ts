@@ -142,7 +142,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   const committed = await post("/lan/join/commit", {
     device_jwk: JSON.stringify(publicJwk(key.jwk)),
     confirm_jwk: JSON.stringify(o.confirmJwk),
-    device_name: o.name,
+    // A rejoin's name is the one it joined with (cloud.json's), whatever o.name says.
+    device_name: o.rejoin?.device_name ?? o.name,
     commit: createHash("sha256").update(nD).digest().toString("base64url"),
     rejoin: o.rejoin === undefined ? "false" : "true",
   });

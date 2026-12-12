@@ -478,6 +478,48 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(devices(), before, "no new device");
   });
 
+  // Fails if a rejoin interrupted once approved (Ctrl-C between the token and cloud.json)
+  // withdraws the device: it was valid on the hub and must stay so, cloud.json as it was.
+  it("interrupted once approved: not withdrawn, still valid, cloud.json as it was", async (t) => {
+    const { r, admin, j, file } = await joined(t);
+    await mark(r, admin, file.device_id);
+    const stop = new AbortController();
+    const command = deviceJoinCommand({ onApproved: () => stop.abort() });
+    const ctx = {
+      env: j.env,
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: stop.signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => {
+        throw new Error("not reached");
+      },
+      emit: (f: Record<string, unknown>) => {
+        if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+      },
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const e = await command
+      .run(ctx, {
+        values: { lan: true, rejoin: true, "passphrase-file": j.passFile } as never,
+        positionals: [`127.0.0.1:${new URL(r.origin).port}`],
+      })
+      .catch((x: Error) => x);
+    assert.ok(e instanceof Error, "refused");
+    assert.match(e.message, /cloud.json is as it was/);
+    const row = r
+      .reopen()
+      .prepare("SELECT revoked_at FROM devices WHERE id = ?")
+      .get(file.device_id) as {
+      revoked_at: string | null;
+    };
+    assert.equal(row.revoked_at, null, "still valid on the hub");
+    const after = readCloudFile(j.sb.home);
+    assert.deepEqual(after.kind === "present" ? after.file : null, file);
+  });
+
   // Fails if a rejoin to a hub of another network goes on: refused before anything is shown or
   // approved, cloud.json as it was.
   it("another network: refused, cloud.json as it was", async (t) => {

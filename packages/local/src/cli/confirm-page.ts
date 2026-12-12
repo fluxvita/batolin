@@ -76,7 +76,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       if (params["rejoin"] === true) {
         lines.push(
           `  rejoin device "${text(params["device_name"])}" of ${text(params["account"])}: the same device, its name, lines and confirm key kept`,
-          ...(initiator["user"] === params["account"]
+          ...(params["on_behalf"] !== true
             ? []
             : [`  you approve it ON BEHALF OF ${text(params["account"])}, whose device it is`]),
           `  its key: ${text(params["device"])}`,
