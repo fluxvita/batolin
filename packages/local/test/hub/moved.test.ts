@@ -3,7 +3,7 @@
 // later epoch, expired, an address not an IP's, a certificate not one a hub makes or not its
 // fingerprint's, a content not base64url in its one form or with other members, a signature not
 // 64 bytes. The content travels as the bytes signed, in base64url, and is read only once its
-// signature is checked; nothing is canonicalized again (5.10).
+// signature is checked, then taken only in its JCS form (5.10).
 
 import assert from "node:assert/strict";
 import {
@@ -127,8 +127,7 @@ describe("what a device refuses", () => {
     refused(signMoved(oldPem, { ...base, fingerprint: "A".repeat(43) }), /fingerprint/);
     // The content in another base64 spelling (padded): the same bytes, but not its one form.
     refused({ content: `${CONTENT_B64}=`, signature: SIGNATURE }, /not base64url/);
-    // Bytes signed as they came are read as they are: a space more is no reason to refuse, the
-    // device canonicalizes nothing (5.10).
+    // One spelling only: a space more, signed by the pinned hub, is not its JCS form (5.10).
     const spaced = Buffer.from(`${CONTENT.slice(0, -1)} }`, "utf8");
     const spacedSigned = {
       content: spaced.toString("base64url"),
@@ -137,9 +136,69 @@ describe("what a device refuses", () => {
         dsaEncoding: "ieee-p1363",
       }).toString("base64url"),
     };
-    assert.ok(typeof checkMoved(spacedSigned, PINNED, AT + 1) !== "string");
+    refused(spacedSigned, /JCS form/);
+    // Members in another order: the same JSON, not its JCS form.
+    const shuffled = Buffer.from(
+      JSON.stringify(Object.fromEntries(Object.entries(base).reverse())),
+      "utf8",
+    );
+    refused(
+      {
+        content: shuffled.toString("base64url"),
+        signature: sign("sha256", movedPreimage(shuffled), {
+          key: createPrivateKey(oldPem),
+          dsaEncoding: "ieee-p1363",
+        }).toString("base64url"),
+      },
+      /JCS form/,
+    );
     const signed = signMoved(oldPem, base);
     refused(signMoved(oldPem, { ...base, extra: 1 } as unknown as MovedContent), /members/);
     refused({ content: signed.content, signature: signed.signature.slice(0, 40) }, /64 bytes/);
+  });
+});
+
+describe("where a hub.moved may send a device, and when", () => {
+  const base = JSON.parse(CONTENT) as MovedContent;
+  const verdict = (over: Partial<MovedContent>, now = AT + 1) =>
+    checkMoved(signMoved(oldPem, { ...base, ...over }), PINNED, now);
+  // Fails if an address no other device reaches a new hub at is followed (or taken by the old
+  // hub's hub.transfer, the same function): unspecified, loopback, multicast, broadcast,
+  // link-local, in IPv4, IPv6 and IPv4-mapped IPv6; or a LAN address is refused.
+  it("addresses no other device reaches: refused; LAN ones taken", () => {
+    for (const host of [
+      "0.0.0.0",
+      "127.0.0.1",
+      "127.1.2.3",
+      "169.254.1.1",
+      "224.0.0.251",
+      "239.1.1.1",
+      "255.255.255.255",
+      "[::]",
+      "[::1]",
+      "[fe80::1]",
+      "[febf::1]",
+      "[ff02::fb]",
+      "[::ffff:7f00:1]",
+      "[::ffff:a9fe:101]",
+    ]) {
+      const r = verdict({ address: `https://${host}:7443` });
+      assert.equal(typeof r, "string", host);
+      assert.match(r as string, /not one other devices reach/, host);
+    }
+    for (const host of ["192.168.1.20", "10.0.0.5", "172.16.3.4", "[fd00::5]", "[fec0::1]"]) {
+      assert.equal(typeof verdict({ address: `https://${host}:7443` }), "object", host);
+    }
+  });
+
+  // Fails if a hub.moved dated more than 10 minutes ahead of this device's clock, or holding
+  // longer than 30 days, is followed; or one at the limits is refused.
+  it("at at most 10 minutes ahead; exp at most 30 days after at", () => {
+    const now = AT + 1;
+    assert.match(String(verdict({ at: now + 601, exp: now + 3600 }, now)), /ahead/);
+    assert.equal(typeof verdict({ at: now + 600, exp: now + 3600 }, now), "object");
+    const month = 30 * 24 * 3600;
+    assert.match(String(verdict({ at: AT, exp: AT + month + 1 }, now)), /30 days/);
+    assert.equal(typeof verdict({ at: AT, exp: AT + month }, now), "object");
   });
 });
