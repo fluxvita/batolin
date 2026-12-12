@@ -937,19 +937,33 @@ function warnings(c: Checker, rules: Rules, line: string, directory: SeatDirecto
 
 /**
  * Who the names of a line belong to (6.1): its collaborators, each with the name prefix that is
- * theirs. Every other name is the owner's. From the control plane (5.10 sync.pull
- * `collaborators`); a collaborator's device knows only its own entry.
+ * theirs, from the control plane (5.10 sync.pull `collaborators`; a collaborator's device knows
+ * only its own entry). Whose a name is comes from one source: `ownerOf` when given (the control
+ * plane's list by prefix on the cloud, `sync.pull`'s `names[].user` on a device), else the
+ * prefixes. Every name no collaborator has is the owner's.
  */
 export interface Parties {
   collaborators: readonly { user: string; prefix: string }[];
+  /**
+   * The user a name belongs to (a collaborator's stable identifier), or null for the owner's.
+   * Absent: by the collaborators' prefixes.
+   */
+  ownerOf?: (name: string) => string | null;
+}
+
+/** Whose a name is by the collaborators' prefixes (6.1): the resolver the control plane uses. */
+export function byPrefix(
+  collaborators: readonly { user: string; prefix: string }[],
+): (name: string) => string | null {
+  return (name) => collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null;
 }
 
 /** A line without collaborators: every name is the owner's. */
 export const NO_PARTIES: Parties = { collaborators: [] };
 
-/** The collaborator whose prefix `name` is in, or null: the owner's name (6.1). */
+/** The collaborator `name` belongs to, or null: the owner's name (6.1). By `ownerOf` if given. */
 export function partyOf(name: string, parties: Parties = NO_PARTIES): string | null {
-  return parties.collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null;
+  return (parties.ownerOf ?? byPrefix(parties.collaborators))(name);
 }
 
 /** Rules that allow nothing: what a collaborator's view says of names it does not see. */
@@ -976,17 +990,21 @@ const NOTHING: Rules = {
 };
 
 /**
- * The rules that judge what `name` may do itself (4.15, 6.2): the owner's keys for the owner's
- * names; for a collaborator's name, that user's `grants` entry alone, as one `seats[]` entry over
- * the prefix (publishing by default only to `seat.*`, not to Threads), with the top-level
- * `limits`. In a collaborator's view, a name of anyone else is not seen: nothing is allowed by
- * it (that side is the relay's to check, 5.3). Whether a message may cross users at all is
- * `openedFor`'s.
+ * The rules that judge what `name` may do itself (4.15, 6.2): whose it is by `partyOf`; the
+ * owner's keys for the owner's names; for a collaborator's name, that user's `grants` entry
+ * alone, as one `seats[]` entry for the name (publishing by default only to `seat.*`, not to
+ * Threads), with the top-level `limits`. In a collaborator's view, a name of anyone else (the
+ * owner, or a collaborator not its own) is not seen: nothing is allowed by it (that side is the
+ * relay's to check, 5.3). Whether a message may cross users at all is `openedFor`'s.
  */
 export function rulesFor(rules: Rules, name: string, parties: Parties = NO_PARTIES): Rules {
   const user = partyOf(name, parties);
   if (user === null) return rules.view === "collaborator" ? NOTHING : rules;
-  const prefix = parties.collaborators.find((c) => c.user === user)?.prefix as string;
+  // In a view, only its collaborator is seen: another's names, whatever says whose they are,
+  // allow nothing here (their absent grant is not the defaults).
+  if (rules.view === "collaborator" && !parties.collaborators.some((c) => c.user === user)) {
+    return NOTHING;
+  }
   const grant = rules.grants.find((g) => g.user === user);
   return {
     version: rules.version,
@@ -995,7 +1013,8 @@ export function rulesFor(rules: Rules, name: string, parties: Parties = NO_PARTI
     star: null,
     seats: [
       {
-        match: [{ prefix }],
+        // This name alone: whose it is was settled above, whatever its prefix.
+        match: [{ exact: name }],
         publish: {
           allow: grant?.publish.allow ?? [...COLLABORATOR_PUBLISH_ALLOW],
           deny: grant?.publish.deny ?? [],

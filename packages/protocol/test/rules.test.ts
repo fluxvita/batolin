@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   boundDevice,
+  byPrefix,
   ceiling,
   DEFAULT_RULES,
   deliverable,
@@ -984,4 +985,57 @@ test("grants and open on a line only on this device: warnings", () => {
       ["warning", "/open"],
     ],
   );
+});
+
+// Fails if whose a name is comes from anything but the resolver when one is given (the prefixes
+// say otherwise here, both ways); if without one it is not by the prefixes as before; or if a
+// collaborator's name is judged by their grant only when it is in a prefix the caller knows.
+test("ownerOf: whose a name is by the resolver when given, else by the prefixes", () => {
+  const r = rules({
+    version: 3,
+    seats: [{ match: ["a-y"], publish: { allow: ["t.>"] } }],
+    grants: [
+      { user: ALICE, publish: { allow: ["seat.*", "t.a.>"] } },
+      { user: BOB, publish: { allow: ["seat.*", "t.b.>"] } },
+    ],
+  });
+  // The resolver: b-x is alice's, a-y the owner's, zed bob's (in no prefix at all).
+  const said: Record<string, string | null> = { "b-x": ALICE, "a-y": null, zed: BOB };
+  const resolved: Parties = { ...PARTIES, ownerOf: (n) => said[n] ?? null };
+  assert.equal(partyOf("b-x", resolved), ALICE);
+  assert.equal(partyOf("a-y", resolved), null);
+  assert.equal(partyOf("zed", resolved), BOB);
+  const pub = (name: string, subject: string, parties: Parties) =>
+    mayPublishByRules(r, { kind: "seat", name }, subject, parties).ok;
+  assert.equal(pub("b-x", "t.a.1", resolved), true, "alice's grant");
+  assert.equal(pub("b-x", "t.b.1", resolved), false, "not bob's");
+  assert.equal(pub("a-y", "t.x.1", resolved), true, "the owner's keys");
+  assert.equal(pub("zed", "t.b.1", resolved), true, "bob's grant, without a prefix");
+  // Without a resolver: by the prefixes, as before.
+  assert.equal(partyOf("b-x", PARTIES), BOB);
+  assert.equal(pub("b-x", "t.b.1", PARTIES), true);
+  assert.equal(pub("a-y", "t.x.1", PARTIES), false, "alice's grant: no t.x");
+  // byPrefix is what the prefixes say.
+  const prefixes = byPrefix(PARTIES.collaborators);
+  for (const n of ["a-1", "b-1", "orch", "ab"]) assert.equal(prefixes(n), partyOf(n, PARTIES));
+});
+
+// Fails if, in a collaborator's view, a name the resolver gives to another collaborator (one the
+// view does not list) is judged by the defaults instead of allowing nothing.
+test("ownerOf in a view: another collaborator's name allows nothing", () => {
+  const view = validateRules(
+    JSON.stringify({ version: 3, grants: [{ user: ALICE, publish: { allow: ["seat.*"] } }] }),
+    "team",
+    "cloud:team",
+  ).rules as Rules;
+  const viewed = { ...view, view: "collaborator" as const };
+  const mine: Parties = {
+    collaborators: [{ user: ALICE, prefix: "a-" }],
+    ownerOf: (n) => (n.startsWith("a-") ? ALICE : n.startsWith("b-") ? BOB : null),
+  };
+  const pub = (name: string) =>
+    mayPublishByRules(viewed, { kind: "seat", name }, "seat.x", mine).ok;
+  assert.equal(pub("a-dev"), true, "its own, by its grant");
+  assert.equal(pub("b-dev"), false, "another collaborator's: nothing");
+  assert.equal(pub("orch"), false, "the owner's: nothing");
 });
