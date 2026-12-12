@@ -459,6 +459,19 @@ export function confirmChallenge(contentHash: string, nonce: Uint8Array): string
   ).toString("base64url");
 }
 
+/** Who confirms a LAN hub's proposal (5.11): an account, on any of its devices or on one. */
+export interface ConfirmBy {
+  account: string;
+  device_name: string | null;
+}
+
+/** A proposal made: its confirmation page (null on a LAN hub), and on a LAN hub who confirms it. */
+export interface Submitted {
+  proposal_id: string;
+  confirm_url: string | null;
+  confirm_by?: ConfirmBy;
+}
+
 /** Cut short a transaction whose proposal turned out not to be pending. */
 class NotPending extends Error {}
 
@@ -499,7 +512,7 @@ export class Proposals {
     notAfter = Number.POSITIVE_INFINITY,
     /** A proposal id reserved before (passkey.add's registration challenge is bound to it). */
     reservedId?: string,
-  ): { proposal_id: string; confirm_url: string | null } {
+  ): Submitted {
     return this.insert(this.prepare(p, initiator, notAfter, reservedId), null);
   }
 
@@ -510,10 +523,7 @@ export class Proposals {
    * used before), not_allowed (a kind a device may not submit, parameters it may not ask for),
    * not_found, line_taken.
    */
-  async submitProposal(
-    device: string,
-    jws: unknown,
-  ): Promise<{ proposal_id: string; confirm_url: string | null }> {
+  async submitProposal(device: string, jws: unknown): Promise<Submitted> {
     if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
       throw new ControlError(
         "bad_request",
@@ -636,7 +646,7 @@ export class Proposals {
    */
   confirmable(userId: string, proposalId: string): StoredProposal | null {
     const p = this.get(proposalId);
-    if (p === null || p.userId !== userId || p.state !== "pending") return null;
+    if (p === null || this.confirmerOf(p) !== userId || p.state !== "pending") return null;
     if (p.expires <= this.now()) return null;
     if (p.initiatorDevice !== null && this.revoked(p.initiatorDevice)) return null;
     return p;
@@ -649,7 +659,7 @@ export class Proposals {
    */
   viewable(userId: string, proposalId: string): StoredProposal | null {
     const p = this.get(proposalId);
-    if (p === null || p.userId !== userId) return null;
+    if (p === null || this.confirmerOf(p) !== userId) return null;
     if (p.state !== "pending") return p;
     if (p.initiatorDevice !== null && this.revoked(p.initiatorDevice)) {
       return { ...p, state: "cancelled", reason: "initiator_revoked" };
@@ -862,7 +872,7 @@ export class Proposals {
   private insert(
     p: ReturnType<Proposals["prepare"]>,
     submission: { jti: string; until: number } | null,
-  ): { proposal_id: string; confirm_url: string | null } {
+  ): Submitted {
     const db = this.o.db;
     // A device asking to be approved is not recorded, so not a submitting device: no pending
     // limit, no revocation to cancel it, nothing to tell it (it polls the token endpoint).
@@ -903,7 +913,33 @@ export class Proposals {
       if (own && db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
-    return { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
+    const made: Submitted = { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
+    // A LAN hub says who confirms it (5.11), for the command that submitted it to say.
+    if (this.o.origin.startsWith("lan:")) made.confirm_by = this.confirmBy(p.id);
+    return made;
+  }
+
+  /**
+   * The account that confirms a proposal (5.10 the table of kinds: the one whose proposal it is,
+   * recorded when it is made; the line's owner for line.rules, which only the owner may submit).
+   * What confirmable, viewable and confirm_by all go by.
+   */
+  confirmerOf(p: StoredProposal): string {
+    return p.userId;
+  }
+
+  /**
+   * Who confirms a LAN hub's proposal now (5.11 confirm_by): its confirmer's account
+   * (`lan:<name>`), on any of its devices. A hub.handover's administrator first too; the target
+   * device's turn is said by the first confirmation's reply.
+   */
+  confirmBy(proposalId: string): ConfirmBy {
+    const p = this.get(proposalId);
+    if (p === null) throw new ControlError("not_found", "no such proposal");
+    const r = this.o.db
+      .prepare("SELECT name FROM lan_accounts WHERE user_id = ?")
+      .get(this.confirmerOf(p)) as { name: string } | undefined;
+    return { account: `lan:${r?.name}`, device_name: null };
   }
 
   /**

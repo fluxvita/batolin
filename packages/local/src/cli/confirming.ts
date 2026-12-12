@@ -21,6 +21,7 @@ import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { askPassphrase } from "./passphrase.ts";
 import { type Terminal, typeLine, visible } from "./picker.ts";
+import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
@@ -190,7 +191,7 @@ export async function confirmHere(
   o: {
     /** The command, for its refusals ("batolin rules push"). */
     command: string;
-    submitted: { proposal_id: string; confirm_url: string | null };
+    submitted: Submitted;
     kind: string;
     passphraseFile: string | undefined;
     /** Asks the person (in a terminal); tests give their own. Null: not in a terminal. */
@@ -215,9 +216,7 @@ export async function confirmHere(
     !Array.isArray(listed) ||
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
-    ctx.stderr.write(
-      `This account does not confirm it: the account that does confirms it on one of its devices with: ${hint}\n`,
-    );
+    ctx.stderr.write(`${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint}\n`);
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
@@ -250,6 +249,16 @@ export async function confirmHere(
   }
   const state = String(decided["state"]);
   return state === "confirmed" || state === "rejected" ? state : "failed";
+}
+
+/** Who still confirms a proposal this account may not confirm now (5.11 confirm_by). */
+function whoConfirms(by: { account: string; device_name: string | null } | null): string {
+  if (by === null) return "This account does not confirm it now: the account that does runs";
+  const where =
+    by.device_name === null
+      ? "on one of its devices"
+      : `on the device ${JSON.stringify(visible(by.device_name))}`;
+  return `To be confirmed by ${by.account} ${where}, who runs`;
 }
 
 /** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */

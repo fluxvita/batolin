@@ -803,6 +803,8 @@ test("line.create's page: the device that submitted it joins", async (t) => {
     { kind: "line.create", params: { name: "team", rules: '{"version": 1}' } },
     { user: alice.id, device: laptop.id },
   );
+  // A public deployment says nothing of who confirms (its page is the way): no confirm_by.
+  assert.equal("confirm_by" in fromDevice, false);
   const page = (await get(r.cloud, `/confirm/${fromDevice.proposal_id}`, alice.session)).body;
   assert.match(page, /<dt>Joins it<\/dt>/);
   assert.match(page, /“laptop”/);

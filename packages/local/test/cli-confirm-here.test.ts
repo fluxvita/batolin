@@ -118,11 +118,16 @@ function fake(
   const passFile = join(tempDir(t), "pass");
   writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
   const here = (
-    h: { url?: string | null; file?: boolean; ask?: ((q: string) => Promise<Choice>) | null } = {},
+    h: {
+      url?: string | null;
+      by?: { account: string; device_name: string | null } | null;
+      file?: boolean;
+      ask?: ((q: string) => Promise<Choice>) | null;
+    } = {},
   ) =>
     confirmHere(ctx, {
       command: "batolin rules push",
-      submitted: { proposal_id: ID, confirm_url: h.url ?? null },
+      submitted: { proposal_id: ID, confirm_url: h.url ?? null, confirm_by: h.by ?? null },
       kind: "line.rules",
       passphraseFile: h.file === false ? undefined : passFile,
       ask: h.ask ?? null,
@@ -245,5 +250,18 @@ describe("device reset-key on a LAN hub (4.13)", () => {
       (e: { code?: string }) => e.code === "rejected",
     );
     assert.equal(f.ops.at(-1), "proposal.reject");
+  });
+});
+
+describe("who confirms it, when this account does not (5.11 confirm_by)", () => {
+  // Fails if the account and device the hub names are not said, with the command to run.
+  it("the account, on any of its devices or on the one named", async (t) => {
+    const listed = [{ proposal_id: ID, may_confirm: false }];
+    const any = fake(t, { listed });
+    await any.here({ by: { account: "lan:maria", device_name: null } });
+    assert.match(any.err(), new RegExp(`lan:maria on one of its devices.*batolin confirm ${ID}`));
+    const one = fake(t, { listed });
+    await one.here({ by: { account: "lan:maria", device_name: "other" } });
+    assert.match(one.err(), new RegExp(`lan:maria on the device "other".*batolin confirm ${ID}`));
   });
 });

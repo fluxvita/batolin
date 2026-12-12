@@ -185,7 +185,11 @@ export async function submitProposal(
   kind: string,
   params: Record<string, unknown>,
   now: number,
-): Promise<{ proposal_id: string; confirm_url: string | null }> {
+): Promise<{
+  proposal_id: string;
+  confirm_url: string | null;
+  confirm_by?: { account: string; device_name: string | null } | null;
+}> {
   // A LAN hub's proposals name its network, not an address (5.11), and it has no pages: its
   // confirm_url is null, confirmed with batolin confirm on a device.
   const lan = file.mode === "lan";
@@ -198,7 +202,20 @@ export async function submitProposal(
     if (typeof id !== "string" || !PROPOSAL_ID.test(id) || url !== null) {
       throw new ProtocolError("internal", "the hub's reply to proposal.submit is not one");
     }
-    return { proposal_id: id, confirm_url: null };
+    // Who confirms it (5.11), passed on only as text a terminal shows as it is; a hub that
+    // does not say: null.
+    const by = r["confirm_by"] as { account?: unknown; device_name?: unknown } | undefined;
+    const shown = (t: unknown) =>
+      typeof t === "string" && t !== "" && Buffer.byteLength(t) <= 64 && !/[\p{Cc}\p{Cf}]/u.test(t);
+    const confirmBy =
+      typeof by === "object" &&
+      by !== null &&
+      typeof by.account === "string" &&
+      /^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(by.account) &&
+      (by.device_name === null || shown(by.device_name))
+        ? { account: by.account, device_name: by.device_name as string | null }
+        : null;
+    return { proposal_id: id, confirm_url: null, confirm_by: confirmBy };
   }
   // The address the person is sent to: the cloud's own confirmation page, nothing else, and
   // nothing a terminal would take for more than text.
