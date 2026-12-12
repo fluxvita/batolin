@@ -1145,3 +1145,44 @@ test("routeAcrossUsers: reachable seats only, fallback for each user apart", () 
     ["orch"],
   );
 });
+
+// Fails if explain, given the parties, judges a name otherwise than the other checks do: in a
+// collaborator's view, its own name not by its grant (the broker's way round was to rewrite the
+// view as full rules), another's or the owner's as anything but not allowed; on the full rules,
+// a collaborator's name by the owner's keys.
+test("explain with parties: as rulesFor judges the name", () => {
+  const doc = {
+    version: 3,
+    limits: { seat_hour: 9 },
+    grants: [
+      { user: ALICE, publish: { allow: ["seat.*", "t.a.>"] }, subscribe: { allow: ["t.a.>"] } },
+    ],
+  };
+  const view = { ...rules(doc), view: "collaborator" as const };
+  const mine: Parties = {
+    collaborators: [{ user: ALICE, prefix: "a-" }],
+    ownerOf: (n) => (n.startsWith("a-") ? ALICE : n.startsWith("b-") ? BOB : null),
+  };
+  const own = explain(view, "team", "a-dev", mine);
+  assert.match(
+    own,
+    new RegExp(`a name of the collaborator ${ALICE}: judged by their grants entry`),
+  );
+  assert.match(own, /may publish to: seat\.\*, t\.a\.>/);
+  assert.match(own, /may subscribe to patterns contained in: t\.a\.>/);
+  assert.match(own, /limits: .*seat_hour 9/);
+  for (const other of ["b-dev", "orch"]) {
+    const text = explain(view, "team", other, mine);
+    assert.match(text, /not covered by this collaborator's view of the rules: nothing is allowed/);
+    assert.doesNotMatch(text, /may publish to/);
+  }
+  // On the full rules (the owner's device), a collaborator's name by their grant too.
+  const full = explain(
+    rules({ ...doc, seats: [{ match: ["orch"], publish: { allow: ["t.>"] } }] }),
+    "team",
+    "a-dev",
+    PARTIES,
+  );
+  assert.match(full, /may publish to: seat\.\*, t\.a\.>/);
+  assert.doesNotMatch(full, /matched seats\[\] entries/);
+});
