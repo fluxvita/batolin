@@ -6,6 +6,10 @@
 // directory is read or written: not ~/.batolin, not ~/.claude, not the global npm prefix, cache
 // or configuration.
 //
+// Run it in CI or in a terminal outside any Claude Code session: inside one, `hook install`
+// refuses (it sees a Claude Code process among its ancestors, specification 4.2), whatever the
+// environment says, and the run fails there.
+//
 // Usage: pnpm build && node scripts/smoke-install.ts [--keep]
 // `--keep` leaves the temporary directory for a look afterwards.
 

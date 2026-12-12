@@ -1,0 +1,133 @@
+// The LAN hub's own files in its data directory (5.11 "中枢进程"), beside its databases:
+// hub.json (the network's identifier, its epoch, the port and the address it listens on, with
+// the interface, network and gateway chosen), cert.pem and key.pem (the certificate, the private
+// key). Only the owner may read or write them (4.2): written to a
+// temporary file then renamed, read as the owner's.
+
+import { X509Certificate } from "node:crypto";
+import { join } from "node:path";
+import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { readOwnFile, replaceOwnFile } from "../../files.ts";
+import { listenProblem } from "./addresses.ts";
+import { fingerprintOf, makeCertificate, pemOf } from "./certificate.ts";
+
+export const HUB_FILE = "hub.json";
+export const CERT_FILE = "cert.pem";
+export const KEY_FILE = "key.pem";
+
+/** Where the hub listens: an address chosen (or written with --listen), and its network. */
+export interface Listen {
+  /** The LAN address, or null while it listens on 127.0.0.1 only (5.11: an address gone). */
+  address: string | null;
+  /** Written with --listen: not followed when it changes (5.11). */
+  explicit: boolean;
+  interface: string | null;
+  /** CIDR, e.g. 192.168.1.0/24. */
+  network: string | null;
+  gateway: string | null;
+}
+
+export interface HubFile {
+  version: 1;
+  /** 128 random bits, base64url (5.11). */
+  network_id: string;
+  /** From 1, never down (5.11). */
+  epoch: number;
+  port: number;
+  listen: Listen;
+  certificate: {
+    /**
+     * SHA-256 of the DER, base64url. It is never renewed: a new one comes with a hand-over or a
+     * restore, at a new epoch.
+     */
+    fingerprint: string;
+  };
+  created: string;
+}
+
+export interface Hub {
+  file: HubFile;
+  /** The certificate's DER. */
+  der: Buffer;
+  keyPem: string;
+}
+
+/** Thrown when the hub's files are missing, unreadable or do not agree. */
+export class HubDataError extends Error {}
+
+/**
+ * Initializes the hub's files in `dir` (the hub's data directory, already checked): a new
+ * certificate, network identifier and epoch 1. Refuses when hub.json is already there.
+ */
+export function initHub(
+  dir: string,
+  o: { networkId: string; port: number; listen: Listen; now?: Date },
+): Hub {
+  if (readOwnFile(join(dir, HUB_FILE)) !== null) {
+    throw new HubDataError(`${join(dir, HUB_FILE)} is already there: the hub is initialized`);
+  }
+  const now = o.now ?? new Date();
+  const cert = makeCertificate(o.networkId.slice(0, 8));
+  const file: HubFile = {
+    version: 1,
+    network_id: o.networkId,
+    epoch: 1,
+    port: o.port,
+    listen: o.listen,
+    certificate: { fingerprint: cert.fingerprint },
+    created: now.toISOString(),
+  };
+  // The key first, hub.json last: hub.json there means the rest is.
+  replaceOwnFile(dir, KEY_FILE, cert.keyPem);
+  replaceOwnFile(dir, CERT_FILE, pemOf(cert.der));
+  replaceOwnFile(dir, HUB_FILE, `${JSON.stringify(file, null, 2)}\n`);
+  return { file, der: cert.der, keyPem: cert.keyPem };
+}
+
+/** Rewrites hub.json (the address followed, say); the certificate is never rewritten here. */
+export function writeHubFile(dir: string, file: HubFile): void {
+  replaceOwnFile(dir, HUB_FILE, `${JSON.stringify(file, null, 2)}\n`);
+}
+
+/** The hub's files, read and checked against each other; null when it is not initialized. */
+export function readHub(dir: string): Hub | null {
+  const text = readOwnFile(join(dir, HUB_FILE));
+  if (text === null) return null;
+  const parsed = parseJson(text);
+  if (!parsed.ok) {
+    throw new HubDataError(`${join(dir, HUB_FILE)} is not JSON: ${parsed.error.message}`);
+  }
+  const file = parsed.value as unknown as HubFile;
+  if (
+    file?.version !== 1 ||
+    typeof file.network_id !== "string" ||
+    !Number.isSafeInteger(file.epoch) ||
+    file.epoch < 1 ||
+    !Number.isInteger(file.port) ||
+    typeof file.certificate?.fingerprint !== "string"
+  ) {
+    throw new HubDataError(`${join(dir, HUB_FILE)} is not a hub file this version reads`);
+  }
+  const address = file.listen?.address;
+  if (address !== null && (typeof address !== "string" || listenProblem(address) !== null)) {
+    const why = typeof address === "string" ? listenProblem(address) : "not a string";
+    throw new HubDataError(
+      `${join(dir, HUB_FILE)}: listen.address ${JSON.stringify(address)}: ${why}`,
+    );
+  }
+  const certPem = readOwnFile(join(dir, CERT_FILE));
+  const keyPem = readOwnFile(join(dir, KEY_FILE));
+  if (certPem === null || keyPem === null) {
+    throw new HubDataError(`the hub's certificate or key is missing from ${dir}`);
+  }
+  let der: Buffer;
+  try {
+    der = Buffer.from(new X509Certificate(certPem).raw);
+  } catch (err) {
+    throw new HubDataError(`${join(dir, CERT_FILE)}: ${(err as Error).message}`);
+  }
+  if (fingerprintOf(der) !== file.certificate.fingerprint) {
+    throw new HubDataError(`${join(dir, CERT_FILE)} is not the certificate hub.json names`);
+  }
+  return { file, der, keyPem };
+}
