@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { connect as tlsConnect } from "node:tls";
@@ -467,6 +467,10 @@ describe("the hand-over's clock (5.11)", () => {
     let retired = false;
     const r = await rig(t, { now: k.now, sweepMs: 20, onRetired: () => (retired = true) });
     const m = await moving(r);
+    // This hub took the network over itself once (hub accept): that record goes with it, so the
+    // machine may take a hub over again.
+    writeFileSync(join(r.dir, "handover.json"), "{}", { mode: 0o600 });
+    writeFileSync(join(r.dir, "moved.json"), "{}", { mode: 0o600 });
     const { done } = await transfer(m.target, m.id);
     result(
       await m.target.ask("hub.transfer.commit", { proposal_id: m.id, digest: done["digest"] }),
@@ -483,7 +487,14 @@ describe("the hand-over's clock (5.11)", () => {
     k.advance(MOVED_S * 1000);
     for (let i = 0; i < 100 && !retired; i++) await new Promise((res) => setTimeout(res, 20));
     assert.equal(retired, true);
-    for (const f of ["key.pem", "hub.json", "control.db", "relay.db"]) {
+    for (const f of [
+      "key.pem",
+      "hub.json",
+      "control.db",
+      "relay.db",
+      "handover.json",
+      "moved.json",
+    ]) {
       assert.equal(existsSync(join(r.dir, f)), false, f);
     }
   });

@@ -28,6 +28,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
+import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
@@ -58,6 +59,7 @@ import {
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
+import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -126,6 +128,7 @@ export class LocalProcess {
   readonly adapters: Adapters | null;
   /** The cloud (cloud.json, 5.10); null for in-process instances built without it. */
   readonly cloud: CloudLink | null;
+  private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
@@ -179,6 +182,7 @@ export class LocalProcess {
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
+    this.addressCheck = extra.addressCheck ?? movedAddressProblem;
     this.builtin = extra.builtin ?? null;
     this.hookEntry =
       extra.hookEntry === undefined ? { node: process.execPath, main: CLI_ENTRY } : extra.hookEntry;
@@ -698,6 +702,20 @@ export class LocalProcess {
             ...(store === null ? {} : { lines: store.cloudLines }),
             connected: () => cloud?.status().state === "connected",
           }),
+          // hub.accept (5.11): the target's half of a LAN hub's hand-over, on this process's own
+          // connection to the old hub; without a cloud link, not_found.
+          ...hubAcceptHandlers({
+            home: this.paths.home,
+            hub:
+              cloud === null
+                ? null
+                : {
+                    request: (op, params) => cloud.request(op, params),
+                    openStream: (op, params, handlers) => cloud.openStream(op, params, handlers),
+                  },
+            addressCheck: this.addressCheck,
+            log: (line) => this.log.write(line),
+          }),
           // setup.record (4.14): the run log's setup events, the caller from the connection.
           ...(store === null
             ? []
@@ -1094,6 +1112,8 @@ export interface Registry {
   lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */
   frameBytes: number;
+  /** How hub.accept checks the new hub's address (moved.ts AddressCheck; tests). */
+  addressCheck: AddressCheck;
   /**
    * The usage limits (4.10; none until they are counted), shared with the launcher's
    * WakeSource.
@@ -1363,6 +1383,11 @@ export function localParts(
   port?: AdapterPort,
   /** The cloud link's connections, in place of real ones (tests). */
   makeLink?: CloudLinkOptions["makeLink"],
+  /**
+   * How a new hub's address is checked (moved.ts AddressCheck): following hub.moved, and in
+   * hub.accept. In-process only (tests on one machine); main's parts give none.
+   */
+  addressCheck?: AddressCheck,
 ): Pick<
   Registry,
   | "rules"
@@ -1387,7 +1412,8 @@ export function localParts(
   | "cloudSync"
   | "outbox"
   | "inbox"
-> {
+> &
+  Partial<Pick<Registry, "addressCheck">> {
   let launcher: Launcher | null = null;
   const stores = openFileStores(paths.home, store, log, undefined, () => launcher?.poke());
   // One record of adapter declarations and one source of usage limits, for the launcher's
@@ -1533,6 +1559,9 @@ export function localParts(
     // Where the relay's queue was made durable to (hello's queue).
     queue: (deviceId) => store.cloudLines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
+    // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
+    ownMoved: (moved, content) => ownMoved(paths.home, moved, content, addressCheck),
+    ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),
   });
   const cloudNames = new CloudNames({
     lines: store.cloudLines,
@@ -1604,6 +1633,7 @@ export function localParts(
     remote,
     outbox,
     inbox,
+    ...(addressCheck === undefined ? {} : { addressCheck }),
     ...shared,
   };
 }

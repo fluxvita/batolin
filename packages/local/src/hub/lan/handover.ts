@@ -29,7 +29,14 @@ import { canonicalize } from "../proposals/jcs.ts";
 import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals.ts";
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
-import { MOVED_S, type Moved, type MovedContent, movedAddressProblem, signMoved } from "./moved.ts";
+import {
+  type AddressCheck,
+  MOVED_S,
+  type Moved,
+  type MovedContent,
+  movedAddressProblem,
+  signMoved,
+} from "./moved.ts";
 
 /**
  * The LAN chain's hand-overs (5.11): a hub.handover proposal's first confirmation (`staged`),
@@ -138,6 +145,8 @@ export interface HandoverOptions {
   resume: () => void;
   /** The hand-over expired: the hub removes its key and its state, and stops (start.ts). */
   retire: () => void;
+  /** How the new hub's address is checked (moved.ts AddressCheck; movedAddressProblem). */
+  addressCheck?: AddressCheck;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -334,7 +343,12 @@ export class Handover {
           "not this hand-over's target, not handing over, or its transfer was opened already",
         );
       }
-      const problem = newHubProblem(address, fingerprint, certificate);
+      const problem = newHubProblem(
+        address,
+        fingerprint,
+        certificate,
+        this.o.addressCheck ?? movedAddressProblem,
+      );
       if (problem !== null) throw new ProtocolError("bad_request", problem);
       db.prepare(
         `UPDATE lan_handovers SET stream_opened = 1, address = ?, fingerprint = ?, certificate = ?
@@ -547,8 +561,9 @@ function newHubProblem(
   address: unknown,
   fingerprint: unknown,
   certificate: unknown,
+  addressCheck: AddressCheck,
 ): string | null {
-  const a = movedAddressProblem(address);
+  const a = addressCheck(address);
   if (a !== null) return a;
   if (typeof certificate !== "string" || !/^[A-Za-z0-9_-]+$/.test(certificate)) {
     return "the certificate is not base64url";
