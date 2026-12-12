@@ -285,8 +285,11 @@ export interface FirstStart {
   listen: Listen;
   /** The administrator's account name (accounts.ts LAN_NAME). */
   admin: string;
-  /** The hub machine's own device: its id (its key's thumbprint) and name. */
-  device: { id: string; name: string };
+  /**
+   * The hub machine's own device: its id (its key's thumbprint), name, and its confirmation key's
+   * public JWK (confirm-key.json's, made just before).
+   */
+  device: { id: string; name: string; confirmKey: unknown };
 }
 
 /**

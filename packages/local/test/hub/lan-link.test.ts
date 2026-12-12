@@ -16,6 +16,7 @@ import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { makeCertificate } from "../../src/hub/lan/certificate.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 
 function tempDir(t: TestContext, prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -40,7 +41,10 @@ async function setup(t: TestContext, pinOther = false) {
   };
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const stores = openLanStores(dir);
-  initNetwork(stores.control, { admin: "julian", device: { id: key.thumbprint, name: "box" } });
+  initNetwork(stores.control, {
+    admin: "julian",
+    device: { id: key.thumbprint, name: "box", confirmKey: confirmJwk() },
+  });
   stores.relay.close();
   stores.control.close();
   const running = await startLanHub(dir, { log: () => {} });

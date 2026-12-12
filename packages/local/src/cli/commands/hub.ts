@@ -344,8 +344,9 @@ async function firstStart(
     return EXIT.ok;
   }
   const key = deviceKey(home);
+  let confirmKey: unknown;
   try {
-    createConfirmKey(home, passphrase);
+    confirmKey = createConfirmKey(home, passphrase);
   } catch (err) {
     if (err instanceof ConfirmKeyError) throw new UsageError(err.message);
     throw err;
@@ -355,7 +356,7 @@ async function firstStart(
       port: where.port,
       listen: where.listen,
       admin,
-      device: { id: key.thumbprint, name: machineName() },
+      device: { id: key.thumbprint, name: machineName(), confirmKey },
     });
   } catch (err) {
     removeConfirmKey(home);

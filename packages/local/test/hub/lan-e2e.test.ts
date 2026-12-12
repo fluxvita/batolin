@@ -18,6 +18,7 @@ import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { identity, inProcessWithStore, Sandbox } from "../helpers.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 
 const NETWORK = "BBBBBBBBBBBBBBBBBBBBBB";
 
@@ -47,7 +48,10 @@ describe("the hub's machine and its own hub (step 1)", () => {
     };
     const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
     const s = openLanStores(dir);
-    initNetwork(s.control, { admin: "julian", device: { id: key.thumbprint, name: "hub-box" } });
+    initNetwork(s.control, {
+      admin: "julian",
+      device: { id: key.thumbprint, name: "hub-box", confirmKey: confirmJwk() },
+    });
     s.relay.close();
     s.control.close();
     enableHub(dir);

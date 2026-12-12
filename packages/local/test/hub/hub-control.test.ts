@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -23,6 +24,7 @@ import { COMMANDS, main } from "../../src/cli/main.ts";
 import { HOME_ENV, prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { pemOf } from "../../src/hub/lan/certificate.ts";
+import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import {
   ENABLED_FILE,
   enableHub,
@@ -35,6 +37,7 @@ import {
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { processAlive } from "../../src/local/lock.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
 const NETWORK = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -59,7 +62,7 @@ function hubHome(t: TestContext, device?: FakeDevice) {
   const s = openLanStores(dir);
   initNetwork(s.control, {
     admin: "julian",
-    device: { id: device?.id ?? "d".repeat(43), name: "box" },
+    device: { id: device?.id ?? "d".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
   s.control.close();
@@ -330,6 +333,16 @@ describe("hub start", () => {
     assert.match(s.network_id, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(s.enabled, true);
     assert.ok(existsSync(join(home, "confirm-key.json")), "this device's confirm key");
+    // Registered with the hub: the key the device made, for this device.
+    const made = JSON.parse(readFileSync(join(home, "confirm-key.json"), "utf8")).public_jwk;
+    const stores = openLanStores(dir);
+    try {
+      const me = JSON.parse(readFileSync(join(home, "cloud.json"), "utf8")).device_id as string;
+      assert.deepEqual(currentConfirmKey(stores.control, me)?.jwk, made);
+    } finally {
+      stores.relay.close();
+      stores.control.close();
+    }
     const cloud = JSON.parse(readFileSync(join(home, "cloud.json"), "utf8"));
     assert.equal(cloud.mode, "lan");
     assert.equal(cloud.origin, `https://127.0.0.1:${s.port}`);
@@ -394,6 +407,14 @@ describe("hub start", () => {
       assert.equal(existsSync(join(hubDir(home), "hub.json")), false, argv.join(" "));
       assert.equal(existsSync(join(home, "confirm-key.json")), false, argv.join(" "));
     }
+    // Failing once the confirm key is made (the hub's database cannot be opened: a directory in
+    // its place): the key, registered nowhere, and hub.json are removed again.
+    mkdirSync(join(hubDir(home), "control.db"), { recursive: true });
+    const broken = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.notEqual(broken.code, EXIT.ok);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+    assert.equal(existsSync(join(home, "confirm-key.json")), false, "the unregistered key is gone");
+    rmSync(join(hubDir(home), "control.db"), { recursive: true });
     // Joined elsewhere (one cloud per device, 5.10).
     writeFileSync(
       join(home, "cloud.json"),

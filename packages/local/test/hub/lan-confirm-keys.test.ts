@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { thumbprint } from "../../src/hub/jws.ts";
-import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { addLanDevice, initNetwork } from "../../src/hub/lan/accounts.ts";
 import {
   addConfirmKey,
   ConfirmKeyRefused,
@@ -13,6 +13,7 @@ import {
   replaceConfirmKey,
 } from "../../src/hub/lan/confirm-keys.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 
 // The confirm keys a LAN hub registers (5.11 "人在场", the LAN chain's second step): one public
 // key in force per device, changed only by a reset, the revoked ones kept.
@@ -27,7 +28,13 @@ function hub(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   const db = stores.control;
-  initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+  // The first start registers the hub machine's device with its key; dev-1, recorded after it
+  // for the same account, has none yet.
+  const { user } = initNetwork(db, {
+    admin: "julian",
+    device: { id: "hub-box", name: "hub", confirmKey: confirmJwk() },
+  });
+  addLanDevice(db, { id: "dev-1", user, name: "box" });
   return db;
 }
 
