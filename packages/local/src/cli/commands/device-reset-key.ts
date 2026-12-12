@@ -15,7 +15,13 @@ import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { type CloudStatus, resetKey } from "../../cloud/reset-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { printable, type WaitDeps, waitForProposal } from "../proposal-wait.ts";
+import {
+  confirmWhere,
+  type Submitted,
+  showable,
+  type WaitDeps,
+  waitForProposal,
+} from "../proposal-wait.ts";
 
 /** What the command uses that tests replace. */
 export type ResetKeyDeps = WaitDeps;
@@ -64,7 +70,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
         home,
         cloud,
         revoke: async (file) => {
-          let submitted: { proposal_id: string; confirm_url: string };
+          let submitted: Submitted;
           try {
             if (client === null) throw new Error(`the local process: ${unreachable}`);
             submitted = (await client.request(
@@ -97,7 +103,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
                   "reach the cloud, --force replaces the key without the revocation",
             });
           }
-          if (!printable(submitted.confirm_url) || !printable(submitted.proposal_id)) {
+          if (!showable(submitted)) {
             throw new RequestError({
               code: "internal",
               message: "the local process's answer to cloud.propose cannot be shown",
@@ -106,7 +112,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           ctx.emit({ state: "pending", ...submitted }, () =>
             [
               `To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`,
-              `  ${submitted.confirm_url}`,
+              `  ${confirmWhere(submitted)}`,
               force
                 ? "Not waiting for it (--force)."
                 : "Waiting for the confirmation… (the old key stays in use until then)",

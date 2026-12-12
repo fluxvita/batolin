@@ -17,6 +17,7 @@ import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/accounts.ts";
 import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/lan/addresses.ts";
+import type { AwakeState } from "../../hub/lan/awake.ts";
 import {
   enableHub,
   hubDir,
@@ -27,7 +28,7 @@ import {
   spawnHub,
   stopHub,
 } from "../../hub/lan/control.ts";
-import { type Listen, readHub } from "../../hub/lan/hub-data.ts";
+import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { isSession } from "../setup-run.ts";
@@ -86,6 +87,7 @@ export const hubStatusCommand: Command = {
         `certificate fingerprint: ${s.fingerprint}`,
         `network: ${s.network_id}, epoch ${s.epoch}`,
         `administrator: ${s.admin ?? "none yet"}`,
+        `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
         `log: ${s.log}`,
       ].join("\n"),
@@ -217,11 +219,12 @@ export const hubStart: Command = {
   name: "hub start",
   summary: "start the LAN hub on this machine (the first time: set it up, with its administrator)",
   usage:
-    "batolin hub start [--listen <address>[:<port>]] [--admin <name>] [--same-user] [--passphrase-file <path>]",
+    "batolin hub start [--listen <address>[:<port>]] [--admin <name>] [--same-user] [--allow-idle-sleep] [--passphrase-file <path>]",
   options: {
     listen: { type: "string" },
     admin: { type: "string" },
     "same-user": { type: "boolean" },
+    "allow-idle-sleep": { type: "boolean" },
     "passphrase-file": { type: "string" },
   },
   async run(ctx, { values, positionals }) {
@@ -243,10 +246,25 @@ export const hubStart: Command = {
       enableHub(dir);
       const pid = await runningHub(dir);
       if (pid !== null) {
-        ctx.emit({ state: "running", pid }, () => `the hub is running already (pid ${pid})`);
+        const allow = values["allow-idle-sleep"] === true;
+        const changed = setAllowIdleSleep(dir, allow);
+        ctx.emit({ state: "running", pid, allow_idle_sleep: allow }, () =>
+          [
+            `the hub is running already (pid ${pid})`,
+            ...(changed
+              ? [
+                  `idle sleep will be ${allow ? "allowed" : "held off"} from its next start (batolin hub stop, then hub start)`,
+                ]
+              : []),
+          ].join("\n"),
+        );
         return EXIT.ok;
       }
     }
+    // This start's --allow-idle-sleep, the latest start's holding (5.11): followed by the process
+    // started now, and when it is started alongside the local process.
+    const allow = values["allow-idle-sleep"] === true;
+    setAllowIdleSleep(dir, allow);
     const started = await spawnHub(home, ctx.env);
     if (!started.ok) {
       throw new RequestError({
@@ -279,6 +297,7 @@ export const hubStart: Command = {
       [
         `the hub is running (pid ${s.pid}), listening on ${s.listen.join(", ")}`,
         `certificate fingerprint: ${s.fingerprint}`,
+        `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
         join === null
           ? "it listens on 127.0.0.1 only: no other device can join (use --listen to give an address)"
           : `other devices join with: ${join}`,
@@ -401,5 +420,18 @@ async function attachedToHost(ctx: CommandContext): Promise<boolean> {
     return s.configured_accounts.length > 0;
   } catch {
     return true;
+  }
+}
+
+/** What the idle-sleep request is, in words (hub start, hub status). */
+function idleSleep(allow: boolean, live: AwakeState | null): string {
+  if (live === null) return allow ? "allowed (--allow-idle-sleep)" : "held off while it runs";
+  switch (live.state) {
+    case "requested":
+      return "held off";
+    case "allowed":
+      return "allowed (--allow-idle-sleep)";
+    case "unavailable":
+      return `not held off: ${live.reason}`;
   }
 }
