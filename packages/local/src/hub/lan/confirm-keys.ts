@@ -1,0 +1,124 @@
+// The confirm keys a LAN hub has registered (5.11 "人在场"): one P-256 public key per device at a
+// time, the key a person signs confirmations with. The hub keeps public keys only; the private
+// key stays on the device, under its owner's passphrase (confirm-key.json).
+//
+// A device's key is registered with the device (the hub's own at its first start, a joining
+// device at its approval), in the same transaction; it is changed only by a reset (5.11 "忘了口
+// 令"), which revokes the old key and registers the new one at once. A revoked key stays as a
+// row, revoked_at set: what it signed and the hub has not carried out is void with it. The
+// account a key is for is its device's (devices.user), not kept twice.
+
+import type { DatabaseSync } from "node:sqlite";
+import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
+
+/** The LAN chain's second step: the confirm keys, at most one in force per device. */
+export const LAN_CONFIRM_KEYS = `
+  CREATE TABLE confirm_keys (
+    id         INTEGER PRIMARY KEY,
+    device     TEXT NOT NULL REFERENCES devices (id),
+    thumbprint TEXT NOT NULL UNIQUE,
+    jwk        TEXT NOT NULL,
+    created    TEXT NOT NULL,
+    revoked_at TEXT
+  ) STRICT;
+  CREATE UNIQUE INDEX confirm_keys_current ON confirm_keys (device) WHERE revoked_at IS NULL;
+`;
+
+/** A confirm key that cannot be registered: what is wrong, in words for a person. */
+export class ConfirmKeyRefused extends Error {}
+
+/** The checked JWK and its RFC 7638 thumbprint (the key must be a P-256 public key). */
+function checked(jwk: unknown): { jwk: PublicJwk; thumbprint: string } {
+  try {
+    const { jwk: clean } = publicKey(jwk);
+    return { jwk: clean, thumbprint: thumbprint(clean) };
+  } catch (e) {
+    if (e instanceof JwsError) throw new ConfirmKeyRefused(`not a confirm key: ${e.message}`);
+    throw e;
+  }
+}
+
+/** The device must be recorded and not revoked. */
+function liveDevice(db: DatabaseSync, device: string): void {
+  const r = db.prepare("SELECT revoked_at FROM devices WHERE id = ?").get(device) as
+    | { revoked_at: string | null }
+    | undefined;
+  if (r === undefined) throw new ConfirmKeyRefused(`there is no device ${device}`);
+  if (r.revoked_at !== null) throw new ConfirmKeyRefused(`device ${device} is revoked`);
+}
+
+/** A key registered before (any device's, revoked or not) is not taken again. */
+function unused(db: DatabaseSync, key: { thumbprint: string }): void {
+  if (db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(key.thumbprint)) {
+    throw new ConfirmKeyRefused("this confirm key is registered already (a key is one device's)");
+  }
+}
+
+function insert(
+  db: DatabaseSync,
+  device: string,
+  key: { jwk: PublicJwk; thumbprint: string },
+  now: Date,
+): void {
+  db.prepare("INSERT INTO confirm_keys (device, thumbprint, jwk, created) VALUES (?, ?, ?, ?)").run(
+    device,
+    key.thumbprint,
+    JSON.stringify(key.jwk),
+    now.toISOString(),
+  );
+}
+
+/**
+ * Registers `jwk` as device `device`'s confirm key, in the caller's transaction (the device's own
+ * registration). Refused: not a P-256 public key ({kty, crv, x, y} and nothing else), a device
+ * not recorded or revoked, a device that has a key in force (a new one only by a reset:
+ * replaceConfirmKey), a key registered before (any device's, revoked or not). Its thumbprint.
+ */
+export function addConfirmKey(
+  db: DatabaseSync,
+  o: { device: string; jwk: unknown; now?: Date },
+): { thumbprint: string } {
+  const key = checked(o.jwk);
+  liveDevice(db, o.device);
+  if (currentConfirmKey(db, o.device) !== null) {
+    throw new ConfirmKeyRefused(
+      `device ${o.device} has a confirm key already: only a reset replaces it`,
+    );
+  }
+  unused(db, key);
+  insert(db, o.device, key, o.now ?? new Date());
+  return { thumbprint: key.thumbprint };
+}
+
+/**
+ * A reset's change of key (5.11 "忘了口令"), in the caller's transaction: the device's key in force
+ * (if any) revoked and `jwk` registered. For the reset paths only. Refused as addConfirmKey,
+ * except for the key in force. Its thumbprint.
+ */
+export function replaceConfirmKey(
+  db: DatabaseSync,
+  o: { device: string; jwk: unknown; now?: Date },
+): { thumbprint: string } {
+  const key = checked(o.jwk);
+  liveDevice(db, o.device);
+  // Every check before anything changes: a refusal leaves the key in force in force.
+  unused(db, key);
+  const now = o.now ?? new Date();
+  db.prepare("UPDATE confirm_keys SET revoked_at = ? WHERE device = ? AND revoked_at IS NULL").run(
+    now.toISOString(),
+    o.device,
+  );
+  insert(db, o.device, key, now);
+  return { thumbprint: key.thumbprint };
+}
+
+/** Device `device`'s confirm key in force, or null. */
+export function currentConfirmKey(
+  db: DatabaseSync,
+  device: string,
+): { thumbprint: string; jwk: PublicJwk } | null {
+  const r = db
+    .prepare("SELECT thumbprint, jwk FROM confirm_keys WHERE device = ? AND revoked_at IS NULL")
+    .get(device) as { thumbprint: string; jwk: string } | undefined;
+  return r === undefined ? null : { thumbprint: r.thumbprint, jwk: JSON.parse(r.jwk) as PublicJwk };
+}
