@@ -393,8 +393,10 @@ export class Queries {
 
   /** Whether a run log event is shown to the caller (log.query, log.follow). */
   private showsEvent(caller: Reader, e: RunEvent): boolean {
-    // Another line's events are not shown, but its `line` events are (4.14: every line's).
-    if (e.line !== undefined && e.line !== caller.line && e.type !== "line") return false;
+    // Another line's events are not shown. An operator gets every line's `line` events (4.14),
+    // as line.list gives an operator every line; a seat or an unclaimed session its own only.
+    const anyLine = e.type === "line" && caller.kind === "operator";
+    if (e.line !== undefined && e.line !== caller.line && !anyLine) return false;
     if (e.subject === undefined) return true;
     return (
       this.judge(caller, e.subject, {

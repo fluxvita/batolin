@@ -157,3 +157,37 @@ describe("line events in the local process", () => {
     );
   });
 });
+
+// Fails if a seat (not an operator) is shown another line's `line` events, by log.follow or
+// log.query: it learns of no other line (line.list gives a seat its own only); its own line's
+// still come.
+it("a seat: its own line's line events only", async (t) => {
+  let tick = () => {};
+  const w = await world(t, { version: 1 }, () => ({
+    lineCheckTimers: {
+      setInterval: (fn: () => void) => {
+        tick = fn;
+        return 1;
+      },
+      clearInterval: () => {},
+    },
+  }));
+  const dev = await w.seat("dev");
+  const opened = await dev.request("log.follow", {});
+  assert.equal(opened["ok"], true);
+  mkdirSync(join(w.sb.home, "lines", "ops"), { mode: 0o700 });
+  tick();
+  w.store.appendEvent({
+    ts: new Date().toISOString(),
+    type: "line",
+    line: "default",
+    action: "current",
+  });
+  const followed = (await dev.next((f) => f["event"] === "log"))["record"] as RunEvent;
+  assert.deepEqual([followed.type, followed.line], ["line", "default"], "not ops's first");
+  const queried = ok(await dev.request("log.query", {})) as { events: RunEvent[] };
+  assert.deepEqual(
+    queried.events.filter((e) => e.type === "line").map((e) => e.line),
+    ["default"],
+  );
+});

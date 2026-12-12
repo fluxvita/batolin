@@ -320,8 +320,9 @@ export class Store {
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
-    // A line's own events, the device-wide ones (no line), and every `line` event: a view of
-    // one line is told of the others appearing and of the current line changing (4.14).
+    // A line's own events, the device-wide ones (no line), and every `line` event: an operator's
+    // view of one line is told of the others appearing and of the current line changing (4.14;
+    // the caller's own filter takes out the others' for a seat).
     const where = ["(line = ? OR line IS NULL OR type = 'line')"];
     const args: (string | number)[] = [filter.line];
     if (filter.from !== undefined) {
