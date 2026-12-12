@@ -35,7 +35,7 @@ import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.t
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { pemOf } from "./certificate.ts";
-import { readHub } from "./hub-data.ts";
+import { readHub, writeHubFile } from "./hub-data.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, with the token). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -255,6 +255,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       if (servers.length === 1) port = (server.address() as AddressInfo).port;
     }
+    // Port 0: the system picks one the first time, and it is kept from then on (5.11): written
+    // back to hub.json, so that cloud.json and the join command stay right after a restart.
+    if (hub.file.port === 0) writeHubFile(checked.path, { ...hub.file, port });
     for (const s of servers) deviceServer.attach(s);
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, token, tls: true });
     cleanup.push(() => removeOwnAddr(checked.path, token));

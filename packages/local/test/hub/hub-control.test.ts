@@ -32,7 +32,7 @@ import {
   spawnHub,
   stopHub,
 } from "../../src/hub/lan/control.ts";
-import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { FakeDevice } from "./fake-device.ts";
@@ -345,6 +345,9 @@ describe("hub start", () => {
     assert.ok(after?.running);
     assert.equal(after.network_id, s.network_id, "the same network, not a new one");
     assert.equal(after.fingerprint, s.fingerprint);
+    // Port 0 was picked once and kept (5.11): the same port after the restart, in hub.json too.
+    assert.equal(after.port, s.port);
+    assert.equal(readHub(dir)?.file.port, s.port);
   });
 
   // Fails if a first start goes ahead without what it needs off a terminal (--admin, the
