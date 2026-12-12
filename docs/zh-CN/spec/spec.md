@@ -1924,7 +1924,7 @@ sequenceDiagram
 
 **发现**
 
-- 中枢在局域网里用 mDNS 广播一个 `_batolin._tcp` 服务（只听回环时不广播：试用和测试不往局域网发组播），带网络名、`network_id` 和证书指纹（文字形式，见 4.15 `cloud.json`）的前 10 个字符。证书指纹写成文字时（`cloud.json`、广播、`hub status` 和其他显示）都是这个形式；配对码、重设码、核对码里用的是原始的 32 字节。`batolin device join --lan` 不带地址时去找，找到几个就列出来让人选。
+- 中枢在局域网里用 mDNS 广播一个 `_batolin._tcp` 服务（只听回环时不广播：试用和测试不往局域网发组播），带 `network_id` 和证书指纹（文字形式，见 4.15 `cloud.json`）的前 10 个字符；中枢没有名字，不广播给人看的文字（未经核对的文字任何设备都能填，显示出来只会误导）。证书指纹写成文字时（`cloud.json`、广播、`hub status` 和其他显示）都是这个形式；配对码、重设码、核对码里用的是原始的 32 字节。`batolin device join --lan` 不带地址时去找，找到几个就列出来让人选（按地址和证书指纹的前 10 个字符列，选错了核对码会对不上）。
 - 发现只是方便：有的网络挡组播、开了客户端隔离，跨网段也找不到。所以 `batolin hub start` 总是打印一条完整的加入命令，别的设备照抄即可。
 - 广播里的东西不可信：任何设备都能广播同名的服务。认中枢靠下面的核对码或配对码，不靠发现。
 
@@ -2032,7 +2032,7 @@ sequenceDiagram
 
 | 端点 | 用途 |
 |---|---|
-| `POST /lan/join/commit` | 参数：`device_jwk`、`confirm_jwk`（确认公钥）、`device_name`、`commit`（`SHA-256(n_d)`，base64url）、`rejoin`（布尔）。带 DPoP 证明，公钥必须就是 `device_jwk`。按来源地址限速，同 5.10 的 `device_authorization`（初值每分钟 10 次，超出回 HTTP 429）。中枢按「设备加入」的上限检查（按来源地址、全局），满了同样回 429。回 `{join_id, n_h, network_id, network_name, expires_in}`：`n_h` 是 32 字节随机数（base64url）。只 commit、没 reveal 的记录 60 秒（初值）过期，占上限的名额，但不进 `join.list`。`rejoin` 为 `true` 时，设备指纹和确认公钥指纹必须和中枢里一条标为「待重新加入」的记录一致，否则回 `invalid_grant`。 |
+| `POST /lan/join/commit` | 参数：`device_jwk`、`confirm_jwk`（确认公钥）、`device_name`、`commit`（`SHA-256(n_d)`，base64url）、`rejoin`（布尔）。带 DPoP 证明，公钥必须就是 `device_jwk`。按来源地址限速，同 5.10 的 `device_authorization`（初值每分钟 10 次，超出回 HTTP 429）。中枢按「设备加入」的上限检查（按来源地址、全局），满了同样回 429。回 `{join_id, n_h, network_id, expires_in}`：`n_h` 是 32 字节随机数（base64url）。只 commit、没 reveal 的记录 60 秒（初值）过期，占上限的名额，但不进 `join.list`。`rejoin` 为 `true` 时，设备指纹和确认公钥指纹必须和中枢里一条标为「待重新加入」的记录一致，否则回 `invalid_grant`。 |
 | `POST /lan/join/reveal` | 参数：`join_id`、`n_d`。带 DPoP 证明，公钥必须就是这个 `join_id` 在 commit 时报的 `device_jwk`，否则回 `invalid_dpop_proof`、这条加入不受影响（知道 `join_id` 的别人作废不了它）。中枢核对 `SHA-256(n_d)` 等于 `commit`，不等回 `invalid_grant`、这条加入作废。成功回 `{device_code, user_code, check_code, interval, expires_in}`，同 5.10 的 `device_authorization`，`expires_in` 初值 300 秒；`check_code` 是中枢按 5.11「设备加入」的公式算的，设备自己也算一遍，不一致就放弃。 |
 
 - 之后设备照 5.10 在 `/oauth/token` 上用设备码轮询。批准之后的回复除了 5.10 的各项，另带 `account`（`lan:<名字>`）和 `network_id`、`epoch`、`fingerprint`。设备核对：`fingerprint` 等于它在这次加入的第一个请求时记下的指纹，`network_id` 等于 commit 回复里的，不一致就放弃（用 `device.withdraw` 退掉、什么都不写）。之后照 5.11 先让本人确认账号，再写 `cloud.json`；写进去的证书和指纹是设备自己观察到的那张。
