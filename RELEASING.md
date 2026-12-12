@@ -8,11 +8,11 @@ How batolin is versioned and published ([decision record 0017](docs/zh-CN/proces
 
 | Package | Published | Why |
 | --- | --- | --- |
-| `@fluxvita/batolin` | Yes | The `batolin` command: the command line, the local process and the built-in adapters. The only package whose interface is promised. |
+| `@fluxvita/batolin` | Yes | The `batolin` command: the command line, the local process, the built-in adapters and the LAN hub ([decision record 0028](docs/zh-CN/process/decisions/0028-lan-hub-in-the-batolin-package.md)). The only package whose interface is promised. |
 | `@fluxvita/batolin-protocol` | Yes | The pure protocol modules, which `@fluxvita/batolin` depends on and an adapter or client of its own may use. Its interface may change in any release before 1.0. |
-| `@fluxvita/batolin-cloud` | No | Not usable yet; private and not versioned. |
+| `@fluxvita/batolin-cloud` | No | The public deployment (web pages, sign-in, passkeys) around the hub core that `@fluxvita/batolin` carries. Not usable yet; private and not versioned. |
 
-Each package ships its build (`dist`; the build's tsconfig makes no source maps), `README.md`, `LICENSE` and `NOTICE` (copies of the root's), and no sources or tests. Neither has a runtime dependency but the other, nor any install or publish script. protocol's published `exports` map the module names the build imports (`@fluxvita/batolin-protocol/subjects.ts`) to its compiled JavaScript (`publishConfig.exports`); in the repository they stay the sources. Dependencies between the two are `workspace:*` in the repository and the exact version when published. `pnpm check` checks all of this (`scripts/release-check.ts`).
+Each package ships its build (`dist`; the build's tsconfig makes no source maps), `README.md`, `LICENSE` and `NOTICE` (copies of the root's), and no sources or tests. Neither has a runtime dependency but the other, nor any install or publish script; the hub's sources (`packages/local/src/hub/`) import nothing but Node.js, their own package and protocol. protocol's published `exports` map the module names the build imports (`@fluxvita/batolin-protocol/subjects.ts`) to its compiled JavaScript (`publishConfig.exports`); in the repository they stay the sources. Dependencies between the two are `workspace:*` in the repository and the exact version when published. `pnpm check` checks all of this (`scripts/release-check.ts`).
 
 ## Versions
 
