@@ -92,6 +92,17 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
       );
       break;
+    case "hub.handover":
+      lines.push(
+        `  hand this LAN hub over to device "${text(params["device_name"])}" of ${text(params["user"])} (${text(params["device"])})`,
+        `  once it is confirmed on that device (batolin hub accept), this hub freezes, hands its state over and stops serving`,
+        // The administrator's identity moves only when the target is another account's.
+        ...(params["user"] === initiator["user"]
+          ? []
+          : [`  the administrator's identity goes to ${text(params["user"])}`]),
+        "  until then it can be withdrawn (batolin confirm --reject)",
+      );
+      break;
     case "device.rejoin":
       lines.push(
         `  mark device "${text(params["device_name"])}" of ${text(params["account"])} (${text(params["device"])}) to join again, for 24 hours`,

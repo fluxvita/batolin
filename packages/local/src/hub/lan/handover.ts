@@ -29,6 +29,7 @@ import { canonicalize } from "../proposals/jcs.ts";
 import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals.ts";
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
+import { namedDevice } from "./device-param.ts";
 import {
   type AddressCheck,
   MOVED_S,
@@ -215,18 +216,13 @@ export class Handover {
     if (admin?.value !== by.user) {
       throw new ControlError("not_allowed", "only the administrator hands the hub over");
     }
-    const keys = Object.keys(params);
-    if (keys.length !== 1 || typeof params["device"] !== "string") {
-      throw new ControlError("bad_request", "hub.handover takes {device}");
-    }
+    // The target by its id, or by its name among the administrator's own devices (5.11).
+    const d = namedDevice(db, "hub.handover", by.user, params);
     if (this.frozen()) throw new ControlError("hub_moving", "a hand-over is under way");
-    const device = params["device"];
-    const d = db.prepare("SELECT user, name, revoked_at FROM devices WHERE id = ?").get(device) as
-      | { user: string; name: string; revoked_at: string | null }
-      | undefined;
     if (d === undefined || d.revoked_at !== null) {
       throw new ControlError("not_found", "no such device (or revoked)");
     }
+    const device = d.id;
     if (currentConfirmKey(db, device) === null) {
       throw new ControlError("not_allowed", "the target device has no confirm key in force");
     }
@@ -259,6 +255,16 @@ export class Handover {
          VALUES (?, ?, ?, 'staged', ?) ON CONFLICT (proposal_id) DO NOTHING`,
       )
       .run(proposalId, params.device, target.user, this.now());
+  }
+
+  /**
+   * A staged hand-over rejected before the target's account confirmed it (5.11 "撤回": withdrawn
+   * by the administrator, or not taken by the target's account): its staged record goes.
+   */
+  withdrawn(proposalId: string): void {
+    this.o.db
+      .prepare("DELETE FROM lan_handovers WHERE proposal_id = ? AND state = 'staged'")
+      .run(proposalId);
   }
 
   /** Pending hub.handover proposals the account `user` is to confirm second. */

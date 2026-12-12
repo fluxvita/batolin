@@ -34,8 +34,9 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "device.lines",
   "invite.create",
   "collaborator.remove",
-  // A LAN hub's (5.11 "移交中枢"); a public deployment refuses it.
+  // A LAN hub's (5.11 "移交中枢"); a public deployment refuses them.
   "device.rejoin",
+  "hub.handover",
 ];
 
 const PROPOSAL_STATES: readonly string[] = [
