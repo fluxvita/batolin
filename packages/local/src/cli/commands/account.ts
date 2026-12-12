@@ -39,7 +39,7 @@ function realDir(dir: string): string {
  * The connection, for an operator only (4.13). A session is told so from its own environment
  * first (4.13 "命令行自己判断调用方"), without starting a local process for it.
  */
-async function operator(ctx: CommandContext, what: string) {
+export async function operator(ctx: CommandContext, what: string) {
   const vars = sessionVarsInEnv(ctx.env);
   if (vars.length > 0) {
     throw new RequestError({

@@ -631,10 +631,12 @@ export class LocalProcess {
             },
           }),
           // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
-          // without a cloud link, not_found.
+          // without a cloud link, not_found. collaborator.list from the cache.
           ...proposalHandlers({
             home: this.paths.home,
             channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+            ...(store === null ? {} : { lines: store.cloudLines }),
+            connected: () => cloud?.status().state === "connected",
           }),
           // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
           ...(extra.config === undefined || this.rules === null
