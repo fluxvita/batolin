@@ -1388,7 +1388,11 @@ export function limitsFor(
   seat: string,
   parties: Parties = NO_PARTIES,
 ): Record<LimitName, number> {
-  const rules = rulesFor(all, seat, parties);
+  return limitsOf(rulesFor(all, seat, parties), seat);
+}
+
+/** limitsFor over rules already narrowed to the seat's party (rulesFor): applied once only. */
+function limitsOf(rules: Rules, seat: string): Record<LimitName, number> {
   const out: Record<LimitName, number> = { ...INITIAL_LIMITS, ...rules.limits };
   for (const r of entriesFor(rules, seat)) {
     for (const k of ["seat_hour", "sender_seat_hour"] as const) {
@@ -1408,28 +1412,48 @@ export function nameListed(rules: Rules, name: string): boolean {
 
 // ---- explain ----
 
-/** A human-readable account of what the rules let `seat` do (4.14 `rules.explain`). */
-export function explain(rules: Rules, line: string, seat: string): string {
+/**
+ * A human-readable account of what the rules let `seat` do (4.14 `rules.explain`), judged as the
+ * other checks judge it: by `rulesFor` with `parties` (6.2), once. Without them, every name is
+ * the owner's, as before.
+ */
+export function explain(
+  all: Rules,
+  line: string,
+  seat: string,
+  parties: Parties = NO_PARTIES,
+): string {
   const out: string[] = [`Rules for seat ${seat} on line ${line}:`];
-  out.push(
-    rules.names === null
-      ? "- names: any name may register or be claimed"
-      : `- names: ${nameListed(rules, seat) ? "this name is allowed" : "this name is not allowed (unless declared in the local configuration)"}`,
-  );
+  const rules = rulesFor(all, seat, parties);
+  if (rules === NOTHING) {
+    // A collaborator's view, a name not theirs: what it may do is not in it (6.2).
+    out.push("- not covered by this collaborator's view of the rules: nothing is allowed by it");
+    return `${out.join("\n")}\n`;
+  }
+  const user = partyOf(seat, parties);
   const entries = entriesFor(rules, seat);
-  out.push(
-    entries.length === 0
-      ? "- matched seats[] entries: none"
-      : `- matched seats[] entries: ${entries.map((r) => rules.seats.indexOf(r)).join(", ")}`,
-  );
-  const pub = listsFor(rules, seat, "publish");
+  if (user !== null) {
+    out.push(`- a name of the collaborator ${user}: judged by their grants entry alone`);
+  } else {
+    out.push(
+      rules.names === null
+        ? "- names: any name may register or be claimed"
+        : `- names: ${nameListed(rules, seat) ? "this name is allowed" : "this name is not allowed (unless declared in the local configuration)"}`,
+    );
+    out.push(
+      entries.length === 0
+        ? "- matched seats[] entries: none"
+        : `- matched seats[] entries: ${entries.map((r) => rules.seats.indexOf(r)).join(", ")}`,
+    );
+  }
+  const pub = listsOf(rules, seat, "publish");
   out.push(
     `- may publish to: ${pub.allow.join(", ") || "nothing"}${pub.deny.length ? `; except: ${pub.deny.join(", ")}` : ""}`,
   );
   if (rules.star !== null && rules.star.hub !== seat) {
     out.push(`- star preset: among seat subjects, only seat.${rules.star.hub}`);
   }
-  const sub = listsFor(rules, seat, "subscribe");
+  const sub = listsOf(rules, seat, "subscribe");
   out.push(
     `- may subscribe to patterns contained in: ${sub.allow.join(", ") || "nothing"}${sub.deny.length ? `; except those contained in: ${sub.deny.join(", ")}` : ""}`,
   );
@@ -1442,7 +1466,7 @@ export function explain(rules: Rules, line: string, seat: string): string {
     out.push(
       `- static subscriptions: ${statics.map((s) => `${s.subject}${s.fallback ? " (fallback)" : ""}`).join(", ")}`,
     );
-  const limits = limitsFor(rules, seat);
+  const limits = limitsOf(rules, seat);
   out.push(
     `- limits: ${Object.entries(limits)
       .map(([k, v]) => `${k} ${v}`)
