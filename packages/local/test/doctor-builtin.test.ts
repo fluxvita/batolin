@@ -23,13 +23,13 @@ test("builtinChecks: error with declared seats, warning without, nothing when fi
   for (const state of ["backoff", "unavailable"]) {
     const declared = builtinChecks([entry(state)], ["claude-code"]);
     assert.deepEqual(
-      declared.map((f) => f.severity),
+      declared.map((f) => f.level),
       ["error"],
       state,
     );
     assert.match(declared[0]?.message ?? "", /adapters\.claude-code\.builtin to false/);
     assert.deepEqual(
-      builtinChecks([entry(state)], []).map((f) => f.severity),
+      builtinChecks([entry(state)], []).map((f) => f.level),
       ["warning"],
       state,
     );

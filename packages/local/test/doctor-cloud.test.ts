@@ -35,7 +35,7 @@ describe("cloudChecks", () => {
   // replaced, not_admitted warnings; the others nothing), or the hint is missing.
   it("each state's level and hint", () => {
     const level = (s: Record<string, unknown>) =>
-      cloudChecks(s as never).map((c) => [c.severity, c.message]);
+      cloudChecks(s as never).map((c) => [c.level, c.message]);
     assert.deepEqual(cloudChecks(undefined), []);
     assert.deepEqual(level({ state: "none", origin: null, device_id: null }), []);
     for (const s of ["connected", "connecting", "offline"]) assert.deepEqual(level(status(s)), []);
@@ -65,13 +65,13 @@ describe("cloudChecks", () => {
     const of = (skew: number) => cloudChecks(status("connected", { skew_ms: skew }) as never);
     assert.deepEqual(of(30_000), []);
     assert.deepEqual(of(-30_000), []);
-    assert.equal(of(30_001)[0]?.severity, "warning");
+    assert.equal(of(30_001)[0]?.level, "warning");
     assert.match(of(30_001)[0]?.message ?? "", /30 s behind/);
-    assert.equal(of(-45_000)[0]?.severity, "warning");
+    assert.equal(of(-45_000)[0]?.level, "warning");
     assert.match(of(-45_000)[0]?.message ?? "", /45 s ahead of/);
-    assert.equal(of(60_000)[0]?.severity, "warning");
-    assert.equal(of(60_001)[0]?.severity, "error");
-    assert.equal(of(-90_000)[0]?.severity, "error");
+    assert.equal(of(60_000)[0]?.level, "warning");
+    assert.equal(of(60_001)[0]?.level, "error");
+    assert.equal(of(-90_000)[0]?.level, "error");
   });
 });
 
@@ -280,9 +280,14 @@ describe("batolin doctor: the cloud", () => {
     const ok = await run(status("replaced"));
     assert.equal(ok.code, EXIT.ok, "a warning does not change the exit code");
     assert.deepEqual(ok.lines, [undefined, "default", "ops"], "not the line with no seats");
-    assert.ok(Array.isArray(ok.out[0]?.["cloud"]), "--json has cloud");
-    const warns = ((ok.out[0]?.["warnings"] ?? []) as { kind: string; message: string }[]).filter(
-      (w) => w.kind === "not_registered",
+    assert.ok(
+      ((ok.out[0]?.["checks"] ?? []) as { code: string; level: string }[]).some(
+        (c) => c.code === "cloud_replaced" && c.level === "warning",
+      ),
+      "--json lists the cloud's findings in checks",
+    );
+    const warns = ((ok.out[0]?.["checks"] ?? []) as { code: string; message: string }[]).filter(
+      (w) => w.code === "not_registered",
     );
     assert.equal(warns.length, 2);
     assert.match(warns[0]?.message ?? "", /w-1 on line ops .*name_taken/);
@@ -316,8 +321,8 @@ describe("batolin doctor: the cloud", () => {
     assert.equal(none.code, EXIT.ok);
     assert.deepEqual(none.lines, [undefined, "default", "ops"]);
     assert.deepEqual(
-      ((none.out[0]?.["warnings"] ?? []) as { kind: string }[]).filter(
-        (w) => w.kind === "not_registered",
+      ((none.out[0]?.["checks"] ?? []) as { code: string }[]).filter(
+        (w) => w.code === "not_registered",
       ),
       [],
     );
@@ -383,8 +388,8 @@ describe("batolin doctor: the cloud", () => {
     });
     assert.equal(await doctor.run(c.ctx, { values: {}, positionals: [] }), EXIT.ok);
     const warns = (
-      (c.out[0]?.["warnings"] ?? []) as { kind: string; host: string; message: string }[]
-    ).filter((w) => w.kind === "remote_follow_limit");
+      (c.out[0]?.["checks"] ?? []) as { code: string; host: string; message: string }[]
+    ).filter((w) => w.code === "remote_follow_limit");
     assert.deepEqual(
       warns.map((w) => [w.host, /w-7, w-8$/.test(w.message) || /x-1$/.test(w.message)]),
       [
@@ -466,8 +471,8 @@ describe("batolin doctor: the onboarding hints", () => {
     const code = await doctor.run(c.ctx, { values: {}, positionals: [] });
     assert.equal(code, EXIT.ok, "warnings only");
     // The fixed hook entry (none in this data directory) is hook-entry.test.ts's.
-    const kinds = ((c.out[0]?.["warnings"] ?? []) as { kind: string }[])
-      .map((w) => w.kind)
+    const kinds = ((c.out[0]?.["checks"] ?? []) as { code: string }[])
+      .map((w) => w.code)
       .filter((k) => k !== "hook_entry");
     assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
   });
@@ -498,11 +503,11 @@ describe("batolin doctor: the command line's version and the local process's (4.
       old.texts[0] ?? "",
       /warning: the local process runs version 0\.1\.0-rc\.0, this command line is .*: run batolin local stop/,
     );
-    const json = old.out[0] as { command_line: { version: string }; warnings: { kind: string }[] };
+    const json = old.out[0] as { command_line: { version: string }; checks: { code: string }[] };
     assert.deepEqual(json.command_line, { version: VERSION });
-    assert.ok(json.warnings.some((w) => w.kind === "version_differs"));
+    assert.ok(json.checks.some((w) => w.code === "version_differs"));
     const same = await run(VERSION);
-    const kinds = (same.out[0] as { warnings: { kind: string }[] }).warnings.map((w) => w.kind);
+    const kinds = (same.out[0] as { checks: { code: string }[] }).checks.map((w) => w.code);
     assert.ok(!kinds.includes("version_differs"), kinds.join(", "));
     assert.doesNotMatch(same.texts[0] ?? "", /local stop/);
   });
