@@ -47,6 +47,11 @@ export interface RulesDraftOptions {
   now?: () => number;
 }
 
+/** Why a collaborator's device may not pull or push a line's rules (4.14 rules.pull, push). */
+function collaboratorOnly(line: string): string {
+  return `you are a collaborator on ${line}: only its owner changes its rules (what you get is a view)`;
+}
+
 /** The line named in a request: one taken part in on the cloud, or not_found. */
 function lineOf(ctx: RequestContext, o: RulesDraftOptions): string {
   const line = ctx.request.frame["line"];
@@ -124,6 +129,10 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
         if (cached === null) {
           throw new ProtocolError("not_found", `this device no longer takes part in line ${line}`);
         }
+        // A collaborator's is only a view: not rules to change (4.14, 6.2). Nothing written.
+        if (cached.view === "collaborator") {
+          throw new ProtocolError("not_allowed", collaboratorOnly(line));
+        }
         if (cached.rulesText === null || cached.rulesVersion === null) {
           throw new ProtocolError(
             "internal",
@@ -154,6 +163,9 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
         operatorOnly(ctx.caller, "rules.push");
         const { file, key } = joined(o.home);
         const line = lineOf(ctx, o);
+        if (o.lines.get(line)?.view === "collaborator") {
+          throw new ProtocolError("not_allowed", collaboratorOnly(line));
+        }
         const base = o.lines.get(line)?.draftBase ?? null;
         if (base === null) {
           throw new ProtocolError(

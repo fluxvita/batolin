@@ -3,7 +3,13 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { explain, type Problem } from "@fluxvita/batolin-protocol/rules.ts";
+import {
+  explain,
+  NO_PARTIES,
+  type Problem,
+  partyOf,
+  rulesFor,
+} from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
@@ -209,7 +215,24 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
             text: `The rules of line ${line} have no valid version: no seat may publish, subscribe or register by name there; see batolin rules check.`,
           };
         }
-        return { text: explain(view.rules, line, seat) };
+        // 6.2: on a shared line a name is explained by the rules that judge it (a collaborator's
+        // by their grant); a collaborator's device explains its own user's names only.
+        const parties = rules().partiesOf(line);
+        if (parties === NO_PARTIES) return { text: explain(view.rules, line, seat) };
+        const user = partyOf(seat, parties);
+        if (
+          view.rules.view === "collaborator" &&
+          !parties.collaborators.some((c) => c.user === user)
+        ) {
+          throw new ProtocolError(
+            "not_found",
+            `no seat or source ${seat} on line ${line} to explain`,
+          );
+        }
+        // explain takes no parties: it is given the rules that judge this name alone, as a full
+        // document (read as a view, its own name would be nobody's seen and allow nothing).
+        const own = rulesFor(view.rules, seat, parties);
+        return { text: explain({ ...own, view: "full" }, line, seat) };
       },
     ],
     [

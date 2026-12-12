@@ -43,7 +43,13 @@ function rig(t: TestContext, { joinCloud = true } = {}) {
   t.after(() => store.close());
   store.cloudLines.setJoined(["ops"]);
   /** What the next pull lands (the cloud's rules and their version), or the error it throws. */
-  const cloud: { rules: unknown; rulesVersion: string; error: Error | null } = {
+  const cloud: {
+    rules: unknown;
+    rulesVersion: string;
+    error: Error | null;
+    /** A collaborator's view of the line (5.10 sync.pull view), when set. */
+    collaborator?: boolean;
+  } = {
     rules: RULES,
     rulesVersion: "rv-1",
     error: null,
@@ -61,6 +67,13 @@ function rig(t: TestContext, { joinCloud = true } = {}) {
       rulesVersion: cloud.rulesVersion,
       names: [],
       subscriptions: [],
+      ...(cloud.collaborator === true
+        ? {
+            view: "collaborator" as const,
+            owner: "corp:alice",
+            collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+          }
+        : {}),
     });
   };
   const sent: { op: string; params: Record<string, unknown> }[] = [];
@@ -391,5 +404,24 @@ describe("rules.pull and rules.push in the local process", () => {
       const r = await op.request(name, { line: "ops" });
       assert.equal((r["error"] as Record<string, unknown>)["code"], "not_found", name);
     }
+  });
+});
+
+describe("rules.pull and rules.push on a collaborator's device", () => {
+  // Fails if a collaborator's device may pull a line's rules into a draft or push one (what it
+  // gets is a view, 4.14, 6.2), or anything is written or submitted then.
+  it("not_allowed: nothing written, nothing submitted", async (t) => {
+    const r = rig(t);
+    r.cloud.collaborator = true;
+    await assert.rejects(
+      r.call("rules.pull", { line: "ops" }),
+      refusedWith("not_allowed", /collaborator/),
+    );
+    assert.equal(existsSync(r.draft), false);
+    r.store.cloudLines.setDraft("ops", { base: "rv-1" });
+    mkdirSync(join(r.home, "lines", "ops"), { recursive: true });
+    writeFileSync(r.draft, JSON.stringify(RULES));
+    await assert.rejects(r.call("rules.push", { line: "ops" }), refusedWith("not_allowed"));
+    assert.equal(r.sent.length, 0);
   });
 });

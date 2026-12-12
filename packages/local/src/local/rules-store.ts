@@ -851,6 +851,8 @@ export class RulesStore {
     // longer what is on disk.
     if (!this.cloud?.isJoined(line) || draft.rules === null || draft.state !== "ok") return null;
     if (!existsSync(join(this.home, draft.file))) return null;
+    // On a collaborator's device the file is no draft of anything: a view is not compared (6.2).
+    if (this.cloud.rulesOf(line)?.view === "collaborator") return null;
     const text = this.cloud.rulesOf(line)?.goodRulesText ?? null;
     if (text === null) return null;
     const cloud = validateRules(text, line, `cloud:${line}`, EMPTY_DIRECTORY).rules;

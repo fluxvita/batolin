@@ -364,3 +364,52 @@ describe("across users, after review", () => {
     assert.notEqual(parties?.ownerOf?.("b-other"), BOB, "one neither held nor declared");
   });
 });
+
+describe("requests on a shared line", () => {
+  // Fails if a collaborator's device does not show its rules as a view (source view, the grant
+  // there, defaulted only within the view: the limits and its grant's unwritten keys, never the
+  // keys outside it), or the owner's device does not show grants and open.
+  it("rules.show: a view on a collaborator's device; open on the owner's", async (t) => {
+    const s = await serve(t);
+    const r = ok(await s.op.request("rules.show", { line: "ops" }));
+    assert.equal(r["source"], "view");
+    const doc = r["rules"] as { grants: { user: string }[] };
+    assert.equal(doc.grants[0]?.user, BOB);
+    const paths = (r["defaulted"] as { path: string }[]).map((d) => d.path);
+    for (const p of [
+      "/limits/seat_hour",
+      "/grants/0/caps",
+      "/grants/0/limits",
+      "/grants/0/sources",
+    ]) {
+      assert.ok(paths.includes(p), p);
+    }
+    assert.ok(!paths.includes("/names") && !paths.includes("/grants/0/publish"), paths.join());
+    const owner = await serve(t, { role: "owner" });
+    const o = ok(await owner.op.request("rules.show", { line: "ops" }));
+    assert.equal(o["source"], "cloud");
+    assert.deepEqual((o["rules"] as { open: unknown }).open, OWNER_RULES.open);
+  });
+
+  // Fails if rules.explain does not explain a name by the rules that judge it (a collaborator's
+  // by their grant), or a collaborator's device explains another user's name (not_found).
+  it("rules.explain: by the grant; others' names not_found on a view", async (t) => {
+    const s = await serve(t);
+    const mine = ok(await s.op.request("rules.explain", { seat: "b-dev" }));
+    assert.match(String(mine["text"]), /t\.x\.>/);
+    assert.equal(code(await s.op.request("rules.explain", { seat: "a-open" })), "not_found");
+    const owner = await serve(t, { role: "owner" });
+    const bob = ok(await owner.op.request("rules.explain", { seat: "b-two" }));
+    assert.match(
+      String(bob["text"]),
+      /may publish to: seat\.\*\n/,
+      "a grantless collaborator: seats",
+    );
+  });
+
+  // Fails if a name this device does not see is answered as anything but not there.
+  it("status.get of a name not seen: not_found", async (t) => {
+    const s = await serve(t);
+    assert.equal(code(await s.op.request("status.get", { seat: "a-hidden" })), "not_found");
+  });
+});

@@ -116,7 +116,7 @@ const CLOUD = { version: 1, seats: [{ match: [{ prefix: "w-" }], publish: { deny
 describe("rules.check: a draft that differs from the cloud's rules", () => {
   // Fails if a rules file of a line on the cloud that differs from the cloud's rules is not a
   // warning naming the keys that differ (and only those), or one that is the same, a line not on
-  // the cloud, a line with no rules file, or cloud rules not pulled get one.
+  // the cloud, a line with no rules file, cloud rules not pulled, or a collaborator's view get one.
   it("a warning naming the keys; none when the same, off the cloud, or with no file", (t) => {
     const dir = rulesHome(t);
     const write = (line: string, doc: unknown) =>
@@ -124,6 +124,8 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
     write("ops", { version: 1, limits: { seat_hour: 10 } });
     write("same", CLOUD);
     write("local", { version: 1, limits: { seat_hour: 10 } });
+    // On a collaborator's device the file is no draft: a view is not compared (6.2).
+    write("viewed", { version: 1, limits: { seat_hour: 10 } });
     const s = new RulesStore({
       home: dir,
       adoption: memoryAdoption(),
@@ -132,6 +134,7 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
         same: { goodRulesText: JSON.stringify(CLOUD) },
         nofile: { goodRulesText: JSON.stringify(CLOUD) },
         unpulled: { goodRulesText: null, pulledAt: null },
+        viewed: { goodRulesText: JSON.stringify(CLOUD), view: "collaborator" },
       }),
     });
     write("unpulled", { version: 1 });
