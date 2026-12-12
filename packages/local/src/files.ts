@@ -193,7 +193,7 @@ export function checkOwnDir(path: string, euid: number = process.geteuid?.() ?? 
 }
 
 /** The name of a temporary file replaceOwnFile makes for `name`. */
-function tempName(name: string): string {
+export function tempName(name: string): string {
   return `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
 }
 
@@ -205,7 +205,7 @@ export function isReplaceTemp(name: string, entry: string): boolean {
 }
 
 /** Flushes a directory's entries to disk, where the platform allows it. */
-function syncDirectory(path: string): void {
+export function syncDirectory(path: string): void {
   try {
     const fd = openSync(path, O_RDONLY);
     try {
