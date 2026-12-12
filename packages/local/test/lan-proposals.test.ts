@@ -23,7 +23,7 @@ import { FakeDevice } from "./hub/fake-device.ts";
 // null and the command line says batolin confirm <id>. Against a LAN hub started in this process
 // and this device's local process linked to it.
 
-const NETWORK = "CCCCCCCCCCCCCCCCCCCCCC";
+const NETWORK = "LCwsLCwsLCwsLCwsLCwsLA";
 
 function tempDir(t: TestContext, prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));

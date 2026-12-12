@@ -20,7 +20,7 @@ import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { identity, inProcessWithStore, Sandbox } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 
-const NETWORK = "BBBBBBBBBBBBBBBBBBBBBB";
+const NETWORK = "EREREREREREREREREREREQ";
 
 async function until(f: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;

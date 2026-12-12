@@ -251,6 +251,8 @@ describe("cloud.json's pinned certificate", () => {
       [{ ...LAN_PIN, certificate: `${LAN_PIN.certificate}=` }, /base64url without padding/],
       [{ ...LAN_PIN, fingerprint: LAN_PIN.fingerprint.slice(1) }, /43 characters/],
       [{ ...LAN_PIN, network_id: "short" }, /22 characters/],
+      // The same 16 bytes as …CA, the last character's unused bits set: not its one spelling.
+      [{ ...LAN_PIN, network_id: "CCCCCCCCCCCCCCCCCCCCCC" }, /one spelling/],
       [{ ...LAN_PIN, epoch: 0 }, /from 1/],
       [{ ...LAN_PIN, epoch: 1.5 }, /from 1/],
       [{ ...LAN_PIN, mode: "cloud" }, /only for mode lan/],
@@ -415,8 +417,8 @@ describe("the cloud link", () => {
     };
     const rewrites: Partial<CloudFile>[] = [
       moved,
-      { ...moved, network_id: "CCCCCCCCCCCCCCCCCCCCCC" },
-      { ...moved, network_id: "CCCCCCCCCCCCCCCCCCCCCC", epoch: 2 },
+      { ...moved, network_id: "LCwsLCwsLCwsLCwsLCwsLA" },
+      { ...moved, network_id: "LCwsLCwsLCwsLCwsLCwsLA", epoch: 2 },
     ];
     for (const [i, over] of rewrites.entries()) {
       r.join(over);

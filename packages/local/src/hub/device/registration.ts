@@ -69,7 +69,11 @@ export interface RegistrationOptions {
    * (hub/lan/joining.ts) and poll the token endpoint with the device code they get; there is no
    * /oauth/device_authorization and no join key grant. A token given carries `tokenExtras`.
    */
-  lan?: { tokenExtras(device: string): Record<string, unknown> };
+  lan?: {
+    tokenExtras(device: string): Record<string, unknown>;
+    /** Whether the join this device code was given for was cleared (access_denied). */
+    voided(deviceCodeHash: string): boolean;
+  };
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -391,6 +395,9 @@ export class Registration {
       this.o.db
         .prepare("UPDATE device_authorizations SET last_poll = ? WHERE device_code_hash = ?")
         .run(now, hash);
+      if (this.o.lan?.voided(hash) === true) {
+        throw new GrantError(400, "access_denied", "the join was cleared (join.reject)");
+      }
       const proposal = row.proposal_id === null ? null : this.o.proposals.get(row.proposal_id);
       const state = row.proposal_id === null ? "pending" : proposal?.state;
       if (state === "pending") {

@@ -180,9 +180,13 @@ const LOOPBACK_ONLY = {
 describe("the hub's files", () => {
   // Fails if the files are not the owner's only, hub.json does not name the certificate written,
   // or does not say epoch 1; or reading them back gives anything else.
-  it("initialized once, read back", (t) => {
+  it("initialized once, read back", async (t) => {
     const dir = hubDir(t);
-    const hub = initHub(dir, { networkId: "n-AbCdEfGh", port: 7443, listen: LOOPBACK_ONLY });
+    const hub = initHub(dir, {
+      networkId: "IiIiIiIiIiIiIiIiIiIiIg",
+      port: 7443,
+      listen: LOOPBACK_ONLY,
+    });
     for (const f of ["hub.json", CERT_FILE, KEY_FILE]) {
       assert.equal(statSync(join(dir, f)).mode & 0o777, 0o600, f);
     }
@@ -192,18 +196,32 @@ describe("the hub's files", () => {
     assert.deepEqual(back?.file, hub.file);
     assert.ok(back?.der.equals(hub.der));
     assert.throws(
-      () => initHub(dir, { networkId: "x", port: 1, listen: LOOPBACK_ONLY }),
+      () => initHub(dir, { networkId: "MzMzMzMzMzMzMzMzMzMzMw", port: 1, listen: LOOPBACK_ONLY }),
       HubDataError,
     );
+    // A network id's one spelling only: here the last character's unused bits are set.
+    assert.throws(
+      () =>
+        initHub(hubDir(t), { networkId: "CCCCCCCCCCCCCCCCCCCCCC", port: 1, listen: LOOPBACK_ONLY }),
+      /not|one spelling/,
+    );
+    writeHubFile(dir, { ...hub.file, network_id: "CCCCCCCCCCCCCCCCCCCCCC" });
+    assert.throws(() => readHub(dir), /network_id "CCCCCCCCCCCCCCCCCCCCCC" is not a network id/);
+    // The hub does not start on it, and says why.
+    await assert.rejects(startLanHub(dir, { log: () => {} }), /is not a network id/);
     assert.equal(readHub(hubDir(t)), null, "not initialized");
   });
 
   // Fails if a certificate that is not the one hub.json names is taken (swapped on disk).
   it("a swapped certificate is refused", (t) => {
     const dir = hubDir(t);
-    initHub(dir, { networkId: "n1", port: 7443, listen: LOOPBACK_ONLY });
+    initHub(dir, { networkId: "RERERERERERERERERERERA", port: 7443, listen: LOOPBACK_ONLY });
     const other = hubDir(t);
-    const second = initHub(other, { networkId: "n2", port: 7443, listen: LOOPBACK_ONLY });
+    const second = initHub(other, {
+      networkId: "VVVVVVVVVVVVVVVVVVVVVQ",
+      port: 7443,
+      listen: LOOPBACK_ONLY,
+    });
     rmSync(join(dir, CERT_FILE));
     writeFileSync(join(dir, CERT_FILE), pemOf(second.der), { mode: 0o600 });
     assert.throws(() => readHub(dir), /not the certificate hub.json names/);
@@ -312,7 +330,7 @@ describe("the hub's accounts", () => {
 /** A started LAN hub on 127.0.0.1 with `device` recorded as its administrator's. */
 async function lanHub(t: TestContext, device: FakeDevice) {
   const dir = hubDir(t);
-  const hub = initHub(dir, { networkId: "n-test", port: 0, listen: LOOPBACK_ONLY });
+  const hub = initHub(dir, { networkId: "IiIiIiIiIiIiIiIiIiIiIg", port: 0, listen: LOOPBACK_ONLY });
   const stores = openLanStores(dir);
   initNetwork(stores.control, {
     admin: "julian",
@@ -360,7 +378,7 @@ function pinned(
 const BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 /** A renewal's aud on the hub lanHub() starts (5.11: its network, never an address). */
-const NETWORK_AUD = "lan:n-test";
+const NETWORK_AUD = "lan:IiIiIiIiIiIiIiIiIiIiIg";
 
 /** An access token for `device` from the hub (renewal, its certificate pinned). */
 async function tokenOf(
@@ -389,7 +407,11 @@ describe("the LAN hub's process", () => {
   it("hub.json's address 0.0.0.0 or ::: refused, nothing held", async (t) => {
     for (const address of ["0.0.0.0", "::", "010.0.0.1"]) {
       const dir = hubDir(t);
-      const hub = initHub(dir, { networkId: "n", port: 0, listen: LOOPBACK_ONLY });
+      const hub = initHub(dir, {
+        networkId: "IiIiIiIiIiIiIiIiIiIiIg",
+        port: 0,
+        listen: LOOPBACK_ONLY,
+      });
       writeHubFile(dir, { ...hub.file, listen: { ...LOOPBACK_ONLY, address, explicit: true } });
       await assert.rejects(startLanHub(dir, { log: () => {} }), /listen\.address/, address);
       assert.equal(existsSync(join(dir, "cloud.pid")), false, "the lock is released");
@@ -400,7 +422,7 @@ describe("the LAN hub's process", () => {
   // second start in the same directory must then succeed.
   it("a failure while it is put together: nothing held", async (t) => {
     const dir = hubDir(t);
-    initHub(dir, { networkId: "n", port: 0, listen: LOOPBACK_ONLY });
+    initHub(dir, { networkId: "IiIiIiIiIiIiIiIiIiIiIg", port: 0, listen: LOOPBACK_ONLY });
     startHooks.afterStores = () => {
       throw new Error("failed midway");
     };
@@ -451,7 +473,7 @@ describe("the LAN hub's process", () => {
   it("the health check answers a nonce on 127.0.0.1 only", async (t) => {
     const dir = hubDir(t);
     const listen = { ...LOOPBACK_ONLY, address: "::1", explicit: true };
-    const hub = initHub(dir, { networkId: "n", port: 0, listen });
+    const hub = initHub(dir, { networkId: "IiIiIiIiIiIiIiIiIiIiIg", port: 0, listen });
     let running: Awaited<ReturnType<typeof startLanHub>>;
     try {
       running = await startLanHub(dir, { log: () => {} });
