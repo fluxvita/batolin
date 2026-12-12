@@ -64,3 +64,9 @@ export async function inHostSession(
   }
   return false;
 }
+
+/**
+ * In place of inHostSession for a test run (tests may run inside a host session themselves).
+ * Set in-process only: nothing a command is given can set it.
+ */
+export const processTreeForTests: { inHostSession?: () => Promise<boolean> } = {};

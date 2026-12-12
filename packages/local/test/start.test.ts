@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -171,10 +172,14 @@ describe("batolin start: a session known only once connected", () => {
   // Fails if a session the local process recognises (its environment has no session variables,
   // and no local process ran before start started one) may take the disabled mark away: the
   // person's uninstall would be undone by a message. The mark must stay, start refused.
-  it("disabled: refused after connecting, the mark kept", async (t) => {
+  it("disabled: refused after connecting, the mark kept, the started process stopped", async (t) => {
     const sb = new Sandbox(t);
     writeFileSync(join(sb.home, "disabled"), "");
     const asked: string[] = [];
+    // Stands for the local process this start brought up: it must be stopped again.
+    const started = spawn("sleep", ["30"], { stdio: "ignore" });
+    t.after(() => started.kill("SIGKILL"));
+    const gone = new Promise((r) => started.once("exit", r));
     const ctx = {
       env: { BATOLIN_HOME: sb.home },
       stdin: Readable.from([]),
@@ -190,7 +195,7 @@ describe("batolin start: a session known only once connected", () => {
           caller: { kind: "unclaimed", line: "default" },
           request: async (op: string) => {
             asked.push(op);
-            return op === "local.status" ? { version: VERSION } : {};
+            return op === "local.status" ? { version: VERSION, pid: started.pid } : {};
           },
           close: () => {},
         };
@@ -201,6 +206,8 @@ describe("batolin start: a session known only once connected", () => {
       (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
     );
     assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
+    const stopped = await Promise.race([gone.then(() => true), until5s()]);
+    assert.equal(stopped, true, "the local process it started was stopped");
     assert.deepEqual(
       asked.filter((op) => op !== "local.status"),
       [],
@@ -208,6 +215,9 @@ describe("batolin start: a session known only once connected", () => {
     );
   });
 });
+
+/** False after five seconds. */
+const until5s = () => new Promise<boolean>((r) => setTimeout(() => r(false), 5000));
 
 describe("batolin start: a local process of another version", () => {
   /** A ctx whose connections answer local.status with the versions given, in turn. */

@@ -338,6 +338,9 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
   );
 }
 
+/** Run in tests between the checks and the write (a directory switched to a link meanwhile). */
+export const writeDirForTests: { beforeWrite?: (dir: string) => void } = {};
+
 /**
  * Writes one planned directory: a temporary file renamed over the settings file, after checking
  * the file is as it was read (the host may have written it meanwhile: nothing of that is
@@ -346,6 +349,7 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
  */
 function writeDir(plan: DirPlan, backup: string | null): void {
   const { out } = plan;
+  writeDirForTests.beforeWrite?.(out.config_dir);
   const w = plan.write as NonNullable<DirPlan["write"]>;
   const temp = join(out.config_dir, `.settings.json.batolin-${process.pid}.tmp`);
   try {
