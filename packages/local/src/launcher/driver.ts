@@ -179,6 +179,12 @@ const NODE_TIMERS: Timers = {
 };
 
 export interface LauncherOptions {
+  /**
+   * The data directory's disabled mark (4.13 uninstall): while it is there no instance is
+   * started, whatever its seat's run (a local process doctor started must not bring back what
+   * uninstall stopped). Checked at each launch; the plan is rechecked regularly.
+   */
+  disabled?: () => boolean;
   /** The local configuration (ConfigStore). */
   config: { view(): { config: Config | null }; configInvalid(): boolean };
   /** A declared seat on a line on the cloud not registered there yet (5.0): not started. */
@@ -781,6 +787,7 @@ export class Launcher implements AdapterListener {
       case "launch": {
         const d = declared.get(key);
         if (d === undefined || d.start === null) return;
+        if (this.o.disabled?.() === true) return;
         this.launch(d, a, now);
         return;
       }

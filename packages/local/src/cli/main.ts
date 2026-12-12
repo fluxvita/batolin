@@ -35,6 +35,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
+import { reply } from "./commands/reply.ts";
 import {
   rulesCheck,
   rulesExplain,
@@ -51,9 +52,10 @@ import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
+import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
-import { sessionHint } from "./session-env.ts";
+import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
 export { sessionHint };
 
@@ -100,6 +102,7 @@ export const COMMANDS: readonly Command[] = [
   send,
   start,
   status,
+  ui,
   uninstall,
   subAdd,
   subLs,
@@ -109,6 +112,7 @@ export const COMMANDS: readonly Command[] = [
   collaboratorLs,
   collaboratorRm,
   lineLeave,
+  reply,
 ];
 
 export interface Io {
@@ -117,6 +121,8 @@ export interface Io {
   stdout: Writable;
   stderr: Writable;
   signal?: AbortSignal;
+  /** In place of the process tree check (tests run inside whatever session runs them). */
+  inHostSession?: () => Promise<boolean>;
 }
 
 interface Globals {
@@ -212,6 +218,7 @@ export async function main(
     stderr: io.stderr,
     signal,
     json: globals.json,
+    inHostSession: io.inHostSession ?? processTreeForTests.inHostSession ?? (() => inHostSession()),
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);

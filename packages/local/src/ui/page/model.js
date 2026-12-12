@@ -1,0 +1,343 @@
+// batolin ui's page: what each view shows, from the local protocol's results and events (4.13
+// "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
+// tests run it in Node.
+
+/**
+ * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
+ * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
+ *   sessions: string }} AccountRow
+ * @typedef {{ line: string, source: string, rules: Record<string, unknown> | null,
+ *   defaulted: { path: string, written: boolean }[] }} RulesShown
+ * @typedef {{ setTimeout(fn: () => void, ms: number): unknown, clearTimeout(h: unknown): void,
+ *   setInterval(fn: () => void, ms: number): unknown,
+ *   clearInterval(h: unknown): void }} RefreshTimers
+ */
+
+/** The run log events after which a seat's queue is fetched again (queue.list). */
+export const QUEUE_EVENTS = new Set([
+  "accepted",
+  "handed",
+  "confirmed",
+  "unconfirmed",
+  "failed",
+  "expired",
+  // The events cannot account for every change (handed then marked unconfirmed, hold and
+  // queued back and forth, a turn ending): on these the queue is fetched again too (4.13).
+  "state",
+  "exited",
+  "files",
+]);
+
+/** How often a shown queue is fetched again regardless (ms, initial value). */
+export const QUEUE_REFRESH_MS = 30_000;
+
+/**
+ * Whether a log stream event means the shown queue should be fetched again: a `lost` (events
+ * may have been missed), or a record of QUEUE_EVENTS for the seat shown (or for no seat).
+ * @param {Record<string, unknown>} event a log.follow event: `{event: "log", record}`, or `lost`
+ * @param {string | null} seat the seat whose queue is shown
+ */
+export function queueStale(event, seat) {
+  if (event["event"] === "lost") return true;
+  if (event["event"] !== "log") return false;
+  const record = /** @type {Record<string, unknown> | undefined} */ (event["record"]);
+  if (record === undefined || typeof record["type"] !== "string") return false;
+  if (!QUEUE_EVENTS.has(record["type"])) return false;
+  return record["seat"] === undefined || seat === null || record["seat"] === seat;
+}
+
+/**
+ * The line list: line.list's rows, the current line marked, then changed by `line` events.
+ * @param {{ line: string, seats: number, sources: number, rules?: { state?: string } }[]} list
+ * @param {string | null} current local.status's current_line (null: never set, `default` used)
+ */
+export function lineRows(list, current) {
+  const shown = current ?? "default";
+  return list.map((l) => ({
+    line: l.line,
+    current: l.line === shown,
+    text: `${l.line}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}`,
+  }));
+}
+
+/**
+ * What a `line` run log event changes: the line list to fetch again, the current line to
+ * change. A current line not in the list is kept as it is (line use may name a line with
+ * nothing yet).
+ * @param {Record<string, unknown>} record
+ * @returns {{ refetch: boolean, current?: string }}
+ */
+export function lineChange(record) {
+  if (record["type"] !== "line" || typeof record["line"] !== "string") return { refetch: false };
+  if (record["action"] === "current") return { refetch: true, current: record["line"] };
+  return { refetch: true };
+}
+
+/**
+ * A line's state objects, kept by name from status.follow's events (4.14).
+ * @returns {{ objects: Map<string, Record<string, unknown>>, unconfirmed: Set<string> | null }}
+ */
+export function statusView() {
+  return { objects: new Map(), unconfirmed: null };
+}
+
+/**
+ * Applies one status.follow event: `state` sets an object by name, `gone` removes one. After
+ * `lost` the stream sends every current value again, then `synced`, without `gone`: a name not
+ * sent again by then is gone, so the names there at `lost` are unconfirmed until sent again,
+ * and those still unconfirmed at `synced` are removed. Returns whether anything changed.
+ * @param {ReturnType<typeof statusView>} view
+ * @param {Record<string, unknown>} event
+ */
+export function applyStatus(view, event) {
+  if (event["event"] === "state") {
+    const status = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
+    if (status === undefined || typeof status["seat"] !== "string") return false;
+    view.objects.set(status["seat"], status);
+    view.unconfirmed?.delete(status["seat"]);
+    return true;
+  }
+  if (event["event"] === "gone" && typeof event["seat"] === "string") {
+    view.unconfirmed?.delete(event["seat"]);
+    return view.objects.delete(event["seat"]);
+  }
+  if (event["event"] === "lost") {
+    view.unconfirmed = new Set(view.objects.keys());
+    return false;
+  }
+  if (event["event"] === "synced" && view.unconfirmed !== null) {
+    let changed = false;
+    for (const name of view.unconfirmed) changed = view.objects.delete(name) || changed;
+    view.unconfirmed = null;
+    return changed;
+  }
+  return false;
+}
+
+/**
+ * One seat's or source's row: the cells, by heading, as text.
+ * @param {Record<string, unknown>} o a state object (4.14)
+ * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
+ */
+export function seatRow(o) {
+  const name = String(o["seat"]);
+  const usage = /** @type {{ limit: string, left: number }[]} */ (o["usage"] ?? []);
+  const usageText = usage.map((u) => `${u.limit} ${u.left} left`).join(", ") || "-";
+  if (!("instance" in o)) {
+    return {
+      name,
+      kind: "source",
+      cells: [
+        ["state", String(o["state"])],
+        ["usage", usageText],
+      ],
+    };
+  }
+  const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
+  const mismatch = o["name_mismatch"];
+  return {
+    name,
+    kind: "seat",
+    cells: [
+      ["state", String(o["state"])],
+      ["host", text(o["host"])],
+      ["session", text(o["session_name"] ?? o["session_id"])],
+      ["account", text(o["account"])],
+      ["running", o["instance"] === null ? "no" : "yes"],
+      ["waiting for", text(o["waiting_for"])],
+      ["usage", usageText],
+      [
+        "queued",
+        `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
+      ],
+      ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
+      ["launcher", launcher?.code ?? "-"],
+    ],
+  };
+}
+
+/** @param {unknown} v */
+function text(v) {
+  return v === null || v === undefined ? "-" : String(v);
+}
+
+/**
+ * One run log record as a row.
+ * @param {Record<string, unknown>} r a run log event (4.12)
+ */
+export function logRow(r) {
+  const parts = [String(r["type"])];
+  for (const k of ["line", "seat", "subject", "action", "reason", "mode", "file"]) {
+    if (r[k] !== undefined && r[k] !== null) parts.push(`${k}=${String(r[k])}`);
+  }
+  const from = /** @type {{ kind?: string, name?: string } | undefined} */ (r["from"]);
+  if (from?.name !== undefined) parts.push(`from=${from.name}`);
+  return {
+    ts: String(r["ts"] ?? ""),
+    text: parts.join(" "),
+    messageId: typeof r["message_id"] === "string" ? r["message_id"] : null,
+  };
+}
+
+/**
+ * The log.follow (and log.query) parameters for the filters: only those given.
+ * @param {{ seat?: string, subject?: string }} f
+ */
+export function logParams(f) {
+  /** @type {Record<string, string>} */
+  const p = {};
+  if (f.seat !== undefined && f.seat !== "") p["seat"] = f.seat;
+  if (f.subject !== undefined && f.subject !== "") p["subject"] = f.subject;
+  return p;
+}
+
+/**
+ * A seat's queue as rows.
+ * @param {Queued[]} list queue.list's result
+ */
+export function queueRows(list) {
+  return list.map((q) => ({
+    messageId: typeof q.message["id"] === "string" ? q.message["id"] : null,
+    text: `${q.stage} (${q.mode}) ${String(q.message["id"] ?? "")}${q.message["subject"] === undefined ? "" : ` on ${String(q.message["subject"])}`}`,
+  }));
+}
+
+/**
+ * doctor's checks by level, in that order.
+ * @param {{ level: string, code: string, message: string }[]} checks
+ */
+export function doctorGroups(checks) {
+  /** @type {Record<"error" | "warning" | "info", { code: string, message: string }[]>} */
+  const groups = { error: [], warning: [], info: [] };
+  for (const c of checks) {
+    const level = c.level === "error" || c.level === "warning" ? c.level : "info";
+    groups[level].push({ code: c.code, message: c.message });
+  }
+  return groups;
+}
+
+/**
+ * account ls's rows by host, in the order they came.
+ * @param {AccountRow[]} rows
+ */
+export function accountGroups(rows) {
+  /** @type {Map<string, string[]>} */
+  const groups = new Map();
+  for (const a of rows) {
+    const list = groups.get(a.host) ?? [];
+    list.push(
+      `${a.config_dir || "-"}${a.default ? " (default)" : ""}: hook ${a.hook}, sessions ${a.sessions}`,
+    );
+    groups.set(a.host, list);
+  }
+  return groups;
+}
+
+/**
+ * rules.show's result for the page: the rules as JSON text with the keys filled in by default
+ * marked, and the keys left at their unwritten default listed.
+ * @param {RulesShown} r
+ */
+export function rulesView(r) {
+  const written = r.defaulted.filter((d) => d.written).map((d) => d.path);
+  const unwritten = r.defaulted.filter((d) => !d.written).map((d) => d.path);
+  return {
+    heading: `${r.line}: ${r.source}`,
+    json: r.rules === null ? "no usable rules" : markDefaults(r.rules, new Set(written)),
+    unwritten: unwritten.map((p) => `${p}: not written (its default)`),
+  };
+}
+
+/**
+ * `value` as indented JSON, with `  (default)` after each line holding a value at one of
+ * `paths` (JSON Pointers).
+ * @param {unknown} value
+ * @param {Set<string>} paths
+ */
+export function markDefaults(value, paths) {
+  /** @type {string[]} */
+  const lines = [];
+  /**
+   * @param {unknown} v
+   * @param {string} pointer
+   * @param {string} indent
+   * @param {string} prefix
+   * @param {string} suffix
+   */
+  const walk = (v, pointer, indent, prefix, suffix) => {
+    const mark = paths.has(pointer) ? "  (default)" : "";
+    if (v !== null && typeof v === "object") {
+      const entries = Array.isArray(v)
+        ? v.map((x, i) => /** @type {[string, unknown]} */ ([String(i), x]))
+        : Object.entries(v);
+      const [open, close] = Array.isArray(v) ? ["[", "]"] : ["{", "}"];
+      if (entries.length === 0) {
+        lines.push(`${indent}${prefix}${open}${close}${suffix}${mark}`);
+        return;
+      }
+      lines.push(`${indent}${prefix}${open}${mark}`);
+      entries.forEach(([k, x], i) => {
+        const key = Array.isArray(v) ? "" : `${JSON.stringify(k)}: `;
+        const esc = k.replaceAll("~", "~0").replaceAll("/", "~1");
+        walk(x, `${pointer}/${esc}`, `${indent}  `, key, i < entries.length - 1 ? "," : "");
+      });
+      lines.push(`${indent}${close}${suffix}`);
+      return;
+    }
+    lines.push(`${indent}${prefix}${JSON.stringify(v)}${suffix}${mark}`);
+  };
+  walk(value, "", "", "", "");
+  return lines.join("\n");
+}
+
+/**
+ * When a seat's queue is fetched: `soon()` (a run log event) fetches it once within `delayMs`,
+ * however many come meanwhile; and every `everyMs` regardless.
+ * @param {RefreshTimers} timers
+ * @param {() => void} load
+ * @param {{ delayMs?: number, everyMs?: number }} [o]
+ */
+export function refresher(timers, load, o = {}) {
+  /** @type {unknown} */
+  let pending = null;
+  const every = timers.setInterval(load, o.everyMs ?? QUEUE_REFRESH_MS);
+  return {
+    soon() {
+      if (pending !== null) return;
+      pending = timers.setTimeout(() => {
+        pending = null;
+        load();
+      }, o.delayMs ?? QUEUE_SOON_MS);
+    },
+    stop() {
+      if (pending !== null) timers.clearTimeout(pending);
+      pending = null;
+      timers.clearInterval(every);
+    },
+  };
+}
+
+/** The delay that gathers a burst of run log events into one fetch of the queue (ms). */
+export const QUEUE_SOON_MS = 300;
+
+/**
+ * Only the latest of overlapping requests counts: `begin(key)` gives a ticket, `current(ticket)`
+ * says whether it is still the latest and its key (line and seat) still the one shown.
+ */
+export function latestOnly() {
+  let n = 0;
+  /** @type {string} */
+  let key = "";
+  return {
+    /** @param {string} k */
+    begin(k) {
+      n++;
+      key = k;
+      return { n, k };
+    },
+    /** @param {{ n: number, k: string }} ticket @param {string} shown */
+    current(ticket, shown) {
+      return ticket.n === n && ticket.k === key && ticket.k === shown;
+    },
+  };
+}

@@ -71,7 +71,36 @@ export interface RunEvent {
   action?: string;
   /** `degraded` instance_not_stopped: the instance not stopped (4.14 local.stop). */
   instance?: string;
+  /** `setup` events (4.13 "接入命令"): who, from the connection's identification (4.2). */
+  caller?: SetupCaller;
+  /** `setup` events: the command (or local.stop, written by the local process itself). */
+  command?: string;
+  /** `setup` events: the files changed, or about to be. */
+  files?: string[];
+  /** `setup` events: the accounts taken in or out. */
+  accounts?: SetupAccount[];
+  /** `setup` events: reported before the change (intended) or after it failed (failed). */
+  outcome?: "intended" | "failed";
+  /** `setup` events with outcome failed: the command line's own words. */
+  message?: string;
+  /** In log.query and log.follow only: an event too large for a frame, given as its stub. */
+  truncated?: true;
 }
+
+/** Who made a setup change (4.14 setup): the operator, a seat, or an unclaimed session. */
+export type SetupCaller =
+  | "operator"
+  | { seat: string; line: string }
+  | { session_id: string | null };
+
+/** An account a setup change took in or out (4.14 setup.record). */
+export interface SetupAccount {
+  host: string;
+  config_dir: string;
+  action: "add" | "remove";
+}
+
+const SETUP_FIELDS = ["caller", "command", "files", "accounts", "outcome", "message"] as const;
 
 export interface StoreOptions {
   /** The clock (tests). */
@@ -154,8 +183,8 @@ export class Store {
          ON CONFLICT (line, source, subject, dedup_key) DO UPDATE SET message_id = excluded.message_id, ts = excluded.ts`,
       ),
       insertEvent: db.prepare(
-        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action, instance)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO events (ts, type, line, seat, subject, message_id, from_json, mode, limited_by, reason, file, device, action, instance, setup_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       history: db.prepare(
         `SELECT * FROM messages WHERE line = ? AND subject = ? AND (ts, id) < (?, ?)
@@ -577,6 +606,7 @@ export class Store {
       e.device ?? null,
       e.action ?? null,
       e.instance ?? null,
+      setupJson(e),
     );
     if (this.inTransaction) this.pendingEvents.push(e);
     else this.notify(e);
@@ -602,7 +632,17 @@ function toEvent(r: Record<string, unknown>): RunEvent {
   }
   if (r["from_json"] !== null)
     e.from = JSON.parse(r["from_json"] as string) as StoredMessage["from"];
+  if (r["setup_json"] !== null && r["setup_json"] !== undefined) {
+    Object.assign(e, JSON.parse(r["setup_json"] as string) as Partial<RunEvent>);
+  }
   return e;
+}
+
+/** A setup event's own fields as one JSON object, or null for any other event. */
+function setupJson(e: RunEvent): string | null {
+  const o: Record<string, unknown> = {};
+  for (const k of SETUP_FIELDS) if (e[k] !== undefined) o[k] = e[k];
+  return Object.keys(o).length === 0 ? null : JSON.stringify(o);
 }
 
 type Row = Record<string, string | number | null>;

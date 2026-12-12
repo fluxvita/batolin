@@ -375,6 +375,12 @@ const CLOUD_LINES_PARTIES = `
   ALTER TABLE cloud_cache_owner ADD COLUMN user TEXT;
 `;
 
+// The run log's setup events (4.13 "接入命令", 4.14 setup.record): who changed what, kept as
+// one JSON object (caller, command, files, accounts, outcome, message).
+const EVENTS_SETUP = `
+  ALTER TABLE events ADD COLUMN setup_json TEXT;
+`;
+
 // The run log's instance (4.14 degraded instance_not_stopped: which instance local.stop with
 // instances could not stop).
 const EVENTS_INSTANCE = `
@@ -652,6 +658,7 @@ export const MIGRATIONS: readonly string[] = [
   EVENTS_INSTANCE,
   INSTANCE_CLAIMED_NAME,
   CLOUD_LINES_PARTIES,
+  EVENTS_SETUP,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

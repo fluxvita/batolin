@@ -1186,3 +1186,23 @@ test("explain with parties: as rulesFor judges the name", () => {
   assert.match(full, /may publish to: seat\.\*, t\.a\.>/);
   assert.doesNotMatch(full, /matched seats\[\] entries/);
 });
+
+// Fails if system is taken as a seat or source name written out anywhere in the rules, the
+// problem does not say it is reserved, or a prefix or pattern that could match system is
+// refused (it only matches no real seat).
+test("the reserved name system (4.3): refused written out; a prefix that would match it is fine", () => {
+  for (const doc of [
+    { version: 1, names: ["system"] },
+    { version: 1, sources: { system: { publish: ["t.a.b.>"] } } },
+    { version: 1, seats: [{ match: ["system"] }] },
+    { version: 1, subscriptions: [{ seat: "system", subject: "t.a" }] },
+    { version: 1, star: { hub: "system" }, seats: [{ match: ["system"] }] },
+  ]) {
+    const errors = rejected(doc);
+    assert.ok(
+      errors.some((p) => /reserved/.test(p.message)),
+      `${JSON.stringify(doc)}: ${JSON.stringify(errors)}`,
+    );
+  }
+  rules({ version: 1, names: [{ prefix: "s" }], seats: [{ match: [{ prefix: "sys" }] }] });
+});

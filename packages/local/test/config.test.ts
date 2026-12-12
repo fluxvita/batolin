@@ -476,3 +476,12 @@ test("host-dependent check: scan entries take only account variables", () => {
     ["/adapters/claude-code/scan/1/HOME"],
   );
 });
+
+// Fails if a seat may be declared by the reserved name system, or the problem does not say so.
+test("the reserved name system (4.3): a declared seat named system is refused", () => {
+  const errors = rejected({ version: 1, seats: [{ ...SEAT, name: "system" }] });
+  assert.ok(
+    errors.some((p) => /reserved/.test(p.message)),
+    JSON.stringify(errors),
+  );
+});

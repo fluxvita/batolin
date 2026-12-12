@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -22,7 +23,7 @@ import {
   startCommand,
 } from "../src/cli/commands/start.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { LocalUnavailable } from "../src/client.ts";
+import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
@@ -109,6 +110,7 @@ describe("batolin start", () => {
       selected: true,
       scan: "unchanged",
       hook: "added",
+      skill: "added",
     });
     const work = byDir.get(join(s.home, ".claude-accounts", "work")) as Record<string, unknown>;
     assert.deepEqual([work["found_by"], work["selected"], work["hook"]], ["home", false, null]);
@@ -144,21 +146,79 @@ describe("batolin start", () => {
     assert.deepEqual(config.adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: s.elsewhere }]);
   });
 
-  // Fails if, not in a terminal and without --yes, it is not a usage error, or a session may
-  // run it, or it does not take the disabled mark away.
-  it("refused: no terminal without --yes, a session; the disabled mark taken away", async (t) => {
+  // Fails if, not in a terminal and without --yes, it is not a usage error; a session may run
+  // it without --yes, or while batolin is disabled (the mark must stay: a message could
+  // otherwise undo the person's uninstall); or an operator's does not take the mark away.
+  it("--yes; a session not while disabled; the disabled mark taken away", async (t) => {
     const s = await serve(t);
     assert.equal((await cli(["start"], s.env)).code, EXIT.usage);
-    const session = await cli(["start", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
-    assert.equal(session.code, EXIT.error);
-    assert.match(session.stderr, /for operators, not sessions .*CLAUDE_CODE_SESSION_ID/);
+    const bySession = await cli(["start"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
+    assert.equal(bySession.code, EXIT.usage, "a session: --yes, also in a terminal");
+    const reg = await cli(["seat", "register", "dev", "--json"], s.env);
+    const seat = { ...s.env, BATOLIN_CREDENTIAL: JSON.parse(reg.stdout).credential as string };
     writeFileSync(join(s.sb.home, "disabled"), "");
+    // With the local process running, the connection decides who the caller is.
+    const refused = await cli(["start", "--yes"], seat);
+    assert.equal(refused.code, EXIT.error, refused.stderr);
+    assert.match(refused.stderr, /not_allowed: batolin was disabled on purpose/);
+    assert.equal(existsSync(join(s.sb.home, "disabled")), true, "the mark stays");
     const r = await cli(["start", "--yes", "--line", "proj"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     assert.equal(existsSync(join(s.sb.home, "disabled")), false);
     assert.match(r.stdout, /batolin was disabled: enabled again/);
   });
 });
+
+describe("batolin start: a session known only once connected", () => {
+  // Fails if a session the local process recognises (its environment has no session variables,
+  // and no local process ran before start started one) may take the disabled mark away: the
+  // person's uninstall would be undone by a message. The mark must stay, start refused.
+  it("disabled: refused after connecting, the mark kept, the started process stopped", async (t) => {
+    const sb = new Sandbox(t);
+    writeFileSync(join(sb.home, "disabled"), "");
+    const asked: string[] = [];
+    // Stands for the local process this start brought up: it must be stopped again.
+    const started = spawn("sleep", ["30"], { stdio: "ignore" });
+    t.after(() => started.kill("SIGKILL"));
+    const gone = new Promise((r) => started.once("exit", r));
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      json: false,
+      emit: () => {},
+      signal: new AbortController().signal,
+      connect: async (o: { autospawn?: boolean } = {}) => {
+        // None running before: the first look finds nothing, so the environment decides.
+        if (o.autospawn === false) throw new LocalUnavailable("not running");
+        return {
+          caller: { kind: "unclaimed", line: "default" },
+          request: async (op: string) => {
+            asked.push(op);
+            return op === "local.status" ? { version: VERSION, pid: started.pid } : {};
+          },
+          close: () => {},
+        };
+      },
+    } as unknown as CommandContext;
+    await assert.rejects(
+      startCommand().run(ctx, { values: { yes: true }, positionals: [] }) as Promise<unknown>,
+      (e: unknown) => e instanceof RequestError && e.code === "not_allowed",
+    );
+    assert.equal(existsSync(join(sb.home, "disabled")), true, "the mark stays");
+    const stopped = await Promise.race([gone.then(() => true), until5s()]);
+    assert.equal(stopped, true, "the local process it started was stopped");
+    assert.deepEqual(
+      asked.filter((op) => op !== "local.status"),
+      [],
+      "nothing asked of it",
+    );
+  });
+});
+
+/** False after five seconds. */
+const until5s = () => new Promise<boolean>((r) => setTimeout(() => r(false), 5000));
 
 describe("batolin start: a local process of another version", () => {
   /** A ctx whose connections answer local.status with the versions given, in turn. */
@@ -208,7 +268,13 @@ describe("batolin start: a local process of another version", () => {
     const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
     assert.equal(r.replaced, true);
     assert.ok(Date.now() - started < 5_000, "not waited out");
-    assert.deepEqual(race.asked.slice(0, 3), ["local.status", "writeEntry", "local.stop"]);
+    // The entry's change recorded before it is made (4.13 "接入命令").
+    assert.deepEqual(race.asked.slice(0, 4), [
+      "local.status",
+      "setup.record",
+      "writeEntry",
+      "local.stop",
+    ]);
     const unsafe = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
     await localProcess(
@@ -248,7 +314,7 @@ describe("batolin start: a local process of another version", () => {
     const said: string[] = [];
     const r = await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 1000 }, (s) => said.push(s));
     assert.equal(r.replaced, true);
-    assert.deepEqual(ok.asked, ["local.status", "local.stop", "local.status"]);
+    assert.deepEqual(ok.asked, ["local.status", "setup.record", "local.stop", "local.status"]);
     assert.deepEqual(readHookEntry(ok.sb.home), {
       node: realpathSync(process.execPath),
       main: realpathSync(CLI_ENTRY),
@@ -309,7 +375,9 @@ describe("batolin start: the accounts listed", () => {
     const ok = await cli(["start", "--yes", "--account", "~/plain", "--line", "p"], s.env);
     assert.match(
       ok.stdout,
-      new RegExp(`${plain}: taken in; hook \\w+ \\(does not look like an account directory\\)`),
+      new RegExp(
+        `${plain}: taken in; hook \\w+; skill \\w+ \\(does not look like an account directory\\)`,
+      ),
     );
   });
 });

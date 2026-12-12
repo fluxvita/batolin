@@ -1,0 +1,152 @@
+// What the setup commands (4.13 "接入命令": start, account add/rm, hook install/uninstall, line
+// use) share when a session's agent runs them: who the caller is, the directories a session may
+// not take in, and the setup record each change is reported in before it is made (4.14
+// setup.record).
+//
+// A session: the connection's caller is not an operator; with no local process, this command's
+// environment has a host session's variables (4.2, a guardrail like the local process's own).
+// For a session the record is required: a change that could not be reported is not made, and
+// the command stops with exit 1 saying what was changed already. For an operator it is kept
+// when the local process is there and takes it, and nothing waits on it.
+
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { type Client, LocalUnavailable, RequestError } from "../client.ts";
+import { workTreeOf } from "../work-tree.ts";
+import type { CommandContext } from "./command.ts";
+import { sessionVarsInEnv } from "./session-env.ts";
+
+/** An account taken in or out (4.14 setup.record's accounts). */
+export interface SetupAccount {
+  host: string;
+  config_dir: string;
+  action: "add" | "remove";
+}
+
+/** Whether `dir` looks like a Claude Code account directory: projects/ or .claude.json in it. */
+export function looksLikeAccount(dir: string): boolean {
+  try {
+    if (statSync(join(dir, "projects")).isDirectory()) return true;
+  } catch {
+    // Not there.
+  }
+  return existsSync(join(dir, ".claude.json"));
+}
+
+/**
+ * For a session taking in or installing into `dir` (4.13 "接入命令"): not_allowed when it does
+ * not look like an account directory, or is in a git working tree (a prompt in a message
+ * could otherwise have settings and a skill written into a project and committed with it).
+ */
+export function refuseSessionDir(dir: string, what: string): void {
+  const tree = workTreeOf(dir);
+  if (tree !== null) {
+    throw new RequestError({
+      code: "not_allowed",
+      message: `${what}: ${dir} is in a version-controlled working tree (${tree}); a session does not write there: run it in a terminal not started from a session if you mean it`,
+    });
+  }
+  if (!looksLikeAccount(dir)) {
+    throw new RequestError({
+      code: "not_allowed",
+      message: `${what}: ${dir} does not look like a Claude Code account directory (no projects/ or .claude.json); a session does not write there: run it in a terminal not started from a session if you mean it`,
+    });
+  }
+}
+
+/**
+ * Whether the connection's caller is a session; with no connection, whether this command runs
+ * in one: its environment's session variables, or else its process tree (4.2), so a session
+ * that cleared its variables is one all the same.
+ */
+export async function isSession(ctx: CommandContext, client: Client | null): Promise<boolean> {
+  if (client !== null && client.caller.kind !== "operator") return true;
+  // An operator by the connection may still be a session that cleared its variables, in one
+  // the adapter does not list (the local process recognises only those, and recorded pids):
+  // its process tree says so (4.2).
+  if (client === null && sessionVarsInEnv(ctx.env).length > 0) return true;
+  return (await ctx.inHostSession?.()) ?? false;
+}
+
+/**
+ * The connection of a setup command that does not otherwise start the local process (hook
+ * install, hook uninstall): an operator's is the running one or none; a session's starts it,
+ * since its changes must be recorded (4.13), and nothing is done when it cannot be reached.
+ */
+export async function setupConnection(
+  ctx: CommandContext,
+): Promise<{ client: Client | null; session: boolean }> {
+  try {
+    const client = await ctx.connect({ autospawn: false });
+    return { client, session: await isSession(ctx, client) };
+  } catch (e) {
+    if (!(e instanceof LocalUnavailable)) throw e;
+  }
+  if (!(await isSession(ctx, null))) return { client: null, session: false };
+  // Unreachable (exit 4) when it cannot be started: nothing changed.
+  const client = await ctx.connect();
+  return { client, session: await isSession(ctx, client) };
+}
+
+/** A change a session could not report first: not made (4.13). */
+export class NotRecorded extends RequestError {}
+
+/** The setup records of one command run: each change reported before it is made. */
+export class SetupRecorder {
+  /** What was changed already, for the message when a later change cannot be reported. */
+  readonly done: string[] = [];
+
+  private readonly ctx: CommandContext;
+  private readonly client: Client | null;
+  private readonly session: boolean;
+  readonly command: string;
+
+  constructor(ctx: CommandContext, client: Client | null, session: boolean, command: string) {
+    this.ctx = ctx;
+    this.client = client;
+    this.session = session;
+    this.command = command;
+  }
+
+  /**
+   * Reports a change about to be made to `files` (and `accounts`). A session's that cannot be
+   * reported throws NotRecorded: the change must not be made. An operator's is best effort.
+   */
+  async before(files: string[], accounts: SetupAccount[] = []): Promise<void> {
+    try {
+      if (this.client === null) throw new Error("the local process is not running");
+      await this.client.request(
+        "setup.record",
+        { command: this.command, files, ...(accounts.length > 0 ? { accounts } : {}) },
+        { signal: this.ctx.signal },
+      );
+    } catch (e) {
+      if (!this.session) return;
+      const done =
+        this.done.length === 0 ? "nothing was changed" : `changed already: ${this.done.join("; ")}`;
+      throw new NotRecorded({
+        code: "internal",
+        message: `not changed, it could not be recorded first (${(e as Error).message}): ${files.join(", ") || this.command}; ${done}`,
+      });
+    }
+  }
+
+  /** Reports that a change reported before failed (best effort; nothing is undone). */
+  async failed(files: string[], message: string): Promise<void> {
+    if (this.client === null) return;
+    try {
+      await this.client.request(
+        "setup.record",
+        { command: this.command, files, outcome: "failed", message },
+        { signal: this.ctx.signal },
+      );
+    } catch {
+      // Not recorded: what was written stays written (4.14).
+    }
+  }
+
+  /** Notes a change made, for the message of a later one that cannot be reported. */
+  changed(what: string): void {
+    this.done.push(what);
+  }
+}

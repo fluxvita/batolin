@@ -308,6 +308,16 @@ async function call(conn: RawConn, op: string, params: Record<string, unknown> =
 }
 
 describe("registering seats (4.14 seat.register)", () => {
+  // Fails if a seat may be registered by the reserved name system (4.3).
+  it("system is not a seat's name", async (t) => {
+    const { sb } = await serve(t);
+    const { conn } = await hello(sb);
+    t.after(() => conn.close());
+    const r = await call(conn, "seat.register", { name: "system" });
+    assert.equal((r["error"] as { code: string } | undefined)?.code, "bad_request");
+    assert.match(JSON.stringify(r), /reserved/);
+  });
+
   // Fails if the operator gets no credential, or the credential does not identify the seat.
   it("the operator registers a seat; its credential identifies it", async (t) => {
     const { sb } = await serve(t);
@@ -920,7 +930,7 @@ describe("the current line (4.13, 4.14 line.use)", () => {
 
   // Fails if line.use does not set where an operator's hello without a line goes (kept in the
   // store, so across a restart), an operator naming a line is not on it, an unclaimed session
-  // without a line is not still on default, or line.use takes a bad name or a session caller.
+  // without a line is not still on default, line.use takes a bad name, or refuses a session.
   it("an operator without a line is on it; an unclaimed session stays on default", async (t) => {
     // 400: another user's process (cannot be checked); 300: inside a host session here.
     const { sb, local } = await serve(t, {
@@ -941,7 +951,8 @@ describe("the current line (4.13, 4.14 line.use)", () => {
     const status = (await ask(sb, {}, "local.status"))["result"] as Record<string, unknown>;
     assert.equal(status["current_line"], "proj");
     assert.equal(errorCode(await ask(sb, {}, "line.use", { line: "Bad Name" })), "bad_request");
-    assert.equal(errorCode(await ask(sb, { pid: 400 }, "line.use", { line: "x" })), "not_allowed");
-    assert.equal(local.store?.currentLine(), "proj");
+    // A setup command (4.13 "接入命令"): a session may set it too.
+    assert.equal((await ask(sb, { pid: 400 }, "line.use", { line: "x" }))["ok"], true);
+    assert.equal(local.store?.currentLine(), "x");
   });
 });

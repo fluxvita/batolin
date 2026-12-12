@@ -5,6 +5,7 @@
 
 import { table } from "../../render.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { isSession, SetupRecorder } from "../setup-run.ts";
 
 interface LineSummary {
   line: string;
@@ -88,6 +89,9 @@ export const lineUse: Command = {
     if (positionals.length !== 1) throw new UsageError("takes one line");
     const line = positionals[0] as string;
     const client = await ctx.connect();
+    // A setup command (4.13 "接入命令"): sessions too, the change recorded before it is made
+    // (no file: the current line is the local process's own state).
+    await new SetupRecorder(ctx, client, await isSession(ctx, client), "line use").before([]);
     const r = await client.request("line.use", { line }, { signal: ctx.signal });
     ctx.emit(r, () => `the current line is ${line} now: commands without a line act on it`);
     return EXIT.ok;

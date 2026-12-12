@@ -7,6 +7,6 @@
 | `process/decisions/` | 决定记录：为什么这样设计。`0001-initial-design.md` 是 §9；`0002-implementation-baseline.md` 是实现的起点与工具链 |
 | `process/open-questions.md` | §10–§12：以后再说的、待定的、还没有依据的 |
 | `process/walkthroughs/` | 推演：拿具体场景把规格走一遍。`initial.md` 是 §13 |
-| `research/` | 公开的技术调研和实测。`claude-code-probes.md` 是在 Claude Code 上的实测记录；`host-wake-capabilities.md` 是各宿主能怎样从外部唤醒会话的调研；`prior-art-protocols.md` 是可借鉴的协议与系统（Agent 间协议、消息系统、期望状态、设备身份、变更通知） |
+| `research/` | 公开的技术调研和实测。`claude-code-probes.md` 是在 Claude Code 上的实测记录；`host-wake-capabilities.md` 是各宿主能怎样从外部唤醒会话的调研；`prior-art-protocols.md` 是可借鉴的协议与系统（Agent 间协议、消息系统、期望状态、设备身份、变更通知）；`acp.md` 是 Agent Client Protocol 和各宿主对它的支持；`dsh.md` 是 dsh 0.2.2-rc.5 各个入口的读码记录 |
 
 规格目前是讨论稿，只有中文版。先读 `spec/spec.md` 的 §1 和 `process/v1-scope.md`。

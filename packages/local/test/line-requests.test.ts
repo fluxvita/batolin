@@ -165,8 +165,9 @@ describe("line.init", () => {
       "says where its rules are",
     );
     assert.equal(code(await op.request("line.init", { line: "Bad Name" })), "bad_request");
+    // start's step 3 from a session (4.13 "接入命令"): a seat or a session may write a default.
     const bot = await w.seat("bot");
-    assert.equal(code(await bot.request("line.init", { line: "qa" })), "not_allowed");
+    assert.equal(ok(await bot.request("line.init", { line: "qa" }))["created"], true);
   });
 });
 
@@ -311,8 +312,9 @@ describe("after review", () => {
     );
   });
 
-  // Fails if an unclaimed session may run line.init, or a source may read rules.show.
-  it("line.init is not an unclaimed session's; rules.show not a source's", async (t) => {
+  // Fails if a source or an adapter may run line.init (sessions may: 4.13 "接入命令"), or a
+  // source may read rules.show.
+  it("line.init is not a source's or an adapter's; rules.show not a source's", async (t) => {
     const w = await world(t);
     const handlers = new Map(
       lineRequestHandlers({
@@ -328,7 +330,12 @@ describe("after review", () => {
         caller,
         request: { id: "1", op, frame: { line: "default" } },
       });
-    assert.throws(call("line.init", { kind: "unclaimed", line: "default" }), /for operators/);
+    for (const caller of [
+      { kind: "source", line: "default", name: "gh" },
+      { kind: "adapter", host: "claude-code" },
+    ]) {
+      assert.throws(call("line.init", caller), /for seats, sessions and operators/);
+    }
     assert.throws(
       call("rules.show", { kind: "source", line: "default", name: "gh" }),
       /cannot read rules/,

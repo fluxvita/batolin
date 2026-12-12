@@ -10,7 +10,7 @@
 // the seat (4.14 "未确认"), and the launcher is told.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isName, isReservedName, RESERVED_REASON } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import type { Config } from "../protocol/config.ts";
@@ -467,6 +467,16 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * The session name the host lists for a seat's live instance (4.14 `session_name`, operators
+   * only), from the latest session list; null when none is known.
+   */
+  sessionName(line: string, seat: string): string | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    return this.listed.get(instance.host)?.find((x) => listedAs(instance, x))?.name ?? null;
+  }
+
+  /**
    * The session name of a seat's live instance when it does not match the seat (4.14
    * `name_mismatch`, 4.2), from the latest session list; null when it matches, or none is known.
    */
@@ -664,6 +674,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
+    // 4.3: never a seat by the name system (batolin's own notices are from system).
+    if (isReservedName(seat)) throw new ProtocolError("not_allowed", RESERVED_REASON);
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);

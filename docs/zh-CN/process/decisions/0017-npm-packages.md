@@ -8,7 +8,7 @@
   - `@fluxvita/batolin`：命令行、本机进程、自带的适配器，`bin` 是 `batolin`。用户装这一个，也只有它的接口是承诺的。
   - `@fluxvita/batolin-protocol`：纯协议模块，带类型声明。`@fluxvita/batolin` 依赖它；第三方的适配器、客户端也可以只依赖它。
 - **仓库里的包名一并改成 `@fluxvita/*`**（`@fluxvita/batolin`、`@fluxvita/batolin-protocol`、`@fluxvita/batolin-cloud`），所有 import 跟着换。这是一次机械替换，单独一个提交。不用 npm 的别名依赖：那样源码里的名字和装出来的名字对不上。
-- **云端首次公开不发包**：它现在还不能用。`@fluxvita/batolin-cloud` 保持 `private`，以后再定是发包还是出容器镜像。
+- **云端首次公开不发包**：它现在还不能用。`@fluxvita/batolin-cloud` 保持 `private`，以后再定是发包还是出容器镜像。局域网中枢不在此列，它编进 `@fluxvita/batolin` 发布，见 0028。
 - **用户的安装方式**：`npm install --global @fluxvita/batolin`。从 checkout 安装（0015）仍然是贡献者的做法。
 - **版本由 Changesets 管**；发布从 `release/0.<minor>` 分支出；正式版由 release 工作流经 npm 的 trusted publishing 自动发布；预发布（rc）由维护者在本机发。这些都照 saveslot，细节在下面。
 
