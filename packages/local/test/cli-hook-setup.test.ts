@@ -152,6 +152,7 @@ describe("batolin hook install", () => {
         result: "added",
         message: "created with batolin's hooks",
         backup: null,
+        skill: "added",
       },
     ]);
     assert.deepEqual(JSON.parse(readFileSync(s.file, "utf8")), { hooks: s.wanted });
@@ -339,7 +340,15 @@ describe("batolin hook install", () => {
     const records = s.local.store?.events().filter((e) => e.type === "setup") ?? [];
     assert.deepEqual(
       records.map((e) => [e.caller, e.command, e.files, e.outcome]),
-      [[{ seat: "dev", line: "default" }, "hook install", [s.file], "intended"]],
+      [
+        [{ seat: "dev", line: "default" }, "hook install", [s.file], "intended"],
+        [
+          { seat: "dev", line: "default" },
+          "hook install",
+          [join(s.dir, "skills", "batolin", "SKILL.md")],
+          "intended",
+        ],
+      ],
     );
   });
 

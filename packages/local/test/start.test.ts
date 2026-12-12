@@ -109,6 +109,7 @@ describe("batolin start", () => {
       selected: true,
       scan: "unchanged",
       hook: "added",
+      skill: "added",
     });
     const work = byDir.get(join(s.home, ".claude-accounts", "work")) as Record<string, unknown>;
     assert.deepEqual([work["found_by"], work["selected"], work["hook"]], ["home", false, null]);
@@ -364,7 +365,9 @@ describe("batolin start: the accounts listed", () => {
     const ok = await cli(["start", "--yes", "--account", "~/plain", "--line", "p"], s.env);
     assert.match(
       ok.stdout,
-      new RegExp(`${plain}: taken in; hook \\w+ \\(does not look like an account directory\\)`),
+      new RegExp(
+        `${plain}: taken in; hook \\w+; skill \\w+ \\(does not look like an account directory\\)`,
+      ),
     );
   });
 });

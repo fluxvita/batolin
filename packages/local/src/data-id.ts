@@ -12,6 +12,14 @@ import { createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
 export const DATA_ID_FILE = "id";
 const DATA_ID_RE = /^[0-9a-f]{16}$/;
 
+/** The data directory's identifier if it has one; never made here (removing, checking). */
+export function existingDataDirId(home: string): string | null {
+  const text = readOwnFile(join(home, DATA_ID_FILE));
+  if (text === null) return null;
+  const id = text.trim();
+  return DATA_ID_RE.test(id) ? id : null;
+}
+
 /** The data directory's identifier, made (once, whoever comes first) when there is none. */
 export function dataDirId(home: string): string {
   const path = join(home, DATA_ID_FILE);

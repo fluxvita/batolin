@@ -29,6 +29,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
+import { HOST } from "../../adapters/claude-code/declaration.ts";
 import {
   entryHookSettings,
   type HookOwner,
@@ -37,12 +38,15 @@ import {
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
+import { dataDirId, existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
+import { applySkill, planSkillInstall, planSkillRemove, type SkillPlan } from "../skill.ts";
 
 /** Whose hooks these commands work on: this command's data directory. */
 export function hookOwner(ctx: CommandContext): HookOwner {
@@ -90,6 +94,11 @@ interface DirResult {
   message: string;
   /** The copy of the file as it was, or null (nothing written, or no file before). */
   backup: string | null;
+  /**
+   * batolin's skill in this directory (4.13): install added, updated, unchanged, occupied,
+   * skipped or failed; uninstall removed, unchanged, kept or failed.
+   */
+  skill: string;
 }
 
 /** One directory's plan: its result so far, and what to write when it is to be written. */
@@ -97,6 +106,8 @@ interface DirPlan {
   out: DirResult;
   changes: string[];
   write: { original: string | null; mode: number; text: string } | null;
+  /** The skill's plan (4.13), carried out after the hooks. */
+  skill: SkillPlan<string> | null;
 }
 
 /**
@@ -268,8 +279,9 @@ function planDir(dir: string, mode: Mode, own: HookOwner): DirPlan {
     result: "failed",
     message: "",
     backup: null,
+    skill: mode === "install" ? "skipped" : "unchanged",
   };
-  const plan: DirPlan = { out, changes: [], write: null };
+  const plan: DirPlan = { out, changes: [], write: null, skill: null };
   const end = (result: DirResult["result"], message: string): DirPlan => {
     out.result = result;
     out.message = message;
@@ -412,6 +424,21 @@ function writeDir(plan: DirPlan, backup: string | null): void {
   }
 }
 
+/** The skill's line in a directory's text result, or null when there is nothing to say. */
+function skillLine(r: DirResult): string | null {
+  if (r.skill === "unchanged" || (r.skill === "skipped" && r.result === "skipped")) return null;
+  return `  batolin's skill: ${r.skill}`;
+}
+
+/** Whether `dir` is a directory (following links: an account directory may be one). */
+function isDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** `dir`'s real path, or `dir` itself when it has none (not there). */
 function realOrSame(dir: string): string {
   try {
@@ -505,11 +532,32 @@ async function runHooks(
   // Each directory by its real path: what is checked is what is written to (a link switched
   // meanwhile changes neither), and writeDir checks again just before it replaces the file.
   const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, own));
+  // batolin's skill in each directory there (4.13 "会话怎么知道 batolin"), by this data
+  // directory's identifier: made when installing, only read when taking out.
+  let dataId: string | null = null;
+  let idProblem: string | null = null;
+  try {
+    dataId = mode === "install" ? dataDirId(own.home) : existingDataDirId(own.home);
+  } catch (e) {
+    idProblem = (e as Error).message;
+  }
+  for (const p of plans) {
+    if (!isDirectory(p.out.config_dir)) continue;
+    if (idProblem !== null) {
+      p.out.skill = "failed";
+      continue;
+    }
+    p.skill =
+      mode === "install"
+        ? planSkillInstall(p.out.config_dir, HOST, VERSION, dataId as string)
+        : planSkillRemove(p.out.config_dir, HOST, dataId);
+    p.out.skill = p.skill.result;
+  }
 
   const out = (text: string) => {
     if (!ctx.json) ctx.stdout.write(`${text}\n`);
   };
-  const toWrite = plans.filter((p) => p.write !== null);
+  const toWrite = plans.filter((p) => p.write !== null || p.skill?.change != null);
   for (const p of plans) {
     const nothing =
       mode === "install"
@@ -525,6 +573,11 @@ async function runHooks(
           : "change";
     out(`${p.out.settings}: ${what}`);
     if (p.write !== null) for (const c of p.changes) out(`  ${c}`);
+    if (p.skill?.change != null) {
+      out(
+        `${p.skill.file}: ${mode === "install" ? "write batolin's skill" : "remove batolin's skill"}`,
+      );
+    }
   }
 
   if (toWrite.length > 0 && values["yes"] !== true) {
@@ -540,6 +593,10 @@ async function runHooks(
         p.write = null;
         p.out.result = "declined";
         p.out.message = "nothing written: you said no";
+        if (p.skill !== null) {
+          p.skill.change = null;
+          p.out.skill = mode === "install" ? "skipped" : "unchanged";
+        }
       }
     }
   }
@@ -553,6 +610,16 @@ async function runHooks(
     if (p.out.result === "failed") await recorder.failed([p.out.settings], p.out.message);
     else recorder.changed(p.out.settings);
   }
+  // The skills, each on its own after the hooks; recorded first like any change (4.13).
+  for (const p of plans) {
+    const skill = p.skill;
+    if (skill === null || skill.change === null || skill.file === null) continue;
+    await recorder.before([skill.file]);
+    applySkill(skill, p.out.config_dir);
+    p.out.skill = skill.result;
+    if (skill.result === "failed") await recorder.failed([skill.file], skill.message);
+    else recorder.changed(skill.file);
+  }
 
   const results = plans.map((p) => p.out);
   ctx.emit(results, () =>
@@ -561,11 +628,15 @@ async function runHooks(
         [
           `${r.settings}: ${r.result}: ${r.message}`,
           ...(r.backup === null ? [] : [`  the file as it was: ${r.backup}`]),
+          ...(skillLine(r) === null ? [] : [skillLine(r) as string]),
         ].join("\n"),
       )
       .join("\n"),
   );
-  return results.some((r) => r.result === "failed" || r.result === "skipped")
+  // A skill occupied or skipped is said and left for doctor; one that failed fails, as a hook.
+  return results.some(
+    (r) => r.result === "failed" || r.result === "skipped" || r.skill === "failed",
+  )
     ? EXIT.error
     : EXIT.ok;
 }

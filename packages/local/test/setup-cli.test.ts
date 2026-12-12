@@ -157,6 +157,12 @@ describe("a session's setup commands: injected directories (4.13)", () => {
           [{ host: "claude-code", config_dir: work, action: "add" }],
         ],
         [{ seat: "dev", line: "default" }, "account add", [join(work, "settings.json")], undefined],
+        [
+          { seat: "dev", line: "default" },
+          "account add",
+          [join(work, "skills", "batolin", "SKILL.md")],
+          undefined,
+        ],
       ],
     );
   });
@@ -256,11 +262,14 @@ describe("a session's setup commands: what is recorded (4.13)", () => {
       [
         ["account rm", "remove"],
         ["account rm", null],
+        ["account rm", null],
         ["line use", null],
+        ["hook install", null],
         ["hook install", null],
       ],
     );
-    const files = mine.at(-1)?.files ?? [];
+    assert.deepEqual(mine[2]?.files, [join(work, "skills", "batolin", "SKILL.md")], "the skill");
+    const files = mine.at(-2)?.files ?? [];
     assert.equal(files[0], join(dir, "settings.json"));
     assert.match(files[1] ?? "", /settings\.json\.batolin-backup-/);
     assert.ok(existsSync(files[1] ?? ""), "the copy named is the one kept");
