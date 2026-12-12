@@ -5,6 +5,7 @@
 // repository, and a hash of the path could be reversed from common user names.
 
 import { randomBytes } from "node:crypto";
+import { linkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createOwnFile, readOwnFile, UnsafeFileError } from "./files.ts";
 
@@ -27,8 +28,25 @@ export function dataDirId(home: string): string {
   };
   const found = read();
   if (found !== null) return found;
-  // O_EXCL: of two commands making it at once, one writes it and both use that one.
-  createOwnFile(path, `${randomBytes(8).toString("hex")}\n`);
+  // Written whole to a temporary file, then linked into place: never seen empty or half made,
+  // and of two commands making it at once, the first link wins and both use that one.
+  const temp = join(home, `.${DATA_ID_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    if (!createOwnFile(temp, `${randomBytes(8).toString("hex")}\n`)) {
+      throw new UnsafeFileError(`${temp} is there already`);
+    }
+    try {
+      linkSync(temp, path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  } finally {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Gone already.
+    }
+  }
   const made = read();
   if (made === null) throw new UnsafeFileError(`${path} could not be made`);
   return made;

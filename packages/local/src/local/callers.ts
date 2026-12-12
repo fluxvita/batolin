@@ -1125,6 +1125,14 @@ export class Callers {
     }
   }
 
+  /**
+   * The host session ID a connection was identified as (4.2: the process tree first, the
+   * session hint only without one), or null. setup events name an unclaimed caller by it.
+   */
+  sessionIdOf(conn: Conn): string | null {
+    return this.identities.get(conn)?.session?.sessionId ?? null;
+  }
+
   /** Connections of an unclaimed session that just registered get caller_changed. */
   private retireSession(session: RecordedSession): void {
     for (const [conn, identity] of this.identities) {

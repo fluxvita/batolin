@@ -83,6 +83,8 @@ export interface RunEvent {
   outcome?: "intended" | "failed";
   /** `setup` events with outcome failed: the command line's own words. */
   message?: string;
+  /** In log.query and log.follow only: an event too large for a frame, given as its stub. */
+  truncated?: true;
 }
 
 /** Who made a setup change (4.14 setup): the operator, a seat, or an unclaimed session. */
