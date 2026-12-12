@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { createCipheriv, createDecipheriv, scryptSync, verify } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createPrivateKey,
+  scryptSync,
+  verify,
+} from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -512,5 +518,53 @@ describe("the local process never reads the confirm key (4.14 cloud.control)", (
     assert.ok(seen.has(join(src, "files.ts")), "and followed them out of src/local/");
     assert.equal(seen.has(join(src, "confirm-key.ts")), false);
     assert.equal(seen.has(join(src, "cli", "passphrase.ts")), false);
+  });
+});
+
+describe("5.11's test vectors (docs/zh-CN/research/lan-hub-test-vectors.md)", () => {
+  const JWK = {
+    kty: "EC",
+    crv: "P-256",
+    x: "MABhM-DznPgP4GHR3hA7eiL-mSqqAiLrRjXW6IjHJ40",
+    y: "fOmpGIPk-PyPa-vsQo1_vSBVnssuKYzS3VSnx_I4iKk",
+    d: "JLaIP8TveBVjUU3ucWm7Ju6vXScuq1FU6aN41VaOpQU",
+  };
+  const NETWORK = "KVrsSNp9NlJ0DwjypEVtbA";
+  const HASH = Buffer.from(
+    "d7428c716520da5e302610d92b0773336e37123b069a24553cc023f76bb9e034",
+    "hex",
+  );
+  const NONCE = "gAnHLzdgRfoi2V__YDm4PS-OXmlVSw3lgr9NdSzaqfU";
+  const VECTORS = {
+    confirm: {
+      preimage:
+        "6261746f6c696e2d6c616e2d636f6e6669726d2d763100295aec48da7d3652740f08f2a4456d6cd7428c716520da5e302610d92b0773336e37123b069a24553cc023f76bb9e0348009c72f376045fa22d95fff6039b83d2f8e5e69554b0de582bf4d752cdaa9f5",
+      signature:
+        "33spN3nV86Lhkso37jszfc-rs32BjN-cIC8gnbgT7mDMpc_vxXNttZrQOk81CF_hWbobJPsWWjz8fmCLHRyBfQ",
+    },
+    reject: {
+      preimage:
+        "6261746f6c696e2d6c616e2d72656a6563742d763100295aec48da7d3652740f08f2a4456d6cd7428c716520da5e302610d92b0773336e37123b069a24553cc023f76bb9e0348009c72f376045fa22d95fff6039b83d2f8e5e69554b0de582bf4d752cdaa9f5",
+      signature:
+        "Mkm3nKrk_ud1IeSIgMA5_jbpUqlC0pS_zESyRTRdLXxrxncbtkUQkcjstkpc7I5VXETKBjVOvWTanOHkRkOpXQ",
+    },
+  } as const;
+
+  // Fails if the preimage is not the vectors' bytes, the vectors' signatures do not verify over
+  // it with their public key, or a signature made here does not.
+  it("the preimages byte for byte; their signatures, and ours, verify", () => {
+    const pub = {
+      key: publicKeyOf({ kty: "EC", crv: "P-256", x: JWK.x, y: JWK.y }),
+      dsaEncoding: "ieee-p1363" as const,
+    };
+    const key = createPrivateKey({ key: JWK, format: "jwk" });
+    for (const kind of ["confirm", "reject"] as const) {
+      const v = VECTORS[kind];
+      const pre = confirmationPreimage(kind, NETWORK, HASH, NONCE);
+      assert.equal(pre.toString("hex"), v.preimage, kind);
+      assert.equal(verify("sha256", pre, pub, Buffer.from(v.signature, "base64url")), true, kind);
+      const ours = signConfirmation(key, kind, NETWORK, HASH, NONCE);
+      assert.equal(verify("sha256", pre, pub, Buffer.from(ours, "base64url")), true, kind);
+    }
   });
 });
