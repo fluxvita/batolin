@@ -18,9 +18,9 @@ import {
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { CommandContext } from "./command.ts";
-import { confirmSummary } from "./confirm-page.ts";
+import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { askPassphrase } from "./passphrase.ts";
-import { visible } from "./picker.ts";
+import { type Terminal, typeLine, visible } from "./picker.ts";
 import { isSession } from "./setup-run.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
@@ -169,4 +169,107 @@ export async function decide(
       throw e;
     }
   }
+}
+
+/** What the person chooses for a proposal they may confirm here: confirm, reject, or leave it. */
+export type Choice = "confirm" | "reject" | "leave";
+
+/**
+ * 4.13 "局域网上交了就当场确认": after a command has submitted a proposal through cloud.propose,
+ * confirm it right here when it went to a LAN hub and this device's account is the one that may
+ * confirm it now (proposal.list says may_confirm for it: one listed only to be rejected, a
+ * staged hand-over's to its administrator, is not confirmed here): the content fetched and checked
+ * to be this proposal's and of `kind`, its page shown, then the person's choice (in a terminal) or
+ * a confirmation (out of one, with a passphrase file), signed with this device's confirm key.
+ * Otherwise only said: on a public deployment the page is the way (said already); another account
+ * confirms (who, and how); out of a terminal with no passphrase file, `batolin confirm <id>`. What
+ * was done.
+ */
+export async function confirmHere(
+  ctx: CommandContext,
+  o: {
+    /** The command, for its refusals ("batolin rules push"). */
+    command: string;
+    submitted: { proposal_id: string; confirm_url: string | null };
+    kind: string;
+    passphraseFile: string | undefined;
+    /** Asks the person (in a terminal); tests give their own. Null: not in a terminal. */
+    ask: ((question: string) => Promise<Choice>) | null;
+  },
+): Promise<"public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "failed"> {
+  if (o.submitted.confirm_url !== null) return "public";
+  const id = o.submitted.proposal_id;
+  const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
+  if (o.ask === null && o.passphraseFile === undefined) {
+    ctx.stderr.write(
+      `Not in a terminal and no --passphrase-file: submitted, not confirmed. Confirm it with: ${hint}\n`,
+    );
+    return "left";
+  }
+  const d = await lanDevice(ctx, o.command);
+  const listed = (await d.control("proposal.list")) as unknown as {
+    proposal_id?: unknown;
+    may_confirm?: unknown;
+  }[];
+  if (
+    !Array.isArray(listed) ||
+    !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
+  ) {
+    ctx.stderr.write(
+      `This account does not confirm it: the account that does confirms it on one of its devices with: ${hint}\n`,
+    );
+    return "not_ours";
+  }
+  // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
+  const content = await pendingContent(d.control, id, "confirm", o.kind);
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  let choice: Choice = "confirm";
+  if (o.ask !== null) {
+    try {
+      choice = await o.ask(
+        "Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending",
+      );
+    } catch {
+      // Interrupted while asked: left as it is.
+      choice = "leave";
+    }
+  }
+  if (choice === "leave") {
+    ctx.stderr.write(`Left pending: confirm it later with: ${hint}\n`);
+    return "leave";
+  }
+  const decided = await decide(ctx, d, {
+    id,
+    content,
+    kind: choice,
+    passphraseFile: o.passphraseFile,
+  });
+  if (decided === null) {
+    ctx.stderr.write(`Nothing sent: confirm it later with: ${hint}\n`);
+    return "left";
+  }
+  const state = String(decided["state"]);
+  return state === "confirmed" || state === "rejected" ? state : "failed";
+}
+
+/** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */
+export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
+  const term: Terminal = {
+    input: ctx.stdin as Terminal["input"],
+    output: ctx.stdout,
+    signal: ctx.signal,
+  };
+  const answer = await typeLine(term, `${question} [y/r/N] `);
+  if (typeof answer !== "string") return "leave";
+  if (/^y(es)?$/i.test(answer)) return "confirm";
+  if (/^r(eject)?$/i.test(answer)) return "reject";
+  return "leave";
+}
+
+/** Whether standard input and output are both a terminal. */
+export function inTerminal(ctx: CommandContext): boolean {
+  return (
+    (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+    (ctx.stdout as { isTTY?: boolean }).isTTY === true
+  );
 }

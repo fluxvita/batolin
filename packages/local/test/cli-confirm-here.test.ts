@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, verify } from "node:crypto";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import { deviceResetKeyCommand } from "../src/cli/commands/device-reset-key.ts";
+import { rulesPushCommand } from "../src/cli/commands/rules.ts";
+import { type Choice, confirmHere } from "../src/cli/confirming.ts";
+import type { Client } from "../src/client.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { createConfirmKey, publicKeyOf } from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { confirmationPreimage } from "../src/hub/lan/confirm-preimage.ts";
+import { canonicalize } from "../src/hub/proposals/jcs.ts";
+import { LAN_PIN, Sandbox } from "./helpers.ts";
+
+// 4.13 "局域网上交了就当场确认" (confirming.ts confirmHere), against a fake hub behind
+// cloud.control that checks signatures as the hub does.
+
+const NETWORK = Buffer.alloc(16, 0x5a).toString("base64url");
+const PASS = "correct horse battery staple";
+const ID = "Q".repeat(22);
+
+function tempDir(t: TestContext): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-here-")));
+  chmodSync(dir, 0o700);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** This device on a LAN hub; a fake hub listing `listed` and holding a proposal of `kind`. */
+function fake(
+  t: TestContext,
+  o: { listed?: Record<string, unknown>[]; kind?: string; contentId?: string } = {},
+) {
+  const sb = new Sandbox(t);
+  const key = deviceKey(sb.home);
+  const jwk = createConfirmKey(sb.home, PASS);
+  writeCloudFile(sb.home, {
+    origin: "https://127.0.0.1:7443",
+    device_id: key.thumbprint,
+    device_name: "box",
+    ...LAN_PIN,
+    network_id: NETWORK,
+  });
+  const content = {
+    v: 1,
+    proposal_id: o.contentId ?? ID,
+    kind: o.kind ?? "line.rules",
+    params: { line: "team" },
+    initiator: { user: "lan:julian", device: "D".repeat(43), device_name: "box" },
+    created: 1_800_000_000,
+    exp: 1_800_000_900,
+    origin: `lan:${NETWORK}`,
+  };
+  const ops: string[] = [];
+  let connected = 0;
+  let decided: string | null = null;
+  const client = {
+    caller: { kind: "operator" },
+    request: async (name: string, frame: Record<string, unknown>) => {
+      if (name === "rules.push" || name === "cloud.propose") {
+        return { proposal_id: ID, confirm_url: null };
+      }
+      if (name === "local.status") {
+        return {
+          cloud: {
+            state: "connected",
+            origin: "https://127.0.0.1:7443",
+            device_id: key.thumbprint,
+          },
+        };
+      }
+      if (name === "cloud.proposal") return { state: decided ?? "confirmed" };
+      const op = frame["operation"] as string;
+      const params = (frame["params"] ?? {}) as Record<string, unknown>;
+      ops.push(op);
+      if (op === "proposal.list") return o.listed ?? [{ proposal_id: ID, may_confirm: true }];
+      if (op === "proposal.show") return { proposal_id: ID, state: "pending", content };
+      if (op === "proposal.challenge") {
+        return { nonce: randomBytes(32).toString("base64url"), expires_in: 300 };
+      }
+      const kind = op === "proposal.reject" ? "reject" : "confirm";
+      const hash = createHash("sha256").update(canonicalize(content)).digest();
+      const ok = verify(
+        "sha256",
+        confirmationPreimage(kind, NETWORK, hash, params["nonce"] as string),
+        { key: publicKeyOf(jwk), dsaEncoding: "ieee-p1363" },
+        Buffer.from(params["signature"] as string, "base64url"),
+      );
+      assert.ok(ok, "signed as the hub checks");
+      decided = kind === "reject" ? "rejected" : "confirmed";
+      return { state: decided };
+    },
+    close: () => {},
+  } as unknown as Client;
+  const err: string[] = [];
+  const stderr = new PassThrough();
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const ctx = {
+    env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
+    stdin: Readable.from([]),
+    stdout: new PassThrough(),
+    stderr,
+    signal: new AbortController().signal,
+    json: true,
+    inHostSession: async () => false,
+    connect: async () => {
+      connected++;
+      return client;
+    },
+    emit: () => {},
+    readStdin: async () => "",
+  } as unknown as CommandContext;
+  const passFile = join(tempDir(t), "pass");
+  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  const here = (
+    h: { url?: string | null; file?: boolean; ask?: ((q: string) => Promise<Choice>) | null } = {},
+  ) =>
+    confirmHere(ctx, {
+      command: "batolin rules push",
+      submitted: { proposal_id: ID, confirm_url: h.url ?? null },
+      kind: "line.rules",
+      passphraseFile: h.file === false ? undefined : passFile,
+      ask: h.ask ?? null,
+    });
+  const push = (values: Record<string, unknown>) =>
+    rulesPushCommand({ sleep: async () => {} }).run(ctx, {
+      values: values as never,
+      positionals: ["team"],
+    });
+  const resetKey = (ask: () => Promise<Choice>) =>
+    deviceResetKeyCommand({ sleep: async () => {}, ask }).run(ctx, {
+      values: { "passphrase-file": passFile } as never,
+      positionals: [],
+    });
+  return {
+    here,
+    push,
+    resetKey,
+    passFile,
+    ops,
+    err: () => err.join(""),
+    connected: () => connected,
+  };
+}
+
+describe("confirmed right here on a LAN hub (4.13)", () => {
+  // Fails if a proposal this account may confirm is not confirmed here with the passphrase file,
+  // or not as the hub checks (its content's JCS hash, the network id, the nonce).
+  it("may_confirm: confirmed with the passphrase file", async (t) => {
+    const f = fake(t);
+    assert.equal(await f.here(), "confirmed");
+    assert.deepEqual(f.ops, [
+      "proposal.list",
+      "proposal.show",
+      "proposal.challenge",
+      "proposal.confirm",
+    ]);
+  });
+
+  // Fails if the person's choice in the terminal is not followed: reject signs a rejection,
+  // anything else (or an interruption) leaves it pending and signs nothing.
+  it("in a terminal: confirm, reject, or leave it", async (t) => {
+    const r = fake(t);
+    assert.equal(await r.here({ ask: async () => "reject" }), "rejected");
+    assert.equal(r.ops.at(-1), "proposal.reject");
+    const l = fake(t);
+    assert.equal(await l.here({ ask: async () => "leave" }), "leave");
+    assert.ok(!l.ops.includes("proposal.challenge"));
+    const i = fake(t);
+    assert.equal(
+      await i.here({
+        ask: async () => {
+          throw new Error("interrupted");
+        },
+      }),
+      "leave",
+    );
+    assert.ok(!i.ops.includes("proposal.challenge"));
+  });
+
+  // Fails if a proposal listed but not may_confirm (one only to reject, a staged hand-over's to
+  // its administrator), or not listed, is confirmed here.
+  it("not may_confirm, or not listed: said who confirms, nothing signed", async (t) => {
+    for (const listed of [
+      [{ proposal_id: ID, may_confirm: false }],
+      [{ proposal_id: ID }],
+      [{ proposal_id: "R".repeat(22), may_confirm: true }],
+      [],
+    ]) {
+      const f = fake(t, { listed });
+      assert.equal(await f.here(), "not_ours", JSON.stringify(listed));
+      assert.deepEqual(f.ops, ["proposal.list"]);
+      assert.match(f.err(), new RegExp(`batolin confirm ${ID}`));
+    }
+  });
+
+  // Fails if another proposal's content, or one of another kind, is signed.
+  it("another proposal's content, or another kind: nothing signed", async (t) => {
+    for (const o of [{ kind: "device.revoke" }, { contentId: "S".repeat(22) }]) {
+      const f = fake(t, o);
+      await assert.rejects(f.here(), /another proposal's content/);
+      assert.ok(!f.ops.includes("proposal.challenge"), JSON.stringify(o));
+    }
+  });
+
+  // Fails if a public deployment's proposal is acted on here (its page is the way), or one out of
+  // a terminal with no passphrase file goes further than saying how to confirm it.
+  it("a public deployment: nothing; no terminal, no file: only said", async (t) => {
+    const p = fake(t);
+    assert.equal(await p.here({ url: "https://c.example/confirm/x" }), "public");
+    assert.equal(p.connected(), 0);
+    const n = fake(t);
+    assert.equal(await n.here({ file: false }), "left");
+    assert.equal(n.connected(), 0);
+    assert.match(n.err(), new RegExp(`batolin confirm ${ID}`));
+  });
+});
+
+describe("rules push on a LAN hub (4.13)", () => {
+  // Fails if rules push does not confirm right here with --passphrase-file, or confirms without
+  // one out of a terminal instead of only saying how.
+  it("--passphrase-file: confirmed here; without it: only said", async (t) => {
+    const f = fake(t);
+    await f.push({ "passphrase-file": f.passFile });
+    assert.ok(f.ops.includes("proposal.confirm"), f.ops.join());
+    const n = fake(t);
+    await n.push({});
+    assert.deepEqual(n.ops, []);
+    assert.match(n.err(), new RegExp(`batolin confirm ${ID}`));
+  });
+});
+
+describe("device reset-key on a LAN hub (4.13)", () => {
+  // Fails if device reset-key does not take the revocation it submitted to the person right
+  // here (rejected here: nothing changed, the key kept).
+  it("the revocation decided here", async (t) => {
+    const f = fake(t, { kind: "device.revoke" });
+    await assert.rejects(
+      f.resetKey(async () => "reject"),
+      (e: { code?: string }) => e.code === "rejected",
+    );
+    assert.equal(f.ops.at(-1), "proposal.reject");
+  });
+});
