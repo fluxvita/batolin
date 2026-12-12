@@ -58,6 +58,7 @@ import {
 } from "./connections.ts";
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
+import { hubAcceptHandlers } from "./hub-accept.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
@@ -697,6 +698,19 @@ export class LocalProcess {
                   },
             ...(store === null ? {} : { lines: store.cloudLines }),
             connected: () => cloud?.status().state === "connected",
+          }),
+          // hub.accept (5.11): the target's half of a LAN hub's hand-over, on this process's own
+          // connection to the old hub; without a cloud link, not_found.
+          ...hubAcceptHandlers({
+            home: this.paths.home,
+            hub:
+              cloud === null
+                ? null
+                : {
+                    request: (op, params) => cloud.request(op, params),
+                    openStream: (op, params, handlers) => cloud.openStream(op, params, handlers),
+                  },
+            log: (line) => this.log.write(line),
           }),
           // setup.record (4.14): the run log's setup events, the caller from the connection.
           ...(store === null

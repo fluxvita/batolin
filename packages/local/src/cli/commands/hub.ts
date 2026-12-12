@@ -15,6 +15,7 @@ import {
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { readAcceptRecord } from "../../hub/lan/accept-record.ts";
 import { LAN_NAME } from "../../hub/lan/accounts.ts";
 import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/lan/addresses.ts";
 import type { AwakeState } from "../../hub/lan/awake.ts";
@@ -29,9 +30,11 @@ import {
   stopHub,
 } from "../../hub/lan/control.ts";
 import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
+import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { isSession } from "../setup-run.ts";
+import { decideOnHub } from "./confirm.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -334,18 +337,7 @@ async function firstStart(
         "this device has a confirm key already (it joined a LAN hub before): batolin device reset-key first",
     });
   }
-  if (values["same-user"] !== true && (await attachedToHost(ctx))) {
-    const consequence =
-      "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules (8.1). A separate operating system user for the hub is recommended.";
-    if (!interactive(ctx)) {
-      throw new UsageError(`${consequence} To go on anyway, give --same-user.`);
-    }
-    const answer = await readLine(ctx, `${consequence} Go on? [y/N] `);
-    if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
-      ctx.stderr.write("batolin: nothing changed\n");
-      return EXIT.ok;
-    }
-  }
+  if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
   const where = await chooseListen(ctx, values["listen"] as string | undefined);
   let admin = values["admin"] as string | undefined;
   if (admin === undefined) {
@@ -403,6 +395,30 @@ function removeConfirmKey(home: string): void {
 }
 
 /**
+ * The same-user consequence confirmed (5.11, hub start and hub accept alike): when this user's
+ * local process has a host account attached (or that cannot be told), said and confirmed in a
+ * terminal, else --same-user; a usage error without either off a terminal. False when the person
+ * said no ("nothing changed" said).
+ */
+async function sameUserConfirmed(
+  ctx: CommandContext,
+  values: Record<string, unknown>,
+): Promise<boolean> {
+  if (values["same-user"] === true || !(await attachedToHost(ctx))) return true;
+  const consequence =
+    "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules (8.1). A separate operating system user for the hub is recommended.";
+  if (!interactive(ctx)) {
+    throw new UsageError(`${consequence} To go on anyway, give --same-user.`);
+  }
+  const answer = await readLine(ctx, `${consequence} Go on? [y/N] `);
+  if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+    ctx.stderr.write("batolin: nothing changed\n");
+    return false;
+  }
+  return true;
+}
+
+/**
  * Whether this user's local process has a host account attached (4.13 "接入命令"), by its
  * configured accounts (local.status). The hub's data directory is under this user's. When the
  * running local process cannot be asked (not running, disabled, or anything else), it cannot be
@@ -434,4 +450,116 @@ function idleSleep(allow: boolean, live: AwakeState | null): string {
     case "unavailable":
       return `not held off: ${live.reason}`;
   }
+}
+
+export const hubAccept: Command = {
+  name: "hub accept",
+  summary: "take a LAN hub over: confirm its hand-over to this device, then run it here",
+  usage:
+    "batolin hub accept [--listen <address>[:<port>]] [--same-user] [--passphrase-file <path>] [--] [<proposal_id>]",
+  options: {
+    listen: { type: "string" },
+    "same-user": { type: "boolean" },
+    "passphrase-file": { type: "string" },
+  },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length > 1) throw new UsageError("takes at most one proposal id");
+    const given = positionals[0];
+    if (given !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(given)) {
+      throw new UsageError("a proposal id is 22 base64url characters");
+    }
+    const dir = await operatorHubDir(ctx, "hub accept");
+    const home = prepareHome(resolveHome(ctx.env)).path;
+    const cloud = readCloudFile(home);
+    if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
+      throw new RequestError({
+        code: "not_found",
+        message: "this device has not joined a LAN hub",
+      });
+    }
+    const me = cloud.file.device_id;
+    // The same consequence as hub start's (5.11): the hub's data will be this user's.
+    if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
+    // Where the new hub listens, found free now: before the hand-over is confirmed (the old hub
+    // then freezes), a port taken is said and nothing done. 7443 unless --listen says (5.11:
+    // the port goes into hub.moved; it is never changed for another).
+    const where = await chooseListen(ctx, values["listen"] as string | undefined);
+    if (where.listen.address === null || where.port === 0) {
+      throw new UsageError(
+        "the new hub needs an address other devices reach and a port (not 0): --listen <address>[:<port>]",
+      );
+    }
+    const busy = await listenProblemNow(where.listen.address, where.port);
+    if (busy !== null) throw new UsageError(`${busy}: give another with --listen`);
+    const client = await ctx.connect();
+    const control = async (op: string, params: Record<string, unknown> = {}) =>
+      (await client.request(
+        "cloud.control",
+        { operation: op, params },
+        { signal: ctx.signal },
+      )) as Record<string, unknown>;
+    // A hand-over under way here already (its answer lost, say): its proposal, without confirming
+    // again.
+    const under = readAcceptRecord(dir);
+    let id = given ?? under?.proposal_id;
+    if (under === null || (given !== undefined && given !== under.proposal_id)) {
+      id ??= await handoverToMe(control, me);
+      if (id === undefined) {
+        ctx.emit({ proposals: [] }, () => "no hand-over of the hub to this device to accept");
+        return EXIT.error;
+      }
+      const decided = await decideOnHub(ctx, {
+        home,
+        networkId: cloud.file.network_id,
+        control,
+        id,
+        kind: "confirm",
+        passphraseFile:
+          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
+        expect: (content) =>
+          content["kind"] !== "hub.handover"
+            ? "not a hand-over of the hub"
+            : (content["params"] as { device?: unknown } | undefined)?.device !== me
+              ? "a hand-over to another device than this one"
+              : null,
+      });
+      if (decided === null) return EXIT.ok;
+      if (decided["state"] !== "confirmed") {
+        ctx.emit(decided, () => `the hand-over is ${String(decided["state"])}: not taken over`);
+        return EXIT.error;
+      }
+    }
+    const r = (await client.request(
+      "hub.accept",
+      { proposal_id: id, listen: where.listen, port: where.port },
+      { signal: ctx.signal },
+    )) as { address: string; fingerprint: string; epoch: number; pid: number };
+    ctx.emit({ state: "accepted", ...r }, () =>
+      [
+        `this device is the hub now (pid ${r.pid}), at ${r.address}`,
+        `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
+        "the other devices follow it on their own (hub.moved)",
+      ].join("\n"),
+    );
+    return EXIT.ok;
+  },
+};
+
+/** The one pending hub.handover to this device, if there is exactly one; else undefined. */
+async function handoverToMe(
+  control: (op: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  me: string,
+): Promise<string | undefined> {
+  const listed = (await control("proposal.list")) as unknown as {
+    proposal_id: string;
+    kind: string;
+  }[];
+  const mine: string[] = [];
+  for (const p of Array.isArray(listed) ? listed : []) {
+    if (p.kind !== "hub.handover") continue;
+    const shown = await control("proposal.show", { proposal_id: p.proposal_id });
+    const params = (shown["content"] as { params?: { device?: unknown } } | undefined)?.params;
+    if (params?.device === me) mine.push(p.proposal_id);
+  }
+  return mine.length === 1 ? mine[0] : undefined;
 }

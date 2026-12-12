@@ -93,71 +93,16 @@ export const confirm: Command = {
       )) as Record<string, unknown>;
     const id = given ?? (await choose(ctx, client, control));
     if (id === null) return EXIT.ok;
-    const shown = await control("proposal.show", { proposal_id: id });
-    const content = shown["content"] as Record<string, unknown> | undefined;
-    if (typeof content !== "object" || content === null) {
-      throw new RequestError({ code: "internal", message: "the hub's proposal has no content" });
-    }
-    // The content signed must be the proposal asked for: another one's is refused, nothing sent.
-    if (content["proposal_id"] !== id) {
-      throw new RequestError({
-        code: "internal",
-        message: `the hub gave another proposal's content than ${id}'s: nothing sent`,
-      });
-    }
-    if (shown["state"] !== "pending") {
-      throw new RequestError({
-        code: "not_found",
-        message: `proposal ${id} is ${visible(String(shown["state"]))}: nothing to ${kind}`,
-      });
-    }
-    // Shown before the passphrase: what is typed for is what is on the screen.
-    ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
-    // Hashed here, from what is shown: never the hub's hash (5.11).
-    const hash = createHash("sha256").update(canonicalize(content)).digest();
-    // Said again right before the passphrase: a long page cannot push it off the screen.
-    ctx.stderr.write(`To ${kind}: ${confirmSummary(content)}\n`);
-    const passphrase = await askPassphrase(ctx, {
-      prompt: `Passphrase of this device's confirm key, to ${kind} it`,
-      file: typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
-      option: "--passphrase-file",
+    const decided = await decideOnHub(ctx, {
+      home,
+      networkId,
+      control,
+      id,
+      kind,
+      passphraseFile:
+        typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
     });
-    if (passphrase === null) {
-      ctx.stderr.write("batolin: nothing sent\n");
-      return EXIT.ok;
-    }
-    let key: KeyObject;
-    try {
-      key = unlockConfirmKey(readConfirmKey(home) ?? fail(), passphrase);
-    } catch (e) {
-      if (e instanceof ConfirmKeyError) {
-        throw new RequestError({ code: "bad_request", message: `${e.message}: nothing sent` });
-      }
-      throw e;
-    }
-    let decided: Record<string, unknown> | null = null;
-    for (let attempt = 0; decided === null; attempt++) {
-      const { nonce } = (await control("proposal.challenge", { proposal_id: id })) as {
-        nonce: string;
-      };
-      let signature: string;
-      try {
-        signature = signConfirmation(key, kind, networkId, hash, nonce);
-      } catch (e) {
-        if (!(e instanceof ConfirmKeyError)) throw e;
-        throw new RequestError({
-          code: "bad_request",
-          message: `cannot sign: ${e.message} (cloud.json's network_id, or the hub's nonce): nothing sent`,
-        });
-      }
-      try {
-        decided = await control(`proposal.${kind}`, { proposal_id: id, nonce, signature });
-      } catch (e) {
-        // The connection to the hub changed since the challenge: a new one, once.
-        if (attempt === 0 && e instanceof RequestError && e.code === "bad_request") continue;
-        throw e;
-      }
-    }
+    if (decided === null) return EXIT.ok;
     const state = String(decided["state"]);
     const reason = decided["reason"];
     ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
@@ -206,4 +151,95 @@ async function choose(
     });
   }
   return id;
+}
+
+/**
+ * Decides proposal `id` on the hub with this device's confirm key (5.11): fetched and shown,
+ * hashed here from what is shown, the passphrase asked, the challenge signed. `expect` may refuse
+ * the content before the passphrase is asked (what it says is the reason; nothing sent). The
+ * hub's answer; null when the person gave up at the passphrase.
+ */
+export async function decideOnHub(
+  ctx: CommandContext,
+  o: {
+    home: string;
+    networkId: string;
+    control: (op: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    id: string;
+    kind: ConfirmKind;
+    passphraseFile: string | undefined;
+    expect?: (content: Record<string, unknown>) => string | null;
+  },
+): Promise<Record<string, unknown> | null> {
+  const { home, networkId, control, id, kind } = o;
+  const shown = await control("proposal.show", { proposal_id: id });
+  const content = shown["content"] as Record<string, unknown> | undefined;
+  if (typeof content !== "object" || content === null) {
+    throw new RequestError({ code: "internal", message: "the hub's proposal has no content" });
+  }
+  // The content signed must be the proposal asked for: another one's is refused, nothing sent.
+  if (content["proposal_id"] !== id) {
+    throw new RequestError({
+      code: "internal",
+      message: `the hub gave another proposal's content than ${id}'s: nothing sent`,
+    });
+  }
+  const refused = o.expect?.(content) ?? null;
+  if (refused !== null) {
+    throw new RequestError({ code: "not_allowed", message: `${refused}: nothing sent` });
+  }
+  if (shown["state"] !== "pending") {
+    throw new RequestError({
+      code: "not_found",
+      message: `proposal ${id} is ${visible(String(shown["state"]))}: nothing to ${kind}`,
+    });
+  }
+  // Shown before the passphrase: what is typed for is what is on the screen.
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  // Hashed here, from what is shown: never the hub's hash (5.11).
+  const hash = createHash("sha256").update(canonicalize(content)).digest();
+  // Said again right before the passphrase: a long page cannot push it off the screen.
+  ctx.stderr.write(`To ${kind}: ${confirmSummary(content)}\n`);
+  const passphrase = await askPassphrase(ctx, {
+    prompt: `Passphrase of this device's confirm key, to ${kind} it`,
+    file: o.passphraseFile,
+    option: "--passphrase-file",
+  });
+  if (passphrase === null) {
+    ctx.stderr.write("batolin: nothing sent\n");
+    return null;
+  }
+  let key: KeyObject;
+  try {
+    key = unlockConfirmKey(readConfirmKey(home) ?? fail(), passphrase);
+  } catch (e) {
+    if (e instanceof ConfirmKeyError) {
+      throw new RequestError({ code: "bad_request", message: `${e.message}: nothing sent` });
+    }
+    throw e;
+  }
+  let decided: Record<string, unknown> | null = null;
+  for (let attempt = 0; decided === null; attempt++) {
+    const { nonce } = (await control("proposal.challenge", { proposal_id: id })) as {
+      nonce: string;
+    };
+    let signature: string;
+    try {
+      signature = signConfirmation(key, kind, networkId, hash, nonce);
+    } catch (e) {
+      if (!(e instanceof ConfirmKeyError)) throw e;
+      throw new RequestError({
+        code: "bad_request",
+        message: `cannot sign: ${e.message} (cloud.json's network_id, or the hub's nonce): nothing sent`,
+      });
+    }
+    try {
+      decided = await control(`proposal.${kind}`, { proposal_id: id, nonce, signature });
+    } catch (e) {
+      // The connection to the hub changed since the challenge: a new one, once.
+      if (attempt === 0 && e instanceof RequestError && e.code === "bad_request") continue;
+      throw e;
+    }
+  }
+  return decided;
 }

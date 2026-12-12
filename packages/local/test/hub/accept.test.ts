@@ -1,0 +1,456 @@
+// The target's half of a LAN hub's hand-over (5.11 "移交时交出状态", local/hub-accept.ts): the new
+// hub's directory, the transfer written into it, the commit and its hub.moved checked, then the
+// new hub at the new epoch (the administrator's identity moved to the target's account), started
+// only then, and this device pointed at it. And each failure on the way: what stays, what goes.
+// The old hub is the rig's, in this process; the target is maria's device `other`, its local
+// process's connection to the old hub stood in by a HubPort over the rig's channel.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { before, describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { EXIT } from "../../src/cli/command.ts";
+import { COMMANDS, main } from "../../src/cli/main.ts";
+import {
+  certificateFingerprint,
+  readCloudFile,
+  writeCloudFile,
+} from "../../src/cloud/cloud-file.ts";
+import type { StreamHandlers } from "../../src/cloud/streams.ts";
+import { HOME_ENV, prepareHome } from "../../src/home.ts";
+import { readAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { hubDir } from "../../src/hub/lan/control.ts";
+import { TRANSFER_MS } from "../../src/hub/lan/handover.ts";
+import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
+import { type MovedContent, signMoved } from "../../src/hub/lan/moved.ts";
+import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { acceptHandover, type HubPort, ownMoved } from "../../src/local/hub-accept.ts";
+import { type Channel, NETWORK, result, rig } from "./lan-rig.ts";
+
+const LISTEN = {
+  address: "127.0.0.1",
+  explicit: true,
+  interface: null,
+  network: null,
+  gateway: null,
+};
+/** A port free here now (the new hub's, never listened on in these tests: spawn is a stand-in). */
+let PORT = 0;
+before(async () => {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()));
+  PORT = (s.address() as AddressInfo).port;
+  await new Promise((r) => s.close(r));
+});
+
+function clock() {
+  let offset = 0;
+  return { now: () => Date.now() + offset, advance: (ms: number) => (offset += ms) };
+}
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+
+/** A data directory for the target, its cloud.json pinning the rig's hub. */
+function targetHome(t: TestContext, r: Rig): string {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-target-")));
+  chmodSync(top, 0o700);
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+  writeCloudFile(home, {
+    origin: r.origin,
+    device_id: r.members.other.device.id,
+    device_name: "other",
+    mode: "lan",
+    certificate: r.hub.der.toString("base64url"),
+    fingerprint: certificateFingerprint(r.hub.der),
+    network_id: NETWORK,
+    epoch: 1,
+  });
+  return home;
+}
+
+/** The hub's control channel as the local process's link gives it, over a rig channel. */
+function portOver(
+  ch: Channel,
+  hooks: { beforeCommit?: () => void; loseCommitReply?: boolean; breakAfter?: number } = {},
+): HubPort & { replies: Record<string, unknown>[] } {
+  const replies: Record<string, unknown>[] = [];
+  return {
+    replies,
+    request: async (op, params) => {
+      if (op === "hub.transfer.commit") hooks.beforeCommit?.();
+      const reply = await ch.ask(op, params);
+      replies.push(reply);
+      if (op === "hub.transfer.commit" && hooks.loseCommitReply === true) {
+        throw new ProtocolError("offline", "the connection went", { sent: true });
+      }
+      return reply;
+    },
+    openStream: async (op, params, handlers: StreamHandlers) => {
+      const reply = await ch.ask(op, params);
+      if (reply["ok"] !== true) {
+        const e = reply["error"] as { code: string; message: string };
+        throw new ProtocolError(e.code as never, e.message);
+      }
+      const id = reply["id"];
+      let seen = 0;
+      let given = 0;
+      const timer = setInterval(() => {
+        const mine = ch.unasked.filter((f) => f["stream"] === id);
+        for (; seen < mine.length; seen++) {
+          if (hooks.breakAfter !== undefined && given >= hooks.breakAfter) {
+            clearInterval(timer);
+            handlers.onEnd("offline");
+            return;
+          }
+          given++;
+          handlers.onEvent(mine[seen] as Record<string, unknown>);
+          if ((mine[seen] as Record<string, unknown>)["done"] === true) clearInterval(timer);
+        }
+      }, 5);
+      return { close: () => clearInterval(timer) };
+    },
+  };
+}
+
+/** A hand-over to maria's `other` confirmed by both accounts; its id and her channel. */
+async function moving(r: Rig) {
+  const admin = await r.connect(r.members.admin);
+  const maria = await r.connect(r.members.other);
+  const id = result(
+    await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
+  )["proposal_id"] as string;
+  assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+  assert.deepEqual(result(await r.decide(maria, r.members.other, id)), { state: "confirmed" });
+  return { id, maria };
+}
+
+describe("hub accept: the target's half (5.11)", () => {
+  // Fails if the new hub is not made from the transfer (every device, the network kept), is
+  // started before the old hub's hub.moved is checked, does not take the new epoch, does not
+  // move the administrator's identity to the target's account (maria's, not julian's), or this
+  // device is not pointed at it through 127.0.0.1 with its certificate and epoch.
+  it("transferred, committed, then started; maria administers; 127.0.0.1", async (t) => {
+    // ::1 stands in for the LAN address where there is one: its address then differs from the
+    // 127.0.0.1 this device reaches its own hub at.
+    const listen = (await bindable("::1", PORT)) ? { ...LISTEN, address: "::1" } : LISTEN;
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    const starts: string[] = [];
+    const out = await acceptHandover(
+      {
+        home,
+        hub: portOver(m.maria),
+        spawn: async () => {
+          // Started only once the hub.moved is checked and recorded.
+          starts.push(readAcceptRecord(dir)?.stage ?? "none");
+          return { ok: true, pid: 4242 };
+        },
+      },
+      m.id,
+      listen,
+      PORT,
+    );
+    assert.deepEqual(starts, ["committed"]);
+    const host = listen.address === "::1" ? "[::1]" : "127.0.0.1";
+    assert.deepEqual([out.address, out.epoch, out.pid], [`https://${host}:${PORT}`, 2, 4242]);
+    assert.equal(readAcceptRecord(dir)?.stage, "started");
+    const hub = readHub(dir);
+    assert.equal(hub?.file.epoch, 2);
+    assert.equal(hub?.file.network_id, NETWORK);
+    assert.equal(out.fingerprint, hub?.file.certificate.fingerprint);
+    const fresh = openLanStores(dir);
+    const old = r.reopen();
+    try {
+      const count = (db: typeof old) =>
+        (db.prepare("SELECT count(*) AS n FROM devices").get() as { n: number }).n;
+      assert.equal(count(fresh.control), count(old));
+      const admin = fresh.control
+        .prepare("SELECT value FROM meta WHERE key = 'lan_admin'")
+        .get() as {
+        value: string;
+      };
+      const maria = old
+        .prepare("SELECT user FROM devices WHERE id = ?")
+        .get(r.members.other.device.id) as { user: string };
+      assert.equal(admin.value, maria.user, "the administrator's identity goes to maria");
+    } finally {
+      fresh.relay.close();
+      fresh.control.close();
+    }
+    const cloud = readCloudFile(home);
+    assert.ok(cloud.kind === "present");
+    assert.deepEqual(
+      [cloud.file.origin, cloud.file.fingerprint, cloud.file.epoch],
+      [`https://127.0.0.1:${PORT}`, out.fingerprint, 2],
+    );
+  });
+
+  // Fails if a hub whose hand-over is not committed yet can be started (it would listen with no
+  // hub.moved for it).
+  it("not committed: the new hub does not start", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    // Broken after the first chunk: the transfer fails, what was made goes.
+    await assert.rejects(
+      acceptHandover({ home, hub: portOver(m.maria, { breakAfter: 1 }) }, m.id, LISTEN, PORT),
+      /ended before it was done/,
+    );
+    for (const f of ["hub.json", "handover.json", "control.db"]) {
+      assert.equal(existsSync(join(dir, f)), false, f);
+    }
+    // A hub left mid-way (initialized): refused.
+    prepareHome(dir, undefined, { socket: false });
+    const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: LISTEN });
+    writeRecord(dir, {
+      proposal_id: m.id,
+      stage: "initialized",
+      fingerprint: hub.file.certificate.fingerprint,
+    });
+    await assert.rejects(startLanHub(dir, { log: () => {} }), /not committed yet/);
+  });
+
+  // Fails if a commit refused because the old hub unfroze (transfer_failed) leaves the new hub's
+  // files behind: the network is the old hub's still.
+  it("transfer_failed: what was made goes", async (t) => {
+    const k = clock();
+    const r = await rig(t, { now: k.now, sweepMs: 3_600_000 });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    await assert.rejects(
+      acceptHandover(
+        { home, hub: portOver(m.maria, { beforeCommit: () => k.advance(TRANSFER_MS) }) },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
+      (e: unknown) => e instanceof ProtocolError && e.code === "transfer_failed",
+    );
+    for (const f of ["hub.json", "handover.json", "control.db", "key.pem"]) {
+      assert.equal(existsSync(join(hubDir(home), f)), false, f);
+    }
+  });
+
+  // Fails if a commit whose answer is lost leaves anything but `committing` (the transfer kept),
+  // or the hub.moved the old hub pushes (followMoved) is not taken as its answer: recorded,
+  // checked, then the next hub accept finishes with it, this device at 127.0.0.1.
+  it("the commit's answer lost: committing; the pushed hub.moved finishes it", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const dir = hubDir(home);
+    const port = portOver(m.maria, { loseCommitReply: true });
+    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /went/);
+    assert.equal(readAcceptRecord(dir)?.stage, "committing");
+    assert.ok(existsSync(join(dir, "control.db")), "the transfer kept");
+    const lost = result(port.replies.at(-1) as Record<string, unknown>)["moved"] as {
+      content: string;
+      signature: string;
+    };
+    const content = JSON.parse(Buffer.from(lost.content, "base64url").toString()) as MovedContent;
+    // Not ours (another fingerprint): not taken.
+    assert.equal(ownMoved(home, lost, { ...content, fingerprint: "x".repeat(43) }), null);
+    assert.equal(ownMoved(home, lost, content), `https://127.0.0.1:${PORT}`);
+    assert.equal(readAcceptRecord(dir)?.stage, "committed");
+    const out = await acceptHandover(
+      { home, hub: port, spawn: async () => ({ ok: true, pid: 7 }) },
+      m.id,
+      LISTEN,
+      PORT,
+    );
+    assert.equal(out.epoch, 2);
+    assert.equal(readAcceptRecord(dir)?.stage, "started");
+  });
+
+  // Fails if a machine that is a hub already, or one with another hand-over under way, takes
+  // this one; or a hand-over is begun with no address other devices reach, or port 0.
+  it("refused: a hub already, another hand-over, no address, port 0", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const port = portOver(m.maria);
+    await assert.rejects(
+      acceptHandover({ home, hub: port }, m.id, { ...LISTEN, address: null }, PORT),
+      /needs an address/,
+    );
+    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, 0), /not 0/);
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    initHub(dir, { networkId: NETWORK, port: 0, listen: LISTEN });
+    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /a hub already/);
+    writeRecord(dir, { proposal_id: "o".repeat(22), stage: "initialized", fingerprint: "f" });
+    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /under way/);
+  });
+});
+
+/** A handover.json as the target writes it (the fields a test needs). */
+function writeRecord(
+  dir: string,
+  o: { proposal_id: string; stage: string; fingerprint: string },
+): void {
+  writeFileSync(
+    join(dir, "handover.json"),
+    JSON.stringify({
+      v: 1,
+      ...o,
+      address: `https://127.0.0.1:${PORT}`,
+      port: PORT,
+      old_certificate: "x",
+      old_epoch: 1,
+    }),
+    { mode: 0o600 },
+  );
+}
+
+describe("the new hub's port, found taken in time", () => {
+  // Fails if a port taken is found only after the state is handed over (the new hub then cannot
+  // listen where hub.moved says): the back half stops before hub.transfer, leaves nothing, and the
+  // proposal's one transfer is still to be opened.
+  it("before the transfer: stopped, nothing left, the transfer still to open", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const taken = createServer();
+    await new Promise<void>((res) => taken.listen(PORT, "127.0.0.1", () => res()));
+    t.after(() => taken.close());
+    await assert.rejects(
+      acceptHandover({ home, hub: portOver(m.maria) }, m.id, LISTEN, PORT),
+      /cannot be listened on/,
+    );
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+    await new Promise<void>((res) => taken.close(() => res()));
+    const out = await acceptHandover(
+      { home, hub: portOver(m.maria), spawn: async () => ({ ok: true, pid: 9 }) },
+      m.id,
+      LISTEN,
+      PORT,
+    );
+    assert.equal(out.epoch, 2, "the transfer was still to be opened");
+  });
+
+  // Fails if hub accept on the command line confirms the hand-over (freezing the old hub) before
+  // finding the port taken: it says so first, a usage error, nothing confirmed or asked.
+  it("hub accept: a port taken is said before anything is confirmed", async (t) => {
+    const r = await rig(t);
+    const home = targetHome(t, r);
+    // ::1 stands in for a LAN address (127.0.0.1 alone is refused: no other device reaches it).
+    const taken = createServer();
+    const bound = await new Promise<boolean>((res) => {
+      taken.once("error", () => res(false));
+      taken.listen(PORT, "::1", () => res(true));
+    });
+    if (!bound) return t.skip("no ::1 here");
+    t.after(() => taken.close());
+    const err: string[] = [];
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const code = await main(
+      ["hub", "accept", "--same-user", "--listen", `[::1]:${PORT}`],
+      {
+        env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+        stdin: Readable.from([]),
+        stdout: new PassThrough(),
+        stderr,
+        inHostSession: async () => false,
+      },
+      COMMANDS,
+    );
+    assert.equal(code, EXIT.usage, err.join(""));
+    assert.match(err.join(""), /cannot be listened on/);
+  });
+});
+
+/** Whether `address`:`port` can be listened on here now. */
+async function bindable(address: string, port: number): Promise<boolean> {
+  const s = createServer();
+  const ok = await new Promise<boolean>((res) => {
+    s.once("error", () => res(false));
+    s.listen(port, address, () => res(true));
+  });
+  if (ok) await new Promise((res) => s.close(res));
+  return ok;
+}
+
+describe("a hub.moved not for this hand-over", () => {
+  // Fails if the commit's answer is taken when it is a hub.moved the old hub signed but for
+  // another new hub (another address here): the new hub is then not started, nothing followed.
+  it("signed by the old hub, but another address: refused", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    const port = portOver(m.maria);
+    const keyPem = readFileSync(join(r.dir, "key.pem"), "utf8");
+    const real = port.request;
+    port.request = async (op, params) => {
+      const reply = await real(op, params);
+      if (op !== "hub.transfer.commit" || reply["ok"] !== true) return reply;
+      const moved = result(reply)["moved"] as { content: string };
+      const c = JSON.parse(Buffer.from(moved.content, "base64url").toString()) as MovedContent;
+      return {
+        ...reply,
+        result: { moved: signMoved(keyPem, { ...c, address: "https://192.0.2.99:7443" }) },
+      };
+    };
+    let started = false;
+    await assert.rejects(
+      acceptHandover(
+        {
+          home,
+          hub: port,
+          spawn: async () => {
+            started = true;
+            return { ok: true, pid: 1 };
+          },
+        },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
+      /not for this new hub/,
+    );
+    assert.equal(started, false);
+    assert.notEqual(readAcceptRecord(hubDir(home))?.stage, "committed");
+  });
+});
+
+describe("hub accept and the same user (5.11)", () => {
+  // Fails if hub accept goes on, off a terminal and without --same-user, when it cannot tell that
+  // this user's local process has no host account attached (here: no local process to ask):
+  // a usage error naming --same-user, before anything is confirmed, nothing started.
+  it("without --same-user, off a terminal: a usage error, nothing done", async (t) => {
+    const r = await rig(t);
+    const home = targetHome(t, r);
+    const err: string[] = [];
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const code = await main(
+      ["hub", "accept", "--listen", `[::1]:${PORT}`],
+      {
+        env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+        stdin: Readable.from([]),
+        stdout: new PassThrough(),
+        stderr,
+        inHostSession: async () => false,
+      },
+      COMMANDS,
+    );
+    assert.equal(code, EXIT.usage, err.join(""));
+    assert.match(err.join(""), /--same-user/);
+    assert.equal(existsSync(join(home, "batolin.sock")), false, "no local process started");
+  });
+});

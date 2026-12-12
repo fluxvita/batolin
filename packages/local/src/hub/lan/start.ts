@@ -36,6 +36,7 @@ import {
 import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
+import { readAcceptRecord } from "./accept-record.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { keepAwake } from "./awake.ts";
@@ -148,6 +149,14 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const hub = readHub(checked.path);
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
+    }
+    // A hand-over to this machine not yet committed (5.11): nothing listens before the old hub's
+    // hub.moved exists.
+    const accepting = readAcceptRecord(checked.path);
+    if (accepting !== null && !["committed", "started"].includes(accepting.stage)) {
+      throw new LanHubStartError(
+        `a hand-over to this machine (${accepting.proposal_id}) is not committed yet: batolin hub accept goes on with it`,
+      );
     }
     // readHub checked it; checked again where it is listened on: never 0.0.0.0 or :: (5.11).
     const lanAddress = hub.file.listen.address;
