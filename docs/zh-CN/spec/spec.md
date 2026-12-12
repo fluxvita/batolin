@@ -1958,7 +1958,7 @@ sequenceDiagram
   - 局域网中枢不接受的种类，交来回 `not_allowed`：
     - `join_key.issue`：局域网没有入网密钥的兑换路径（`/oauth/token` 在局域网里只认设备码和配对码），签出来也用不了。
     - `invite.create`、`invite.revoke`、`invite.accept`：公网部署里，邀请链接只显示在确认页上，接受也在网页上；局域网没有网页，这两段都还没有规定。在规定之前不接受，免得确认之后生成一个谁也拿不到、或者拿到了也兑换不了的秘密。
-  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后目标设备所属的账号再确认一次）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。
+  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后目标设备所属的账号再确认一次）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
   - 通知（5.10）在局域网里加上这几种，推给这个账号的所有设备：
     - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
@@ -2065,7 +2065,7 @@ sequenceDiagram
 |---|---|---|
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。`index` 是中枢给的序号，在这条请求过期之前不变 |
 | `join.reject` | `index` | —：清掉这条请求，新设备那边轮询得到 `access_denied`。这条请求已经被认领时，对应的 `device.approve` 提案在同一个事务里以 `cancelled`（`reason` 为 `join_rejected`）作废 |
-| `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
+| `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」；中枢在提案内容里写上 `on_behalf`：认领人不是设备所属的账号时为 `true`，确认页据此显示「替 `lan:<名字>` 批准」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
 | `proposal.list` | — | 调用方这台设备的账号此刻能确认的、`pending` 的提案：`[{proposal_id, kind, created, expires_at}]`，`created`、`expires_at` 都是 Unix 毫秒的整数，同控制通道里别的时间（`server_time` 等）；签过名的提案内容里的时间照旧是 Unix 秒，`created` 由它乘 1000 得来 |
 | `proposal.show` | `proposal_id` | 提案对象：5.10「确认页」上显示的各项，以及提案内容本身（`content`）。调用方的账号不是能确认它的，也不是交它的那台设备，回 `not_found`。设备自己按 RFC 8785（JCS）算 `content` 的 SHA-256，用它去签，不用中枢给的哈希：显示的和签名的是同一份东西，被攻破的中枢换不掉 |
 | `proposal.challenge` | `proposal_id` | `{nonce, expires_in}`：32 字节随机数（base64url），和这份提案、这条连接绑定，5 分钟（初值）内只能用一次，确认和拒绝共用；同一份提案在同一条连接上再要一次，旧的作废 |
