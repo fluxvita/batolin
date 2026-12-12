@@ -17,7 +17,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { deviceJoinCommand, lanPendingText } from "../src/cli/commands/device-join.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { LanJoinError } from "../src/cloud/lan-join.ts";
 import {
   CONFIRM_KEY_FILE,
@@ -26,6 +26,7 @@ import {
   signConfirmation,
 } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
+import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
@@ -160,8 +161,8 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
   });
 
   // Fails if the command line takes what 4.13 makes a usage error: a LAN hub's options without
-  // --lan, no address, --pair or --rejoin (not in this version), --account malformed, or no
-  // --account out of a terminal.
+  // --lan, no address, --pair (not in this version), --rejoin with --account or --name (a rejoin
+  // keeps both), --account malformed, or no --account out of a terminal.
   it("usage errors (exit 2)", async (t) => {
     const j = joiner(t);
     for (const args of [
@@ -170,6 +171,7 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
       ["device", "join", "--lan", "--account", "lan:julian"],
       ["device", "join", "--lan", "127.0.0.1", "--pair", "x", "--account", "lan:julian"],
       ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--account", "lan:julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--name", "x"],
       ["device", "join", "--lan", "127.0.0.1", "--account", "julian"],
       ["device", "join", "--lan", "127.0.0.1", "--passphrase-file", j.passFile],
       ["device", "join", "--lan", "https://127.0.0.1", "--account", "lan:julian"],
@@ -397,5 +399,196 @@ describe("the pending text (4.13)", () => {
       expires_in: 300,
     });
     assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
+  });
+});
+
+describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
+  /** A device joined to the rig's hub through the command line, its local process running. */
+  async function joined(t: TestContext) {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const local = inProcessWithStore(t, j.sb, (store) => ({
+      ...localParts(j.sb.paths, store, () => {}),
+      snapshots: new ProcessSnapshots({
+        read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+      }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(j.sb.home));
+    const first = await cli([...joinArgs(r, j.passFile), "--timeout", "20"], j.env, (line) => {
+      const f = JSON.parse(line) as Record<string, unknown>;
+      if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+    });
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const state = readCloudFile(j.sb.home);
+    assert.ok(state.kind === "present");
+    return { r, admin, j, file: state.file };
+  }
+
+  /** The administrator marks device `id` for rejoining and confirms it. */
+  async function mark(r: Awaited<ReturnType<typeof rig>>, admin: Channel, id: string) {
+    const pid = result(await r.submit(admin, r.members.admin, "device.rejoin", { device: id }))[
+      "proposal_id"
+    ] as string;
+    assert.deepEqual(result(await r.decide(admin, r.members.admin, pid)), { state: "confirmed" });
+  }
+
+  const rejoinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string) => [
+    "device",
+    "join",
+    "--lan",
+    `127.0.0.1:${new URL(r.origin).port}`,
+    "--rejoin",
+    "--passphrase-file",
+    passFile,
+    "--timeout",
+    "20",
+    "--json",
+  ];
+
+  // Fails if a device marked for rejoining does not join again as itself: its id, name and
+  // network kept, the hub's certificate and epoch written in place of what it had (a hub.moved it
+  // could not follow left another pin and a higher epoch), no new device on the hub, connected.
+  it("marked: joins again as itself, the hub's pin and epoch written", async (t) => {
+    const { r, admin, j, file } = await joined(t);
+    const other = makeCertificate("an-old-hub");
+    writeCloudFile(j.sb.home, {
+      ...file,
+      certificate: other.der.toString("base64url"),
+      fingerprint: certificateFingerprint(other.der),
+      epoch: 7,
+    });
+    await mark(r, admin, file.device_id);
+    const devices = () =>
+      (r.reopen().prepare("SELECT count(*) AS n FROM devices").get() as { n: number }).n;
+    const before = devices();
+    const done = await cli(rejoinArgs(r, j.passFile), j.env, (line) => {
+      const f = JSON.parse(line) as Record<string, unknown>;
+      if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+    });
+    assert.equal(done.code, EXIT.ok, done.stderr + done.stdout);
+    const after = readCloudFile(j.sb.home);
+    assert.ok(after.kind === "present");
+    assert.deepEqual(
+      [after.file.device_id, after.file.device_name, after.file.network_id],
+      [file.device_id, file.device_name, file.network_id],
+    );
+    assert.deepEqual([after.file.fingerprint, after.file.epoch], [r.fingerprint, 1]);
+    assert.equal(devices(), before, "no new device");
+  });
+
+  // Fails if a rejoin interrupted once approved (Ctrl-C between the token and cloud.json)
+  // withdraws the device: it was valid on the hub and must stay so, cloud.json as it was.
+  it("interrupted once approved: not withdrawn, still valid, cloud.json as it was", async (t) => {
+    const { r, admin, j, file } = await joined(t);
+    await mark(r, admin, file.device_id);
+    const stop = new AbortController();
+    const command = deviceJoinCommand({ onApproved: () => stop.abort() });
+    const ctx = {
+      env: j.env,
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: stop.signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => {
+        throw new Error("not reached");
+      },
+      emit: (f: Record<string, unknown>) => {
+        if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+      },
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const e = await command
+      .run(ctx, {
+        values: { lan: true, rejoin: true, "passphrase-file": j.passFile } as never,
+        positionals: [`127.0.0.1:${new URL(r.origin).port}`],
+      })
+      .catch((x: Error) => x);
+    assert.ok(e instanceof Error, "refused");
+    assert.match(e.message, /cloud.json is as it was/);
+    const row = r
+      .reopen()
+      .prepare("SELECT revoked_at FROM devices WHERE id = ?")
+      .get(file.device_id) as {
+      revoked_at: string | null;
+    };
+    assert.equal(row.revoked_at, null, "still valid on the hub");
+    const after = readCloudFile(j.sb.home);
+    assert.deepEqual(after.kind === "present" ? after.file : null, file);
+  });
+
+  // Fails if a rejoin to a hub of another network goes on: refused before anything is shown or
+  // approved, cloud.json as it was.
+  it("another network: refused, cloud.json as it was", async (t) => {
+    const { r, admin, j, file } = await joined(t);
+    await mark(r, admin, file.device_id);
+    const elsewhere = { ...file, network_id: Buffer.alloc(16, 9).toString("base64url") };
+    writeCloudFile(j.sb.home, elsewhere);
+    const lines: string[] = [];
+    const done = await cli(rejoinArgs(r, j.passFile), j.env, (l) => lines.push(l));
+    assert.equal(done.code, EXIT.error);
+    assert.ok(!lines.some((l) => l.includes('"pending"')), "nothing to approve was shown");
+    assert.match(done.stdout + done.stderr, /another network than the one this device joined/);
+    const after = readCloudFile(j.sb.home);
+    assert.deepEqual(after.kind === "present" ? after.file : null, elsewhere);
+  });
+
+  // Fails if batolin device rejoin does not mark a device of the account by its name (submitted
+  // through cloud.propose, shown, confirmed with this device's confirm key), or, julian being the
+  // administrator, another account's device by its id, the page naming that account. (Anyone
+  // else marking another account's device is refused on the hub: hub/lan-rejoin.test.ts.)
+  it("batolin device rejoin: by name; the administrator, by id, for maria", async (t) => {
+    const { r, j } = await joined(t);
+    const marked = (id: string) =>
+      r.reopen().prepare("SELECT 1 FROM lan_rejoins WHERE device = ?").get(id) !== undefined;
+    const ok = await cli(
+      ["device", "rejoin", "spare", "--passphrase-file", j.passFile, "--json"],
+      j.env,
+    );
+    assert.equal(ok.code, EXIT.ok, ok.stderr + ok.stdout);
+    const said = JSON.parse(ok.stdout.trim().split("\n").at(-1) as string) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      [said["state"], said["device_name"], said["account"]],
+      ["marked", "spare", "lan:julian"],
+    );
+    assert.equal(marked(r.members.spare.device.id), true);
+    assert.match(ok.stderr, /mark device "spare" of lan:julian/);
+    const theirs = await cli(
+      ["device", "rejoin", "--id", r.members.other.device.id, "--passphrase-file", j.passFile],
+      j.env,
+    );
+    assert.equal(theirs.code, EXIT.ok, theirs.stderr);
+    assert.match(theirs.stderr, /mark device "other" of lan:maria/);
+    assert.equal(marked(r.members.other.device.id), true);
+  });
+
+  // Fails if a device that never joined a LAN hub, or has no confirm key, is taken to rejoin:
+  // nothing sent, nothing made.
+  it("nothing to rejoin: refused, nothing made", async (t) => {
+    const j = joiner(t);
+    const r = await cli(
+      ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--passphrase-file", j.passFile],
+      j.env,
+    );
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /nothing to rejoin/);
+    assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)));
+  });
+
+  // Fails if a joined device whose confirm key is gone is taken to rejoin (the hub checks the
+  // key it has for it; a new one is a new join): refused before anything is sent, none made.
+  it("its confirm key gone: refused, none made", async (t) => {
+    const { r, j } = await joined(t);
+    unlinkSync(join(j.sb.home, CONFIRM_KEY_FILE));
+    const done = await cli(rejoinArgs(r, j.passFile), j.env);
+    assert.equal(done.code, EXIT.error);
+    assert.match(done.stdout + done.stderr, /no confirm key: it joins anew/);
+    assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)));
   });
 });

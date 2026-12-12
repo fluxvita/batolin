@@ -470,6 +470,11 @@ function render(c: ProposalContent, userShown: UserShown): string {
       what = "<h2>Hand the LAN hub over</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Device</dt><dd><code>${shown(c.params.device)}</code></dd>`;
       break;
+    case "device.rejoin":
+      // A LAN hub's only (5.11), as hub.handover.
+      what = "<h2>Mark a device to join again</h2><p>A public deployment does not take this.</p>";
+      data = `<dt>Device</dt><dd><code>${shown(c.params.device)}</code></dd>`;
+      break;
   }
   return (
     `${what}<p>${by} ${when}</p>` +

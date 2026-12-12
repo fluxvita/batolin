@@ -639,13 +639,15 @@ flowchart LR
 | 让本机进程忘掉一份采用过的规则文件；line 还在时重新写出默认规则文件，这也是回到默认规则的办法（4.15） | `batolin rules forget <line>` |
 | 还没有席位时先建一条 line，生成它的默认规则文件，供人先改规则再开会话 | `batolin line init <line>` |
 | 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
+| 把一条本机的 line 联网：以它的规则文件为第一份规则建 line，这台设备一并参加（5.10 `line.create`）。只有操作者能用 | `batolin line share <line>` |
+| 让这台设备参加或退出一条联网的 line（5.10 `device.lines`）。只有操作者能用 | `batolin device lines`、`batolin device lines add <line>`、`batolin device lines remove <line>` |
 | 清除 `failed`，让启动器重新尝试；清掉 `attention`，解除它所在账号的暂停（4.16） | `batolin seat clear <席位>` |
 | 手动启动、停止 batolin 启动的实例 | `batolin seat start`、`batolin seat stop` |
 | 把席位换给本机的另一个会话 | `batolin seat rebind`（4.2） |
 | 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
-| 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，之后用 `batolin confirm` 确认。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id <设备标识>` |
+| 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，当场确认（下面「局域网上交了就当场确认」）。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id <设备标识>` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
@@ -785,6 +787,9 @@ flowchart LR
 - 联网后同样的命令照常可用，范围有两处变化：
   - 看别的设备上的席位和模板：`batolin status [<line>] --follow` 跟整条 line 时包括别的设备上的席位，不加 `--follow` 时只列本机的；`batolin template ls` 加 `--line` 时经控制面读。范围见 5.8。
   - 规则以控制面为准，本机文件只是待提交的草稿（所有者的设备上；协作者的设备上本机文件什么都不是，6.2）。`batolin rules pull <line>` 把云端当前的规则写进草稿（原来的草稿和它不同时先备份成 `.bak`），并记下这一版的规则版本；`batolin rules check` 检查草稿；`batolin rules push <line>` 把草稿作为一份提案（`line.rules`，5.10）交上去，带着记下的规则版本，版本对不上就被拒绝（`rules_changed`），要先拉取再改。`push` 打印确认地址，之后和 `device reset-key` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时退出码 `130`；`--json` 的输出同 `device reset-key`。确认页把提权的改动单列在最前（5.10 `line.rules`），人确认后生效。`rules pull`、`rules push` 和本机的 `line init`、`rules forget` 只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写。
+  - `batolin line share <line>`：把一条本机的 line 联网。先照 `rules check` 检查它的规则文件，再按 5.10「交给控制面的规则」的要求（例如 `devices` 只能写这个用户名下的设备）；不合格就停下，什么都不交。合格的，经 `cloud.propose` 交 `line.create`（`name` 是 line 名，`rules` 是规则文件的原文），打印确认的办法（公网是确认地址，局域网是 `batolin confirm <proposal_id>`），之后和 `rules push` 一样等到结果，退出码和 `--json` 也一样。确认之后这条 line 在控制面上建好，这台设备同时参加了它（5.10 `line.create`），本机的规则文件照 5.0「第一次参加一条 line」成为草稿，状态和 `rules pull` 之后相同。名字在部署里已被占用时，提案回 `line_taken`。这条 line 已经是联网的、或者这台设备没有登记到云端时，回 `bad_request`。
+  - **局域网上交了就当场确认**：命令行经 `cloud.propose` 交了提案之后（`line share`、`device lines add`、`remove`、`device rejoin`、`hub handover`、`rules push`、`device reset-key` 等），连的是局域网中枢、而调用方这台设备的账号正是这份提案此刻的确认人时，不用另跑一条命令：当场照 `batolin confirm` 的流程走，取回中枢存的提案内容、显示确认页、问口令、用本机的确认密钥确认（或者人选拒绝）。确认人是别的账号时（例如 `hub.handover` 的第二次确认归目标所属的账号，管理员替别人的设备交的 `device.rejoin`），只做自己那一份，打印还要谁在哪台设备上执行 `batolin confirm <proposal_id>`，然后照常等结果。不在交互终端里时，口令照 4.15 从 `--passphrase-file` 读，读不到就只交不确认，打印 `batolin confirm <proposal_id>`。公网部署照旧打印确认地址，在网页上确认。
+  - `batolin device lines` 列出这台设备参加的联网的 line（同 `hello` 的 `lines`）。`batolin device lines add <line>`、`batolin device lines remove <line>` 经 `cloud.propose` 交 `device.lines`：参数是这台设备参加的完整列表，加上或去掉这一条；之后同 `rules push` 等到结果。由设备归属的那个人确认（5.10）；他得是这条 line 的所有者或协作者，否则提交时回 `not_allowed`。退出时这台设备在那条 line 上的名字按 5.0 注销。名字叫 `device lines`，不叫 `line leave`：`line leave` 是协作者离开一条 line（他的所有设备一起退出，`collaborator.remove`），这里只是一台设备进出。
 
 ### 4.14 本机协议
 
@@ -1746,9 +1751,9 @@ sequenceDiagram
 | `device.approve` | 只能由 `device_authorization` 产生：在登录的用户输对 `user_code` 时建，`initiator` 是 `{user: 这个用户, device: 完整的设备指纹, device_name: device_authorization 里报上来的设备名}` | 登录的用户（设备归属这个用户） | 设备名、完整的设备指纹（页面显示核对码）、`device_authorization` 的时刻和来源地址 |
 | `device.revoke` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识，以及创建提案那一刻它的名字 |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
-| `line.create` | 网页，或设备的 `proposal.submit` | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` |
+| `line.create` | 网页，或设备的 `proposal.submit`（本机经 `batolin line share`） | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` 和 `joining`（见下） |
 | `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`（`base` 那一版规则的原文）、`devices_shown`、`users_shown` 和 `names_released` |
-| `device.lines` | 网页，或设备的 `proposal.submit` | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
+| `device.lines` | 网页，或设备的 `proposal.submit`（本机经 `batolin device lines add`、`remove`） | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表 |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
 | `passkey.remove` | 只能在网页上 | 用户自己，用另一把确认；不能删最后一把 | 凭据的标识 |
 | `invite.create` | 网页，或设备的 `proposal.submit` | 这条 line 的所有者 | `{line, prefix, bind, expires_in}`：line 名；给对方的名字前缀（非空，合名字的语法）；`bind` 是绑定的用户（`<提供方 id>:<账号标识>`，4.15 `grants`）或 `null`；有效期（整数秒，3600 到 2592000，网页上默认 604800 即 7 天，初值）。网页上填的是用户名或邮箱时，页面先解析成稳定的标识、显示出来，再建提案；设备交的要直接写稳定的标识。云端创建提案时加上 `bind_shown` |
@@ -1758,7 +1763,7 @@ sequenceDiagram
 
 - `passkey.add` 的顺序：先预留一个 `proposal_id`；用挑战 `SHA-256("batolin-passkey-add-v1" ‖ 0x00 ‖ proposal_id ‖ 随机数)` 做登记；登记成功后才建这份提案，内容里带上表 `passkey.add` 那一行的各项；最后用已有的一把按上面「确认」验证。首次信任和重置之后的第一把用同样的登记挑战，只是没有已有的一把来确认。
 - `device.approve` 的页面上写明「这台设备不在你手边就拒绝」，并显示核对码。
-- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。云端创建提案时加上 `devices_shown`（见下）。确认页先列这份规则按名字授出的东西：每个来源、中枢、管理席位，和它绑定的设备（名字和核对码，取自 `devices_shown`）。执行时在同一个事务里复查 `devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。
+- `line.create`：line 名在部署里唯一（5.0），已被占用时回 `line_taken`，不说是谁的。第一份规则按下面「交给控制面的规则」校验，`devices` 里的设备要是建它的用户名下的。云端创建提案时加上 `devices_shown`（见下）。确认页先列这份规则按名字授出的东西：每个来源、中枢、管理席位，和它绑定的设备（名字和核对码，取自 `devices_shown`）。执行时在同一个事务里复查 `devices` 里的设备仍都合格，否则落成 `failed`，`reason` 为 `not_allowed`。从设备交的 `line.create`，交它的那台设备在同一个事务里一并参加这条 line（等于同时执行了一份把它加上的 `device.lines`），确认页写明这一点：云端创建提案时加上 `joining`（`{device, name}`，取创建那一刻的设备名，同 `devices_shown`），从网页建的为 `null`，不加任何设备。设备自己带了 `joining`，回 `bad_request`。
 - **交给控制面的规则**（`line.create` 的第一份规则、`line.rules` 的新规则）：
   - 是规则文件的原文，一个字符串，和本机的规则文件一样按 4.15 严格校验，只是不查跨文件的冲突（那是规则文件和本机配置之间的事，云端没有本机配置）。用原文而不是 JSON 对象：重复的键要拒收，而对象在解析时已经丢掉了重复的键，校验就和 `rules check` 对不上了。原文最长 256 KiB（初值）。控制面存原文，`sync.pull` 下发解析后的对象。
   - 4.15 之外，控制面还查：`star` 的 `hub`、`manage` 里每项的 `seat` 都要被 `devices` 的某一项匹配到（5.0）；`sources` 里的来源名可以绑定，不绑定的任何设备都登记不了，只能由入站通道（5.7）用；`devices` 里的每台设备都要是这条 line 的所有者名下、没被吊销的设备，不要求它已经参加了这条 line；规则里 `grants`、`open` 之外的键引用到的名字和前缀，都不能与协作者的前缀重叠（判法同下面「前缀不重叠」；「引用到」也包括这些键的主题里写出的席位名，即 `seat.`、`$sys.seat.`、`$sys.notice.` 后面那一段是字面名字的），这样所有者的键只管所有者的名字；`grants` 和 `open` 里写的 `user` 都要是这条 line 当前的协作者，名字都要在那个用户的范围里（4.15）；这几项不合格的回 `bad_request`，`message` 用 JSON Pointer 指出是哪一项；不支持 4.9 的实现见到 `manage` 拒收（4.15）。
@@ -1953,7 +1958,7 @@ sequenceDiagram
   - 局域网中枢不接受的种类，交来回 `not_allowed`：
     - `join_key.issue`：局域网没有入网密钥的兑换路径（`/oauth/token` 在局域网里只认设备码和配对码），签出来也用不了。
     - `invite.create`、`invite.revoke`、`invite.accept`：公网部署里，邀请链接只显示在确认页上，接受也在网页上；局域网没有网页，这两段都还没有规定。在规定之前不接受，免得确认之后生成一个谁也拿不到、或者拿到了也兑换不了的秘密。
-  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后目标设备所属的账号再确认一次）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。
+  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，管理员确认）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后目标设备所属的账号再确认一次）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
   - 通知（5.10）在局域网里加上这几种，推给这个账号的所有设备：
     - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
@@ -1989,7 +1994,7 @@ sequenceDiagram
 
 **移交中枢**
 
-- 管理员发起：`batolin hub handover <目标设备>`，用确认密钥确认；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
+- 管理员发起：`batolin hub handover <目标设备>`，交 `hub.handover` 并当场用确认密钥做第一次确认（4.13「局域网上交了就当场确认」）；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
 - 撤回：管理员做完第一次确认、目标还没确认之前，这份 `hub.handover` 还能停下：管理员用确认密钥签一个拒绝（`batolin confirm --reject`，同 `proposal.reject`），或者目标所属账号的人不接受、同样签拒绝，提案都变成 `rejected`。`batolin hub handover` 在第一次确认之后提示这一点（选错了目标可以这样撤回）。目标确认之后中枢已经进入「移交中」并冻结（下面「移交时交出状态」），不能再撤回，只能等交出完成或者超时失败。
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
@@ -2006,7 +2011,7 @@ sequenceDiagram
   4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
 - 换过钉的设备拒绝 `epoch` 比自己记下的小的中枢：对它们，旧中枢之后即使还在，也冒充不了新中枢。还没换钉的设备仍认旧证书：持旧私钥的人（`exp` 之后没删私钥的旧中枢主人、偷到备份又知道备份口令的人）能冒充中枢，或者签一条纪元号很大的 `hub.moved`，让设备之后拒绝正当的新中枢。被这样锁住的设备，照下面「过了 `exp` 才回来的设备」重新加入：重新加入经人比对核对码换钉，纪元号以新中枢的为准，不和记下的比。
 - 地址变了：设备连不上钉住的地址时，在 mDNS 里找 `network_id` 相同的中枢，试它广播的地址。对方出示的证书就是钉住的那张（例如中枢机器换了 IP），只更新地址；证书不同时，只有对方出示一条用钉住的公钥签名、`network_id` 相同、纪元号更高、没过期的 `hub.moved`，而且它出示的证书就是 `hub.moved` 里的那张，设备才换钉，否则断开，不交出任何东西。恢复出来的中枢、移交后的新中枢都在连上来的设备面前出示自己的那条 `hub.moved`。
-- 移交时还离线、过了 `exp` 才回来的设备：连旧地址失败（或者旧中枢已经不在），`batolin doctor` 报出。设备归属的那个人在他另一台已经连上新中枢的设备上执行 `batolin device rejoin <设备名>`（或 `--id <设备标识>`），交 `device.rejoin`，用 `batolin confirm` 确认，把这台设备的记录标为「待重新加入」。这个标记 24 小时（初值，护栏）后过期，之后要再交一次；批准了、或者这台设备被吊销时清掉。这台设备执行 `batolin device join --lan <新地址> --rejoin`，走一遍核对码，由他确认后换钉。它的名字、line、订阅、确认密钥照旧。这个人没有别的设备时，由管理员交同一份提案，核对码也由管理员在他的设备上比对：设备私钥和确认密钥都没变，中枢核对加入请求里的设备指纹、确认公钥指纹和记录里的一致，比对只是为了让这台设备认准新中枢，不改变它归谁。
+- 移交时还离线、过了 `exp` 才回来的设备：连旧地址失败（或者旧中枢已经不在），`batolin doctor` 报出。设备归属的那个人在他另一台已经连上新中枢的设备上执行 `batolin device rejoin <设备名>`（或 `--id <设备标识>`），交 `device.rejoin` 并当场确认（4.13「局域网上交了就当场确认」），把这台设备的记录标为「待重新加入」。这个标记 24 小时（初值，护栏）后过期，之后要再交一次；批准了、或者这台设备被吊销时清掉。这台设备执行 `batolin device join --lan <新地址> --rejoin`，走一遍核对码，由他确认后换钉。它的名字、line、订阅、确认密钥照旧。这个人没有别的设备时，由管理员交同一份提案，核对码也由管理员在他的设备上比对：设备私钥和确认密钥都没变，中枢核对加入请求里的设备指纹、确认公钥指纹和记录里的一致，比对只是为了让这台设备认准新中枢，不改变它归谁。
 
 **旧中枢不在了：强制接管、备份和恢复**
 
@@ -2060,7 +2065,7 @@ sequenceDiagram
 |---|---|---|
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。`index` 是中枢给的序号，在这条请求过期之前不变 |
 | `join.reject` | `index` | —：清掉这条请求，新设备那边轮询得到 `access_denied`。这条请求已经被认领时，对应的 `device.approve` 提案在同一个事务里以 `cancelled`（`reason` 为 `join_rejected`）作废 |
-| `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
+| `join.claim` | `user_code` | `{proposal_id}`：按用户码找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」；中枢在提案内容里写上 `on_behalf`：认领人不是设备所属的账号时为 `true`，确认页据此显示「替 `lan:<名字>` 批准」）。一条请求只能被认领一次：已经被认领的回 `not_found`，同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏 |
 | `proposal.list` | — | 调用方这台设备的账号此刻能确认的、`pending` 的提案：`[{proposal_id, kind, created, expires_at}]`，`created`、`expires_at` 都是 Unix 毫秒的整数，同控制通道里别的时间（`server_time` 等）；签过名的提案内容里的时间照旧是 Unix 秒，`created` 由它乘 1000 得来 |
 | `proposal.show` | `proposal_id` | 提案对象：5.10「确认页」上显示的各项，以及提案内容本身（`content`）。调用方的账号不是能确认它的，也不是交它的那台设备，回 `not_found`。设备自己按 RFC 8785（JCS）算 `content` 的 SHA-256，用它去签，不用中枢给的哈希：显示的和签名的是同一份东西，被攻破的中枢换不掉 |
 | `proposal.challenge` | `proposal_id` | `{nonce, expires_in}`：32 字节随机数（base64url），和这份提案、这条连接绑定，5 分钟（初值）内只能用一次，确认和拒绝共用；同一份提案在同一条连接上再要一次，旧的作废 |
