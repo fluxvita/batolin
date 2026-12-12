@@ -58,7 +58,7 @@
     - 续期断言：`iss` 和 `sub` 都等于设备标识（JWK 指纹），`aud` 是字符串，`exp` 减 `iat` 不超过 60 秒，`jti` 只能用一次；
     - 提案：`aud`、`iat`、`exp`、`jti`。
 - **发布检查（`scripts/release-check.ts`）新写一项扫描**：扫整个 `packages/local/src`，不只 `hub/`。这里的文件只能引用 `node:` 模块、本包里的文件和 `@fluxvita/batolin-protocol`。扫描覆盖静态 `import`、`export … from`、`import type` 和动态 `import()`。理由：`ws`、`jose` 是开发依赖，误写一个 import 能通过类型检查和测试，要装成包之后才坏。「`@fluxvita/batolin` 没有 protocol 之外的运行时依赖」照旧检查 `package.json`。
-- **装包后的冒烟测试（`pnpm smoke:install`）加上中枢**：在它自己的临时目录里执行 `batolin hub start --listen 127.0.0.1:0 --admin <名字> --same-user`。只听回环、随机端口，免得撞上本机已有的中枢或 7443；冒烟测试前面装过 hook、接入了账号，所以要 `--same-user`。然后 `hub status`（读出实际的端口）、`hub stop`，结束时不留进程。在会话里跑时，`hub` 的命令只给操作者，会被拒；这时这一段跳过并说明，CI 不在会话里，总会跑到。从 0.2.0 的第一步（中枢能起）实现之后开始要求。
+- **装包后的冒烟测试（`pnpm smoke:install`）加上中枢**：在它自己的临时目录里执行 `batolin hub start --listen 127.0.0.1:0 --admin <名字> --same-user --passphrase-file <临时目录里的文件>`。只听回环、随机端口，免得撞上本机已有的中枢或 7443；冒烟测试前面装过 hook、接入了账号，所以要 `--same-user`。然后 `hub status`（读出实际的端口）、`hub stop`，结束时不留进程。在会话里跑时，`hub` 的命令只给操作者，会被拒；这时这一段跳过并说明，CI 不在会话里，总会跑到。从 0.2.0 的第一步（中枢能起）实现之后开始要求。
 - **`files` 不用改**：它是 `dist` 的白名单，`dist/hub/` 自然在内；没有新的 `bin`。
 - **文档跟着改**：`RELEASING.md` 的包表里，`@fluxvita/batolin` 的说明加上局域网中枢，`@fluxvita/batolin-cloud` 的说明改成公网部署；0017 里「云端首次公开不发包」那一条加一句「局域网中枢见 0028」。
 
