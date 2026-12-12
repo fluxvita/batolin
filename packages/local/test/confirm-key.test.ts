@@ -224,6 +224,9 @@ describe("the confirm key file (4.15)", () => {
       [networkId.replace(/.$/, "B"), nonce],
       [networkId, "a+b="],
       [networkId, `${nonce.slice(0, -1)}B`],
+      // 5.11: the nonce is 32 bytes; a shorter or longer one is not signed.
+      [networkId, Buffer.alloc(16, 1).toString("base64url")],
+      [networkId, Buffer.alloc(33, 1).toString("base64url")],
     ] as const) {
       assert.throws(
         () => confirmationPreimage("confirm", bad, hash, n),

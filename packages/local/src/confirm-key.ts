@@ -312,12 +312,17 @@ export function unlockConfirmKey(file: ConfirmKeyFile, passphrase: string): KeyO
     ]);
   } catch {
     throw wrong();
+  } finally {
+    // The derived key is not kept in memory past its use (as far as a Buffer can be cleared).
+    key.fill(0);
   }
   let privateKey: KeyObject;
   try {
     privateKey = createPrivateKey({ key: JSON.parse(plain.toString("utf8")), format: "jwk" });
   } catch {
     throw wrong();
+  } finally {
+    plain.fill(0);
   }
   const mine = publicJwkOf(privateKey);
   if (mine.x !== file.public_jwk.x || mine.y !== file.public_jwk.y) throw wrong();

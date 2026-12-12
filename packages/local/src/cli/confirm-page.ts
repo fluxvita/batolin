@@ -1,19 +1,60 @@
 // What `batolin confirm` shows of a proposal before the passphrase is asked (5.11 "人在场": as
-// 5.10's confirmation page has it): its kind, who proposed it and when, and its key points, with a
-// line.rules proposal's changes listed as the page lists them (the ones that may raise privileges
-// first). Text the initiator gave (device names, line names, rules) is data: control characters
-// shown as "?", so it cannot move the cursor or pass for the command's own lines. Pure: lines
-// of text, no terminal.
+// 5.10's confirmation page has it, from the proposal's content alone): its kind, who proposed it
+// and when, and its key points. A device is shown by its name then and its check code, from
+// devices_shown, a revoked one marked; a user by their name then, from users_shown, and their
+// stable identifier. line.create lists what its rules give by name; line.rules lists the changes
+// that may give more than before first. Text the initiator gave (device names, line names,
+// rules) is data: shown with visible(), so it cannot move the cursor or pass for the command's
+// own lines. Pure: lines of text, no terminal.
 
-import { rulesChanges } from "../hub/proposals/rules-diff.ts";
+import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { checkCode } from "../hub/device/register.ts";
+import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { visible } from "./picker.ts";
+
+interface Shown {
+  device: string;
+  name: string;
+  revoked: boolean;
+}
 
 /** A content's time (5.10: `created`, `exp` are Unix seconds), as RFC 3339. */
 const time = (s: unknown) =>
   typeof s === "number" && Number.isFinite(s) ? new Date(s * 1000).toISOString() : "?";
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
 /** A value as one line of JSON, controls made visible. */
-const json = (v: unknown) => visible(JSON.stringify(v) ?? "undefined");
+const json = (v: unknown) => (v === undefined ? "(not written)" : visible(JSON.stringify(v)));
+
+const shownDevices = (params: Record<string, unknown>): Shown[] =>
+  Array.isArray(params["devices_shown"]) ? (params["devices_shown"] as Shown[]) : [];
+
+/** A device as the content names it: its name then, its check code, revoked marked. */
+function device(id: string, shown: readonly Shown[]): string {
+  const d = shown.find((s) => s.device === id);
+  const name = d === undefined ? "(not shown)" : `"${text(d.name)}"`;
+  let code = "?";
+  try {
+    code = checkCode(id);
+  } catch {
+    // Not a thumbprint: shown without one.
+  }
+  return `${name} (check code ${code})${d?.revoked === true ? " (REVOKED)" : ""}`;
+}
+
+/** Users by their name then (users_shown) and stable identifier; null is the owner. */
+function users(params: Record<string, unknown>): (u: string | null) => string {
+  const known = new Map(
+    (Array.isArray(params["users_shown"])
+      ? (params["users_shown"] as { user: string; name: string | null }[])
+      : []
+    ).map((k) => [k.user, k.name]),
+  );
+  return (u) => {
+    if (u === null) return "the owner";
+    const name = known.get(u);
+    return name == null ? text(u) : `"${text(name)}" ${text(u)}`;
+  };
+}
 
 /** The lines shown for `content` (a proposal object, 5.10), as the hub gave it. */
 export function confirmPage(content: Record<string, unknown>): string[] {
@@ -39,8 +80,12 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       lines.push(`  revoke device "${text(params["device_name"])}" (${text(params["device"])})`);
       break;
     case "line.create":
-      lines.push(`  create line "${text(params["name"])}", with these rules:`);
-      for (const l of String(params["rules"] ?? "").split("\n")) lines.push(`    ${visible(l)}`);
+      lines.push(
+        `  create line "${text(params["name"])}"; what its rules give by name:`,
+        ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
+        "  its rules:",
+        ...block(params["rules"]),
+      );
       break;
     case "line.rules":
       lines.push(...rulesLines(params));
@@ -51,6 +96,54 @@ export function confirmPage(content: Record<string, unknown>): string[] {
   return lines;
 }
 
+/**
+ * One line said again right before the passphrase, so a long page cannot push it off the screen:
+ * the proposal, its kind, and for line.rules how many changes may give more than before.
+ */
+export function confirmSummary(content: Record<string, unknown>): string {
+  const head = `proposal ${text(content["proposal_id"])}, ${text(content["kind"])}`;
+  if (content["kind"] !== "line.rules") return head;
+  const params = (content["params"] ?? {}) as Record<string, unknown>;
+  try {
+    const n = rulesChanges(String(params["previous"]), String(params["rules"])).raising.length;
+    return n === 0
+      ? `${head}: nothing that may give more than before`
+      : `${head}: ${n} change${n === 1 ? "" : "s"} that MAY GIVE MORE THAN BEFORE`;
+  } catch {
+    return `${head}: the rules cannot be compared`;
+  }
+}
+
+/** line.create (5.10): each source and the hub with the device bound, then every binding. */
+function givenByName(rulesText: string, line: string, params: Record<string, unknown>): string[] {
+  const rules = validateRules(rulesText, line, `${line}.json`).rules;
+  if (rules === null) return ["    (the rules below)"];
+  const shown = shownDevices(params);
+  const to = (name: string) => {
+    const id = boundDevice(rules, name);
+    return id === null ? "bound to no device" : `bound to ${device(id, shown)}`;
+  };
+  const out: string[] = [];
+  for (const [name, publish] of rules.sources) {
+    const where = publish.map(text).join(", ");
+    out.push(
+      `    the source ${text(name)} publishes to ${where}; ${
+        boundDevice(rules, name) === null
+          ? "bound to no device: only an inbound channel can use it"
+          : to(name)
+      }`,
+    );
+  }
+  if (rules.star !== null) out.push(`    the hub ${text(rules.star.hub)}; ${to(rules.star.hub)}`);
+  for (const b of rules.devices) {
+    const names = b.match
+      .map((e) => ("exact" in e ? text(e.exact) : `names starting ${text(e.prefix)}`))
+      .join(", ");
+    out.push(`    only ${device(b.device, shown)} can register ${names}`);
+  }
+  return out.length === 0 ? ["    nothing: every name has the default rights"] : out;
+}
+
 function rulesLines(params: Record<string, unknown>): string[] {
   const lines = [`  change the rules of line "${text(params["line"])}"`];
   let changes: ReturnType<typeof rulesChanges>;
@@ -59,14 +152,18 @@ function rulesLines(params: Record<string, unknown>): string[] {
   } catch {
     return [...lines, "  (the rules cannot be compared: see the full texts)", ...fullTexts(params)];
   }
-  const show = (c: ReturnType<typeof rulesChanges>["raising"][number]) => {
-    const about = c.device === undefined ? visible(c.key) : `${visible(c.key)} ${text(c.device)}`;
-    return `    ${about}: ${visible(c.what)}: ${json(c.before)} -> ${json(c.after)}`;
+  const shown = shownDevices(params);
+  const who = users(params);
+  const show = (c: RulesChange) => {
+    let about = "";
+    if (c.device !== undefined) about = `: ${device(c.device, shown)}`;
+    if (c.users !== undefined) about = `: ${c.users.map(who).join(" -> ")}`;
+    return `    ${visible(c.what)}${about}: ${json(c.before)} -> ${json(c.after)}`;
   };
   lines.push(
     changes.raising.length === 0
       ? "  nothing that may give more than before"
-      : "  may give more than before:",
+      : "  MAY GIVE MORE THAN BEFORE:",
     ...changes.raising.map(show),
   );
   if (changes.other.length > 0) lines.push("  other changes:", ...changes.other.map(show));
@@ -80,12 +177,11 @@ function rulesLines(params: Record<string, unknown>): string[] {
   return [...lines, ...fullTexts(params)];
 }
 
+const block = (t: unknown) =>
+  String(t ?? "")
+    .split("\n")
+    .map((l) => `    ${visible(l)}`);
+
 function fullTexts(params: Record<string, unknown>): string[] {
-  const block = (title: string, t: unknown) => [
-    `  ${title}:`,
-    ...String(t ?? "")
-      .split("\n")
-      .map((l) => `    ${visible(l)}`),
-  ];
-  return [...block("new rules", params["rules"]), ...block("rules now", params["previous"])];
+  return ["  new rules:", ...block(params["rules"]), "  rules now:", ...block(params["previous"])];
 }

@@ -1,21 +1,27 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes, verify } from "node:crypto";
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { EXIT } from "../src/cli/command.ts";
-import { confirmPage } from "../src/cli/confirm-page.ts";
+import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
+import { confirm } from "../src/cli/commands/confirm.ts";
+import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { visible } from "../src/cli/picker.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
-import { createConfirmKey } from "../src/confirm-key.ts";
+import { createConfirmKey, publicKeyOf } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { addLanDevice, initNetwork } from "../src/hub/lan/accounts.ts";
+import { confirmationPreimage } from "../src/hub/lan/confirm-preimage.ts";
 import { initHub } from "../src/hub/lan/hub-data.ts";
 import { openLanStores, startLanHub } from "../src/hub/lan/start.ts";
+import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { connect, identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
 import { FakeDevice } from "./hub/fake-device.ts";
 
 // `batolin confirm` (4.13, 5.11 "人在场") against a LAN hub started in this process and this
@@ -124,7 +130,7 @@ describe("batolin confirm (4.13, 5.11)", () => {
   it("confirmed, and rejected with --reject", async (t) => {
     const r = await rig(t);
     const id = await r.propose();
-    const done = await cli(["confirm", id, "--passphrase-file", r.passFile, "--json"], r.env);
+    const done = await cli(["confirm", "--passphrase-file", r.passFile, "--json", "--", id], r.env);
     assert.equal(done.code, EXIT.ok, done.stderr);
     assert.deepEqual(JSON.parse(done.stdout), { proposal_id: id, state: "confirmed" });
     assert.match(done.stderr, /revoke device "spare"/);
@@ -137,7 +143,7 @@ describe("batolin confirm (4.13, 5.11)", () => {
     const r = await rig(t);
     const id = await r.propose();
     const done = await cli(
-      ["confirm", id, "--reject", "--passphrase-file", r.passFile, "--json"],
+      ["confirm", "--reject", "--passphrase-file", r.passFile, "--json", "--", id],
       r.env,
     );
     assert.equal(done.code, EXIT.ok, done.stderr);
@@ -152,11 +158,11 @@ describe("batolin confirm (4.13, 5.11)", () => {
     const id = await r.propose();
     const wrong = join(tempDir(t, "bl-wrong-"), "pass");
     writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
-    const bad = await cli(["confirm", id, "--passphrase-file", wrong], r.env);
+    const bad = await cli(["confirm", "--passphrase-file", wrong, "--", id], r.env);
     assert.equal(bad.code, EXIT.error);
     assert.match(bad.stderr, /nothing sent/);
     assert.equal(await r.state(id), "pending");
-    const session = await cli(["confirm", id, "--passphrase-file", r.passFile], {
+    const session = await cli(["confirm", "--passphrase-file", r.passFile, "--", id], {
       ...r.env,
       CLAUDE_CODE_SESSION_ID: "s",
     });
@@ -233,8 +239,255 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
         names_released: [],
       },
     });
-    const raising = lines.indexOf("  may give more than before:");
+    const raising = lines.indexOf("  MAY GIVE MORE THAN BEFORE:");
     assert.ok(raising > 0, lines.join("\n"));
     assert.match(lines[raising + 1] ?? "", /star/);
+  });
+});
+
+/** The proposal's content as a hub would give it: keys out of order, text not ASCII. */
+function contentOf(id: string): Record<string, unknown> {
+  return {
+    v: 1,
+    origin: `lan:${NETWORK}`,
+    proposal_id: id,
+    kind: "device.revoke",
+    params: { device_name: "ноутбук 笔记本", device: "D".repeat(43) },
+    initiator: { user: "lan:julian", device_name: "box", device: "E".repeat(43) },
+    exp: 1_800_000_900,
+    created: 1_800_000_000,
+  };
+}
+
+/**
+ * batolin confirm run against a fake hub behind cloud.control: `answer` answers each operation;
+ * proposal.confirm and proposal.reject checked here as the hub checks the signature (over the
+ * content's JCS hash, cloud.json's network id, the nonce given), else bad_credential.
+ */
+async function fake(
+  t: TestContext,
+  o: {
+    answer?: (op: string, params: Record<string, unknown>, n: number) => unknown;
+    content?: Record<string, unknown>;
+    env?: NodeJS.ProcessEnv;
+    passFile?: boolean;
+    args?: string[];
+  } = {},
+) {
+  const sb = new Sandbox(t);
+  const key = deviceKey(sb.home);
+  const jwk = createConfirmKey(sb.home, PASS);
+  writeCloudFile(sb.home, {
+    origin: "https://127.0.0.1:7443",
+    device_id: key.thumbprint,
+    device_name: "box",
+    ...LAN_PIN,
+    network_id: NETWORK,
+  });
+  const id = "P".repeat(22);
+  const content = o.content ?? contentOf(id);
+  const ops: string[] = [];
+  const nonces: string[] = [];
+  const client = {
+    caller: { kind: "operator" },
+    request: async (name: string, frame: Record<string, unknown>) => {
+      assert.equal(name, "cloud.control");
+      const op = frame["operation"] as string;
+      const params = (frame["params"] ?? {}) as Record<string, unknown>;
+      ops.push(op);
+      const given = o.answer?.(op, params, ops.filter((x) => x === op).length);
+      if (given !== undefined) {
+        if (given instanceof Error) throw given;
+        return given;
+      }
+      if (op === "proposal.show") {
+        // A network id of the hub's own in the reply: never the one signed for.
+        return {
+          proposal_id: id,
+          kind: "device.revoke",
+          state: "pending",
+          network_id: "A".repeat(22),
+          content,
+        };
+      }
+      if (op === "proposal.challenge") {
+        const nonce = randomBytes(32).toString("base64url");
+        nonces.push(nonce);
+        return { nonce, expires_in: 300 };
+      }
+      const kind = op === "proposal.reject" ? "reject" : "confirm";
+      const hash = createHash("sha256").update(canonicalize(content)).digest();
+      const ok = verify(
+        "sha256",
+        confirmationPreimage(kind, NETWORK, hash, params["nonce"] as string),
+        { key: publicKeyOf(jwk), dsaEncoding: "ieee-p1363" },
+        Buffer.from(params["signature"] as string, "base64url"),
+      );
+      if (!ok) throw new RequestError({ code: "bad_credential", message: "the signature" });
+      return { state: kind === "reject" ? "rejected" : "confirmed" };
+    },
+    close: () => {},
+  } as unknown as Client;
+  let connected = 0;
+  const results: unknown[] = [];
+  const err: string[] = [];
+  const stderr = new PassThrough();
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const passFile = join(tempDir(t, "bl-pass-"), "pass");
+  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  const ctx = {
+    env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...o.env },
+    stdin: Readable.from([]),
+    stdout: new PassThrough(),
+    stderr,
+    signal: new AbortController().signal,
+    json: true,
+    inHostSession: async () => false,
+    connect: async () => {
+      connected++;
+      return client;
+    },
+    emit: (r: unknown) => results.push(r),
+    readStdin: async () => "",
+  } as unknown as CommandContext;
+  const values: Record<string, unknown> =
+    o.passFile === false ? {} : { "passphrase-file": passFile };
+  const run = () => confirm.run(ctx, { values: values as never, positionals: o.args ?? [id] });
+  return { run, ops, nonces, results, err, connected: () => connected, id };
+}
+
+describe("batolin confirm against a hub that answers otherwise", () => {
+  // Fails if the hash is not the content's JCS (keys in order, text as UTF-8), or the network id
+  // signed for is not cloud.json's (the hub's reply names another).
+  it("the content's JCS hash and cloud.json's network id", async (t) => {
+    const f = await fake(t);
+    assert.equal(await f.run(), EXIT.ok, f.err.join(""));
+    assert.deepEqual(f.results, [{ proposal_id: f.id, state: "confirmed" }]);
+  });
+
+  // Fails if the content of another proposal than the one asked for is signed.
+  it("another proposal's content: nothing sent", async (t) => {
+    const f = await fake(t, { content: contentOf("Q".repeat(22)) });
+    await assert.rejects(f.run(), /another proposal's content/);
+    assert.deepEqual(f.ops, ["proposal.show"], "no challenge asked");
+  });
+
+  // Fails if any error is retried, or bad_request more than once.
+  it("a new challenge once on bad_request, never on another error", async (t) => {
+    const once = await fake(t, {
+      answer: (op, _p, n) =>
+        op === "proposal.confirm" && n === 1
+          ? new RequestError({ code: "bad_request", message: "the connection changed" })
+          : undefined,
+    });
+    assert.equal(await once.run(), EXIT.ok);
+    assert.equal(once.nonces.length, 2);
+    const twice = await fake(t, {
+      answer: (op) =>
+        op === "proposal.confirm"
+          ? new RequestError({ code: "bad_request", message: "the connection changed" })
+          : undefined,
+    });
+    await assert.rejects(twice.run(), /connection changed/);
+    assert.equal(twice.nonces.length, 2, "once more, no more");
+    const other = await fake(t, {
+      answer: (op) =>
+        op === "proposal.confirm"
+          ? new RequestError({ code: "not_allowed", message: "no" })
+          : undefined,
+    });
+    await assert.rejects(other.run(), /no/);
+    assert.equal(other.nonces.length, 1, "not retried");
+  });
+
+  // Fails if the passphrase is taken from an environment variable when not in a terminal and no
+  // file is given.
+  it("no passphrase from the environment", async (t) => {
+    const f = await fake(t, {
+      passFile: false,
+      env: { BATOLIN_PASSPHRASE: PASS, BATOLIN_CONFIRM_PASSPHRASE: PASS, PASSPHRASE: PASS },
+    });
+    await assert.rejects(f.run(), UsageError);
+    assert.ok(!f.ops.includes("proposal.challenge"));
+  });
+
+  // Fails if the command's own session check is gone: refused before it connects.
+  it("a session: refused before connecting", async (t) => {
+    const f = await fake(t, { env: { CLAUDE_CODE_SESSION_ID: "s" } });
+    await assert.rejects(f.run(), /for operators/);
+    assert.equal(f.connected(), 0);
+  });
+
+  // Fails if a listed proposal id goes to the terminal as it is.
+  it("listed ids shown as data", async (t) => {
+    const f = await fake(t, {
+      args: [],
+      answer: (op) =>
+        op === "proposal.list"
+          ? [{ proposal_id: "x\u001b[2Jy", kind: "k", created: 0, expires_at: 0 }]
+          : undefined,
+    });
+    await assert.rejects(
+      f.run(),
+      (e: Error) => !e.message.includes("\u001b") && /x\?\[2Jy/.test(e.message),
+    );
+  });
+});
+
+describe("the confirm page's devices and users (5.10)", () => {
+  // Fails if a device bound by rules is shown without its name and check code, a revoked one
+  // unmarked, or a user without their name; or line.create does not say what its rules give.
+  it("devices by name and check code, users by name; line.create's grants", () => {
+    const dev = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const rules = (o: Record<string, unknown>) => JSON.stringify({ version: 2, ...o });
+    const page = confirmPage({
+      proposal_id: "p",
+      kind: "line.rules",
+      initiator: { user: "lan:julian", device: "d", device_name: "box" },
+      created: 1_800_000_000,
+      exp: 1_800_000_900,
+      params: {
+        line: "team",
+        previous: rules({}),
+        rules: rules({
+          devices: [{ device: dev, match: [{ exact: "boss" }] }],
+          grants: [{ user: "lan:maria", give: ["star"] }],
+        }),
+        devices_shown: [{ device: dev, name: "maria-laptop", revoked: true }],
+        users_shown: [{ user: "lan:maria", name: "Maria" }],
+        names_released: [],
+      },
+    }).join("\n");
+    assert.match(page, /"maria-laptop" \(check code 000G4-0R40M\) \(REVOKED\)/, page);
+    const created = confirmPage({
+      proposal_id: "p",
+      kind: "line.create",
+      initiator: { user: "lan:julian", device: "d", device_name: "box" },
+      created: 1_800_000_000,
+      exp: 1_800_000_900,
+      params: {
+        name: "team",
+        rules: rules({ devices: [{ device: dev, match: [{ prefix: "ops-" }] }] }),
+        devices_shown: [{ device: dev, name: "maria-laptop", revoked: false }],
+      },
+    }).join("\n");
+    assert.match(
+      created,
+      /only "maria-laptop" \(check code 000G4-0R40M\) can register names starting ops-/,
+      created,
+    );
+    assert.match(
+      confirmSummary({
+        proposal_id: "p",
+        kind: "line.rules",
+        params: { previous: rules({ star: false }), rules: rules({ star: true }) },
+      }),
+      /1 change that MAY GIVE MORE/,
+    );
+  });
+
+  // Fails if a line or paragraph separator, or a Hangul filler, reaches the terminal.
+  it("separators and fillers shown as ?", () => {
+    assert.equal(visible("a\u2028b\u2029c\u3164d\u115Fe\u1160f\uFFA0g"), "a?b?c?d?e?f?g");
   });
 });

@@ -21,7 +21,7 @@ import {
 import { prepareHome, resolveHome } from "../../home.ts";
 import { canonicalize } from "../../hub/proposals/jcs.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { confirmPage } from "../confirm-page.ts";
+import { confirmPage, confirmSummary } from "../confirm-page.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { chooseOne, type Terminal, visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
@@ -48,7 +48,7 @@ const tty = (ctx: CommandContext) =>
 export const confirm: Command = {
   name: "confirm",
   summary: "confirm or reject a proposal with this device's confirm key (LAN hub)",
-  usage: "batolin confirm [<proposal_id>] [--reject] [--passphrase-file <path>]",
+  usage: "batolin confirm [--reject] [--passphrase-file <path>] [--] [<proposal_id>]",
   options: {
     reject: { type: "boolean" },
     "passphrase-file": { type: "string" },
@@ -98,6 +98,13 @@ export const confirm: Command = {
     if (typeof content !== "object" || content === null) {
       throw new RequestError({ code: "internal", message: "the hub's proposal has no content" });
     }
+    // The content signed must be the proposal asked for: another one's is refused, nothing sent.
+    if (content["proposal_id"] !== id) {
+      throw new RequestError({
+        code: "internal",
+        message: `the hub gave another proposal's content than ${id}'s: nothing sent`,
+      });
+    }
     if (shown["state"] !== "pending") {
       throw new RequestError({
         code: "not_found",
@@ -108,6 +115,8 @@ export const confirm: Command = {
     ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
     // Hashed here, from what is shown: never the hub's hash (5.11).
     const hash = createHash("sha256").update(canonicalize(content)).digest();
+    // Said again right before the passphrase: a long page cannot push it off the screen.
+    ctx.stderr.write(`To ${kind}: ${confirmSummary(content)}\n`);
     const passphrase = await askPassphrase(ctx, {
       prompt: `Passphrase of this device's confirm key, to ${kind} it`,
       file: typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
@@ -176,10 +185,10 @@ async function choose(
     return null;
   }
   const line = (p: Listed) =>
-    `${p.proposal_id}  ${visible(String(p.kind))}  expires ${shownTime(p.expires_at)}`;
+    `${visible(String(p.proposal_id))}  ${visible(String(p.kind))}  expires ${shownTime(p.expires_at)}`;
   if (!tty(ctx)) {
     throw new UsageError(
-      `not in a terminal: give the proposal id (batolin confirm <proposal_id>); waiting:\n${listed.map(line).join("\n")}`,
+      `not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n${listed.map(line).join("\n")}`,
     );
   }
   const term: Terminal = {
@@ -188,5 +197,13 @@ async function choose(
     signal: ctx.signal,
   };
   const picked = await chooseOne(term, "Proposal to decide:", listed.map(line));
-  return typeof picked === "number" ? (listed[picked]?.proposal_id ?? null) : null;
+  if (typeof picked !== "number") return null;
+  const id = listed[picked]?.proposal_id;
+  if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
+    throw new RequestError({
+      code: "internal",
+      message: "the hub listed a proposal id that is not one",
+    });
+  }
+  return id;
 }

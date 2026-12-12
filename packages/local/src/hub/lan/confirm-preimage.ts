@@ -43,6 +43,7 @@ export function confirmationPreimage(
     throw new PreimageError(`not base64url: ${(e as Error).message}`);
   }
   if (id.length !== 16) throw new PreimageError("a network id is 16 bytes");
-  if (n.length === 0) throw new PreimageError("the nonce is empty");
+  // 5.11: the hub's nonce is 32 random bytes; nothing shorter is signed.
+  if (n.length !== 32) throw new PreimageError("the nonce is 32 bytes");
   return Buffer.concat([Buffer.from(DOMAIN[kind], "utf8"), Buffer.from([0]), id, contentHash, n]);
 }
