@@ -46,6 +46,7 @@ import { Confirming } from "./confirming.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
+import type { AddressCheck } from "./moved.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -90,6 +91,11 @@ export interface LanHubOptions {
    * state. The process exits then (main.ts).
    */
   onRetired?: () => void;
+  /**
+   * How a new hub's address is checked at hub.transfer (moved.ts AddressCheck). In-process only
+   * (tests on one machine); main.ts gives none.
+   */
+  addressCheck?: AddressCheck;
 }
 
 /**
@@ -251,6 +257,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       movedAll: (event) => devices?.movedAll(event),
       resume: () => relay.resume(),
       retire: () => retire(),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
       log,
       ...now,
     });

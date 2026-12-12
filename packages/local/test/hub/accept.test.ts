@@ -6,6 +6,7 @@
 // process's connection to the old hub stood in by a HubPort over the rig's channel.
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -41,10 +42,11 @@ import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import {
   acceptHandover,
   type HubPort,
+  hubAcceptHandlers,
   listenProblemNow,
   ownMoved,
 } from "../../src/local/hub-accept.ts";
-import { type Channel, NETWORK, result, rig } from "./lan-rig.ts";
+import { type Channel, code, LOOPBACK_TOO, NETWORK, result, rig } from "./lan-rig.ts";
 
 const LISTEN = {
   address: "127.0.0.1",
@@ -153,7 +155,7 @@ describe("hub accept: the target's half (5.11)", () => {
     // ::1 stands in for the LAN address where there is one: its address then differs from the
     // 127.0.0.1 this device reaches its own hub at.
     const listen = (await bindable("::1", PORT)) ? { ...LISTEN, address: "::1" } : LISTEN;
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const dir = hubDir(home);
@@ -161,6 +163,7 @@ describe("hub accept: the target's half (5.11)", () => {
     const out = await acceptHandover(
       {
         home,
+        addressCheck: LOOPBACK_TOO,
         hub: portOver(m.maria),
         spawn: async () => {
           // Started only once the hub.moved is checked and recorded.
@@ -210,13 +213,18 @@ describe("hub accept: the target's half (5.11)", () => {
   // Fails if a hub whose hand-over is not committed yet can be started (it would listen with no
   // hub.moved for it).
   it("not committed: the new hub does not start", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const dir = hubDir(home);
     // Broken after the first chunk: the transfer fails, what was made goes.
     await assert.rejects(
-      acceptHandover({ home, hub: portOver(m.maria, { breakAfter: 1 }) }, m.id, LISTEN, PORT),
+      acceptHandover(
+        { home, addressCheck: LOOPBACK_TOO, hub: portOver(m.maria, { breakAfter: 1 }) },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
       /ended before it was done/,
     );
     for (const f of ["hub.json", "handover.json", "control.db"]) {
@@ -237,12 +245,16 @@ describe("hub accept: the target's half (5.11)", () => {
   // files behind: the network is the old hub's still.
   it("transfer_failed: what was made goes", async (t) => {
     const k = clock();
-    const r = await rig(t, { now: k.now, sweepMs: 3_600_000 });
+    const r = await rig(t, { now: k.now, sweepMs: 3_600_000, addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     await assert.rejects(
       acceptHandover(
-        { home, hub: portOver(m.maria, { beforeCommit: () => k.advance(TRANSFER_MS) }) },
+        {
+          home,
+          addressCheck: LOOPBACK_TOO,
+          hub: portOver(m.maria, { beforeCommit: () => k.advance(TRANSFER_MS) }),
+        },
         m.id,
         LISTEN,
         PORT,
@@ -258,12 +270,15 @@ describe("hub accept: the target's half (5.11)", () => {
   // or the hub.moved the old hub pushes (followMoved) is not taken as its answer: recorded,
   // checked, then the next hub accept finishes with it, this device at 127.0.0.1.
   it("the commit's answer lost: committing; the pushed hub.moved finishes it", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const dir = hubDir(home);
     const port = portOver(m.maria, { loseCommitReply: true });
-    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /went/);
+    await assert.rejects(
+      acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: port }, m.id, LISTEN, PORT),
+      /went/,
+    );
     assert.equal(readAcceptRecord(dir)?.stage, "committing");
     assert.ok(existsSync(join(dir, "control.db")), "the transfer kept");
     const lost = result(port.replies.at(-1) as Record<string, unknown>)["moved"] as {
@@ -272,11 +287,14 @@ describe("hub accept: the target's half (5.11)", () => {
     };
     const content = JSON.parse(Buffer.from(lost.content, "base64url").toString()) as MovedContent;
     // Not ours (another fingerprint): not taken.
-    assert.equal(ownMoved(home, lost, { ...content, fingerprint: "x".repeat(43) }), null);
-    assert.equal(ownMoved(home, lost, content), `https://127.0.0.1:${PORT}`);
+    assert.equal(
+      ownMoved(home, lost, { ...content, fingerprint: "x".repeat(43) }, LOOPBACK_TOO),
+      null,
+    );
+    assert.equal(ownMoved(home, lost, content, LOOPBACK_TOO), `https://127.0.0.1:${PORT}`);
     assert.equal(readAcceptRecord(dir)?.stage, "committed");
     const out = await acceptHandover(
-      { home, hub: port, spawn: async () => ({ ok: true, pid: 7 }) },
+      { home, addressCheck: LOOPBACK_TOO, hub: port, spawn: async () => ({ ok: true, pid: 7 }) },
       m.id,
       LISTEN,
       PORT,
@@ -288,20 +306,34 @@ describe("hub accept: the target's half (5.11)", () => {
   // Fails if a machine that is a hub already, or one with another hand-over under way, takes
   // this one; or a hand-over is begun with no address other devices reach, or port 0.
   it("refused: a hub already, another hand-over, no address, port 0", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const port = portOver(m.maria);
     await assert.rejects(
-      acceptHandover({ home, hub: port }, m.id, { ...LISTEN, address: null }, PORT),
+      acceptHandover(
+        { home, addressCheck: LOOPBACK_TOO, hub: port },
+        m.id,
+        { ...LISTEN, address: null },
+        PORT,
+      ),
       /needs an address/,
     );
-    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, 0), /not 0/);
+    await assert.rejects(
+      acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: port }, m.id, LISTEN, 0),
+      /not 0/,
+    );
     const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
     initHub(dir, { networkId: NETWORK, port: 0, listen: LISTEN });
-    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /a hub already/);
+    await assert.rejects(
+      acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: port }, m.id, LISTEN, PORT),
+      /a hub already/,
+    );
     writeRecord(dir, { proposal_id: "o".repeat(22), stage: "initialized", fingerprint: "f" });
-    await assert.rejects(acceptHandover({ home, hub: port }, m.id, LISTEN, PORT), /under way/);
+    await assert.rejects(
+      acceptHandover({ home, addressCheck: LOOPBACK_TOO, hub: port }, m.id, LISTEN, PORT),
+      /under way/,
+    );
   });
 });
 
@@ -329,20 +361,30 @@ describe("the new hub's port, found taken in time", () => {
   // listen where hub.moved says): the back half stops before hub.transfer, leaves nothing, and the
   // proposal's one transfer is still to be opened.
   it("before the transfer: stopped, nothing left, the transfer still to open", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const taken = createServer();
     await new Promise<void>((res) => taken.listen(PORT, "127.0.0.1", () => res()));
     t.after(() => taken.close());
     await assert.rejects(
-      acceptHandover({ home, hub: portOver(m.maria) }, m.id, LISTEN, PORT),
+      acceptHandover(
+        { home, addressCheck: LOOPBACK_TOO, hub: portOver(m.maria) },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
       /cannot be listened on/,
     );
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
     await new Promise<void>((res) => taken.close(() => res()));
     const out = await acceptHandover(
-      { home, hub: portOver(m.maria), spawn: async () => ({ ok: true, pid: 9 }) },
+      {
+        home,
+        addressCheck: LOOPBACK_TOO,
+        hub: portOver(m.maria),
+        spawn: async () => ({ ok: true, pid: 9 }),
+      },
       m.id,
       LISTEN,
       PORT,
@@ -353,7 +395,7 @@ describe("the new hub's port, found taken in time", () => {
   // Fails if hub accept on the command line confirms the hand-over (freezing the old hub) before
   // finding the port taken: it says so first, a usage error, nothing confirmed or asked.
   it("hub accept: a port taken is said before anything is confirmed", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const home = targetHome(t, r);
     // ::1 stands in for a LAN address (127.0.0.1 alone is refused: no other device reaches it).
     const taken = createServer();
@@ -397,7 +439,7 @@ describe("a hub.moved not for this hand-over", () => {
   // Fails if the commit's answer is taken when it is a hub.moved the old hub signed but for
   // another new hub (another address here): the new hub is then not started, nothing followed.
   it("signed by the old hub, but another address: refused", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const m = await moving(r);
     const home = targetHome(t, r);
     const port = portOver(m.maria);
@@ -418,6 +460,7 @@ describe("a hub.moved not for this hand-over", () => {
       acceptHandover(
         {
           home,
+          addressCheck: LOOPBACK_TOO,
           hub: port,
           spawn: async () => {
             started = true;
@@ -440,7 +483,7 @@ describe("hub accept and the same user (5.11)", () => {
   // this user's local process has no host account attached (here: no local process to ask):
   // a usage error naming --same-user, before anything is confirmed, nothing started.
   it("without --same-user, off a terminal: a usage error, nothing done", async (t) => {
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const home = targetHome(t, r);
     const err: string[] = [];
     const stderr = new PassThrough();
@@ -474,7 +517,7 @@ describe("hub accept's same-user check, before it connects", () => {
     t.after(() => {
       hubAcceptHooks.probe = listenProblemNow;
     });
-    const r = await rig(t);
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const home = targetHome(t, r);
     const connects: unknown[] = [];
     const requests: unknown[] = [];
@@ -515,5 +558,80 @@ describe("hub accept's same-user check, before it connects", () => {
       "only asked, never a connection that starts it",
     );
     assert.deepEqual(requests, []);
+  });
+});
+
+describe("loopback, refused unless given in-process", () => {
+  // Fails if a hub, a target or a hub.accept made as hub/main.ts and the local process make them
+  // (no address check given) takes a loopback address for a new hub: no other device reaches
+  // it. Only the tests' in-process construction passes LOOPBACK_TOO.
+  it("the old hub's hub.transfer, by default: bad_request", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const target = await import("../../src/hub/lan/certificate.ts");
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const der = target.certify("new", privateKey, publicKey).der;
+    const reply = await m.maria.ask("hub.transfer", {
+      proposal_id: m.id,
+      address: `https://127.0.0.1:${PORT}`,
+      fingerprint: target.fingerprintOf(der),
+      certificate: der.toString("base64url"),
+    });
+    assert.equal(code(reply), "bad_request");
+    assert.match(JSON.stringify(reply), /not one other devices reach/);
+  });
+
+  it("the target, by default: the old hub's hub.moved to loopback does not check", async (t) => {
+    const r = await rig(t, { addressCheck: LOOPBACK_TOO });
+    const m = await moving(r);
+    const home = targetHome(t, r);
+    let started = false;
+    await assert.rejects(
+      acceptHandover(
+        {
+          home,
+          hub: portOver(m.maria),
+          spawn: async () => {
+            started = true;
+            return { ok: true, pid: 1 };
+          },
+        },
+        m.id,
+        LISTEN,
+        PORT,
+      ),
+      /not one other devices reach/,
+    );
+    assert.equal(started, false);
+  });
+
+  it("hub.accept, by default: listen on loopback refused before anything", async () => {
+    const asked: string[] = [];
+    const [[, handler]] = hubAcceptHandlers({
+      home: "/nonexistent",
+      hub: {
+        request: async (op) => {
+          asked.push(op);
+          return {};
+        },
+        openStream: async (op) => {
+          asked.push(op);
+          return { close: () => {} };
+        },
+      },
+    }) as [[string, (c: unknown) => Promise<unknown>]];
+    for (const address of ["127.0.0.1", "::1"]) {
+      await assert.rejects(
+        handler({
+          caller: { kind: "operator" },
+          request: {
+            frame: { proposal_id: "p".repeat(22), port: PORT, listen: { ...LISTEN, address } },
+          },
+        }),
+        (e: unknown) => e instanceof ProtocolError && e.code === "bad_request",
+        address,
+      );
+    }
+    assert.deepEqual(asked, []);
   });
 });

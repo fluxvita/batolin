@@ -10,6 +10,7 @@ import { addLanDevice, addLanUser, initNetwork } from "../../src/hub/lan/account
 import { fingerprintOf, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { type AddressCheck, movedAddressProblem } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
 import { FakeDevice } from "./fake-device.ts";
@@ -26,6 +27,17 @@ const LOOPBACK_ONLY = {
   interface: null,
   network: null,
   gateway: null,
+};
+
+/**
+ * The address check of hub.moved and hub.transfer (movedAddressProblem) that also takes
+ * loopback (127.0.0.1, ::1): for hubs on one machine, given in-process only.
+ */
+export const LOOPBACK_TOO: AddressCheck = (address) => {
+  const problem = movedAddressProblem(address);
+  if (problem === null) return null;
+  const loop = /^https:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(String(address));
+  return loop && /not one other devices reach/.test(problem) ? null : problem;
 };
 
 export interface Member {
@@ -114,6 +126,7 @@ export async function rig(
     now?: () => number;
     sweepMs?: number;
     onRetired?: () => void;
+    addressCheck?: AddressCheck;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-confirming-")));
@@ -152,6 +165,7 @@ export async function rig(
   db.close();
   const cloud = await startLanHub(dir, {
     log: () => {},
+    ...(o.addressCheck === undefined ? {} : { addressCheck: o.addressCheck }),
     ...(o.now === undefined ? {} : { now: o.now }),
     ...(o.sweepMs === undefined ? {} : { sweepMs: o.sweepMs }),
     ...(o.onRetired === undefined ? {} : { onRetired: o.onRetired }),

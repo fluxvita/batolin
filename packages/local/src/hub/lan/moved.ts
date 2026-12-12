@@ -96,6 +96,13 @@ function b64urlBytes(text: string): Buffer | null {
   return bytes.toString("base64url") === text ? bytes : null;
 }
 
+/**
+ * Why `address` is not a new hub's address to hand over to or follow, or null (movedAddressProblem
+ * by default). Another is given only where the hub or the local process is made in-process
+ * (tests on one machine, whose hubs are on loopback); no command line or file reaches it.
+ */
+export type AddressCheck = (address: unknown) => string | null;
+
 /** A hub.moved's address: https://<IPv4>[:<port>] or https://[<IPv6>][:<port>], nothing more. */
 export function movedAddressProblem(address: unknown): string | null {
   if (typeof address !== "string") return "the address is not a string";
@@ -131,6 +138,7 @@ export function checkMoved(
   moved: unknown,
   pinned: { certificate: Buffer; network_id: string; epoch: number },
   now: number,
+  addressCheck: AddressCheck = movedAddressProblem,
 ): MovedContent | string {
   const m = moved as Partial<Moved> | null;
   if (typeof m?.content !== "string" || typeof m.signature !== "string") {
@@ -175,7 +183,7 @@ export function checkMoved(
   if (now >= c.exp) return "expired";
   if (c.at > now + MOVED_AHEAD_S) return "its at is ahead of this device's clock";
   if (c.exp - c.at > MOVED_LONGEST_S) return "it holds longer than 30 days";
-  const address = movedAddressProblem(c.address);
+  const address = addressCheck(c.address);
   if (address !== null) return address;
   if (typeof c.certificate !== "string" || !/^[A-Za-z0-9_-]+$/.test(c.certificate)) {
     return "the certificate is not base64url";

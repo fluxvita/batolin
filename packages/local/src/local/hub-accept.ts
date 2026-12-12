@@ -40,7 +40,13 @@ import { listenProblem } from "../hub/lan/addresses.ts";
 import { enableHub, hubDir, spawnHub } from "../hub/lan/control.ts";
 import { chunkBytes, HANDED_OVER } from "../hub/lan/handover.ts";
 import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
-import { checkMoved, type Moved, type MovedContent } from "../hub/lan/moved.ts";
+import {
+  type AddressCheck,
+  checkMoved,
+  type Moved,
+  type MovedContent,
+  movedAddressProblem,
+} from "../hub/lan/moved.ts";
 import { openLanStores } from "../hub/lan/start.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
@@ -61,6 +67,8 @@ export interface AcceptOptions {
   hub: HubPort;
   /** Starts the new hub's process (control.ts spawnHub by default). */
   spawn?: (home: string) => Promise<{ ok: true; pid: number } | { ok: false; reason: string }>;
+  /** How the new hub's address is checked (moved.ts AddressCheck); in-process only (tests). */
+  addressCheck?: AddressCheck;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -175,14 +183,11 @@ function begin(
 ): AcceptRecord {
   wipe(dir);
   const hub = initHub(dir, { networkId: file.network_id as string, port, listen });
-  const host = (listen.address as string).includes(":")
-    ? `[${listen.address}]`
-    : (listen.address as string);
   const record: AcceptRecord = {
     v: 1,
     proposal_id: proposalId,
     stage: "initialized",
-    address: `https://${host}:${port}`,
+    address: originOf(listen.address as string, port),
     fingerprint: hub.file.certificate.fingerprint,
     port,
     old_certificate: file.certificate as string,
@@ -327,6 +332,7 @@ function committed(o: AcceptOptions, dir: string, r: AcceptRecord, moved: unknow
       epoch: r.old_epoch,
     },
     now,
+    o.addressCheck,
   );
   if (typeof c === "string") throw failed(`the old hub's hub.moved does not check: ${c}`);
   if (c.epoch !== r.old_epoch + 1 || c.address !== r.address || c.fingerprint !== r.fingerprint) {
@@ -337,12 +343,22 @@ function committed(o: AcceptOptions, dir: string, r: AcceptRecord, moved: unknow
   return next;
 }
 
+/** The origin of `address` (an IP) at `port`: https://<IPv4>:<port> or https://[<IPv6>]:<port>. */
+function originOf(address: string, port: number): string {
+  return `https://${address.includes(":") ? `[${address}]` : address}:${port}`;
+}
+
 /**
  * A hub.moved pushed by the old hub for this machine's hand-over (followMoved, when a commit's
  * answer was lost): recorded as the commit's when handover.json is `committing` and it checks.
  * The origin this device then reaches the new hub at (127.0.0.1), or null when it is not ours.
  */
-export function ownMoved(home: string, moved: unknown, content: MovedContent): string | null {
+export function ownMoved(
+  home: string,
+  moved: unknown,
+  content: MovedContent,
+  addressCheck?: AddressCheck,
+): string | null {
   const dir = hubDir(home);
   const r = readAcceptRecord(dir);
   if (r === null || r.fingerprint !== content.fingerprint || r.address !== content.address) {
@@ -350,7 +366,12 @@ export function ownMoved(home: string, moved: unknown, content: MovedContent): s
   }
   if (r.stage === "committing") {
     try {
-      committed({ home, hub: undefined as never }, dir, r, moved);
+      committed(
+        { home, hub: undefined as never, ...(addressCheck === undefined ? {} : { addressCheck }) },
+        dir,
+        r,
+        moved,
+      );
     } catch {
       return null;
     }
@@ -437,8 +458,10 @@ const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 export function hubAcceptHandlers(o: {
   home: string;
   hub: HubPort | null;
+  addressCheck?: AddressCheck;
   log?: (line: string) => void;
 }): [string, RequestHandler][] {
+  const addressCheck = o.addressCheck ?? movedAddressProblem;
   return [
     [
       "hub.accept",
@@ -455,10 +478,11 @@ export function hubAcceptHandlers(o: {
           throw new ProtocolError("bad_request", "port: 1 to 65535 (the address is given out)");
         }
         const address = listen?.address;
+        // The address the old hub's hub.transfer and every device check it by (moved.ts).
         if (
           typeof address !== "string" ||
           listenProblem(address) !== null ||
-          address === "127.0.0.1"
+          addressCheck(originOf(address, port)) !== null
         ) {
           throw new ProtocolError(
             "bad_request",
@@ -474,7 +498,12 @@ export function hubAcceptHandlers(o: {
           gateway: typeof listen?.gateway === "string" ? listen.gateway : null,
         };
         return acceptHandover(
-          { home: o.home, hub: o.hub, ...(o.log === undefined ? {} : { log: o.log }) },
+          {
+            home: o.home,
+            hub: o.hub,
+            addressCheck,
+            ...(o.log === undefined ? {} : { log: o.log }),
+          },
           id,
           listened,
           port,
