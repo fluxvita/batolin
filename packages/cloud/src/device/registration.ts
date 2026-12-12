@@ -1,17 +1,18 @@
 // Registering devices (5.1, 5.10): the device code flow (RFC 8628) and the join key grant.
 //
-// A device asks POST /oauth/device_authorization with its public key and name, a DPoP proof by
-// that same key (whoever lacks the private key cannot make a pending record that shows someone
-// else's check code). A person logged in enters its user code at /device (a GET only prefills
-// it, web/device-pages.ts): that makes the device.approve proposal (enterUserCode, here), whose
-// page shows the check code and says to refuse if the device is not at hand. Confirmed, the device is recorded; its next poll of the token
-// endpoint (grant_type device_code) gets its token, once. An unattended device instead redeems
-// a join key a person issued (grant_type join_key): the key taken, the device recorded and its
-// token given in one transaction, attributed to the issuing user.
+// A device asks POST /oauth/device_authorization with its public key and name, a DPoP proof by that
+// same key (whoever lacks the private key cannot make a pending record that shows someone else's
+// check code). A person logged in enters its user code at /device (a GET only prefills it,
+// web/device-pages.ts): that makes the device.approve proposal (enterUserCode, here), whose page
+// shows the check code and says to refuse if the device is not at hand. Confirmed, the device is
+// recorded; its next poll of the token endpoint (grant_type device_code) gets its token, once. An
+// unattended device instead redeems a join key a person issued (grant_type join_key): the key
+// taken, the device recorded and its token given in one transaction, attributed to the issuing
+// user.
 //
-// Wrong user codes are counted per user, per web session and per source address, each locked
-// for 15 minutes after 5; device_authorization is limited to 10 a minute per source address.
-// These are guardrails, as is the check code (compared by a person).
+// Wrong user codes are counted per user, per web session and per source address, each locked for 15
+// minutes after 5; device_authorization is limited to 10 a minute per source address. These are
+// guardrails, as is the check code (compared by a person).
 
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
