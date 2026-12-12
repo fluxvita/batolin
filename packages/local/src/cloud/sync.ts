@@ -142,10 +142,12 @@ export class CloudSync {
     const epoch = this.epoch;
     this.port = port;
     // This device's user (5.10 hello's reply): whose names are its own on a shared line (6.2).
+    // None, or not one: forgotten, so a user from an earlier hello never judges a snapshot.
     const user = hello["user"];
-    if (isStableUser(user)) this.o.lines.setSelfUser(user);
-    else if (user !== undefined)
+    this.o.lines.setSelfUser(isStableUser(user) ? user : null);
+    if (user !== undefined && !isStableUser(user)) {
       this.o.log(`cloud: hello gives a user that is not one: ${show(user)}`);
+    }
     const lines = this.lineNames(hello["lines"], "hello");
     if (lines === null) return;
     this.helloSteps = true;
@@ -646,9 +648,6 @@ function checkName(value: unknown, bad: (why: string) => Error): CachedName {
   };
 }
 
-/** A display name's most bytes (a collaborator's `name`, shown to people). */
-const MAX_DISPLAY_NAME_BYTES = 256;
-
 /**
  * Whose the line is (5.10 sync.pull's first page: `view`, `owner`, `collaborators`), checked
  * against each other, this device's user (`self`, hello's) and the names' users. A cloud before
@@ -683,7 +682,6 @@ function checkParties(
       typeof o !== "object" ||
       !isStableUser(o["user"]) ||
       typeof o["name"] !== "string" ||
-      Buffer.byteLength(o["name"]) > MAX_DISPLAY_NAME_BYTES ||
       !isName(o["prefix"]) ||
       o["user"] === owner
     ) {

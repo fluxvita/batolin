@@ -685,3 +685,6 @@ export const TURN_BOUNDARIES_INDEX = MIGRATIONS.indexOf(TURN_BOUNDARIES);
 
 /** The index of INSTANCE_HOLDER in MIGRATIONS (tests build the store before it). */
 export const INSTANCE_HOLDER_INDEX = MIGRATIONS.indexOf(INSTANCE_HOLDER);
+
+/** The index of CLOUD_LINES_PARTIES in MIGRATIONS (tests build the store before it). */
+export const CLOUD_LINES_PARTIES_INDEX = MIGRATIONS.indexOf(CLOUD_LINES_PARTIES);

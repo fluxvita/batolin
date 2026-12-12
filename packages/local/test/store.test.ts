@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  CLOUD_LINES_PARTIES_INDEX,
   EVENTS_FILE_AND_OPTIONAL_LINE_INDEX,
   INSTANCE_HOLDER_INDEX,
   MIGRATIONS,
@@ -137,6 +138,28 @@ describe("store: opening", () => {
       },
       { ts: "2026-12-02T00:00:00.000Z", type: "files", reason: "adopted", file: "config.json" },
     ]);
+  });
+
+  // Fails if a cloud line cached before whose it is was kept (CLOUD_LINES_PARTIES) loses its
+  // snapshot, or does not read as no view, no owner and no collaborators (the old path), or the
+  // cache's owner gets a user.
+  it("migrates the cloud lines: no view, owner or collaborators", (t) => {
+    const path = join(scratch(t), "local.db");
+    const raw = new DatabaseSync(path);
+    for (const m of MIGRATIONS.slice(0, CLOUD_LINES_PARTIES_INDEX)) raw.exec(m);
+    raw.exec(`PRAGMA user_version = ${CLOUD_LINES_PARTIES_INDEX}`);
+    raw.exec(
+      `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, 'https://a.example', 'd1');
+       INSERT INTO cloud_lines (line, version, retention_days, names, subscriptions, pulled_at)
+       VALUES ('ops', '3', 14, '[{"kind":"seat","name":"w","device":"d1","holder":1}]', '[]', 5);`,
+    );
+    raw.close();
+    const store = Store.open(path);
+    t.after(() => store.close());
+    const ops = store.cloudLines.get("ops");
+    assert.deepEqual([ops?.version, ops?.names.length, ops?.pulledAt], [3, 1, 5]);
+    assert.deepEqual([ops?.view, ops?.owner, ops?.collaborators], [null, null, []]);
+    assert.equal(store.cloudLines.selfUser(), null);
   });
 
   // Fails if an instance made before its holder was kept (INSTANCE_HOLDER) is not named with

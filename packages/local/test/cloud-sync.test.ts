@@ -989,17 +989,22 @@ describe("sync: view, owner and collaborators", () => {
     return r;
   }
 
-  // Fails if this device's user from hello is not kept, or a new claim (another cloud or
-  // device) keeps it.
-  it("hello's user kept; a new claim forgets it", async (t) => {
+  // Fails if this device's user from hello is not kept, one from an earlier hello is kept past
+  // a hello without one, or a new claim (another cloud or device) keeps it.
+  it("hello's user kept; forgotten without one, and on a new claim", async (t) => {
     const r = await claimed(t, alice, {});
     assert.equal(r.cache.selfUser(), alice);
+    // A hello without a user (a cloud before them, or none given): the earlier one forgotten.
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    assert.equal(r.cache.selfUser(), null);
+    r.cache.setSelfUser(alice);
     r.cache.claim("https://b.example", "dev-1");
     assert.equal(r.cache.selfUser(), null);
   });
 
-  // Fails if the owner's device does not keep the view, the owner and every collaborator, or a
-  // cloud before collaborators (none of them) is refused or keeps any.
+  // Fails if the owner's device does not keep the view, the owner and every collaborator (over
+  // pages too, a long display name included: it has no limit), or a cloud before collaborators
+  // (none of them) is refused or keeps any.
   it("kept on the owner's device; none from a cloud before collaborators", async (t) => {
     const r = await claimed(t, alice, {
       view: "owner",
@@ -1011,6 +1016,29 @@ describe("sync: view, owner and collaborators", () => {
     assert.deepEqual(
       [ops?.view, ops?.owner, ops?.collaborators],
       ["owner", alice, [{ user: bob, name: "Bob", prefix: "b-" }]],
+    );
+    // Over pages: view, owner and collaborators come with the first one only (5.10).
+    const paged = rig(t);
+    paged.cache.claim("https://a.example", "dev-1");
+    paged.cloud.pageSize = 1;
+    const parties = {
+      view: "owner",
+      owner: alice,
+      collaborators: [{ user: bob, name: "é".repeat(200), prefix: "b-" }],
+    };
+    paged.cloud.lines.set("ops", {
+      version: 1,
+      rules: RULES,
+      names: [named("a-1", alice, "dev-1"), named("a-2", alice, "dev-1"), named("b-1", bob, null)],
+      subscriptions: [],
+      ...parties,
+    } as never);
+    await paged.sync.connected(paged.cloud, { lines: ["ops"], user: alice });
+    assert.ok(paged.cloud.pulls.length >= 3, "pulled over pages");
+    const p = paged.cache.get("ops");
+    assert.deepEqual(
+      [p?.view, p?.owner, p?.collaborators, p?.names.length],
+      ["owner", alice, parties.collaborators, 3],
     );
     const old = await claimed(t, alice, { names: [nm("a-dev")] });
     const o = old.cache.get("ops");

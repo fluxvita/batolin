@@ -321,8 +321,8 @@ export class CloudLines {
     return r?.user ?? null;
   }
 
-  /** Records this device's user from a hello's reply (the cache claimed first). */
-  setSelfUser(user: string): void {
+  /** Records this device's user from a hello's reply (the cache claimed first); null: none. */
+  setSelfUser(user: string | null): void {
     this.db.prepare("UPDATE cloud_cache_owner SET user = ? WHERE id = 1").run(user);
   }
 
