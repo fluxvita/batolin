@@ -8,6 +8,7 @@ import { X509Certificate } from "node:crypto";
 import { join } from "node:path";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
+import { listenProblem } from "./addresses.ts";
 import { fingerprintOf, makeCertificate, pemOf } from "./certificate.ts";
 
 export const HUB_FILE = "hub.json";
@@ -106,6 +107,13 @@ export function readHub(dir: string): Hub | null {
     typeof file.certificate?.fingerprint !== "string"
   ) {
     throw new HubDataError(`${join(dir, HUB_FILE)} is not a hub file this version reads`);
+  }
+  const address = file.listen?.address;
+  if (address !== null && (typeof address !== "string" || listenProblem(address) !== null)) {
+    const why = typeof address === "string" ? listenProblem(address) : "not a string";
+    throw new HubDataError(
+      `${join(dir, HUB_FILE)}: listen.address ${JSON.stringify(address)}: ${why}`,
+    );
   }
   const certPem = readOwnFile(join(dir, CERT_FILE));
   const keyPem = readOwnFile(join(dir, KEY_FILE));

@@ -447,6 +447,12 @@ export function migrateChain(db: DatabaseSync, path: string, chain: MetaChain): 
     | { value: string }
     | undefined;
   const version = row === undefined ? 0 : Number(row.value);
+  // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
+  if (row !== undefined && (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version))) {
+    throw new StoreError(
+      `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
+    );
+  }
   if (version > chain.steps.length) {
     throw new StoreError(
       `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
