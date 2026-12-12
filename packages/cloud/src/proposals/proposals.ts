@@ -21,9 +21,9 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { checkTimes, JwsError, verifyJws } from "@fluxvita/batolin/src/hub/jws.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser, type Rules, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { calculateJwkThumbprint, EmbeddedJWK, type JWK, jwtVerify } from "jose";
 import {
   collaboratorOn,
   collaboratorsOf,
@@ -398,38 +398,27 @@ export class Proposals {
     }
     const now = this.now();
     let payload: Record<string, unknown>;
-    let jwk: JWK;
-    let typ: unknown;
+    let jkt: string;
     try {
-      const verified = await jwtVerify(jws, EmbeddedJWK, {
-        algorithms: ["ES256"],
+      // typ exactly batolin-proposal+jwt, the device's public key in the header (5.10).
+      const verified = verifyJws(jws, {
         typ: SUBMISSION_TYP,
-        currentDate: new Date(now),
+        key: "embedded",
+        maxBytes: MAX_SUBMISSION_BYTES,
       });
-      payload = verified.payload as Record<string, unknown>;
-      jwk = verified.protectedHeader.jwk as JWK;
-      typ = verified.protectedHeader.typ;
+      payload = verified.payload;
+      jkt = verified.jkt as string;
+      checkTimes(payload, now);
     } catch (err) {
-      const { code, claim } = err as { code?: string; claim?: string };
-      // A claim jose checks itself (exp, nbf) is the payload's; anything else, the header's typ
+      if (!(err instanceof JwsError)) throw err;
+      // A time claim (exp, nbf) is the payload's: bad_request; anything else, the header's typ
       // among it, is the signature's (5.10: bad_credential).
-      if (
-        code === "ERR_JWT_EXPIRED" ||
-        (code === "ERR_JWT_CLAIM_VALIDATION_FAILED" && claim !== "typ")
-      ) {
-        throw new ControlError("bad_request", `the proposal's claims: ${(err as Error).message}`);
+      if (err.part === "claims") {
+        throw new ControlError("bad_request", `the proposal's claims: ${err.message}`);
       }
       throw new ControlError("bad_credential", "the proposal's signature does not verify");
     }
-    // jose compares typ loosely (any case, an application/ prefix); 5.10 says exactly this one.
-    if (typ !== SUBMISSION_TYP) {
-      throw new ControlError("bad_credential", "the proposal's typ is not batolin-proposal+jwt");
-    }
-    if (
-      jwk.kty !== "EC" ||
-      jwk.crv !== "P-256" ||
-      (await calculateJwkThumbprint(jwk, "sha256")) !== device
-    ) {
+    if (jkt !== device) {
       throw new ControlError("bad_credential", "the proposal is not signed by this device's key");
     }
     const { kind, params, aud, iat, exp, jti } = payload;
