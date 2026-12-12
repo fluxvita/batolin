@@ -28,6 +28,7 @@ import {
   type ConnectionTimers,
   REAL_TIMERS,
 } from "./connection.ts";
+import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
@@ -141,10 +142,13 @@ export function realLink(
   reach?: { connect: NonNullable<DialOptions["connect"]>; fetch: typeof fetch },
 ): Link {
   const address = cloudAddress(p.file.origin);
+  // A LAN hub: its certificate pinned, for the token endpoint and the device connection alike.
+  const pin = pinOf(p.file);
+  const fetcher = reach?.fetch ?? (pin === null ? undefined : pinnedFetch(pin));
   const tokens = new TokenClient({
     key: p.key,
     address,
-    ...(reach === undefined ? {} : { fetch: reach.fetch }),
+    ...(fetcher === undefined ? {} : { fetch: fetcher }),
   });
   const connect = reach?.connect;
   const handlers = p.handlers ?? [];
@@ -155,6 +159,7 @@ export function realLink(
     renew: () => tokens.renew(),
     dial,
     ...(connect === undefined ? {} : { connect }),
+    ...(pin === null ? {} : { tls: pinnedTls(pin) }),
     // Where the relay's queue was made durable to (5.10 hello `queue`).
     queue: () => p.queue?.() ?? null,
     onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),

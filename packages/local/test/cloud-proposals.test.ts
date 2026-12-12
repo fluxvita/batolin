@@ -15,7 +15,7 @@ import {
 } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
 import type { CachedLine } from "../src/local/store/cloud-lines.ts";
-import { assertNotRoot, Sandbox } from "./helpers.ts";
+import { assertNotRoot, LAN_PIN, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -59,7 +59,7 @@ function rig(
       origin: ORIGIN,
       device_id: key.thumbprint,
       device_name: "box",
-      ...(mode === undefined ? {} : { mode }),
+      ...(mode === "lan" ? LAN_PIN : mode === undefined ? {} : { mode }),
     });
   const connection: Rig["connection"] = { id: 1 };
   const sent: Rig["sent"] = [];

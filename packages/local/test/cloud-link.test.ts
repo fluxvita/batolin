@@ -16,6 +16,7 @@ import type { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   CLOUD_FILE,
   type CloudFile,
+  parseCloudFile,
   readCloudFile,
   writeCloudFile,
 } from "../src/cloud/cloud-file.ts";
@@ -32,7 +33,8 @@ import {
 import type { ConnectionState } from "../src/cloud/connection.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import { deviceKey } from "../src/device-key.ts";
-import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
+import { makeCertificate } from "../src/hub/lan/certificate.ts";
+import { assertNotRoot, LAN_PIN, Sandbox, writeFileSync } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -54,9 +56,9 @@ describe("cloud.json", () => {
     writeCloudFile(sb.home, { ...FILE, origin: "HTTPS://Batolin.Example.com:443" });
     assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: FILE });
     assert.equal(statSync(join(sb.home, CLOUD_FILE)).mode & 0o777, 0o600);
-    // mode (4.15): lan kept; cloud, as absent, not written back.
-    writeCloudFile(sb.home, { ...FILE, mode: "lan" });
-    assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: { ...FILE, mode: "lan" } });
+    // mode (4.15): lan kept, with its pinned certificate; cloud, as absent, not written back.
+    writeCloudFile(sb.home, { ...FILE, ...LAN_PIN });
+    assert.deepEqual(readCloudFile(sb.home), { kind: "present", file: { ...FILE, ...LAN_PIN } });
     writeCloudFile(sb.home, { ...FILE, device_name: "desk" });
     assert.deepEqual(readCloudFile(sb.home), {
       kind: "present",
@@ -232,6 +234,34 @@ function rig(t: TestContext) {
     },
   };
 }
+
+// Fails if a cloud.json is taken whose LAN fields are missing in lan mode, present in cloud mode,
+// or do not agree (a fingerprint that is not the certificate's: the pin would be another than the
+// one compared), or are not in their written form (4.15).
+describe("cloud.json's pinned certificate", () => {
+  const text = (o: Record<string, unknown>) => JSON.stringify({ version: 1, ...FILE, ...o });
+  it("lan mode: all four, agreeing; cloud mode: none", () => {
+    assert.deepEqual(parseCloudFile(text(LAN_PIN)), { ...FILE, ...LAN_PIN });
+    const other = makeCertificate("other").der;
+    const refused: [Record<string, unknown>, RegExp][] = [
+      [{ mode: "lan" }, /needs fingerprint/],
+      [{ ...LAN_PIN, epoch: undefined }, /needs epoch/],
+      [{ ...LAN_PIN, certificate: other.toString("base64url") }, /not the certificate's/],
+      [{ ...LAN_PIN, certificate: `${LAN_PIN.certificate}=` }, /base64url without padding/],
+      [{ ...LAN_PIN, fingerprint: LAN_PIN.fingerprint.slice(1) }, /43 characters/],
+      [{ ...LAN_PIN, network_id: "short" }, /22 characters/],
+      [{ ...LAN_PIN, epoch: 0 }, /from 1/],
+      [{ ...LAN_PIN, epoch: 1.5 }, /from 1/],
+      [{ ...LAN_PIN, mode: "cloud" }, /only for mode lan/],
+      [{ fingerprint: LAN_PIN.fingerprint }, /only for mode lan/],
+    ];
+    for (const [o, why] of refused) {
+      const r = parseCloudFile(JSON.stringify({ version: 1, ...FILE, ...o }));
+      assert.equal(typeof r, "string", JSON.stringify(o));
+      assert.match(r as string, why);
+    }
+  });
+});
 
 describe("the cloud link", () => {
   // Fails if no file is not `none`, or a file appearing is not connected to at the next look
