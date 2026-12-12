@@ -1,0 +1,5 @@
+---
+"@fluxvita/batolin": patch
+---
+
+The run log records `line` events: a line appearing on this device (`action: "appeared"`: a declared or registered seat, a registered source, or a directory under `lines/`), removed (`"removed"`), or becoming the current line (`"current"`, from `batolin line use` or `batolin start`). `batolin log` and `log.query`/`log.follow` filtering by a line show every line's `line` events.

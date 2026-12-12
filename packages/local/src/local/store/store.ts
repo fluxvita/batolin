@@ -320,7 +320,9 @@ export class Store {
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
-    const where = ["(line = ? OR line IS NULL)"];
+    // A line's own events, the device-wide ones (no line), and every `line` event: a view of
+    // one line is told of the others appearing and of the current line changing (4.14).
+    const where = ["(line = ? OR line IS NULL OR type = 'line')"];
     const args: (string | number)[] = [filter.line];
     if (filter.from !== undefined) {
       where.push("ts >= ?");

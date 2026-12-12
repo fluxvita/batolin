@@ -58,6 +58,7 @@ import {
 import { Delivery, wakeSource } from "./delivery.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
@@ -125,6 +126,8 @@ export class LocalProcess {
   readonly cloud: CloudLink | null;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
+  /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
+  private readonly lineEvents: LineEvents | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
@@ -478,6 +481,25 @@ export class LocalProcess {
         defaults.appeared(line);
       }
     }
+    // 4.14 `line` events: the set of lines looked at again where it may change, and now and then.
+    this.lineEvents =
+      store === null || status === null
+        ? null
+        : new LineEvents({
+            lines: () => status.existingLines(),
+            append: (event) => store.appendEvent(event),
+            ...(extra.lineCheckTimers === undefined ? {} : { timers: extra.lineCheckTimers }),
+          });
+    const lineEvents = this.lineEvents;
+    if (lineEvents !== null && store !== null) {
+      store.identities.onSeatChange(() => lineEvents.check());
+      store.identities.onSourceAdded(() => lineEvents.check());
+      extra.planned?.on(() => lineEvents.check());
+      // A rules file's state changed (a directory with it, or the file gone with its directory).
+      store.onEvent((e) => {
+        if (e.type === "files") lineEvents.check();
+      });
+    }
     extra.planned?.on(() => {
       status?.launcherPlanned();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
@@ -641,7 +663,13 @@ export class LocalProcess {
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
             ...(store === null
               ? {}
-              : { setCurrentLine: (line: string) => store.setCurrentLine(line) }),
+              : {
+                  setCurrentLine: (line: string) => {
+                    const was = store.currentLine();
+                    store.setCurrentLine(line);
+                    if (was !== line) this.lineEvents?.current(line);
+                  },
+                }),
             // 4.15: forgotten, a line here that still exists gets its default rules file again.
             forgotten: (line) => {
               if (this.lineExists(line)) this.defaultRules?.appeared(line);
@@ -999,6 +1027,7 @@ export class LocalProcess {
     this.launcher?.stop();
     this.cleanup?.stop();
     this.recorded?.stop();
+    this.lineEvents?.stop();
     this.states?.stop();
     this.status?.stop();
     this.adapters?.shutdown();
@@ -1039,6 +1068,8 @@ export interface Registry {
   launchTimeoutMs: () => number;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes: () => number;
+  /** The timers the line events' periodic check runs on (tests; null: none). */
+  lineCheckTimers: LineEventsOptions["timers"];
   /** The frame a page of msg.recent or log.query fits in (default LIMITS.frame; tests). */
   frameBytes: number;
   /**

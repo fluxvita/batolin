@@ -393,7 +393,8 @@ export class Queries {
 
   /** Whether a run log event is shown to the caller (log.query, log.follow). */
   private showsEvent(caller: Reader, e: RunEvent): boolean {
-    if (e.line !== undefined && e.line !== caller.line) return false;
+    // Another line's events are not shown, but its `line` events are (4.14: every line's).
+    if (e.line !== undefined && e.line !== caller.line && e.type !== "line") return false;
     if (e.subject === undefined) return true;
     return (
       this.judge(caller, e.subject, {

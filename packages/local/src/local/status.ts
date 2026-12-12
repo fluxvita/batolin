@@ -629,6 +629,20 @@ export class Status {
   }
 
   /**
+   * The lines that exist on this device (4.15 "一个 line 存在"): a declared seat, a registered
+   * seat or source, or a directory under lines/. line.list's, and the `line` events' (4.14).
+   */
+  existingLines(): string[] {
+    return [
+      ...new Set([
+        ...this.lines(),
+        ...this.o.store.identities.sourceLines(),
+        ...(this.o.lineDirs?.() ?? []),
+      ]),
+    ].sort();
+  }
+
+  /**
    * line.list (4.14): an operator sees every line on this device, a seat or an unclaimed session
    * its own. A line exists while it has a declared seat, a registered seat or a registered
    * source. Counts: seats (registered or declared) and sources; the run log's accepted and
@@ -636,13 +650,7 @@ export class Status {
    */
   private async lineList(ctx: RequestContext): Promise<unknown> {
     const caller = this.reader(ctx.caller);
-    const all = [
-      ...new Set([
-        ...this.lines(),
-        ...this.o.store.identities.sourceLines(),
-        ...(this.o.lineDirs?.() ?? []),
-      ]),
-    ].sort();
+    const all = this.existingLines();
     const lines = caller.kind === "operator" ? all : all.filter((l) => l === caller.line);
     const hourAgo = new Date(this.now() - HOUR_MS).toISOString();
     const out = [];
