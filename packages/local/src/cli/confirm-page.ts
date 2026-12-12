@@ -73,6 +73,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
     case "device.approve":
       lines.push(
         `  approve device "${text(params["device_name"])}" into your account`,
+        `  its key: ${text(params["device"])}`,
         `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
       );
       break;
