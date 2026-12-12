@@ -1,6 +1,7 @@
 // POST /oauth/token (5.10): the token endpoint of the control plane's OAuth service. Requests
 // are form-encoded, carry a DPoP proof, and are answered with JSON, never cached. A renewal
-// (jwt-bearer) is DeviceAuth's; the device code and join key grants are Registration's.
+// (jwt-bearer) is DeviceAuth's; the device code and join key grants are Registration's (a LAN
+// hub's, the device code grant only).
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readForm, sendJson } from "../http.ts";
@@ -49,7 +50,11 @@ export class TokenEndpoint {
       sendJson(res, answer.status, answer.body);
       return true;
     }
-    if (this.registration !== null && (grant === DEVICE_CODE_GRANT || grant === JOIN_KEY_GRANT)) {
+    // A LAN hub takes no join key (5.11): it has no grant for one.
+    if (
+      this.registration !== null &&
+      (grant === DEVICE_CODE_GRANT || (grant === JOIN_KEY_GRANT && this.registration.takesJoinKeys))
+    ) {
       const answer =
         grant === DEVICE_CODE_GRANT
           ? await this.registration.deviceCodeGrant(req, form)

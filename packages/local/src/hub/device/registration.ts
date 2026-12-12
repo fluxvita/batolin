@@ -59,12 +59,23 @@ export interface RegistrationOptions {
   proposals: Proposals;
   /** The configured client_ip_header, or null. */
   clientIpHeader: string | null;
+  /**
+   * A LAN hub's origins: every address it listens on now (a proof's htu may name any of them, as
+   * DeviceAuth's). Default: `origin` alone.
+   */
+  origins?: () => readonly string[];
+  /**
+   * A LAN hub's registration (5.11 "设备加入"): devices join through its own endpoints
+   * (hub/lan/joining.ts) and poll the token endpoint with the device code they get; there is no
+   * /oauth/device_authorization and no join key grant. A token given carries `tokenExtras`.
+   */
+  lan?: { tokenExtras(device: string): Record<string, unknown> };
   now?: () => number;
   log?: (line: string) => void;
 }
 
 /** A refused token request, as the OAuth layer answers it. */
-class GrantError extends Error {
+export class GrantError extends Error {
   readonly status: number;
   readonly error: string;
   readonly batolin: string | undefined;
@@ -101,11 +112,21 @@ export class Registration {
     return `${this.o.origin}/oauth/device_authorization`;
   }
 
+  /** Whether the join key grant is taken here (not on a LAN hub, 5.11). */
+  get takesJoinKeys(): boolean {
+    return this.o.lan === undefined;
+  }
+
+  /** Every address of `path` a proof may name (one but on a LAN hub). */
+  private addresses(path: string): string[] {
+    return (this.o.origins?.() ?? [this.o.origin]).map((o) => `${o}${path}`);
+  }
+
   /** Answers the request; false if it is not one of these. */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? "/", this.o.origin);
     const method = req.method ?? "GET";
-    if (url.pathname === "/oauth/device_authorization") {
+    if (url.pathname === "/oauth/device_authorization" && this.o.lan === undefined) {
       if (method !== "POST") {
         res.setHeader("allow", "POST");
         sendJson(res, 405, this.oauthBody("invalid_request", "POST only"));
@@ -151,7 +172,7 @@ export class Registration {
       }
       const jwk = deviceJwk(form.get("device_jwk"));
       const name = deviceName(form.get("device_name"));
-      const device = await this.provenKey(req, this.authorizationEndpoint, jwk, now);
+      const device = await this.provenKey(req, "/oauth/device_authorization", jwk, now);
       const refusal = keyRefusal(this.o.db, device.jkt, now);
       if (refusal !== null) {
         throw new GrantError(
@@ -185,8 +206,18 @@ export class Registration {
     }
   }
 
-  /** Records a pending authorization under a user code no other pending one has; that code. */
-  private record(deviceCode: string, device: string, name: string, source: string, now: number) {
+  /**
+   * Records a pending authorization under a user code no other pending one has, for
+   * `lifetimeS` (a LAN hub's join: 300 s, 5.11); that code.
+   */
+  record(
+    deviceCode: string,
+    device: string,
+    name: string,
+    source: string,
+    now: number,
+    lifetimeS = DEVICE_CODE_S,
+  ): string {
     const db = this.o.db;
     // Expired an hour ago (as the sweep): a code past its time still answers expired_token a while.
     db.prepare("DELETE FROM device_authorizations WHERE expires <= ? AND consumed IS NULL").run(
@@ -206,7 +237,7 @@ export class Registration {
           name,
           source,
           now,
-          now + DEVICE_CODE_S * 1000,
+          now + lifetimeS * 1000,
           POLL_INTERVAL_S,
         );
         return userCode;
@@ -321,14 +352,7 @@ export class Registration {
       if (form.get("client_id") !== CLIENT_ID) {
         throw new GrantError(401, "invalid_client", `client_id is ${CLIENT_ID}`);
       }
-      const proof = await verifyProof(
-        single(req.headersDistinct, "dpop"),
-        {
-          htm: "POST",
-          htu: this.o.auth.tokenEndpoint,
-        },
-        now,
-      );
+      const proof = await this.proofFor(req, "/oauth/token", now);
       if (!proof.ok) throw new GrantError(400, "invalid_dpop_proof", proof.reason);
       const hash = sha256(form.get("device_code") ?? "");
       const row = this.o.db
@@ -381,7 +405,7 @@ export class Registration {
           proposal?.reason ?? undefined,
         );
       }
-      return this.give(row.device, (db) => {
+      const given = this.give(row.device, (db) => {
         const taken = db
           .prepare(
             "UPDATE device_authorizations SET consumed = ? WHERE device_code_hash = ? AND consumed IS NULL",
@@ -397,6 +421,10 @@ export class Registration {
           throw new GrantError(400, "invalid_grant", "this device got its token by another code");
         }
       });
+      // A LAN hub's: the account, network id, epoch and fingerprint the device checks (5.11).
+      return this.o.lan === undefined
+        ? given
+        : { ...given, body: { ...given.body, ...this.o.lan.tokenExtras(row.device) } };
     } catch (err) {
       return this.refusal(err);
     }
@@ -412,7 +440,7 @@ export class Registration {
     try {
       const jwk = deviceJwk(form.get("device_jwk"));
       const name = deviceName(form.get("device_name"));
-      const device = await this.provenKey(req, this.o.auth.tokenEndpoint, jwk, now);
+      const device = await this.provenKey(req, "/oauth/token", jwk, now);
       if (!rememberProof(this.o.db, device.proof, now)) {
         throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
       }
@@ -480,9 +508,24 @@ export class Registration {
     };
   }
 
-  /** The DPoP proof checked for `htu`, its key `jwk`'s: the key's thumbprint and the proof. */
-  private async provenKey(req: IncomingMessage, htu: string, jwk: PublicJwk, now: number) {
-    const proof = await verifyProof(single(req.headersDistinct, "dpop"), { htm: "POST", htu }, now);
+  /** The request's DPoP proof, checked for a POST to `path` at any of this cloud's addresses. */
+  async proofFor(req: IncomingMessage, path: string, now: number) {
+    const proof = single(req.headersDistinct, "dpop");
+    let first: Awaited<ReturnType<typeof verifyProof>> | null = null;
+    for (const htu of this.addresses(path)) {
+      const r = await verifyProof(proof, { htm: "POST", htu }, now);
+      if (r.ok) return r;
+      first ??= r;
+    }
+    return first as Awaited<ReturnType<typeof verifyProof>>;
+  }
+
+  /**
+   * The DPoP proof checked for a POST to `path`, its key `jwk`'s: the key's thumbprint and the
+   * proof. Throws GrantError.
+   */
+  async provenKey(req: IncomingMessage, path: string, jwk: PublicJwk, now: number) {
+    const proof = await this.proofFor(req, path, now);
     if (!proof.ok) throw new GrantError(400, "invalid_dpop_proof", proof.reason);
     const jkt = thumbprint(jwk);
     if (proof.jkt !== jkt) {
@@ -501,7 +544,8 @@ export class Registration {
       .run(now, 3_600_000);
   }
 
-  private refusal(err: unknown): TokenAnswer {
+  /** A refusal as the OAuth layer answers it (GrantError, ControlError); anything else thrown. */
+  refusal(err: unknown): TokenAnswer {
     if (err instanceof GrantError) {
       return {
         status: err.status,
@@ -531,7 +575,7 @@ export class Registration {
  * The device's public key: exactly a P-256 public JWK ({kty, crv, x, y}, canonical coordinates,
  * nothing else), as a DPoP proof's header must be (0028): one key, one thumbprint.
  */
-function deviceJwk(value: string | null): PublicJwk {
+export function deviceJwk(value: string | null): PublicJwk {
   let jwk: unknown;
   try {
     jwk = JSON.parse(value ?? "");
@@ -547,7 +591,7 @@ function deviceJwk(value: string | null): PublicJwk {
 }
 
 /** The name a device gives itself: trimmed, at most 64 bytes, every character visible. */
-function deviceName(value: string | null): string {
+export function deviceName(value: string | null): string {
   const name = (value ?? "").trim();
   if (name === "" || Buffer.byteLength(name) > DEVICE_NAME_MAX_BYTES || hasUnsafe(name)) {
     throw new GrantError(

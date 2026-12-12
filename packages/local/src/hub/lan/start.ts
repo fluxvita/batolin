@@ -16,6 +16,8 @@ import { openDatabase } from "../../sqlite.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { DeviceAuth } from "../device/auth.ts";
 import { Notices } from "../device/notices.ts";
+import { Registration } from "../device/registration.ts";
+import type { LanOps } from "../device/server.ts";
 import { DeviceServer } from "../device/server.ts";
 import { TokenEndpoint } from "../device/token-endpoint.ts";
 import {
@@ -37,6 +39,7 @@ import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { readHub } from "./hub-data.ts";
+import { Joining } from "./joining.ts";
 
 /** How often the sweeps run (expired tokens, proposals, notices, relay messages). */
 export const LAN_SWEEP_MS = 10_000;
@@ -179,6 +182,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       origin: `lan:${hub.file.network_id}`,
       control: controlPlane,
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
+      // A joined device's confirm key, registered with it (5.11 "设备加入").
+      approvingIn: (id, params) => joining.approvingIn(id, params),
       log,
       ...now,
     });
@@ -191,8 +196,29 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       networkId: hub.file.network_id,
       ...now,
     });
-    // No device authorization (the device code flow is a public deployment's): renewal only.
-    const tokens = new TokenEndpoint(deviceAuth, options.now, null);
+    // Devices join with a committed check code (5.11): its endpoints, the device code they poll
+    // with, join.claim on a member's device. No device authorization, no join key.
+    const registration = new Registration({
+      origin: `https://127.0.0.1:${port}`,
+      origins,
+      db,
+      auth: deviceAuth,
+      control: controlPlane,
+      proposals,
+      clientIpHeader: null,
+      lan: { tokenExtras: (device) => joining.tokenExtras(device) },
+      ...now,
+    });
+    const joining: Joining = new Joining({
+      db,
+      registration,
+      proposals,
+      fingerprint: hub.file.certificate.fingerprint,
+      networkId: hub.file.network_id,
+      epoch: hub.file.epoch,
+      ...now,
+    });
+    const tokens = new TokenEndpoint(deviceAuth, options.now, registration);
     const relay = new Relay({ db: relayDb, view: controlPlane, log, ...now });
     const deviceServer = new DeviceServer({
       authenticate: (req) => deviceAuth.authenticate(req),
@@ -204,7 +230,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       },
       control: controlPlane,
       channel: controlPlane,
-      lanOps: confirming,
+      lanOps: lanOpsOf(confirming, joining),
       relay,
       notices,
       log,
@@ -215,7 +241,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const closeDevices = once(() => deviceServer.close());
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
-    const routes: Route[] = [(q, r, path) => tokens.handle(q, r, path)];
+    const routes: Route[] = [
+      (q, r, path) => tokens.handle(q, r, path),
+      (q, r, path) => joining.route(q, r, path),
+    ];
     for (const host of hosts) {
       // The health check names the process (its pid and token) only on 127.0.0.1: the token
       // proves to a process of this user, judging the lock, that the holder is this one.
@@ -322,3 +351,16 @@ function once(f: () => void): () => void {
 
 /** Test-only: runs once the databases are open, before anything else is put together. */
 export const startHooks = { afterStores: () => {} };
+
+/** One LanOps of several: each op to the part that has it, a connection's end to all. */
+function lanOpsOf(...parts: LanOps[]): LanOps {
+  const byOp = new Map<string, LanOps>();
+  for (const p of parts) for (const op of p.ops) byOp.set(op, p);
+  return {
+    ops: new Set(byOp.keys()),
+    handle: (c, op, params) => (byOp.get(op) as LanOps).handle(c, op, params),
+    closed: (c) => {
+      for (const p of parts) p.closed?.(c);
+    },
+  };
+}

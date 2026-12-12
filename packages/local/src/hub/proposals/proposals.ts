@@ -117,7 +117,8 @@ const DEVICE_NAME_MAX_BYTES = 64;
 
 /**
  * A device to register, as device.approve's content holds it (5.10): the name it gave, its full
- * thumbprint (the page shows its check code), when and from where it asked.
+ * thumbprint (the page shows its check code), when and from where it asked. A LAN hub's (5.11
+ * "设备加入") also has its confirm key's thumbprint, registered with it, and the join's check code.
  */
 export interface DeviceApproveParams {
   device_name: string;
@@ -125,6 +126,10 @@ export interface DeviceApproveParams {
   /** Unix seconds. */
   authorized_at: number;
   source: string;
+  /** A LAN hub's: the confirm key's JWK thumbprint. */
+  confirm_key?: string;
+  /** A LAN hub's: the join's check code (XXXXX-XXXXX), compared by the person approving. */
+  check_code?: string;
 }
 
 /** A passkey being added, as the content holds it (5.10: id, key, AAGUID, BE and BS). */
@@ -321,6 +326,11 @@ export interface ProposalsOptions {
    * hub's LAN_REFUSED_KINDS (5.11). None by default.
    */
   refused?: { kinds: readonly string[]; why: string };
+  /**
+   * A deployment's own records of a device approved, in the confirmation's transaction (a LAN
+   * hub's confirm key, 5.11): throwing fails the proposal and records nothing. None by default.
+   */
+  approvingIn?: (proposalId: string, params: DeviceApproveParams) => void;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -831,6 +841,7 @@ export class Proposals {
           by: "device_code",
           now,
         });
+        this.o.approvingIn?.(proposalId, content.params);
         return undefined;
       case "device.revoke":
         ops.revokeDevice(content.params.device);
@@ -957,15 +968,28 @@ export class Proposals {
     };
     switch (p.kind) {
       case "device.approve": {
-        only(["device_name", "device", "authorized_at", "source"]);
         const g = given as Record<string, unknown>;
+        // A LAN hub's two, both or neither.
+        const lan = g["confirm_key"] !== undefined || g["check_code"] !== undefined;
+        only([
+          "device_name",
+          "device",
+          "authorized_at",
+          "source",
+          ...(lan ? ["confirm_key", "check_code"] : []),
+        ]);
         if (
           typeof g["device_name"] !== "string" ||
           typeof g["device"] !== "string" ||
           !/^[A-Za-z0-9_-]{43}$/.test(g["device"]) ||
           typeof g["authorized_at"] !== "number" ||
           !Number.isSafeInteger(g["authorized_at"]) ||
-          typeof g["source"] !== "string"
+          typeof g["source"] !== "string" ||
+          (lan &&
+            (typeof g["confirm_key"] !== "string" ||
+              !/^[A-Za-z0-9_-]{43}$/.test(g["confirm_key"]) ||
+              typeof g["check_code"] !== "string" ||
+              !/^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(g["check_code"])))
         ) {
           throw new ControlError("bad_request", "params are not a device authorization's");
         }
