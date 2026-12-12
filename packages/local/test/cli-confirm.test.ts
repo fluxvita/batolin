@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { EXIT } from "../src/cli/command.ts";
+import { confirmPage } from "../src/cli/confirm-page.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { createConfirmKey } from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { addLanDevice, initNetwork } from "../src/hub/lan/accounts.ts";
+import { initHub } from "../src/hub/lan/hub-data.ts";
+import { openLanStores, startLanHub } from "../src/hub/lan/start.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { FakeDevice } from "./hub/fake-device.ts";
+
+// `batolin confirm` (4.13, 5.11 "人在场") against a LAN hub started in this process and this
+// device's local process linked to it: the proposal shown, the passphrase from a file, the key
+// unlocked and the hub's challenge signed on the command line's side, forwarded by cloud.control.
+
+/** 16 bytes, 22 base64url characters (the preimage takes nothing else). */
+const NETWORK = Buffer.alloc(16, 0x2c).toString("base64url");
+const PASS = "correct horse battery staple";
+
+function tempDir(t: TestContext, prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  chmodSync(dir, 0o700);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function until(f: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  return f();
+}
+
+async function cli(argv: string[], env: NodeJS.ProcessEnv) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+/**
+ * This device, the administrator's with its confirm key under PASS, linked to a LAN hub; the
+ * administrator's other device `spare`, which a proposal revokes.
+ */
+async function rig(t: TestContext) {
+  const sb = new Sandbox(t);
+  const key = deviceKey(sb.home);
+  const confirmJwk = createConfirmKey(sb.home, PASS);
+  const spare = await FakeDevice.create();
+  const dir = tempDir(t, "bl-hub-");
+  const loopback = {
+    address: null,
+    explicit: false,
+    interface: null,
+    network: null,
+    gateway: null,
+  };
+  const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
+  const stores = openLanStores(dir);
+  const { user } = initNetwork(stores.control, {
+    admin: "julian",
+    device: { id: key.thumbprint, name: "box", confirmKey: confirmJwk },
+  });
+  addLanDevice(stores.control, { id: spare.id, user, name: "spare" });
+  stores.relay.close();
+  stores.control.close();
+  const running = await startLanHub(dir, { log: () => {} });
+  t.after(() => running.close());
+  writeCloudFile(sb.home, {
+    origin: `https://127.0.0.1:${running.port}`,
+    device_id: key.thumbprint,
+    device_name: "box",
+    mode: "lan",
+    certificate: hub.der.toString("base64url"),
+    fingerprint: certificateFingerprint(hub.der),
+    network_id: NETWORK,
+    epoch: 1,
+  });
+  const local = inProcessWithStore(t, sb, (store) => ({
+    ...localParts(sb.paths, store, () => {}),
+    // This process, not a session's: an operator (4.2).
+    snapshots: new ProcessSnapshots({
+      read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+    }),
+    envReader: async () => null,
+  }));
+  await local.start(identity(sb.home));
+  const cloud = local.cloud;
+  assert.ok(cloud !== null);
+  assert.ok(await until(() => cloud.status().state === "connected", 15_000));
+  const client = await connect(sb.home);
+  t.after(() => client.close());
+  /** The administrator's proposal to revoke `spare`, submitted from this device: its id. */
+  const propose = async () =>
+    (
+      (await client.request("cloud.propose", {
+        kind: "device.revoke",
+        params: { device: spare.id },
+      })) as { proposal_id: string }
+    ).proposal_id;
+  const state = async (id: string) =>
+    ((await client.request("cloud.proposal", { proposal_id: id })) as { state: string }).state;
+  const passFile = join(tempDir(t, "bl-pass-"), "pass");
+  writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" };
+  return { sb, propose, state, passFile, env, spare };
+}
+
+describe("batolin confirm (4.13, 5.11)", () => {
+  // Fails if the command does not show the proposal, sign the hub's challenge over the content
+  // it showed (the hub checks it), or report what came of it; or if --reject is not a rejection.
+  it("confirmed, and rejected with --reject", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const done = await cli(["confirm", id, "--passphrase-file", r.passFile, "--json"], r.env);
+    assert.equal(done.code, EXIT.ok, done.stderr);
+    assert.deepEqual(JSON.parse(done.stdout), { proposal_id: id, state: "confirmed" });
+    assert.match(done.stderr, /revoke device "spare"/);
+    assert.equal(await r.state(id), "confirmed");
+    // Another one, rejected (the spare device is gone: a second revoke of it would fail, so the
+    // proposal is made before the first is confirmed in a fresh rig).
+  });
+
+  it("--reject: rejected", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const done = await cli(
+      ["confirm", id, "--reject", "--passphrase-file", r.passFile, "--json"],
+      r.env,
+    );
+    assert.equal(done.code, EXIT.ok, done.stderr);
+    assert.deepEqual(JSON.parse(done.stdout), { proposal_id: id, state: "rejected" });
+    assert.equal(await r.state(id), "rejected");
+  });
+
+  // Fails if a wrong passphrase sends anything (the proposal is decided), or a session, or a
+  // command line not in a terminal without an id, gets further than refusing.
+  it("a wrong passphrase sends nothing; no session; no id out of a terminal", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const wrong = join(tempDir(t, "bl-wrong-"), "pass");
+    writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
+    const bad = await cli(["confirm", id, "--passphrase-file", wrong], r.env);
+    assert.equal(bad.code, EXIT.error);
+    assert.match(bad.stderr, /nothing sent/);
+    assert.equal(await r.state(id), "pending");
+    const session = await cli(["confirm", id, "--passphrase-file", r.passFile], {
+      ...r.env,
+      CLAUDE_CODE_SESSION_ID: "s",
+    });
+    assert.equal(session.code, EXIT.error);
+    assert.match(session.stderr, /not_allowed/);
+    assert.equal(await r.state(id), "pending");
+    const noId = await cli(["confirm", "--passphrase-file", r.passFile], r.env);
+    assert.equal(noId.code, EXIT.usage);
+    assert.ok(noId.stderr.includes(id), noId.stderr);
+  });
+});
+
+describe("batolin confirm without a LAN hub", () => {
+  // Fails if the command goes further on a device that has not joined a LAN hub.
+  it("not joined: not_found", async (t) => {
+    const sb = new Sandbox(t);
+    const r = await cli(["confirm", "A".repeat(22)], {
+      BATOLIN_HOME: sb.home,
+      PATH: "/usr/bin:/bin",
+    });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_found: this device has not joined a LAN hub/);
+  });
+});
+
+describe("batolin confirm on a public deployment", () => {
+  // Fails if the command goes further on a device joined to a public deployment, where
+  // proposals are confirmed on the web page with a passkey.
+  it("joined to a public cloud: not_found", async (t) => {
+    const sb = new Sandbox(t);
+    const key = deviceKey(sb.home);
+    writeCloudFile(sb.home, {
+      origin: "https://cloud.example",
+      device_id: key.thumbprint,
+      device_name: "box",
+      mode: "cloud",
+    });
+    createConfirmKey(sb.home, PASS);
+    const r = await cli(["confirm", "A".repeat(22)], {
+      BATOLIN_HOME: sb.home,
+      PATH: "/usr/bin:/bin",
+    });
+    assert.equal(r.code, EXIT.error);
+    assert.match(r.stderr, /not_found: this device has not joined a LAN hub/);
+  });
+});
+
+describe("the confirm page (5.10's contents, 5.11)", () => {
+  // Fails if text the initiator gave can put control characters on the terminal, or a
+  // line.rules proposal's privilege-raising changes are not listed before the rest.
+  it("control characters shown as ?; line.rules' raising changes first", () => {
+    const page = confirmPage({
+      proposal_id: "p",
+      kind: "device.revoke",
+      initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
+      created: 1_800_000_000,
+      exp: 1_800_000_900,
+      params: { device: "x", device_name: "lap\ntop" },
+    }).join("\n");
+    assert.ok(!page.includes("\u001b"), page);
+    assert.match(page, /revoke device "lap\?top"/);
+    assert.match(page, /2027-01-15T08:00:00\.000Z/);
+    const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
+    const lines = confirmPage({
+      proposal_id: "p",
+      kind: "line.rules",
+      initiator: { user: "lan:julian", device: "d", device_name: "box" },
+      created: 1_800_000_000,
+      exp: 1_800_000_900,
+      params: {
+        line: "team",
+        previous: rules({ star: false }),
+        rules: rules({ star: true }),
+        names_released: [],
+      },
+    });
+    const raising = lines.indexOf("  may give more than before:");
+    assert.ok(raising > 0, lines.join("\n"));
+    assert.match(lines[raising + 1] ?? "", /star/);
+  });
+});

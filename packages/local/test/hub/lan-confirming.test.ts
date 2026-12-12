@@ -23,15 +23,27 @@ describe("confirming proposals on a LAN hub's devices (5.11)", () => {
     const r = await rig(t);
     const ch = await r.connect(r.members.admin);
     const id = await r.propose(ch);
+    const before = Date.now();
     const listed = result(await ch.ask("proposal.list")) as unknown as {
       proposal_id: string;
       kind: string;
+      created: number;
+      expires_at: number;
     }[];
     assert.deepEqual(
       listed.map((p) => [p.proposal_id, p.kind]),
       [[id, "device.revoke"]],
     );
     const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+    // Both Unix milliseconds (5.11); created is the signed content's seconds × 1000.
+    const [one] = listed as [(typeof listed)[number]];
+    const content = shown["content"] as { created: number; exp: number };
+    assert.equal(one.created, content.created * 1000);
+    assert.ok(Math.abs(one.created - before) < 60_000, `${one.created} near ${before}`);
+    assert.ok(
+      one.expires_at > before && one.expires_at <= before + 16 * 60_000,
+      String(one.expires_at),
+    );
     assert.equal(shown["state"], "pending");
     const { nonce } = result(await ch.ask("proposal.challenge", { proposal_id: id })) as {
       nonce: string;

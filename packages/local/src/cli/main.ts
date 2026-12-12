@@ -20,6 +20,7 @@ import {
   inviteCreate,
   lineLeave,
 } from "./commands/collaborators.ts";
+import { confirm } from "./commands/confirm.ts";
 import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { devicePassphrase } from "./commands/device-passphrase.ts";
@@ -119,6 +120,7 @@ export const COMMANDS: readonly Command[] = [
   lineLeave,
   reply,
   devicePassphrase,
+  confirm,
 ];
 
 export interface Io {

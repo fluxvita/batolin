@@ -36,6 +36,18 @@ import {
 } from "./home.ts";
 import type { AdapterDeclaration } from "./protocol/hello.ts";
 
+/**
+ * A request's frame as the client sends it (4.14): the params, then the frame's own `id` and `op`
+ * over them. A param named `id` or `op` is lost: the protocol has none.
+ */
+export function requestFrame(
+  op: string,
+  id: string,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...params, id, op };
+}
+
 const SPAWN_WAIT_MS = 5000;
 const STALE_SPAWN_LOCK_MS = 10_000;
 
@@ -341,7 +353,7 @@ class Connection {
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(this.unavailable());
     const id = String(this.nextId++);
-    const frame = encodeFrame({ ...params, id, op });
+    const frame = encodeFrame(requestFrame(op, id, params));
     if (Buffer.byteLength(frame) - 1 > this.frameLimit) {
       return Promise.reject(
         new RequestError({
