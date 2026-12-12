@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { openOwnFile, replaceOwnFile } from "../files.ts";
+import { isNetworkId } from "../hub/lan/network-id.ts";
 import { CloudAddressError, cloudAddress } from "./address.ts";
 
 export const CLOUD_FILE = "cloud.json";
@@ -135,8 +136,8 @@ export function parseCloudFile(text: string): CloudFile | string {
   if (certificateFingerprint(der) !== fingerprint) {
     return "fingerprint is not the certificate's SHA-256";
   }
-  if (typeof network !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(network)) {
-    return "network_id must be 128 bits in base64url (22 characters)";
+  if (!isNetworkId(network)) {
+    return "network_id must be 128 bits in base64url (22 characters, its one spelling)";
   }
   if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
     return "epoch must be a whole number from 1";
