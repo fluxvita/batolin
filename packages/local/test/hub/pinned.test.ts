@@ -8,7 +8,7 @@ import { createServer as httpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { describe, it, type TestContext } from "node:test";
 import { certificateFingerprint } from "../../src/cloud/cloud-file.ts";
-import { type Pin, pinnedFetch, pinnedTls } from "../../src/cloud/pinned.ts";
+import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "../../src/cloud/pinned.ts";
 import { dial } from "../../src/cloud/websocket.ts";
 import { type HubCertificate, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 
@@ -22,7 +22,7 @@ const pinOf = (c: HubCertificate): Pin => ({
  * to tell it reached the server), and counts both and the raw bytes of what it received.
  */
 async function serve(t: TestContext, cert: HubCertificate) {
-  const seen = { requests: 0, upgrades: 0, bytes: 0, headers: [] as string[] };
+  const seen = { requests: 0, upgrades: 0, bytes: 0, connections: 0, headers: [] as string[] };
   const server = httpsServer({ cert: pemOf(cert.der), key: cert.keyPem }, (req, res) => {
     seen.requests++;
     seen.headers.push(String(req.headers["dpop"]));
@@ -35,6 +35,7 @@ async function serve(t: TestContext, cert: HubCertificate) {
     socket.end("HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno");
   });
   server.on("secureConnection", (sock) => {
+    seen.connections++;
     sock.on("data", (d: Buffer) => {
       seen.bytes += d.length;
     });
@@ -164,5 +165,39 @@ describe("wss (the device connection), pinned", () => {
     });
     assert.equal(r.ok === false && r.kind, "failed");
     assert.equal(s.seen.upgrades, 0);
+  });
+});
+
+describe("a join's connections, before a pin (4.15, 5.11)", () => {
+  // Fails if the first connection does not record the certificate the hub presents, or a later
+  // one is not held to it: another certificate must fail before a byte of the request reaches
+  // that server.
+  it("the first records the certificate; a later one presenting another gets nothing", async (t) => {
+    const a = await serve(t, hub);
+    const b = await serve(t, other);
+    const o = observingFetch();
+    assert.equal(o.pin(), null);
+    assert.equal((await post(o.fetch, a.port)).status, 200);
+    assert.equal(o.pin()?.fingerprint, certificateFingerprint(hub.der));
+    // The request went over the connection whose certificate was recorded, not another.
+    assert.equal(a.seen.connections, 1);
+    assert.equal((await post(o.fetch, a.port)).status, 200, "the same certificate again");
+    assert.equal(a.seen.requests, 2);
+    await assert.rejects(post(o.fetch, b.port));
+    assert.equal(b.seen.requests, 0);
+    assert.equal(b.seen.bytes, 0, "nothing of the request reached it");
+    assert.equal(o.pin()?.fingerprint, certificateFingerprint(hub.der), "still the first one");
+  });
+
+  // Fails if one join's record is another's: each join observes its own.
+  it("each join its own record", async (t) => {
+    const a = await serve(t, hub);
+    const b = await serve(t, other);
+    const one = observingFetch();
+    const two = observingFetch();
+    await post(one.fetch, a.port);
+    await post(two.fetch, b.port);
+    assert.equal(one.pin()?.fingerprint, certificateFingerprint(hub.der));
+    assert.equal(two.pin()?.fingerprint, certificateFingerprint(other.der));
   });
 });

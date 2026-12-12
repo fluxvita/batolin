@@ -28,8 +28,9 @@ const DEFAULT_INTERVAL_S = 5;
 /** What the person is shown while the device waits for the confirmation. */
 export interface Pending {
   user_code: string;
-  verification_uri: string;
-  verification_uri_complete: string;
+  /** null on a LAN hub (5.11: approved on another device, not on a page). */
+  verification_uri: string | null;
+  verification_uri_complete: string | null;
   check_code: string;
   expires_in: number;
 }
