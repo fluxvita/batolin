@@ -40,6 +40,7 @@ import {
 import { rememberJti } from "../device/dpop.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
+import type { RejoinParams } from "../lan/rejoins.ts";
 import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
@@ -93,6 +94,7 @@ export const PROPOSAL_KINDS = [
   "passkey.add",
   "passkey.remove",
   "hub.handover",
+  "device.rejoin",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -108,6 +110,7 @@ const DEVICE_KINDS: readonly string[] = [
   "invite.create",
   "collaborator.remove",
   "hub.handover",
+  "device.rejoin",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -132,6 +135,15 @@ export interface DeviceApproveParams {
   confirm_key?: string;
   /** A LAN hub's: the join's check code (XXXXX-XXXXX), compared by the person approving. */
   check_code?: string;
+  /**
+   * A LAN hub's rejoin (5.11 "移交中枢"): the device as it is (its record kept), of `account`
+   * (lan:<name>): what the confirmation page says, the approver being that account or the
+   * administrator on its behalf.
+   */
+  rejoin?: true;
+  account?: string;
+  /** A rejoin approved by the administrator for another account's device. */
+  on_behalf?: boolean;
 }
 
 /** A passkey being added, as the content holds it (5.10: id, key, AAGUID, BE and BS). */
@@ -243,7 +255,8 @@ export type ProposalRequest =
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
-  | { kind: "hub.handover"; params: { device: string } };
+  | { kind: "hub.handover"; params: { device: string } }
+  | { kind: "device.rejoin"; params: { device?: string; device_name?: string } };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -262,7 +275,8 @@ export type ProposalParams =
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
-  | { kind: "hub.handover"; params: HandoverParams };
+  | { kind: "hub.handover"; params: HandoverParams }
+  | { kind: "device.rejoin"; params: RejoinParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -333,6 +347,15 @@ export interface LanKinds {
   ): HandoverParams;
   /** Carries out a confirmed hub.handover, in the confirmation's transaction (throws). */
   handover(proposalId: string, params: HandoverParams, now: number): void;
+  /** device.rejoin's params submitted by `by`, checked (throws ControlError). */
+  checkRejoin(
+    by: { user: string; device: string | null },
+    params: Record<string, unknown>,
+  ): RejoinParams;
+  /** Carries out a confirmed device.rejoin: the device marked (throws). */
+  rejoin(proposalId: string, params: RejoinParams, now: number): void;
+  /** A rejoin's device.approve carried out: the device still marked, its mark cleared (throws). */
+  rejoined(device: string, now: number): void;
 }
 
 /** What carries out a confirmed proposal: the control plane. */
@@ -886,6 +909,12 @@ export class Proposals {
     const user = content.initiator.user;
     switch (content.kind) {
       case "device.approve":
+        // A rejoin (5.11): the device as it is, its mark cleared; nothing registered anew.
+        if (content.params.rejoin === true) {
+          this.lanKinds().rejoined(content.params.device, now);
+          this.o.approvingIn?.(proposalId, content.params, by);
+          return undefined;
+        }
         // The device recorded (or revived) as the confirming user's, its devices told.
         registerDeviceIn(this.o.db, ops, {
           device: content.params.device,
@@ -951,6 +980,10 @@ export class Proposals {
       }
       case "hub.handover": {
         this.lanKinds().handover(proposalId, content.params, now);
+        return undefined;
+      }
+      case "device.rejoin": {
+        this.lanKinds().rejoin(proposalId, content.params, now);
         return undefined;
       }
     }
@@ -1063,13 +1096,25 @@ export class Proposals {
         // deployment's neither. An approval without a confirm key would register a device
         // without one.
         const lan = this.o.approvingIn !== undefined;
+        // A LAN hub's rejoin (join.claim makes it) carries rejoin: true and the account.
+        const rejoin = lan && "rejoin" in g;
         only([
           "device_name",
           "device",
           "authorized_at",
           "source",
           ...(lan ? ["confirm_key", "check_code"] : []),
+          ...(rejoin ? ["rejoin", "account", "on_behalf"] : []),
         ]);
+        if (
+          rejoin &&
+          (g["rejoin"] !== true ||
+            typeof g["on_behalf"] !== "boolean" ||
+            typeof g["account"] !== "string" ||
+            !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(g["account"]))
+        ) {
+          throw new ControlError("bad_request", "params are not a rejoin's");
+        }
         if (
           typeof g["device_name"] !== "string" ||
           typeof g["device"] !== "string" ||
@@ -1363,6 +1408,8 @@ export class Proposals {
         return this.passkeyKinds().checkRemove(user, given);
       case "hub.handover":
         return this.lanKinds().checkHandover(by, given);
+      case "device.rejoin":
+        return this.lanKinds().checkRejoin(by, given);
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }

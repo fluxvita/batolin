@@ -356,6 +356,36 @@ async function fake(
   return { run, ops, nonces, results, err, connected: () => connected, id };
 }
 
+describe("the confirm page of a rejoin (5.11 移交中枢)", () => {
+  const page = (onBehalf: boolean) =>
+    confirmPage({
+      proposal_id: "p",
+      kind: "device.approve",
+      initiator: { user: "lan:julian", device: null, device_name: null },
+      created: 1_800_000_000,
+      exp: 1_800_000_900,
+      params: {
+        device_name: "other",
+        device: "d".repeat(43),
+        authorized_at: 1_800_000_000,
+        source: "192.0.2.7",
+        confirm_key: "k".repeat(43),
+        check_code: "ABCDE-FGHIJ",
+        rejoin: true,
+        account: "lan:maria",
+        on_behalf: onBehalf,
+      },
+    }).join("\n");
+  // Fails if a rejoin's approval does not say whose device it is, or says "on behalf of" when
+  // the person approves their own account's device, or not when the administrator approves
+  // another's.
+  it("whose device; on behalf of it only when it is another account's", () => {
+    assert.match(page(false), /rejoin device "other" of lan:maria/);
+    assert.doesNotMatch(page(false), /ON BEHALF OF/);
+    assert.match(page(true), /you approve it ON BEHALF OF lan:maria/);
+  });
+});
+
 describe("batolin confirm against a hub that answers otherwise", () => {
   // Fails if the hash is not the content's JCS (keys in order, text as UTF-8), or the network id
   // signed for is not cloud.json's (the hub's reply names another).

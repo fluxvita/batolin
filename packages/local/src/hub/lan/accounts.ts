@@ -16,6 +16,7 @@ import type { MetaChain } from "../storage.ts";
 import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
+import { LAN_REJOINS } from "./rejoins.ts";
 
 /** The provider id of local accounts (4.15 `grants`: `lan:<name>`). */
 export const LAN = "lan";
@@ -39,7 +40,7 @@ const LAN_ACCOUNTS = `
 export const LAN_CHAIN: MetaChain = {
   key: "lan_schema",
   name: "LAN",
-  steps: [LAN_ACCOUNTS, LAN_CONFIRM_KEYS, LAN_JOINS, LAN_HANDOVERS],
+  steps: [LAN_ACCOUNTS, LAN_CONFIRM_KEYS, LAN_JOINS, LAN_HANDOVERS, LAN_REJOINS],
 };
 
 /** A refusal: what is wrong, in words for a person. */

@@ -97,6 +97,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "notice_counters" },
   { db: "control", table: "device_notice_cursors" },
   { db: "control", table: "proposals", where: "state != 'pending'" },
+  { db: "control", table: "lan_rejoins" },
   { db: "relay", table: "items" },
   { db: "relay", table: "item_seats" },
   { db: "relay", table: "sends" },
@@ -196,7 +197,7 @@ export class Handover {
   // ---- the proposal and its two confirmations ----
 
   /** hub.handover's checks and carrying out, for Proposals (5.11). */
-  kinds(): LanKinds {
+  kinds(): Pick<LanKinds, "checkHandover" | "handover"> {
     return {
       checkHandover: (by, params) => this.check(by, params),
       handover: (id, params, now) => this.start(id, params, now),

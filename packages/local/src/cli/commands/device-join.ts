@@ -11,6 +11,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
+import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import {
   abortableSleep,
   deviceNameProblem,
@@ -28,6 +29,7 @@ import {
   readConfirmKey,
   unlockConfirmKey,
 } from "../../confirm-key.ts";
+import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -228,6 +230,34 @@ const isTerminal = (ctx: CommandContext) =>
   (ctx.stdout as { isTTY?: boolean }).isTTY === true;
 
 /**
+ * What a rejoin starts from: this device's cloud.json for a LAN hub, its key the one it names,
+ * and a confirm key (the one the hub has for it). Else a refusal: nothing is sent.
+ */
+function rejoining(home: string): CloudFile {
+  const state = readCloudFile(home);
+  const key = readDeviceKey(home);
+  if (
+    state.kind !== "present" ||
+    state.file.mode !== "lan" ||
+    key.kind !== "present" ||
+    state.file.device_id !== key.key.thumbprint
+  ) {
+    throw new RequestError({
+      code: "not_found",
+      message:
+        "this device has not joined a LAN hub: nothing to rejoin (batolin device join --lan)",
+    });
+  }
+  if (readConfirmKey(home) === null) {
+    throw new RequestError({
+      code: "not_found",
+      message: "this device has no confirm key: it joins anew (batolin device join --lan)",
+    });
+  }
+  return state.file;
+}
+
+/**
  * `batolin device join --lan` (4.13, 5.11 "设备加入"): the confirm key first (confirm-key.json's,
  * unlocked once to show it is the person's; else a new one under a new passphrase), then the
  * join with a committed check code (cloud/lan-join.ts), then the wait for the local process. A
@@ -243,8 +273,9 @@ async function joinLanCommand(
   if (values["pair"] !== undefined) {
     throw new UsageError("--pair (a pairing code) is not in this version of batolin");
   }
-  if (values["rejoin"] !== undefined) {
-    throw new UsageError("--rejoin is not in this version of batolin");
+  const rejoin = values["rejoin"] === true;
+  if (rejoin && (values["account"] !== undefined || values["name"] !== undefined)) {
+    throw new UsageError("--rejoin keeps the device's name and account: no --name, no --account");
   }
   if (positionals.length === 0) {
     throw new UsageError("give the hub's address: batolin device join --lan <address>[:<port>]");
@@ -256,21 +287,26 @@ async function joinLanCommand(
     throw new UsageError("--account is lan:<name>, the account as the hub names it");
   }
   const tty = isTerminal(ctx);
-  if (!tty && account === null) {
+  if (!tty && account === null && !rejoin) {
     throw new UsageError(
       "not in a terminal: say which account this device is to be approved into, with --account lan:<name>",
     );
   }
-  const name = (typeof values["name"] === "string" ? values["name"] : hostname()).trim();
-  const problem = deviceNameProblem(name);
+  // A rejoin keeps the name it joined with (cloud.json's): this machine's name is not asked.
+  const name = rejoin
+    ? ""
+    : (typeof values["name"] === "string" ? values["name"] : hostname()).trim();
+  const problem = rejoin ? null : deviceNameProblem(name);
   if (problem !== null) throw new UsageError(`${problem} (give one with --name)`);
   const timeoutS = values["timeout"] === undefined ? CONNECT_WAIT_S : Number(values["timeout"]);
   if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
     throw new UsageError("--timeout is whole seconds");
   }
   const home = prepareHome(resolveHome(ctx.env)).path;
+  // A rejoin (5.11 "移交中枢"): this device as it joined, with its confirm key; nothing made.
+  const had = rejoin ? rejoining(home) : undefined;
   // Joined already, or to another hub: said before any passphrase is asked or key made.
-  const already = joinedAlready(home, origin);
+  const already = rejoin ? null : joinedAlready(home, origin);
   let joined: LanJoined;
   if (already !== null) {
     joined = already;
@@ -290,6 +326,7 @@ async function joinLanCommand(
         name,
         confirmJwk: key.jwk,
         account,
+        ...(had === undefined ? {} : { rejoin: had }),
         recognize: async (approvedInto) => {
           const term: Terminal = {
             input: ctx.stdin as Terminal["input"],
