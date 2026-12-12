@@ -114,12 +114,23 @@ export async function rig(
     now?: () => number;
     sweepMs?: number;
     onRetired?: () => void;
+    /** The connections' peer address as the hub takes it (DeviceServerOptions.peerAddress). */
+    peerAddress?: string;
+    /** A LAN address to listen on besides 127.0.0.1 (127.0.0.2 on Linux, in tests). */
+    lanAddress?: string;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-confirming-")));
   chmodSync(dir, 0o700);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: LOOPBACK_ONLY });
+  const hub = initHub(dir, {
+    networkId: NETWORK,
+    port: 0,
+    listen:
+      o.lanAddress === undefined
+        ? LOOPBACK_ONLY
+        : { ...LOOPBACK_ONLY, address: o.lanAddress, explicit: true },
+  });
   const members: Record<"admin" | "spare" | "other", Member> = {
     admin: { device: await FakeDevice.create(), key: null },
     spare: { device: await FakeDevice.create(), key: null },
@@ -155,6 +166,7 @@ export async function rig(
     ...(o.now === undefined ? {} : { now: o.now }),
     ...(o.sweepMs === undefined ? {} : { sweepMs: o.sweepMs }),
     ...(o.onRetired === undefined ? {} : { onRetired: o.onRetired }),
+    ...(o.peerAddress === undefined ? {} : { peerAddress: () => o.peerAddress as string }),
   });
   t.after(() => cloud.close());
   const origin = `https://127.0.0.1:${cloud.port}`;
@@ -175,7 +187,7 @@ export async function rig(
     return JSON.parse(tokenReply)["access_token"] as string;
   };
   /** A connection of `m`'s device, its hello not sent yet. */
-  const connectRaw = async (m: Member): Promise<Channel> => {
+  const connectRaw = async (m: Member, from?: { localAddress: string }): Promise<Channel> => {
     const token = await tokenOf(m);
     const url = `wss://127.0.0.1:${cloud.port}/v1/device`;
     const ws = new WebSocket(url, {
@@ -185,6 +197,7 @@ export async function rig(
       },
       ca: [pemOf(hub.der)],
       checkServerIdentity: () => undefined,
+      ...(from === undefined ? {} : { localAddress: from.localAddress }),
     } as unknown as ConstructorParameters<typeof WebSocket>[2]);
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => resolve());
@@ -195,8 +208,8 @@ export async function rig(
     return ch;
   };
   /** A connection of `m`'s device, hello taken. */
-  const connect = async (m: Member): Promise<Channel> => {
-    const ch = await connectRaw(m);
+  const connect = async (m: Member, from?: { localAddress: string }): Promise<Channel> => {
+    const ch = await connectRaw(m, from);
     assert.equal((await ch.hello())["ok"], true);
     return ch;
   };

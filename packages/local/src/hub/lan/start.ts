@@ -5,6 +5,7 @@
 // start` before this runs; this only reads them.
 
 import { rmSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -97,6 +98,8 @@ export interface LanHubOptions {
    * state. The process exits then (main.ts).
    */
   onRetired?: () => void;
+  /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
+  peerAddress?: (req: IncomingMessage) => string;
 }
 
 /**
@@ -300,6 +303,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...now,
     });
     const deviceServer = new DeviceServer({
+      ...(options.peerAddress === undefined ? {} : { peerAddress: options.peerAddress }),
       authenticate: (req) => deviceAuth.authenticate(req),
       auth: deviceAuth,
       proposals: {

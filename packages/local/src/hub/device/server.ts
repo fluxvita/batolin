@@ -192,6 +192,11 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
 
 export interface DeviceServerOptions {
   authenticate: Authenticate;
+  /**
+   * Tests only: a connection's peer address in place of its socket's (fromLoopback), to have a
+   * connection from this machine seem another's.
+   */
+  peerAddress?: (req: IncomingMessage) => string;
   /** A LAN hub handing over (5.11): FROZEN_OPS answer hub_moving while it says so. */
   frozen?: () => boolean;
   /**
@@ -487,7 +492,13 @@ export class DeviceServer {
     });
     // The peer ended its side while it was being checked: nothing is recorded.
     if (ws === null) return;
-    c = this.opened(ws, device, user, expiresAt, req.socket.remoteAddress ?? "");
+    c = this.opened(
+      ws,
+      device,
+      user,
+      expiresAt,
+      this.o.peerAddress?.(req) ?? req.socket.remoteAddress ?? "",
+    );
     // Handed over (5.11): the moved event before anything else, then the end, and only then is
     // what came with the upgrade read: a hello or a request packed in with it is dropped
     // (message() takes nothing on an ended connection), never answered.

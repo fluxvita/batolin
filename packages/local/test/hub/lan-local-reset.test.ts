@@ -8,8 +8,8 @@ import { thumbprint } from "../../src/hub/jws.ts";
 import { pemOf } from "../../src/hub/lan/certificate.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { userResetViaHub } from "../../src/hub/lan/control.ts";
-import { HUB_USER_RESET_PATH } from "../../src/hub/lan/start.ts";
-import { holderAuthorization } from "../../src/hub/process.ts";
+import { HUB_STATUS_PATH, HUB_USER_RESET_PATH } from "../../src/hub/lan/start.ts";
+import { holderAuthorization, recordedKey } from "../../src/hub/process.ts";
 import { hashOf, NETWORK, result, rig } from "./lan-rig.ts";
 
 // The administrator's confirm key reset on the hub's machine (5.11 "忘了口令", step 2), through
@@ -210,5 +210,138 @@ describe("a peer on this machine (5.11: connected over 127.0.0.1)", () => {
     ]) {
       assert.ok(!isLoopbackPeer(a), JSON.stringify(a));
     }
+  });
+});
+
+/** A POST to the reset route at `host`, with `authorization`: its status. */
+function post(
+  r: Awaited<ReturnType<typeof rig>>,
+  host: string,
+  authorization: string,
+  body: Record<string, unknown>,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host,
+        port: r.cloud.port,
+        path: HUB_USER_RESET_PATH,
+        method: "POST",
+        headers: { authorization, "content-type": "application/json" },
+        ca: [pemOf(r.hub.der)],
+        checkServerIdentity: () => undefined,
+        agent: false,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+const linux = process.platform === "linux";
+
+describe("the reset: where the device and the request come from (#196's review)", () => {
+  // Fails if a device connected from another machine passes for the one on the hub's machine
+  // (the connection's peer address, as the hub takes it, 192.168.1.20 here).
+  it("the device connected from elsewhere: not_on_this_machine, every key as it was", async (t) => {
+    const r = await rig(t, { peerAddress: "192.168.1.20" });
+    await r.connect(r.members.admin);
+    const before = currentConfirmKey(r.reopen(), r.members.admin.device.id)?.thumbprint;
+    const answer = await userResetViaHub(r.dir, {
+      name: "julian",
+      device_id: r.members.admin.device.id,
+      public_jwk: newJwk().jwk,
+    });
+    assert.equal(answer?.body["error"], "not_on_this_machine");
+    assert.equal(currentConfirmKey(r.reopen(), r.members.admin.device.id)?.thumbprint, before);
+  });
+
+  // Fails as above, with a real connection from 127.0.0.2: the loopback interface, but not
+  // 127.0.0.1 (Linux routes all of 127/8 to it; macOS does not bind 127.0.0.2, skipped there).
+  it("a real connection from 127.0.0.2: not_on_this_machine", { skip: !linux }, async (t) => {
+    const r = await rig(t);
+    await r.connect(r.members.admin, { localAddress: "127.0.0.2" });
+    const answer = await userResetViaHub(r.dir, {
+      name: "julian",
+      device_id: r.members.admin.device.id,
+      public_jwk: newJwk().jwk,
+    });
+    assert.equal(answer?.body["error"], "not_on_this_machine");
+  });
+
+  // Fails if the reset route is served on the hub's LAN address too, not 127.0.0.1 alone
+  // (Linux: the hub listening on 127.0.0.2 as its LAN address; skipped on macOS).
+  it("the route on 127.0.0.1 only: 404 on the LAN address", { skip: !linux }, async (t) => {
+    const r = await rig(t, { lanAddress: "127.0.0.2" });
+    await r.connect(r.members.admin);
+    const key = recordedKey(r.dir)?.key as string;
+    const body = { name: "julian", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
+    assert.equal(
+      await post(r, "127.0.0.2", holderAuthorization(key, "POST", HUB_USER_RESET_PATH), body),
+      404,
+    );
+  });
+
+  // Fails if a request authorized for another path (the status's) is taken for the reset: the
+  // MAC binds the path.
+  it("a request signed for /v1/hub/status: 401", async (t) => {
+    const r = await rig(t);
+    await r.connect(r.members.admin);
+    const key = recordedKey(r.dir)?.key as string;
+    const body = { name: "julian", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
+    assert.equal(
+      await post(r, "127.0.0.1", holderAuthorization(key, "POST", HUB_STATUS_PATH), body),
+      401,
+    );
+    assert.equal(
+      await post(r, "127.0.0.1", holderAuthorization(key, "POST", HUB_USER_RESET_PATH), body),
+      200,
+      "the same key, this path: taken",
+    );
+  });
+
+  // Fails if a device revoked while still connected passes for the administrator's device in
+  // force.
+  it("a revoked device still connected: not_their_device", async (t) => {
+    const r = await rig(t);
+    await r.connect(r.members.admin);
+    // Revoked in the store behind the running hub's back: its connection stays.
+    r.reopen()
+      .prepare("UPDATE devices SET revoked_at = 'now' WHERE id = ?")
+      .run(r.members.admin.device.id);
+    const answer = await userResetViaHub(r.dir, {
+      name: "julian",
+      device_id: r.members.admin.device.id,
+      public_jwk: newJwk().jwk,
+    });
+    assert.equal(answer?.body["error"], "not_their_device");
+  });
+
+  // Fails if a new key that cannot be registered (one registered before: another device's)
+  // leaves the account's keys revoked, or anything told: the whole reset rolled back.
+  it("a key registered before: refused, rolled back, nothing told", async (t) => {
+    const r = await rig(t);
+    await r.connect(r.members.admin);
+    const db = r.reopen();
+    const theirs = currentConfirmKey(db, r.members.other.device.id)?.jwk;
+    const keys = () =>
+      [r.members.admin, r.members.spare].map(
+        (m) => currentConfirmKey(r.reopen(), m.device.id)?.thumbprint,
+      );
+    const before = keys();
+    const notices = noticesOf(db).length;
+    const answer = await userResetViaHub(r.dir, {
+      name: "julian",
+      device_id: r.members.admin.device.id,
+      public_jwk: theirs,
+    });
+    assert.equal(answer?.status, 409);
+    assert.equal(answer?.body["error"], "refused");
+    assert.deepEqual(keys(), before, "the account's keys as they were");
+    assert.equal(noticesOf(r.reopen()).length, notices, "nothing told");
   });
 });

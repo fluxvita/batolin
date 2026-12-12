@@ -12,11 +12,17 @@ const SAYS: Record<string, (device: string, how: string) => string> = {
   "passkey.counter_regressed": () =>
     "a passkey's signature counter went back (it may have been copied); its confirmation was refused",
   "device.added": (device, how) => `device “${device}” was registered on your account${how}`,
+  "confirm_key.added": (device) => `a confirm key was registered for your device “${device}”`,
+  "confirm_key.revoked": (device) =>
+    `the confirm key of your device “${device}” was revoked: it confirms nothing until it has another`,
+  "user.reset": (_device, how) =>
+    `your account's confirm keys were reset${how}: your devices confirm nothing until each has a new one`,
 };
 
 const HOW: Record<string, string> = {
   device_code: " (device code flow)",
   join_key: " (with a join key)",
+  local: " on the hub's machine",
 };
 
 /** Text without characters that are not seen as they are (as device names): nothing a

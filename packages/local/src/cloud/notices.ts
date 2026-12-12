@@ -27,7 +27,25 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "passkey.reset",
   "passkey.removed",
   "passkey.counter_regressed",
+  "confirm_key.added",
+  "confirm_key.revoked",
+  "user.reset",
 ];
+
+/**
+ * Whether an event of the connection is a notice of a kind this version does not know (a newer
+ * cloud's): it has a seq and an at, and is no queue's or stream's. Kept as a placeholder under
+ * its seq, so that the ones after it are acknowledged.
+ */
+function unknownNotice(f: Record<string, unknown>): boolean {
+  return (
+    typeof f["event"] === "string" &&
+    typeof f["seq"] === "number" &&
+    typeof f["at"] === "number" &&
+    f["queue"] === undefined &&
+    f["stream"] === undefined
+  );
+}
 
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
@@ -43,6 +61,20 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
   // Unix seconds, within the range a Date can show (8.64e15 ms).
   if (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0 || at > MAX_AT_S) {
     return `${event} ${seq}: at must be Unix seconds`;
+  }
+  if (event === "confirm_key.added" || event === "confirm_key.revoked") {
+    const name = f["device_name"];
+    if (typeof name !== "string" || deviceNameProblem(name) !== null) {
+      return `${event} ${seq}: device_name is not a device name`;
+    }
+    return { seq, event, at, device_name: name, method: null };
+  }
+  if (event === "user.reset") {
+    const by = f["by"];
+    if (typeof by !== "string" || by === "" || by.length > 64 || /[^\x21-\x7e]/.test(by)) {
+      return `${event} ${seq}: by is not a name`;
+    }
+    return { seq, event, at, device_name: null, method: by };
   }
   if (event !== "device.added") {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
@@ -105,7 +137,9 @@ export class NoticeKeeper {
 
   /** An event of the connection: true if it was a notice (taken, or refused and logged). */
   event(f: Record<string, unknown>): boolean {
-    if (!(NOTICE_EVENTS as readonly unknown[]).includes(f["event"])) return false;
+    if (!(NOTICE_EVENTS as readonly unknown[]).includes(f["event"]) && !unknownNotice(f)) {
+      return false;
+    }
     this.take(f);
     this.ackAfter();
     return true;
