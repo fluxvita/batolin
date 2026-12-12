@@ -38,6 +38,18 @@ const VIEW = {
 /** Which device: a collaborator's (Bob), the owner's (Alice) with Bob listed, or a line alone. */
 type Role = "collaborator" | "owner" | "alone";
 
+/** Alice's rules: Bob's b-two may reach her a-dev, at most passive (6.2 open). */
+const OWNER_RULES = {
+  version: 3,
+  open: [
+    {
+      from: { user: BOB, match: ["b-two"] },
+      to: { match: ["a-dev"] },
+      deliver: "passive",
+    },
+  ],
+};
+
 async function serve(t: TestContext, o: { role?: Role } = {}) {
   const role = o.role ?? "collaborator";
   const shared = role === "collaborator";
@@ -97,7 +109,7 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
     line: "ops",
     version: 1,
     retention_days: 14,
-    rulesText: JSON.stringify(shared ? VIEW : { version: owner ? 3 : 1 }),
+    rulesText: JSON.stringify(shared ? VIEW : owner ? OWNER_RULES : { version: 1 }),
     rulesProblem: null,
     names: shared
       ? [
@@ -136,14 +148,19 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
 }
 
 /** A message the relay delivers, from `from` on `subject` (seat.b-dev by default). */
-const relayed = (from: string, id: string, subject = "seat.b-dev"): StoredMessage => ({
+const relayed = (
+  from: string,
+  id: string,
+  subject = "seat.b-dev",
+  deliver = "passive",
+): StoredMessage => ({
   id,
   line: "ops",
   ts: new Date().toISOString(),
   subject,
   from: { kind: "seat", name: from, instance: "1.1" },
   origin: "session",
-  deliver: "passive",
+  deliver,
   reply_to: null,
   refs: [],
   body: "x",
@@ -253,5 +270,28 @@ describe("a shared line on the owner's device", () => {
       () => true,
     );
     assert.deepEqual(own, []);
+  });
+});
+
+describe("across users on the owner's device", () => {
+  // Fails if another user's name reaches the owner's seat without an open entry (a name not in
+  // the cache included: it reaches no one of another user), or one that open lets through is
+  // not delivered, or not capped at open's deliver.
+  it("receive: reachable only by open, capped by it", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    await s.seat("a-dev");
+    const messages = s.local.messages as NonNullable<LocalProcess["messages"]>;
+    const at = Date.now();
+    const to = "seat.a-dev";
+    const recv = (from: string, id: string) =>
+      messages.receiveRelayed(relayed(from, id, to, "now"), ["a-dev"], at, () => true);
+    assert.deepEqual(recv("b-new", "01JK0000000000000000000021"), [
+      { seat: "a-dev", reason: "not_allowed" },
+    ]);
+    assert.deepEqual(recv("b-two", "01JK0000000000000000000022"), []);
+    assert.equal(
+      s.store.messaging.delivery("01JK0000000000000000000022", "a-dev")?.ceiling,
+      "passive",
+    );
   });
 });

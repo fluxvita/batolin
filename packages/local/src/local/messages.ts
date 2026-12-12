@@ -22,9 +22,13 @@ import {
   mayPublishByRules,
   maySubscribeByRules,
   NO_PARTIES,
+  openedCap,
   type Parties,
   type Rules,
+  reachable,
   route,
+  routeAcrossUsers,
+  type Subscription,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
@@ -294,12 +298,25 @@ export class Messages {
     if (here) recipients = [inbox as string];
     else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
     else if (relay !== null) {
-      const all = route(rules, subject, this.subscriptionsOf(line), publisher, parties).filter(
-        (s) => s !== publisher,
-      );
+      const all = this.route(
+        rules,
+        subject,
+        this.subscriptionsOf(line),
+        caller.name,
+        publisher,
+        parties,
+      ).filter((s) => s !== publisher);
       recipients = all.filter(ours);
       elsewhere = all.length - recipients.length;
-    } else recipients = route(rules, subject, this.liveSubscriptions(line), publisher, parties);
+    } else
+      recipients = this.route(
+        rules,
+        subject,
+        this.liveSubscriptions(line),
+        caller.name,
+        publisher,
+        parties,
+      );
     const sender: Sender = `${caller.kind}:${caller.name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
@@ -321,16 +338,22 @@ export class Messages {
         });
         continue;
       }
-      const top = ceiling(
+      const top = acrossUsers(
+        ceiling(
+          rules,
+          seat,
+          subject,
+          {
+            deliver: message.deliver as DeliveryMode,
+            origin: message.origin as "session" | "external",
+            capSet: store.messaging.caps(line, seat),
+          },
+          parties,
+        ),
         rules,
-        seat,
-        subject,
-        {
-          deliver: message.deliver as DeliveryMode,
-          origin: message.origin as "session" | "external",
-          capSet: store.messaging.caps(line, seat),
-        },
         parties,
+        caller.name,
+        seat,
       );
       deliveries.push({ seat, sender, bytes: size, ceiling: top });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
@@ -896,16 +919,23 @@ export class Messages {
         refused.push({ seat, reason });
         continue;
       }
-      const top = ceiling(
+      const top = acrossUsers(
+        ceiling(
+          rules as Rules,
+          seat,
+          message.subject,
+          {
+            deliver: message.deliver as DeliveryMode,
+            origin: message.origin as "session" | "external",
+            capSet: store.messaging.caps(line, seat),
+          },
+          parties,
+        ),
         rules as Rules,
-        seat,
-        message.subject,
-        {
-          deliver: message.deliver as DeliveryMode,
-          origin: message.origin as "session" | "external",
-          capSet: store.messaging.caps(line, seat),
-        },
         parties,
+        // A notice of the system's is no user's to cap across (refused above if not here).
+        message.from.kind === "system" ? seat : message.from.name,
+        seat,
       );
       deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top });
       records.push(seat);
@@ -957,6 +987,11 @@ export class Messages {
     if (!this.seatExists(message.line, seat)) return "not_allowed";
     // The rules here, as the device's own check (5.3): no rules (invalid, not pulled) refuse.
     if (rules === null || !mayReceive(rules, seat, message.subject, parties)) return "not_allowed";
+    // Across users only where an open entry lets this sender reach this seat (6.2): a name not
+    // known is nobody's known, so it reaches no one of another user.
+    if (message.from.kind !== "system" && !reachable(rules, parties, message.from.name, seat)) {
+      return "not_allowed";
+    }
     if (!senderMay(rules, message, parties)) return "not_allowed";
     if (this.now() - acceptedAt > window) return "expired";
     if (this.queueFull(message.line, seat, sender, rules, parties) !== null) return "queue_full";
@@ -1135,6 +1170,24 @@ export class Messages {
     return cloud.table(line).find((s) => s.seat === seat && s.subject === pattern) ?? null;
   }
 
+  /**
+   * A Thread's recipients by the subscriptions (4.4, 4.15): on a shared line, across users only
+   * where `open` lets `from` reach the seat, and fallbacks judged per user (6.2,
+   * routeAcrossUsers); elsewhere as before.
+   */
+  private route(
+    rules: Rules,
+    subject: string,
+    subscriptions: readonly Subscription[],
+    from: string,
+    publisher: string | null,
+    parties: Parties,
+  ): string[] {
+    return parties === NO_PARTIES
+      ? route(rules, subject, subscriptions, publisher, parties)
+      : routeAcrossUsers(rules, subject, subscriptions, from, publisher, parties);
+  }
+
   /** Whose the names on `line` are (6.2): none but on a line on the cloud with collaborators. */
   private partiesOf(line: string): Parties {
     return this.o.rules.rules(line).parties ?? NO_PARTIES;
@@ -1178,6 +1231,23 @@ export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): 
  * Its own inbox and notices always pass.
  */
 /** Whether the rules here let the sender publish the message's subject (5.3 as of !242). */
+/**
+ * A ceiling across users (6.2): the less intrusive of `mode` and what `open` allows from `from`
+ * to `to`; unchanged for the same user's (openedCap null then). Whether it may reach at all is
+ * reachable's.
+ */
+function acrossUsers(
+  mode: DeliveryMode,
+  rules: Rules,
+  parties: Parties,
+  from: string,
+  to: string,
+): DeliveryMode {
+  const cap = openedCap(rules, parties, from, to);
+  if (cap === null) return mode;
+  return MODES.indexOf(cap) > MODES.indexOf(mode) ? cap : mode;
+}
+
 function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {
   const f = message.from;
   if (f.kind === "system") return false;
