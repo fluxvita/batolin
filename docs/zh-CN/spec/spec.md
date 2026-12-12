@@ -646,7 +646,7 @@ flowchart LR
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
-| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
+| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
@@ -996,6 +996,7 @@ flowchart LR
 | `collaborator.list` | O | 可选 `line` | `{line, view, owner, self, collaborators, stale}`：`line` 不写时是当前 line（4.13「当前 line」）。`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；`owner` 是所有者的稳定标识（同 `sync.pull`）；`self` 是这台设备的用户的稳定标识（`hello` 回复里的 `user`，5.10）；`collaborators` 是本机缓存的协作者名单 `[{user, name, prefix}]`（`sync.pull` 的 `collaborators`：所有者的设备是全部，协作者的设备只有他自己）；`stale` 为 `true` 表示这台设备现在连不上云端，名单可能已经过时。没有登记到云端回 `not_found`；这条 line 是本机的（没有参加，包括 `default`）回 `not_found`，`message` 说明它不是联网的 line、没有协作者；参加了但还没拉到过这条 line 的快照（刚参加、一直连不上）回 `offline`。名单里有协作者的显示名、稳定标识和前缀，只给操作者，会话里调用回 `not_allowed`：这是护栏（同 4.2 的认定）；协作者的设备上本来就只缓存他自己那一项，那是云端裁的，是边界（6.2） | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `cloud.control` | O | `operation`、`params` | 中枢对这个操作的回复，原样转回：本机进程经它的控制通道把 `{op: operation, params}` 转给中枢（参数不叫 `op`：`op`、`id` 是帧自己的字段，不能做请求参数，4.14）（5.11「控制通道里多出来的操作」），命令行不另开到中枢的连接（同 `cloud.propose`）。`operation` 只能是这份写死的清单里的一个：`join.list`、`join.reject`、`join.claim`、`proposal.list`、`proposal.show`、`proposal.challenge`、`proposal.confirm`、`proposal.reject`；清单之外的回 `not_allowed`，本机进程不转发。这些操作只在局域网中枢上有：`cloud.json` 的 `mode` 是 `cloud`（公网部署）时一律回 `not_allowed`，`message` 说明只在局域网中枢上有。没有登记到中枢时回 `not_found`，连不上时回 `offline`。随机数和这条控制连接绑定（`proposal.challenge`），所以同一份提案的 `proposal.challenge` 和随后的 `proposal.confirm` 或 `proposal.reject` 要在同一条连接上：中途重连了，回 `bad_request`，命令行从 `proposal.challenge` 重来。本机进程不碰口令和确认私钥：签名在命令行一侧做（5.11「人在场」），经这里交给中枢的只有签好的 `signature` | 4.13、5.11 |
+| `hub.accept` | O | `proposal_id`、`listen`（`{address, port}`） | `{address, fingerprint, epoch, pid}`：本机进程执行 5.11「移交时交出状态」里目标设备那一侧的后半段：初始化新中枢的数据目录、经控制通道 `hub.transfer` 取状态、写进新中枢、`hub.transfer.commit`、核对 `hub.moved`，然后起新中枢进程。`listen.address` 必须是别的设备连得到的地址，不能只是回环；`port` 不能是 `0`：地址和端口要先写进 `hub.moved`，那时新中枢还没监听，系统没法替它挑；不合格回 `bad_request`。人的第二次确认（`hub.handover` 的目标一方）由命令行在发这个请求之前做（4.13），本机进程不碰口令和确认私钥 | 4.13、5.11 |
 | `stream.close` | 任何 | `stream` | — | |
 
 - 发给席位就是 `msg.publish` 到 `seat.<席位>`，不另设请求。
@@ -1985,7 +1986,7 @@ sequenceDiagram
 
 **移交中枢**
 
-- 管理员发起：`batolin hub handover <目标设备>`，用确认密钥确认；目标设备上的人执行 `batolin hub accept`，用他的确认密钥确认，并在那台设备上起中枢（同 `hub start`，生成新的证书）。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
+- 管理员发起：`batolin hub handover <目标设备>`，用确认密钥确认；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。不带 `--listen` 时，地址按 `hub start` 同一套候选网卡的规则选，端口用 7443，被占用时报错、提示用 `--listen` 指定，不用 `0`。中枢和这台设备的本机进程是同一个操作系统用户、又接入了宿主账号时，同 `hub start` 要 `--same-user`。目标设备归另一个账号时，管理员的身份随之移交给那个账号。
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
   2. 旧中枢把完整的状态（账号、设备、确认密钥的公钥、line、规则、名字、订阅、通知、中继队列）经两边已经钉住的连接交给新中枢。
@@ -2074,7 +2075,7 @@ sequenceDiagram
   3. 旧中枢按表分块发出全部状态。`digest` 是 `SHA-256(块_1 ‖ 块_2 ‖ …)`，每块的字节是 4 字节大端的长度加上这块 `{seq, table, rows}` 按 JCS 规范化后的字节（最后那个 `done` 不算在内）。
   4. 目标设备把各块写进新中枢的存储，核对 `digest`，发 `hub.transfer.commit`。旧中枢核对 `digest`，先持久化「已移交」和签好的 `hub.moved`（`epoch` 为旧值加一，地址、指纹和证书是目标在 `hub.transfer` 里给的、记在「移交中」里的那几样），再在回复里给出 `moved`。
   5. 目标设备核对 `moved` 的签名、地址和指纹就是自己给的、`epoch` 是旧值加一，然后才起新中枢对外听、广播，自己的本机进程改连 `https://127.0.0.1:<端口>`（上面「地址与监听」）。旧中枢之后照 5.11 过程第 3、4 步，给每台设备推这条 `hub.moved`。
-- `hub.transfer.commit` 是唯一的分界：旧中枢持久化「已移交」之前，网络仍属于旧中枢，任何失败（断开、`digest` 不对、超时）都回到上面的解冻，目标设备删掉没完成的新中枢数据目录，设备什么都没收到；目标在拿到 `moved` 之前不对外听，所以不会有设备连上一个旧中枢不认的新中枢。目标发了 `commit` 却没收到回复（断线、崩溃）时，重新连旧中枢：已移交的旧中枢对来连它的设备只推那条 `hub.moved`（5.11 过程第 4 步），目标从那里拿到它，照第 5 步继续；旧中枢还在「移交中」的，目标用同一个 `digest` 重发 `hub.transfer.commit`；回 `transfer_failed` 的（已经解冻），照失败处理。
+- `hub.transfer.commit` 是唯一的分界：旧中枢持久化「已移交」之前，网络仍属于旧中枢，任何失败（断开、`digest` 不对、超时）都回到上面的解冻，目标设备删掉没完成的新中枢数据目录，设备什么都没收到；目标在拿到 `moved` 之前不对外听，所以不会有设备连上一个旧中枢不认的新中枢。目标发了 `commit` 却没收到回复（断线、崩溃）时，重新连旧中枢：已移交的旧中枢对来连它的设备只推那条 `hub.moved`（5.11 过程第 4 步），目标从那里拿到它（它认得出这是自己那条：指纹和地址就是它在 `hub.transfer` 里给的），当作 `commit` 的结果照第 5 步继续，本机的 `cloud.json` 改指向 `https://127.0.0.1:<端口>`；旧中枢还在「移交中」的，目标用同一个 `digest` 重发 `hub.transfer.commit`；回 `transfer_failed` 的（已经解冻），照失败处理。
 
 **和公网部署的关系**
 

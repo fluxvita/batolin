@@ -131,12 +131,69 @@ export class AfterReply {
 
 export interface LanOps {
   readonly ops: ReadonlySet<string>;
-  handle(c: DeviceConnection, op: string, params: Record<string, unknown>): unknown;
+  /** Answers `op`; `streams` opens a stream under this request's id (hub.transfer, 5.11). */
+  handle(
+    c: DeviceConnection,
+    op: string,
+    params: Record<string, unknown>,
+    streams: LanStreamPort,
+  ): unknown;
   closed?(c: DeviceConnection): void;
 }
 
+/** Opens a stream on the request being answered (its events after its reply). */
+export interface LanStreamPort {
+  /** `close`: the device closed it (stream.close), or the connection went. */
+  open(close: () => void): LanStream;
+}
+
+/**
+ * A LAN op's stream: none of its events is dropped (sendPaced: they wait for room), so a
+ * reader too slow holds the stream back, never loses part of it.
+ */
+export interface LanStream {
+  /** The request's id: the events' `stream`. */
+  readonly id: string;
+  /** Resolves once the request's reply is out (events go after it). */
+  readonly opened: Promise<void>;
+  /** Sends an event once there is room; resolves once it is written. False: the stream is gone. */
+  emit(frame: Record<string, unknown>): Promise<boolean>;
+  /** Ends the stream with `frame` (an `end` event, or its last). */
+  end(frame: Record<string, unknown>): void;
+}
+
+/**
+ * What a LAN hub handing over refuses (5.11 "移交时交出状态"): every request that would change
+ * state answers hub_moving while it is frozen; reading goes on. Its own hub.transfer and
+ * hub.transfer.commit are not here: they have their own conditions.
+ */
+export const FROZEN_OPS: ReadonlySet<string> = new Set([
+  "proposal.submit",
+  "proposal.confirm",
+  "proposal.reject",
+  "join.claim",
+  "join.reject",
+  "device.withdraw",
+  "name.register",
+  "name.unregister",
+  "sub.add",
+  "sub.remove",
+  "msg.send",
+  "msg.ack",
+  "msg.reject",
+  // A device's notice cursor is handed over (device_notice_cursors).
+  "notice.ack",
+]);
+
 export interface DeviceServerOptions {
   authenticate: Authenticate;
+  /** A LAN hub handing over (5.11): FROZEN_OPS answer hub_moving while it says so. */
+  frozen?: () => boolean;
+  /**
+   * A LAN hub handed over (5.11): its `hub.moved` event, pushed to a connection once it opens,
+   * before its hello, which then ends with hub_moving. Null while it is not handed over.
+   */
+  movedEvent?: () => Record<string, unknown> | null;
   /** A LAN hub's own operations (5.11); without them they are unknown. */
   lanOps?: LanOps;
   auth?: ConnectionAuth;
@@ -414,7 +471,27 @@ export class DeviceServer {
     // The peer ended its side while it was being checked: nothing is recorded.
     if (ws === null) return;
     c = this.opened(ws, device, user, expiresAt);
+    // Handed over (5.11): the moved event before anything else, then the end, and only then is
+    // what came with the upgrade read: a hello or a request packed in with it is dropped
+    // (message() takes nothing on an ended connection), never answered.
+    const moved = this.o.movedEvent?.() ?? null;
+    if (moved !== null) {
+      this.send(c, moved);
+      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+    }
     ws.start(head);
+  }
+
+  /**
+   * A LAN hub just handed over (5.11): `event` (hub.moved) to every connection, which then
+   * ends with hub_moving.
+   */
+  movedAll(event: Record<string, unknown>): void {
+    for (const c of [...this.all]) {
+      if (c.ended) continue;
+      this.send(c, event);
+      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+    }
   }
 
   private opened(ws: WebSocketConnection, device: string, user: string, expiresAt: number): Conn {
@@ -455,6 +532,8 @@ export class DeviceServer {
 
   private message(c: Conn, data: Buffer | string, isBinary: boolean): void {
     if (c.ended) return;
+    // Handed over (5.11): nothing more is taken, whatever connection it came on.
+    if (this.o.movedEvent !== undefined && this.o.movedEvent() !== null) return;
     const m = readMessage(data, isBinary, this.frameLimit);
     if (m.kind === "end") {
       this.end(c, m.error.code, m.error.message);
@@ -763,6 +842,55 @@ export class DeviceServer {
     return {};
   }
 
+  /** hub_moving for a request that would change state while the hub is frozen (5.11). */
+  private notFrozen(op: string): void {
+    if (this.o.frozen?.() === true) {
+      throw new ProtocolError(
+        "hub_moving",
+        `this hub is being handed over: ${op} is taken by the new hub once it is done`,
+      );
+    }
+  }
+
+  /** A stream for a LAN op on `c`, under the request `id`. */
+  private streamPort(c: Conn, id: string): LanStreamPort {
+    return {
+      open: (close) => {
+        let opened!: () => void;
+        const whenOpened = new Promise<void>((resolve) => {
+          opened = resolve;
+        });
+        let gone = false;
+        const entry: Follow = {
+          id,
+          last: undefined as unknown as SeatStatus,
+          current: () => ({ event: "lost", stream: id }),
+          close: () => {
+            gone = true;
+            close();
+          },
+          opened,
+        };
+        c.streams.set(id, entry);
+        return {
+          id,
+          opened: whenOpened,
+          emit: async (frame) => {
+            if (gone || c.ended) return false;
+            await c.events.sendPaced(frame);
+            return !gone && !c.ended;
+          },
+          end: (frame) => {
+            if (gone || c.ended) return;
+            gone = true;
+            c.streams.delete(id);
+            c.events.end(entry, frame);
+          },
+        };
+      },
+    };
+  }
+
   private answer(c: Conn, id: string, f: Record<string, unknown>): unknown {
     const op = f["op"];
     // The control channel's requests need the control plane; without it they are unknown.
@@ -774,6 +902,8 @@ export class DeviceServer {
     };
     const caller = { device: c.device, user: c.user, rulesVersions: c.rulesVersions };
     if (op === "hello") throw new ProtocolError("bad_request", "hello is only the first frame");
+    // A LAN hub handing over takes no change (5.11): before anything else looks at the request.
+    if (typeof op === "string" && FROZEN_OPS.has(op)) this.notFrozen(op);
     // Parameters go to the control plane as sent: it checks each of them (bad_request).
     const p = f as never;
     switch (op) {
@@ -845,7 +975,7 @@ export class DeviceServer {
         // Known to the local protocol (4.14) or a proposal's kind, but not a device's (5.10):
         // not_allowed. Not known at all: unknown_op.
         if (typeof op === "string" && this.o.lanOps?.ops.has(op) === true) {
-          return this.o.lanOps.handle(c, op, f);
+          return this.o.lanOps.handle(c, op, f, this.streamPort(c, id));
         }
         if (typeof op === "string" && NOT_A_DEVICES.has(op)) {
           throw new ProtocolError("not_allowed", `${quoted(op)} is not a device's request`);

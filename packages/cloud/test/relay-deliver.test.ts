@@ -117,6 +117,41 @@ describe("pushed: in order, with the queue's position", () => {
     assert.deepEqual(a2.seqs(), [1, 2, 3, 4]);
   });
 
+  // Fails if anything is pushed while the relay is paused (a LAN hub handing over, 5.11), or
+  // what waited is not pushed, in order, once it is resumed.
+  it("paused: nothing pushed; resumed: all of it, in order", (t) => {
+    let paused = true;
+    const r = rig(t, { version: 1 }, { paused: () => paused });
+    sendMany(r, 2);
+    const a2 = connect(r);
+    sendMany(r, 1);
+    assert.equal(a2.got.length, 0, "nothing while paused");
+    paused = false;
+    r.relay.resume();
+    assert.deepEqual(a2.seqs(), [1, 2, 3]);
+  });
+
+  // Fails if a device connecting with its queue position while the relay is paused (a LAN hub
+  // handing over, 5.11) has what the position covers removed: its queue goes over as it is, and
+  // the same position, given to the new hub, acknowledges it there.
+  it("paused: a position given at connecting removes nothing", (t) => {
+    let paused = false;
+    const r = rig(t, { version: 1 }, { paused: () => paused });
+    sendMany(r, 2);
+    const first = connect(r);
+    assert.deepEqual(first.seqs(), [1, 2]);
+    paused = true;
+    connect(r, { id: first.queue, seq: 2 });
+    assert.deepEqual(
+      r.items("a2").map((i) => i.seq),
+      [1, 2],
+      "kept while paused",
+    );
+    paused = false;
+    connect(r, { id: first.queue, seq: 2 });
+    assert.deepEqual(r.items("a2"), [], "removed once not paused");
+  });
+
   // Fails if more than the cap are in flight, or an ack does not let more go.
   it("at most the cap in flight; an ack lets more go", (t) => {
     const r = rig(t, { version: 1 }, { inflight: 3 });

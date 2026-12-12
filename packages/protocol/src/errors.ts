@@ -28,6 +28,11 @@ export const ERROR_CODES = [
   "rules_changed",
   // 4.2, 4.14 adapter.claim: the session is another seat's instance already (one seat at a time).
   "session_held",
+  // 5.10, 5.11: a LAN hub handing over takes no change (until it is handed over, or unfrozen);
+  // its hand-over's transfer failed (hub.transfer.commit after it was unfrozen, or not the
+  // target's).
+  "hub_moving",
+  "transfer_failed",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

@@ -25,6 +25,8 @@ export interface PinnedTls {
   ca: string[];
   checkServerIdentity: (host: string, cert: PeerCertificate) => Error | undefined;
   rejectUnauthorized: true;
+  /** A LAN hub speaks TLS 1.3 only (5.11). */
+  minVersion: "TLSv1.3";
 }
 
 /** The most a pinned fetch reads of a reply (the token endpoint's are far smaller). */
@@ -47,6 +49,7 @@ export function pinnedTls(pin: Pin): PinnedTls {
         ? undefined
         : new Error("the hub presented another certificate than the pinned one"),
     rejectUnauthorized: true,
+    minVersion: "TLSv1.3",
   };
 }
 
