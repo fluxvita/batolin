@@ -198,11 +198,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       if (retiring || self === null) return;
       retiring = true;
       const hub = self;
-      void hub.close().then(() => {
-        for (const name of RETIRED_FILES) rmSync(join(checked.path, name), { force: true });
-        log("retired: this hub's key and state are removed");
-        options.onRetired?.();
-      });
+      void hub
+        .close()
+        .catch((err: unknown) => log(`retiring: closing: ${String(err)}`))
+        .then(() => {
+          // Each on its own: one that cannot be removed does not keep the others.
+          for (const name of RETIRED_FILES) {
+            try {
+              rmSync(join(checked.path, name), { force: true });
+            } catch (err) {
+              log(`retiring: ${name} not removed: ${String(err)}`);
+            }
+          }
+          log("retired: this hub's key and state are removed");
+        })
+        .finally(() => options.onRetired?.());
     };
     // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
     let handover: Handover | null = null;
@@ -341,9 +351,19 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
       // user judges the lock; on the LAN address, {ok} alone.
       const healthKey = host === "127.0.0.1" ? key : null;
-      const server = createServer({ cert: pemOf(hub.der), key: hub.keyPem }, (req, res) => {
-        void handle(req, res, healthKey, host === "127.0.0.1" ? [status, ...routes] : routes, log);
-      });
+      const server = createServer(
+        // Only batolin's own clients connect: TLS 1.3 alone (5.11).
+        { cert: pemOf(hub.der), key: hub.keyPem, minVersion: "TLSv1.3" },
+        (req, res) => {
+          void handle(
+            req,
+            res,
+            healthKey,
+            host === "127.0.0.1" ? [status, ...routes] : routes,
+            log,
+          );
+        },
+      );
       servers.push(server);
       try {
         await new Promise<void>((resolve, reject) => {
@@ -373,11 +393,18 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       log(`listening on ${origins().join(", ")}, data directory ${checked.path}`);
       const sweeping = setInterval(() => {
         // Each on its own: one failing does not keep the others from running.
+        // Handing over (5.11): the state handed over is left as it is (no expiry, no purge), the
+        // hand-over's own clock alone runs; tokens still expire.
+        const frozen = handOver.frozen();
         const sweeps: [string, () => void][] = [
           ["devices", () => deviceAuth.sweep()],
-          ["proposals", () => proposals.sweep()],
-          ["notices", () => notices.purge()],
-          ["relay", () => relay.sweep()],
+          ...(frozen
+            ? []
+            : ([
+                ["proposals", () => proposals.sweep()],
+                ["notices", () => notices.purge()],
+                ["relay", () => relay.sweep()],
+              ] as [string, () => void][])),
           ["handover", () => handOver.sweep()],
         ];
         for (const [name, sweep] of sweeps) {

@@ -269,6 +269,16 @@ export class Handover {
    */
   private start(proposalId: string, params: HandoverParams, now: number): void {
     if (this.frozen()) throw new ControlError("hub_moving", "a hand-over is under way");
+    // The target checked again (5.11): revoked meanwhile, or its confirm key gone, it fails.
+    const target = this.o.db
+      .prepare("SELECT revoked_at FROM devices WHERE id = ?")
+      .get(params.device) as { revoked_at: string | null } | undefined;
+    if (target === undefined || target.revoked_at !== null) {
+      throw new ControlError("not_allowed", "the target device is revoked");
+    }
+    if (currentConfirmKey(this.o.db, params.device) === null) {
+      throw new ControlError("not_allowed", "the target device has no confirm key in force");
+    }
     const r = this.o.db
       .prepare(
         `UPDATE lan_handovers SET state = 'moving', started_at = ?
@@ -335,21 +345,60 @@ export class Handover {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
+    // The state as it is now, read before this reply: what follows it is this snapshot.
+    let tables: { table: string; rows: Record<string, unknown>[] }[];
+    try {
+      tables = this.snapshot();
+    } catch (err) {
+      this.log(`hand-over ${String(id)}: reading the state failed: ${String(err)}`);
+      throw new ProtocolError("internal", "the state could not be read");
+    }
     const stream = streams.open(() => {});
-    void this.send(stream, id as string);
+    void this.send(stream, id as string, tables);
     return {};
   }
 
-  /** Every table, chunk by chunk, after the reply; the digest recorded before the last event. */
-  private async send(stream: ReturnType<LanStreamPort["open"]>, proposalId: string): Promise<void> {
+  /**
+   * Every table handed over, read at once: each database in one read transaction, all of it
+   * before anything is awaited, so that what goes is one state (items with their seats). The
+   * hub is frozen meanwhile, its sweeps of these tables held (start.ts).
+   */
+  private snapshot(): { table: string; rows: Record<string, unknown>[] }[] {
+    const read = (db: DatabaseSync, tables: (typeof HANDED_OVER)[number][]) => {
+      db.exec("BEGIN");
+      try {
+        return tables.map((t) => {
+          const where = t.where === undefined ? "" : ` WHERE ${t.where}`;
+          const rows = db.prepare(`SELECT * FROM ${t.table}${where} ORDER BY rowid`).all();
+          return { table: t.table, rows: rows.map((r) => ({ ...r })) };
+        });
+      } finally {
+        db.exec("COMMIT");
+      }
+    };
+    const control = read(
+      this.o.db,
+      HANDED_OVER.filter((t) => t.db === "control"),
+    );
+    const relay = read(
+      this.o.relayDb,
+      HANDED_OVER.filter((t) => t.db === "relay"),
+    );
+    const all = [...control, ...relay];
+    return HANDED_OVER.map((t) => all.find((x) => x.table === t.table) as (typeof all)[number]);
+  }
+
+  /** `tables` (the snapshot), chunk by chunk, after the reply; the digest recorded before the end. */
+  private async send(
+    stream: ReturnType<LanStreamPort["open"]>,
+    proposalId: string,
+    tables: { table: string; rows: Record<string, unknown>[] }[],
+  ): Promise<void> {
     await stream.opened;
     const hash = createHash("sha256");
     let seq = 0;
     try {
-      for (const t of HANDED_OVER) {
-        const db = t.db === "control" ? this.o.db : this.o.relayDb;
-        const where = t.where === undefined ? "" : ` WHERE ${t.where}`;
-        const rows = db.prepare(`SELECT * FROM ${t.table}${where} ORDER BY rowid`).all();
+      for (const t of tables) {
         let batch: unknown[] = [];
         let bytes = 0;
         const flush = async (): Promise<boolean> => {
@@ -360,12 +409,12 @@ export class Handover {
           bytes = 0;
           return stream.emit({ event: "hub.chunk", stream: stream.id, ...chunk });
         };
-        for (const row of rows) {
+        for (const row of t.rows) {
           const size = canonicalize(row).length;
           if (batch.length > 0 && bytes + size > CHUNK_BYTES) {
             if (!(await flush())) return;
           }
-          batch.push({ ...row });
+          batch.push(row);
           bytes += size;
         }
         // Every table has its chunk, an empty one too: the target knows it was handed over.
@@ -409,6 +458,10 @@ export class Handover {
       } else {
         if (r.state !== "moving") {
           throw new ProtocolError("transfer_failed", "the hand-over is over: it was unfrozen");
+        }
+        // Past its ten minutes: as good as unfrozen, whenever the sweep comes to it (5.11).
+        if ((r.started_at as number) + TRANSFER_MS <= this.now()) {
+          throw new ProtocolError("transfer_failed", "the hand-over took too long: it is unfrozen");
         }
         if (typeof digest !== "string" || r.digest === null || digest !== r.digest) {
           throw new ProtocolError("bad_request", "the digest is not the transfer's");

@@ -181,6 +181,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "msg.send",
   "msg.ack",
   "msg.reject",
+  // A device's notice cursor is handed over (device_notice_cursors).
+  "notice.ack",
 ]);
 
 export interface DeviceServerOptions {
@@ -469,13 +471,15 @@ export class DeviceServer {
     // The peer ended its side while it was being checked: nothing is recorded.
     if (ws === null) return;
     c = this.opened(ws, device, user, expiresAt);
-    ws.start(head);
-    // Handed over (5.11): the moved event before anything else, then the end; no request taken.
+    // Handed over (5.11): the moved event before anything else, then the end, and only then is
+    // what came with the upgrade read: a hello or a request packed in with it is dropped
+    // (message() takes nothing on an ended connection), never answered.
     const moved = this.o.movedEvent?.() ?? null;
     if (moved !== null) {
       this.send(c, moved);
       this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
     }
+    ws.start(head);
   }
 
   /**
@@ -528,6 +532,8 @@ export class DeviceServer {
 
   private message(c: Conn, data: Buffer | string, isBinary: boolean): void {
     if (c.ended) return;
+    // Handed over (5.11): nothing more is taken, whatever connection it came on.
+    if (this.o.movedEvent !== undefined && this.o.movedEvent() !== null) return;
     const m = readMessage(data, isBinary, this.frameLimit);
     if (m.kind === "end") {
       this.end(c, m.error.code, m.error.message);

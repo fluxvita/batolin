@@ -4,11 +4,13 @@
 // hub.moved's exp. Against a hub started in this process; the target is a device of the rig.
 
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { certify, fingerprintOf, makeCertificate } from "../../src/hub/lan/certificate.ts";
+import { connect as tlsConnect } from "node:tls";
+import { pinnedTls } from "../../src/cloud/pinned.ts";
+import { certify, fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { HANDED_OVER, Handover, TRANSFER_MS } from "../../src/hub/lan/handover.ts";
 import { checkMoved, MOVED_S } from "../../src/hub/lan/moved.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
@@ -115,6 +117,23 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       signature: "s".repeat(86),
     });
     assert.equal(code(decided), "hub_moving");
+    // Each request that would change what is handed over: hub_moving, before its parameters
+    // are looked at.
+    for (const op of [
+      "msg.send",
+      "msg.ack",
+      "msg.reject",
+      "name.register",
+      "name.unregister",
+      "sub.add",
+      "sub.remove",
+      "notice.ack",
+      "device.withdraw",
+      "join.reject",
+      "join.claim",
+    ]) {
+      assert.equal(code(await maria.ask(op, {})), "hub_moving", op);
+    }
   });
 
   // Fails if a hand-over to a device of the administrator's own account cannot be confirmed by
@@ -130,6 +149,31 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       ),
       "hub_moving",
     );
+  });
+
+  // Fails if the second confirmation starts a hand-over to a target revoked, or whose confirm key
+  // went, since the proposal was made: it fails instead, nothing frozen.
+  it("the target checked again at the second confirmation", async (t) => {
+    for (const change of [
+      "UPDATE devices SET revoked_at = '2026-12-13T00:00:00Z' WHERE id = ?",
+      "UPDATE confirm_keys SET revoked_at = '2026-12-13T00:00:00Z' WHERE device = ?",
+    ]) {
+      const r = await rig(t);
+      const admin = await r.connect(r.members.admin);
+      const spare = r.members.spare.device.id;
+      const id = result(await r.submit(admin, r.members.admin, "hub.handover", { device: spare }))[
+        "proposal_id"
+      ] as string;
+      assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+      const db = r.reopen();
+      db.prepare(change).run(spare);
+      const second = result(await r.decide(admin, r.members.admin, id));
+      assert.equal(second["state"], "failed", change);
+      const after = await r.submit(admin, r.members.admin, "device.revoke", {
+        device: r.members.other.device.id,
+      });
+      assert.notEqual(code(after), "hub_moving", "not frozen");
+    }
   });
 
   // Fails if anyone but the administrator may hand the hub over, or to a device that is not
@@ -400,6 +444,22 @@ describe("the hand-over's clock (5.11)", () => {
     assert.equal(state(), "failed");
   });
 
+  // Fails if a commit past the hand-over's ten minutes is taken because the sweep has not come
+  // to it yet (it decides for itself).
+  it("a commit past ten minutes: refused, whatever the sweep", async (t) => {
+    const k = clock();
+    const r = await rig(t, { now: k.now, sweepMs: 3_600_000 });
+    const m = await moving(r);
+    const { done } = await transfer(m.target, m.id);
+    k.advance(TRANSFER_MS);
+    assert.equal(
+      code(
+        await m.target.ask("hub.transfer.commit", { proposal_id: m.id, digest: done["digest"] }),
+      ),
+      "transfer_failed",
+    );
+  });
+
   // Fails if a moved hub is unfrozen when ten minutes have passed (it never is), or does not
   // retire at hub.moved's exp: its key and state removed, the hub stopped.
   it("moved: never unfrozen; retired at exp", async (t) => {
@@ -433,3 +493,199 @@ describe("the hand-over's clock (5.11)", () => {
 async function rawConnection(r: Rig, who: "admin" | "spare" | "other"): Promise<Channel> {
   return r.connectRaw(r.members[who]);
 }
+
+describe("what the snapshot and a moved hub take", () => {
+  // Fails if what is handed over is read after the transfer's reply rather than before it: a
+  // row written right after the reply would then go with it.
+  it("the state as it was at the reply", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const hub = newHub();
+    const reply = await m.target.ask("hub.transfer", {
+      proposal_id: m.id,
+      address: hub.address,
+      fingerprint: hub.fingerprint,
+      certificate: hub.certificate,
+    });
+    r.reopen().prepare("INSERT INTO users (id, created) VALUES ('late', 'now')").run();
+    const done = await m.target.event((f) => f["stream"] === reply["id"] && f["done"] === true);
+    assert.ok(done !== null);
+    const users = m.target.unasked
+      .filter((f) => f["stream"] === reply["id"] && f["table"] === "users")
+      .flatMap((f) => f["rows"] as { id: string }[]);
+    assert.equal(
+      users.some((u) => u.id === "late"),
+      false,
+    );
+  });
+
+  // Fails if the snapshot is read when the stream opens (after the reply) rather than before the
+  // reply: here the stream is opened only once a row has been written meanwhile.
+  it("read before the reply, not when the stream opens", async (t) => {
+    const r = await rig(t);
+    const db = r.reopen();
+    const relay = openLanStores(r.dir).relay;
+    t.after(() => relay.close());
+    const h = new Handover({
+      db,
+      relayDb: relay,
+      proposals: { cancelPending: () => 0 } as unknown as Proposals,
+      networkId: NETWORK,
+      epoch: 1,
+      keyPem: readFileSync(join(r.dir, "key.pem"), "utf8"),
+      movedAll: () => {},
+      resume: () => {},
+      retire: () => {},
+    });
+    const id = "q".repeat(22);
+    db.prepare(
+      `INSERT INTO lan_handovers (proposal_id, target_device, target_user, state, staged_at,
+         started_at) VALUES (?, 'dev-t', 'u', 'moving', 0, ?)`,
+    ).run(id, Date.now());
+    let open!: () => void;
+    const frames: Record<string, unknown>[] = [];
+    const port = {
+      open: () => ({
+        id: "s",
+        opened: new Promise<void>((resolve) => {
+          open = resolve;
+        }),
+        emit: async (f: Record<string, unknown>) => {
+          frames.push(f);
+          return true;
+        },
+        end: (f: Record<string, unknown>) => frames.push(f),
+      }),
+    } as never;
+    const hub = newHub();
+    h.handle(
+      { device: "dev-t", user: "u" } as never,
+      "hub.transfer",
+      { proposal_id: id, ...hub },
+      port,
+    );
+    db.prepare("INSERT INTO users (id, created) VALUES ('late', 'now')").run();
+    open();
+    for (let i = 0; i < 100 && !frames.some((f) => f["done"] === true); i++) {
+      await new Promise((res) => setTimeout(res, 5));
+    }
+    const users = frames
+      .filter((f) => f["table"] === "users")
+      .flatMap((f) => f["rows"] as { id: string }[]);
+    assert.ok(users.length > 0);
+    assert.equal(
+      users.some((u) => u.id === "late"),
+      false,
+    );
+  });
+
+  // Fails if a moved hub answers anything that came packed in with the upgrade (a hello and
+  // requests in the same write): it must say hub.moved first and end, never answer them.
+  it("a hello and requests packed with the upgrade: hub.moved, the end, nothing answered", async (t) => {
+    const r = await rig(t);
+    const m = await moving(r);
+    const { done } = await transfer(m.target, m.id);
+    result(
+      await m.target.ask("hub.transfer.commit", { proposal_id: m.id, digest: done["digest"] }),
+    );
+    await new Promise((res) => setTimeout(res, 50));
+    const spare = r.members.spare;
+    const token = await r.tokenOf(spare);
+    const port = r.cloud.port;
+    const url = `wss://127.0.0.1:${port}/v1/device`;
+    const dpop = await spare.device.proof({ htu: url, accessToken: token });
+    const head =
+      `GET /v1/device HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\n` +
+      `Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n` +
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n` +
+      `Authorization: DPoP ${token}\r\nDPoP: ${dpop}\r\n\r\n`;
+    const frames = [
+      { op: "hello", v: 1, device: { version: "0.2.0" }, queue: null },
+      { id: "r1", op: "proposal.list" },
+      { id: "r2", op: "sync.pull", lines: [] },
+    ].map((f) => masked(JSON.stringify(f)));
+    const got = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const s = tlsConnect(
+        { host: "127.0.0.1", port, ca: [pemOf(r.hub.der)], checkServerIdentity: () => undefined },
+        () => s.write(Buffer.concat([Buffer.from(head), ...frames])),
+      );
+      s.on("data", (d: Buffer) => chunks.push(d));
+      s.on("close", () => resolve(Buffer.concat(chunks)));
+      s.on("error", reject);
+      setTimeout(() => s.destroy(), 3000);
+    });
+    const texts = serverTexts(got.subarray(got.indexOf("\r\n\r\n") + 4));
+    assert.equal(JSON.parse(texts[0] as string)["event"], "hub.moved");
+    assert.equal(
+      (JSON.parse(texts[1] as string) as { error?: { code?: string } }).error?.code,
+      "hub_moving",
+    );
+    assert.equal(texts.length, 2, "nothing answered");
+  });
+});
+
+/** A client's text frame, masked (RFC 6455 5.3). */
+function masked(text: string): Buffer {
+  const body = Buffer.from(text, "utf8");
+  const mask = randomBytes(4);
+  const head =
+    body.length < 126
+      ? Buffer.from([0x81, 0x80 | body.length])
+      : Buffer.from([0x81, 0x80 | 126, body.length >> 8, body.length & 0xff]);
+  const out = Buffer.from(body);
+  for (let i = 0; i < out.length; i++) out[i] = (out[i] as number) ^ (mask[i % 4] as number);
+  return Buffer.concat([head, mask, out]);
+}
+
+/** The server's text frames in `data` (unmasked; a close frame ends them). */
+function serverTexts(data: Buffer): string[] {
+  const out: string[] = [];
+  let at = 0;
+  while (at + 2 <= data.length) {
+    const op = (data[at] as number) & 0x0f;
+    let len = (data[at + 1] as number) & 0x7f;
+    let off = at + 2;
+    if (len === 126) {
+      len = data.readUInt16BE(off);
+      off += 2;
+    } else if (len === 127) {
+      len = Number(data.readBigUInt64BE(off));
+      off += 8;
+    }
+    if (op === 0x8) break;
+    if (op === 0x1) out.push(data.subarray(off, off + len).toString("utf8"));
+    at = off + len;
+  }
+  return out;
+}
+
+describe("TLS 1.3 only (5.11)", () => {
+  // Fails if the hub takes a TLS 1.2 handshake (only batolin's own clients connect, all 1.3),
+  // or a device's pinned connection would offer less than 1.3.
+  it("the hub refuses TLS 1.2; a device asks for 1.3", async (t) => {
+    const r = await rig(t);
+    const outcome = await new Promise<string>((resolve) => {
+      const s = tlsConnect(
+        {
+          host: "127.0.0.1",
+          port: r.cloud.port,
+          ca: [pemOf(r.hub.der)],
+          checkServerIdentity: () => undefined,
+          maxVersion: "TLSv1.2",
+        },
+        () => {
+          resolve("connected");
+          s.end();
+        },
+      );
+      s.on("error", (e) => resolve((e as NodeJS.ErrnoException).code ?? e.message));
+    });
+    assert.notEqual(outcome, "connected");
+    const tls = pinnedTls({
+      certificate: r.hub.der.toString("base64url"),
+      fingerprint: r.fingerprint,
+    });
+    assert.equal(tls.minVersion, "TLSv1.3");
+  });
+});

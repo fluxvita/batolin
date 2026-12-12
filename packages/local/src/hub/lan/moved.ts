@@ -12,11 +12,11 @@
 // base64url: a device checks the signature over them first, then parses them, never
 // canonicalizing anything itself.
 //
-// The key is the TLS certificate's: the same private key also signs TLS 1.3 handshakes
-// (CertificateVerify), whose signed content begins with 64 bytes of 0x20 and the context string
-// "TLS 1.3, server CertificateVerify" (RFC 8446 4.4.3). Ours begins with "batolin-hub-moved-v1"
-// and a 0x00: neither can be read as the other, so a handshake signature is never a hub.moved
-// and a hub.moved never a handshake's.
+// The key is the TLS certificate's: the same private key also signs the hub's TLS handshakes,
+// TLS 1.3 only (the hub takes no other version), in CertificateVerify, whose signed content
+// begins with 64 bytes of 0x20 and the context string "TLS 1.3, server CertificateVerify" (RFC
+// 8446 4.4.3). Ours begins with "batolin-hub-moved-v1" and a 0x00: neither can be read as the
+// other, so a handshake signature is never a hub.moved and a hub.moved never a handshake's.
 
 import { createHash, createPrivateKey, sign, verify, X509Certificate } from "node:crypto";
 import { canonicalize } from "../proposals/jcs.ts";

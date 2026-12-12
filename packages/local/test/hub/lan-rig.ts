@@ -162,8 +162,8 @@ export async function rig(
   t.after(() => {
     for (const c of channels) c.close();
   });
-  /** A connection of `m`'s device, its hello not sent yet. */
-  const connectRaw = async (m: Member): Promise<Channel> => {
+  /** An access token of `m`'s device, by renewal. */
+  const tokenOf = async (m: Member): Promise<string> => {
     const endpoint = `${origin}/oauth/token`;
     const tokenReply = await fetchPinned(cloud.port, hub.der, endpoint, {
       dpop: await m.device.proof({ htm: "POST", htu: endpoint }),
@@ -172,7 +172,11 @@ export async function rig(
         assertion: await m.device.assertion({ aud: `lan:${NETWORK}` }),
       }).toString(),
     });
-    const token = JSON.parse(tokenReply)["access_token"] as string;
+    return JSON.parse(tokenReply)["access_token"] as string;
+  };
+  /** A connection of `m`'s device, its hello not sent yet. */
+  const connectRaw = async (m: Member): Promise<Channel> => {
+    const token = await tokenOf(m);
     const url = `wss://127.0.0.1:${cloud.port}/v1/device`;
     const ws = new WebSocket(url, {
       headers: {
@@ -275,6 +279,7 @@ export async function rig(
     members,
     connect,
     connectRaw,
+    tokenOf,
     submit,
     decide,
     cloud,

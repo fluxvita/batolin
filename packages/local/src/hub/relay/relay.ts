@@ -447,7 +447,11 @@ export class Relay {
     let from = 0;
     if (resume) {
       from = at.seq;
-      this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(device, from);
+      // Paused (a LAN hub handing over, 5.11): its queue is handed over as it is; what the
+      // position covers is acknowledged later, on the new hub (the device gives the same one).
+      if (!this.paused()) {
+        this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(device, from);
+      }
     } else {
       queue = this.renewQueue(device);
     }
