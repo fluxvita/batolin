@@ -19,7 +19,7 @@ import {
   type DeviceKeyState,
   readDeviceKey,
 } from "../device-key.ts";
-import { checkMoved, type MovedContent } from "../hub/lan/moved.ts";
+import { type AddressCheck, checkMoved, type MovedContent } from "../hub/lan/moved.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
@@ -144,6 +144,8 @@ export interface CloudLinkOptions {
    * Asked before cloud.json is written.
    */
   ownMoved?: (moved: unknown, content: MovedContent) => string | null;
+  /** How a hub.moved's address is checked (moved.ts AddressCheck); in-process only (tests). */
+  movedAddress?: AddressCheck;
 }
 
 /**
@@ -552,6 +554,7 @@ export class CloudLink {
         epoch: file.epoch as number,
       },
       Math.floor(this.now() / 1000),
+      this.o.movedAddress,
     );
     if (typeof checked === "string") {
       this.o.log(`cloud: hub.moved not followed: ${checked}`);

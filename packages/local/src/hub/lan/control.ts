@@ -14,6 +14,7 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
+import { readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
@@ -191,6 +192,8 @@ export interface HubStatus {
   allow_idle_sleep: boolean;
   /** The running process's request not to sleep while idle; null when it is not running. */
   idle_sleep: AwakeState | null;
+  /** A hand-over to this machine not finished yet (hub accept), or null. */
+  handover: { proposal_id: string; stage: string } | null;
 }
 
 /**
@@ -198,6 +201,22 @@ export interface HubStatus {
  * (asked on 127.0.0.1 with its certificate pinned, authorized with the recorded key). Null when
  * the hub is not initialized.
  */
+/**
+ * The hub process running in `dir` (runningHub) and the epoch it runs at, as it says on its
+ * status endpoint (not hub.json, which may have been rewritten since it started); null when none
+ * runs. The epoch is null when it cannot be asked.
+ */
+export async function runningHubAt(
+  dir: string,
+): Promise<{ pid: number; epoch: number | null } | null> {
+  const pid = await runningHub(dir);
+  if (pid === null) return null;
+  const hub = readHub(dir);
+  const addr = recordedKey(dir);
+  const live = hub === null || addr === null ? null : await askStatus(addr, hub.der);
+  return { pid, epoch: live?.epoch ?? null };
+}
+
 export async function hubStatus(dir: string): Promise<HubStatus | null> {
   const hub = readHub(dir);
   if (hub === null) return null;
@@ -218,8 +237,17 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     online_devices: live?.online_devices ?? null,
     allow_idle_sleep: hub.file.allow_idle_sleep === true,
     idle_sleep: live?.idle_sleep ?? null,
+    handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
+}
+
+/** A hand-over to this machine not finished yet (hub accept, handover.json), or null. */
+function handoverOf(dir: string): { proposal_id: string; stage: string } | null {
+  const r = readAcceptRecord(dir);
+  return r === null || r.stage === "started"
+    ? null
+    : { proposal_id: r.proposal_id, stage: r.stage };
 }
 
 function listenOf(file: HubFile, port: number): string[] {
@@ -252,7 +280,7 @@ function adminOf(dir: string): string | null {
 function askStatus(
   addr: { port: number; key: string },
   der: Buffer,
-): Promise<{ online_devices: number; idle_sleep: AwakeState | null } | null> {
+): Promise<{ online_devices: number; idle_sleep: AwakeState | null; epoch: number | null } | null> {
   return new Promise((resolve) => {
     const req = request(
       {
@@ -278,10 +306,18 @@ function askStatus(
         });
         res.on("end", () => {
           try {
-            const o = JSON.parse(body) as { online_devices?: unknown; idle_sleep?: unknown };
+            const o = JSON.parse(body) as {
+              online_devices?: unknown;
+              idle_sleep?: unknown;
+              epoch?: unknown;
+            };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
-                ? { online_devices: o.online_devices, idle_sleep: awakeStateOf(o.idle_sleep) }
+                ? {
+                    online_devices: o.online_devices,
+                    idle_sleep: awakeStateOf(o.idle_sleep),
+                    epoch: typeof o.epoch === "number" ? o.epoch : null,
+                  }
                 : null,
             );
           } catch {

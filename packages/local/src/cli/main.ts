@@ -31,7 +31,7 @@ import { doctor } from "./commands/doctor.ts";
 import { guide } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
-import { hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
+import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
@@ -90,6 +90,7 @@ export const COMMANDS: readonly Command[] = [
   hubStop,
   hubStatusCommand,
   hubUserReset,
+  hubAccept,
   log,
   msgGet,
   msgRecent,

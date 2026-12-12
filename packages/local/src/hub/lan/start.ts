@@ -38,6 +38,7 @@ import {
 import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
+import { readAcceptRecord } from "./accept-record.ts";
 import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { keepAwake } from "./awake.ts";
@@ -48,6 +49,7 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
+import type { AddressCheck } from "./moved.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -100,6 +102,11 @@ export interface LanHubOptions {
   onRetired?: () => void;
   /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
   peerAddress?: (req: IncomingMessage) => string;
+  /**
+   * How a new hub's address is checked at hub.transfer (moved.ts AddressCheck). In-process only
+   * (tests on one machine); main.ts gives none.
+   */
+  addressCheck?: AddressCheck;
 }
 
 /**
@@ -159,6 +166,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const hub = readHub(checked.path);
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
+    }
+    // A hand-over to this machine not yet committed (5.11): nothing listens before the old hub's
+    // hub.moved exists.
+    const accepting = readAcceptRecord(checked.path);
+    if (accepting !== null && !["committed", "started"].includes(accepting.stage)) {
+      throw new LanHubStartError(
+        `a hand-over to this machine (${accepting.proposal_id}) is not committed yet: batolin hub accept goes on with it`,
+      );
+    }
+    // Committed, but its files not yet at the new epoch (hub accept's last step): a hub started
+    // now would run at the old epoch, its next hand-over's hub.moved refused by every device.
+    if (accepting?.stage === "committed" && hub.file.epoch !== movedEpoch(accepting)) {
+      throw new LanHubStartError(
+        `the hand-over to this machine (${accepting.proposal_id}) is not finished: batolin hub accept finishes it`,
+      );
     }
     // readHub checked it; checked again where it is listened on: never 0.0.0.0 or :: (5.11).
     const lanAddress = hub.file.listen.address;
@@ -253,6 +275,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       movedAll: (event) => devices?.movedAll(event),
       resume: () => relay.resume(),
       retire: () => retire(),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
       log,
       ...now,
     });
@@ -354,6 +377,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       sendJson(res, 200, {
         pid: process.pid,
+        // The epoch this process runs at (the hand-over's signing and checks use it).
+        epoch: hub.file.epoch,
         online_devices: deviceServer.connectedCount(),
         idle_sleep: awake.status(),
       });
@@ -533,7 +558,23 @@ const RETIRED_FILES = [
   "relay.db",
   "relay.db-wal",
   "relay.db-shm",
+  // A hand-over to this machine, done long ago (accept-record.ts HANDOVER_FILE, moved.json):
+  // with the hub gone, this machine may take a hub over again.
+  "handover.json",
+  "moved.json",
 ];
+
+/** The epoch a recorded hand-over's hub.moved moves to, or null when there is none to read. */
+function movedEpoch(r: { moved?: { content: string } }): number | null {
+  try {
+    const c = JSON.parse(Buffer.from(r.moved?.content ?? "", "base64url").toString("utf8")) as {
+      epoch?: unknown;
+    };
+    return typeof c.epoch === "number" ? c.epoch : null;
+  } catch {
+    return null;
+  }
+}
 
 /** `f`, run the first time only. */
 function once(f: () => void): () => void {

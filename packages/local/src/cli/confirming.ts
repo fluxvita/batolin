@@ -95,13 +95,13 @@ export async function pendingContent(
   if (content["proposal_id"] !== id || (kind !== undefined && content["kind"] !== kind)) {
     throw new RequestError({
       code: "internal",
-      message: `the hub gave another proposal's content than ${id}'s: nothing sent`,
+      message: `the hub gave another proposal's content than ${visible(id)}'s: nothing sent`,
     });
   }
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
-      message: `proposal ${id} is ${visible(String(shown["state"]))}: nothing to ${verb}`,
+      message: `proposal ${visible(id)} is ${visible(String(shown["state"]))}: nothing to ${verb}`,
     });
   }
   return content;

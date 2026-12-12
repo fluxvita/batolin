@@ -566,6 +566,28 @@ describe("the cloud link", () => {
     assert.equal(g.kind === "present" ? g.file.origin : null, notMine.content.address);
   });
 
+  // Fails if a link made without an address check (as the local process makes it) follows a
+  // hub.moved to loopback, or one given a check that takes it (in-process tests) does not.
+  it("hub.moved to loopback: not followed by default; followed with a check that takes it", async (t) => {
+    const loop = "https://127.0.0.1:7443";
+    const plain = movedRig(t);
+    plain.first.push({
+      event: "hub.moved",
+      moved: signMoved(plain.old.keyPem, { ...plain.content, address: loop }),
+    });
+    await new Promise((res) => setImmediate(res));
+    assert.match(plain.r.logs.join("\n"), /not one other devices reach/);
+    assert.equal(plain.r.links.length, 1);
+    const taking = movedRig(t, { movedAddress: () => null });
+    taking.first.push({
+      event: "hub.moved",
+      moved: signMoved(taking.old.keyPem, { ...taking.content, address: loop }),
+    });
+    await new Promise((res) => setImmediate(res));
+    const f = readCloudFile(taking.r.sb.home);
+    assert.equal(f.kind === "present" ? f.file.origin : null, loop);
+  });
+
   // Fails if a hub.moved is followed on a public deployment's link (nothing pinned to check it by).
   it("hub.moved in cloud mode: not followed", async (t) => {
     const r = rig(t);
