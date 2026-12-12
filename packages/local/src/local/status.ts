@@ -220,6 +220,8 @@ interface LineFollow {
   /** The names of other devices it follows (a line on the cloud, 5.10). */
   remote: Map<string, RemoteName>;
   emit: (object: StatusObject) => void;
+  /** How a state object goes to this follow's caller (Status.shownTo). */
+  shown: (object: StatusObject) => StatusObject;
   chain: Promise<void>;
 }
 
@@ -693,7 +695,8 @@ export class Status {
     const name = ctx.request.frame["seat"];
     // A seat on another device, named (4.14, !227: not among a line's own).
     if (isName(name) && this.o.remote?.isRemote(line, name)) {
-      return [await this.o.remote.get(line, name)];
+      const object = await this.o.remote.get(line, name);
+      return [isSeatObject(object) ? this.shownTo(ctx.caller)(object) : object];
     }
     const targets =
       name === undefined
@@ -712,8 +715,9 @@ export class Status {
   }
 
   /**
-   * How state objects go to `caller`: to an operator, a seat's of this device with session_name
-   * and account added (4.14: an account's path is for operators, 4.2); to others as they are.
+   * How state objects go to `caller`: to an operator, a seat's with session_name and account
+   * added (4.14: an account's path is for operators, 4.2), both null for a seat on another
+   * device or without a live instance here; to others as they are.
    */
   private shownTo(caller: Caller): (o: StatusObject) => StatusObject {
     if (caller.kind !== "operator") return (o) => o;
@@ -781,7 +785,8 @@ export class Status {
       try {
         const stop = await (remote as NonNullable<typeof remote>).follow(line, s, {
           state: (object) => {
-            if (!stream.closed) stream.emit("state", { status: object });
+            const status = isSeatObject(object) ? shown(object) : object;
+            if (!stream.closed) stream.emit("state", { status });
           },
           end: (reason) => {
             if (!stream.closed) stream.end(reason);
@@ -830,6 +835,7 @@ export class Status {
       emit: (object) => {
         if (!stream.closed) stream.emit("state", { status: shown(object) });
       },
+      shown,
       chain: Promise.resolve(),
     };
     this.lineFollows.add(f);
@@ -977,7 +983,8 @@ export class Status {
   }
 
   private emitRaw(f: LineFollow, object: unknown): void {
-    if (!f.stream.closed) f.stream.emit("state", { status: object });
+    const status = isSeatObject(object) ? f.shown(object) : object;
+    if (!f.stream.closed) f.stream.emit("state", { status });
   }
 
   /**
@@ -1281,4 +1288,9 @@ function noticeSignature(o: SeatStatus): string {
 
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
+}
+
+/** Whether a state object (as it came, maybe from the cloud) is a seat's: it has `instance`. */
+function isSeatObject(o: unknown): o is SeatStatus {
+  return typeof o === "object" && o !== null && "instance" in o && "seat" in o;
 }
