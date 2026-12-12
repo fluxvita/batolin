@@ -577,6 +577,7 @@ describe("cloud.propose on a LAN hub: confirm_by (5.11)", () => {
       { account: "lan:maria", device_name: "box\u001b[31m" },
       { account: "lan:maria", device_name: "box‮" },
       { account: "lan:maria", device_name: "" },
+      { account: "lan:maria", device_name: "d".repeat(65) },
       { account: "lan:maria" },
     ]) {
       r.replies.push({ proposal_id: ID, confirm_url: null, confirm_by: by });

@@ -251,7 +251,19 @@ export class Confirming implements LanOps {
       const who = this.o.handover.confirmer(id, owner);
       if (kind === "confirm" && who?.first === true) {
         this.o.handover.confirmFirst(id, proposal.content.params);
-        return { state: "pending" };
+        // Who confirms next (5.11 confirm_by): the target device itself, of the target's account.
+        const target = this.o.db
+          .prepare(
+            `SELECT d.name, a.name AS account FROM devices d
+             JOIN lan_accounts a ON a.user_id = d.user WHERE d.id = ?`,
+          )
+          .get(proposal.content.params.device) as { name: string; account: string } | undefined;
+        return target === undefined
+          ? { state: "pending" }
+          : {
+              state: "pending",
+              confirm_by: { account: `lan:${target.account}`, device_name: target.name },
+            };
       }
     }
     const as = proposal.content.kind === "hub.handover" ? owner : c.user;

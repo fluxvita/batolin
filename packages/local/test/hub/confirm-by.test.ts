@@ -70,3 +70,30 @@ describe("confirm_by goes by the proposal's confirmer (5.11)", () => {
     assert.ok(proposals.confirmable(maria, id));
   });
 });
+
+describe("proposal.confirm's confirm_by while another confirmation is to come (5.11)", () => {
+  // Fails if a hub.handover's first confirmation does not name the target's account and the
+  // target device as who confirms next (maria's other; julian's own spare).
+  it("a hand-over's first confirmation: the target device", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    for (const [target, account] of [
+      ["other", "lan:maria"],
+      ["spare", "lan:julian"],
+    ] as const) {
+      const submitted = await r.submit(admin, r.members.admin, "hub.handover", {
+        device: r.members[target].device.id,
+      });
+      const id = result(submitted)["proposal_id"] as string;
+      assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), {
+        state: "pending",
+        confirm_by: { account, device_name: target },
+      });
+      // Withdrawn, so the next one may be made.
+      assert.equal(
+        result(await r.decide(admin, r.members.admin, id, "reject"))["state"],
+        "rejected",
+      );
+    }
+  });
+});

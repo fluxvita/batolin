@@ -34,7 +34,15 @@ function tempDir(t: TestContext): string {
 /** This device on a LAN hub; a fake hub listing `listed` and holding a proposal of `kind`. */
 function fake(
   t: TestContext,
-  o: { listed?: Record<string, unknown>[]; kind?: string; contentId?: string } = {},
+  o: {
+    listed?: Record<string, unknown>[];
+    kind?: string;
+    /** The kind the command expects (line.rules by default). */
+    expect?: string;
+    contentId?: string;
+    /** What proposal.confirm answers (a first confirmation of two: pending, confirm_by). */
+    confirmed?: Record<string, unknown>;
+  } = {},
 ) {
   const sb = new Sandbox(t);
   const key = deviceKey(sb.home);
@@ -93,6 +101,7 @@ function fake(
       );
       assert.ok(ok, "signed as the hub checks");
       decided = kind === "reject" ? "rejected" : "confirmed";
+      if (kind === "confirm" && o.confirmed !== undefined) return o.confirmed;
       return { state: decided };
     },
     close: () => {},
@@ -128,7 +137,7 @@ function fake(
     confirmHere(ctx, {
       command: "batolin rules push",
       submitted: { proposal_id: ID, confirm_url: h.url ?? null, confirm_by: h.by ?? null },
-      kind: "line.rules",
+      kind: o.expect ?? "line.rules",
       passphraseFile: h.file === false ? undefined : passFile,
       ask: h.ask ?? null,
     });
@@ -263,5 +272,35 @@ describe("who confirms it, when this account does not (5.11 confirm_by)", () => 
     const one = fake(t, { listed });
     await one.here({ by: { account: "lan:maria", device_name: "other" } });
     assert.match(one.err(), new RegExp(`lan:maria on the device "other".*batolin confirm ${ID}`));
+  });
+});
+
+describe("confirmed here, another confirmation to come (5.11 confirm_by)", () => {
+  // Fails if a first confirmation of two (a hub.handover's) is not said as such, with who
+  // confirms next, on which device, and how (batolin hub accept).
+  it("a hand-over: the target device, batolin hub accept", async (t) => {
+    const f = fake(t, {
+      kind: "hub.handover",
+      expect: "hub.handover",
+      confirmed: { state: "pending", confirm_by: { account: "lan:maria", device_name: "other" } },
+    });
+    assert.equal(await f.here(), "pending");
+    assert.match(
+      f.err(),
+      /Confirmed here\. To be confirmed by lan:maria on the device "other", who runs: batolin hub accept/,
+    );
+    // A confirm_by that is not one: said without it.
+    const g = fake(t, {
+      kind: "hub.handover",
+      expect: "hub.handover",
+      confirmed: {
+        state: "pending",
+        confirm_by: { account: "lan:maria", device_name: "x\u001b[2J" },
+      },
+    });
+    assert.equal(await g.here(), "pending");
+    assert.doesNotMatch(g.err(), /lan:maria/);
+    assert.ok(!g.err().includes("\u001b"));
+    assert.match(g.err(), /Confirmed here\. To be confirmed by the account that confirms it now/);
   });
 });

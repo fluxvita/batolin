@@ -51,7 +51,7 @@ async function moving(r: Rig, target: "other" | "spare" = "other") {
     device: r.members[target].device.id,
   });
   const id = result(submitted)["proposal_id"] as string;
-  assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+  assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
   // Second, on the target device itself with its own confirm key (5.11): maria's `other`, or
   // julian's `spare`.
   assert.deepEqual(result(await r.decide(by, r.members[target], id)), { state: "confirmed" });
@@ -92,7 +92,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
     )["proposal_id"] as string;
     assert.equal(code(await r.decide(maria, r.members.other, id)), "not_found", "not hers yet");
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
     // The administrator again: not the account to confirm now (the target's is). It may still
     // withdraw it (a rejection, below), so the refusal is the decision's, not the challenge's.
     assert.equal(code(await r.decide(admin, r.members.admin, id)), "not_allowed");
@@ -169,7 +169,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       }
     };
     await nothing("before");
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
     await nothing("after");
   });
 
@@ -184,7 +184,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     const id = result(
       await r.submit(admin, r.members.admin, "hub.handover", { device_name: "spare" }),
     )["proposal_id"] as string;
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
     const listed = (await admin.ask("proposal.list")) as Record<string, unknown>;
     const mine = (
       result(listed) as unknown as { proposal_id: string; may_confirm: boolean }[]
@@ -212,7 +212,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     const id = result(
       await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
     )["proposal_id"] as string;
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
     // Listed for both, each told whether it may confirm it now: the administrator may only
     // withdraw it, maria may confirm it.
     const mayConfirm = async (ch: typeof admin) =>
@@ -259,7 +259,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
         }),
       )["proposal_id"] as string;
     const first = await submit();
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, first)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, first))["state"], "pending");
     assert.deepEqual(result(await r.decide(maria, r.members.other, first, "reject")), {
       state: "rejected",
     });
@@ -268,7 +268,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       0,
     );
     const second = await submit();
-    assert.deepEqual(result(await r.decide(admin, r.members.admin, second)), { state: "pending" });
+    assert.equal(result(await r.decide(admin, r.members.admin, second))["state"], "pending");
     assert.deepEqual(result(await r.decide(maria, r.members.other, second)), {
       state: "confirmed",
     });
@@ -330,7 +330,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       const id = result(await r.submit(admin, r.members.admin, "hub.handover", { device: spare }))[
         "proposal_id"
       ] as string;
-      assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+      assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
       const db = r.reopen();
       db.prepare(change).run(spare);
       const second = await r.decide(target, r.members.spare, id);

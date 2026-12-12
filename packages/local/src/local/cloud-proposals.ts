@@ -21,6 +21,7 @@ import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
+import { confirmByOf } from "../cloud/confirm-by.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
@@ -205,17 +206,7 @@ export async function submitProposal(
     }
     // Who confirms it (5.11), passed on only as text a terminal shows as it is; a hub that
     // does not say: null.
-    const by = r["confirm_by"] as { account?: unknown; device_name?: unknown } | undefined;
-    const shown = (t: unknown) =>
-      typeof t === "string" && t !== "" && Buffer.byteLength(t) <= 64 && !/[\p{Cc}\p{Cf}]/u.test(t);
-    const confirmBy =
-      typeof by === "object" &&
-      by !== null &&
-      typeof by.account === "string" &&
-      /^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(by.account) &&
-      (by.device_name === null || shown(by.device_name))
-        ? { account: by.account, device_name: by.device_name as string | null }
-        : null;
+    const confirmBy = confirmByOf(r["confirm_by"]);
     return { proposal_id: id, confirm_url: null, confirm_by: confirmBy };
   }
   // The address the person is sent to: the cloud's own confirmation page, nothing else, and

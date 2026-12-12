@@ -8,6 +8,7 @@
 import { createHash, type KeyObject } from "node:crypto";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
+import { confirmByOf } from "../cloud/confirm-by.ts";
 import {
   ConfirmKeyError,
   type ConfirmKind,
@@ -197,7 +198,9 @@ export async function confirmHere(
     /** Asks the person (in a terminal); tests give their own. Null: not in a terminal. */
     ask: ((question: string) => Promise<Choice>) | null;
   },
-): Promise<"public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "failed"> {
+): Promise<
+  "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "failed"
+> {
   if (o.submitted.confirm_url !== null) return "public";
   const id = o.submitted.proposal_id;
   const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
@@ -248,12 +251,19 @@ export async function confirmHere(
     return "left";
   }
   const state = String(decided["state"]);
+  if (state === "pending") {
+    // Confirmed here, another confirmation to come (a hub.handover's target, 5.11 confirm_by).
+    const next = confirmByOf(decided["confirm_by"]);
+    const run = o.kind === "hub.handover" ? "batolin hub accept" : hint;
+    ctx.stderr.write(`Confirmed here. ${whoConfirms(next)}: ${run}\n`);
+    return "pending";
+  }
   return state === "confirmed" || state === "rejected" ? state : "failed";
 }
 
 /** Who still confirms a proposal this account may not confirm now (5.11 confirm_by). */
-function whoConfirms(by: { account: string; device_name: string | null } | null): string {
-  if (by === null) return "This account does not confirm it now: the account that does runs";
+export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
+  if (by === null) return "To be confirmed by the account that confirms it now, which runs";
   const where =
     by.device_name === null
       ? "on one of its devices"
