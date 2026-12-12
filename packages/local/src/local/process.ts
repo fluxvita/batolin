@@ -422,6 +422,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
+                  sessionName: (line: string, seat: string) =>
+                    this.adapters?.sessionName(line, seat) ?? null,
                 }),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });

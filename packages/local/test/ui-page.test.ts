@@ -199,7 +199,7 @@ describe("the page's scripts", () => {
       /\bserviceWorker\.register\b/,
     ];
     const files = readdirSync(PAGE).filter((f) => f.endsWith(".js"));
-    assert.deepEqual(files.sort(), ["app.js", "boot.js", "text.js"]);
+    assert.deepEqual(files.sort(), ["app.js", "boot.js", "model.js", "text.js"]);
     for (const f of files) {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
