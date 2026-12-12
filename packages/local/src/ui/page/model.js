@@ -108,7 +108,8 @@ export function seatRow(o) {
     cells: [
       ["state", String(o["state"])],
       ["host", text(o["host"])],
-      ["session", text(o["session_id"])],
+      ["session", text(o["session_name"] ?? o["session_id"])],
+      ["account", text(o["account"])],
       ["running", o["instance"] === null ? "no" : "yes"],
       ["waiting for", text(o["waiting_for"])],
       ["usage", usageText],

@@ -71,8 +71,8 @@ describe("a line's seats and sources", () => {
     assert.equal(applyStatus(m, { event: "state", status: {} }), false);
   });
 
-  // Fails if a seat's row leaves out what 4.13 lists (host, session, running, waiting for,
-  // usage, the name mismatch) or a source's row is shown as a seat's.
+  // Fails if a seat's row leaves out what 4.13 lists (host, session name, account, running,
+  // waiting for, usage, the name mismatch) or a source's row is shown as a seat's.
   it("a seat's row and a source's", () => {
     const seat = seatRow({
       seat: "dev",
@@ -80,6 +80,8 @@ describe("a line's seats and sources", () => {
       instance: "dev#3",
       host: "claude-code",
       session_id: "s-1",
+      session_name: "default:dev",
+      account: "/Users/someone/.claude-work",
       waiting_for: "a question",
       usage: [{ limit: "seat_hour", left: 4, resets_at: null }],
       undelivered: 2,
@@ -91,7 +93,8 @@ describe("a line's seats and sources", () => {
     assert.deepEqual(Object.fromEntries(seat.cells), {
       state: "blocked",
       host: "claude-code",
-      session: "s-1",
+      session: "default:dev",
+      account: "/Users/someone/.claude-work",
       running: "yes",
       "waiting for": "a question",
       usage: "seat_hour 4 left",
@@ -106,6 +109,10 @@ describe("a line's seats and sources", () => {
       launcher: { code: "backoff" },
     });
     assert.equal(Object.fromEntries(stopped.cells)["running"], "no");
+    assert.equal(Object.fromEntries(stopped.cells)["session"], "-");
+    assert.equal(Object.fromEntries(stopped.cells)["account"], "-");
+    const unnamed = seatRow({ seat: "y", state: "idle", instance: "y#1", session_id: "s-2" });
+    assert.equal(Object.fromEntries(unnamed.cells)["session"], "s-2", "no name: the id");
     assert.equal(Object.fromEntries(stopped.cells)["launcher"], "backoff");
     const source = seatRow({ seat: "ci", state: "connected", usage: [] });
     assert.equal(source.kind, "source");
