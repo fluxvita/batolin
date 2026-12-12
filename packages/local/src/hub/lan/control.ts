@@ -13,7 +13,7 @@ import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
-import { ADDR_FILE, holderConfirmed, LOCK_FILE } from "../process.ts";
+import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
 import { initNetwork } from "./accounts.ts";
 import { pemOf } from "./certificate.ts";
 import {
@@ -74,7 +74,8 @@ export function disableHub(dir: string): void {
 /**
  * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only on a
  * confirmed answer (holderConfirmed: its health check at the recorded address gives 200 with
- * that pid and the recorded token, over TLS trusting only the hub's certificate). No answer in
+ * that pid and its MAC of a fresh nonce under the recorded key, over TLS trusting only the hub's
+ * certificate). No answer in
  * time, an error or another answer is null: a signal is sent on this, so a pid that may be
  * another process's is never taken (the lock's own judging, holderAnswers, leans the other way).
  */
@@ -189,14 +190,14 @@ export interface HubStatus {
 
 /**
  * The hub's status from its files and database, and, while it runs, from the process itself
- * (asked on 127.0.0.1 with its certificate pinned and the recorded token). Null when the hub is
- * not initialized.
+ * (asked on 127.0.0.1 with its certificate pinned, authorized with the recorded key). Null when
+ * the hub is not initialized.
  */
 export async function hubStatus(dir: string): Promise<HubStatus | null> {
   const hub = readHub(dir);
   if (hub === null) return null;
   const pid = await runningHub(dir);
-  const addr = pid === null ? null : readAddr(dir);
+  const addr = pid === null ? null : recordedKey(dir);
   const port = addr?.port ?? hub.file.port;
   const live = addr === null ? null : await askStatus(addr, hub.der);
   return {
@@ -240,22 +241,9 @@ function adminOf(dir: string): string | null {
   }
 }
 
-function readAddr(dir: string): { port: number; token: string } | null {
-  const text = readOwnFile(join(dir, ADDR_FILE));
-  if (text === null) return null;
-  try {
-    const a = JSON.parse(text) as { port?: unknown; token?: unknown };
-    return typeof a.port === "number" && typeof a.token === "string"
-      ? { port: a.port, token: a.token }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /** GET HUB_STATUS_PATH on 127.0.0.1, its certificate pinned; null if it does not answer so. */
 function askStatus(
-  addr: { port: number; token: string },
+  addr: { port: number; key: string },
   der: Buffer,
 ): Promise<{ online_devices: number } | null> {
   return new Promise((resolve) => {
@@ -264,7 +252,8 @@ function askStatus(
         host: "127.0.0.1",
         port: addr.port,
         path: HUB_STATUS_PATH,
-        headers: { authorization: `Bearer ${addr.token}` },
+        // Authorized with the holder's key, which is never sent (process.ts).
+        headers: { authorization: holderAuthorization(addr.key, "GET", HUB_STATUS_PATH) },
         ca: [pemOf(der)],
         // The pinned certificate names no host; the presented one must be it (its DER).
         checkServerIdentity: (_h, cert) =>

@@ -21,6 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { testHooks } from "@fluxvita/batolin/src/home.ts";
+import { holderMac } from "@fluxvita/batolin/src/hub/process.ts";
 import { StoreError, sqliteFaults } from "@fluxvita/batolin/src/sqlite.ts";
 import { ADDR_FILE, type Cloud, CloudStartError, HEALTH_PATH, startCloud } from "../src/cloud.ts";
 import type { CloudConfig } from "../src/config.ts";
@@ -83,21 +84,30 @@ test("starts, answers the health check, and holds two databases set up as the lo
   const config = sandbox(t);
   const cloud = await startCloud(config, quiet);
   try {
+    // To anyone: {ok} alone (no pid, nothing to tell the holder by: #156).
     const health = await get(cloud, HEALTH_PATH);
     assert.equal(health.status, 200);
-    assert.deepEqual(Object.keys(health.body as object).sort(), ["ok", "pid", "token"]);
-    assert.equal((health.body as { pid: number }).pid, process.pid);
+    assert.deepEqual(health.body, { ok: true });
     assert.deepEqual(await get(cloud, "/nothing-here"), {
       status: 404,
       body: { error: "not_found" },
     });
     const addr = JSON.parse(readFileSync(join(cloud.dataDir, ADDR_FILE), "utf8"));
-    assert.deepEqual(addr, {
+    assert.deepEqual(Object.keys(addr).sort(), ["host", "key", "pid", "port"]);
+    assert.deepEqual(
+      { pid: addr.pid, host: addr.host, port: addr.port },
+      { pid: process.pid, host: "127.0.0.1", port: cloud.port },
+    );
+    assert.match(addr.key, /^[A-Za-z0-9_-]{43}$/);
+    // Asked with a nonce: the pid and the nonce's MAC under the recorded key, never the key.
+    const nonce = "n".repeat(43);
+    const challenged = await get(cloud, `${HEALTH_PATH}?nonce=${nonce}`);
+    assert.deepEqual(challenged.body, {
+      ok: true,
       pid: process.pid,
-      host: "127.0.0.1",
-      port: cloud.port,
-      token: (health.body as { token: string }).token,
+      mac: holderMac(addr.key, nonce, process.pid),
     });
+    assert.doesNotMatch(JSON.stringify(challenged.body), new RegExp(addr.key));
     for (const [db, migrations] of [
       [cloud.stores.control, CONTROL_MIGRATIONS],
       [cloud.stores.relay, RELAY_MIGRATIONS],
