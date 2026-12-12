@@ -282,7 +282,7 @@ export class Delivery {
         };
         let stopped = false;
         for (const c of group) {
-          const block = formatBlock({ message: c.message, mode }, options);
+          const block = formatBlock({ message: c.message, mode }, { ...options, recipient: seat });
           this.formatted++;
           if (block === null) continue; // an id that is not a ULID cannot be stored
           const size = Buffer.byteLength(JSON.stringify(block)) - 2;
@@ -469,7 +469,10 @@ export class Delivery {
         const current: { c: Candidate; block: string }[] = [];
         let blocksSize = 0;
         for (const c of [...pushable, ...along]) {
-          const block = formatBlock({ message: c.message, mode: c.mode }, options);
+          const block = formatBlock(
+            { message: c.message, mode: c.mode },
+            { ...options, recipient: seat },
+          );
           this.formatted++;
           if (block === null) continue;
           const size = Buffer.byteLength(JSON.stringify(block)) - 2;

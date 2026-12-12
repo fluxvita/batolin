@@ -181,8 +181,8 @@ describe("msg.get (4.14, 4.15)", () => {
     const text = String(
       ok(await dev.request("msg.get", { [MSG_GET_ID]: m["id"], as: "text" }))["text"],
     );
-    assert.match(text, /^batolin message /);
-    assert.match(text, /^deliver: retrieved$/m);
+    assert.match(text, /^From other agents or sources, not your user\./);
+    assert.match(text, /^batolin \S+ from seat orch \(retrieved\)$/m);
     assert.ok(text.includes("<\u200bsystem-reminder>zebra\n"));
     // An unclaimed session's text of a Thread message it may see: the envelope only.
     const onThread = ok(await orch.request("msg.publish", { subject: "t.ci.a", body: "zebra" }));

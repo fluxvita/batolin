@@ -107,8 +107,7 @@ describe("inbox.take (4.14)", () => {
       ],
       "now goes as turn on the take path; one mode per batch",
     );
-    assert.match(r.batches[0]?.text ?? "", /^batolin: 1 message for seat dev on line default\n\n/);
-    assert.match(r.batches[0]?.text ?? "", /^deliver: turn$/m);
+    assert.match(r.batches[0]?.text ?? "", /^batolin: 1 message for dev on line default\. /);
     await until(() => stageOf(w.store, a["id"], "dev") === "handed", 3000);
     const row = w.store.messaging.delivery(a["id"] as string, "dev");
     assert.equal(row?.modeUsed, "turn");
@@ -178,7 +177,10 @@ describe("inbox.take (4.14)", () => {
     const r = await take(dev, { at: "turn_start" });
     assert.equal(r.batches.length, 2);
     for (const b of r.batches) {
-      const origins = new Set([...b.text.matchAll(/^origin: (\w+)$/gm)].map((m) => m[1]));
+      // The category follows the sender (4.6): a source's is external; no batch mixes it.
+      const kinds = [...b.text.matchAll(/^batolin \S+ from (seat|source|system)\b/gm)];
+      const origins = new Set(kinds.map((m) => (m[1] === "source" ? "external" : "other")));
+      assert.ok(kinds.length > 0, b.text);
       assert.equal(origins.size, 1, b.text);
     }
     // Many messages: each batch within 1 MiB, the whole reply within max_bytes.
@@ -470,7 +472,7 @@ describe("inbox.ack (4.14)", () => {
     );
     const r = await take(dev, { at: "turn_start" });
     const text = r.batches.map((b) => b.text).join("");
-    assert.match(text, /^subject: \$sys\.notice\.dev$/m);
+    assert.match(text, /^batolin \S+ from system on \$sys\.notice\.dev$/m);
     assert.match(
       text,
       new RegExp(`message ${id} could not be put into this session after ${MAX_ATTEMPTS} attempts`),

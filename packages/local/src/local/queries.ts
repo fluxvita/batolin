@@ -124,6 +124,7 @@ export class Queries {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
         envelopeOnly: seen === "envelope",
+        ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;
       return { text };
