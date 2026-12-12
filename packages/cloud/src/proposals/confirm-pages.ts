@@ -460,6 +460,12 @@ function render(c: ProposalContent, userShown: UserShown): string {
         "with another of your passkeys. Your devices are told.</p>";
       data = `<dt>Credential</dt><dd><code>${shown(c.params.credential_id)}</code></dd>`;
       break;
+    case "hub.handover":
+      // A LAN hub's only (5.11): a public deployment takes none (not_allowed at submission), so
+      // none is ever shown here; written out all the same, never a page left blank.
+      what = "<h2>Hand the LAN hub over</h2><p>A public deployment does not take this.</p>";
+      data = `<dt>Device</dt><dd><code>${shown(c.params.device)}</code></dd>`;
+      break;
   }
   return (
     `${what}<p>${by} ${when}</p>` +

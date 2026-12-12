@@ -103,6 +103,12 @@ export interface RelayOptions {
   epoch?: string;
   /** At most this many items pushed and not yet acknowledged per device (5.10: 256). */
   inflight?: number;
+  /**
+   * While true, nothing is pushed (a LAN hub handing over, 5.11: the relay delivers no more
+   * `msg.deliver`; what was pushed and not acknowledged goes over with its position). resume()
+   * pushes again once it is false.
+   */
+  paused?: () => boolean;
   log?: (line: string) => void;
 }
 
@@ -179,6 +185,7 @@ export class Relay {
   private readonly now: () => number;
   private readonly epoch: string;
   private readonly inflightCap: number;
+  private readonly paused: () => boolean;
   private readonly log: (line: string) => void;
   /** Each device's queue generation this start: the id is `<epoch>.<n>` (kept in memory). */
   private readonly generation = new Map<string, number>();
@@ -194,6 +201,7 @@ export class Relay {
     this.now = o.now ?? Date.now;
     this.epoch = o.epoch ?? randomBytes(8).toString("hex");
     this.inflightCap = o.inflight ?? INFLIGHT;
+    this.paused = o.paused ?? (() => false);
     this.log = o.log ?? ((line) => process.stderr.write(`batolin-cloud: relay: ${line}\n`));
     this.view.onReleased((line, released) => this.released(line, released));
     this.view.onRevoked((device) => this.revoked(device));
@@ -439,7 +447,11 @@ export class Relay {
     let from = 0;
     if (resume) {
       from = at.seq;
-      this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(device, from);
+      // Paused (a LAN hub handing over, 5.11): its queue is handed over as it is; what the
+      // position covers is acknowledged later, on the new hub (the device gives the same one).
+      if (!this.paused()) {
+        this.db.prepare("DELETE FROM items WHERE device = ? AND seq <= ?").run(device, from);
+      }
     } else {
       queue = this.renewQueue(device);
     }
@@ -729,6 +741,11 @@ export class Relay {
     this.touched.add(sender);
   }
 
+  /** Pushes again to every device connected (paused no more). */
+  resume(): void {
+    for (const device of [...this.down.keys()]) this.pump(device);
+  }
+
   /** Pushes to every device given new items; one that fails does not hold up the others. */
   private pumpTouched(): void {
     for (let n = this.touched.values().next(); !n.done; n = this.touched.values().next()) {
@@ -760,6 +777,7 @@ export class Relay {
     // A sink calling back into the relay from inside a push (an ack, a reject) does not start
     // a second loop: the one running goes on with whatever that freed.
     if (d === undefined || !d.ready || d.pushing) return;
+    if (this.paused()) return;
     d.pushing = true;
     try {
       const next = this.db.prepare(

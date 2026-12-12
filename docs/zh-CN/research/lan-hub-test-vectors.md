@@ -1,6 +1,6 @@
 # 局域网中枢的测试向量
 
-> 状态：给实现核对用的固定向量，对应规格 5.11「人在场」的确认、拒绝签名和「设备加入」的核对码。所有数据都是随手生成的，不属于任何真实的设备或网络。生成于 2026-12-12，用 Node.js 的 `node:crypto`。
+> 状态：给实现核对用的固定向量，对应规格 5.11「人在场」的确认、拒绝签名，「设备加入」的核对码，和「移交中枢」的 `hub.moved` 签名。所有数据都是随手生成的，不属于任何真实的设备或网络。生成于 2026-12-12，用 Node.js 的 `node:crypto`。
 >
 > ECDSA 的签名带随机数，同样的输入每次签出来不一样。所以向量里的签名是「一个合法的签名」，实现要做的是：前像逐字节一致，用公钥能验过这个签名，自己签出来的也能被验过。
 
@@ -57,3 +57,30 @@
 
 - `SHA-256("batolin-lan-pair-v1" ‖ 0x00 ‖ 以上五项依次拼接)`：`07386987b7129f3427718da523649fc4ec9aae5f34c9de3d9075c741a08ad4b6`
 - 核对码：`0WW6K-1XQ2A`
+
+## `hub.moved`（`batolin-hub-moved-v1`）
+
+旧中枢的证书私钥就是上面「确认密钥」那一把（同一个 JWK，这里只是借来作向量，实际两者毫无关系）。设备钉住的是旧中枢的证书，用它的公钥验签。
+
+- 旧中枢的证书（DER，base64url，设备钉住的那张）：
+
+  ```
+  MIIBXzCCAQWgAwIBAgIRAM7ioEwAH9WbPThw4jV4Tt8wCgYIKoZIzj0EAwIwHzEdMBsGA1UEAwwUYmF0b2xpbiBodWIgS1Zyc1NOcDkwIBcNMDAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMB8xHTAbBgNVBAMMFGJhdG9saW4gaHViIEtWcnNTTnA5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMABhM-DznPgP4GHR3hA7eiL-mSqqAiLrRjXW6IjHJ4186akYg-T4_I9r6-xCjX-9IFWeyy4pjNLdVKfH8jiIqaMgMB4wDAYDVR0TAQH_BAIwADAOBgNVHQ8BAf8EBAMCB4AwCgYIKoZIzj0EAwIDSAAwRQIhANhKgopnXskTZJg7srZrE5A4OJ9IgWmOXsgVuzfZ5rmVAiBKTMcamPcNbPJTG71EDzM7WSHTofdRqrOz-Bj7XfCLlQ
+  ```
+
+- 内容（JCS，`at`、`exp` 是 Unix 秒，`exp` 是 `at` 加 7 天；`certificate` 是新中枢证书 DER 的 base64url，`fingerprint` 是它的 SHA-256）：
+
+  ```
+  {"address":"https://192.0.2.7:7443","at":1797000000,"certificate":"MIIBXzCCAQWgAwIBAgIRAImFuSBebKhc7aYswRNo1OgwCgYIKoZIzj0EAwIwHzEdMBsGA1UEAwwUYmF0b2xpbiBodWIgS1Zyc1NOcDkwIBcNMDAwMTAxMDAwMDAwWhgPOTk5OTEyMzEyMzU5NTlaMB8xHTAbBgNVBAMMFGJhdG9saW4gaHViIEtWcnNTTnA5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEicIsHmBb1MHAIgIrxECFxOT8IsEKfBQ0cGVBsPhN1LtZx8moRUh1HhUKsdwa_set80LI6oQD42s-Mvxdwu0lLqMgMB4wDAYDVR0TAQH_BAIwADAOBgNVHQ8BAf8EBAMCB4AwCgYIKoZIzj0EAwIDSAAwRQIhAJlpEWvisRWPXfWwyzagMR6ox4TOgVxKYz0VrXrIaIsjAiALUBETvpgzLdEqRb8IqIEgqamP0wbfl1IGnZCK6TlZtQ","epoch":2,"exp":1797604800,"fingerprint":"h631DDadc1xM7cRh3NUXuXLYftWYq0PgFUqSVqZttJg","network_id":"KVrsSNp9NlJ0DwjypEVtbA","v":1}
+  ```
+
+- 线上的 `content`（这份 JCS 字节的 base64url，无填充；5.10 `hub.moved` 事件里传的就是它，设备先用它解出的字节核签名，再解析，不自己重新规范化）：
+
+  ```
+  eyJhZGRyZXNzIjoiaHR0cHM6Ly8xOTIuMC4yLjc6NzQ0MyIsImF0IjoxNzk3MDAwMDAwLCJjZXJ0aWZpY2F0ZSI6Ik1JSUJYekNDQVFXZ0F3SUJBZ0lSQUltRnVTQmViS2hjN2FZc3dSTm8xT2d3Q2dZSUtvWkl6ajBFQXdJd0h6RWRNQnNHQTFVRUF3d1VZbUYwYjJ4cGJpQm9kV0lnUzFaeWMxTk9jRGt3SUJjTk1EQXdNVEF4TURBd01EQXdXaGdQT1RrNU9URXlNekV5TXpVNU5UbGFNQjh4SFRBYkJnTlZCQU1NRkdKaGRHOXNhVzRnYUhWaUlFdFdjbk5UVG5BNU1Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMERBUWNEUWdBRWljSXNIbUJiMU1IQUlnSXJ4RUNGeE9UOElzRUtmQlEwY0dWQnNQaE4xTHRaeDhtb1JVaDFIaFVLc2R3YV9zZXQ4MExJNm9RRDQycy1Ndnhkd3UwbExxTWdNQjR3REFZRFZSMFRBUUhfQkFJd0FEQU9CZ05WSFE4QkFmOEVCQU1DQjRBd0NnWUlLb1pJemowRUF3SURTQUF3UlFJaEFKbHBFV3Zpc1JXUFhmV3d5emFnTVI2b3g0VE9nVnhLWXowVnJYcklhSXNqQWlBTFVCRVR2cGd6TGRFcVJiOElxSUVncWFtUDB3YmZsMUlHblpDSzZUbFp0USIsImVwb2NoIjoyLCJleHAiOjE3OTc2MDQ4MDAsImZpbmdlcnByaW50IjoiaDYzMUREYWRjMXhNN2NSaDNOVVh1WExZZnRXWXEwUGdGVXFTVnFadHRKZyIsIm5ldHdvcmtfaWQiOiJLVnJzU05wOU5sSjBEd2p5cEVWdGJBIiwidiI6MX0
+  ```
+
+- 前像 = 域串 `batolin-hub-moved-v1` 的 UTF-8、一个 `0x00`、内容的 JCS 字节。前 21 字节（十六进制）：`6261746f6c696e2d6875622d6d6f7665642d763100`；整个前像的 SHA-256（十六进制）：`368873a86b14bf7463d03c19008ec282be7c25414071de10d48b4b81af0fd2e4`
+- 一个合法的签名（`r‖s`，base64url）：`CB5UCyYWbvY1LR45LtXZZvKk64HTi4VEqVDlR47v3s_8G1i9twJk-QW-l46IqCjah4Ggge8t6Q63ZvX1hoEzfQ`
+- 核对：设备记下的 `epoch` 是 1、`network_id` 是 `KVrsSNp9NlJ0DwjypEVtbA`、当前时刻在 `exp` 之前时，这条 `hub.moved` 应当被接受。
+

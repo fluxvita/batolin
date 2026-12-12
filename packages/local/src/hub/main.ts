@@ -16,7 +16,11 @@ process.stderr.on("error", () => {});
 const dir = hubDir(resolveHome());
 const log = new LocalLog(join(dir, HUB_LOG));
 try {
-  const hub = await startLanHub(dir, { log: (line) => log.write(line) });
+  const hub = await startLanHub(dir, {
+    log: (line) => log.write(line),
+    // Handed over and past hub.moved's exp: retired, nothing more to run (5.11).
+    onRetired: () => process.exit(0),
+  });
   const stop = () => {
     log.write("stopping");
     void hub.close().then(() => process.exit(0));

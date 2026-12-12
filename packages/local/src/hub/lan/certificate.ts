@@ -21,6 +21,7 @@ import {
   type KeyObject,
   randomBytes,
   sign,
+  X509Certificate,
 } from "node:crypto";
 
 /**
@@ -163,4 +164,25 @@ export function certify(
 /** The private key from its PEM (the hub reading its data directory). */
 export function keyFromPem(pem: string): KeyObject {
   return createPrivateKey(pem);
+}
+
+/**
+ * Why `der` is not a hub's certificate as this hub makes them, or null: it parses (X.509), its
+ * key is P-256, it is no CA, issued to itself (its subject is its issuer), and valid from
+ * NOT_BEFORE to NOT_AFTER. What a device checks of a certificate it is to pin from a hub.moved
+ * (5.11), and an old hub of the one a hand-over's target gives.
+ */
+export function certificateProblem(der: Buffer): string | null {
+  let x: X509Certificate;
+  try {
+    x = new X509Certificate(der);
+  } catch {
+    return "not a certificate";
+  }
+  if (x.publicKey.asymmetricKeyDetails?.namedCurve !== "prime256v1") return "not a P-256 key";
+  if (x.ca) return "a CA certificate";
+  if (x.subject !== x.issuer) return "not issued to itself";
+  if (new Date(x.validFrom).getTime() !== NOT_BEFORE.getTime()) return "not valid from 2000";
+  if (new Date(x.validTo).getTime() !== NOT_AFTER.getTime()) return "not valid to 9999";
+  return null;
 }

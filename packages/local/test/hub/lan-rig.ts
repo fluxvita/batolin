@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { WebSocket } from "ws";
+import { signConfirmation } from "../../src/confirm-key.ts";
 import { addLanDevice, addLanUser, initNetwork } from "../../src/hub/lan/accounts.ts";
 import { fingerprintOf, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
@@ -81,6 +82,18 @@ export class Channel {
   close(): void {
     this.ws.terminate();
   }
+  /** Waits until an event `pred` takes has come (or `ms` passed): it, or null. */
+  async event(
+    pred: (f: Record<string, unknown>) => boolean,
+    ms = 5000,
+  ): Promise<Record<string, unknown> | null> {
+    const end = Date.now() + ms;
+    for (;;) {
+      const f = this.unasked.find(pred);
+      if (f !== undefined || Date.now() >= end) return f ?? null;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
 }
 
 export const result = (f: Record<string, unknown>) => {
@@ -96,7 +109,12 @@ export const code = (f: Record<string, unknown>) =>
  */
 export async function rig(
   t: TestContext,
-  o: { noKey?: readonly string[]; now?: () => number } = {},
+  o: {
+    noKey?: readonly string[];
+    now?: () => number;
+    sweepMs?: number;
+    onRetired?: () => void;
+  } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-confirming-")));
   chmodSync(dir, 0o700);
@@ -135,6 +153,8 @@ export async function rig(
   const cloud = await startLanHub(dir, {
     log: () => {},
     ...(o.now === undefined ? {} : { now: o.now }),
+    ...(o.sweepMs === undefined ? {} : { sweepMs: o.sweepMs }),
+    ...(o.onRetired === undefined ? {} : { onRetired: o.onRetired }),
   });
   t.after(() => cloud.close());
   const origin = `https://127.0.0.1:${cloud.port}`;
@@ -142,8 +162,8 @@ export async function rig(
   t.after(() => {
     for (const c of channels) c.close();
   });
-  /** A connection of `m`'s device, hello taken. */
-  const connect = async (m: Member): Promise<Channel> => {
+  /** An access token of `m`'s device, by renewal. */
+  const tokenOf = async (m: Member): Promise<string> => {
     const endpoint = `${origin}/oauth/token`;
     const tokenReply = await fetchPinned(cloud.port, hub.der, endpoint, {
       dpop: await m.device.proof({ htm: "POST", htu: endpoint }),
@@ -152,7 +172,11 @@ export async function rig(
         assertion: await m.device.assertion({ aud: `lan:${NETWORK}` }),
       }).toString(),
     });
-    const token = JSON.parse(tokenReply)["access_token"] as string;
+    return JSON.parse(tokenReply)["access_token"] as string;
+  };
+  /** A connection of `m`'s device, its hello not sent yet. */
+  const connectRaw = async (m: Member): Promise<Channel> => {
+    const token = await tokenOf(m);
     const url = `wss://127.0.0.1:${cloud.port}/v1/device`;
     const ws = new WebSocket(url, {
       headers: {
@@ -168,8 +192,52 @@ export async function rig(
     });
     const ch = new Channel(ws);
     channels.push(ch);
+    return ch;
+  };
+  /** A connection of `m`'s device, hello taken. */
+  const connect = async (m: Member): Promise<Channel> => {
+    const ch = await connectRaw(m);
     assert.equal((await ch.hello())["ok"], true);
     return ch;
+  };
+  /** `m`'s device submits a proposal of `kind` on `ch`: the reply frame. */
+  const submit = async (
+    ch: Channel,
+    m: Member,
+    kind: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const iat = Math.floor(Date.now() / 1000);
+    const proposal = await m.device.submission({
+      kind,
+      params,
+      aud: `lan:${NETWORK}`,
+      iat,
+      exp: iat + 15 * 60,
+      jti: randomBytes(16).toString("base64url"),
+    });
+    return ch.ask("proposal.submit", { proposal });
+  };
+  /** `m` confirms (or rejects) proposal `id` on `ch` as 5.11 says: the reply frame. */
+  const decide = async (
+    ch: Channel,
+    m: Member,
+    id: string,
+    kind: "confirm" | "reject" = "confirm",
+  ): Promise<Record<string, unknown>> => {
+    const shown = await ch.ask("proposal.show", { proposal_id: id });
+    if (shown["ok"] !== true) return shown;
+    const challenged = await ch.ask("proposal.challenge", { proposal_id: id });
+    if (challenged["ok"] !== true) return challenged;
+    const { nonce } = result(challenged) as { nonce: string };
+    const signature = signConfirmation(
+      m.key as KeyObject,
+      kind,
+      NETWORK,
+      hashOf(result(shown)["content"]),
+      nonce,
+    );
+    return ch.ask(`proposal.${kind}`, { proposal_id: id, nonce, signature });
   };
   /** The admin's proposal to revoke the spare device: its id. */
   const propose = async (ch: Channel): Promise<string> => {
@@ -210,6 +278,13 @@ export async function rig(
   return {
     members,
     connect,
+    connectRaw,
+    tokenOf,
+    submit,
+    decide,
+    cloud,
+    dir,
+    hub,
     propose,
     reopen,
     post,

@@ -22,7 +22,11 @@ export const NOW = Date.parse("2026-12-05T10:00:00.000Z");
 export function rig(
   t: TestContext,
   rules: object = { version: 1 },
-  o: { inflight?: number; view?: (cp: ControlPlane) => ControlView } = {},
+  o: {
+    inflight?: number;
+    view?: (cp: ControlPlane) => ControlView;
+    paused?: () => boolean;
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "bl-relay-"));
   let stores = openStores(dir);
@@ -42,6 +46,7 @@ export function rig(
       epoch: `e${++starts}`,
       log: () => {},
       ...(o.inflight === undefined ? {} : { inflight: o.inflight }),
+      ...(o.paused === undefined ? {} : { paused: o.paused }),
     });
   let relay = make();
   cp.addUser("alice");

@@ -92,6 +92,7 @@ export const PROPOSAL_KINDS = [
   "collaborator.remove",
   "passkey.add",
   "passkey.remove",
+  "hub.handover",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -106,6 +107,7 @@ const DEVICE_KINDS: readonly string[] = [
   "join_key.issue",
   "invite.create",
   "collaborator.remove",
+  "hub.handover",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -240,7 +242,8 @@ export type ProposalRequest =
   | { kind: "device.lines"; params: { device: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
-  | { kind: "passkey.remove"; params: { credential_id: string } };
+  | { kind: "passkey.remove"; params: { credential_id: string } }
+  | { kind: "hub.handover"; params: { device: string } };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -258,7 +261,19 @@ export type ProposalParams =
   | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
-  | { kind: "passkey.remove"; params: { credential_id: string } };
+  | { kind: "passkey.remove"; params: { credential_id: string } }
+  | { kind: "hub.handover"; params: HandoverParams };
+
+/**
+ * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
+ * name then, and its account's stable identifier (the account that confirms second; the
+ * administrator's identity goes to it).
+ */
+export interface HandoverParams {
+  device: string;
+  device_name: string;
+  user: string;
+}
 
 /** Who made a proposal: from the web, `device` and `device_name` are null (5.10). */
 export interface Initiator {
@@ -305,6 +320,21 @@ export type Confirmation =
   | { ok: false; state: "failed"; reason: string; message: string }
   | { ok: false; state: "not_pending" };
 
+/**
+ * A LAN hub's own kinds (5.11): hub.handover. A public deployment has none (not_allowed). The
+ * confirmations (who confirms, in which stage) are the LAN hub's confirming's; this only checks
+ * the parameters and carries out the confirmed proposal.
+ */
+export interface LanKinds {
+  /** hub.handover's params submitted by `by`, checked (throws ControlError). */
+  checkHandover(
+    by: { user: string; device: string | null },
+    params: Record<string, unknown>,
+  ): HandoverParams;
+  /** Carries out a confirmed hub.handover, in the confirmation's transaction (throws). */
+  handover(proposalId: string, params: HandoverParams, now: number): void;
+}
+
 /** What carries out a confirmed proposal: the control plane. */
 export interface ProposalExecutor {
   inTransaction<T>(fn: (ops: ConfirmedOps) => T): T;
@@ -333,6 +363,8 @@ export interface ProposalsOptions {
    * default.
    */
   approvingIn?: (proposalId: string, params: DeviceApproveParams) => void;
+  /** A LAN hub's own kinds (5.11); without them they are not taken (not_allowed). */
+  lanKinds?: LanKinds;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -899,7 +931,27 @@ export class Proposals {
         this.passkeyKinds().remove(user, content.params.credential_id);
         return undefined;
       }
+      case "hub.handover": {
+        this.lanKinds().handover(proposalId, content.params, now);
+        return undefined;
+      }
     }
+  }
+
+  /**
+   * Every pending proposal but `except` recorded as cancelled with `reason` (a LAN hub entering
+   * its hand-over: hub_moved), in the caller's transaction; their devices are told by
+   * announceDecided once it is committed (announced left 0).
+   */
+  cancelPending(reason: string, except: string, now: number = this.now()): number {
+    return Number(
+      this.o.db
+        .prepare(
+          `UPDATE proposals SET state = 'cancelled', reason = ?, announced = 0, decided = ?
+           WHERE state = 'pending' AND id != ?`,
+        )
+        .run(reason, now, except).changes,
+    );
   }
 
   /**
@@ -1291,9 +1343,19 @@ export class Proposals {
         return this.passkeyKinds().checkAdd(user, given);
       case "passkey.remove":
         return this.passkeyKinds().checkRemove(user, given);
+      case "hub.handover":
+        return this.lanKinds().checkHandover(by, given);
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }
+  }
+
+  /** A LAN hub's kinds, or not_allowed where there are none (a public deployment). */
+  private lanKinds(): LanKinds {
+    if (this.o.lanKinds === undefined) {
+      throw new ControlError("not_allowed", "this kind is a LAN hub's only");
+    }
+    return this.o.lanKinds;
   }
 
   /** The passkey kinds, or not_allowed where there are no passkeys (a LAN hub). */

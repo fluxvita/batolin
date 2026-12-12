@@ -18,6 +18,8 @@ export class StreamEvents {
   private readonly limit: number;
   private readonly write: (frame: Record<string, unknown>, flushed: () => void) => void;
   private inFlight = 0;
+  /** Paced senders waiting for room (sendPaced), in order. */
+  private readonly waiting: (() => void)[] = [];
   /** Streams with events dropped, and how many. */
   private readonly lost = new Map<BufferedStream, number>();
 
@@ -50,6 +52,18 @@ export class StreamEvents {
     this.send(frame);
   }
 
+  /**
+   * Sends `frame` once there is room, never dropping it (a stream whose every event counts: a
+   * LAN hub's hand-over, 5.11). Resolves once it is written; waits behind other paced frames.
+   */
+  async sendPaced(frame: Record<string, unknown>): Promise<void> {
+    while (this.inFlight >= this.limit || this.waiting.length > 0) {
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+      if (this.inFlight < this.limit) break;
+    }
+    this.send(frame);
+  }
+
   /** The stream was closed: nothing owed to it any more. */
   forget(stream: BufferedStream): void {
     this.lost.delete(stream);
@@ -59,7 +73,10 @@ export class StreamEvents {
     this.inFlight++;
     this.write(frame, () => {
       this.inFlight--;
-      this.catchUp();
+      // A paced sender first (its frame may not be dropped), then the streams owed a catch-up.
+      const next = this.waiting.shift();
+      if (next !== undefined) next();
+      else this.catchUp();
     });
   }
 
