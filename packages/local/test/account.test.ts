@@ -125,8 +125,8 @@ describe("account.add and account.remove", () => {
   });
 
   // Fails if an invalid config.json is changed (it must be fixed first), a variable that is not
-  // an account variable is taken, or a session may change accounts.
-  it("refused: an invalid config.json, another variable, a session", async (t) => {
+  // an account variable is taken, or a session may not change accounts (4.13 "接入命令").
+  it("refused: an invalid config.json, another variable; a session may", async (t) => {
     const s = await serve(t, { version: 1, nope: 1 });
     const work = join(s.accounts, "work");
     mkdirSync(work);
@@ -140,8 +140,8 @@ describe("account.add and account.remove", () => {
     const session = await fine.sb.raw();
     t.after(() => session.close());
     await session.helloReply({ pid: 999_999_999 });
-    assert.equal(code(await session.request("account.add", env(work))), "not_allowed");
-    assert.equal(code(await session.request("account.remove", env(work))), "not_allowed");
+    assert.equal(result(await session.request("account.add", env(work)))["changed"], true);
+    assert.equal(result(await session.request("account.remove", env(work)))["changed"], true);
   });
 });
 

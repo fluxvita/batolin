@@ -22,9 +22,10 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import type { RequestContext, StreamHandler } from "./connections.ts";
+import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved } from "./format.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
+import { ownSetupEvent } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 
@@ -292,7 +293,7 @@ export class Queries {
       if (page.length === 0) break;
       for (const { seq, event } of page) {
         before = seq;
-        if (!this.showsEvent(caller, event)) continue;
+        if (!this.showsEvent(caller, event, ctx.conn)) continue;
         if (
           f.subject !== undefined &&
           !(event.subject !== undefined && matches(f.subject, event.subject))
@@ -327,7 +328,7 @@ export class Queries {
     if (f.from !== undefined || f.to !== undefined)
       throw bad("log.follow takes seat and subject only");
     const stop = this.o.store.onEvent((event) => {
-      if (!this.showsEvent(caller, event)) return;
+      if (!this.showsEvent(caller, event, ctx.conn)) return;
       if (f.seat !== undefined && event.seat !== f.seat) return;
       if (
         f.subject !== undefined &&
@@ -396,7 +397,10 @@ export class Queries {
   }
 
   /** Whether a run log event is shown to the caller (log.query, log.follow). */
-  private showsEvent(caller: Reader, e: RunEvent): boolean {
+  private showsEvent(caller: Reader, e: RunEvent, conn: Conn): boolean {
+    // setup events (4.14) belong to no line: an operator gets them all; a seat or an unclaimed
+    // session only those it made itself (they name files and account directories).
+    if (e.type === "setup") return caller.kind === "operator" || ownSetupEvent(e, caller, conn);
     // Another line's events are not shown. An operator gets every line's `line` events (4.14),
     // as line.list gives an operator every line; a seat or an unclaimed session its own only.
     const anyLine = e.type === "line" && caller.kind === "operator";

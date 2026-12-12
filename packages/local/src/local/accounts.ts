@@ -27,10 +27,10 @@ import {
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { validateConfig } from "../protocol/config.ts";
-import { operatorOnly } from "./cloud-proposals.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -42,6 +42,12 @@ const BACKUP = "config.json.bak";
 const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
 };
+
+/** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */
+function setupCallerOnly(caller: Caller, op: string): void {
+  if (caller.kind === "seat" || caller.kind === "unclaimed" || caller.kind === "operator") return;
+  throw new ProtocolError("not_allowed", `${op} is for seats, sessions and operators`);
+}
 
 export interface AccountsOptions {
   /** The checked data directory. */
@@ -223,7 +229,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     [
       "account.add",
       (ctx: RequestContext) => {
-        operatorOnly(ctx.caller, "account.add");
+        setupCallerOnly(ctx.caller, "account.add");
         const { host, env } = params(ctx);
         const want = key(host, env);
         return edit(
@@ -239,7 +245,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     [
       "account.remove",
       (ctx: RequestContext) => {
-        operatorOnly(ctx.caller, "account.remove");
+        setupCallerOnly(ctx.caller, "account.remove");
         const { host, env } = params(ctx);
         const want = key(host, env);
         const refuseDefault = (defaultEnv: Env) => {
