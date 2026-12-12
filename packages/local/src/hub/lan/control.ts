@@ -1,0 +1,361 @@
+// The command line's side of the LAN hub's process (5.11 "中枢进程"): where its files are, the
+// `enabled` mark, starting the process detached, stopping it, and what `batolin hub status`
+// shows. The process itself is hub/main.ts.
+
+import { spawn } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, rmSync, unlinkSync } from "node:fs";
+import { request } from "node:https";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { withoutSessionVariables } from "../../env.ts";
+import { readOwnFile, replaceOwnFile } from "../../files.ts";
+import { HOME_ENV, prepareHome } from "../../home.ts";
+import { processAlive } from "../../local/lock.ts";
+import { ADDR_FILE, holderConfirmed, LOCK_FILE } from "../process.ts";
+import { initNetwork } from "./accounts.ts";
+import { pemOf } from "./certificate.ts";
+import {
+  CERT_FILE,
+  HUB_FILE,
+  type HubFile,
+  initHub,
+  KEY_FILE,
+  type Listen,
+  readHub,
+} from "./hub-data.ts";
+import { HUB_STATUS_PATH, openLanStores } from "./start.ts";
+
+/** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
+export const HUB_DIR = "hub";
+
+/**
+ * The mark that the hub is to run: written by the first `hub start`, removed by `hub stop`
+ * (5.11). While it is there, what starts the local process starts the hub's too.
+ */
+export const ENABLED_FILE = "enabled";
+
+/** The hub process's log in its directory (as the local process's local.log). */
+export const HUB_LOG = "hub.log";
+
+/** How long `hub stop` waits for the process to exit (5.11, with orch's 10 s). */
+export const STOP_WAIT_MS = 10_000;
+
+/** The hub's directory in the data directory `home`. */
+export function hubDir(home: string): string {
+  return join(home, HUB_DIR);
+}
+
+/** The entry point of the hub's process: main.ts when run from source, main.js when built. */
+export const HUB_MAIN = fileURLToPath(
+  new URL(`../main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
+);
+
+/** Whether the hub is enabled (its mark there). */
+export function hubEnabled(dir: string): boolean {
+  return existsSync(join(dir, ENABLED_FILE));
+}
+
+/** Writes the enabled mark (the owner's only). */
+export function enableHub(dir: string): void {
+  replaceOwnFile(dir, ENABLED_FILE, "");
+}
+
+/** Removes the enabled mark, if it is there. */
+export function disableHub(dir: string): void {
+  try {
+    unlinkSync(join(dir, ENABLED_FILE));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
+/**
+ * The pid of the hub's process running for `dir`, or null: the lock's pid, taken only on a
+ * confirmed answer (holderConfirmed: its health check at the recorded address gives 200 with
+ * that pid and the recorded token, over TLS trusting only the hub's certificate). No answer in
+ * time, an error or another answer is null: a signal is sent on this, so a pid that may be
+ * another process's is never taken (the lock's own judging, holderAnswers, leans the other way).
+ */
+export async function runningHub(dir: string): Promise<number | null> {
+  const text = readOwnFile(join(dir, LOCK_FILE));
+  const pid = text === null ? Number.NaN : Number.parseInt(text.trim(), 10);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !processAlive(pid)) return null;
+  let der: Buffer;
+  try {
+    const hub = readHub(dir);
+    if (hub === null) return null;
+    der = hub.der;
+  } catch {
+    // The hub's files do not agree: nothing is confirmed.
+    return null;
+  }
+  return (await holderConfirmed(dir, pid, der)) ? pid : null;
+}
+
+/**
+ * Starts the hub's process for the data directory `home`, detached from the caller's process
+ * tree (setsid) and without the calling session's variables (4.14), and waits until it answers
+ * (its pid) or refuses (its reason). Up to `waitMs`.
+ */
+export async function spawnHub(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  waitMs = 10_000,
+): Promise<{ ok: true; pid: number } | { ok: false; reason: string }> {
+  const child = spawn(process.execPath, [HUB_MAIN], {
+    detached: true,
+    stdio: ["ignore", "ignore", "pipe"],
+    env: withoutSessionVariables({ ...env, [HOME_ENV]: home }),
+  });
+  let stderr = "";
+  let exited: number | null = null;
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (d: string) => {
+    if (stderr.length < 4096) stderr += d;
+  });
+  child.on("exit", (code) => {
+    exited = code ?? -1;
+  });
+  child.on("error", (err) => {
+    exited = -1;
+    stderr ||= err.message;
+  });
+  const release = () => {
+    child.stderr?.destroy();
+    child.unref();
+  };
+  const dir = hubDir(home);
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    if (exited !== null) {
+      release();
+      const text = stderr.trim().replace(/^batolin hub: (refusing to start: )?/, "");
+      return { ok: false, reason: text !== "" ? text : `exited with code ${exited}` };
+    }
+    const pid = await runningHub(dir);
+    if (pid === child.pid) {
+      release();
+      return { ok: true, pid };
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  release();
+  return { ok: false, reason: `it did not answer within ${waitMs / 1000} s` };
+}
+
+export type StopResult =
+  | { state: "not_running" }
+  | { state: "stopped"; pid: number }
+  | { state: "timeout"; pid: number };
+
+/**
+ * `batolin hub stop` (5.11): the enabled mark removed first (it is not started again alongside
+ * the local process, even if what follows fails), then SIGTERM to the process holding the lock,
+ * once it answers as the holder; waits up to `waitMs` for it to exit.
+ */
+export async function stopHub(dir: string, waitMs = STOP_WAIT_MS): Promise<StopResult> {
+  disableHub(dir);
+  const pid = await runningHub(dir);
+  if (pid === null) return { state: "not_running" };
+  process.kill(pid, "SIGTERM");
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    if (!processAlive(pid)) return { state: "stopped", pid };
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return { state: "timeout", pid };
+}
+
+/** What `batolin hub status` shows (5.11). */
+export interface HubStatus {
+  running: boolean;
+  pid: number | null;
+  enabled: boolean;
+  /** `<address>:<port>` listened on: 127.0.0.1, then the LAN address (none while it is gone). */
+  listen: string[];
+  port: number;
+  fingerprint: string;
+  network_id: string;
+  epoch: number;
+  /** The administrator's account name, `lan:<name>`; null before one is made. */
+  admin: string | null;
+  /** Devices connected now; null when it is not running. */
+  online_devices: number | null;
+  /** The hub process's log. */
+  log: string;
+}
+
+/**
+ * The hub's status from its files and database, and, while it runs, from the process itself
+ * (asked on 127.0.0.1 with its certificate pinned and the recorded token). Null when the hub is
+ * not initialized.
+ */
+export async function hubStatus(dir: string): Promise<HubStatus | null> {
+  const hub = readHub(dir);
+  if (hub === null) return null;
+  const pid = await runningHub(dir);
+  const addr = pid === null ? null : readAddr(dir);
+  const port = addr?.port ?? hub.file.port;
+  const live = addr === null ? null : await askStatus(addr, hub.der);
+  return {
+    running: pid !== null,
+    pid,
+    enabled: hubEnabled(dir),
+    listen: listenOf(hub.file, port),
+    port,
+    fingerprint: hub.file.certificate.fingerprint,
+    network_id: hub.file.network_id,
+    epoch: hub.file.epoch,
+    admin: adminOf(dir),
+    online_devices: live?.online_devices ?? null,
+    log: join(dir, HUB_LOG),
+  };
+}
+
+function listenOf(file: HubFile, port: number): string[] {
+  const hosts = ["127.0.0.1", ...(file.listen.address === null ? [] : [file.listen.address])];
+  return hosts.map((h) => `${h.includes(":") ? `[${h}]` : h}:${port}`);
+}
+
+/** The administrator's account, read from control.db (read-only), or null. */
+function adminOf(dir: string): string | null {
+  const path = join(dir, "control.db");
+  if (!existsSync(path)) return null;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        `SELECT a.name AS name FROM meta m JOIN lan_accounts a ON a.user_id = m.value
+         WHERE m.key = 'lan_admin'`,
+      )
+      .get() as { name: string } | undefined;
+    return row === undefined ? null : `lan:${row.name}`;
+  } catch {
+    // Before the LAN chain made its table: no administrator yet.
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+function readAddr(dir: string): { port: number; token: string } | null {
+  const text = readOwnFile(join(dir, ADDR_FILE));
+  if (text === null) return null;
+  try {
+    const a = JSON.parse(text) as { port?: unknown; token?: unknown };
+    return typeof a.port === "number" && typeof a.token === "string"
+      ? { port: a.port, token: a.token }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** GET HUB_STATUS_PATH on 127.0.0.1, its certificate pinned; null if it does not answer so. */
+function askStatus(
+  addr: { port: number; token: string },
+  der: Buffer,
+): Promise<{ online_devices: number } | null> {
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: addr.port,
+        path: HUB_STATUS_PATH,
+        headers: { authorization: `Bearer ${addr.token}` },
+        ca: [pemOf(der)],
+        // The pinned certificate names no host; the presented one must be it (its DER).
+        checkServerIdentity: (_h, cert) =>
+          cert.raw !== undefined && cert.raw.length === der.length && timingSafeEqual(cert.raw, der)
+            ? undefined
+            : new Error("not the hub's certificate"),
+        agent: false,
+        timeout: 2000,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => {
+          body += c;
+        });
+        res.on("end", () => {
+          try {
+            const o = JSON.parse(body) as { online_devices?: unknown };
+            resolve(
+              res.statusCode === 200 && typeof o.online_devices === "number"
+                ? { online_devices: o.online_devices }
+                : null,
+            );
+          } catch {
+            resolve(null);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
+/** A new network identifier: 128 random bits as 22 base64url characters (5.11). */
+export function newNetworkId(): string {
+  return randomBytes(16).toString("base64url");
+}
+
+/** What the first `hub start` makes (5.11 "中枢进程"). */
+export interface FirstStart {
+  port: number;
+  listen: Listen;
+  /** The administrator's account name (accounts.ts LAN_NAME). */
+  admin: string;
+  /**
+   * The hub machine's own device: its id (its key's thumbprint), name, and its confirmation key's
+   * public JWK (confirm-key.json's, made just before).
+   */
+  device: { id: string; name: string; confirmKey: unknown };
+}
+
+/**
+ * The hub's first start in the data directory `home` (5.11): its directory (the owner's only),
+ * the certificate, `network_id` and epoch 1 (hub.json), then the administrator, the hub
+ * machine's own device and its confirm key in one transaction, then the enabled mark. Refused
+ * when the hub is initialized already. Should any step fail, the hub's directory is brought back
+ * to what it was before (its files and databases removed): the next `hub start` begins anew,
+ * rather than finding a network half made ("already initialized") with no hub.json.
+ */
+export function initializeHub(home: string, o: FirstStart): { dir: string; networkId: string } {
+  const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+  if (readHub(dir) !== null) throw new Error(`${dir} has a hub already`);
+  const networkId = newNetworkId();
+  try {
+    initHub(dir, { networkId, port: o.port, listen: o.listen });
+    const stores = openLanStores(dir);
+    try {
+      initNetwork(stores.control, { admin: o.admin, device: o.device });
+    } finally {
+      stores.relay.close();
+      stores.control.close();
+    }
+    enableHub(dir);
+  } catch (err) {
+    undoFirstStart(dir);
+    throw err;
+  }
+  return { dir, networkId };
+}
+
+/** What a first start makes in the hub's directory, removed (whatever of it is there). */
+function undoFirstStart(dir: string): void {
+  const made = [HUB_FILE, CERT_FILE, KEY_FILE, ENABLED_FILE];
+  for (const db of ["control.db", "relay.db"]) made.push(db, `${db}-wal`, `${db}-shm`);
+  for (const name of made) {
+    try {
+      rmSync(join(dir, name), { force: true });
+    } catch {
+      // Not a file (a directory in its place): left for the person to see.
+    }
+  }
+}

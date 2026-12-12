@@ -28,6 +28,7 @@ import {
   type ConnectionTimers,
   REAL_TIMERS,
 } from "./connection.ts";
+import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
@@ -141,10 +142,15 @@ export function realLink(
   reach?: { connect: NonNullable<DialOptions["connect"]>; fetch: typeof fetch },
 ): Link {
   const address = cloudAddress(p.file.origin);
+  // A LAN hub: its certificate pinned, for the token endpoint and the device connection alike.
+  const pin = pinOf(p.file);
+  const fetcher = reach?.fetch ?? (pin === null ? undefined : pinnedFetch(pin));
   const tokens = new TokenClient({
     key: p.key,
     address,
-    ...(reach === undefined ? {} : { fetch: reach.fetch }),
+    ...(fetcher === undefined ? {} : { fetch: fetcher }),
+    // A LAN hub's renewal names its network (5.11).
+    ...(p.file.mode === "lan" ? { audience: `lan:${p.file.network_id}` } : {}),
   });
   const connect = reach?.connect;
   const handlers = p.handlers ?? [];
@@ -155,6 +161,7 @@ export function realLink(
     renew: () => tokens.renew(),
     dial,
     ...(connect === undefined ? {} : { connect }),
+    ...(pin === null ? {} : { tls: pinnedTls(pin) }),
     // Where the relay's queue was made durable to (5.10 hello `queue`).
     queue: () => p.queue?.() ?? null,
     onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),
@@ -167,6 +174,23 @@ export function realLink(
     skew: () => tokens.skew(),
   });
   return conn;
+}
+
+/**
+ * Whether a link made for `a` serves `b` as it is: the same cloud and device, and the same of
+ * what the link was made with (a LAN hub's pinned certificate, its fingerprint, the network its
+ * renewals name, the epoch). Only the name may differ (device_name).
+ */
+function sameLink(a: CloudFile, b: CloudFile): boolean {
+  return (
+    a.origin === b.origin &&
+    a.device_id === b.device_id &&
+    (a.mode ?? "cloud") === (b.mode ?? "cloud") &&
+    a.certificate === b.certificate &&
+    a.fingerprint === b.fingerprint &&
+    a.network_id === b.network_id &&
+    a.epoch === b.epoch
+  );
 }
 
 /** hello to every handler; what one throws or rejects is logged, the others still get it. */
@@ -488,12 +512,7 @@ export class CloudLink {
     this.identity = identity;
     const wanted = this.wanted();
     const cur = this.current;
-    if (
-      cur !== null &&
-      wanted !== null &&
-      cur.file.origin === wanted.file.origin &&
-      cur.file.device_id === wanted.file.device_id
-    ) {
+    if (cur !== null && wanted !== null && sameLink(cur.file, wanted.file)) {
       cur.file = wanted.file;
       return false;
     }

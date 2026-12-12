@@ -1,0 +1,604 @@
+// The LAN hub's process from the command line (5.11 "中枢进程"): started detached (hub/main.ts),
+// asked for its status, stopped. Real processes, each in a data directory of its own under the
+// system's temporary directory; never the default data directory. A test that leaves a process
+// running kills it after.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { type AddressInfo, createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { WebSocket } from "ws";
+import { EXIT } from "../../src/cli/command.ts";
+import { joinCommand } from "../../src/cli/commands/hub.ts";
+import { COMMANDS, main } from "../../src/cli/main.ts";
+import { createConfirmKey } from "../../src/confirm-key.ts";
+import { HOME_ENV, prepareHome } from "../../src/home.ts";
+import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
+import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import {
+  ENABLED_FILE,
+  enableHub,
+  hubDir,
+  hubStatus,
+  runningHub,
+  spawnHub,
+  stopHub,
+} from "../../src/hub/lan/control.ts";
+import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
+import { openLanStores } from "../../src/hub/lan/start.ts";
+import { processAlive } from "../../src/local/lock.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
+import { FakeDevice } from "./fake-device.ts";
+
+const NETWORK = "AAAAAAAAAAAAAAAAAAAAAA";
+const BEARER = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+
+/** A data directory with an initialized hub (as hub start leaves it), `device` its admin's. */
+function hubHome(t: TestContext, device?: FakeDevice) {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubhome-")));
+  chmodSync(top, 0o700);
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+  const dir = hubDir(home);
+  prepareHome(dir, undefined, { socket: false });
+  const loopback = {
+    address: null,
+    explicit: false,
+    interface: null,
+    network: null,
+    gateway: null,
+  };
+  const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
+  const s = openLanStores(dir);
+  initNetwork(s.control, {
+    admin: "julian",
+    device: { id: device?.id ?? "d".repeat(43), name: "box", confirmKey: confirmJwk() },
+  });
+  s.relay.close();
+  s.control.close();
+  enableHub(dir);
+  return { home, dir, hub };
+}
+
+/** Starts the hub's process for `home`; killed after the test if it is still there. */
+async function spawned(t: TestContext, home: string): Promise<number> {
+  const r = await spawnHub(home);
+  assert.ok(r.ok, r.ok ? "" : r.reason);
+  t.after(() => {
+    if (processAlive(r.pid)) process.kill(r.pid, "SIGKILL");
+  });
+  return r.pid;
+}
+
+async function cli(argv: string[], home: string, session = false, stdinText?: string) {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const out: string[] = [];
+  const err: string[] = [];
+  stdout.on("data", (d: Buffer) => out.push(d.toString()));
+  stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  const io = {
+    env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+    stdin: Readable.from(stdinText === undefined ? [] : [stdinText]),
+    stdout,
+    stderr,
+    inHostSession: async () => session,
+  };
+  const code = await main(argv, io, COMMANDS);
+  await new Promise((r) => setImmediate(r));
+  return { code, stdout: out.join(""), stderr: err.join("") };
+}
+
+describe("the hub's process", () => {
+  // Fails if the process does not start detached and answer, its status does not show what
+  // hub.json, the database and the process say, or hub stop does not end it, remove the enabled
+  // mark, and end each device connection with `shutdown` (5.11).
+  it("started, its status, stopped", async (t) => {
+    const device = await FakeDevice.create();
+    const h = hubHome(t, device);
+    const pid = await spawned(t, h.home);
+    assert.equal(await runningHub(h.dir), pid);
+    const before = await hubStatus(h.dir);
+    assert.ok(before !== null);
+    assert.equal(before.running, true);
+    assert.equal(before.pid, pid);
+    assert.equal(before.enabled, true);
+    assert.deepEqual(before.listen, [`127.0.0.1:${before.port}`]);
+    assert.notEqual(before.port, 0, "the port the system picked");
+    assert.equal(before.fingerprint, h.hub.file.certificate.fingerprint);
+    assert.equal(before.network_id, NETWORK);
+    assert.equal(before.epoch, 1);
+    assert.equal(before.admin, "lan:julian");
+    assert.equal(before.online_devices, 0);
+    // Its log: written by the process once started (its stderr is read no more).
+    assert.equal(before.log, join(h.dir, "hub.log"));
+    assert.match(readFileSync(before.log, "utf8"), /listening on https:\/\/127\.0\.0\.1:/);
+    // A device connected: counted, then told `shutdown` when the hub stops.
+    const origin = `https://127.0.0.1:${before.port}`;
+    const token = await tokenOf(origin, h.hub.der, device);
+    const url = `wss://127.0.0.1:${before.port}/v1/device`;
+    const ws = new WebSocket(url, {
+      headers: {
+        authorization: `DPoP ${token}`,
+        dpop: await device.proof({ htu: url, accessToken: token }),
+      },
+      ca: [pemOf(h.hub.der)],
+      checkServerIdentity: () => undefined,
+    } as unknown as ConstructorParameters<typeof WebSocket>[2]);
+    const frames: Record<string, unknown>[] = [];
+    ws.on("message", (d) => frames.push(JSON.parse(String(d))));
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.send(
+      JSON.stringify({ id: "1", op: "hello", v: 1, device: { version: "0.1.0" }, queue: null }),
+    );
+    const end = Date.now() + 5000;
+    let counted = 0;
+    while (Date.now() < end && counted !== 1) {
+      counted = (await hubStatus(h.dir))?.online_devices ?? -1;
+      if (counted !== 1) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(counted, 1, `${JSON.stringify(frames)}`);
+    const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()));
+    const stopped = await stopHub(h.dir);
+    assert.deepEqual(stopped, { state: "stopped", pid });
+    await closed;
+    assert.ok(
+      frames.some((f) => (f["error"] as { code?: string } | undefined)?.code === "shutdown"),
+      JSON.stringify(frames),
+    );
+    assert.equal(processAlive(pid), false);
+    assert.equal(existsSync(join(h.dir, ENABLED_FILE)), false, "the enabled mark is removed");
+    assert.match(readFileSync(before.log, "utf8"), /stopping/);
+    const after = await hubStatus(h.dir);
+    assert.equal(after?.running, false);
+    assert.equal(after?.online_devices, null);
+    assert.equal(after?.admin, "lan:julian");
+    // Stopping again: not running, exit 0, the mark still gone.
+    assert.deepEqual(await stopHub(h.dir), { state: "not_running" });
+  });
+
+  // Fails if a process that cannot start (no hub.json here) is taken for started, or its reason
+  // does not reach the command that started it.
+  it("a refusal to start comes back with its reason", async (t) => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubhome-")));
+    chmodSync(top, 0o700);
+    t.after(() => rmSync(top, { recursive: true, force: true }));
+    const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+    const r = await spawnHub(home);
+    assert.equal(r.ok, false);
+    assert.match(r.ok ? "" : r.reason, /no hub/);
+    assert.equal(await hubStatus(hubDir(home)), null);
+  });
+
+  // Fails if the status endpoint answers without the recorded token, or with another one.
+  it("its status endpoint: the recorded token only", async (t) => {
+    const h = hubHome(t);
+    await spawned(t, h.home);
+    const s = await hubStatus(h.dir);
+    assert.ok(s !== null);
+    const { request } = await import("node:https");
+    const ask = (authorization?: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request(
+          {
+            host: "127.0.0.1",
+            port: s.port,
+            path: "/v1/hub/status",
+            headers: authorization === undefined ? {} : { authorization },
+            ca: [pemOf(h.hub.der)],
+            checkServerIdentity: () => undefined,
+            agent: false,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    assert.equal(await ask(), 401);
+    assert.equal(await ask(`Bearer ${"0".repeat(32)}`), 401);
+    await stopHub(h.dir);
+  });
+});
+
+describe("hub stop and hub status on the command line", () => {
+  // Fails if a session may stop the hub or read its status (only an operator, 5.11), or an
+  // operator's status is not the hub's.
+  it("an operator only", async (t) => {
+    const h = hubHome(t);
+    const pid = await spawned(t, h.home);
+    for (const argv of [
+      ["hub", "stop"],
+      ["hub", "status"],
+    ]) {
+      const r = await cli(argv, h.home, true);
+      assert.equal(r.code, EXIT.error, argv.join(" "));
+      assert.match(r.stderr, /for an operator/);
+    }
+    assert.equal(processAlive(pid), true, "a session's stop did nothing");
+    assert.equal(existsSync(join(h.dir, ENABLED_FILE)), true);
+    const status = await cli(["--json", "hub", "status"], h.home);
+    assert.equal(status.code, EXIT.ok, status.stderr);
+    assert.equal(JSON.parse(status.stdout).pid, pid);
+    const stop = await cli(["hub", "stop"], h.home);
+    assert.equal(stop.code, EXIT.ok, stop.stderr);
+    assert.match(stop.stdout, new RegExp(`stopped the hub \\(pid ${pid}\\)`));
+  });
+});
+
+/** An access token for `device` by renewal, the hub's certificate pinned. */
+async function tokenOf(origin: string, der: Buffer, device: FakeDevice): Promise<string> {
+  const { request } = await import("node:https");
+  const endpoint = `${origin}/oauth/token`;
+  const body = new URLSearchParams({
+    grant_type: BEARER,
+    assertion: await device.assertion({ aud: `lan:${NETWORK}` }),
+  }).toString();
+  const dpop = await device.proof({ htm: "POST", htu: endpoint });
+  const url = new URL(endpoint);
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: url.hostname,
+        port: url.port,
+        method: "POST",
+        path: url.pathname,
+        headers: { "content-type": "application/x-www-form-urlencoded", dpop },
+        ca: [pemOf(der)],
+        checkServerIdentity: () => undefined,
+        agent: false,
+      },
+      (res) => {
+        let text = "";
+        res.on("data", (d) => {
+          text += d;
+        });
+        res.on("end", () => resolve(JSON.parse(text)["access_token"] as string));
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * A data directory of its own, nothing in it yet (as before the first hub start). After the
+ * test, whatever hub it runs is stopped first, then the directory removed (in one hook: the
+ * hooks run in the order registered, and a hub whose directory is gone cannot be found).
+ */
+function emptyHome(t: TestContext): string {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubhome-")));
+  chmodSync(top, 0o700);
+  const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+  t.after(async () => {
+    const pid = await runningHub(hubDir(home));
+    if (pid !== null) {
+      await stopHub(hubDir(home));
+      if (processAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+    rmSync(top, { recursive: true, force: true });
+  });
+  return home;
+}
+
+/** A passphrase file only the owner can read (4.2), in `home`'s parent. */
+function passphraseFile(home: string, text = "correct horse battery staple\n"): string {
+  const path = join(home, "..", "passphrase.txt");
+  writeFileSync(path, text, { mode: 0o600 });
+  return path;
+}
+
+describe("hub start", () => {
+  // Fails if the first start does not make the hub (hub.json, its certificate, network_id of 22
+  // characters, epoch 1), its administrator, this device's confirm key, the enabled mark, start
+  // the process, and write cloud.json pinning the hub's certificate at 127.0.0.1 and the port
+  // listened on; or a second start does anything but say it runs; or a start after a stop does
+  // not start it again as it was.
+  it("the first start sets it up; later starts only start it", async (t) => {
+    const home = emptyHome(t);
+    const argv = [
+      "--json",
+      "hub",
+      "start",
+      "--listen",
+      "127.0.0.1:0",
+      "--admin",
+      "julian",
+      "--same-user",
+      "--passphrase-file",
+      passphraseFile(home),
+    ];
+    const first = await cli(argv, home);
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const out = JSON.parse(first.stdout);
+    assert.equal(out.state, "started");
+    assert.equal(out.join_command, null, "127.0.0.1 only: nothing to join");
+    const dir = hubDir(home);
+    const s = await hubStatus(dir);
+    assert.ok(s !== null);
+    assert.equal(s.running, true);
+    assert.equal(s.admin, "lan:julian");
+    assert.equal(s.epoch, 1);
+    assert.match(s.network_id, /^[A-Za-z0-9_-]{22}$/);
+    assert.equal(s.enabled, true);
+    assert.ok(existsSync(join(home, "confirm-key.json")), "this device's confirm key");
+    // Registered with the hub: the key the device made, for this device.
+    const made = JSON.parse(readFileSync(join(home, "confirm-key.json"), "utf8")).public_jwk;
+    const stores = openLanStores(dir);
+    try {
+      const me = JSON.parse(readFileSync(join(home, "cloud.json"), "utf8")).device_id as string;
+      assert.deepEqual(currentConfirmKey(stores.control, me)?.jwk, made);
+    } finally {
+      stores.relay.close();
+      stores.control.close();
+    }
+    const cloud = JSON.parse(readFileSync(join(home, "cloud.json"), "utf8"));
+    assert.equal(cloud.mode, "lan");
+    assert.equal(cloud.origin, `https://127.0.0.1:${s.port}`);
+    assert.equal(cloud.fingerprint, s.fingerprint);
+    assert.equal(cloud.network_id, s.network_id);
+    const again = await cli(["--json", "hub", "start"], home);
+    assert.equal(again.code, EXIT.ok, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout), { state: "running", pid: s.pid });
+    await stopHub(dir);
+    const restarted = await cli(["--json", "hub", "start"], home);
+    assert.equal(restarted.code, EXIT.ok, restarted.stderr);
+    const after = await hubStatus(dir);
+    assert.ok(after?.running);
+    assert.equal(after.network_id, s.network_id, "the same network, not a new one");
+    assert.equal(after.fingerprint, s.fingerprint);
+    // Port 0 was picked once and kept (5.11): the same port after the restart, in hub.json too.
+    assert.equal(after.port, s.port);
+    assert.equal(readHub(dir)?.file.port, s.port);
+    // Options of the first start, given again: a usage error, never ignored silently.
+    for (const extra of [
+      ["--listen", "127.0.0.1:7443"],
+      ["--admin", "other"],
+    ]) {
+      const r = await cli(["hub", "start", ...extra], home);
+      assert.equal(r.code, EXIT.usage, extra.join(" "));
+      assert.match(r.stderr, /set up already/);
+    }
+    assert.equal((await hubStatus(dir))?.admin, "lan:julian");
+  });
+
+  // Fails if a first start goes ahead without what it needs off a terminal (--admin, the
+  // passphrase file), with an account name or a --listen address that is not one, on a device
+  // joined elsewhere, or for a session; each leaving nothing made.
+  it("refusals leave nothing made", async (t) => {
+    const home = emptyHome(t);
+    const file = passphraseFile(home);
+    const base = ["hub", "start", "--listen", "127.0.0.1:0", "--same-user"];
+    const cases: [string[], number, RegExp, boolean?][] = [
+      [[...base, "--passphrase-file", file], EXIT.usage, /--admin/],
+      [[...base, "--admin", "julian"], EXIT.usage, /--passphrase-file/],
+      [
+        [...base, "--admin", "Julian", "--passphrase-file", file],
+        EXIT.usage,
+        /not an account name/,
+      ],
+      [
+        [
+          "hub",
+          "start",
+          "--listen",
+          "0.0.0.0",
+          "--admin",
+          "julian",
+          "--same-user",
+          "--passphrase-file",
+          file,
+        ],
+        EXIT.usage,
+        /not an address/,
+      ],
+      [
+        [...base, "--admin", "julian", "--passphrase-file", file],
+        EXIT.error,
+        /for an operator/,
+        true,
+      ],
+    ];
+    for (const [argv, code, why, session] of cases) {
+      const r = await cli(argv, home, session === true);
+      assert.equal(r.code, code, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, why, argv.join(" "));
+      assert.equal(existsSync(join(hubDir(home), "hub.json")), false, argv.join(" "));
+      assert.equal(existsSync(join(home, "confirm-key.json")), false, argv.join(" "));
+    }
+    // A confirm key there already (this device joined a LAN hub before): refused as such, before
+    // anything is asked or made.
+    createConfirmKey(home, "another passphrase, long enough");
+    const keyed = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.equal(keyed.code, EXIT.error, keyed.stderr);
+    assert.match(keyed.stderr, /has a confirm key already.*reset-key/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+    rmSync(join(home, "confirm-key.json"));
+    // Without --same-user, off a terminal, and no local process to say whether a host account is
+    // attached: taken as attached, so a usage error naming --same-user; nothing made.
+    const sameUser = await cli(
+      ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian", "--passphrase-file", file],
+      home,
+    );
+    assert.equal(sameUser.code, EXIT.usage, sameUser.stderr);
+    assert.match(sameUser.stderr, /--same-user/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+    assert.equal(existsSync(join(home, "confirm-key.json")), false);
+    // Failing once the confirm key is made (the hub's database cannot be opened: a directory in
+    // its place): the key, registered nowhere, and hub.json are removed again.
+    mkdirSync(join(hubDir(home), "control.db"), { recursive: true });
+    const broken = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.notEqual(broken.code, EXIT.ok);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+    assert.equal(existsSync(join(home, "confirm-key.json")), false, "the unregistered key is gone");
+    rmSync(join(hubDir(home), "control.db"), { recursive: true });
+    // Failing after the database's transaction committed (the enabled mark cannot be written: a
+    // directory in its place): the hub's directory as before, so the next first start works
+    // rather than finding a network already initialized with no hub.json.
+    mkdirSync(join(hubDir(home), "enabled"));
+    const late = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.notEqual(late.code, EXIT.ok);
+    for (const f of ["hub.json", "cert.pem", "key.pem", "control.db", "relay.db"]) {
+      assert.equal(existsSync(join(hubDir(home), f)), false, f);
+    }
+    assert.equal(existsSync(join(home, "confirm-key.json")), false);
+    rmSync(join(hubDir(home), "enabled"), { recursive: true });
+    const retried = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.equal(retried.code, EXIT.ok, retried.stderr);
+    await stopHub(hubDir(home));
+    // Back to before the first start, for the case that follows.
+    rmSync(hubDir(home), { recursive: true });
+    rmSync(join(home, "confirm-key.json"));
+    rmSync(join(home, "cloud.json"));
+    // Joined elsewhere (one cloud per device, 5.10).
+    writeFileSync(
+      join(home, "cloud.json"),
+      JSON.stringify({
+        version: 1,
+        origin: "https://batolin.example.com",
+        device_id: "A".repeat(43),
+        device_name: "laptop",
+      }),
+      { mode: 0o600 },
+    );
+    const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.equal(joined.code, EXIT.error);
+    assert.match(joined.stderr, /joined to https:\/\/batolin\.example\.com/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+  });
+});
+
+/** The environment of process `pid`, as `NAME=value` strings (Linux /proc, macOS ps -E). */
+function environOf(pid: number): string {
+  if (process.platform === "linux") {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").replaceAll("\0", "\n");
+  }
+  return execFileSync("ps", ["-E", "-ww", "-p", String(pid), "-o", "command="], {
+    encoding: "utf8",
+  });
+}
+
+describe("what is started, and what is stopped", () => {
+  // Fails if the hub's process keeps the calling session's variables (4.14: it is no part of
+  // that session) or batolin's integration variables.
+  it("the hub's process: without the session's variables", async (t) => {
+    const h = hubHome(t);
+    const r = await spawnHub(h.home, {
+      ...process.env,
+      CLAUDE_CODE_SESSION_ID: "a-session-of-the-caller",
+      BATOLIN_CREDENTIAL: "a-credential-of-the-caller",
+    });
+    assert.ok(r.ok, r.ok ? "" : r.reason);
+    t.after(() => {
+      if (processAlive(r.pid)) process.kill(r.pid, "SIGKILL");
+    });
+    const env = environOf(r.pid);
+    assert.match(env, /BATOLIN_HOME=/, "read the environment at all");
+    assert.doesNotMatch(env, /a-session-of-the-caller/);
+    assert.doesNotMatch(env, /a-credential-of-the-caller/);
+    await stopHub(h.dir);
+  });
+
+  // Fails if hub stop sends its signal to a process it has not confirmed as the hub: a lock file
+  // naming another process, and at the recorded address something that does not answer, answers
+  // garbage, or answers exactly as the hub would (that pid, that token) but over TLS with another
+  // certificate than the hub's.
+  it("hub stop never signals a process not confirmed as the hub", async (t) => {
+    const h = hubHome(t);
+    const victim = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+      stdio: "ignore",
+    });
+    t.after(() => {
+      if (victim.pid !== undefined && processAlive(victim.pid)) victim.kill("SIGKILL");
+    });
+    const pid = victim.pid as number;
+    const token = "t".repeat(32);
+    const impostor = makeCertificate("impostor");
+    const servers = {
+      silent: createNetServer(() => {}),
+      garbage: createNetServer((s) => s.end("HTTP/1.1 200 OK\r\n\r\nnot json")),
+      impostor: createHttpsServer({ cert: pemOf(impostor.der), key: impostor.keyPem }, (_q, r) => {
+        r.setHeader("content-type", "application/json");
+        r.end(JSON.stringify({ ok: true, pid, token }));
+      }),
+    };
+    for (const [kind, server] of Object.entries(servers)) {
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+      t.after(() => server.close());
+      const port = (server.address() as AddressInfo).port;
+      writeFileSync(join(h.dir, "cloud.pid"), `${pid}\n`, { mode: 0o600 });
+      writeFileSync(
+        join(h.dir, "cloud.addr"),
+        JSON.stringify({ pid, host: "127.0.0.1", port, token, tls: true }),
+        { mode: 0o600 },
+      );
+      assert.deepEqual(await stopHub(h.dir, 500), { state: "not_running" }, kind);
+      assert.equal(processAlive(pid), true, `${kind}: the other process was not signalled`);
+    }
+  });
+});
+
+describe("the join command hub start prints", () => {
+  // Fails if it is not `device join --lan` (5.11, #169: never guessed from a certificate), shows
+  // the port 7443 or leaves out another, or is given when only 127.0.0.1 is listened on.
+  it("--lan, the LAN address, the port unless 7443", () => {
+    assert.equal(
+      joinCommand(["127.0.0.1:7443", "192.168.1.20:7443"], 7443),
+      "batolin device join --lan 192.168.1.20",
+    );
+    assert.equal(
+      joinCommand(["127.0.0.1:8443", "192.168.1.20:8443"], 8443),
+      "batolin device join --lan 192.168.1.20:8443",
+    );
+    assert.equal(
+      joinCommand(["127.0.0.1:7443", "[fd00::1]:7443"], 7443),
+      "batolin device join --lan [fd00::1]",
+    );
+    assert.equal(joinCommand(["127.0.0.1:7443"], 7443), null);
+  });
+
+  // Fails if a started hub listening beside 127.0.0.1 (here ::1, standing in for a LAN address)
+  // does not print its join command with the address and port it listens on.
+  it("printed by a real start", async (t) => {
+    const home = emptyHome(t);
+    const r = await cli(
+      [
+        "--json",
+        "hub",
+        "start",
+        "--listen",
+        "[::1]:0",
+        "--admin",
+        "julian",
+        "--same-user",
+        "--passphrase-file",
+        passphraseFile(home),
+      ],
+      home,
+    );
+    if (r.code !== EXIT.ok && /EADDRNOTAVAIL|EAFNOSUPPORT/.test(r.stderr)) return t.skip("no ::1");
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.join_command, `batolin device join --lan [::1]:${out.port}`);
+  });
+});

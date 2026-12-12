@@ -101,19 +101,26 @@ export async function rig(
   };
   const stores = openLanStores(dir);
   const db = stores.control;
+  const newKey = () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const j = publicKey.export({ format: "jwk" });
+    return { privateKey, jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } };
+  };
+  // The admin's device: registered with its key by the first start, as hub start does.
+  const adminKey = newKey();
+  members.admin.key = adminKey.privateKey;
   const { user } = initNetwork(db, {
     admin: "julian",
-    device: { id: members.admin.device.id, name: "box" },
+    device: { id: members.admin.device.id, name: "box", confirmKey: adminKey.jwk },
   });
   addLanDevice(db, { id: members.spare.device.id, user, name: "spare" });
   const maria = addLanUser(db, "maria");
   addLanDevice(db, { id: members.other.device.id, user: maria, name: "other" });
   for (const [name, m] of Object.entries(members)) {
-    if (o.noKey?.includes(name)) continue;
-    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-    const j = publicKey.export({ format: "jwk" });
-    addConfirmKey(db, { device: m.device.id, jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
-    m.key = privateKey;
+    if (name === "admin" || o.noKey?.includes(name)) continue;
+    const k = newKey();
+    addConfirmKey(db, { device: m.device.id, jwk: k.jwk });
+    m.key = k.privateKey;
   }
   stores.relay.close();
   db.close();

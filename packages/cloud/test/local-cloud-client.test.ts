@@ -27,6 +27,7 @@ import { TokenClient } from "@fluxvita/batolin/src/cloud/token-client.ts";
 import { dial } from "@fluxvita/batolin/src/cloud/websocket.ts";
 import { type DeviceJwk, type DeviceKey, thumbprint } from "@fluxvita/batolin/src/device-key.ts";
 import { pathsFor, prepareHome } from "@fluxvita/batolin/src/home.ts";
+import { stableIdOf } from "@fluxvita/batolin/src/hub/control/collaborators.ts";
 import { verifyProof } from "@fluxvita/batolin/src/hub/device/dpop.ts";
 import { addNotice } from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "@fluxvita/batolin/src/local/callers.ts";
@@ -245,7 +246,9 @@ test("the local connection: handshake and hello with the real cloud", async (t) 
   await until(() => c.conn.state === "connected");
   const [hello] = c.hellos as [Record<string, unknown>];
   assert.equal(hello["device_id"], r.key.thumbprint);
-  assert.equal(hello["user"], r.user);
+  // The user as 5.10 names one, its stable identifier, never the internal id.
+  assert.equal(hello["user"], stableIdOf(r.cloud.stores.control, r.user));
+  assert.notEqual(hello["user"], r.user);
   assert.deepEqual(hello["lines"], []);
 });
 

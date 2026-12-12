@@ -3,16 +3,17 @@
 // hub get in. Recorded in the LAN chain's own table and, like a public deployment's logins, in
 // the core's users and user_ids (decision 0028: the core names collaborators through user_ids).
 //
-// What the hub's first start records (initNetwork): the administrator and the hub machine's own
-// device, in one transaction. The machine's owner does this on the machine itself (it is the
-// hub's data directory's owner): that is the approval.
+// What the hub's first start records (initNetwork): the administrator, the hub machine's own
+// device and its confirmation key (made on the device first, 5.11 "人在场"), in one
+// transaction. The machine's owner does this on the machine itself (it is the hub's data
+// directory's owner): that is the approval.
 
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Providers } from "../control/plane.ts";
 import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
-import { LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
+import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_JOINS } from "./joining.ts";
 
 /** The provider id of local accounts (4.15 `grants`: `lan:<name>`). */
@@ -106,19 +107,25 @@ export function addLanDevice(
 }
 
 /**
- * The hub's first start (5.11 "中枢进程"): the administrator `admin` and the hub machine's own
- * device, in one transaction. Refuses a network already initialized.
+ * The hub's first start (5.11 "中枢进程"): the administrator `admin`, the hub machine's own
+ * device and its confirmation key's public JWK (`confirmKey`, made on the device before: "先生成
+ * 再登记"), in one transaction. Refuses a network already initialized, or a key addConfirmKey
+ * refuses; then nothing of it stays.
  */
 export function initNetwork(
   db: DatabaseSync,
-  o: { admin: string; device: { id: string; name: string }; now?: Date },
+  o: { admin: string; device: { id: string; name: string; confirmKey: unknown }; now?: Date },
 ): { user: string } {
   db.exec("BEGIN IMMEDIATE");
   try {
     if (lanAdmin(db) !== null) throw new LanAccountError("the network is already initialized");
     const user = addLanUser(db, o.admin, o.now);
     db.prepare("INSERT INTO meta (key, value) VALUES ('lan_admin', ?)").run(user);
-    addLanDevice(db, { ...o.device, user, ...(o.now === undefined ? {} : { now: o.now }) });
+    const { confirmKey, ...device } = o.device;
+    const now = o.now === undefined ? {} : { now: o.now };
+    addLanDevice(db, { ...device, user, ...now });
+    // After the device: a key is registered to a device recorded.
+    addConfirmKey(db, { device: device.id, jwk: confirmKey, ...now });
     db.exec("COMMIT");
     return { user };
   } catch (err) {

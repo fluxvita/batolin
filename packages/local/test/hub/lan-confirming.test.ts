@@ -7,11 +7,7 @@ import { describe, it } from "node:test";
 import { signConfirmation } from "../../src/confirm-key.ts";
 import { ControlPlane } from "../../src/hub/control/plane.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
-import {
-  addConfirmKey,
-  currentConfirmKey,
-  revokeConfirmKeysOfDevice,
-} from "../../src/hub/lan/confirm-keys.ts";
+import { currentConfirmKey, revokeConfirmKeysOfDevice } from "../../src/hub/lan/confirm-keys.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { type Channel, code, hashOf, NETWORK, result, rig } from "./lan-rig.ts";
 
@@ -223,10 +219,12 @@ describe("a device's revocation takes its confirm key in the same transaction (5
       rmSync(dir, { recursive: true, force: true });
     });
     const db = stores.control;
-    initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
     const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const j = publicKey.export({ format: "jwk" });
-    addConfirmKey(db, { device: "dev-1", jwk: { kty: "EC", crv: "P-256", x: j.x, y: j.y } });
+    initNetwork(db, {
+      admin: "julian",
+      device: { id: "dev-1", name: "box", confirmKey: { kty: "EC", crv: "P-256", x: j.x, y: j.y } },
+    });
     const revoked = () =>
       (
         db.prepare("SELECT revoked_at FROM devices WHERE id = 'dev-1'").get() as {

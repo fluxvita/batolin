@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { thumbprint } from "../../src/hub/jws.ts";
-import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { addLanDevice, initNetwork } from "../../src/hub/lan/accounts.ts";
 import {
   addConfirmKey,
   ConfirmKeyRefused,
@@ -15,6 +15,7 @@ import {
   revokeConfirmKeysOfUser,
 } from "../../src/hub/lan/confirm-keys.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 
 // The confirm keys a LAN hub registers (5.11 "人在场", the LAN chain's second step): one public
 // key in force per device, changed only by a reset, the revoked ones kept.
@@ -29,7 +30,13 @@ function hub(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   const db = stores.control;
-  initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+  // The first start registers the hub machine's device with its key; dev-1, recorded after it
+  // for the same account, has none yet.
+  const { user } = initNetwork(db, {
+    admin: "julian",
+    device: { id: "hub-box", name: "hub", confirmKey: confirmJwk() },
+  });
+  addLanDevice(db, { id: "dev-1", user, name: "box" });
   return db;
 }
 
@@ -148,12 +155,14 @@ describe("confirm keys on a LAN hub (5.11)", () => {
     assert.equal(currentConfirmKey(db, "dev-2"), null);
     assert.notEqual(currentConfirmKey(db, "dev-1"), null, "another device's left");
     assert.equal(revokeConfirmKeysOfDevice(db, "dev-2"), 0, "none in force any more");
-    assert.equal(revokeConfirmKeysOfUser(db, user), 1);
+    // The account's devices still in force: dev-1 and the hub machine's (its first start's key).
+    assert.equal(revokeConfirmKeysOfUser(db, user), 2);
     assert.equal(currentConfirmKey(db, "dev-1"), null);
+    assert.equal(currentConfirmKey(db, "hub-box"), null);
     assert.notEqual(currentConfirmKey(db, "dev-3"), null, "another account's left");
     assert.equal(
       (db.prepare("SELECT count(*) AS n FROM confirm_keys").get() as { n: number }).n,
-      3,
+      4,
       "kept as rows",
     );
   });

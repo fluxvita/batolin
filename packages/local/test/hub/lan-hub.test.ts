@@ -4,6 +4,7 @@
 // written by hand, and the hub listens on 127.0.0.1 only.
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -33,6 +34,7 @@ import {
 } from "../../src/hub/lan/accounts.ts";
 import { candidates, networkOf, parseListen } from "../../src/hub/lan/addresses.ts";
 import { fingerprintOf, pemOf } from "../../src/hub/lan/certificate.ts";
+import { ConfirmKeyRefused, currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import {
   CERT_FILE,
   HubDataError,
@@ -42,6 +44,7 @@ import {
   writeHubFile,
 } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores, startHooks, startLanHub } from "../../src/hub/lan/start.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
 const iface = (
@@ -220,18 +223,24 @@ function lanStores(t: TestContext) {
 }
 
 describe("the hub's accounts", () => {
-  // Fails if the first start does not record the administrator and the hub machine's device
-  // together (users, the LAN chain's account, the core's user_ids, the device), or can happen
-  // twice, or leaves anything when it fails; or a name off the syntax is taken.
-  it("the network initialized: administrator and device", (t) => {
+  // Fails if the first start does not record the administrator, the hub machine's device and its
+  // confirmation key together (users, the LAN chain's account, the core's user_ids, the device,
+  // its key in force), or can happen twice, or leaves anything when it fails (at the device, or
+  // at a key not a public P-256 JWK); or a name off the syntax is taken.
+  it("the network initialized: administrator, device, confirmation key", (t) => {
     const db = lanStores(t).control;
     assert.equal(
       (db.prepare("SELECT value FROM meta WHERE key = ?").get(LAN_CHAIN.key) as { value: string })
         .value,
       String(LAN_CHAIN.steps.length),
     );
-    const { user } = initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+    const key = confirmJwk();
+    const { user } = initNetwork(db, {
+      admin: "julian",
+      device: { id: "dev-1", name: "box", confirmKey: key },
+    });
     assert.equal(lanAdmin(db), user);
+    assert.deepEqual(currentConfirmKey(db, "dev-1")?.jwk, key);
     assert.equal(lanUser(db, "julian"), user);
     assert.deepEqual(
       {
@@ -245,7 +254,11 @@ describe("the hub's accounts", () => {
     );
     assert.equal(lanAdmission(db).admits(user), true);
     assert.throws(
-      () => initNetwork(db, { admin: "other", device: { id: "dev-2", name: "b" } }),
+      () =>
+        initNetwork(db, {
+          admin: "other",
+          device: { id: "dev-2", name: "b", confirmKey: confirmJwk() },
+        }),
       /already initialized/,
     );
     assert.equal(lanUser(db, "other"), null, "nothing of the refused one stays");
@@ -257,15 +270,36 @@ describe("the hub's accounts", () => {
       .prepare("INSERT INTO devices (id, user, name, created) VALUES ('d', 'u0', 'n', 'x')")
       .run();
     assert.throws(
-      () => initNetwork(fresh, { admin: "julian", device: { id: "d", name: "n" } }),
+      () =>
+        initNetwork(fresh, {
+          admin: "julian",
+          device: { id: "d", name: "n", confirmKey: confirmJwk() },
+        }),
       LanAccountError,
     );
     assert.equal(lanUser(fresh, "julian"), null);
     assert.equal(lanAdmin(fresh), null);
     assert.equal(fresh.prepare("SELECT 1 FROM user_ids").get(), undefined);
+    // Failing at the key (its private part given), nothing stays either: no account, no device.
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    assert.throws(
+      () =>
+        initNetwork(fresh, {
+          admin: "julian",
+          device: { id: "d2", name: "n", confirmKey: privateKey.export({ format: "jwk" }) },
+        }),
+      ConfirmKeyRefused,
+    );
+    assert.equal(lanAdmin(fresh), null);
+    assert.equal(fresh.prepare("SELECT 1 FROM devices WHERE id = 'd2'").get(), undefined);
+    assert.equal(fresh.prepare("SELECT 1 FROM confirm_keys").get(), undefined);
     for (const name of ["", "Julian", "-a", "a b", "x".repeat(33), "lan:julian"]) {
       assert.throws(
-        () => initNetwork(fresh, { admin: name, device: { id: "d2", name: "n" } }),
+        () =>
+          initNetwork(fresh, {
+            admin: name,
+            device: { id: "d2", name: "n", confirmKey: confirmJwk() },
+          }),
         /not an account name/,
         name,
       );
@@ -278,7 +312,10 @@ async function lanHub(t: TestContext, device: FakeDevice) {
   const dir = hubDir(t);
   const hub = initHub(dir, { networkId: "n-test", port: 0, listen: LOOPBACK_ONLY });
   const stores = openLanStores(dir);
-  initNetwork(stores.control, { admin: "julian", device: { id: device.id, name: "box" } });
+  initNetwork(stores.control, {
+    admin: "julian",
+    device: { id: device.id, name: "box", confirmKey: confirmJwk() },
+  });
   stores.relay.close();
   stores.control.close();
   const cloud = await startLanHub(dir, { log: () => {} });
@@ -445,6 +482,29 @@ describe("the LAN hub's process", () => {
     assert.equal(local["pid"], process.pid);
     assert.equal(typeof local["token"], "string");
     assert.deepEqual(await ask("::1"), { ok: true });
+    // The process's status: not on the LAN address at all; on 127.0.0.1 only with the token.
+    const statusOn = (host: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = httpsRequest(
+          {
+            host,
+            port: running.port,
+            path: "/v1/hub/status",
+            headers: { authorization: `Bearer ${local["token"]}` },
+            ca: [pemOf(hub.der)],
+            checkServerIdentity: () => undefined,
+            agent: false,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    assert.equal(await statusOn("127.0.0.1"), 200);
+    assert.equal(await statusOn("::1"), 404);
     // Bound to exactly these two, never to every interface (0.0.0.0, ::).
     assert.deepEqual(running.bound(), [`127.0.0.1:${running.port}`, `[::1]:${running.port}`]);
   });

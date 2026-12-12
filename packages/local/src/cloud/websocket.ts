@@ -17,6 +17,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { acceptOf, CLOSE, WebSocketConnection } from "../websocket.ts";
+import type { PinnedTls } from "./pinned.ts";
 
 export { CLOSE, CLOSE_TIMEOUT_MS, MAX_BUFFERED_BYTES, MAX_FRAGMENTS } from "../websocket.ts";
 
@@ -49,6 +50,8 @@ export interface DialOptions {
   maxBufferedBytes?: number;
   /** Tests only: reach this server instead; plain text only to a loopback address. */
   connect?: { host: string; port: number; tls: boolean };
+  /** A LAN hub's pinned certificate (pinned.ts pinnedTls): the TLS options it takes. */
+  tls?: PinnedTls;
   /** Where a handler that threw is reported (the connection is then closed with 1011). */
   log?: (line: string) => void;
 }
@@ -104,7 +107,9 @@ export function dial(o: DialOptions): Promise<DialResult> {
     path: `${url.pathname}${url.search}`,
     method: "GET",
     headers,
-    servername: url.hostname,
+    // SNI names a host, never an address (RFC 6066): a LAN hub is reached by its address.
+    ...(isIP(url.hostname.replace(/^\[|\]$/g, "")) === 0 ? { servername: url.hostname } : {}),
+    ...(o.tls ?? {}),
   };
   return new Promise((resolve) => {
     let settled = false;

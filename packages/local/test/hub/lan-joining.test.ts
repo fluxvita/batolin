@@ -19,6 +19,7 @@ import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { joinCheckCode } from "../../src/hub/lan/join-check-code.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { Proposals } from "../../src/hub/proposals/proposals.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { type Channel, code, hashOf, NETWORK, result, rig } from "./lan-rig.ts";
 
@@ -417,7 +418,10 @@ describe("device.approve's params by deployment (5.10, 5.11)", () => {
       rmSync(dir, { recursive: true, force: true });
     });
     const db = stores.control;
-    const { user } = initNetwork(db, { admin: "julian", device: { id: "dev-1", name: "box" } });
+    const { user } = initNetwork(db, {
+      admin: "julian",
+      device: { id: "dev-1", name: "box", confirmKey: confirmJwk() },
+    });
     const control = new ControlPlane({ db, log: () => {} });
     const base = {
       device_name: "laptop",

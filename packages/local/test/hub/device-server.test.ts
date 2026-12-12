@@ -48,6 +48,8 @@ async function rig(t: TestContext, o: Partial<DeviceServerOptions> = {}) {
         return d === "a1" ? ["team"] : [];
       },
       deviceLost: (d) => lost.push(d),
+      // The stable identifier is another string than the connection's internal id.
+      stableUser: (u) => `corp:${u}`,
     },
     notices: {
       noticesFor: () => [
@@ -152,8 +154,9 @@ describe("the handshake (5.10)", () => {
 });
 
 describe("hello (5.10)", () => {
-  // Fails if hello's reply lacks the device, the user, the cloud's time (Unix ms), the limits (with
-  // inflight_sends), the lines or the notices; or a second hello is taken.
+  // Fails if hello's reply lacks the device, the user (its stable identifier, 5.10, never the
+  // internal id), the cloud's time (Unix ms), the limits (with inflight_sends), the lines or the
+  // notices; or a second hello is taken.
   it("the reply; a second hello: bad_request", async (t) => {
     const r = await rig(t);
     const a1 = await client(r, "a1");
@@ -164,7 +167,7 @@ describe("hello (5.10)", () => {
       ok: true,
       v: 1,
       device_id: "a1",
-      user: "alice",
+      user: "corp:alice",
       server_time: NOW,
       limits: { frame: 4194304, body: 262144, batch: 1048576, inflight_sends: 64 },
       lines: ["team"],
