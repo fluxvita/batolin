@@ -71,11 +71,31 @@ export function confirmPage(content: Record<string, unknown>): string[] {
   ];
   switch (content["kind"]) {
     case "device.approve":
+      // A rejoin (5.11 "移交中枢"): the same device, nothing registered anew; whose it is said,
+      // and said again when the one approving is another account (the administrator).
+      if (params["rejoin"] === true) {
+        lines.push(
+          `  rejoin device "${text(params["device_name"])}" of ${text(params["account"])}: the same device, its name, lines and confirm key kept`,
+          ...(initiator["user"] === params["account"]
+            ? []
+            : [`  you approve it ON BEHALF OF ${text(params["account"])}, whose device it is`]),
+          `  its key: ${text(params["device"])}`,
+          `  its confirm key: ${text(params["confirm_key"])}`,
+          `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
+        );
+        break;
+      }
       lines.push(
         `  approve device "${text(params["device_name"])}" into your account`,
         `  its key: ${text(params["device"])}`,
         `  its confirm key: ${text(params["confirm_key"])}`,
         `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
+      );
+      break;
+    case "device.rejoin":
+      lines.push(
+        `  mark device "${text(params["device_name"])}" of ${text(params["account"])} (${text(params["device"])}) to join again, for 24 hours`,
+        "  it then joins with its own keys and a check code someone of that account (or the administrator) compares",
       );
       break;
     case "device.revoke":

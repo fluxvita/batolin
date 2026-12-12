@@ -71,6 +71,14 @@ export interface LanJoinOptions {
   onApproved?: () => void;
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /**
+   * A rejoin (5.11 "移交中枢"): this device's cloud.json as it is. The device, marked on the hub,
+   * joins again with the keys it has; its network must be the one recorded; once approved its
+   * account is not asked about (it is the one it was), and nothing withdraws it: a failure then
+   * leaves cloud.json as it was. Joined, cloud.json gets the hub's address, certificate and
+   * epoch (not compared with the one recorded).
+   */
+  rejoin?: CloudFile;
 }
 
 /** Joining refused or given up; `registered`: the device was approved first (and withdrawn). */
@@ -117,8 +125,10 @@ export function joinedAlready(home: string, origin: string): LanJoined | null {
 /** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
 export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   const address = cloudAddress(o.origin);
-  const had = joinedAlready(o.home, o.origin);
-  if (had !== null) return had;
+  if (o.rejoin === undefined) {
+    const had = joinedAlready(o.home, o.origin);
+    if (had !== null) return had;
+  }
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
   const key = deviceKey(o.home);
@@ -134,13 +144,20 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     confirm_jwk: JSON.stringify(o.confirmJwk),
     device_name: o.name,
     commit: createHash("sha256").update(nD).digest().toString("base64url"),
-    rejoin: "false",
+    rejoin: o.rejoin === undefined ? "false" : "true",
   });
   stopIfAborted(o.signal);
   if (committed.kind !== "ok") throw refusal(committed, "the hub did not take the join");
   const { join_id: joinId, n_h: nH, network_id: networkId } = committed.body;
   if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
     throw unreachable("the hub's reply to the commit is not one");
+  }
+  if (o.rejoin !== undefined && networkId !== o.rejoin.network_id) {
+    throw new LanJoinError({
+      code: "not_allowed",
+      message:
+        "this is another network than the one this device joined: join it anew (batolin device join --lan). Nothing was written",
+    });
   }
   const pin = observing.pin();
   if (pin === null) throw unreachable("no certificate was seen");
@@ -230,8 +247,15 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   }
   const token = tokenFrom(body, key, sent);
   if (typeof token === "string") throw unreachable(token);
-  // From here the device is registered: anything that stops the join withdraws it.
+  // From here the device is registered: anything that stops the join withdraws it. Not a
+  // rejoin's: that device was the account's before, and stays so; nothing is written.
   const withdraw = async (why: string): Promise<never> => {
+    if (o.rejoin !== undefined) {
+      throw new LanJoinError({
+        code: "not_allowed",
+        message: `${why}: cloud.json is as it was`,
+      });
+    }
     const done = await withdrawDevice(address, key, token.token, pin, now);
     throw new LanJoinError(
       {
@@ -260,7 +284,9 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
     return withdraw("the hub's token reply gives no epoch");
   }
-  if (o.account !== null) {
+  if (o.rejoin !== undefined) {
+    // Its account is the one it was: not asked about again (5.11).
+  } else if (o.account !== null) {
     if (o.account !== account) {
       return withdraw(`approved into ${account}, not ${o.account} (--account)`);
     }
@@ -275,9 +301,10 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     if (!yes) return withdraw(`approved into ${account}, which was not recognized`);
   }
   const file: CloudFile = {
+    ...(o.rejoin ?? {}),
     origin: address.origin,
     device_id: token.deviceId,
-    device_name: o.name,
+    device_name: o.rejoin?.device_name ?? o.name,
     mode: "lan",
     certificate: pin.certificate,
     fingerprint: pin.fingerprint,

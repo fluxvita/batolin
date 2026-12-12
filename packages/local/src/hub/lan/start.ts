@@ -47,6 +47,7 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import type { AddressCheck } from "./moved.ts";
+import { checkRejoin, markRejoin, rejoined } from "./rejoins.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -250,6 +251,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),
+        // device.rejoin (5.11 "移交中枢", rejoins.ts).
+        checkRejoin: (by, params) => checkRejoin(db, by, params),
+        rejoin: (id, params, at) => markRejoin(db, id, params, at),
+        rejoined: (device, at) => rejoined(db, device, at),
       },
       log,
       ...now,

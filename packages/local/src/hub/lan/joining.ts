@@ -44,6 +44,7 @@ import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.
 import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
+import { ownerOf, rejoinMarked } from "./rejoins.ts";
 
 /** The LAN chain's third step: joins in progress, their confirm keys and committed values. */
 export const LAN_JOINS = `
@@ -198,12 +199,24 @@ export class Joining implements LanOps {
     if (rejoin !== null && rejoin !== "true" && rejoin !== "false") {
       throw new GrantError(400, "invalid_request", "rejoin is true or false");
     }
-    if (rejoin === "true") {
-      // Rejoining (5.11 "移交中枢") needs a record marked for it: none is, before hand-over.
-      throw new GrantError(400, "invalid_grant", "this device is not marked for rejoining");
-    }
     const device = await this.o.registration.provenKey(req, "/lan/join/commit", jwk, now);
-    const refusal = keyRefusal(db, device.jkt, now);
+    const confirmKey = thumbprint(confirm);
+    // Rejoining (5.11 "移交中枢", rejoins.ts): a device marked for it, its key the one recorded
+    // (proven above), its confirm key the one in force for it. Its record stays as it is.
+    const again = rejoin === "true";
+    if (again) {
+      if (
+        !rejoinMarked(db, device.jkt, now) ||
+        currentConfirmKey(db, device.jkt)?.thumbprint !== confirmKey
+      ) {
+        throw new GrantError(
+          400,
+          "invalid_grant",
+          "this device is not marked for rejoining, or its confirm key is not the one it has here",
+        );
+      }
+    }
+    const refusal = again ? null : keyRefusal(db, device.jkt, now);
     if (refusal !== null) {
       throw new GrantError(
         400,
@@ -214,7 +227,6 @@ export class Joining implements LanOps {
         refusal,
       );
     }
-    const confirmKey = thumbprint(confirm);
     // Two keys: the device key signing a confirmation would leave the passphrase guarding nothing.
     if (confirmKey === device.jkt) {
       throw new GrantError(400, "invalid_request", "the confirm key is the device key: two keys");
@@ -225,16 +237,20 @@ export class Joining implements LanOps {
       .prepare("SELECT last_renewed FROM devices WHERE id = ? AND revoked_at IS NULL")
       .get(device.jkt) as { last_renewed: number | null } | undefined;
     const registered = currentConfirmKey(db, device.jkt);
-    const again =
+    const approvedAgain =
       before !== undefined && before.last_renewed === null && registered?.thumbprint === confirmKey;
-    if (registered !== null && !again) {
+    if (registered !== null && !approvedAgain && !again) {
       throw new GrantError(
         400,
         "invalid_request",
         "this device has a confirm key already: only a reset replaces it",
       );
     }
-    if (!again && db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(confirmKey)) {
+    if (
+      !approvedAgain &&
+      !again &&
+      db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(confirmKey)
+    ) {
       throw new GrantError(400, "invalid_request", "this confirm key is registered already");
     }
     if (!rememberProof(db, device.proof, now)) {
@@ -254,8 +270,8 @@ export class Joining implements LanOps {
     const nH = randomBytes(32).toString("base64url");
     db.prepare(
       `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
-         commit_hash, n_h, created, expires)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         commit_hash, n_h, created, expires, rejoin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       joinId,
       device.jkt,
@@ -267,6 +283,7 @@ export class Joining implements LanOps {
       nH,
       now,
       now + COMMIT_S * 1000,
+      again ? 1 : 0,
     );
     return { join_id: joinId, n_h: nH, network_id: this.o.networkId, expires_in: COMMIT_S };
   }
@@ -364,17 +381,24 @@ export class Joining implements LanOps {
     device_name: string;
     source: string;
     created: number;
+    rejoin: number;
   }[] {
     return this.o.db
       .prepare(
-        `SELECT j.id AS "index", j.device_name, j.source, j.created FROM lan_joins j
+        `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
            AND (p.id IS NULL OR p.state = 'pending')
          ORDER BY j.id`,
       )
-      .all(now) as { index: number; device_name: string; source: string; created: number }[];
+      .all(now) as {
+      index: number;
+      device_name: string;
+      source: string;
+      created: number;
+      rejoin: number;
+    }[];
   }
 
   /**
@@ -387,7 +411,7 @@ export class Joining implements LanOps {
       device_name: w.device_name,
       address: w.source,
       created: new Date(w.created).toISOString(),
-      rejoin: false,
+      rejoin: w.rejoin === 1,
     }));
   }
 
@@ -478,7 +502,7 @@ export class Joining implements LanOps {
         : (db
             .prepare(
               `SELECT a.user_code, a.device, a.device_name, a.source, a.created, a.expires,
-                 j.confirm_key, j.check_code
+                 j.confirm_key, j.check_code, j.rejoin
                FROM device_authorizations a JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
                WHERE a.user_code = ? AND a.expires > ? AND a.consumed IS NULL
                  AND a.user_id IS NULL AND j.voided IS NULL`,
@@ -493,9 +517,18 @@ export class Joining implements LanOps {
                 expires: number;
                 confirm_key: string;
                 check_code: string;
+                rejoin: number;
               }
             | undefined);
-    if (row === undefined) {
+    // A rejoin is claimed by the device's own account, or by the administrator on its behalf
+    // (5.11 "移交中枢"); for anyone else it is as a wrong code.
+    const owner = row?.rejoin === 1 ? ownerOf(db, row.device) : null;
+    const account = owner === null ? null : this.accountName(owner);
+    const claimable =
+      row !== undefined &&
+      (row.rejoin !== 1 ||
+        (owner !== null && account !== null && (owner === c.user || this.isAdmin(c.user))));
+    if (row === undefined || !claimable) {
       countFailure(db, keys, now);
       throw new ProtocolError("not_found", "no join is pending with this user code");
     }
@@ -518,6 +551,7 @@ export class Joining implements LanOps {
               source: row.source,
               confirm_key: row.confirm_key,
               check_code: row.check_code,
+              ...(row.rejoin === 1 ? { rejoin: true as const, account: account as string } : {}),
             },
           },
           { user: c.user, device: null },
@@ -579,6 +613,21 @@ export class Joining implements LanOps {
       if (err instanceof ConfirmKeyRefused) throw new ControlError("not_allowed", err.message);
       throw err;
     }
+  }
+
+  /** lan:<name> of account `user`, or null. */
+  private accountName(user: string): string | null {
+    const r = this.o.db.prepare("SELECT name FROM lan_accounts WHERE user_id = ?").get(user) as
+      | { name: string }
+      | undefined;
+    return r === undefined ? null : `lan:${r.name}`;
+  }
+
+  private isAdmin(user: string): boolean {
+    const r = this.o.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
+      | { value: string }
+      | undefined;
+    return r?.value === user;
   }
 
   /** What a token given to a joined device carries besides 5.10's (5.11 "加入的端点"). */
