@@ -15,8 +15,8 @@ import { operator, refuseSession } from "./account.ts";
 export const uiHooks = {
   browserCommand,
   run: runProgram,
-  /** Called with the server once it listens (tests). */
-  listening: (_server: UiServer) => {},
+  /** Called with the server and its backend once it listens (tests). */
+  listening: (_server: UiServer, _backend: CliBackend) => {},
 };
 
 export const ui: Command = {
@@ -62,7 +62,7 @@ export const ui: Command = {
       return EXIT.error;
     }
     backend.begin(first);
-    uiHooks.listening(server);
+    uiHooks.listening(server, backend);
     const minutes = TOKEN_TTL_MS / 60_000;
     if (values["no-open"] === true || home === null) {
       printAddress(ctx, server.url, minutes, false);

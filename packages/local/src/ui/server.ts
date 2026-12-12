@@ -198,9 +198,11 @@ export class UiServer {
       void this.onRequest(req, res);
     });
     server.on("upgrade", (req, socket, head) => this.onUpgrade(req, socket, head));
+    // A request Node cannot parse (a header too large, a malformed line): 400 with the same
+    // headers as every response, and nothing else.
     server.on("clientError", (_err, socket) => {
-      if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+      if (socket.writable) this.raw(socket, 400, "bad request\n");
+      else socket.destroy();
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -458,11 +460,12 @@ export class UiServer {
     s.conn = new WebSocketConnection(socket, {
       role: "server",
       maxMessageBytes: MAX_BODY_BYTES,
+      // Before the credential only a text frame is taken: a ping (not answered), a pong, a
+      // close or anything else ends the connection, nothing pushed (4.13).
+      accepts: (opcode) => s.authed || opcode === 0x1 || opcode === 0x0,
       handlers: {
         message: (text) => this.onFrame(s, text),
-        ping: () => {
-          if (!s.authed) this.drop(s, CLOSE.policy, "not authenticated");
-        },
+        ping: () => {},
         close: () => this.forget(s),
       },
     });

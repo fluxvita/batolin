@@ -13,6 +13,7 @@ import { WebSocket } from "ws";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   cspFor,
+  FOLLOWS,
   READ_ONLY,
   sameSecret,
   type Timers,
@@ -497,6 +498,55 @@ describe("batolin ui: the token", () => {
   });
 });
 
+describe("batolin ui: the lists, as the specification has them", () => {
+  // Fails if a request or a stream is added to (or taken from) the forwarded lists without the
+  // specification's list changing with it (4.13 "转发的范围": these, and no write).
+  it("READ_ONLY and FOLLOWS, word for word", () => {
+    assert.deepEqual([...READ_ONLY].sort(), [
+      "account.list",
+      "doctor",
+      "line.list",
+      "local.status",
+      "log.query",
+      "msg.get",
+      "queue.list",
+      "rules.check",
+      "rules.show",
+      "status.get",
+    ]);
+    assert.deepEqual([...FOLLOWS].sort(), ["log.follow", "status.follow"]);
+  });
+});
+
+describe("batolin ui: a request Node cannot parse", () => {
+  // Fails if Node's own refusal of a malformed request goes out without the headers every
+  // response carries (no-store, the CSP, …), or with a CORS header.
+  it("400 with every response's headers", async (t) => {
+    const s = await start(t);
+    for (const bad of [
+      "NOT A REQUEST\r\n\r\n",
+      `GET / HTTP/1.1\r\nX: ${"a".repeat(20_000)}\r\n\r\n`,
+    ]) {
+      const reply = await new Promise<string>((resolve, reject) => {
+        const sock = netConnect(s.port, "127.0.0.1");
+        let got = "";
+        sock.on("data", (d) => {
+          got += d.toString();
+        });
+        sock.on("close", () => resolve(got));
+        sock.on("error", reject);
+        sock.write(bad);
+      });
+      assert.match(reply.split("\r\n")[0] ?? "", / 400 /);
+      const head = reply.split("\r\n\r\n")[0]?.toLowerCase() ?? "";
+      for (const [k, v] of Object.entries(SECURITY(s.port))) {
+        assert.ok(head.includes(`${k}: ${v.toLowerCase()}`), `${k} in ${JSON.stringify(head)}`);
+      }
+      assert.ok(!head.includes("access-control-"));
+    }
+  });
+});
+
 describe("batolin ui: the credential and the list", () => {
   // Fails if a request without the credential, with a wrong one, or not as a Bearer, reaches
   // the local process.
@@ -599,12 +649,49 @@ describe("batolin ui: the WebSocket", () => {
   });
 
   // Fails if a ping before the credential is answered instead of closing.
-  it("a ping before the credential: closed", async (t) => {
+  it("a ping or a pong before the credential: closed, no pong sent", async (t) => {
     const s = await start(t);
-    const c = openWs(s);
-    await c.opened;
-    c.ws.ping();
-    assert.equal((await c.closed).code, 1008);
+    for (const send of ["ping", "pong"] as const) {
+      const c = openWs(s);
+      let pongs = 0;
+      c.ws.on("pong", () => {
+        pongs++;
+      });
+      await c.opened;
+      c.ws[send]();
+      assert.equal((await c.closed).code, 1008, send);
+      assert.equal(pongs, 0, `${send}: nothing sent back`);
+    }
+  });
+
+  // Fails if a connection whose client only half-closes (FIN, no close frame) is kept until the
+  // timeout: its place among the 8 unauthenticated would stay taken.
+  it("a half-closed connection is let go at once", async (t) => {
+    const s = await start(t);
+    for (let i = 0; i < 8; i++) {
+      await new Promise<void>((resolve, reject) => {
+        const sock = netConnect(s.port, "127.0.0.1");
+        let got = "";
+        sock.on("error", reject);
+        sock.on("data", (d) => {
+          got += d.toString();
+          if (got.includes("\r\n\r\n")) {
+            assert.match(got, / 101 /);
+            sock.end();
+            resolve();
+          }
+        });
+        const lines = [`GET ${s.base}ws HTTP/1.1`];
+        for (const [k, v] of Object.entries(wsHeaders(s))) lines.push(`${k}: ${v}`);
+        sock.write(`${lines.join("\r\n")}\r\n\r\n`);
+      });
+    }
+    let status = "";
+    for (let i = 0; i < 100 && !status.includes(" 101 "); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      status = await handshake(s.port, wsHeaders(s), `${s.base}ws`);
+    }
+    assert.match(status, / 101 /, "places freed without the 5-second timer");
   });
 
   // Fails if a WebSocket that sends nothing stays open past 5 seconds.
