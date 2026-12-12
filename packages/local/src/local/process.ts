@@ -688,7 +688,13 @@ export class LocalProcess {
           // without a cloud link, not_found. collaborator.list from the cache.
           ...proposalHandlers({
             home: this.paths.home,
-            channel: cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+            channel:
+              cloud === null
+                ? null
+                : {
+                    request: (op, params) => cloud.request(op, params),
+                    connectionId: () => cloud.connectionId(),
+                  },
             ...(store === null ? {} : { lines: store.cloudLines }),
             connected: () => cloud?.status().state === "connected",
           }),

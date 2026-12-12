@@ -202,6 +202,24 @@ describe("connecting", () => {
   // Fails if the handshake does not carry the token and a proof for GET on the connection's
   // address with that token's ath, or the first frame is not hello with the version and the
   // queue position, or the state and hello's reply are not passed on.
+  // Fails if the connection's number (cloud.control binds a challenge to it) does not change
+  // with every new connection, or is given while not connected.
+  it("the connection's number: one per connection; none while not connected", async () => {
+    const r = rig();
+    assert.equal(r.conn.connectionId(), null);
+    r.conn.start();
+    await flush();
+    assert.equal(r.conn.connectionId(), null, "connecting");
+    const s = await r.up();
+    assert.equal(r.conn.connectionId(), 1);
+    s.drop();
+    await flush();
+    assert.equal(r.conn.connectionId(), null, "dropped");
+    r.c.advance(1_000);
+    await r.up();
+    assert.equal(r.conn.connectionId(), 2);
+  });
+
   it("a token, the handshake with its proof, hello with the queue", async () => {
     const r = rig();
     r.conn.start();
