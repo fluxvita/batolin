@@ -102,7 +102,8 @@ export function dial(o: DialOptions): Promise<DialResult> {
     "sec-websocket-key": key,
   };
   const target = {
-    host: o.connect?.host ?? url.hostname,
+    // An IPv6 address without its URL brackets: with them it is no host to connect to.
+    host: o.connect?.host ?? url.hostname.replace(/^\[|\]$/g, ""),
     port: o.connect?.port ?? (url.port === "" ? 443 : Number(url.port)),
     path: `${url.pathname}${url.search}`,
     method: "GET",

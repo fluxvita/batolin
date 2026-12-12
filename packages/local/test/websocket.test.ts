@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, createServer as createNetServer, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -13,6 +14,7 @@ import {
   MAX_REFUSAL_BYTES,
   WebSocketClient,
 } from "../src/cloud/websocket.ts";
+import { makeCertificate, pemOf } from "../src/hub/lan/certificate.ts";
 
 // The device connection's WebSocket client (decision 0014): against a ws server for what goes
 // right, and against hand-written bytes for what a server must not send.
@@ -198,6 +200,43 @@ describe("against a ws server", () => {
         server_time: 1_800_000_000_000,
       });
     }
+  });
+
+  // Fails if a wss:// URL whose host is an IPv6 address (a LAN hub on one, 5.11) is dialled with
+  // its brackets: no host to connect to, the TLS connection never made.
+  it("wss://[IPv6]: connected over TLS to that address", async (t) => {
+    const cert = makeCertificate("v6");
+    const server = createHttpsServer({ cert: pemOf(cert.der), key: cert.keyPem });
+    const wss = new WebSocketServer({ server });
+    wss.on("connection", (ws) => ws.on("message", (d) => ws.send(`echo:${String(d)}`)));
+    const bound = await new Promise<boolean>((res) => {
+      server.once("error", () => res(false));
+      server.listen(0, "::1", () => res(true));
+    });
+    if (!bound) return t.skip("no ::1 here");
+    t.after(() => {
+      for (const c of wss.clients) c.terminate();
+      wss.close();
+      server.close();
+    });
+    const port = (server.address() as AddressInfo).port;
+    const r = recorder();
+    const got = await dial({
+      url: `wss://[::1]:${port}/v1/device`,
+      headers: {},
+      handlers: r.handlers,
+      tls: {
+        ca: [pemOf(cert.der)],
+        checkServerIdentity: () => undefined,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.3",
+      },
+    });
+    assert.ok(got.ok, JSON.stringify(got));
+    got.socket.send("hi");
+    await until(() => r.messages.length >= 1);
+    assert.deepEqual(r.messages, ["echo:hi"]);
+    got.socket.close();
   });
 
   // Fails if ws:// or plain text to anything but loopback is ever dialled.
