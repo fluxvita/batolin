@@ -3,7 +3,7 @@
 // shows. The process itself is hub/main.ts.
 
 import { spawn } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, unlinkSync } from "node:fs";
 import { request } from "node:https";
 import { join } from "node:path";
@@ -11,12 +11,13 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { withoutSessionVariables } from "../../env.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
-import { HOME_ENV } from "../../home.ts";
+import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { ADDR_FILE, holderAnswers, LOCK_FILE } from "../process.ts";
+import { initNetwork } from "./accounts.ts";
 import { pemOf } from "./certificate.ts";
-import { type HubFile, readHub } from "./hub-data.ts";
-import { HUB_STATUS_PATH } from "./start.ts";
+import { HUB_FILE, type HubFile, initHub, type Listen, readHub } from "./hub-data.ts";
+import { HUB_STATUS_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
 export const HUB_DIR = "hub";
@@ -271,4 +272,51 @@ function askStatus(
     req.on("error", () => resolve(null));
     req.end();
   });
+}
+
+/** A new network identifier: 128 random bits as 22 base64url characters (5.11). */
+export function newNetworkId(): string {
+  return randomBytes(16).toString("base64url");
+}
+
+/** What the first `hub start` makes (5.11 "中枢进程"). */
+export interface FirstStart {
+  port: number;
+  listen: Listen;
+  /** The administrator's account name (accounts.ts LAN_NAME). */
+  admin: string;
+  /** The hub machine's own device: its id (its key's thumbprint) and name. */
+  device: { id: string; name: string };
+}
+
+/**
+ * The hub's first start in the data directory `home` (5.11): its directory (the owner's only),
+ * the certificate, `network_id` and epoch 1 (hub.json), then the administrator and the hub
+ * machine's own device in one transaction, then the enabled mark. Refused when the hub is
+ * initialized already. Should a step fail, hub.json is removed again, so that the next `hub
+ * start` begins anew (the database's transaction left nothing).
+ */
+export function initializeHub(home: string, o: FirstStart): { dir: string; networkId: string } {
+  const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+  if (readHub(dir) !== null) throw new Error(`${dir} has a hub already`);
+  const networkId = newNetworkId();
+  initHub(dir, { networkId, port: o.port, listen: o.listen });
+  try {
+    const stores = openLanStores(dir);
+    try {
+      initNetwork(stores.control, { admin: o.admin, device: o.device });
+    } finally {
+      stores.relay.close();
+      stores.control.close();
+    }
+    enableHub(dir);
+  } catch (err) {
+    try {
+      unlinkSync(join(dir, HUB_FILE));
+    } catch {
+      // Gone already.
+    }
+    throw err;
+  }
+  return { dir, networkId };
 }

@@ -4,7 +4,15 @@
 // running kills it after.
 
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -69,7 +77,7 @@ async function spawned(t: TestContext, home: string): Promise<number> {
   return r.pid;
 }
 
-async function cli(argv: string[], home: string, session = false) {
+async function cli(argv: string[], home: string, session = false, stdinText?: string) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const out: string[] = [];
@@ -78,7 +86,7 @@ async function cli(argv: string[], home: string, session = false) {
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const io = {
     env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
-    stdin: Readable.from([]),
+    stdin: Readable.from(stdinText === undefined ? [] : [stdinText]),
     stdout,
     stderr,
     inHostSession: async () => session,
@@ -260,3 +268,143 @@ async function tokenOf(origin: string, der: Buffer, device: FakeDevice): Promise
     req.end(body);
   });
 }
+
+/**
+ * A data directory of its own, nothing in it yet (as before the first hub start). After the
+ * test, whatever hub it runs is stopped first, then the directory removed (in one hook: the
+ * hooks run in the order registered, and a hub whose directory is gone cannot be found).
+ */
+function emptyHome(t: TestContext): string {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubhome-")));
+  chmodSync(top, 0o700);
+  const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+  t.after(async () => {
+    const pid = await runningHub(hubDir(home));
+    if (pid !== null) {
+      await stopHub(hubDir(home));
+      if (processAlive(pid)) process.kill(pid, "SIGKILL");
+    }
+    rmSync(top, { recursive: true, force: true });
+  });
+  return home;
+}
+
+/** A passphrase file only the owner can read (4.2), in `home`'s parent. */
+function passphraseFile(home: string, text = "correct horse battery staple\n"): string {
+  const path = join(home, "..", "passphrase.txt");
+  writeFileSync(path, text, { mode: 0o600 });
+  return path;
+}
+
+describe("hub start", () => {
+  // Fails if the first start does not make the hub (hub.json, its certificate, network_id of 22
+  // characters, epoch 1), its administrator, this device's confirm key, the enabled mark, start
+  // the process, and write cloud.json pinning the hub's certificate at 127.0.0.1 and the port
+  // listened on; or a second start does anything but say it runs; or a start after a stop does
+  // not start it again as it was.
+  it("the first start sets it up; later starts only start it", async (t) => {
+    const home = emptyHome(t);
+    const argv = [
+      "--json",
+      "hub",
+      "start",
+      "--listen",
+      "127.0.0.1:0",
+      "--admin",
+      "julian",
+      "--same-user",
+      "--passphrase-file",
+      passphraseFile(home),
+    ];
+    const first = await cli(argv, home);
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const out = JSON.parse(first.stdout);
+    assert.equal(out.state, "started");
+    assert.equal(out.join_command, null, "127.0.0.1 only: nothing to join");
+    const dir = hubDir(home);
+    const s = await hubStatus(dir);
+    assert.ok(s !== null);
+    assert.equal(s.running, true);
+    assert.equal(s.admin, "lan:julian");
+    assert.equal(s.epoch, 1);
+    assert.match(s.network_id, /^[A-Za-z0-9_-]{22}$/);
+    assert.equal(s.enabled, true);
+    assert.ok(existsSync(join(home, "confirm-key.json")), "this device's confirm key");
+    const cloud = JSON.parse(readFileSync(join(home, "cloud.json"), "utf8"));
+    assert.equal(cloud.mode, "lan");
+    assert.equal(cloud.origin, `https://127.0.0.1:${s.port}`);
+    assert.equal(cloud.fingerprint, s.fingerprint);
+    assert.equal(cloud.network_id, s.network_id);
+    const again = await cli(["--json", "hub", "start"], home);
+    assert.equal(again.code, EXIT.ok, again.stderr);
+    assert.deepEqual(JSON.parse(again.stdout), { state: "running", pid: s.pid });
+    await stopHub(dir);
+    const restarted = await cli(["--json", "hub", "start"], home);
+    assert.equal(restarted.code, EXIT.ok, restarted.stderr);
+    const after = await hubStatus(dir);
+    assert.ok(after?.running);
+    assert.equal(after.network_id, s.network_id, "the same network, not a new one");
+    assert.equal(after.fingerprint, s.fingerprint);
+  });
+
+  // Fails if a first start goes ahead without what it needs off a terminal (--admin, the
+  // passphrase file), with an account name or a --listen address that is not one, on a device
+  // joined elsewhere, or for a session; each leaving nothing made.
+  it("refusals leave nothing made", async (t) => {
+    const home = emptyHome(t);
+    const file = passphraseFile(home);
+    const base = ["hub", "start", "--listen", "127.0.0.1:0", "--same-user"];
+    const cases: [string[], number, RegExp, boolean?][] = [
+      [[...base, "--passphrase-file", file], EXIT.usage, /--admin/],
+      [[...base, "--admin", "julian"], EXIT.usage, /--passphrase-file/],
+      [
+        [...base, "--admin", "Julian", "--passphrase-file", file],
+        EXIT.usage,
+        /not an account name/,
+      ],
+      [
+        [
+          "hub",
+          "start",
+          "--listen",
+          "0.0.0.0",
+          "--admin",
+          "julian",
+          "--same-user",
+          "--passphrase-file",
+          file,
+        ],
+        EXIT.usage,
+        /not an address/,
+      ],
+      [
+        [...base, "--admin", "julian", "--passphrase-file", file],
+        EXIT.error,
+        /for an operator/,
+        true,
+      ],
+    ];
+    for (const [argv, code, why, session] of cases) {
+      const r = await cli(argv, home, session === true);
+      assert.equal(r.code, code, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, why, argv.join(" "));
+      assert.equal(existsSync(join(hubDir(home), "hub.json")), false, argv.join(" "));
+      assert.equal(existsSync(join(home, "confirm-key.json")), false, argv.join(" "));
+    }
+    // Joined elsewhere (one cloud per device, 5.10).
+    writeFileSync(
+      join(home, "cloud.json"),
+      JSON.stringify({
+        version: 1,
+        origin: "https://batolin.example.com",
+        device_id: "A".repeat(43),
+        device_name: "laptop",
+      }),
+      { mode: 0o600 },
+    );
+    const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    assert.equal(joined.code, EXIT.error);
+    assert.match(joined.stderr, /joined to https:\/\/batolin\.example\.com/);
+    assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
+  });
+});
