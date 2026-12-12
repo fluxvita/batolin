@@ -9,7 +9,20 @@
 // account a key is for is its device's (devices.user), not kept twice.
 
 import type { DatabaseSync } from "node:sqlite";
+import { addNotice } from "../device/notices.ts";
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
+
+/**
+ * Tells all the devices of `device`'s account that its confirm key was registered or revoked
+ * (5.11: confirm_key.added, confirm_key.revoked), in the caller's transaction.
+ */
+function tell(db: DatabaseSync, device: string, event: string, now: Date, by: string | null): void {
+  const d = db.prepare("SELECT user, name FROM devices WHERE id = ?").get(device) as
+    | { user: string; name: string }
+    | undefined;
+  if (d === undefined) return;
+  addNotice(db, d.user, { event, device_name: d.name, by }, now.getTime());
+}
 
 /** The LAN chain's second step: the confirm keys, at most one in force per device. */
 export const LAN_CONFIRM_KEYS = `
@@ -59,6 +72,7 @@ function insert(
   device: string,
   key: { jwk: PublicJwk; thumbprint: string },
   now: Date,
+  by: string | null,
 ): void {
   db.prepare("INSERT INTO confirm_keys (device, thumbprint, jwk, created) VALUES (?, ?, ?, ?)").run(
     device,
@@ -66,6 +80,7 @@ function insert(
     JSON.stringify(key.jwk),
     now.toISOString(),
   );
+  tell(db, device, "confirm_key.added", now, by);
 }
 
 /**
@@ -76,7 +91,7 @@ function insert(
  */
 export function addConfirmKey(
   db: DatabaseSync,
-  o: { device: string; jwk: unknown; now?: Date },
+  o: { device: string; jwk: unknown; now?: Date; by?: string | null },
 ): { thumbprint: string } {
   const key = checked(o.jwk);
   liveDevice(db, o.device);
@@ -86,7 +101,7 @@ export function addConfirmKey(
     );
   }
   unused(db, key);
-  insert(db, o.device, key, o.now ?? new Date());
+  insert(db, o.device, key, o.now ?? new Date(), o.by ?? null);
   return { thumbprint: key.thumbprint };
 }
 
@@ -97,18 +112,15 @@ export function addConfirmKey(
  */
 export function replaceConfirmKey(
   db: DatabaseSync,
-  o: { device: string; jwk: unknown; now?: Date },
+  o: { device: string; jwk: unknown; now?: Date; by?: string | null },
 ): { thumbprint: string } {
   const key = checked(o.jwk);
   liveDevice(db, o.device);
   // Every check before anything changes: a refusal leaves the key in force in force.
   unused(db, key);
   const now = o.now ?? new Date();
-  db.prepare("UPDATE confirm_keys SET revoked_at = ? WHERE device = ? AND revoked_at IS NULL").run(
-    now.toISOString(),
-    o.device,
-  );
-  insert(db, o.device, key, now);
+  revokeConfirmKeysOfDevice(db, o.device, now, o.by ?? null);
+  insert(db, o.device, key, now, o.by ?? null);
   return { thumbprint: key.thumbprint };
 }
 
@@ -133,25 +145,34 @@ export function revokeConfirmKeysOfDevice(
   db: DatabaseSync,
   device: string,
   now = new Date(),
+  by: string | null = null,
 ): number {
-  return Number(
+  const n = Number(
     db
       .prepare("UPDATE confirm_keys SET revoked_at = ? WHERE device = ? AND revoked_at IS NULL")
       .run(now.toISOString(), device).changes,
   );
+  if (n > 0) tell(db, device, "confirm_key.revoked", now, by);
+  return n;
 }
 
 /**
  * Revokes every key in force of account `user`'s devices (user.reset, 5.11 "忘了口令"), in the
  * caller's transaction. How many were revoked.
  */
-export function revokeConfirmKeysOfUser(db: DatabaseSync, user: string, now = new Date()): number {
-  return Number(
-    db
-      .prepare(
-        `UPDATE confirm_keys SET revoked_at = ?
-         WHERE revoked_at IS NULL AND device IN (SELECT id FROM devices WHERE user = ?)`,
-      )
-      .run(now.toISOString(), user).changes,
-  );
+export function revokeConfirmKeysOfUser(
+  db: DatabaseSync,
+  user: string,
+  now = new Date(),
+  by: string | null = null,
+): number {
+  const revoked = db
+    .prepare(
+      `UPDATE confirm_keys SET revoked_at = ?
+       WHERE revoked_at IS NULL AND device IN (SELECT id FROM devices WHERE user = ?)
+       RETURNING device`,
+    )
+    .all(now.toISOString(), user) as { device: string }[];
+  for (const r of revoked) tell(db, r.device, "confirm_key.revoked", now, by);
+  return revoked.length;
 }

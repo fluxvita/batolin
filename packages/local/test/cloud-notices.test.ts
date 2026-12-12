@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { noticesText } from "../src/cli/notices.ts";
 import { NoticeKeeper, parseNotice } from "../src/cloud/notices.ts";
 import { NOTICE_RETENTION_MS, type Notice } from "../src/local/store/cloud-notices.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -334,5 +335,81 @@ describe("NoticeKeeper, after review", () => {
     k.hello({ v: 1, notices: [notice(2)] });
     await k.settled();
     assert.deepEqual(acks, [2], "the chain goes on");
+  });
+});
+
+describe("a LAN hub's notices (5.11)", () => {
+  // Fails if confirm_key.added, confirm_key.revoked or user.reset is not taken with its fields
+  // (the device's name; by: the device it was confirmed on, or null), or one without them is.
+  it("confirm_key.added, confirm_key.revoked, user.reset", () => {
+    assert.deepEqual(
+      parseNotice({ event: "confirm_key.added", seq: 1, at: 10, device_name: "box", by: "phone" }),
+      { seq: 1, event: "confirm_key.added", at: 10, device_name: "box", method: "phone" },
+    );
+    assert.deepEqual(
+      parseNotice({ event: "confirm_key.revoked", seq: 2, at: 10, device_name: "box", by: null }),
+      { seq: 2, event: "confirm_key.revoked", at: 10, device_name: "box", method: null },
+    );
+    assert.deepEqual(parseNotice({ event: "user.reset", seq: 3, at: 10, by: null }), {
+      seq: 3,
+      event: "user.reset",
+      at: 10,
+      device_name: null,
+      method: null,
+    });
+    for (const bad of [
+      { event: "confirm_key.added", seq: 1, at: 10, by: null },
+      { event: "confirm_key.added", seq: 1, at: 10, device_name: "box" },
+      { event: "user.reset", seq: 3, at: 10 },
+      { event: "user.reset", seq: 3, at: 10, by: "a\u001bb" },
+      { event: "user.reset", seq: 3, at: 10, by: 7 },
+    ]) {
+      assert.equal(typeof parseNotice(bad), "string", JSON.stringify(bad));
+    }
+  });
+
+  // Fails if a notice pushed while online is dropped, or one of a kind this version does not know
+  // holds back the ones after it (its seq kept as a placeholder): the acks must reach the last.
+  it("pushed online: kept and acknowledged; an unknown kind not in the way", async (t) => {
+    const r = keeper(t);
+    r.k.hello({ v: 1, notices: [notice(1)] });
+    await r.k.settled();
+    assert.equal(
+      r.k.event({ event: "confirm_key.revoked", seq: 2, at: 10, device_name: "box", by: null }),
+      true,
+    );
+    assert.equal(r.k.event({ event: "user.reset", seq: 3, at: 10, by: null }), true);
+    assert.equal(r.k.event({ event: "some.future_notice", seq: 4, at: 10 }), true, "a placeholder");
+    assert.equal(
+      r.k.event({ event: "confirm_key.added", seq: 5, at: 10, device_name: "box", by: "phone" }),
+      true,
+    );
+    await r.k.settled();
+    assert.equal(r.acks.at(-1), 5, JSON.stringify(r.acks));
+    assert.deepEqual(
+      r.kept.map(([, n]) => n.event),
+      ["passkey.added", "confirm_key.revoked", "user.reset", "confirm_key.added"],
+    );
+    // Not a notice: a queue's or a stream's event with a seq.
+    assert.equal(r.k.event({ event: "msg.deliver", seq: 9, at: 1, queue: "q" }), false);
+    assert.equal(r.k.event({ event: "hub.chunk", seq: 9, at: 1, stream: "s" }), false);
+  });
+});
+
+describe("a LAN hub's notices on the command line (5.11)", () => {
+  // Fails if the three are shown as unknown notices, or user.reset does not say where.
+  it("said in words", () => {
+    const text = noticesText([
+      { action: "confirm_key.added", device: "box", reason: "phone", at: 10 },
+      { action: "confirm_key.revoked", device: "box", at: 10 },
+      { action: "user.reset", at: 10 },
+    ]);
+    assert.ok(!text.includes("cloud notice "), text);
+    assert.match(
+      text,
+      /confirm key was registered for your device “box” \(confirmed on your device “phone”\)/,
+    );
+    assert.match(text, /confirm key of your device “box” was revoked/);
+    assert.match(text, /confirm keys were reset on the hub's machine/);
   });
 });

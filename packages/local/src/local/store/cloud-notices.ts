@@ -10,7 +10,11 @@ export type NoticeEvent =
   | "device.added"
   | "passkey.reset"
   | "passkey.removed"
-  | "passkey.counter_regressed";
+  | "passkey.counter_regressed"
+  // A LAN hub's (5.11).
+  | "confirm_key.added"
+  | "confirm_key.revoked"
+  | "user.reset";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -18,9 +22,13 @@ export interface Notice {
   event: NoticeEvent;
   /** When it happened on the cloud (as the cloud gives it). */
   at: number;
-  /** device.added only: the device's name and how it joined. */
+  /** device.added, confirm_key.added, confirm_key.revoked: the device's name. */
   device_name: string | null;
-  method: "device_code" | "join_key" | null;
+  /**
+   * device.added: how it joined (device_code, join_key); confirm_key.added, confirm_key.revoked,
+   * user.reset: the device it was confirmed on (`by`), or null.
+   */
+  method: string | null;
 }
 
 /** A notice as kept: when it came, and when the command line showed it. */

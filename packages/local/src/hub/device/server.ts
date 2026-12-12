@@ -113,12 +113,11 @@ export interface DeviceProposals {
 /** 5.10: `auth_expiring` this long before the access token expires. */
 export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
 
-/**
- * A LAN hub's own control channel operations (5.11 "控制通道里多出来的操作": proposal.list and
- * the rest of the confirmations, join.* later), given by the LAN hub only: a public deployment
- * has none, and they are unknown there. A connection is the key of what is bound to it (a
- * challenge's nonce): `closed` is told when it ends.
- */
+/** Whether a peer's address is this machine's loopback: 127.0.0.1, ::1, 127.0.0.1 IPv4-mapped. */
+export function isLoopbackPeer(address: string): boolean {
+  return /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/i.test(address);
+}
+
 /** A LAN operation's result sent before `after` runs (device.withdraw: answered, then revoked). */
 export class AfterReply {
   readonly result: unknown;
@@ -129,6 +128,12 @@ export class AfterReply {
   }
 }
 
+/**
+ * A LAN hub's own control channel operations (5.11 "控制通道里多出来的操作": proposal.list and
+ * the rest of the confirmations, join.* later), given by the LAN hub only: a public deployment
+ * has none, and they are unknown there. A connection is the key of what is bound to it (a
+ * challenge's nonce): `closed` is told when it ends.
+ */
 export interface LanOps {
   readonly ops: ReadonlySet<string>;
   /** Answers `op`; `streams` opens a stream under this request's id (hub.transfer, 5.11). */
@@ -187,6 +192,11 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
 
 export interface DeviceServerOptions {
   authenticate: Authenticate;
+  /**
+   * Tests only: a connection's peer address in place of its socket's (fromLoopback), to have a
+   * connection from this machine seem another's.
+   */
+  peerAddress?: (req: IncomingMessage) => string;
   /** A LAN hub handing over (5.11): FROZEN_OPS answer hub_moving while it says so. */
   frozen?: () => boolean;
   /**
@@ -242,6 +252,8 @@ export interface DeviceConnection {
 }
 
 interface Conn extends DeviceConnection {
+  /** The peer's address, as the connection's socket gives it. */
+  remoteAddress: string;
   ws: WebSocketConnection;
   heartbeat: Heartbeat;
   ended: boolean;
@@ -369,6 +381,16 @@ export class DeviceServer {
     return this.current.get(device) ?? null;
   }
 
+  /**
+   * Whether `device` is connected now (past its hello) over the loopback interface: from this
+   * machine (127.0.0.1, ::1, or 127.0.0.1 IPv4-mapped).
+   */
+  fromLoopback(device: string): boolean {
+    const c = this.current.get(device);
+    if (c === undefined || !c.ready) return false;
+    return isLoopbackPeer(c.remoteAddress);
+  }
+
   /** How many devices are connected now (past their hello). */
   connectedCount(): number {
     return this.current.size;
@@ -470,7 +492,13 @@ export class DeviceServer {
     });
     // The peer ended its side while it was being checked: nothing is recorded.
     if (ws === null) return;
-    c = this.opened(ws, device, user, expiresAt);
+    c = this.opened(
+      ws,
+      device,
+      user,
+      expiresAt,
+      this.o.peerAddress?.(req) ?? req.socket.remoteAddress ?? "",
+    );
     // Handed over (5.11): the moved event before anything else, then the end, and only then is
     // what came with the upgrade read: a hello or a request packed in with it is dropped
     // (message() takes nothing on an ended connection), never answered.
@@ -494,10 +522,17 @@ export class DeviceServer {
     }
   }
 
-  private opened(ws: WebSocketConnection, device: string, user: string, expiresAt: number): Conn {
+  private opened(
+    ws: WebSocketConnection,
+    device: string,
+    user: string,
+    expiresAt: number,
+    remoteAddress: string,
+  ): Conn {
     const c: Conn = {
       device,
       user,
+      remoteAddress,
       expiresAt,
       ready: false,
       rulesVersions: [1],

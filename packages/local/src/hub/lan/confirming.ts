@@ -239,7 +239,11 @@ export class Confirming implements LanOps {
     if (kind === "reject") {
       return { state: this.o.proposals.reject(as, id) ? "rejected" : "not_pending" };
     }
-    const r = this.o.proposals.confirm(as, id);
+    // The device it is confirmed on, by its name: notices' `by` (5.11).
+    const on = this.o.db.prepare("SELECT name FROM devices WHERE id = ?").get(c.device) as
+      | { name: string }
+      | undefined;
+    const r = this.o.proposals.confirm(as, id, on?.name ?? null);
     if (r.ok) return { state: "confirmed" };
     return r.state === "failed" ? { state: "failed", reason: r.reason } : { state: "not_pending" };
   }

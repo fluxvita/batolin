@@ -165,6 +165,20 @@ describe("a device joining a LAN hub (5.11)", () => {
     assert.equal(token.json["fingerprint"], r.fingerprint);
     const db = r.reopen();
     assert.equal(currentConfirmKey(db, j.device.id)?.thumbprint, j.confirmThumbprint);
+    // The account's devices told (5.11 confirm_key.added), naming the device.
+    const events = (
+      db.prepare("SELECT event FROM user_notices ORDER BY id").all() as { event: string }[]
+    ).map((n) => JSON.parse(n.event) as { event: string; device_name?: string });
+    assert.ok(
+      // by: the administrator's device it was approved on (5.11).
+      events.some(
+        (e) =>
+          e.event === "confirm_key.added" &&
+          e.device_name === "laptop" &&
+          (e as { by?: unknown }).by === "box",
+      ),
+      JSON.stringify(events),
+    );
   });
 
   // Fails if the hub registers a confirm key other than the one the join was made with (and the
@@ -476,6 +490,14 @@ describe("members and pending joins (5.11)", () => {
     };
     assert.notEqual(row.revoked_at, null);
     assert.equal(currentConfirmKey(db, j.device.id), null);
+    // Its confirm key's revocation told (5.11 confirm_key.revoked).
+    assert.ok(
+      (db.prepare("SELECT event FROM user_notices").all() as { event: string }[]).some((n) => {
+        const e = JSON.parse(n.event) as { event: string; device_name?: string; by?: unknown };
+        // Withdrawn by itself: confirmed on no device (by null, 5.11).
+        return e.event === "confirm_key.revoked" && e.device_name === "laptop" && e.by === null;
+      }),
+    );
     const spare = db
       .prepare("SELECT revoked_at FROM devices WHERE id = ?")
       .get(r.members.spare.device.id) as { revoked_at: string | null };
