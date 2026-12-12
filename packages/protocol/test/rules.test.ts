@@ -20,13 +20,17 @@ import {
   maySubscribeByRules,
   NO_PARTIES,
   nameListed,
+  openedCap,
   openedFor,
   type Parties,
   type Problem,
   partyOf,
   type Rules,
+  reachable,
   route,
+  routeAcrossUsers,
   type SeatDirectory,
+  type Subscription,
   validateRules,
 } from "../src/rules.ts";
 import type { Actor } from "../src/subjects.ts";
@@ -1063,4 +1067,81 @@ test("ownerOf in a view: another collaborator's name allows nothing", () => {
   assert.equal(pub("a-dev"), true, "its own, by its grant");
   assert.equal(pub("b-dev"), false, "another collaborator's: nothing");
   assert.equal(pub("orch"), false, "the owner's: nothing");
+});
+
+// Fails if a message across users is reachable without an open entry for it (either way), or
+// not with one; if the same user's is not reachable whatever open says; or if openedCap is not
+// null for the same user, or not the most intrusive deliver of the entries matching both ends.
+test("reachable and openedCap: the same user, or what open opens", () => {
+  const r = rules({
+    version: 3,
+    grants: [{ user: BOB }],
+    open: [
+      { from: { match: ["orch"] }, to: { user: BOB, match: ["b-1"] }, deliver: "hold" },
+      { from: { match: [{ prefix: "o" }] }, to: { user: BOB, match: ["b-1"] }, deliver: "turn" },
+    ],
+  });
+  const p: Parties = { collaborators: [{ user: BOB, prefix: "b-" }] };
+  assert.equal(reachable(r, p, "orch", "ops"), true, "the owner's own");
+  assert.equal(reachable(r, p, "b-1", "b-2"), true, "bob's own");
+  assert.equal(openedCap(r, p, "orch", "ops"), null);
+  assert.equal(openedCap(r, p, "b-1", "b-2"), null);
+  assert.equal(reachable(r, p, "orch", "b-1"), true);
+  assert.equal(openedCap(r, p, "orch", "b-1"), "turn", "the more intrusive of hold and turn");
+  assert.equal(reachable(r, p, "orch", "b-2"), false, "b-2 not opened");
+  assert.equal(openedCap(r, p, "orch", "b-2"), null);
+  assert.equal(reachable(r, p, "b-1", "orch"), false, "one way only");
+  assert.equal(reachable(r, p, "ops", "b-1"), true, "by the prefix entry");
+  assert.equal(openedCap(r, p, "ops", "b-1"), "turn");
+});
+
+// Fails if a Thread across users reaches a seat no open entry lets it reach; if the publisher's
+// own subscription is routed to it or counts as a normal one; if one user's normal subscription
+// keeps another user's fallback from getting it, or a user's own normal one does not; or if a
+// normal subscription its deny filters counts as matching.
+test("routeAcrossUsers: reachable seats only, fallback for each user apart", () => {
+  const r = rules({
+    version: 3,
+    grants: [{ user: BOB, subscribe: { deny: ["t.a.secret"] } }],
+    open: [{ from: { match: ["orch"] }, to: { user: BOB, match: ["b-1", "b-2"] } }],
+  });
+  const p: Parties = { collaborators: [{ user: BOB, prefix: "b-" }] };
+  const sub = (seat: string, subject: string, fallback = false): Subscription => ({
+    seat,
+    subject,
+    fallback,
+  });
+  const go = (
+    subs: Subscription[],
+    subject = "t.a.x",
+    from = "orch",
+    publisher: string | null = from,
+  ) => routeAcrossUsers(r, subject, subs, from, publisher, p).sort();
+  // The owner's normal one does not take bob's fallback.
+  assert.deepEqual(go([sub("ops", "t.a.>"), sub("b-1", "t.a.>", true)]), ["b-1", "ops"]);
+  // Bob's own normal one does: his fallback stays quiet.
+  assert.deepEqual(go([sub("b-2", "t.a.>"), sub("b-1", "t.a.>", true)]), ["b-2"]);
+  // The publisher's own normal subscription neither gets it nor counts.
+  assert.deepEqual(go([sub("orch", "t.a.>"), sub("ops", "t.a.>", true)]), ["ops"]);
+  // A source (no publishing seat) of the same name: its seat's subscription is another seat's.
+  assert.deepEqual(go([sub("orch", "t.a.>")], "t.a.x", "orch", null), ["orch"]);
+  // Not reached: from ops, nothing is opened to bob.
+  assert.deepEqual(go([sub("b-1", "t.a.>")], "t.a.x", "ops"), []);
+  // Filtered by deny: not a match, so the same user's fallback gets it (here the owner's: ops
+  // may not take t.a.secret, orch's fallback does; from a source, no publishing seat).
+  const denied = rules({
+    version: 3,
+    seats: [{ match: ["ops"], subscribe: { deny: ["t.a.secret"] } }],
+  });
+  assert.deepEqual(
+    routeAcrossUsers(
+      denied,
+      "t.a.secret",
+      [sub("ops", "t.a.>"), sub("orch", "t.>", true)],
+      "gh",
+      null,
+      p,
+    ),
+    ["orch"],
+  );
 });
