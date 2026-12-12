@@ -1,0 +1,340 @@
+// Joining a LAN hub with a committed check code (5.11 "设备加入", "加入的端点"; 4.15 cloud.json
+// "加入的那一次连接"): `batolin device join --lan`'s part that talks to the hub and writes
+// cloud.json. The device commits to n_d (its SHA-256) before it sees the hub's n_h, reveals n_d,
+// computes the check code itself over what it saw (its key, its confirm key, the certificate the
+// hub presented on the first connection, n_d, n_h) and gives up if the hub's differs. The person
+// approves on another of their devices; the device polls the token endpoint with its device code.
+// The token reply must name the certificate it saw and the network id the commit gave; then the
+// person (or --account) recognizes the account it was approved into. Only then is cloud.json
+// written, with the certificate seen. A device approved into an account not recognized, or
+// whose reply does not match, withdraws itself (device.withdraw) with the token just got, and
+// nothing is written.
+//
+// Every connection of a join is held to the certificate its first one presented (pinned.ts
+// observingFetch, then pinnedTls); nothing is pinned before the check code is compared by a
+// person, which is what the check code is for.
+
+import { createHash, randomBytes } from "node:crypto";
+import { AbortedError, RequestError } from "../client.ts";
+import type { PublicJwk } from "../confirm-key.ts";
+import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
+import { thumbprint } from "../hub/jws.ts";
+import { joinCheckCode } from "../hub/lan/join-check-code.ts";
+import { isNetworkId } from "../hub/lan/network-id.ts";
+import { VERSION } from "../version.ts";
+import { type CloudAddress, cloudAddress } from "./address.ts";
+import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
+import { abortableSleep, CLIENT_ID, DEVICE_CODE_GRANT, type Pending } from "./join.ts";
+import { publicJwk } from "./jws.ts";
+import { observingFetch, type Pin, pinnedTls } from "./pinned.ts";
+import { dpopProof } from "./proofs.ts";
+import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
+import { dial } from "./websocket.ts";
+
+/** The polling interval when the hub names none (RFC 8628: 5 s). */
+const DEFAULT_INTERVAL_S = 5;
+/** How long withdrawing waits for the hub (its answer, or the connection's end). */
+export const WITHDRAW_MS = 15_000;
+
+export interface LanJoinOptions {
+  /** The checked data directory. */
+  home: string;
+  /** The hub's address, https://host:port. */
+  origin: string;
+  /** The device name, already checked. */
+  name: string;
+  /** The confirm key's public half (confirm-key.json's, unlocked once by the caller). */
+  confirmJwk: PublicJwk;
+  /** --account lan:<name>, or null: then `recognize` asks the person. */
+  account: string | null;
+  /**
+   * Asks the person whether `account` is theirs (in a terminal); false, or a rejection (an
+   * interruption), is no. Not called with --account.
+   */
+  recognize: (account: string) => Promise<boolean>;
+  signal: AbortSignal;
+  /** Once the person has a user code and the check code to compare. */
+  onPending: (p: Pending) => void;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+/** Joining refused or given up; `registered`: the device was approved first (and withdrawn). */
+export class LanJoinError extends RequestError {
+  readonly registered: boolean;
+  /** Withdrawn when it had to be; false when withdrawing failed (the device is still valid). */
+  readonly withdrawn: boolean;
+  constructor(e: { code: string; message: string }, registered = false, withdrawn = false) {
+    super(e);
+    this.registered = registered;
+    this.withdrawn = withdrawn;
+  }
+}
+
+export interface LanJoined {
+  file: CloudFile;
+  /** cloud.json was there already, for this hub and this key: nothing was asked. */
+  already: boolean;
+}
+
+/** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
+export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
+  const address = cloudAddress(o.origin);
+  const state = readCloudFile(o.home);
+  if (state.kind === "unusable") {
+    throw new LanJoinError({ code: "bad_request", message: state.reason });
+  }
+  if (state.kind === "present") {
+    const had = state.file;
+    const key = readDeviceKey(o.home);
+    const mine = key.kind === "present" ? key.key.thumbprint : null;
+    if (had.mode === "lan" && had.origin === address.origin && had.device_id === mine) {
+      return { file: had, already: true };
+    }
+    throw new LanJoinError({
+      code: "not_allowed",
+      message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud (batolin device reset-key first)`,
+    });
+  }
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? abortableSleep;
+  const key = deviceKey(o.home);
+  const observing = observingFetch();
+  const client = new TokenClient({ key, address, fetch: observing.fetch, now });
+  const post = (path: string, form: Record<string, string>) =>
+    client.post(`${address.origin}${path}`, form);
+
+  // Commit to n_d, see n_h, reveal n_d.
+  const nD = randomBytes(32);
+  const committed = await post("/lan/join/commit", {
+    device_jwk: JSON.stringify(publicJwk(key.jwk)),
+    confirm_jwk: JSON.stringify(o.confirmJwk),
+    device_name: o.name,
+    commit: createHash("sha256").update(nD).digest().toString("base64url"),
+    rejoin: "false",
+  });
+  stopIfAborted(o.signal);
+  if (committed.kind !== "ok") throw refusal(committed, "the hub did not take the join");
+  const { join_id: joinId, n_h: nH, network_id: networkId } = committed.body;
+  if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
+    throw unreachable("the hub's reply to the commit is not one");
+  }
+  const pin = observing.pin();
+  if (pin === null) throw unreachable("no certificate was seen");
+  const revealed = await post("/lan/join/reveal", {
+    join_id: joinId,
+    n_d: nD.toString("base64url"),
+  });
+  stopIfAborted(o.signal);
+  if (revealed.kind !== "ok") throw refusal(revealed, "the hub did not take the join");
+  const b = revealed.body;
+  const { device_code: code, user_code: userCode, check_code: given } = b;
+  const expiresIn = b["expires_in"];
+  if (
+    typeof code !== "string" ||
+    typeof userCode !== "string" ||
+    typeof given !== "string" ||
+    typeof expiresIn !== "number" ||
+    !Number.isSafeInteger(expiresIn) ||
+    expiresIn <= 0
+  ) {
+    throw unreachable("the hub's reply to the reveal is not one");
+  }
+  // Computed here over what this device saw: a hub in the middle shows another.
+  let checkCode: string;
+  try {
+    checkCode = joinCheckCode({
+      device: key.thumbprint,
+      confirmKey: thumbprint(o.confirmJwk),
+      certificate: pin.fingerprint,
+      nD: nD.toString("base64url"),
+      nH,
+    });
+  } catch {
+    throw unreachable("the hub's n_h is not 32 bytes");
+  }
+  if (checkCode !== given) {
+    throw new LanJoinError({
+      code: "bad_credential",
+      message:
+        "the hub's check code is not the one this device computed: something between this device and the hub changed what was sent. Nothing was written",
+    });
+  }
+  let interval =
+    typeof b["interval"] === "number" && Number.isSafeInteger(b["interval"]) && b["interval"] > 0
+      ? b["interval"]
+      : DEFAULT_INTERVAL_S;
+  o.onPending({
+    user_code: userCode,
+    verification_uri: null,
+    verification_uri_complete: null,
+    check_code: checkCode,
+    expires_in: expiresIn,
+  });
+
+  // Polled until approved, refused or expired.
+  const deadline = now() + expiresIn * 1000;
+  let body: Record<string, unknown>;
+  let sent: number;
+  for (;;) {
+    await sleep(interval * 1000, o.signal);
+    if (now() >= deadline) {
+      throw new LanJoinError({
+        code: "expired_token",
+        message: "the user code expired before it was approved; run the command again",
+      });
+    }
+    sent = now();
+    const reply = await post("/oauth/token", {
+      grant_type: DEVICE_CODE_GRANT,
+      device_code: code,
+      client_id: CLIENT_ID,
+    });
+    stopIfAborted(o.signal);
+    if (reply.kind === "ok") {
+      body = reply.body;
+      break;
+    }
+    if (reply.kind === "error" && reply.error === "authorization_pending") continue;
+    if (reply.kind === "error" && reply.error === "slow_down") {
+      interval += 5;
+      continue;
+    }
+    throw refusal(reply, "the device was not approved");
+  }
+  const token = tokenFrom(body, key, sent);
+  if (typeof token === "string") throw unreachable(token);
+  // From here the device is registered: anything that stops the join withdraws it.
+  const withdraw = async (why: string): Promise<never> => {
+    const done = await withdrawDevice(address, key, token.token, pin, now);
+    throw new LanJoinError(
+      {
+        code: "not_allowed",
+        message: done
+          ? `${why}: this device withdrew itself, nothing was written; join again (batolin device reset-key first)`
+          : `${why}, and this device could not withdraw itself: it is still valid on the hub; have the account's owner revoke it (device.revoke)`,
+      },
+      true,
+      done,
+    );
+  };
+  if (body["fingerprint"] !== pin.fingerprint) {
+    return withdraw("the hub's token reply names another certificate than the one this join saw");
+  }
+  if (body["network_id"] !== networkId) {
+    return withdraw("the hub's token reply names another network than the commit gave");
+  }
+  const account = body["account"];
+  const epoch = body["epoch"];
+  if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) {
+    return withdraw("the hub's token reply names no account");
+  }
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
+    return withdraw("the hub's token reply gives no epoch");
+  }
+  if (o.account !== null) {
+    if (o.account !== account) {
+      return withdraw(`approved into ${account}, not ${o.account} (--account)`);
+    }
+  } else {
+    let yes = false;
+    try {
+      yes = await o.recognize(account);
+    } catch {
+      // Interrupted while asked: not recognized (5.11).
+      yes = false;
+    }
+    if (!yes) return withdraw(`approved into ${account}, which was not recognized`);
+  }
+  const file: CloudFile = {
+    origin: address.origin,
+    device_id: token.deviceId,
+    device_name: o.name,
+    mode: "lan",
+    certificate: pin.certificate,
+    fingerprint: pin.fingerprint,
+    network_id: networkId,
+    epoch,
+  };
+  writeCloudFile(o.home, file);
+  return { file, already: false };
+}
+
+/**
+ * device.withdraw with the token just got, over a connection of its own to the hub, held to the
+ * certificate the join saw: whether the hub answered it (or ended the connection with revoked).
+ */
+export async function withdrawDevice(
+  address: CloudAddress,
+  key: DeviceKey,
+  token: string,
+  pin: Pin,
+  now: () => number = Date.now,
+): Promise<boolean> {
+  let resolveDone: (ok: boolean) => void = () => {};
+  const done = new Promise<boolean>((resolve) => {
+    resolveDone = resolve;
+  });
+  let said = false;
+  const r = await dial({
+    url: address.deviceSocket,
+    headers: {
+      authorization: `DPoP ${token}`,
+      dpop: dpopProof(key, {
+        htm: "GET",
+        htu: address.deviceSocket,
+        accessToken: token,
+        now: now(),
+      }),
+    },
+    tls: pinnedTls(pin),
+    handlers: {
+      message: (text) => {
+        let f: Record<string, unknown>;
+        try {
+          f = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (f["id"] === "w") resolveDone(f["ok"] === true);
+        else if (f["id"] === null && f["ok"] === true && !said && r.ok) {
+          // hello answered: withdraw.
+          said = true;
+          r.socket.send(JSON.stringify({ id: "w", op: "device.withdraw" }));
+        } else if (f["id"] === null && f["ok"] === false) {
+          const code = (f["error"] as { code?: string } | undefined)?.code;
+          resolveDone(code === "revoked");
+        }
+      },
+      ping: () => {},
+      close: () => resolveDone(false),
+    },
+  });
+  if (!r.ok) return false;
+  r.socket.send(JSON.stringify({ op: "hello", v: 1, device: { version: VERSION }, queue: null }));
+  const timer = setTimeout(() => resolveDone(false), WITHDRAW_MS);
+  try {
+    return await done;
+  } finally {
+    clearTimeout(timer);
+    r.socket.close();
+  }
+}
+
+function unreachable(message: string): LanJoinError {
+  return new LanJoinError({ code: "unreachable", message });
+}
+
+/** A reply that is not a success, as the command's error: the hub's code and reason. */
+function refusal(reply: Exclude<OAuthReply, { kind: "ok" }>, what: string): LanJoinError {
+  if (reply.kind === "unreachable") return unreachable(`${what}: ${reply.reason}`);
+  const why = reply.batolinError === null ? "" : ` (${reply.batolinError})`;
+  return new LanJoinError({
+    code: reply.error,
+    message: `${what}: ${reply.description ?? reply.error}${why}`,
+  });
+}
+
+function stopIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw new AbortedError("device join", signal.reason);
+}
