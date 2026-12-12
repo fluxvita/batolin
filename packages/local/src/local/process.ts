@@ -1679,9 +1679,10 @@ function remoteSeats(
 }
 
 /**
- * What a whole-line status.follow needs of the seats on other devices (4.14, 5.10): the cache's
- * names of other devices on a line taken part in, and the remote seats watched within the
- * internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
+ * What a whole-line status.follow needs of the seats not on this device (4.14, 5.10): the
+ * cache's names that are not this device's on a line taken part in (another user's too, `device`
+ * null, 6.2: the cache has only those this device's user sees), and the remote seats watched
+ * within the internal budget shared with the synthesized $sys.seat (RemoteSeatNotices).
  */
 function wholeLineRemote(
   store: Store,

@@ -1,5 +1,7 @@
-// The `$sys.seat.<seat>` notices of seats on other devices, for this device's seats subscribed
-// to them (4.7, 5.10: "本机进程给本机的调用方合成远端席位的 $sys.seat … 就用这条流"). Each remote
+// The `$sys.seat.<seat>` notices of seats not on this device, for this device's seats subscribed
+// to them (4.7, 5.10: "本机进程给本机的调用方合成远端席位的 $sys.seat … 就用这条流"). Not on this
+// device: another device's, or another user's that this device's user sees (`device` null, 6.2;
+// the cloud gives only those). Each remote
 // seat a seat here subscribes to (any subscription matching `$sys.seat.<seat>` as 4.3 says) is
 // followed on the cloud stream status.follow shares (RemoteFollows); a state that differs from
 // the one last told is told, as a seat here's is. The first state of a follow is the baseline

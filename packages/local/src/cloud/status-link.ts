@@ -245,7 +245,10 @@ export class StatusReporter {
 
 // ---- seats on other devices (5.10 status.get, status.follow; 4.14 as !227 gives it) ----
 
-/** Whether `seat` on `line` is held by another device than `deviceId` (the cache's names). */
+/**
+ * Whether `seat` on `line` is not this device's (the cache's names): another device's, or
+ * another user's (`device` null, 6.2), whose state the cloud gives alike.
+ */
 export function heldElsewhere(
   lines: OwnedLines,
   deviceId: string | null,
@@ -349,7 +352,7 @@ export class RemoteSeats {
       if (err instanceof ProtocolError && err.code === "offline") {
         throw new ProtocolError(
           "offline",
-          `${seat} is on another device, and the cloud cannot be reached: ${err.message}`,
+          `${seat} is not on this device, and the cloud cannot be reached: ${err.message}`,
         );
       }
       throw err;

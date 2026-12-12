@@ -138,7 +138,7 @@ describe("RemoteFollows", () => {
     await assert.rejects(
       f.follow("ops", "w-2", listener().l),
       (e: unknown) =>
-        (e as ProtocolError).code === "offline" && /on another device/.test((e as Error).message),
+        (e as ProtocolError).code === "offline" && /not on this device/.test((e as Error).message),
     );
     assert.equal(f.open, 0);
     await f.follow("ops", "w-2", listener().l);

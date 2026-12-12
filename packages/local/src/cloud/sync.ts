@@ -28,8 +28,14 @@
 // MAX_PULLING lines at a time.
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import type { CachedName, CachedSubscription, CloudLines } from "../local/store/cloud-lines.ts";
+import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import type {
+  CachedCollaborator,
+  CachedName,
+  CachedSubscription,
+  CloudLines,
+  LineView,
+} from "../local/store/cloud-lines.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
@@ -135,6 +141,11 @@ export class CloudSync {
     this.newEpoch();
     const epoch = this.epoch;
     this.port = port;
+    // This device's user (5.10 hello's reply): whose names are its own on a shared line (6.2).
+    const user = hello["user"];
+    if (isStableUser(user)) this.o.lines.setSelfUser(user);
+    else if (user !== undefined)
+      this.o.log(`cloud: hello gives a user that is not one: ${show(user)}`);
     const lines = this.lineNames(hello["lines"], "hello");
     if (lines === null) return;
     this.helloSteps = true;
@@ -545,6 +556,7 @@ export class CloudSync {
         throw bad(`over ${MAX_ITEMS} names or subscriptions`);
       }
     }
+    const parties = checkParties(first, names, this.o.lines.selfUser(), bad);
     const rulesText = JSON.stringify(first["rules"]) ?? "null";
     if (Buffer.byteLength(rulesText) > MAX_RULES_BYTES) throw bad("rules too large");
     const checked = validateRules(rulesText, line, `cloud:${line}`);
@@ -576,6 +588,7 @@ export class CloudSync {
         rulesVersion: rulesVersion ?? null,
         names,
         subscriptions,
+        ...parties,
       },
       began,
     );
@@ -631,6 +644,80 @@ function checkName(value: unknown, bad: (why: string) => Error): CachedName {
     holder: o["holder"],
     ...(user === undefined ? {} : { user: user as string }),
   };
+}
+
+/** A display name's most bytes (a collaborator's `name`, shown to people). */
+const MAX_DISPLAY_NAME_BYTES = 256;
+
+/**
+ * Whose the line is (5.10 sync.pull's first page: `view`, `owner`, `collaborators`), checked
+ * against each other, this device's user (`self`, hello's) and the names' users. A cloud before
+ * collaborators gives none of them: none, and every name is the owner's (the old path). The
+ * cloud trims them (a boundary, 6.2); these checks only refuse a snapshot that contradicts
+ * itself, so the last good one stays.
+ */
+function checkParties(
+  first: Record<string, unknown>,
+  names: readonly CachedName[],
+  self: string | null,
+  bad: (why: string) => Error,
+): { view: LineView | null; owner: string | null; collaborators: CachedCollaborator[] } {
+  const view = first["view"];
+  const owner = first["owner"];
+  const list = first["collaborators"];
+  if (view === undefined && owner === undefined && list === undefined) {
+    if (names.some((n) => n.user !== undefined)) throw bad("names have users, the line no owner");
+    return { view: null, owner: null, collaborators: [] };
+  }
+  if (view !== "owner" && view !== "collaborator") throw bad(`view ${show(view)}`);
+  if (!isStableUser(owner)) throw bad(`owner ${show(owner)} is not a user`);
+  if (self !== null && (view === "owner") !== (owner === self)) {
+    throw bad(`view ${view} with owner ${owner}, this device's user being ${self}`);
+  }
+  if (!Array.isArray(list)) throw bad(`collaborators ${show(list)} is not a list`);
+  const collaborators: CachedCollaborator[] = [];
+  for (const c of list) {
+    const o = c as Record<string, unknown> | null;
+    if (
+      o === null ||
+      typeof o !== "object" ||
+      !isStableUser(o["user"]) ||
+      typeof o["name"] !== "string" ||
+      Buffer.byteLength(o["name"]) > MAX_DISPLAY_NAME_BYTES ||
+      !isName(o["prefix"]) ||
+      o["user"] === owner
+    ) {
+      throw bad(`a collaborator that is not {user, name, prefix}: ${show(c)}`);
+    }
+    if (collaborators.some((x) => x.user === o["user"])) throw bad(`${o["user"]} listed twice`);
+    collaborators.push({ user: o["user"], name: o["name"], prefix: o["prefix"] as string });
+  }
+  // A collaborator's device is given its own entry only (5.10).
+  if (
+    view === "collaborator" &&
+    (collaborators.length > 1 || (self !== null && collaborators.some((c) => c.user !== self)))
+  ) {
+    throw bad("a collaborator's view lists another collaborator");
+  }
+  // names[].user is the owner, a collaborator listed, or a user of the rules' open (5.10).
+  const users = new Set<string>([owner, ...collaborators.map((c) => c.user)]);
+  for (const o of openOf(first["rules"])) {
+    for (const side of [o?.from, o?.to]) {
+      if (typeof side?.user === "string") users.add(side.user);
+    }
+  }
+  const stray = names.find((n) => n.user !== undefined && !users.has(n.user));
+  if (stray !== undefined)
+    throw bad(`${stray.name}'s user ${show(stray.user)} is no party to the line`);
+  return { view, owner, collaborators };
+}
+
+/** The rules' `open` entries as sent (unchecked: only their users are read). */
+function openOf(rules: unknown): { from?: { user?: unknown }; to?: { user?: unknown } }[] {
+  const open = (rules as { open?: unknown } | null)?.open;
+  return Array.isArray(open)
+    ? (open as { from?: { user?: unknown }; to?: { user?: unknown } }[])
+    : [];
 }
 
 /** A subscription from the cloud (5.10 sync.pull `subscriptions`, as of !223). */
