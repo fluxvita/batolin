@@ -14,10 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { EXIT } from "../src/cli/command.ts";
-import { lanPendingText } from "../src/cli/commands/device-join.ts";
+import { type CommandContext, EXIT } from "../src/cli/command.ts";
+import { deviceJoinCommand, lanPendingText } from "../src/cli/commands/device-join.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { LanJoinError } from "../src/cloud/lan-join.ts";
 import {
   CONFIRM_KEY_FILE,
   createConfirmKey,
@@ -333,6 +334,55 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     });
     assert.equal(unwritable.code, EXIT.error, unwritable.stderr);
     assert.notEqual(keyOf(k.sb.home), null, "kept: registered on the hub");
+  });
+});
+
+describe("batolin device join --lan interrupted once approved (5.11)", () => {
+  // Fails if Ctrl-C between the token and cloud.json leaves the device valid and unwritten (it
+  // must withdraw), or takes away its confirm key (the hub has its public half).
+  it("withdrawn; the key kept", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const stop = new AbortController();
+    const command = deviceJoinCommand({ onApproved: () => stop.abort() });
+    const ctx = {
+      env: j.env,
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: stop.signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => {
+        throw new Error("not reached");
+      },
+      emit: (f: Record<string, unknown>) => {
+        if (f["state"] === "pending") void approve(r, admin, f["user_code"] as string);
+      },
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const e = await command
+      .run(ctx, {
+        values: {
+          lan: true,
+          account: "lan:julian",
+          name: "laptop",
+          "passphrase-file": j.passFile,
+        } as never,
+        positionals: [`127.0.0.1:${new URL(r.origin).port}`],
+      })
+      .catch((x: LanJoinError) => x);
+    assert.ok(e instanceof Error, "refused");
+    assert.equal((e as LanJoinError).registered, true);
+    assert.equal((e as LanJoinError).withdrawn, true, (e as Error).message);
+    assert.notEqual(keyOf(j.sb.home), null, "the key kept");
+    assert.equal(readCloudFile(j.sb.home).kind, "absent");
+    const db = r.reopen();
+    const row = db.prepare("SELECT revoked_at FROM devices WHERE name = 'laptop'").get() as {
+      revoked_at: string | null;
+    };
+    assert.notEqual(row.revoked_at, null, "withdrawn on the hub");
   });
 });
 

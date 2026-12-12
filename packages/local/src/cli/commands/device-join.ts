@@ -55,6 +55,8 @@ export interface JoinDeps {
   sleep?: JoinOptions["sleep"];
   /** The poll between local.status requests. */
   statusPollMs?: number;
+  /** Tests only: called when the device is approved, after the command has noted it. */
+  onApproved?: () => void;
 }
 
 export function deviceJoinCommand(deps: JoinDeps = {}): Command {
@@ -304,6 +306,7 @@ async function joinLanCommand(
         onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p)),
         onApproved: () => {
           approved = true;
+          deps.onApproved?.();
         },
         ...(deps.now === undefined ? {} : { now: deps.now }),
         ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
