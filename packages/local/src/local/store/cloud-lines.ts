@@ -86,7 +86,7 @@ export interface CloudLineRules {
   goodAt: number | null;
   rulesProblem: string | null;
   pulledAt: number | null;
-  /** Whose view of the rules they are (5.10 `view`): a collaborator's reads absent keys as unseen. */
+  /** Whose view of the rules they are (5.10 `view`): a collaborator's has absent keys unseen. */
   view?: LineView | null;
 }
 
