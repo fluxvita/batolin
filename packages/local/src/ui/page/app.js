@@ -10,15 +10,17 @@ import {
   accountGroups,
   applyStatus,
   doctorGroups,
+  latestOnly,
   lineChange,
   lineRows,
   logParams,
   logRow,
-  QUEUE_REFRESH_MS,
   queueRows,
   queueStale,
+  refresher,
   rulesView,
   seatRow,
+  statusView,
 } from "./model.js";
 import { textElement, visible } from "./text.js";
 
@@ -47,18 +49,22 @@ const page = {
   /** The line shown. */
   /** @type {string | null} */
   line: null,
-  /** @type {Map<string, Record<string, unknown>>} */
-  objects: new Map(),
+  status: statusView(),
   /** @type {number | null} */
   statusId: null,
+  /** The run log as filtered, for its view. */
   /** @type {number | null} */
   logId: null,
+  /** The run log unfiltered, for the queue and the lines (a filter would hide their events). */
+  /** @type {number | null} */
+  watchId: null,
   filters: { seat: "", subject: "" },
   /** The seat whose queue is shown. */
   /** @type {string | null} */
   queueSeat: null,
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  queueSoon: null,
+  /** @type {ReturnType<typeof refresher> | null} */
+  queueRefresh: null,
+  queueTickets: latestOnly(),
 };
 
 /** @param {string} text */
@@ -97,7 +103,13 @@ function showError(target, r) {
 async function loadLines() {
   const r = await ask("line.list");
   const target = el("lines");
-  if (!r.ok) return showError(target, r);
+  if (!r.ok) {
+    showError(target, r);
+    // The line shown is followed all the same; the list is asked again a little later.
+    if (page.line === null && !page.over) selectLine(page.current ?? "default");
+    if (r.status !== 403) setTimeout(() => page.connected && void loadLines(), 5000);
+    return;
+  }
   const rows = lineRows(/** @type {never} */ (r.result), page.current);
   target.replaceChildren(
     ...rows.map((row) => {
@@ -114,7 +126,7 @@ async function loadLines() {
 /** @param {string} line */
 function selectLine(line) {
   page.line = line;
-  page.objects.clear();
+  page.status = statusView();
   page.queueSeat = null;
   el("line-name").textContent = visible(line);
   renderSeats();
@@ -128,21 +140,34 @@ function selectLine(line) {
 
 // --- live: status.follow and log.follow --------------------------------------------------------
 
-/** (Re)opens the two streams of the line shown. */
+/**
+ * (Re)opens the streams of the line shown: its state objects, its run log as filtered, and its
+ * run log unfiltered (the queue's and the lines' events must not depend on the filter).
+ */
 function follow() {
   const ws = page.ws;
   if (ws === null || !page.connected || page.line === null) return;
-  for (const id of [page.statusId, page.logId]) {
+  for (const id of [page.statusId, page.watchId]) {
     if (id !== null) ws.send(JSON.stringify({ unfollow: id }));
   }
   page.statusId = page.nextId++;
-  page.logId = page.nextId++;
-  page.objects.clear();
+  page.watchId = page.nextId++;
+  page.status = statusView();
   renderSeats();
-  el("log").replaceChildren();
   ws.send(
     JSON.stringify({ follow: "status.follow", id: page.statusId, line: page.line, params: {} }),
   );
+  ws.send(JSON.stringify({ follow: "log.follow", id: page.watchId, line: page.line, params: {} }));
+  followLog();
+}
+
+/** (Re)opens the run log as filtered. */
+function followLog() {
+  const ws = page.ws;
+  if (ws === null || !page.connected || page.line === null) return;
+  if (page.logId !== null) ws.send(JSON.stringify({ unfollow: page.logId }));
+  page.logId = page.nextId++;
+  el("log").replaceChildren();
   ws.send(
     JSON.stringify({
       follow: "log.follow",
@@ -155,22 +180,27 @@ function follow() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  const event = /** @type {Record<string, unknown>} */ (m["event"] ?? {});
   if (m["type"] === "event" && m["id"] === page.statusId) {
-    if (applyStatus(page.objects, /** @type {never} */ (m["event"]))) renderSeats();
+    if (applyStatus(page.status, event)) renderSeats();
     return;
   }
-  if (m["type"] === "event" && m["id"] === page.logId) {
-    const event = /** @type {Record<string, unknown>} */ (m["event"]);
-    if (queueStale(event, page.queueSeat)) queueSoon();
+  if (m["type"] === "event" && m["id"] === page.watchId) {
+    if (queueStale(event, page.queueSeat)) page.queueRefresh?.soon();
     const record = /** @type {Record<string, unknown> | undefined} */ (event["record"]);
     if (record === undefined) return;
     const change = lineChange(record);
     if (change.current !== undefined) page.current = change.current;
     if (change.refetch) void loadLines();
-    addLogRow(record);
     return;
   }
-  if (m["type"] === "ended" && (m["id"] === page.statusId || m["id"] === page.logId)) {
+  if (m["type"] === "event" && m["id"] === page.logId) {
+    const record = /** @type {Record<string, unknown> | undefined} */ (event["record"]);
+    if (record !== undefined) addLogRow(record);
+    return;
+  }
+  const ours = [page.statusId, page.logId, page.watchId];
+  if (m["type"] === "ended" && ours.includes(/** @type {number} */ (m["id"]))) {
     const error = /** @type {{ code?: string } | undefined} */ (m["error"]);
     say(
       `A live view ended (${error?.code ?? String(m["reason"])}); choose the line again to restart it.`,
@@ -180,7 +210,9 @@ function onPush(m) {
 
 function renderSeats() {
   const body = el("seats");
-  const rows = [...page.objects.values()].map(seatRow).sort((a, b) => a.name.localeCompare(b.name));
+  const rows = [...page.status.objects.values()]
+    .map(seatRow)
+    .sort((a, b) => a.name.localeCompare(b.name));
   if (rows.length === 0) {
     body.replaceChildren(t("p", "No seats or sources on this line yet."));
     return;
@@ -236,20 +268,19 @@ function showQueue(seat) {
   void loadQueue();
 }
 
-function queueSoon() {
-  if (page.queueSoon !== null || page.queueSeat === null) return;
-  page.queueSoon = setTimeout(() => {
-    page.queueSoon = null;
-    void loadQueue();
-  }, 300);
+/** The queue shown: its line and seat, as one key. */
+function queueKey() {
+  return JSON.stringify([page.line, page.queueSeat]);
 }
 
 async function loadQueue() {
   const seat = page.queueSeat;
   if (seat === null || !page.connected) return;
   const target = el("queue");
+  // Only the latest answer, for the line and seat still shown, is drawn.
+  const ticket = page.queueTickets.begin(queueKey());
   const r = await ask("queue.list", { seat }, page.line);
-  if (page.queueSeat !== seat) return;
+  if (!page.queueTickets.current(ticket, queueKey())) return;
   if (!r.ok) return showError(target, r);
   const rows = queueRows(/** @type {never} */ (r.result));
   if (rows.length === 0) {
@@ -363,6 +394,7 @@ function connect(delay) {
     page.connected = false;
     page.statusId = null;
     page.logId = null;
+    page.watchId = null;
     if (page.over) return;
     say("Disconnected from batolin ui; reconnecting…");
     setTimeout(() => connect(Math.min(delay * 2, 30_000)), delay);
@@ -378,11 +410,19 @@ function wire() {
       seat: String(data.get("seat") ?? ""),
       subject: String(data.get("subject") ?? ""),
     };
-    follow();
+    followLog();
   });
   el("doctor-again").addEventListener("click", () => void loadDoctor());
   el("accounts-again").addEventListener("click", () => void loadAccounts());
-  setInterval(() => void loadQueue(), QUEUE_REFRESH_MS);
+  page.queueRefresh = refresher(
+    {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(/** @type {number} */ (h)),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (h) => clearInterval(/** @type {number} */ (h)),
+    },
+    () => void loadQueue(),
+  );
 }
 
 async function main() {

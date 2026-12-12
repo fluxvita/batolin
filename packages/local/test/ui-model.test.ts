@@ -7,6 +7,7 @@ import {
   accountGroups,
   applyStatus,
   doctorGroups,
+  latestOnly,
   lineChange,
   lineRows,
   logParams,
@@ -14,8 +15,10 @@ import {
   markDefaults,
   queueRows,
   queueStale,
+  refresher,
   rulesView,
   seatRow,
+  statusView,
 } from "../src/ui/page/model.js";
 
 describe("the lines", () => {
@@ -56,19 +59,36 @@ describe("the lines", () => {
 
 describe("a line's seats and sources", () => {
   // Fails if a state event does not set the object by name, gone does not remove it, or synced
-  // and other events change anything.
+  // without a lost before it changes anything.
   it("status.follow's events kept by name", () => {
-    const m = new Map<string, Record<string, unknown>>();
-    assert.equal(applyStatus(m, { event: "state", status: { seat: "dev", state: "idle" } }), true);
+    const v = statusView();
+    const m = v.objects;
+    assert.equal(applyStatus(v, { event: "state", status: { seat: "dev", state: "idle" } }), true);
     assert.equal(
-      applyStatus(m, { event: "state", status: { seat: "dev", state: "working" } }),
+      applyStatus(v, { event: "state", status: { seat: "dev", state: "working" } }),
       true,
     );
-    assert.equal(applyStatus(m, { event: "synced" }), false);
+    assert.equal(applyStatus(v, { event: "synced" }), false);
     assert.equal(m.get("dev")?.["state"], "working");
-    assert.equal(applyStatus(m, { event: "gone", seat: "dev", reason: "released" }), true);
+    assert.equal(applyStatus(v, { event: "gone", seat: "dev", reason: "released" }), true);
     assert.equal(m.size, 0);
-    assert.equal(applyStatus(m, { event: "state", status: {} }), false);
+    assert.equal(applyStatus(v, { event: "state", status: {} }), false);
+  });
+
+  // Fails if, after lost, a name not sent again by synced is kept (its gone was in the lost
+  // window), or a name sent again is removed, or a name that appeared meanwhile is removed.
+  it("after lost: those not sent again by synced are gone", () => {
+    const v = statusView();
+    for (const seat of ["a", "b", "c"]) applyStatus(v, { event: "state", status: { seat } });
+    assert.equal(applyStatus(v, { event: "lost" }), false);
+    applyStatus(v, { event: "state", status: { seat: "a", state: "idle" } });
+    applyStatus(v, { event: "state", status: { seat: "d" } });
+    applyStatus(v, { event: "gone", seat: "c" });
+    assert.equal(applyStatus(v, { event: "synced" }), true);
+    assert.deepEqual([...v.objects.keys()].sort(), ["a", "d"]);
+    // A later synced (no lost) removes nothing.
+    assert.equal(applyStatus(v, { event: "synced" }), false);
+    assert.deepEqual([...v.objects.keys()].sort(), ["a", "d"]);
   });
 
   // Fails if a seat's row leaves out what 4.13 lists (host, session name, account, running,
@@ -272,5 +292,79 @@ describe("accounts, doctor, rules", () => {
       markDefaults({ "a/b": { "c~": 1 } }, new Set(["/a~1b/c~0"])),
       '{\n  "a/b": {\n    "c~": 1  (default)\n  }\n}',
     );
+  });
+});
+
+describe("fetching the queue", () => {
+  /** Timers run by hand. */
+  function manual() {
+    const timeouts = new Map<number, () => void>();
+    const intervals = new Map<number, () => void>();
+    let n = 0;
+    return {
+      timers: {
+        setTimeout: (fn: () => void) => {
+          timeouts.set(++n, fn);
+          return n;
+        },
+        clearTimeout: (h: unknown) => {
+          timeouts.delete(h as number);
+        },
+        setInterval: (fn: () => void) => {
+          intervals.set(++n, fn);
+          return n;
+        },
+        clearInterval: (h: unknown) => {
+          intervals.delete(h as number);
+        },
+      },
+      fireTimeouts() {
+        for (const [k, fn] of [...timeouts]) {
+          timeouts.delete(k);
+          fn();
+        }
+      },
+      fireIntervals() {
+        for (const fn of intervals.values()) fn();
+      },
+      pending: () => timeouts.size + intervals.size,
+    };
+  }
+
+  // Fails if a burst of events fetches the queue more than once, an event after the fetch does
+  // not fetch it again, the 30-second fetch does not happen, or stop leaves a timer behind.
+  it("a burst: one fetch; and every 30 seconds", () => {
+    const m = manual();
+    let loads = 0;
+    const r = refresher(m.timers, () => {
+      loads++;
+    });
+    r.soon();
+    r.soon();
+    r.soon();
+    assert.equal(loads, 0, "not at once");
+    m.fireTimeouts();
+    assert.equal(loads, 1);
+    r.soon();
+    m.fireTimeouts();
+    assert.equal(loads, 2);
+    m.fireIntervals();
+    assert.equal(loads, 3);
+    r.soon();
+    r.stop();
+    assert.equal(m.pending(), 0);
+  });
+
+  // Fails if an older answer that arrives after a newer one is drawn, or an answer for another
+  // line or seat than the one shown now (the same seat name on another line included).
+  it("only the latest answer, for the queue still shown", () => {
+    const g = latestOnly();
+    const shown = (line: string, seat: string) => JSON.stringify([line, seat]);
+    const first = g.begin(shown("ops", "dev"));
+    const second = g.begin(shown("ops", "dev"));
+    assert.equal(g.current(first, shown("ops", "dev")), false, "an older answer");
+    assert.equal(g.current(second, shown("ops", "dev")), true);
+    const other = g.begin(shown("ops", "dev"));
+    assert.equal(g.current(other, shown("qa", "dev")), false, "another line now shown");
   });
 });

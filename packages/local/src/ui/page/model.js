@@ -63,20 +63,42 @@ export function lineChange(record) {
 }
 
 /**
- * The state objects of a line, kept by name from status.follow's events: `state` sets one,
- * `gone` removes one; `synced` and the rest change nothing. Returns whether anything changed.
- * @param {Map<string, Record<string, unknown>>} objects
+ * A line's state objects, kept by name from status.follow's events (4.14).
+ * @returns {{ objects: Map<string, Record<string, unknown>>, unconfirmed: Set<string> | null }}
+ */
+export function statusView() {
+  return { objects: new Map(), unconfirmed: null };
+}
+
+/**
+ * Applies one status.follow event: `state` sets an object by name, `gone` removes one. After
+ * `lost` the stream sends every current value again, then `synced`, without `gone`: a name not
+ * sent again by then is gone, so the names there at `lost` are unconfirmed until sent again,
+ * and those still unconfirmed at `synced` are removed. Returns whether anything changed.
+ * @param {ReturnType<typeof statusView>} view
  * @param {Record<string, unknown>} event
  */
-export function applyStatus(objects, event) {
+export function applyStatus(view, event) {
   if (event["event"] === "state") {
     const status = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
     if (status === undefined || typeof status["seat"] !== "string") return false;
-    objects.set(status["seat"], status);
+    view.objects.set(status["seat"], status);
+    view.unconfirmed?.delete(status["seat"]);
     return true;
   }
   if (event["event"] === "gone" && typeof event["seat"] === "string") {
-    return objects.delete(event["seat"]);
+    view.unconfirmed?.delete(event["seat"]);
+    return view.objects.delete(event["seat"]);
+  }
+  if (event["event"] === "lost") {
+    view.unconfirmed = new Set(view.objects.keys());
+    return false;
+  }
+  if (event["event"] === "synced" && view.unconfirmed !== null) {
+    let changed = false;
+    for (const name of view.unconfirmed) changed = view.objects.delete(name) || changed;
+    view.unconfirmed = null;
+    return changed;
   }
   return false;
 }
@@ -255,4 +277,56 @@ export function markDefaults(value, paths) {
   };
   walk(value, "", "", "", "");
   return lines.join("\n");
+}
+
+/**
+ * When a seat's queue is fetched: `soon()` (a run log event) fetches it once within `delayMs`,
+ * however many come meanwhile; and every `everyMs` regardless.
+ * @param {{ setTimeout(fn: () => void, ms: number): unknown, clearTimeout(h: unknown): void, setInterval(fn: () => void, ms: number): unknown, clearInterval(h: unknown): void }} timers
+ * @param {() => void} load
+ * @param {{ delayMs?: number, everyMs?: number }} [o]
+ */
+export function refresher(timers, load, o = {}) {
+  /** @type {unknown} */
+  let pending = null;
+  const every = timers.setInterval(load, o.everyMs ?? QUEUE_REFRESH_MS);
+  return {
+    soon() {
+      if (pending !== null) return;
+      pending = timers.setTimeout(() => {
+        pending = null;
+        load();
+      }, o.delayMs ?? QUEUE_SOON_MS);
+    },
+    stop() {
+      if (pending !== null) timers.clearTimeout(pending);
+      pending = null;
+      timers.clearInterval(every);
+    },
+  };
+}
+
+/** The delay that gathers a burst of run log events into one fetch of the queue (ms). */
+export const QUEUE_SOON_MS = 300;
+
+/**
+ * Only the latest of overlapping requests counts: `begin(key)` gives a ticket, `current(ticket)`
+ * says whether it is still the latest and its key (line and seat) still the one shown.
+ */
+export function latestOnly() {
+  let n = 0;
+  /** @type {string} */
+  let key = "";
+  return {
+    /** @param {string} k */
+    begin(k) {
+      n++;
+      key = k;
+      return { n, k };
+    },
+    /** @param {{ n: number, k: string }} ticket @param {string} shown */
+    current(ticket, shown) {
+      return ticket.n === n && ticket.k === key && ticket.k === shown;
+    },
+  };
 }
