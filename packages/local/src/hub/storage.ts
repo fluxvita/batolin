@@ -2,7 +2,7 @@
 // for the relay, each with its migrations counted in PRAGMA user_version, opened as the local
 // store is (sqlite.ts: files checked, settings read back, a database newer than this code
 // refused). The core's chain only: a public deployment adds its web chain to control.db, and
-// converts a database of the single chain from before (packages/cloud/src/storage.ts).
+// converts a database of the single chain from before (the public deployment's storage).
 
 import type { DatabaseSync } from "node:sqlite";
 import { StoreError } from "../sqlite.ts";
@@ -130,7 +130,7 @@ export const RELAY_QUEUES = `
 /**
  * The meta key marking a control.db as having two migration chains (decision 0028): written by
  * the core chain's NOTICES step, read and written by the cloud's conversion of a single-chain
- * database (packages/cloud/src/storage.ts). One name, here.
+ * database (the public deployment's storage). One name, here.
  */
 export const CHAINS_MARK = "chains";
 
