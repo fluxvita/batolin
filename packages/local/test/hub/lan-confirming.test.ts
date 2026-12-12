@@ -457,3 +457,27 @@ describe("a device's revocation takes its confirm key in the same transaction (5
     assert.equal(currentConfirmKey(db, "dev-1"), null, "with its key");
   });
 });
+
+describe("kinds a LAN hub does not take (5.11)", () => {
+  // Fails if a LAN hub takes a join key or an invitation proposal: confirmed, it would make a
+  // secret nobody gets or nobody can redeem. The public deployment's are tested in proposals.
+  it("join_key.issue, invite.create, invite.revoke, invite.accept: not_allowed at submission", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    for (const kind of ["join_key.issue", "invite.create", "invite.revoke", "invite.accept"]) {
+      const iat = Math.floor(Date.now() / 1000);
+      const proposal = await r.members.admin.device.submission({
+        kind,
+        params: {},
+        aud: `lan:${NETWORK}`,
+        iat,
+        exp: iat + 60,
+        jti: randomBytes(16).toString("base64url"),
+      });
+      const reply = await ch.ask("proposal.submit", { proposal });
+      assert.equal(code(reply), "not_allowed", kind);
+      assert.match((reply["error"] as { message: string }).message, /LAN hub/, kind);
+    }
+    assert.deepEqual(result(await ch.ask("proposal.list")), [], "none recorded");
+  });
+});
