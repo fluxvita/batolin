@@ -645,7 +645,7 @@ flowchart LR
 | 注销一个登记来的席位（操作者；席位在自己的会话里执行时只能注销自己，4.14「注销」） | `batolin seat unregister <席位>` |
 | 检查本机进程、适配器、宿主的前提是否齐备 | `batolin doctor` |
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
-| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
@@ -1968,7 +1968,7 @@ sequenceDiagram
 **设备加入：带承诺的核对码**
 
 - `batolin device join --lan <地址>[:<端口>]`：设备生成或沿用自己的密钥（5.10），连上中枢，拿到中枢的证书，然后和中枢做一次带承诺的短串核对（同 ZRTP、蓝牙数字比对的做法）：
-  0. 设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用；解不开就停下，什么都不发。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
+  0. 由本人在自己的终端里执行（4.13：只有操作者能用；会话里的 Agent 可以告诉他怎么做，不能替他执行）。设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用；解不开就停下，什么都不发。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
   1. 设备生成 32 字节随机数 `n_d`，先只发它的哈希 `SHA-256(n_d)`；
   2. 中枢生成 32 字节随机数 `n_h`，发给设备；
   3. 设备再发 `n_d`，中枢核对它的哈希。
@@ -1990,7 +1990,15 @@ sequenceDiagram
 - 过程：
   1. 两边都确认的那一刻，旧中枢进入「移交中」并冻结：一切会改状态的操作回 `hub_moving`，还在 `pending` 的提案作废（`cancelled`，`reason` 为 `hub_moved`），细节见下面「移交时交出状态」。
   2. 旧中枢把完整的状态（账号、设备、确认密钥的公钥、line、规则、名字、订阅、通知、中继队列）经两边已经钉住的连接交给新中枢。
-  3. 旧中枢给每一台设备推一条 `hub.moved`：内容是 `{v, network_id, epoch, address, fingerprint, certificate, at, exp}`（`at`、`exp` 是 Unix 秒的整数，同签名提案内容里的时间） 按 RFC 8785（JCS）规范化后的字节（`certificate` 是新中枢证书 DER 的 base64url，`fingerprint` 必须是它的 SHA-256），`epoch` 是旧纪元号加一，`exp` 是 `at` 加 7 天（初值）；签名用旧证书的私钥，前像是域串 `"batolin-hub-moved-v1"`（UTF-8）、一个 `0x00`、内容的 JCS 字节，依次拼接；对前像做 ES256 签名（签名运算内部哈希一次，不另外先哈希），签名是 64 字节的 `r‖s`。设备核对签名（用它钉住的公钥）、内容是 JCS 那一种写法、`network_id` 是自己的、`epoch` 比自己记下的大、没过期、`at` 不晚于本机时间加 10 分钟、`exp` 不晚于 `at` 加 30 天（两者都是初值）、地址是别的设备连得到的（下面 4.14 `hub.transfer` 对 `address` 的同一条），然后把新证书和指纹写进 `cloud.json`、记下新的纪元号，改连新地址（用新证书钉住），照 5.10「重连之后的顺序」接上。
+  3. 旧中枢给每一台设备推一条 `hub.moved`：内容是 `{v, network_id, epoch, address, fingerprint, certificate, at, exp}`（`at`、`exp` 是 Unix 秒的整数，同签名提案内容里的时间）按 RFC 8785（JCS）规范化后的字节（`certificate` 是新中枢证书 DER 的 base64url，`fingerprint` 必须是它的 SHA-256），`epoch` 是旧纪元号加一，`exp` 是 `at` 加 7 天（初值）；签名用旧证书的私钥，前像是域串 `"batolin-hub-moved-v1"`（UTF-8）、一个 `0x00`、内容的 JCS 字节，依次拼接；对前像做 ES256 签名（签名运算内部哈希一次，不另外先哈希），签名是 64 字节的 `r‖s`。设备逐项核对，任何一项不对就不认这条 `hub.moved`：
+     - 签名对得上它钉住的公钥；
+     - 内容是 JCS 那一种写法（解析后重新规范化，逐字节相等）；
+     - `network_id` 是自己的，`epoch` 比自己记下的大；
+     - 没过期，`at` 不晚于本机时间加 10 分钟，`exp` 不晚于 `at` 加 30 天（两个时长都是初值）；
+     - `fingerprint` 是 `certificate` 的 SHA-256；
+     - 地址是别的设备连得到的，同下面「控制通道里多出来的操作」里 `hub.transfer` 对 `address` 的那一条。
+
+     都对了，设备把新证书和指纹写进 `cloud.json`、记下新的纪元号，改连新地址（用新证书钉住），照 5.10「重连之后的顺序」接上。
   4. 旧中枢之后只对来连它的设备推同一条 `hub.moved`，直到 `exp`，然后删掉自己的证书私钥和全部状态（护栏：旧中枢的主人不删，它就还在）。线上的顺序：已移交的旧中枢照常完成 TLS 握手、照常续期（设备拿得到令牌，才连得上 WebSocket）；WebSocket 升级之后、处理 `hello` 之前，先推 `hub.moved` 事件（5.10「控制通道」），再以 `hub_moving` 结束连接（5.10「连接」的关闭顺序），不处理任何请求。
 - 换过钉的设备拒绝 `epoch` 比自己记下的小的中枢：对它们，旧中枢之后即使还在，也冒充不了新中枢。还没换钉的设备仍认旧证书：持旧私钥的人（`exp` 之后没删私钥的旧中枢主人、偷到备份又知道备份口令的人）能冒充中枢，或者签一条纪元号很大的 `hub.moved`，让设备之后拒绝正当的新中枢。被这样锁住的设备，照下面「过了 `exp` 才回来的设备」重新加入：重新加入经人比对核对码换钉，纪元号以新中枢的为准，不和记下的比。
 - 地址变了：设备连不上钉住的地址时，在 mDNS 里找 `network_id` 相同的中枢，试它广播的地址。对方出示的证书就是钉住的那张（例如中枢机器换了 IP），只更新地址；证书不同时，只有对方出示一条用钉住的公钥签名、`network_id` 相同、纪元号更高、没过期的 `hub.moved`，而且它出示的证书就是 `hub.moved` 里的那张，设备才换钉，否则断开，不交出任何东西。恢复出来的中枢、移交后的新中枢都在连上来的设备面前出示自己的那条 `hub.moved`。
