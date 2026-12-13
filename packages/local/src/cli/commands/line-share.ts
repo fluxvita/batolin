@@ -5,20 +5,15 @@ import { join } from "node:path";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
-import { readOwnFile } from "../../files.ts";
+import { UnsafeFileError } from "../../files.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LINES_DIR } from "../../local/line-files.ts";
-import { cloudLines, linesBecome, proposeAndWait, timeoutOf } from "../cloud-lines.ts";
+import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../../rules-text.ts";
+import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
+import { operator } from "./account.ts";
 import { formatProblems } from "./rules.ts";
-
-/** The longest first rules the control plane takes (5.10 "交给控制面的规则", initial value). */
-export const RULES_TEXT_MAX_BYTES = 256 * 1024;
-
-/** How long this device's taking part is waited for after the confirmation (lines.changed). */
-const JOINED_TRIES = 80;
-const JOINED_EVERY_MS = 250;
 
 /**
  * The rules file of `line` as the control plane will check it (5.10 "交给控制面的规则"), as far as
@@ -69,8 +64,10 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
     async run(ctx, { values, positionals }) {
       if (positionals.length !== 1) throw new UsageError("takes one line");
       const line = positionals[0] as string;
+      if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
       timeoutOf(values);
-      const client = await ctx.connect();
+      // Operators only: refused in a session from its environment first (4.13).
+      const client = await operator(ctx, "batolin line share");
       if ((await cloudLines(ctx, client)).lines.includes(line)) {
         throw new RequestError({
           code: "bad_request",
@@ -80,7 +77,23 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       // The rules file as it is (4.2: opened as the owner's file only); rules.read is the web
       // page's (0.1.1). Not a line of this device's own without one.
       const path = join(prepareHome(resolveHome(ctx.env)).path, LINES_DIR, line, "rules.json");
-      const text = isName(line) ? readOwnFile(path) : null;
+      let text: string | null;
+      try {
+        // Its size looked at before it is read (5.10: at most 256 KiB).
+        text = readRulesFile(path);
+      } catch (err) {
+        if (err instanceof RulesTooLarge) {
+          throw new RequestError({
+            code: "bad_request",
+            message: `the rules file of ${line} is longer than ${RULES_TEXT_MAX_BYTES / 1024} KiB`,
+          });
+        }
+        // A symbolic link, another's file, not a regular file (4.2): refused, nothing submitted.
+        if (err instanceof UnsafeFileError) {
+          throw new RequestError({ code: "bad_request", message: err.message });
+        }
+        throw err;
+      }
       if (text === null) {
         throw new RequestError({
           code: "bad_request",
@@ -112,9 +125,10 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
         },
         deps,
       );
-      // Taking part in it now (line.create's joining), once the hub's lines.changed has come;
-      // the local process then makes the rules file the draft, based on these rules (5.0).
-      const joined = await linesBecome(ctx, client, (l) => l.includes(line), deps);
+      // Taking part in it now (line.create's joining), once the hub's lines.changed has come and
+      // its rules are pulled: the local process has then made the rules file the draft, based on
+      // these rules (5.0), so a change can be pushed at once.
+      const joined = await pulledHere(ctx, client, line, deps);
       ctx.emit({ state: "confirmed", proposal_id: id, joined }, () =>
         joined
           ? `${line} is on the cloud, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`

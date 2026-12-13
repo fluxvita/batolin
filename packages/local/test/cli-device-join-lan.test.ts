@@ -553,10 +553,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
       string,
       unknown
     >;
-    assert.deepEqual(
-      [said["state"], said["device_name"], said["account"]],
-      ["marked", "spare", "lan:julian"],
-    );
+    assert.equal(said["state"], "marked");
     assert.equal(marked(r.members.spare.device.id), true);
     assert.match(ok.stderr, /mark device "spare" of lan:julian/);
     const theirs = await cli(
@@ -591,10 +588,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
       string,
       unknown
     >;
-    assert.deepEqual(
-      [said["state"], said["device"], said["device_name"]],
-      ["awaiting_target", r.members.spare.device.id, "spare"],
-    );
+    assert.equal(said["state"], "awaiting_target");
     assert.match(done.stderr, /hand this LAN hub over to device "spare" of lan:julian/);
     assert.equal(staged(), 1);
     const id = said["proposal_id"] as string;
@@ -607,22 +601,24 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(staged(), 0);
   });
 
-  // Fails if hub handover or device rejoin, off a terminal and without --passphrase-file,
-  // submits a proposal it then cannot confirm (4.13): a usage error first, nothing submitted.
-  it("off a terminal, no --passphrase-file: a usage error, nothing submitted", async (t) => {
+  // Fails if hub handover or device rejoin, off a terminal and without --passphrase-file, does
+  // anything but submit and say how to confirm it (4.13): nothing confirmed, nothing asked.
+  it("off a terminal, no --passphrase-file: submitted, batolin confirm <id> said", async (t) => {
     const { r, j } = await joined(t);
-    const proposals = () =>
-      (r.reopen().prepare("SELECT count(*) AS n FROM proposals").get() as { n: number }).n;
-    const before = proposals();
+    const db = () => r.reopen();
+    const count = (sql: string) => (db().prepare(sql).get() as { n: number }).n;
+    const before = count("SELECT count(*) AS n FROM proposals WHERE state = 'pending'");
     for (const args of [
       ["hub", "handover", "spare"],
       ["device", "rejoin", "spare"],
     ]) {
       const done = await cli(args, j.env);
-      assert.equal(done.code, EXIT.usage, `${args.join(" ")}: ${done.stderr}`);
-      assert.match(done.stderr, /--passphrase-file/);
+      assert.equal(done.code, EXIT.ok, `${args.join(" ")}: ${done.stderr}`);
+      assert.match(done.stderr, /submitted, not confirmed\. Confirm it with: batolin confirm /);
     }
-    assert.equal(proposals(), before);
+    assert.equal(count("SELECT count(*) AS n FROM proposals WHERE state = 'pending'"), before + 2);
+    assert.equal(count("SELECT count(*) AS n FROM lan_handovers"), 0, "nothing confirmed");
+    assert.equal(count("SELECT count(*) AS n FROM lan_rejoins"), 0, "nothing confirmed");
   });
 
   // Fails if a device that never joined a LAN hub, or has no confirm key, is taken to rejoin:

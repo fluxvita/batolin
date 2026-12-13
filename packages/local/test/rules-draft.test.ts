@@ -16,8 +16,9 @@ import { prepareHome } from "../src/home.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import type { ProposalChannel } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
-import { RULES_TEXT_MAX_BYTES, rulesDraftHandlers } from "../src/local/rules-draft.ts";
+import { rulesDraftHandlers } from "../src/local/rules-draft.ts";
 import { Store } from "../src/local/store/store.ts";
+import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 

@@ -13,6 +13,8 @@ export const CONTROL_ERROR_CODES = [
   "snapshot_changed",
   "line_taken",
   "rules_changed",
+  // 5.10 device.lines: the device's lines changed since the proposal was made (a reason).
+  "lines_changed",
   "invite_invalid",
   "token_expired",
   "revoked",

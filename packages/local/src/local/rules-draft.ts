@@ -15,8 +15,9 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { ConnectionLost } from "../cloud/connection.ts";
 import { PullRefused } from "../cloud/sync.ts";
-import { checkOwnDir, openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
+import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../rules-text.ts";
 import {
   joined,
   linked,
@@ -29,7 +30,6 @@ import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CachedLine } from "./store/cloud-lines.ts";
 
 /** The longest rules text submitted (4.14, 5.10: 256 KiB, initial value). */
-export const RULES_TEXT_MAX_BYTES = 256 * 1024;
 
 export interface RulesDraftOptions {
   /** The checked data directory (cloud.json, the device key, lines/). */
@@ -70,26 +70,20 @@ function lineOf(ctx: RequestContext, o: RulesDraftOptions): string {
  * text may be (told by its size before it is read).
  */
 function readDraft(path: string, where: string): string {
-  let fd: number;
+  let text: string | null;
   try {
-    fd = openOwnFile(path, constants.O_RDONLY);
+    text = readRulesFile(path);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new ProtocolError("bad_request", `there is no ${where}`);
-    }
-    throw err;
-  }
-  try {
-    if (fstatSync(fd).size > RULES_TEXT_MAX_BYTES) {
+    if (err instanceof RulesTooLarge) {
       throw new ProtocolError(
         "bad_request",
         `${where} is over ${RULES_TEXT_MAX_BYTES} bytes, the most a rules text may be`,
       );
     }
-    return readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
+    throw err;
   }
+  if (text === null) throw new ProtocolError("bad_request", `there is no ${where}`);
+  return text;
 }
 
 /** The line's directory `lines/<line>/`, made if missing (the data directory itself is checked). */

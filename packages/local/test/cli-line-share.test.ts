@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { pulledHere } from "../src/cli/cloud-lines.ts";
+import type { CommandContext } from "../src/cli/command.ts";
 import { UsageError } from "../src/cli/command.ts";
-import { checkShared, RULES_TEXT_MAX_BYTES } from "../src/cli/commands/line-share.ts";
-import type { RequestError } from "../src/client.ts";
+import {
+  deviceLines,
+  deviceLinesAdd,
+  deviceLinesChangeCommand,
+  deviceLinesRemove,
+} from "../src/cli/commands/device-lines.ts";
+import { checkShared, lineShare, lineShareCommand } from "../src/cli/commands/line-share.ts";
+import type { Client, RequestError } from "../src/client.ts";
+import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
+import { Sandbox } from "./helpers.ts";
 
 // `batolin line share`'s checks before anything is submitted (4.13; 5.10 "交给控制面的规则", as
 // far as this device can tell): the rules file valid by 4.15 alone, at most 256 KiB, the line a
@@ -53,5 +66,182 @@ describe("line share's checks (5.10)", () => {
     assert.throws(() => checkShared("team", long), /longer than 256 KiB/);
     assert.throws(() => checkShared("default", '{"version": 1}'), code("bad_request"));
     assert.throws(() => checkShared("no such", '{"version": 1}'), UsageError);
+  });
+});
+
+/** A command run against a stand-in local process: an operator's, joined, taking part in none. */
+function runner(t: TestContext, env: NodeJS.ProcessEnv = {}) {
+  const sb = new Sandbox(t);
+  let connected = 0;
+  const client = {
+    caller: { kind: "operator" },
+    request: async (op: string) => {
+      if (op === "local.status") return { cloud: { device_id: K1, lines: [] } };
+      throw new Error(`not expected: ${op}`);
+    },
+  } as unknown as Client;
+  const ctx = {
+    env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...env },
+    stdin: Readable.from([]),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    signal: new AbortController().signal,
+    json: true,
+    inHostSession: async () => false,
+    connect: async () => {
+      connected++;
+      return client;
+    },
+    emit: () => {},
+    readStdin: async () => "",
+  } as unknown as CommandContext;
+  const rulesFile = (line: string) => {
+    mkdirSync(join(sb.home, "lines", line), { recursive: true, mode: 0o700 });
+    return join(sb.home, "lines", line, "rules.json");
+  };
+  return { sb, ctx, rulesFile, connected: () => connected };
+}
+
+describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
+  // Fails if any of them goes further than the session's own environment in a session (it would
+  // start or reach the local process for it).
+  it("in a session: not_allowed, the local process not reached", async (t) => {
+    const r = runner(t, { CLAUDE_CODE_SESSION_ID: "s" });
+    for (const [command, positionals] of [
+      [lineShare, ["team"]],
+      [deviceLines, []],
+      [deviceLinesAdd, ["team"]],
+      [deviceLinesRemove, ["team"]],
+    ] as const) {
+      await assert.rejects(
+        command.run(r.ctx, { values: {} as never, positionals: [...positionals] }),
+        code("not_allowed"),
+        command.name,
+      );
+    }
+    assert.equal(r.connected(), 0);
+  });
+
+  // Fails if a name that is no line name gets past the arguments, or a rules file that is a
+  // symbolic link, or over 256 KiB, is anything but bad_request (nothing submitted).
+  it("not a name: usage; a symbolic link, too long: bad_request", async (t) => {
+    const r = runner(t);
+    const share = (line: string) =>
+      lineShare.run(r.ctx, { values: {} as never, positionals: [line] });
+    await assert.rejects(share("../team"), UsageError);
+    assert.equal(r.connected(), 0);
+    const target = join(r.sb.home, "elsewhere.json");
+    writeFileSync(target, '{"version": 1}', { mode: 0o600 });
+    symlinkSync(target, r.rulesFile("linked"));
+    await assert.rejects(
+      share("linked"),
+      (e: RequestError) => e.code === "bad_request" && /symbolic link/.test(e.message),
+    );
+    writeFileSync(r.rulesFile("big"), " ".repeat(RULES_TEXT_MAX_BYTES + 1), { mode: 0o600 });
+    await assert.rejects(
+      share("big"),
+      (e: RequestError) => e.code === "bad_request" && /longer than 256 KiB/.test(e.message),
+    );
+  });
+});
+
+/**
+ * A stand-in local process where team shows in cloud.lines at once, its rules pending in
+ * line.list for `pendingFor` more asks; cloud.propose on a public deployment, confirmed.
+ */
+function pulling(
+  t: TestContext,
+  pendingFor: number,
+  o: { lines?: string[]; decided?: Record<string, unknown> } = {},
+) {
+  const r = runner(t);
+  const asked: string[] = [];
+  const proposed: Record<string, unknown>[] = [];
+  let joined = false;
+  let left = pendingFor;
+  const client = {
+    caller: { kind: "operator" },
+    request: async (op: string, params?: unknown) => {
+      asked.push(op);
+      if (op === "local.status") {
+        return {
+          cloud: { device_id: K1, lines: [...(o.lines ?? []), ...(joined ? ["team"] : [])] },
+        };
+      }
+      if (op === "cloud.propose") {
+        proposed.push(params as Record<string, unknown>);
+        return { proposal_id: "P".repeat(22), confirm_url: "https://c.example/confirm/p" };
+      }
+      if (op === "cloud.proposal") {
+        if (o.decided !== undefined) return o.decided;
+        joined = true;
+        return { state: "confirmed" };
+      }
+      if (op === "line.list") {
+        const pending = left-- > 0;
+        return [{ line: "team", rules: { state: pending ? "pending" : "ok", since: null } }];
+      }
+      throw new Error(`not expected: ${op}`);
+    },
+  } as unknown as Client;
+  (r.ctx as { connect: () => Promise<Client> }).connect = async () => client;
+  return { ...r, client, asked, proposed, join: () => (joined = true) };
+}
+
+describe("waiting for a line's rules to be pulled here (5.0)", () => {
+  // Fails if it returns once the line shows in cloud.lines, its rules still pending (the draft's
+  // base not recorded yet), or says it came to pass when it never did.
+  it("until its rules are no longer pending", async (t) => {
+    const p = pulling(t, 3);
+    p.join();
+    const deps = { sleep: async () => {} };
+    assert.equal(await pulledHere(p.ctx, p.client, "team", deps), true);
+    assert.equal(p.asked.filter((o) => o === "line.list").length, 4);
+    const never = pulling(t, 0);
+    assert.equal(await pulledHere(never.ctx, never.client, "team", deps), false);
+  });
+
+  // Fails if line share returns before the line's rules are pulled here (the draft's base not
+  // recorded yet, so a push right after would ask for a pull).
+  it("line share waits for it", async (t) => {
+    const p = pulling(t, 2);
+    writeFileSync(p.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+    const share = lineShareCommand({ sleep: async () => {} });
+    await share.run(p.ctx, { values: {} as never, positionals: ["team"] });
+    assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+
+  // Fails if device lines add returns before the line's rules are pulled here.
+  it("device lines add waits for it", async (t) => {
+    const p = pulling(t, 2);
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    await add.run(p.ctx, { values: {} as never, positionals: ["team"] });
+    assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+});
+
+describe("device lines add and remove: base (0029)", () => {
+  // Fails if the whole list is sent without the lines it was made against (cloud.lines as they
+  // are), or a proposal failed for lines_changed is not said as one to run again.
+  it("base is cloud.lines; lines_changed: run it again", async (t) => {
+    const p = pulling(t, 0, { lines: ["alpha"] });
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    await add.run(p.ctx, { values: {} as never, positionals: ["team"] });
+    assert.deepEqual(p.proposed[0], {
+      kind: "device.lines",
+      params: { device: K1, lines: ["alpha", "team"], base: ["alpha"] },
+    });
+    const changed = pulling(t, 0, {
+      lines: ["alpha"],
+      decided: { state: "failed", reason: "lines_changed" },
+    });
+    const remove = deviceLinesChangeCommand("remove", { sleep: async () => {} });
+    await assert.rejects(
+      remove.run(changed.ctx, { values: {} as never, positionals: ["alpha"] }),
+      (e: RequestError) =>
+        e.details["reason"] === "lines_changed" &&
+        /run batolin device lines remove alpha again/.test(e.message),
+    );
+    assert.deepEqual(changed.proposed[0]?.["params"], { device: K1, lines: [], base: ["alpha"] });
   });
 });
