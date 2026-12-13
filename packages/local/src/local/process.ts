@@ -220,6 +220,10 @@ export class LocalProcess {
       // A live instance whose holder is no longer the control plane's ends (4.14 as of !234):
       // looked at whenever the cache of a line changes (a pull landing, a line joined).
       store.cloudLines.onLineChanged((line) => this.endStaleHolders(line, cloudNames));
+      // 4.2, 5.0: a session claimed by its name, or renamed, registers the name first; a line
+      // changed clears what was refused on it.
+      this.adapters?.useCloudNames(cloudNames);
+      store.cloudLines.onLineChanged((line) => this.adapters?.lineChanged(line));
       // 6.2: whose the names on a line on the cloud are, for every decision on its rules. This
       // device's own names (held, or declared and not in the cache yet) are its user's.
       const policy = extra.policy ?? DEFAULT_POLICY;
