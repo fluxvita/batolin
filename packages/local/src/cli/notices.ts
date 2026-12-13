@@ -1,7 +1,9 @@
 // The cloud's notices on the command line (4.14 `cloud_notices`, 5.10): what happened to the
 // person's account, shown prominently on standard error the next time the command line runs as
-// an operator. A guardrail: a session on this device can suppress it.
+// an operator. A guardrail: a session on this device can suppress it. Said as the deployment is:
+// a LAN hub has no pages, passkeys or device code flow.
 
+import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
 
 /** What each notice says. */
@@ -25,6 +27,11 @@ const HOW: Record<string, string> = {
   join_key: " (with a join key)",
 };
 
+/** How a device was added on a LAN hub: approved on a device of the account (device approve). */
+const LAN_HOW: Record<string, string> = {
+  device_code: " (approved with a check code on one of your devices)",
+};
+
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
 function plain(value: unknown): string {
@@ -39,17 +46,21 @@ function when(at: unknown): string {
 }
 
 /** The notices as the lines written to standard error. */
-export function noticesText(notices: readonly Record<string, unknown>[]): string {
+export function noticesText(
+  notices: readonly Record<string, unknown>[],
+  upstream: Upstream = "the cloud",
+): string {
+  const lan = upstream === "the hub";
   const lines = notices.map((n) => {
     const action = plain(n["action"]);
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
       says === undefined
-        ? `cloud notice ${action}`
+        ? `notice ${action}`
         : says(
             plain(n["device"]),
-            HOW[plain(n["reason"])] ?? "",
+            (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
             // The device it was confirmed on (a LAN hub's notices' by), when there was one.
             typeof n["reason"] === "string" && n["reason"] !== ""
               ? ` (confirmed on your device “${plain(n["reason"])}”)`
@@ -58,9 +69,11 @@ export function noticesText(notices: readonly Record<string, unknown>[]): string
     return `batolin: !! ${at}: ${what}`;
   });
   return [
-    "batolin: !! notices from the cloud about your account:",
+    `batolin: !! notices from ${upstream} about your account:`,
     ...lines,
-    "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
+    lan
+      ? "batolin: !! if this was not you, tell the hub's administrator: someone else may have a device or a confirm key on your account"
+      : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
     "",
   ].join("\n");
 }

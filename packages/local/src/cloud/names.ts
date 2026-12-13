@@ -18,10 +18,13 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 import { ConnectionLost } from "./connection.ts";
+import type { Upstream } from "./deployment.ts";
 
 export type NameKind = "seat" | "source";
 
 export interface CloudNamesOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   lines: CloudLines;
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null;
@@ -59,6 +62,11 @@ export class CloudNames {
   /** Shared by everything that registers or unregisters a name on this device. */
   readonly locks = new NameLocks();
   private readonly o: CloudNamesOptions;
+
+  /** What this device is joined to, as a person is told. */
+  private up(): Upstream {
+    return this.o.upstream?.() ?? "the cloud";
+  }
   /**
    * Names registered (answered) not yet pulled, by device and line, each with the last pull
    * begun when answered (CloudLines.lastPullBegun): another device (cloud.json naming another)
@@ -140,7 +148,7 @@ export class CloudNames {
       ) {
         throw new ProtocolError(
           "offline",
-          `registering ${name} on line ${line} needs the cloud: ${err.message}`,
+          `registering ${name} on line ${line} needs ${this.up()}: ${err.message}`,
           err instanceof ProtocolError ? err.extra : {},
         );
       }
@@ -150,7 +158,7 @@ export class CloudNames {
       const result = (reply["result"] ?? {}) as Record<string, unknown>;
       const holder = result["holder"];
       if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder < 1) {
-        throw new ProtocolError("internal", "the cloud's answer to name.register has no holder");
+        throw new ProtocolError("internal", `${this.up()}'s answer to name.register has no holder`);
       }
       this.note(this.answered, line, `${kind}:${name}`);
       this.holders.set(`${this.o.deviceId()}\0${line}\0${kind}:${name}`, holder);
@@ -174,7 +182,7 @@ export class CloudNames {
     }
     if (code === "not_allowed") throw new ProtocolError("not_allowed", message);
     // 4.14 has no code for the cloud's own (not_joined, …): internal, with the cloud's code.
-    throw new ProtocolError("internal", `the cloud refused name.register: ${code}: ${message}`, {
+    throw new ProtocolError("internal", `${this.up()} refused name.register: ${code}: ${message}`, {
       cloud_code: code,
     });
   }
@@ -195,7 +203,7 @@ export class CloudNames {
       ) {
         throw new ProtocolError(
           "offline",
-          `unregistering ${name} on line ${line} needs the cloud: ${err.message}`,
+          `unregistering ${name} on line ${line} needs ${this.up()}: ${err.message}`,
           err instanceof ProtocolError ? err.extra : {},
         );
       }
@@ -209,9 +217,13 @@ export class CloudNames {
       return;
     }
     const message = typeof error["message"] === "string" ? error["message"] : code;
-    throw new ProtocolError("internal", `the cloud refused name.unregister: ${code}: ${message}`, {
-      cloud_code: code,
-    });
+    throw new ProtocolError(
+      "internal",
+      `${this.up()} refused name.unregister: ${code}: ${message}`,
+      {
+        cloud_code: code,
+      },
+    );
   }
 
   /** Whether `key` stands in `overlay` for this device's `line`: no pull begun since landed. */

@@ -46,6 +46,8 @@ export interface Reset {
   old: OldDevice;
   /** The cloud the old device was registered with, or null. */
   origin: string | null;
+  /** Its cloud.json's mode (cloud, lan), or null when it had none. */
+  mode: "cloud" | "lan" | null;
 }
 
 /**
@@ -65,9 +67,11 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
   }
   let old: OldDevice = "not_joined";
   let origin: string | null = null;
+  let mode: Reset["mode"] = null;
   if (cloud.kind === "present") {
     const file = cloud.file;
     origin = file.origin;
+    mode = file.mode ?? "cloud";
     // Revoked: no proposal can be made with its key any more; this is the way out (5.10). Only
     // when it is this device as it stands: this cloud, the id cloud.json names, the key here.
     const current = readDeviceKey(o.home);
@@ -88,5 +92,6 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
     previous: before.kind === "present" ? before.key.thumbprint : null,
     old,
     origin,
+    mode,
   };
 }

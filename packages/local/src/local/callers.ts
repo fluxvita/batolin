@@ -6,6 +6,7 @@ import {
   RESERVED_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { Upstream } from "../cloud/deployment.ts";
 import { type CloudNames, NameLocks } from "../cloud/names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
@@ -97,6 +98,8 @@ interface Identity {
 const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   identities: Identities | null;
   /**
    * The current line (4.13 "当前 line"): an operator's hello without `line` goes to it; never an
@@ -386,7 +389,7 @@ export class Callers {
     if (this.o.identities?.holderOf(line, name) === null) {
       throw new ProtocolError(
         "not_registered",
-        `${name} is not registered on line ${line}, which is on the cloud; it has no instance`,
+        `${name} is not registered on line ${line}, which is on ${this.o.upstream?.() ?? "the cloud"}; it has no instance`,
       );
     }
   }
@@ -1055,7 +1058,7 @@ export class Callers {
     if (this.o.cloudNames?.isJoined(caller.line)) {
       throw new ProtocolError(
         "not_allowed",
-        `line ${caller.line} is on the cloud, whose rules list no sources yet`,
+        `line ${caller.line} is on ${this.o.upstream?.() ?? "the cloud"}, whose rules list no sources yet`,
       );
     }
     if (!this.o.policy.sourceListed(caller.line, name)) {

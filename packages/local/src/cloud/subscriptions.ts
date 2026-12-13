@@ -26,8 +26,11 @@ import type {
 } from "../local/store/cloud-lines.ts";
 import type { Store } from "../local/store/store.ts";
 import { ConnectionLost } from "./connection.ts";
+import type { Upstream } from "./deployment.ts";
 
 export interface CloudSubsOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   lines: CloudLines;
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null;
@@ -90,7 +93,7 @@ export class CloudSubs {
       this.note(line, change, reply.static);
       return reply.static ? "static" : "done";
     }
-    throw refusal(change, reply.code, reply.message);
+    throw refusal(change, reply.code, reply.message, this.o.upstream?.());
   }
 
   /**
@@ -258,15 +261,20 @@ function apply(table: CachedSubscription[], c: SubChange, isStatic = false): Cac
  * and bad_request as they are; not_owner (the seat is not this device's on the cloud) as
  * not_allowed; anything else internal, with the cloud's code.
  */
-function refusal(c: SubChange, code: string, message: string): ProtocolError {
+function refusal(
+  c: SubChange,
+  code: string,
+  message: string,
+  upstream: Upstream = "the cloud",
+): ProtocolError {
   if (code === "not_allowed" || code === "bad_request") return new ProtocolError(code, message);
   if (code === "not_owner") {
     return new ProtocolError(
       "not_allowed",
-      `seat ${c.seat} is not this device's on the cloud: ${message}`,
+      `seat ${c.seat} is not this device's on ${upstream}: ${message}`,
     );
   }
-  return new ProtocolError("internal", `the cloud refused sub.${c.action}: ${code}: ${message}`, {
+  return new ProtocolError("internal", `${upstream} refused sub.${c.action}: ${code}: ${message}`, {
     cloud_code: code,
   });
 }

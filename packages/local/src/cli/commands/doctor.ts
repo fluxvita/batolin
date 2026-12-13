@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -72,6 +73,8 @@ interface CloudStatus {
   device_id: string | null;
   problem?: string | null;
   skew_ms?: number | null;
+  /** cloud.json's mode (cloud, lan); absent from an older local process. */
+  mode?: string | null;
   /** Remote seats whose $sys.seat is not followed for the cap (5.10, !237). */
   remote_follow_dropped?: { line: string; seat: string }[];
 }
@@ -203,7 +206,8 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
   const out: Finding[] = [];
   const host = "cloud";
-  const at = c.origin ?? "the cloud";
+  const upstream = upstreamOf(c.mode);
+  const at = c.origin ?? upstream;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
     out.push({
@@ -249,7 +253,7 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       level: Math.abs(skew) > 60_000 ? "error" : "warning",
       code: "clock_skew",
       host,
-      message: `this machine's clock is ${s} s ${skew > 0 ? "behind" : "ahead of"} ${at}'s (the cloud takes proofs within 60 s)`,
+      message: `this machine's clock is ${s} s ${skew > 0 ? "behind" : "ahead of"} ${at}'s (${upstream} takes proofs within 60 s)`,
     });
   }
   return out;
@@ -281,7 +285,10 @@ interface SeatObject {
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
  * reported (`take` empty); a seat failed because the host was not trusted in its directory.
  */
-export function seatChecks(objects: readonly SeatObject[]): Finding[] {
+export function seatChecks(
+  objects: readonly SeatObject[],
+  upstream: Upstream = "the cloud",
+): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
@@ -301,7 +308,7 @@ export function seatChecks(objects: readonly SeatObject[]): Finding[] {
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or the cloud do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {
@@ -520,7 +527,7 @@ export async function doctorReport(
   for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
     const there = await ctx.connect({ line });
     const objects = (await there.request("status.get")) as SeatObject[];
-    checks.push(...seatChecks(objects));
+    checks.push(...seatChecks(objects, upstreamOf(cloud?.mode)));
     if (cloud === undefined || cloud.state === "none") continue;
     for (const o of objects) {
       const l = o.launcher;
@@ -529,7 +536,7 @@ export async function doctorReport(
         level: "warning",
         code: "not_registered",
         host: line,
-        message: `seat ${o.seat} on line ${line} is declared but not registered on the cloud: ${shown(l.last_error)}`,
+        message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
       });
     }
   }
@@ -623,7 +630,7 @@ export async function doctorReport(
       `command line: version ${VERSION}`,
       // Unusable, it is among the findings below, as an error.
       ...(device.kind === "unusable" ? [] : [deviceKeyText(device)]),
-      `cloud: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
+      `${cloud?.mode === "lan" ? "hub" : "cloud"}: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
       `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
       ...formatProblems(rules)
         .split("\n")

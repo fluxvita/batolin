@@ -405,7 +405,7 @@ export class DeviceServer {
     for (const u of this.unsubscribers.splice(0)) u();
     if (this.noticeTimer !== null) this.timers.clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
-    for (const c of [...this.all]) this.end(c, code, "the cloud is stopping");
+    for (const c of [...this.all]) this.end(c, code, "the server is stopping");
     this.grace.stop();
   }
 

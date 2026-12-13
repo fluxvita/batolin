@@ -105,7 +105,7 @@ export async function verifyProof(
     !Number.isInteger(iat) ||
     Math.abs(iat - Math.floor(now / 1000)) > DPOP_SKEW_S
   ) {
-    return { ok: false, reason: "iat is too far from the cloud's clock" };
+    return { ok: false, reason: "iat is too far from the server's clock" };
   }
   const jti = payload["jti"];
   if (typeof jti !== "string" || jti.length < 16 || jti.length > 256) {
