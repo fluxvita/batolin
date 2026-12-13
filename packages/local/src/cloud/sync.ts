@@ -90,6 +90,11 @@ export interface SyncOptions {
    */
   ready?: (port: SyncPort) => Promise<boolean>;
   timers?: SyncTimers;
+  /**
+   * The text of this device's rules file for `line` (lines/<line>/rules.json), or null: the
+   * draft's base is recorded when it is the same as the rules pulled (5.0, rules-draft.ts).
+   */
+  draftText?: (line: string) => string | null;
 }
 
 /**
@@ -590,6 +595,7 @@ export class CloudSync {
         names,
         subscriptions,
         ...parties,
+        draftText: this.o.draftText?.(line) ?? null,
       },
       began,
     );

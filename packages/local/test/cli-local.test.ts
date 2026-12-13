@@ -117,6 +117,7 @@ describe("batolin local status", () => {
           problem: null,
           skew_ms: null,
           remote_follow_dropped: [],
+          lines: [],
         },
       },
     );

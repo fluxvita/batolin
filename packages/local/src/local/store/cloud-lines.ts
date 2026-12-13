@@ -78,6 +78,8 @@ export interface PulledSnapshot {
   view?: LineView | null;
   owner?: string | null;
   collaborators?: CachedCollaborator[];
+  /** This device's rules file for the line as it is now (its text), or null when none. */
+  draftText?: string | null;
 }
 
 /** The rules part of a cached line (what the rules store reads, without names). */
@@ -732,6 +734,22 @@ export class CloudLines {
         this.db
           .prepare("UPDATE cloud_lines SET draft_base = ? WHERE line = ?")
           .run(s.rulesVersion, s.line);
+      }
+      // No base yet (newly taken part in, never pulled): the rules file there becomes the draft
+      // (5.0 "第一次参加一条 line"), and when it is these very rules (line share's, say), it is
+      // based on this version, as after rules pull. Never written here; a collaborator's is a view.
+      if (s.draftText != null && s.view !== "collaborator") {
+        let canonical: string | null = null;
+        try {
+          canonical = canonicalJson(JSON.parse(s.rulesText));
+        } catch {
+          canonical = null;
+        }
+        if (canonical !== null && sameRules(s.draftText, canonical)) {
+          this.db
+            .prepare("UPDATE cloud_lines SET draft_base = ? WHERE line = ? AND draft_base IS NULL")
+            .run(s.rulesVersion, s.line);
+        }
       }
     }
     if (done) this.landed.set(s.line, began);
