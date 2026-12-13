@@ -154,22 +154,31 @@ describe("a hub following its address", () => {
     return f();
   }
 
-  // Fails if a hub whose address was gone does not listen again, advertise, and record it when
-  // its interface has an address on its network again; or, that address gone in turn, keeps
-  // listening on it, advertising it or recording it.
+  // Fails if a hub whose address was gone does not listen again, advertise, and record it (and
+  // no address as lost) when its interface has an address on its network again; or, that address
+  // gone in turn, keeps listening on it, advertising it or recording it, or does not record it as
+  // lost (hub.json's listen.lost: doctor's error, 5.11).
   it("its address back: listened on, advertised, recorded; gone again: 127.0.0.1 only", async (t) => {
     const lan = realLan();
     let interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces();
     const a = adverts();
     const { dir, hub } = await hubOn(
       t,
-      { address: null, explicit: false, interface: lan.iface, network: lan.network, gateway: null },
+      {
+        address: null,
+        explicit: false,
+        interface: lan.iface,
+        network: lan.network,
+        gateway: null,
+        lost: lan.address,
+      },
       () => interfaces,
       a.transport,
     );
     const onLan = () => hub.bound().some((b) => b.startsWith(`${lan.address}:`));
     assert.ok(await until(onLan), hub.bound().join(", "));
     assert.equal(readHub(dir)?.file.listen.address, lan.address);
+    assert.equal(readHub(dir)?.file.listen.lost, undefined, "listening on a LAN: nothing lost");
     assert.ok(
       hub.origins().includes(`https://${lan.address}:${hub.port}`),
       hub.origins().join(", "),
@@ -184,6 +193,7 @@ describe("a hub following its address", () => {
       ["127.0.0.1"],
     );
     assert.equal(readHub(dir)?.file.listen.address, null);
+    assert.equal(readHub(dir)?.file.listen.lost, lan.address, "recorded as lost");
     assert.ok(
       a.sent.at(-1)?.additional.every((r) => r.ttl === 0),
       "goodbye said",
