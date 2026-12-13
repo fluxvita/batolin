@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
-import { hubDir, hubStatus } from "../../src/hub/lan/control.ts";
-import { type Computer, computer, lanHubPlace, until } from "./lan-network.ts";
+import { hubDir } from "../../src/hub/lan/control.ts";
+import type { MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
+import { startLanHub } from "../../src/hub/lan/start.ts";
+import { bindable, type Computer, computer, newHubPlace, until } from "./lan-network.ts";
+import { LOOPBACK_TOO } from "./lan-rig.ts";
 
-// #188's acceptance chain: one account, three computers of a LAN network on one machine, used as
-// a person uses them, through the command line and the local protocol only. The hub started on
-// box; laptop and desk joined and approved on box; a line shared and the others added to it;
-// seats sending to each other across devices; desk switched off while a message is sent to it;
-// the hub handed over to laptop and taken over there; messages again; desk back, following the
-// hand-over, its message there once.
+// #188's acceptance: one account, three computers of a LAN network on one machine, used as a
+// person uses them, through the command line and the local protocol. Everything listens on
+// loopback addresses only, so nothing is advertised or multicast on the network (5.11: a hub on
+// loopback alone advertises nothing).
+//
+// Two chains:
+// - (A) real processes all the way: hub start's own hub process; laptop and desk joined and
+//   approved on box; a line shared and the others added to it; seats sending to each other
+//   across devices; desk switched off while a message is sent to it, which it gets once back.
+// - (B) a hand-over: the old hub run in this process (started from what hub start made), so that
+//   hub.transfer takes the new hub's loopback address (an address check given in-process, as
+//   handover-e2e does); hub handover and hub accept run as a person runs them, the new hub as
+//   hub accept starts it (its real process, on ::1 or 127.0.0.2); messages after the move; desk,
+//   off through it, following the hand-over and getting its message once.
+// A hand-over to a real LAN address, a hub process checking it as it runs, is left to acceptance
+// on real machines.
 
 /** `b` joins the hub at `port` as `name` of lan:julian, approved on `a` (device approve). */
 async function joinTo(a: Computer, b: Computer, port: number, name: string): Promise<void> {
@@ -47,6 +60,18 @@ async function joinTo(a: Computer, b: Computer, port: number, name: string): Pro
   assert.ok(await b.connected(), `${name}: ${b.cloudState()}`);
 }
 
+/**
+ * Waits until `c` has team's rules (line.list's rules state no longer pending): until then,
+ * everything on the line is refused there (5.0), reading a seat's queue too.
+ */
+async function rulesHere(c: Computer): Promise<void> {
+  const ok = await until(async () => {
+    const listed = (await c.request("line.list")) as { line: string; rules: { state: string } }[];
+    return listed.some((l) => l.line === "team" && l.rules.state !== "pending");
+  }, 60_000);
+  assert.ok(ok, `${c.name} has team's rules`);
+}
+
 /** Waits until `seat`'s queue on `c` holds `body`; its queue then. */
 async function arrives(c: Computer, seat: string, body: string): Promise<string[]> {
   let queued: string[] = [];
@@ -58,74 +83,111 @@ async function arrives(c: Computer, seat: string, body: string): Promise<string[
   return queued;
 }
 
-describe("#188's acceptance chain: one account, three computers (5.11)", () => {
-  // Fails if any step a person takes breaks: hub start; device join --lan approved with device
-  // approve; line share and device lines add, each confirmed on the spot; seats' messages both
-  // ways between devices; hub handover and hub accept; messages both ways after; or a message
-  // sent to a computer switched off through the hand-over not delivered there once it is back,
-  // or delivered twice.
-  it("start, join, share, send; hand over; send again; the one away gets it once", {
+/** A port free on 127.0.0.1 now, kept by hub.json (a hub started again listens there again). */
+async function freePort(): Promise<number> {
+  for (let port = 20000 + Math.floor(Math.random() * 20000); ; port++) {
+    if (await bindable("127.0.0.1", port)) return port;
+  }
+}
+
+/**
+ * The network both chains start from: box's hub (hub start; with `inProcess`, stopped and run
+ * again in this process, its mDNS on a transport that records what it would send); laptop and
+ * desk joined and approved on box; team shared from box and added on the others, each confirmed
+ * on the spot; a seat on each (dev, ops, qa); messages both ways between box and laptop.
+ */
+async function network(t: TestContext, o: { inProcess: boolean }) {
+  const box = await computer(t, "box");
+  const laptop = await computer(t, "laptop");
+  const desk = await computer(t, "desk");
+  mkdirSync(join(box.home, "lines", "team"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(box.home, "lines", "team", "rules.json"), '{"version": 1}\n', {
+    mode: 0o600,
+  });
+  const port = await freePort();
+  const started = await box.cli([
+    "hub",
+    "start",
+    "--listen",
+    `127.0.0.1:${port}`,
+    "--admin",
+    "julian",
+    "--passphrase-file",
+    box.passFile,
+    "--same-user",
+  ]);
+  assert.equal(started.code, EXIT.ok, started.stderr);
+  const multicast: Buffer[] = [];
+  if (o.inProcess) {
+    assert.equal((await box.cli(["hub", "stop"])).code, EXIT.ok);
+    const mdns: MdnsTransport = async () => ({
+      multicast: (packet) => multicast.push(packet),
+      unicast: () => {},
+      close: async () => {},
+    });
+    const hub = await startLanHub(hubDir(box.home), {
+      log: () => {},
+      addressCheck: LOOPBACK_TOO,
+      mdns,
+    });
+    t.after(() => hub.close());
+  }
+  assert.ok(await box.connected(30_000), `box: ${box.cloudState()}`);
+  await joinTo(box, laptop, port, "laptop");
+  await joinTo(box, desk, port, "desk");
+
+  const pass = (c: Computer) => ["--passphrase-file", c.passFile, "--timeout", "15"];
+  const shared = await box.cli(["line", "share", "team", ...pass(box)]);
+  assert.equal(shared.code, EXIT.ok, shared.stderr);
+  for (const c of [laptop, desk]) {
+    const added = await c.cli(["device", "lines", "add", "team", ...pass(c)]);
+    assert.equal(added.code, EXIT.ok, `${c.name}: ${added.stderr}`);
+  }
+
+  const dev = await box.seat("team", "dev");
+  const ops = await laptop.seat("team", "ops");
+  await desk.seat("team", "qa");
+  assert.equal((await dev.send("ops", "before, to ops"))["relayed"], true);
+  await arrives(laptop, "ops", "before, to ops");
+  await ops.send("dev", "before, to dev");
+  await arrives(box, "dev", "before, to dev");
+  return { box, laptop, desk, dev, ops, multicast };
+}
+
+describe("#188's acceptance: one account, three computers (5.11)", () => {
+  // Fails if any step a person takes breaks, on hub start's own hub process: device join --lan
+  // approved with device approve; line share and device lines add, each confirmed on the spot;
+  // seats' messages both ways between devices; or a message sent to a computer switched off not
+  // delivered there once it is back, or delivered twice.
+  it("(A) real processes: start, join, share, send; the one away gets it once", {
     timeout: 180_000,
   }, async (t) => {
-    const box = await computer(t, "box");
-    const laptop = await computer(t, "laptop");
-    const desk = await computer(t, "desk");
-    mkdirSync(join(box.home, "lines", "team"), { recursive: true, mode: 0o700 });
-    writeFileSync(join(box.home, "lines", "team", "rules.json"), '{"version": 1}\n', {
-      mode: 0o600,
-    });
+    const { box, desk, dev } = await network(t, { inProcess: false });
+    assert.equal(box.hubPids().length, 1, "hub start's own process");
+    desk.stopLocal();
+    assert.equal((await dev.send("qa", "while desk is off"))["relayed"], true);
+    await desk.startLocal();
+    assert.ok(await desk.connected(60_000), `desk: ${desk.cloudState()}`);
+    await rulesHere(desk);
+    const queued = await arrives(desk, "qa", "while desk is off");
+    assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
+  });
 
-    // The hub on box; laptop and desk join, approved on box.
-    const started = await box.cli([
-      "hub",
-      "start",
-      "--listen",
-      "127.0.0.1:0",
-      "--admin",
-      "julian",
-      "--passphrase-file",
-      box.passFile,
-      "--same-user",
-    ]);
-    assert.equal(started.code, EXIT.ok, started.stderr);
-    assert.ok(await box.connected(), `box: ${box.cloudState()}`);
-    const port = (await hubStatus(hubDir(box.home)))?.port as number;
-    await joinTo(box, laptop, port, "laptop");
-    await joinTo(box, desk, port, "desk");
-
-    // The line: shared from box (it takes part from its creation), added on laptop and desk;
-    // each confirmed on the spot with the passphrase file.
-    const pass = (c: Computer) => ["--passphrase-file", c.passFile, "--timeout", "15"];
-    const shared = await box.cli(["line", "share", "team", ...pass(box)]);
-    assert.equal(shared.code, EXIT.ok, shared.stderr);
-    for (const c of [laptop, desk]) {
-      const added = await c.cli(["device", "lines", "add", "team", ...pass(c)]);
-      assert.equal(added.code, EXIT.ok, `${c.name}: ${added.stderr}`);
-    }
-
-    // A seat on each computer; messages both ways across devices.
-    const dev = await box.seat("team", "dev");
-    const ops = await laptop.seat("team", "ops");
-    await desk.seat("team", "qa");
-    assert.equal((await dev.send("ops", "before, to ops"))["relayed"], true);
-    await arrives(laptop, "ops", "before, to ops");
-    await ops.send("dev", "before, to dev");
-    await arrives(box, "dev", "before, to dev");
-
-    // desk switched off; a message to its seat waits at the hub, delivered to no one.
+  // Fails if the hand-over a person makes breaks: hub handover confirmed on box on the spot, hub
+  // accept on laptop starting the new hub; box following it; messages both ways after; or desk,
+  // switched off through it, not following it to the new hub and getting its message there
+  // once; or anything multicast (everything is on loopback).
+  it("(B) handed over: send again; the one away follows and gets it once", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { box, laptop, desk, dev, ops, multicast } = await network(t, { inProcess: true });
     desk.stopLocal();
     assert.equal((await dev.send("qa", "while desk is off"))["relayed"], true);
 
-    // The hand-over: confirmed on box (the administrator's) on the spot, taken over on laptop.
     const handed = await box.cli(["hub", "handover", "laptop", "--passphrase-file", box.passFile]);
-    assert.equal(handed.code, EXIT.ok, `${handed.stderr}\n${handed.stdout}`);
-    // A real hub process takes over a LAN address only (hub.transfer's check): this machine's.
-    const place = await lanHubPlace();
-    if (place === null) {
-      t.skip("this machine has no LAN address for the new hub");
-      return;
-    }
-    const listen = place.address;
+    assert.equal(handed.code, EXIT.ok, handed.stderr);
+    const place = await newHubPlace();
+    const listen = place.address.includes(":") ? `[${place.address}]` : place.address;
     const accepted = await laptop.cli([
       "hub",
       "accept",
@@ -146,14 +208,14 @@ describe("#188's acceptance chain: one account, three computers (5.11)", () => {
       `box follows the hand-over: ${box.cloudState()}`,
     );
     assert.ok(await laptop.connected(60_000), `laptop: ${laptop.cloudState()}`);
+    await rulesHere(box);
+    await rulesHere(laptop);
 
-    // Messages both ways again, through the new hub.
     assert.equal((await dev.send("ops", "after, to ops"))["relayed"], true);
     await arrives(laptop, "ops", "after, to ops");
     await ops.send("dev", "after, to dev");
     await arrives(box, "dev", "after, to dev");
 
-    // desk back: it follows the hand-over from the old hub and gets its message, once.
     await desk.startLocal();
     assert.ok(
       await until(
@@ -162,7 +224,9 @@ describe("#188's acceptance chain: one account, three computers (5.11)", () => {
       ),
       `desk follows the hand-over: ${desk.cloudState()}`,
     );
+    await rulesHere(desk);
     const queued = await arrives(desk, "qa", "while desk is off");
     assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
+    assert.equal(multicast.length, 0, "nothing multicast: a hub on loopback advertises nothing");
   });
 });
