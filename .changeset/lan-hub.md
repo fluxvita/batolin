@@ -1,5 +1,6 @@
 ---
-"@fluxvita/batolin": patch
+"@fluxvita/batolin": minor
+"@fluxvita/batolin-protocol": minor
 ---
 
 Several computers of one local network work together through a LAN hub that one of them runs.
