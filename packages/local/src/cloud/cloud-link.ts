@@ -40,6 +40,7 @@ import {
   ConnectionLost,
   type ConnectionState,
   type ConnectionTimers,
+  LAN_BACKOFF_MAX_MS,
   REAL_TIMERS,
 } from "./connection.ts";
 import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
@@ -192,6 +193,8 @@ export function realLink(
     dial,
     ...(connect === undefined ? {} : { connect }),
     ...(pin === null ? {} : { tls: pinnedTls(pin) }),
+    // A LAN hub on the same network comes back sooner: retried within a minute (5.11).
+    ...(p.file.mode === "lan" ? { backoffMaxMs: LAN_BACKOFF_MAX_MS } : {}),
     // Where the relay's queue was made durable to (5.10 hello `queue`).
     queue: () => p.queue?.() ?? null,
     onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),
