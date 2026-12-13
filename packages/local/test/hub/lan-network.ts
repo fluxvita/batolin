@@ -80,7 +80,10 @@ export interface Computer {
    * The command line as a terminal runs it (main(), BATOLIN_HOME this computer's); `onLine`
    * gets its standard output line by line as it comes; `signal` stands for Ctrl-C.
    */
-  cli(argv: string[], o?: { onLine?: (line: string) => void; signal?: AbortSignal }): Promise<Ran>;
+  cli(
+    argv: string[],
+    o?: { onLine?: (line: string) => void; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+  ): Promise<Ran>;
   /**
    * Notes the pid of the hub running here (one started otherwise than by cli(), say through the
    * local protocol's hub.accept), to stop it after the test.
@@ -219,7 +222,7 @@ export async function computer(
       const code = await main(
         argv,
         {
-          env,
+          env: { ...env, ...opts.env },
           stdin: Readable.from([]),
           stdout,
           stderr,

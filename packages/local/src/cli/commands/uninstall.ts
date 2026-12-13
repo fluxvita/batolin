@@ -24,6 +24,7 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
+import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { Store } from "../../local/store/store.ts";
 import {
   type Command,
@@ -157,6 +158,11 @@ export interface UninstallResult {
     not_stopped: string[];
   };
   data_dir: { path: string; deleted: boolean };
+  /**
+   * This computer as a LAN hub (5.11): whether its process stopped (or was not running), and
+   * whether its data was kept (no --purge-hub); null when it is no hub.
+   */
+  hub: { stopped: boolean; kept: boolean } | null;
 }
 
 /** Distinct by real path (the first spelling kept). */
@@ -181,10 +187,11 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
   return {
     name: "uninstall",
     summary: "take out what batolin added: hooks, the local process; --purge the data too",
-    usage: "batolin uninstall [--yes] [--purge] [--force]",
+    usage: "batolin uninstall [--yes] [--purge [--purge-hub]] [--force]",
     options: {
       yes: { type: "boolean" },
       purge: { type: "boolean" },
+      "purge-hub": { type: "boolean" },
       force: { type: "boolean" },
     },
     async run(ctx, { values, positionals }) {
@@ -197,6 +204,8 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         });
       }
       const purge = values["purge"] === true;
+      const purgeHub = values["purge-hub"] === true;
+      if (purgeHub && !purge) throw new UsageError("--purge-hub goes with --purge");
       const force = values["force"] === true;
       const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
       if (!interactive && values["yes"] !== true) {
@@ -240,6 +249,11 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       const dirs = distinctReal(all);
       const cloud = readCloudFile(home);
       const revoke = purge && cloud.kind === "present";
+      // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
+      // process, its enabled mark kept; its data stays unless --purge-hub: deleting it ends the
+      // network (only a forced takeover after that).
+      const hub = existsSync(hubDir(home));
+      const keepHub = hub && !purgeHub;
 
       // Numbered as they will be done.
       const steps = [
@@ -252,10 +266,21 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
             ]
           : []),
         "stop the local process and the instances batolin started",
-        purge
-          ? `delete the data directory ${home}`
-          : `keep the data directory ${home} (batolin start carries on from it)`,
+        ...(hub ? ["stop the LAN hub's process (its data in hub/ stays as it is)"] : []),
+        !purge
+          ? `keep the data directory ${home} (batolin start carries on from it)`
+          : keepHub
+            ? `keep the data directory ${home}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network`
+            : hub
+              ? `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends, and only a forced takeover (batolin hub takeover --force) brings a hub back`
+              : `delete the data directory ${home}`,
       ];
+      if (hub) {
+        say(
+          "this computer is the LAN hub: uninstalling it leaves every other device without its hub.",
+        );
+        say("hand it over first: batolin hub handover <device> (then batolin hub accept there)");
+      }
       say("batolin uninstall will:");
       steps.forEach((step, i) => {
         say(`  ${i + 1}. ${step}`);
@@ -271,6 +296,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         revoke: null,
         stop: { ok: true, stopping: [], still_claimed: [], not_stopped: [] },
         data_dir: { path: home, deleted: false },
+        hub: hub ? { stopped: false, kept: keepHub } : null,
       };
 
       // 1. The hooks.
@@ -347,6 +373,17 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         if (result.stop.ok) result.stop.not_stopped = notStopped(home, since);
         for (const l of result.stop.not_stopped) say(`not stopped: ${l}: close it yourself`);
       }
+      // The LAN hub's process, its enabled mark kept (5.11).
+      if (hub && result.hub !== null) {
+        const stopped = await stopHubProcess(hubDir(home), deps.stopWaitMs ?? 40_000);
+        result.hub.stopped = stopped.state !== "timeout";
+        if (stopped.state === "timeout") {
+          say(`the LAN hub's process (${stopped.pid}) has not stopped: batolin hub stop`);
+          failed = true;
+        } else if (stopped.state === "stopped") {
+          say("the LAN hub is stopped (its data kept)");
+        }
+      }
       if (!result.stop.ok) failed = true;
       say(
         result.stop.ok
@@ -358,6 +395,14 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (!keep && !result.stop.ok) {
         keep = true;
         say("the data directory is kept: the local process has not stopped");
+      }
+      if (!keep && keepHub) {
+        keep = true;
+        say("the data directory is kept: it holds the LAN hub's data (--purge-hub deletes it too)");
+      }
+      if (!keep && hub && result.hub?.stopped !== true) {
+        keep = true;
+        say("the data directory is kept: the LAN hub's process has not stopped");
       }
       if (!keep) {
         rmSync(home, { recursive: true, force: true });
