@@ -6,6 +6,7 @@ import { EXIT } from "../../src/cli/command.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import type { MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
+import { connect, testDeclaration } from "../helpers.ts";
 import { bindable, type Computer, computer, newHubPlace, until } from "./lan-network.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
 
@@ -17,7 +18,9 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 // Two chains:
 // - (A) real processes all the way: hub start's own hub process; laptop and desk joined and
 //   approved on box; a line shared and the others added to it; seats sending to each other
-//   across devices; desk switched off while a message is sent to it, which it gets once back.
+//   across devices; desk switched off while a message is sent to it, which it gets once back;
+//   a session named <line>:<seat> claimed on laptop, its name registered with the hub first
+//   (#82), sending and receiving.
 // - (B) a hand-over: the old hub run in this process (started from what hub start made), so that
 //   hub.transfer takes the new hub's loopback address (an address check given in-process, as
 //   handover-e2e does); hub handover and hub accept run as a person runs them, the new hub as
@@ -160,7 +163,7 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
   // approved with device approve; line share and device lines add, each confirmed on the spot;
   // seats' messages both ways between devices; or a message sent to a computer switched off not
   // delivered there once it is back, or delivered twice.
-  it("(A) real processes: start, join, share, send; the one away gets it once", {
+  it("(A) real processes: start, join, share, send; the one away gets it once; a session by name", {
     timeout: 180_000,
   }, async (t) => {
     const { box, laptop, desk, dev } = await network(t, { inProcess: false });
@@ -172,6 +175,42 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     await rulesHere(desk);
     const queued = await arrives(desk, "qa", "while desk is off");
     assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
+    // A session opened by hand on laptop, named team:rev (4.2), claimed by its adapter: rev,
+    // not registered anywhere yet, is registered with the hub first (5.0, #82); then the
+    // session gets what dev sends it, and what it sends reaches dev.
+    const adapter = await connect(laptop.home, {
+      client: { kind: "adapter", version: "0.0.0-test" },
+      adapter: testDeclaration("testhost", {
+        default_capabilities: { push: ["now"], take: [], confirms: false },
+      }),
+    });
+    t.after(() => adapter.close());
+    await adapter.stream("adapter.attach", {}, () => {});
+    const session = { session_id: "s-rev", pid: 4242 };
+    await adapter.request("adapter.sessions", {
+      listed: [{}],
+      sessions: [{ ...session, name: "team:rev", status: "idle", state: null, host_env: {} }],
+    });
+    const claimed = (await adapter.request("adapter.claim", {
+      line: "team",
+      seat: "rev",
+      ...session,
+      host_env: {},
+      capabilities: { push: ["now"], confirms: false },
+    })) as { instance: string };
+    assert.match(claimed.instance, /^\d+\./, "claimed, the hub's holder in its instance");
+    assert.equal((await dev.send("rev", "to the session"))["relayed"], true);
+    await arrives(laptop, "rev", "to the session");
+    // The session's own connection (its marker; no process walk here): the seat rev.
+    const rev = await connect(laptop.home, {
+      client: { kind: "hook", version: "0.0.0-test" },
+      line: "team",
+      pid: null,
+      sessionHint: { host: "testhost", session_id: "s-rev" },
+    });
+    t.after(() => rev.close());
+    await rev.request("msg.publish", { subject: "seat.dev", body: "from the session" });
+    await arrives(box, "dev", "from the session");
     // Never looked for the hub (their cloud.json names 127.0.0.1, the hub's own machine).
     assert.deepEqual([box.seeks(), laptop.seeks(), desk.seeks()], [0, 0, 0]);
   });
