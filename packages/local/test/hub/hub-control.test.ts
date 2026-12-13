@@ -401,11 +401,9 @@ describe("hub start", () => {
     // Port 0 was picked once and kept (5.11): the same port after the restart, in hub.json too.
     assert.equal(after.port, s.port);
     assert.equal(readHub(dir)?.file.port, s.port);
-    // Options of the first start, given again: a usage error, never ignored silently.
-    for (const extra of [
-      ["--listen", "127.0.0.1:7443"],
-      ["--admin", "other"],
-    ]) {
+    // Options of the first start, given again: a usage error, never ignored silently (--listen
+    // moves a stopped hub: relisten.test.ts).
+    for (const extra of [["--admin", "other"]]) {
       const r = await cli(["hub", "start", ...extra], home);
       assert.equal(r.code, EXIT.usage, extra.join(" "));
       assert.match(r.stderr, /set up already/);
