@@ -42,3 +42,23 @@ export function readAcceptRecord(dir: string): AcceptRecord | null {
 export function writeAcceptRecord(dir: string, r: AcceptRecord): void {
   replaceOwnFile(dir, HANDOVER_FILE, `${JSON.stringify(r, null, 2)}\n`);
 }
+
+/**
+ * What a person can do next about a hand-over to this machine at `stage` (5.11 "放弃接手"):
+ * shown by hub status and with hub accept's refusals.
+ */
+export function nextStep(stage: string): string | null {
+  switch (stage) {
+    case "initialized":
+    case "transferred":
+      return "batolin hub accept goes on with it; or give it up with batolin hub accept --abandon (nothing was handed over yet)";
+    case "committing":
+      return "the commit was sent and its answer not received: batolin hub accept sends it again (or takes the hub.moved the old hub pushes); batolin hub accept --abandon gives it up only once the old hub has unfrozen, or when it is gone";
+    case "committed":
+      return "the network is this machine's: batolin hub accept finishes it";
+    case "started":
+      return "done: this machine is the hub";
+    default:
+      return null;
+  }
+}

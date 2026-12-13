@@ -10,6 +10,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -886,7 +887,11 @@ describe("what the target takes from the transfer (review of #191)", () => {
       ),
       /did not start: slow/,
     );
-    assert.deepEqual((await hubStatus(dir))?.handover, { proposal_id: m.id, stage: "committed" });
+    assert.deepEqual((await hubStatus(dir))?.handover, {
+      proposal_id: m.id,
+      stage: "committed",
+      next: "the network is this machine's: batolin hub accept finishes it",
+    });
     const taken = createServer();
     await new Promise<void>((res) => taken.listen(PORT, "127.0.0.1", () => res()));
     t.after(() => taken.close());
@@ -1495,6 +1500,126 @@ describe("giving a hand-over up before its commit (5.11 放弃接手)", () => {
       (e: unknown) => e instanceof ProtocolError && e.code === "not_found",
     );
     assert.ok(existsSync(join(s.dir, "hub.json")), "a hub with no hand-over: untouched");
+  });
+
+  /** hub status of `home`: its text and its JSON. */
+  async function statusOf(home: string): Promise<{ text: string; json: Record<string, unknown> }> {
+    const run = async (json: boolean) => {
+      const out: string[] = [];
+      const stdout = new PassThrough();
+      stdout.on("data", (d: Buffer) => out.push(d.toString()));
+      const code = await main(
+        ["hub", "status", ...(json ? ["--json"] : [])],
+        {
+          env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+          stdin: Readable.from([]),
+          stdout,
+          stderr: new PassThrough(),
+          inHostSession: async () => false,
+        },
+        COMMANDS,
+      );
+      assert.equal(code, EXIT.ok);
+      return out.join("");
+    };
+    return { text: await run(false), json: JSON.parse(await run(true)) };
+  }
+
+  // Fails if a removal interrupted half-way leaves a hand-over that hub accept would go on with
+  // (a commit then sent for a hub whose files are gone: the old hub signs a hub.moved to a hub
+  // that never starts). The removal is made to fail on cert.pem (a directory with a file in it):
+  // handover.json is left `initialized`, hub.json gone; hub status still says the hand-over.
+  it("a removal interrupted: begun again from nothing, said by hub status", async (t) => {
+    const { abandonHandover, acceptCheck: check } = await import("../../src/local/hub-accept.ts");
+    const s = leftAt(t, "transferred");
+    rmSync(join(s.dir, "cert.pem"));
+    mkdirSync(join(s.dir, "cert.pem"));
+    writeFileSync(join(s.dir, "cert.pem", "x"), "x");
+    await assert.rejects(abandonHandover({ home: s.home, hub: untouched }, undefined, false));
+    assert.equal(readHub(s.dir), null, "hub.json removed before it stopped");
+    assert.equal(readAcceptRecord(s.dir)?.stage, "initialized");
+    assert.deepEqual(check(s.home), { proposal_id: "P".repeat(22), stage: "initialized" });
+    const st = await statusOf(s.home);
+    assert.match(st.text, /no hub on this machine/);
+    assert.match(st.text, /hand-over to this machine: P{22}, initialized/);
+    assert.deepEqual(st.json["handover"], {
+      proposal_id: "P".repeat(22),
+      stage: "initialized",
+      next: "batolin hub accept goes on with it; or give it up with batolin hub accept --abandon (nothing was handed over yet)",
+    });
+  });
+
+  // Fails if a commit is sent for a hand-over whose new hub's files are not all there (left by a
+  // removal interrupted before this order, say): nothing sent, what is left removed.
+  it("transferred, its files gone: no commit sent, removed", async (t) => {
+    const s = leftAt(t, "transferred");
+    const cert = makeCertificate("old-hub");
+    writeCloudFile(s.home, {
+      origin: "https://192.0.2.1:7443",
+      device_id: "D".repeat(43),
+      device_name: "box",
+      mode: "lan",
+      certificate: cert.der.toString("base64url"),
+      fingerprint: certificateFingerprint(cert.der),
+      network_id: NETWORK,
+      epoch: 1,
+    });
+    rmSync(join(s.dir, "hub.json"));
+    const asked: string[] = [];
+    const port: HubPort = {
+      request: async (op) => {
+        asked.push(op);
+        throw new Error(`the old hub asked ${op}`);
+      },
+      openStream: async (op) => {
+        asked.push(op);
+        throw new Error(`the old hub asked ${op}`);
+      },
+    };
+    await assert.rejects(
+      acceptHandover({ home: s.home, hub: port }, "P".repeat(22), LISTEN, PORT),
+      /not all there .*nothing was sent/,
+    );
+    assert.deepEqual(asked, []);
+    for (const f of ["handover.json", "key.pem", "cert.pem"]) {
+      assert.equal(existsSync(join(s.dir, f)), false, f);
+    }
+  });
+
+  // Fails if what the old hub shows is taken for this hand-over's state when it is another
+  // proposal's (or not a hand-over): nothing removed.
+  it("committing: another proposal shown, nothing taken from it", async (t) => {
+    const { abandonHandover } = await import("../../src/local/hub-accept.ts");
+    for (const shown of [
+      { proposal_id: "Q".repeat(22), kind: "hub.handover" },
+      { proposal_id: "P".repeat(22), kind: "device.revoke" },
+    ]) {
+      const s = leftAt(t, "committing");
+      const port: HubPort = {
+        request: async () => ({
+          ok: true,
+          result: { ...shown, state: "failed", reason: "transfer_failed" },
+        }),
+        openStream: async () => {
+          throw new Error("not to be opened");
+        },
+      };
+      await assert.rejects(
+        abandonHandover({ home: s.home, hub: port }, undefined, false),
+        /another proposal than this hand-over's/,
+      );
+      assert.equal(readAcceptRecord(s.dir)?.stage, "committing", JSON.stringify(shown));
+      assert.ok(existsSync(join(s.dir, "hub.json")));
+    }
+  });
+
+  // Fails if a stage hub status does not know is shown with a made-up next step ("undefined").
+  it("hub status: a stage it does not know, no next step", async (t) => {
+    const s = leftAt(t, "elsewhere");
+    const st = await statusOf(s.home);
+    assert.match(st.text, /hand-over to this machine: P{22}, elsewhere/);
+    assert.doesNotMatch(st.text, /next:/);
+    assert.equal((st.json["handover"] as { next: unknown }).next, null);
   });
 
   // Fails if hub status does not give the next step at each stage of a hand-over under way.

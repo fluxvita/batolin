@@ -26,7 +26,7 @@
 // that ended mid-way) is begun again. A retired hub removes handover.json with its other files.
 
 import { createHash } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -38,6 +38,7 @@ import { prepareHome } from "../home.ts";
 import {
   type AcceptRecord,
   HANDOVER_FILE,
+  nextStep,
   readAcceptRecord,
   writeAcceptRecord,
 } from "../hub/lan/accept-record.ts";
@@ -100,8 +101,27 @@ const MADE = [
   "relay.db-shm",
 ];
 
+/**
+ * What a hand-over made, removed. Interrupted half-way, what is left must not be gone on with:
+ * handover.json is first rewritten `initialized` (a hand-over begun again from nothing, never a
+ * commit sent for a hub whose files are gone) and removed last.
+ */
 function wipe(dir: string): void {
-  for (const name of MADE) rmSync(join(dir, name), { force: true });
+  const r = readAcceptRecord(dir);
+  if (r !== null && r.stage !== "initialized")
+    writeAcceptRecord(dir, { ...r, stage: "initialized" });
+  for (const name of MADE) {
+    if (name !== HANDOVER_FILE) rmSync(join(dir, name), { force: true });
+  }
+  rmSync(join(dir, HANDOVER_FILE), { force: true });
+}
+
+/** Whether the new hub's files a commit hands the network to are all there. */
+function madeWhole(dir: string): boolean {
+  return (
+    readHub(dir) !== null &&
+    ["key.pem", "cert.pem", "control.db"].every((f) => existsSync(join(dir, f)))
+  );
 }
 
 /**
@@ -160,24 +180,6 @@ export function acceptCheck(home: string, proposalId?: string): UnderWay | null 
 }
 
 const failed = (message: string) => new ProtocolError("internal", message);
-
-/**
- * What a person can do next about a hand-over to this machine at `stage` (5.11 "放弃接手"):
- * shown by hub status and with hub accept's refusals.
- */
-export function nextStep(stage: AcceptRecord["stage"]): string {
-  switch (stage) {
-    case "initialized":
-    case "transferred":
-      return "batolin hub accept goes on with it; or give it up with batolin hub accept --abandon (nothing was handed over yet)";
-    case "committing":
-      return "the commit was sent and its answer not received: batolin hub accept sends it again (or takes the hub.moved the old hub pushes); batolin hub accept --abandon gives it up only once the old hub has unfrozen, or when it is gone";
-    case "committed":
-      return "the network is this machine's: batolin hub accept finishes it";
-    case "started":
-      return "done: this machine is the hub";
-  }
-}
 
 /** What batolin hub accept --abandon removed: the hand-over's proposal and the stage it was at. */
 export interface Abandoned {
@@ -251,6 +253,10 @@ export async function abandonHandover(
         );
       }
       return done();
+    }
+    // The old hub's answer is for this hand-over, or nothing is taken from it.
+    if (shown["proposal_id"] !== r.proposal_id || shown["kind"] !== "hub.handover") {
+      throw failed("the old hub showed another proposal than this hand-over's: nothing removed");
     }
     if (shown["state"] === "failed" && shown["reason"] === "transfer_failed") return done();
     throw new ProtocolError(
@@ -497,6 +503,14 @@ function write(
  * commit again later), `committed` with the hub.moved once checked.
  */
 async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<AcceptRecord> {
+  // The network is never handed to a hub whose files are not all there (a removal interrupted
+  // by an older batolin, say): before the commit, what is left goes; once sent, it is kept.
+  if (!madeWhole(dir)) {
+    if (r.stage === "transferred") wipe(dir);
+    throw failed(
+      `the new hub's files are not all there (${r.stage}): nothing was sent; batolin hub status shows where it stands`,
+    );
+  }
   const sending: AcceptRecord = { ...r, stage: "committing" };
   writeAcceptRecord(dir, sending);
   let moved: unknown;

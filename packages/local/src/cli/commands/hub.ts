@@ -16,12 +16,13 @@ import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confi
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
-import { type AcceptStage, readAcceptRecord } from "../../hub/lan/accept-record.ts";
+import { readAcceptRecord } from "../../hub/lan/accept-record.ts";
 import { LAN_NAME } from "../../hub/lan/accounts.ts";
 import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/lan/addresses.ts";
 import type { AwakeState } from "../../hub/lan/awake.ts";
 import {
   enableHub,
+  handoverOf,
   hubDir,
   hubStatus,
   initializeHub,
@@ -32,7 +33,7 @@ import {
   userResetViaHub,
 } from "../../hub/lan/control.ts";
 import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
-import { listenProblemNow, nextStep } from "../../local/hub-accept.ts";
+import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
@@ -82,8 +83,17 @@ export const hubStatusCommand: Command = {
   usage: "batolin hub status",
   async run(ctx, { positionals }) {
     noArguments(positionals);
-    const s = await hubStatus(await operatorHubDir(ctx, "hub status"));
+    const dir = await operatorHubDir(ctx, "hub status");
+    const s = await hubStatus(dir);
     if (s === null) {
+      // No hub, but a hand-over to this machine whose files were removed half-way: said.
+      const handover = handoverOf(dir);
+      if (handover !== null) {
+        ctx.emit({ initialized: false, handover }, () =>
+          ["no hub on this machine", ...handoverLines(handover)].join("\n"),
+        );
+        return EXIT.ok;
+      }
       ctx.emit({ initialized: false }, () => "no hub on this machine: batolin hub start makes one");
       return EXIT.ok;
     }
@@ -96,12 +106,7 @@ export const hubStatusCommand: Command = {
         `administrator: ${s.admin ?? "none yet"}`,
         `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
-        ...(s.handover === null
-          ? []
-          : [
-              `hand-over to this machine: ${s.handover.proposal_id}, ${s.handover.stage}`,
-              `  next: ${nextStep(s.handover.stage as AcceptStage)}`,
-            ]),
+        ...(s.handover === null ? [] : handoverLines(s.handover)),
         `log: ${s.log}`,
       ].join("\n"),
     );
@@ -670,6 +675,14 @@ export const hubAccept: Command = {
     return EXIT.ok;
   },
 };
+
+/** A hand-over to this machine, for hub status: its proposal and stage, and what to do next. */
+function handoverLines(h: { proposal_id: string; stage: string; next: string | null }): string[] {
+  return [
+    `hand-over to this machine: ${visible(h.proposal_id)}, ${visible(h.stage)}`,
+    ...(h.next === null ? [] : [`  next: ${h.next}`]),
+  ];
+}
 
 /** What follows if the old hub took the commit after all (5.11 "放弃接手"), said before asking. */
 const GONE_CONSEQUENCE =
