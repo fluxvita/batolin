@@ -32,9 +32,9 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 export const PASS = "correct horse battery staple";
 
 /** Waits until `f` holds or `ms` pass; whether it holds. */
-export async function until(f: () => boolean, ms = 20_000): Promise<boolean> {
+export async function until(f: () => boolean | Promise<boolean>, ms = 20_000): Promise<boolean> {
   const end = Date.now() + ms;
-  while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+  while (!(await f()) && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
   return f();
 }
 
@@ -96,6 +96,25 @@ export interface Computer {
   cloudState(): string;
   /** Waits until its local process is connected to its hub; whether it is. */
   connected(ms?: number): Promise<boolean>;
+  /** Stops its local process (as a computer switched off: its connection to the hub goes). */
+  stopLocal(): void;
+  /** Starts a local process again in its data directory (switched on again). */
+  startLocal(): Promise<void>;
+  /**
+   * A seat `seat` on `line` registered by an operator and connected by its credential: what it
+   * sends (msg.publish to seat.<to>), and the bodies queued for it (queue.list).
+   */
+  seat(
+    line: string,
+    seat: string,
+  ): Promise<{
+    send(to: string, body: string): Promise<Record<string, unknown>>;
+    queued(): Promise<string[]>;
+  }>;
+  /** The bodies queued for seat `seat` on `line` (queue.list, a new operator's connection). */
+  queuedFor(line: string, seat: string): Promise<string[]>;
+  /** How often its cloud link looked for the hub (never on the network: a stand-in). */
+  seeks(): number;
   /** cloud.json, or null. */
   cloudFile(): CloudFile | null;
   /**
@@ -127,21 +146,44 @@ export async function computer(
     for (const pid of hubs) await stopByPid(pid, hubDir(sb.home));
   });
   const sb = new Sandbox(t);
-  /** Notes the pid of the hub running in this computer's data directory, if one is. */
+  /**
+   * Notes the pid of the hub running in this computer's data directory, if one is: never this
+   * process's, a hub a test runs in-process (startLanHub) holding the directory's lock.
+   */
   const noteHub = async () => {
     const pid = await runningHub(hubDir(sb.home));
-    if (pid !== null) hubs.add(pid);
+    if (pid !== null && pid !== process.pid) hubs.add(pid);
   };
   const passFile = join(tempDir(t, "bl-pass-"), "pass");
   writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
-  const local = inProcessWithStore(t, sb, (store) => ({
-    ...localParts(sb.paths, store, () => {}, undefined, undefined, o.addressCheck ?? LOOPBACK_TOO),
-    // This process, not a session's: an operator (4.2).
-    snapshots: new ProcessSnapshots({
-      read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
-    }),
-    envReader: async () => null,
-  }));
+  // How often its cloud link looked for the hub (it never does on the network here).
+  let seeks = 0;
+  // The local process: stopped and started again as a new one in the same data directory (a
+  // stopped one does not start again: its store is closed).
+  const newLocal = () =>
+    inProcessWithStore(t, sb, (store) => ({
+      ...localParts(
+        sb.paths,
+        store,
+        () => {},
+        undefined,
+        undefined,
+        o.addressCheck ?? LOOPBACK_TOO,
+        // Never looking for the hub on the network (mDNS): found nothing, counted.
+        {
+          discover: async () => {
+            seeks += 1;
+            return [];
+          },
+        },
+      ),
+      // This process, not a session's: an operator (4.2).
+      snapshots: new ProcessSnapshots({
+        read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+      }),
+      envReader: async () => null,
+    }));
+  let local = newLocal();
   await local.start(identity(sb.home));
   const env = { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" };
   const clients: Client[] = [];
@@ -199,6 +241,48 @@ export async function computer(
       if (op === "hub.accept") await noteHub();
       return r;
     },
+    stopLocal() {
+      for (const c of clients.splice(0)) c.close();
+      shared = null;
+      local.stop();
+    },
+    async startLocal() {
+      local = newLocal();
+      await local.start(identity(sb.home));
+    },
+    async queuedFor(line, seatName) {
+      const op = await connect(sb.home, { client: { kind: "cli", version: "0.0.0-test" }, line });
+      clients.push(op);
+      return (
+        (await op.request("queue.list", { seat: seatName })) as { message: { body?: unknown } }[]
+      ).map((q) => String(q.message.body));
+    },
+    async seat(line, seatName) {
+      const op = await connect(sb.home, { client: { kind: "cli", version: "0.0.0-test" }, line });
+      clients.push(op);
+      const { credential } = (await op.request("seat.register", { name: seatName })) as {
+        credential: string;
+      };
+      const seat = await connect(sb.home, {
+        client: { kind: "test", version: "0.0.0-test" },
+        line,
+        credential,
+      });
+      clients.push(seat);
+      return {
+        send: (to: string, body: string) =>
+          seat.request("msg.publish", { subject: `seat.${to}`, body }) as Promise<
+            Record<string, unknown>
+          >,
+        queued: async () =>
+          (
+            (await op.request("queue.list", { seat: seatName })) as {
+              message: { body?: unknown };
+            }[]
+          ).map((q) => String(q.message.body)),
+      };
+    },
+    seeks: () => seeks,
     cloudState: () => local.cloud?.status().state ?? "none",
     connected: (ms = 20_000) => until(() => local.cloud?.status().state === "connected", ms),
     cloudFile: () => {
@@ -233,7 +317,8 @@ export async function computer(
  * another process since is not signalled.
  */
 async function stopByPid(pid: number, dir: string): Promise<void> {
-  if (!processAlive(pid)) return;
+  // Never this test's own process (an in-process hub's lock names it).
+  if (pid === process.pid || !processAlive(pid)) return;
   if (existsSync(dir) && (await runningHub(dir)) !== pid) return;
   process.kill(pid, "SIGTERM");
   const end = Date.now() + 5_000;
