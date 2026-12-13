@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { CloudNames } from "../src/cloud/names.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { REFUSAL_MS } from "../src/local/adapters.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  type RawConn,
+  Sandbox,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
+import { code, ok } from "./world.ts";
+
+assertNotRoot();
+
+// 4.2, 5.0 (#82): on a line on the cloud, a session claimed by its name, or renamed to another
+// seat's, registers the name with the control plane first, then is claimed; offline or refused,
+// nothing changes. The control plane stands in behind CloudNames' requests.
+
+const ACCOUNT = "CLAUDE_CONFIG_DIR";
+const DECLARATION = testDeclaration("claude-code", {
+  account_env: [ACCOUNT],
+  default_capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+  open_command: ["claude", "--resume", "{session_id}"],
+});
+const HOST_ENV = { [ACCOUNT]: "/acct" };
+
+type Answer = "ok" | "offline" | "name_taken" | "not_allowed";
+
+/**
+ * A local process joined to a cloud and taking part in team there; name.register answered as
+ * `answer` says (after `delay` ms), each asked recorded. An adapter attached.
+ */
+async function serve(t: TestContext) {
+  const sb = new Sandbox(t);
+  const device = deviceKey(sb.home).thumbprint;
+  writeCloudFile(sb.home, {
+    origin: "https://batolin.example.com",
+    device_id: device,
+    device_name: "box",
+  });
+  const asked: string[] = [];
+  const control = { answer: "ok" as Answer, delay: 0, holder: 1 };
+  let store!: Store;
+  const local = inProcessWithStore(t, sb, (s) => {
+    store = s;
+    const names = new CloudNames({
+      lines: s.cloudLines,
+      deviceId: () => device,
+      request: async (op, params) => {
+        if (op !== "name.register") return { id: "1", ok: true, result: {} };
+        asked.push(`${params["line"]}:${params["name"]}`);
+        if (control.delay > 0) await new Promise((r) => setTimeout(r, control.delay));
+        if (control.answer === "offline") throw new ProtocolError("offline", "not connected");
+        if (control.answer !== "ok") {
+          return { id: "1", ok: false, error: { code: control.answer, message: control.answer } };
+        }
+        return { id: "1", ok: true, result: { holder: control.holder++ } };
+      },
+    });
+    return { ...localParts(sb.paths, s, () => {}), cloudNames: names };
+  });
+  await local.start(identity(sb.home));
+  // After the start, which takes a cloud.json it has not seen for a new cloud (its cache anew).
+  store.cloudLines.setJoined(["team"]);
+  const pulled = (version: number) =>
+    store.cloudLines.put({
+      line: "team",
+      version,
+      retention_days: 14,
+      rulesText: '{"version": 1}',
+      rulesProblem: null,
+      names: [],
+      subscriptions: [],
+    });
+  // Its rules pulled (5.0: until then everything on it is refused).
+  pulled(1);
+  const conns: RawConn[] = [];
+  t.after(() => {
+    for (const c of conns) c.close();
+  });
+  const open = async (fields: Record<string, unknown> = {}) => {
+    const conn = await sb.raw();
+    conns.push(conn);
+    assert.equal((await conn.helloReply(fields))["ok"], true);
+    return conn;
+  };
+  const a = await open({ client: { kind: "adapter", version: "9.9" }, adapter: DECLARATION });
+  const attached = await a.request("adapter.attach");
+  assert.equal(attached["ok"], true, JSON.stringify(attached));
+  const stream = attached["id"];
+  await a.next((f) => f["stream"] === stream && f["event"] === "instances");
+  /** The sessions the adapter lists (4.14 adapter.sessions), each by its name. */
+  const list = (sessions: { id: string; pid: number; name: string }[]) =>
+    a.request("adapter.sessions", {
+      listed: [HOST_ENV],
+      sessions: sessions.map((s) => ({
+        session_id: s.id,
+        pid: s.pid,
+        name: s.name,
+        status: "idle",
+        state: null,
+        host_env: HOST_ENV,
+      })),
+    });
+  const claim = (seat: string, id: string, pid: number) =>
+    a.request("adapter.claim", {
+      line: "team",
+      seat,
+      session_id: id,
+      pid,
+      host_env: HOST_ENV,
+      capabilities: { push: ["now"], confirms: false },
+    });
+  const live = (seat: string) => {
+    const i = store.identities.seat("team", seat)?.instance ?? null;
+    return i !== null && i.ended === null ? i : null;
+  };
+  return { sb, store, open, list, claim, live, asked, control, pulled };
+}
+
+describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
+  // Fails if a name not registered is claimed without registering it first, or not claimed
+  // once the control plane registered it.
+  it("registered first, then claimed", async (t) => {
+    const s = await serve(t);
+    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    const r = ok(await s.claim("dev", "s1", 4242));
+    assert.match(String(r["instance"]), /^1\./, "the control plane's holder");
+    assert.deepEqual(s.asked, ["team:dev"]);
+    assert.ok(s.live("dev"));
+    // Held now: claimed again without asking.
+    assert.equal(ok(await s.claim("dev", "s1", 4242))["instance"], r["instance"]);
+    assert.deepEqual(s.asked, ["team:dev"]);
+  });
+
+  // Fails if offline anything is claimed, or the request reaches the cloud's answer as anything
+  // but offline.
+  it("offline: offline, nothing claimed", async (t) => {
+    const s = await serve(t);
+    s.control.answer = "offline";
+    assert.equal(code(await s.claim("dev", "s1", 4242)), "offline");
+    assert.equal(s.store.identities.seat("team", "dev"), null);
+  });
+
+  // Fails if a refused name is claimed, asked of the control plane again within REFUSAL_MS
+  // (the adapter claims at every scan), or not asked again once the line changed or the time
+  // passed.
+  it("refused: answered again without asking, until the line changes or time passes", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+    const s = await serve(t);
+    s.control.answer = "name_taken";
+    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
+    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
+    assert.deepEqual(s.asked, ["team:dev"], "asked once");
+    assert.equal(s.store.identities.seat("team", "dev"), null);
+    t.mock.timers.tick(REFUSAL_MS + 1);
+    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
+    assert.equal(s.asked.length, 2, "asked again once the time passed");
+    // The line changed (a pull landing): asked again at once, and claimed now.
+    s.control.answer = "ok";
+    s.pulled(2);
+    assert.ok(ok(await s.claim("dev", "s1", 4242))["instance"]);
+    assert.equal(s.asked.length, 3);
+  });
+
+  // Fails if seat.register and a claim registering the same name at once both get the seat:
+  // the name's lock makes the second wait, and it is judged after the first (taken).
+  it("with seat.register at once: one gets the seat, the other taken", async (t) => {
+    const s = await serve(t);
+    s.control.delay = 50;
+    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    const op = await s.open({ client: { kind: "cli" }, line: "team" });
+    const [claimed, registered] = await Promise.all([
+      s.claim("dev", "s1", 4242),
+      op.request("seat.register", { name: "dev" }),
+    ]);
+    const outcomes = [claimed, registered].map((f) =>
+      f["ok"] === true ? "ok" : (f["error"] as { code: string }).code,
+    );
+    assert.deepEqual(outcomes.sort(), ["ok", "taken"], JSON.stringify([claimed, registered]));
+  });
+});
+
+describe("a rename followed on a line on the cloud (4.2, 5.0)", () => {
+  // Fails if a rename to a name not registered is followed before the control plane registered
+  // it, or not followed once it did: the old instance exits, the session is the new seat's.
+  it("the new name registered first, then followed", async (t) => {
+    const s = await serve(t);
+    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    ok(await s.claim("dev", "s1", 4242));
+    s.control.delay = 30;
+    await s.list([{ id: "s1", pid: 4242, name: "team:rev" }]);
+    assert.ok(s.live("dev"), "not followed before the name is registered");
+    // Followed once registered (until throws otherwise).
+    await until(() => s.live("rev") !== null);
+    assert.equal(s.live("dev"), null, "the old instance exited");
+    assert.deepEqual(s.asked, ["team:dev", "team:rev"]);
+  });
+
+  // Fails if a rename the control plane refuses, or one made offline, moves the session: it
+  // stays the old seat's, the state object's name_mismatch showing the new name.
+  it("refused or offline: stays as it was, name_mismatch", async (t) => {
+    for (const answer of ["name_taken", "offline"] as const) {
+      const s = await serve(t);
+      await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+      ok(await s.claim("dev", "s1", 4242));
+      s.control.answer = answer;
+      await s.list([{ id: "s1", pid: 4242, name: "team:rev" }]);
+      await until(() => s.asked.length === 2);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(s.live("dev"), `${answer}: still dev's`);
+      assert.equal(s.store.identities.seat("team", "rev"), null, answer);
+      const op = await s.open({ client: { kind: "cli" }, line: "team" });
+      const states = ok(await op.request("status.get", {})) as unknown as {
+        seat: string;
+        name_mismatch: string | null;
+      }[];
+      assert.equal(states.find((x) => x.seat === "dev")?.name_mismatch, "team:rev", answer);
+    }
+  });
+});

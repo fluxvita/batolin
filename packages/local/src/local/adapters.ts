@@ -12,6 +12,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName, isReservedName, RESERVED_REASON } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { CloudNames } from "../cloud/names.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import type { Config } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
@@ -107,6 +108,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly versions = new Map<string, string | null>();
   /** host kind → the sessions its adapter last listed, and the list before. */
   private readonly listed = new Map<string, ListedSession[]>();
+  /** The control plane's names (process.ts useCloudNames); null until the cloud link is made. */
+  private cloudNames: AdapterCloudNames | null = null;
+  /** Registrations refused, by line and seat: answered again without asking until `until`. */
+  private readonly refused = new Map<string, { until: number; error: ProtocolError }>();
+  /** Registrations a rename waits for, by session, line and seat. */
+  private readonly renaming = new Set<string>();
   private readonly previous = new Map<string, ListedSession[]>();
   /** host kind → the scan environments (canonical) its last list and the one before left out. */
   private readonly unlistedNow = new Map<string, Set<string>>();
@@ -428,8 +435,20 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const to = { line: s.name.slice(0, colon), seat: s.name.slice(colon + 1) };
       if (!isName(to.line) || !isName(to.seat)) continue;
       try {
-        notRegistered(identities, to.line, to.seat);
         this.mayTake(to.line, to.seat);
+      } catch {
+        continue;
+      }
+      // 4.2: on a line on the cloud, the new name registered first (5.0), in the background;
+      // followed once that succeeds, judged again with the session list then. Offline or
+      // refused: nothing changes (name_mismatch shows it), judged again at the next list.
+      const cloud = this.cloudNames;
+      if (cloud?.isJoined(to.line) && !cloud.holds(to.line, "seat", to.seat)) {
+        this.registerForRename(host, instance.sessionId, to.line, to.seat);
+        continue;
+      }
+      try {
+        notRegistered(identities, to.line, to.seat);
       } catch {
         continue;
       }
@@ -454,6 +473,32 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         scan: this.scanSet(host),
       });
     }
+  }
+
+  /**
+   * The registration a rename waits for (4.2): one at a time per session and new name; when it
+   * succeeds, the renames are judged again with the latest session list.
+   */
+  private registerForRename(host: string, sessionId: string, line: string, seat: string): void {
+    const cloud = this.cloudNames;
+    if (cloud === null) return;
+    const k = `${sessionId}\u0000${line}\u0000${seat}`;
+    if (this.renaming.has(k)) return;
+    this.renaming.add(k);
+    void cloud.locks
+      .run(line, seat, async () => {
+        if (!cloud.holds(line, "seat", seat)) await this.registerName(line, seat);
+      })
+      .then(
+        () => {
+          this.renaming.delete(k);
+          this.followRenames(host, this.listed.get(host) ?? []);
+        },
+        (err: unknown) => {
+          this.renaming.delete(k);
+          this.o.log?.(`rename to ${line}:${seat} not followed: ${(err as Error).message}`);
+        },
+      );
   }
 
   /**
@@ -648,28 +693,85 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `session ${sessionId} is the instance of ${held.seat} on ${held.line}`,
       );
     }
-    // 4.14 as of !234: on a line on the cloud, not before the name is registered there; the
-    // session stays unclaimed, claimed at a scan after it is.
-    notRegistered(identities, line, seat);
-    // A launch of batolin's whose instance came up after all: its credential is bound to this
-    // session (4.14), whatever the rules or the configuration say now (a seat with management
-    // rights is batolin's to start; an instance on record is claimed while config.json is
-    // invalid, 4.15).
-    const orphaned = identities.orphanedLaunch(line, seat);
-    if (orphaned !== null) {
-      return this.bindStarted(host, orphaned, sessionId, pid, caps, hostEnv, null);
+    const take = () => {
+      // 4.14 as of !234: on a line on the cloud, an instance only for a name registered there.
+      notRegistered(identities, line, seat);
+      // A launch of batolin's whose instance came up after all: its credential is bound to
+      // this session (4.14), whatever the rules or the configuration say now (a seat with
+      // management rights is batolin's to start; an instance on record is claimed while
+      // config.json is invalid, 4.15).
+      const orphaned = identities.orphanedLaunch(line, seat);
+      if (orphaned !== null) {
+        return this.bindStarted(host, orphaned, sessionId, pid, caps, hostEnv, null);
+      }
+      this.mayTake(line, seat);
+      if (this.busy(line, seat)) {
+        const k = `${line}\u0000${seat}`;
+        const listed = this.listed.get(host)?.find((s) => s.session_id === sessionId);
+        const same = (this.sameNames.get(k) ?? []).filter((x) => x.session_id !== sessionId);
+        same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host });
+        this.sameNames.set(k, same);
+        throw new ProtocolError("taken", `${seat} has a live instance`);
+      }
+      const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
+      return { instance: instance.instance };
+    };
+    // 4.2, 5.0: on a line on the cloud, a name this device does not hold is registered with the
+    // control plane first (it judges the name the line's only one), then claimed; offline,
+    // neither (offline, the adapter tries again at its next scan). In the name's lock, which
+    // seat.register takes too: what the other did meanwhile is judged after it (taken).
+    const cloud = this.cloudNames;
+    if (cloud?.isJoined(line) && !cloud.holds(line, "seat", seat)) {
+      // Nothing asked of the cloud for a seat this session could not take anyway.
+      this.mayTake(line, seat);
+      return cloud.locks.run(line, seat, async () => {
+        if (!cloud.holds(line, "seat", seat)) await this.registerName(line, seat);
+        return take();
+      });
     }
-    this.mayTake(line, seat);
-    if (this.busy(line, seat)) {
-      const k = `${line}\u0000${seat}`;
-      const listed = this.listed.get(host)?.find((s) => s.session_id === sessionId);
-      const same = (this.sameNames.get(k) ?? []).filter((x) => x.session_id !== sessionId);
-      same.push({ session_id: sessionId, pid, name: listed?.name ?? null, host });
-      this.sameNames.set(k, same);
-      throw new ProtocolError("taken", `${seat} has a live instance`);
+    return take();
+  }
+
+  /**
+   * Registers `seat` on `line` with the control plane (5.0), for a claim or a rename followed.
+   * A refusal (name_taken, not_allowed) is remembered for REFUSAL_MS, or until the line changes,
+   * and answered again without asking (a guardrail: the adapter asks at every scan). Throws
+   * ProtocolError: offline, name_taken, not_allowed, internal.
+   */
+  private async registerName(line: string, seat: string): Promise<void> {
+    const cloud = this.cloudNames;
+    if (cloud === null) return;
+    const k = `${line}\u0000${seat}`;
+    const refused = this.refused.get(k);
+    const now = (this.o.now ?? Date.now)();
+    if (refused !== undefined && now < refused.until) throw refused.error;
+    try {
+      await cloud.register(line, "seat", seat);
+      this.refused.delete(k);
+    } catch (err) {
+      if (
+        err instanceof ProtocolError &&
+        (err.code === "name_taken" || err.code === "not_allowed")
+      ) {
+        this.refused.set(k, { until: now + REFUSAL_MS, error: err });
+      }
+      throw err;
     }
-    const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
-    return { instance: instance.instance };
+  }
+
+  /** Lets the control plane's names be registered (process.ts, once the cloud link is made). */
+  useCloudNames(cloud: AdapterCloudNames): void {
+    this.cloudNames = cloud;
+  }
+
+  /**
+   * A line's cache changed (a pull landing, a line joined): its names or rules may be another's
+   * now, so a refusal remembered for it is asked again.
+   */
+  lineChanged(line: string): void {
+    for (const k of [...this.refused.keys()]) {
+      if (k.startsWith(`${line}\u0000`)) this.refused.delete(k);
+    }
   }
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
@@ -1022,6 +1124,15 @@ function bad(message: string): ProtocolError {
  * On a line on the cloud, a name this device does not hold there gets no instance (4.14
  * `from` as of !234): not_registered, before anything is done.
  */
+/**
+ * How long a refused registration (name_taken, not_allowed) is answered again without asking
+ * the control plane (initial value; a guardrail, 4.2): the adapter claims at every scan.
+ */
+export const REFUSAL_MS = 30_000;
+
+/** What claims and renames need of the control plane's names (cloud/names.ts CloudNames). */
+export type AdapterCloudNames = Pick<CloudNames, "isJoined" | "holds" | "register" | "locks">;
+
 function notRegistered(identities: Identities, line: string, seat: string): void {
   if (identities.holderOf(line, seat) === null) {
     throw new ProtocolError(
