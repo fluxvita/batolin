@@ -165,7 +165,11 @@ export class Confirming implements LanOps {
     if (p === null) throw notFound(id);
     const mine = this.o.proposals.viewable(c.user, id) ?? this.decidable(c, id);
     const submitted = p.initiatorDevice === c.device;
-    if (mine === null && !submitted) throw notFound(id);
+    // A hand-over's target device sees it in any state (5.11 "放弃接手": whether it unfroze).
+    const target =
+      p.content.kind === "hub.handover" &&
+      (p.content.params as { device?: unknown }).device === c.device;
+    if (mine === null && !submitted && !target) throw notFound(id);
     const seen = mine ?? p;
     return {
       proposal_id: id,
