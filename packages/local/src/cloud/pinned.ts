@@ -102,8 +102,68 @@ export function observingFetch(): { fetch: typeof fetch; pin(): Pin | null } {
   return { fetch: f, pin: () => seen };
 }
 
+/** How long the observing handshake, and then GET /lan/moved, may each take (5.11). */
+export const OBSERVE_MS = 5000;
+
+/** A hub found by its broadcast, seen on one connection: its certificate, and its hub.moved. */
+export interface ObservedHub {
+  /** The certificate it presented (DER). */
+  certificate: Buffer;
+  /**
+   * GET /lan/moved on that same connection, once: its hub.moved as given, null when it has none
+   * (404). Nothing else is ever sent on the connection: no token, no DPoP proof (5.11).
+   */
+  moved(): Promise<unknown>;
+  close(): void;
+}
+
+/**
+ * A connection to a hub found by its broadcast (5.11 "地址变了"), its certificate recorded and
+ * not checked (the caller compares it with the one pinned, or with a hub.moved's).
+ */
+export async function observeHub(
+  origin: string,
+  signal?: AbortSignal,
+  timeoutMs: number = OBSERVE_MS,
+): Promise<ObservedHub> {
+  const url = new URL(origin);
+  const socket = await observe(url, signal, timeoutMs);
+  const der = socket.getPeerCertificate(true).raw;
+  let asked = false;
+  return {
+    certificate: der,
+    moved: async () => {
+      if (asked) throw new Error("one request on an observed connection");
+      asked = true;
+      // A peer that never answers: given up in time, the connection closed (5.11).
+      const limit = AbortSignal.timeout(timeoutMs);
+      try {
+        const res = await requestOver(
+          new URL("/lan/moved", url).href,
+          {
+            method: "GET",
+            signal: signal === undefined ? limit : AbortSignal.any([signal, limit]),
+          },
+          () => ({ createConnection: () => socket }),
+        );
+        if (res.status === 404) return null;
+        if (res.status !== 200) throw new Error(`/lan/moved answered ${res.status}`);
+        return (await res.json()) as unknown;
+      } catch (err) {
+        socket.destroy();
+        throw err;
+      }
+    },
+    close: () => socket.destroy(),
+  };
+}
+
 /** A TLS connection to `url`'s host, any certificate taken; resolves once its handshake is done. */
-function observe(url: URL, signal: AbortSignal | undefined): Promise<TLSSocket> {
+function observe(
+  url: URL,
+  signal: AbortSignal | undefined,
+  timeoutMs?: number,
+): Promise<TLSSocket> {
   return new Promise((resolve, reject) => {
     if (url.protocol !== "https:") {
       reject(new TypeError(`only https:// is used: ${url.href}`));
@@ -117,12 +177,21 @@ function observe(url: URL, signal: AbortSignal | undefined): Promise<TLSSocket> 
       ...(isIP(host) === 0 ? { servername: host } : {}),
       // Nothing to check it against yet: recorded, and the check code decides.
       rejectUnauthorized: false,
+      // A LAN hub speaks TLS 1.3 only (5.11).
+      minVersion: "TLSv1.3",
     });
+    // A peer that takes the connection and never finishes the handshake: given up (5.11).
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => fail(new Error("no TLS handshake in time")), timeoutMs);
     const fail = (err: Error) => {
+      clearTimeout(timer);
       socket.destroy();
       reject(err);
     };
     socket.once("secureConnect", () => {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       resolve(socket);
     });
