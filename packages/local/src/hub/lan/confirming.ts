@@ -131,6 +131,8 @@ export class Confirming implements LanOps {
 
   /** The proposals the caller's account may confirm now: pending, theirs, not expired. */
   private list(c: DeviceConnection): Record<string, unknown>[] {
+    // user_id: the column Proposals.confirmerOf reads; changing one changes the other. Each row
+    // is then checked by decidable (through confirmable).
     const rows = this.o.db
       .prepare(
         "SELECT id FROM proposals WHERE user_id = ? AND state = 'pending' AND expires > ? ORDER BY created",

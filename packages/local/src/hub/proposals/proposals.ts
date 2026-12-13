@@ -687,6 +687,7 @@ export class Proposals {
     let secret: { join_key: string } | { invite_url: string } | undefined;
     try {
       this.o.control.inTransaction((ops) => {
+        // user_id: the column confirmerOf reads; changing one changes the other.
         const r = this.o.db
           .prepare(
             `UPDATE proposals SET state = 'confirmed', decided = ?1, announced = 1
@@ -742,6 +743,7 @@ export class Proposals {
 
   /** A person's refusal on the page; false when it is not pending (or not theirs) any more. */
   reject(userId: string, proposalId: string): boolean {
+    // user_id: the column confirmerOf reads; changing one changes the other.
     const r = this.o.db
       .prepare(
         `UPDATE proposals SET state = 'rejected', decided = ?1, announced = 1
@@ -915,14 +917,19 @@ export class Proposals {
     }
     const made: Submitted = { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
     // A LAN hub says who confirms it (5.11), for the command that submitted it to say.
-    if (this.o.origin.startsWith("lan:")) made.confirm_by = this.confirmBy(p.id);
+    if (this.o.origin.startsWith("lan:")) {
+      const by = this.confirmBy(p.id);
+      if (by !== null) made.confirm_by = by;
+    }
     return made;
   }
 
   /**
    * The account that confirms a proposal (5.10 the table of kinds: the one whose proposal it is,
    * recorded when it is made; the line's owner for line.rules, which only the owner may submit).
-   * What confirmable, viewable and confirm_by all go by.
+   * confirmable, viewable and confirm_by go by it; the SQL of confirm and reject here, and of a
+   * LAN hub's proposal.list (hub/lan/confirming.ts), reads the same column (user_id) directly:
+   * changing this changes those with it.
    */
   confirmerOf(p: StoredProposal): string {
     return p.userId;
@@ -933,13 +940,14 @@ export class Proposals {
    * (`lan:<name>`), on any of its devices. A hub.handover's administrator first too; the target
    * device's turn is said by the first confirmation's reply.
    */
-  confirmBy(proposalId: string): ConfirmBy {
+  confirmBy(proposalId: string): ConfirmBy | null {
     const p = this.get(proposalId);
-    if (p === null) throw new ControlError("not_found", "no such proposal");
+    if (p === null) return null;
     const r = this.o.db
       .prepare("SELECT name FROM lan_accounts WHERE user_id = ?")
       .get(this.confirmerOf(p)) as { name: string } | undefined;
-    return { account: `lan:${r?.name}`, device_name: null };
+    // No local account for it: not said (never `lan:undefined`).
+    return r === undefined ? null : { account: `lan:${r.name}`, device_name: null };
   }
 
   /**

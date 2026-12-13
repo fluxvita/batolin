@@ -68,6 +68,12 @@ describe("confirm_by goes by the proposal's confirmer (5.11)", () => {
     t.after(() => proposals.close());
     assert.deepEqual(proposals.confirmBy(id), { account: "lan:maria", device_name: null });
     assert.ok(proposals.confirmable(maria, id));
+    // A confirmer with no local account: confirm_by not said (never lan:undefined).
+    db.prepare(
+      "INSERT INTO users (id, created) VALUES ('nobody', '2026-12-13T00:00:00.000Z')",
+    ).run();
+    db.prepare("UPDATE proposals SET user_id = 'nobody' WHERE id = ?").run(id);
+    assert.equal(proposals.confirmBy(id), null);
   });
 });
 
