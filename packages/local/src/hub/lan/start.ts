@@ -588,14 +588,18 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
               return;
             }
             deviceServer.attach(opened);
-            next = d.listen;
+            // Listening on a LAN again: nothing lost any more.
+            const { lost: _gone, ...moved } = d.listen;
+            next = moved;
             log(`the LAN address is ${address} now (was ${listenNow.address ?? "none"})`);
           } catch (err) {
             log(`cannot listen on the new LAN address ${address}: ${String(err)}`);
             return;
           }
         } else {
-          next = { ...listenNow, address: null };
+          // What it stopped listening on, recorded (doctor's error, 5.11).
+          const lost = listenNow.address ?? listenNow.lost;
+          next = { ...listenNow, address: null, ...(lost === undefined ? {} : { lost }) };
           log(`not listening on the LAN: ${d.why}`);
         }
         if (old !== null) {
