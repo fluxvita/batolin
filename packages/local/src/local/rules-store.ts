@@ -24,6 +24,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Actor, Verdict } from "@fluxvita/batolin-protocol/subjects.ts";
+import { upstreamIn } from "../cloud/deployment.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
 import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CloudLineRules } from "./store/cloud-lines.ts";
@@ -350,7 +351,7 @@ export class RulesStore {
             file,
             severity: "error",
             path: "",
-            message: `the rules of line ${line} are not pulled from the cloud yet: everything on it is refused until they are`,
+            message: `the rules of line ${line} are not pulled from ${upstreamIn(this.home)} yet: everything on it is refused until they are`,
           },
         ],
       };
@@ -365,7 +366,7 @@ export class RulesStore {
             file,
             severity: "error",
             path: "",
-            message: `the cloud's rules of line ${line} cannot be read: ${cached.rulesProblem ?? "unknown"}`,
+            message: `${upstreamIn(this.home)}'s rules of line ${line} cannot be read: ${cached.rulesProblem ?? "unknown"}`,
           },
         ],
       };
@@ -384,7 +385,7 @@ export class RulesStore {
           file,
           severity: "warning",
           path: "",
-          message: `the cloud's latest rules cannot be read (${cached.rulesProblem}); the version adopted at ${iso(cached.goodAt)} is still in use`,
+          message: `${upstreamIn(this.home)}'s latest rules cannot be read (${cached.rulesProblem}); the version adopted at ${iso(cached.goodAt)} is still in use`,
         });
       }
       view = {
@@ -867,7 +868,7 @@ export class RulesStore {
       file: draft.file,
       severity: "warning",
       path: "",
-      message: `differs from the cloud's rules of line ${line} in ${keys.join(", ")}: the cloud's are in effect; this file is only a draft`,
+      message: `differs from ${upstreamIn(this.home)}'s rules of line ${line} in ${keys.join(", ")}: ${upstreamIn(this.home)}'s are in effect; this file is only a draft`,
     };
   }
 

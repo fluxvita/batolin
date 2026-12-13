@@ -17,6 +17,7 @@ import {
   type NameEntry,
   type Rules,
 } from "@fluxvita/batolin-protocol/rules.ts";
+import { upstreamIn } from "../cloud/deployment.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import { type DefaultRules, rulesFileOf } from "./line-files.ts";
 import type { RulesView } from "./rules-store.ts";
@@ -178,7 +179,7 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
         if (o.isJoined(line)) {
           throw new ProtocolError(
             "not_allowed",
-            `line ${line} is on the cloud: its rules are the control plane's (batolin rules pull)`,
+            `line ${line} is on ${upstreamIn(o.home)}: its rules are the control plane's (batolin rules pull)`,
           );
         }
         if (o.defaults === null) throw new ProtocolError("internal", "no rules files here");
@@ -197,7 +198,7 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
           return { path, created: false, reason: ensured.reason };
         }
         // on_cloud or not_a_line were refused above; a join meanwhile lands here.
-        throw new ProtocolError("not_allowed", `line ${line} is on the cloud`);
+        throw new ProtocolError("not_allowed", `line ${line} is on ${upstreamIn(o.home)}`);
       },
     ],
     [

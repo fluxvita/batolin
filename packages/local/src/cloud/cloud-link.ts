@@ -44,6 +44,7 @@ import {
   LAN_BACKOFF_MAX_MS,
   REAL_TIMERS,
 } from "./connection.ts";
+import { type Upstream, upstreamOf } from "./deployment.ts";
 import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
@@ -440,9 +441,16 @@ export class CloudLink {
     params: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> {
     if (this.current === null) {
-      throw new ProtocolError("offline", "this device has not joined a cloud", { sent: false });
+      throw new ProtocolError("offline", "this device has not joined a cloud or a LAN hub", {
+        sent: false,
+      });
     }
     return this.ask(this.current.link, op, params);
+  }
+
+  /** What this device is joined to, as a person is told: "the hub" (a LAN hub) or "the cloud". */
+  upstream(): Upstream {
+    return upstreamOf(this.current?.file.mode ?? this.unusableFile?.mode ?? null);
   }
 
   /** A request on `link`; ConnectionLost becomes ProtocolError offline (with `sent`). */
@@ -459,10 +467,10 @@ export class CloudLink {
       const sent = err.why !== "not_connected";
       const message =
         err.why === "not_connected"
-          ? "the cloud cannot be reached now"
+          ? `${this.upstream()} cannot be reached now`
           : err.why === "no_reply"
-            ? `the cloud did not answer ${op} in time; it may have been carried out`
-            : `the connection went before the cloud answered ${op}; it may have been carried out`;
+            ? `${this.upstream()} did not answer ${op} in time; it may have been carried out`
+            : `the connection went before ${this.upstream()} answered ${op}; it may have been carried out`;
       throw new ProtocolError("offline", message, { sent });
     }
   }
@@ -481,7 +489,9 @@ export class CloudLink {
     handlers: StreamHandlers,
   ): Promise<{ close(): void }> {
     if (this.current === null) {
-      throw new ProtocolError("offline", "this device has not joined a cloud", { sent: false });
+      throw new ProtocolError("offline", "this device has not joined a cloud or a LAN hub", {
+        sent: false,
+      });
     }
     const link = this.current.link;
     const sent: { id: string | null } = { id: null };
@@ -503,7 +513,7 @@ export class CloudLink {
       const message = typeof error["message"] === "string" ? error["message"] : code;
       throw isErrorCode(code)
         ? new ProtocolError(code, message)
-        : new ProtocolError("internal", `the cloud refused ${op}: ${code}: ${message}`, {
+        : new ProtocolError("internal", `${this.upstream()} refused ${op}: ${code}: ${message}`, {
             cloud_code: code,
           });
     }

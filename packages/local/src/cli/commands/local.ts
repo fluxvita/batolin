@@ -31,7 +31,7 @@ export const localStatus: Command = {
         // An older local process gives no `cloud`.
         s.cloud === undefined || s.cloud.state === "none"
           ? "cloud: not joined"
-          : `cloud: ${s.cloud.state} (${s.cloud.origin}, device ${s.cloud.device_id})`,
+          : `${(s.cloud as { mode?: string | null }).mode === "lan" ? "hub" : "cloud"}: ${s.cloud.state} (${s.cloud.origin}, device ${s.cloud.device_id})`,
       ].join("\n"),
     );
     return EXIT.ok;

@@ -34,6 +34,7 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
@@ -85,6 +86,8 @@ export interface SeatStateNotice {
 }
 
 export interface MessagesOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   store: Store;
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
@@ -204,7 +207,7 @@ export class Messages {
     if (caller.kind === "seat" && this.o.notRegistered?.(line, caller.name)) {
       throw new ProtocolError(
         "not_registered",
-        `seat ${caller.name} is declared on line ${line}, which is on the cloud, and not registered there yet`,
+        `seat ${caller.name} is declared on line ${line}, which is on ${this.o.upstream?.() ?? "the cloud"}, and not registered there yet`,
       );
     }
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
@@ -827,7 +830,7 @@ export class Messages {
     n: Notice,
     to: string = n.seat,
   ): { message: StoredMessage; delivery: NewDelivery } {
-    const { subject, body } = notice(n);
+    const { subject, body } = notice(n, this.o.upstream?.() ?? "the cloud");
     const message: StoredMessage = {
       id: ulid(this.now()),
       line,

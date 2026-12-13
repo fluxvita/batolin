@@ -22,6 +22,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { Store } from "../../local/store/store.ts";
 import {
@@ -50,8 +51,8 @@ export interface UninstallDeps extends WaitDeps {
 }
 
 /** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
-const UNREVOKED =
-  "batolin: WARNING: this device is not revoked. The cloud keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed (8.2).";
+const unrevokedWarning = (upstream: string) =>
+  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed (8.2).`;
 
 /** Asks on the terminal; Enter is `byDefault`. */
 async function confirm(
@@ -243,7 +244,13 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // Numbered as they will be done.
       const steps = [
         "take this data directory's hooks out of the settings files of these accounts:",
-        ...(revoke ? ["revoke this device on its cloud (you confirm it in the browser)"] : []),
+        ...(revoke
+          ? [
+              upstreamForEnv(ctx.env) === "the hub"
+                ? "revoke this device on its hub (you confirm it with batolin confirm)"
+                : "revoke this device on its cloud (you confirm it in the browser)",
+            ]
+          : []),
         "stop the local process and the instances batolin started",
         purge
           ? `delete the data directory ${home}`
@@ -389,7 +396,7 @@ async function revokeDevice(
 ): Promise<"confirmed" | "forced" | number> {
   const unrevoked = (why: string): "forced" | number => {
     if (force) {
-      ctx.stderr.write(`batolin: ${why}\n${UNREVOKED}\n`);
+      ctx.stderr.write(`batolin: ${why}\n${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
       return "forced";
     }
     say(why);
@@ -411,7 +418,7 @@ async function revokeDevice(
     const maybe = err instanceof RequestError && err.details["sent"] === true;
     return unrevoked(
       maybe
-        ? `the revocation of ${file.device_id} may have been submitted already, but no answer came: ${why}; look on the cloud's pages`
+        ? `the revocation of ${file.device_id} may have been submitted already, but no answer came: ${why}; ${lookForIt(upstreamForEnv(ctx.env))}`
         : `the revocation of ${file.device_id} could not be submitted: ${why}`,
     );
   }
@@ -421,7 +428,7 @@ async function revokeDevice(
   say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
   say(`  ${confirmWhere(submitted)}`);
   if (force) {
-    ctx.stderr.write(`${UNREVOKED}\n`);
+    ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
     return "forced";
   }
   try {

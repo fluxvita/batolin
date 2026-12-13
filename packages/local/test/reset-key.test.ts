@@ -66,7 +66,11 @@ describe("resetKey", () => {
       if (before === "a refused file") chmodSync(join(dir, DEVICE_KEY_FILE), 0o644);
       const r = await resetKey({ home: dir, cloud: null, revoke: noRevoke });
       assert.equal(r.old, "not_joined", before);
-      assert.deepEqual(Object.keys(r).sort(), ["device_id", "old", "origin", "previous"], "no key");
+      assert.deepEqual(
+        Object.keys(r).sort(),
+        ["device_id", "mode", "old", "origin", "previous"],
+        "no key",
+      );
       assert.equal(r.origin, null);
       assert.equal(r.previous, before === "a key" ? old : null, before);
       assert.notEqual(r.device_id, old, before);
