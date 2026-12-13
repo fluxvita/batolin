@@ -9,11 +9,11 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { rulesPushCommand } from "../src/cli/commands/rules.ts";
 import { type Client, RequestError } from "../src/client.ts";
-import { canonicalJson } from "../src/cloud/canonical.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
+import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import type { ProposalChannel } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
 import { RULES_TEXT_MAX_BYTES, rulesDraftHandlers } from "../src/local/rules-draft.ts";
@@ -181,7 +181,7 @@ describe("rules.push", () => {
     assert.deepEqual(payload.params, { line: "ops", base: "rv-1", rules: text });
     assert.equal(
       r.store.cloudLines.get("ops")?.draftPushed,
-      canonicalJson(JSON.parse(text)),
+      canonicalize(JSON.parse(text)),
       "recorded for the base to move on",
     );
   });
@@ -303,16 +303,16 @@ describe("the draft's base, after review", () => {
   });
 });
 
-describe("canonicalJson", () => {
+describe("canonicalize, as the draft comparison uses it", () => {
   // Fails if two documents that differ only in key order differ, or two whose arrays are in
   // another order are the same (the order of names, seats and the like means something).
   it("object keys sorted, arrays in their order", () => {
     assert.equal(
-      canonicalJson({ b: 1, a: { d: [1, 2], c: "x" } }),
-      canonicalJson({ a: { c: "x", d: [1, 2] }, b: 1 }),
+      canonicalize({ b: 1, a: { d: [1, 2], c: "x" } }),
+      canonicalize({ a: { c: "x", d: [1, 2] }, b: 1 }),
     );
-    assert.notEqual(canonicalJson({ a: [1, 2] }), canonicalJson({ a: [2, 1] }));
-    assert.equal(canonicalJson({ a: [{ y: 1, x: 2 }] }), '{"a":[{"x":2,"y":1}]}');
+    assert.notEqual(canonicalize({ a: [1, 2] }), canonicalize({ a: [2, 1] }));
+    assert.equal(canonicalize({ a: [{ y: 1, x: 2 }] }), '{"a":[{"x":2,"y":1}]}');
   });
 });
 

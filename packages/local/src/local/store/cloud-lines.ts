@@ -3,7 +3,7 @@
 // copy is the authority; this one is what the device works by while it cannot reach the cloud.
 
 import type { DatabaseSync } from "node:sqlite";
-import { canonicalJson } from "../../cloud/canonical.ts";
+import { canonicalize } from "../../hub/proposals/jcs.ts";
 
 /** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
 export interface CachedName {
@@ -741,7 +741,7 @@ export class CloudLines {
       if (s.draftText != null && s.view !== "collaborator") {
         let canonical: string | null = null;
         try {
-          canonical = canonicalJson(JSON.parse(s.rulesText));
+          canonical = canonicalize(JSON.parse(s.rulesText));
         } catch {
           canonical = null;
         }
@@ -774,10 +774,10 @@ export class CloudLines {
   }
 }
 
-/** Whether the rules `text` (JSON) are, parsed, the canonical `canonical`. */
+/** Whether the rules `text` (JSON) are, parsed, the JCS text `canonical` (false with none). */
 function sameRules(text: string, canonical: string): boolean {
   try {
-    return canonicalJson(JSON.parse(text)) === canonical;
+    return canonicalize(JSON.parse(text)) === canonical;
   } catch {
     return false;
   }

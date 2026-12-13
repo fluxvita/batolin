@@ -36,7 +36,6 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { canonicalJson } from "./cloud/canonical.ts";
 import {
   openOwnFile,
   readOwnFile,
@@ -50,6 +49,7 @@ import {
   confirmationPreimage,
   PreimageError,
 } from "./hub/lan/confirm-preimage.ts";
+import { canonicalize } from "./hub/proposals/jcs.ts";
 
 export const CONFIRM_KEY_FILE = "confirm-key.json";
 
@@ -111,7 +111,7 @@ export function passphraseProblem(passphrase: string): string | null {
 /** The additional authenticated data: the JCS text of what the file says around the key. */
 function aad(f: Pick<ConfirmKeyFile, "version" | "public_jwk" | "kdf">): Buffer {
   return Buffer.from(
-    canonicalJson({ version: f.version, public_jwk: f.public_jwk, kdf: f.kdf }),
+    canonicalize({ version: f.version, public_jwk: f.public_jwk, kdf: f.kdf }),
     "utf8",
   );
 }
