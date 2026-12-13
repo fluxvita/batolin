@@ -230,7 +230,10 @@ function deviceIdFrom(body: Record<string, unknown>, key: DeviceKey, sent: numbe
 /** A reply that is not a success, as the command's error: the cloud's code and reason. */
 function refusal(reply: Exclude<OAuthReply, { kind: "ok" }>, what: string): RequestError {
   if (reply.kind === "unreachable") {
-    return new RequestError({ code: "unreachable", message: `${what}: ${reply.reason}` });
+    // A certificate TLS does not trust (5.11): a LAN hub's is self-signed. Only said: the public
+    // flow is never left for the LAN one on a TLS failure (a man in the middle would choose it).
+    const lan = reply.untrusted === true ? "; if this is a LAN hub, add --lan" : "";
+    return new RequestError({ code: "unreachable", message: `${what}: ${reply.reason}${lan}` });
   }
   const why = reply.batolinError === null ? "" : ` (${reply.batolinError})`;
   return new RequestError({

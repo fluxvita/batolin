@@ -21,6 +21,16 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_REPLY_BYTES = 64 * 1024;
 
 /** What an endpoint answered. */
+/** Node's codes for a certificate TLS does not trust: self-signed, or no chain to a root. */
+const UNTRUSTED_CERTIFICATE: ReadonlySet<string> = new Set([
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_UNTRUSTED",
+]);
+
 export type OAuthReply =
   /** 2xx with a JSON object. */
   | { kind: "ok"; status: number; body: Record<string, unknown>; serverTime: number | null }
@@ -35,8 +45,11 @@ export type OAuthReply =
       /** Retry-After in seconds, when given as a number of seconds. */
       retryAfterS: number | null;
     }
-  /** No answer that can be read: the network, a timeout, a redirect, or not an OAuth reply. */
-  | { kind: "unreachable"; reason: string };
+  /**
+   * No answer that can be read: the network, a timeout, a redirect, or not an OAuth reply.
+   * `untrusted` when TLS refused the certificate (self-signed, or no chain to a trusted root).
+   */
+  | { kind: "unreachable"; reason: string; untrusted?: true };
 
 /** An access token as the device holds it. */
 export interface AccessToken {
@@ -100,7 +113,11 @@ export class TokenClient {
   ): Promise<{ reply: OAuthReply; sent: number }> {
     const sent = this.now();
     const unreachable = (reason: string) => ({
-      reply: { kind: "unreachable" as const, reason },
+      reply: { kind: "unreachable" as const, reason } as {
+        kind: "unreachable";
+        reason: string;
+        untrusted?: true;
+      },
       sent,
     });
     if (!endpoint.startsWith(`${this.o.address.origin}/`)) {
@@ -133,7 +150,11 @@ export class TokenClient {
       // undici says only "fetch failed"; what failed is in its cause.
       const e = err as Error & { cause?: { message?: unknown } };
       const cause = typeof e.cause?.message === "string" ? `: ${e.cause.message}` : "";
-      return unreachable(`${e.message}${cause}`);
+      const code = (e.cause as { code?: unknown } | undefined)?.code;
+      const r = unreachable(`${e.message}${cause}`);
+      // TLS refused the certificate: said as such, for device join to say what that may mean.
+      if (typeof code === "string" && UNTRUSTED_CERTIFICATE.has(code)) r.reply.untrusted = true;
+      return r;
     }
     let body: unknown;
     try {
