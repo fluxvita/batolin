@@ -26,6 +26,11 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 //   handover-e2e does); hub handover and hub accept run as a person runs them, the new hub as
 //   hub accept starts it (its real process, on ::1 or 127.0.0.2); messages after the move; desk,
 //   off through it, following the hand-over and getting its message once.
+// Its helpers are there to reuse: joinTo (device join --lan approved on another computer),
+// rulesHere (a line's rules pulled), arrives (a body queued for a seat), freePort, and network
+// (the start both chains share). The computers are lan-network.ts's; its header says how to use
+// them.
+//
 // The devices' cloud links never look for their hub on the network either (a stand-in for mDNS,
 // lan-network.ts). A hand-over to a real LAN address, a hub process checking it as it runs, is
 // left to acceptance on real machines.
