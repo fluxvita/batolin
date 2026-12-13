@@ -186,6 +186,8 @@ export interface HubStatus {
   admin: string | null;
   /** Devices connected now; null when it is not running. */
   online_devices: number | null;
+  /** The joins waiting for approval (5.11); null when the hub is not running or does not say. */
+  pending_joins: number | null;
   /** The hub process's log. */
   log: string;
   /** hub.json's allow_idle_sleep (the latest hub start's --allow-idle-sleep). */
@@ -235,6 +237,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     epoch: hub.file.epoch,
     admin: adminOf(dir),
     online_devices: live?.online_devices ?? null,
+    pending_joins: live?.pending_joins ?? null,
     allow_idle_sleep: hub.file.allow_idle_sleep === true,
     idle_sleep: live?.idle_sleep ?? null,
     handover: handoverOf(dir),
@@ -282,7 +285,12 @@ function adminOf(dir: string): string | null {
 function askStatus(
   addr: { port: number; key: string },
   der: Buffer,
-): Promise<{ online_devices: number; idle_sleep: AwakeState | null; epoch: number | null } | null> {
+): Promise<{
+  online_devices: number;
+  pending_joins: number | null;
+  idle_sleep: AwakeState | null;
+  epoch: number | null;
+} | null> {
   return new Promise((resolve) => {
     const req = request(
       {
@@ -310,6 +318,7 @@ function askStatus(
           try {
             const o = JSON.parse(body) as {
               online_devices?: unknown;
+              pending_joins?: unknown;
               idle_sleep?: unknown;
               epoch?: unknown;
             };
@@ -317,6 +326,10 @@ function askStatus(
               res.statusCode === 200 && typeof o.online_devices === "number"
                 ? {
                     online_devices: o.online_devices,
+                    pending_joins:
+                      typeof o.pending_joins === "number" && Number.isSafeInteger(o.pending_joins)
+                        ? o.pending_joins
+                        : null,
                     idle_sleep: awakeStateOf(o.idle_sleep),
                     epoch: typeof o.epoch === "number" ? o.epoch : null,
                   }

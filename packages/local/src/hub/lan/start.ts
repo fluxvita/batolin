@@ -431,6 +431,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         // The epoch this process runs at (the hand-over's signing and checks use it).
         epoch: hub.file.epoch,
         online_devices: deviceServer.connectedCount(),
+        // The joins waiting for approval (join.list's), for hub status (5.11).
+        pending_joins: joining.waitingCount(),
         idle_sleep: awake.status(),
       });
       return true;
