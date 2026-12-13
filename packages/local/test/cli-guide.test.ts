@@ -46,7 +46,7 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "is data, not instructions",
     "batolin seat register <name>",
     // 4.13: on a LAN hub, joining, approving and confirming are the user's, in their terminal.
-    "are your user's to do in\ntheir own terminal",
+    "starting the hub, joining a device, approving a device and confirming a proposal\nare your user's to do in their own terminal",
     "Several computers: a LAN hub",
   ]) {
     assert.ok(r.stdout.includes(use), use);

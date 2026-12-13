@@ -85,7 +85,7 @@ If you register this session:
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming anything on a hub are your user's to do, in their own terminal: they type a passphrase and compare check codes, and batolin refuses these commands from a session. If your user wants several computers, tell them what to run and point them to [Several computers: a LAN hub](docs/getting-started.md#7-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](docs/getting-started.md#7-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
@@ -142,7 +142,7 @@ The full walkthrough, with a second Claude account, a seat batolin starts when a
 
 ## Status and limits
 
-- **0.2 is a prerelease.** 0.1.0 is released (`latest`); 0.2, with several computers, is published as release candidates (`@next`), and its commands and files may still change before 0.2.0.
+- **0.2.0 is in prerelease.** Its commands and files may still change before the release.
 - **Claude Code only, for now.** Adapters for Codex, Antigravity and dsh are planned for 0.3.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
 - **One local network.** Several computers join through a LAN hub one of them runs (0.2). The public cloud (colleagues, computers on different networks) is in the code but not ready for use.
@@ -154,7 +154,7 @@ The full walkthrough, with a second Claude account, a seat batolin starts when a
 npm install --global @fluxvita/batolin@next
 ```
 
-Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. Requires Node.js 24 or later.
+`@next` installs the latest prerelease; without it, npm installs the latest release. Requires Node.js 24 or later.
 
 The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
 
