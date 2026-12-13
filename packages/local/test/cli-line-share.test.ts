@@ -149,22 +149,31 @@ describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
  * A stand-in local process where team shows in cloud.lines at once, its rules pending in
  * line.list for `pendingFor` more asks; cloud.propose on a public deployment, confirmed.
  */
-function pulling(t: TestContext, pendingFor: number) {
+function pulling(
+  t: TestContext,
+  pendingFor: number,
+  o: { lines?: string[]; decided?: Record<string, unknown> } = {},
+) {
   const r = runner(t);
   const asked: string[] = [];
+  const proposed: Record<string, unknown>[] = [];
   let joined = false;
   let left = pendingFor;
   const client = {
     caller: { kind: "operator" },
-    request: async (op: string) => {
+    request: async (op: string, params?: unknown) => {
       asked.push(op);
       if (op === "local.status") {
-        return { cloud: { device_id: K1, lines: joined ? ["team"] : [] } };
+        return {
+          cloud: { device_id: K1, lines: [...(o.lines ?? []), ...(joined ? ["team"] : [])] },
+        };
       }
       if (op === "cloud.propose") {
+        proposed.push(params as Record<string, unknown>);
         return { proposal_id: "P".repeat(22), confirm_url: "https://c.example/confirm/p" };
       }
       if (op === "cloud.proposal") {
+        if (o.decided !== undefined) return o.decided;
         joined = true;
         return { state: "confirmed" };
       }
@@ -176,7 +185,7 @@ function pulling(t: TestContext, pendingFor: number) {
     },
   } as unknown as Client;
   (r.ctx as { connect: () => Promise<Client> }).connect = async () => client;
-  return { ...r, client, asked, join: () => (joined = true) };
+  return { ...r, client, asked, proposed, join: () => (joined = true) };
 }
 
 describe("waiting for a line's rules to be pulled here (5.0)", () => {
@@ -208,5 +217,31 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
     await add.run(p.ctx, { values: {} as never, positionals: ["team"] });
     assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+});
+
+describe("device lines add and remove: base (0029)", () => {
+  // Fails if the whole list is sent without the lines it was made against (cloud.lines as they
+  // are), or a proposal failed for lines_changed is not said as one to run again.
+  it("base is cloud.lines; lines_changed: run it again", async (t) => {
+    const p = pulling(t, 0, { lines: ["alpha"] });
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    await add.run(p.ctx, { values: {} as never, positionals: ["team"] });
+    assert.deepEqual(p.proposed[0], {
+      kind: "device.lines",
+      params: { device: K1, lines: ["alpha", "team"], base: ["alpha"] },
+    });
+    const changed = pulling(t, 0, {
+      lines: ["alpha"],
+      decided: { state: "failed", reason: "lines_changed" },
+    });
+    const remove = deviceLinesChangeCommand("remove", { sleep: async () => {} });
+    await assert.rejects(
+      remove.run(changed.ctx, { values: {} as never, positionals: ["alpha"] }),
+      (e: RequestError) =>
+        e.details["reason"] === "lines_changed" &&
+        /run batolin device lines remove alpha again/.test(e.message),
+    );
+    assert.deepEqual(changed.proposed[0]?.["params"], { device: K1, lines: [], base: ["alpha"] });
   });
 });

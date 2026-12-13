@@ -125,6 +125,9 @@ export function confirmPage(content: Record<string, unknown>): string[] {
     case "line.rules":
       lines.push(...rulesLines(params));
       break;
+    case "device.lines":
+      lines.push(...deviceLinesLines(params));
+      break;
     default:
       for (const [k, v] of Object.entries(params)) lines.push(`  ${visible(k)}: ${json(v)}`);
   }
@@ -147,6 +150,28 @@ export function confirmSummary(content: Record<string, unknown>): string {
   } catch {
     return `${head}: the rules cannot be compared`;
   }
+}
+
+/**
+ * device.lines (5.10, 0029): the device, the lines it takes part in from then on, and against the
+ * lines it was made against what it joins and what it leaves (its names there unregistered).
+ */
+function deviceLinesLines(params: Record<string, unknown>): string[] {
+  const names = (v: unknown) => (Array.isArray(v) ? v.map((l) => String(l)) : []);
+  const now = names(params["lines"]);
+  const shown = (ls: string[]) => (ls.length === 0 ? "(none)" : ls.map((l) => text(l)).join(", "));
+  const out = [
+    `  device "${text(params["device_name"])}" (${text(params["device"])}) takes part in exactly: ${shown(now)}`,
+  ];
+  if (Array.isArray(params["base"])) {
+    const base = names(params["base"]);
+    const leaves = base.filter((l) => !now.includes(l));
+    out.push(`  will join: ${shown(now.filter((l) => !base.includes(l)))}`);
+    out.push(
+      `  will leave: ${shown(leaves)}${leaves.length > 0 ? " (its names on each are unregistered)" : ""}`,
+    );
+  }
+  return out;
 }
 
 /** line.create's joining (5.10): the device that submitted it takes part in the line too. */

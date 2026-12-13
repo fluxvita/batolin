@@ -84,4 +84,44 @@ describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
     assert.notEqual(refused.code, EXIT.ok);
     assert.match(refused.stderr, /rules pull/);
   });
+
+  // Fails if a device.lines confirmed after the device's lines changed is performed (0029): here
+  // the device took part in another line meanwhile, which the old whole list would have left.
+  it("device lines add confirmed after the lines changed: lines_changed", {
+    timeout: 180_000,
+  }, async (t) => {
+    const a = await computer(t, "box");
+    for (const line of ["team", "other"]) {
+      mkdirSync(join(a.home, "lines", line), { recursive: true, mode: 0o700 });
+      writeFileSync(join(a.home, "lines", line, "rules.json"), SHARED, { mode: 0o600 });
+    }
+    const started = await a.cli([
+      "hub",
+      "start",
+      "--listen",
+      "127.0.0.1:0",
+      "--admin",
+      "julian",
+      "--passphrase-file",
+      a.passFile,
+      "--same-user",
+    ]);
+    assert.equal(started.code, EXIT.ok, started.stderr);
+    assert.ok(await a.connected(), `box: ${a.cloudState()}`);
+    const pass = ["--passphrase-file", a.passFile, "--timeout", "10"];
+    assert.equal((await a.cli(["line", "share", "team", ...pass])).code, EXIT.ok);
+    assert.equal((await a.cli(["device", "lines", "remove", "team", ...pass])).code, EXIT.ok);
+    // Submitted against no lines, not confirmed (no passphrase file, out of a terminal).
+    const left = await a.cli(["device", "lines", "add", "team", "--timeout", "1"]);
+    assert.notEqual(left.code, EXIT.ok);
+    const id = /batolin confirm ([A-Za-z0-9_-]{22})/.exec(left.stderr)?.[1];
+    assert.ok(id, left.stderr);
+    // Meanwhile the device takes part in another line.
+    assert.equal((await a.cli(["line", "share", "other", ...pass])).code, EXIT.ok);
+    const late = await a.cli(["confirm", id, "--passphrase-file", a.passFile, "--json"]);
+    assert.notEqual(late.code, EXIT.ok);
+    assert.match(late.stdout + late.stderr, /lines_changed/);
+    const r = await a.cli(["device", "lines", "--json"]);
+    assert.deepEqual((JSON.parse(r.stdout) as { lines: string[] }).lines, ["other"], "other kept");
+  });
 });

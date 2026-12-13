@@ -212,7 +212,7 @@ test("passkey.add: registered, proposed, recorded only when confirmed with an ex
     alice.session,
   );
   assert.equal(own.status, 400, "its own proposal");
-  const other = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const other = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   const byNew = await confirm(r.cloud, other.proposal_id, alice.session, added.authenticator);
   assert.equal(byNew.status, 400, "another proposal");
   // Confirmed with the existing one: recorded, told, and usable from then on.
@@ -425,6 +425,7 @@ test("the devices page: forms that propose, from this site, by an admitted user"
     device: laptop.id,
     device_name: "laptop",
     lines: ["alpha", "beta"],
+    base: [],
   });
   assert.deepEqual(r.cloud.control.linesOf(laptop.id), [], "proposed, not done");
   // Revoke and a new line.
@@ -636,9 +637,13 @@ test("a passkey reset cancels the user's pending proposals", async (t) => {
   const laptop = await r.device(alice.id, "laptop");
   const bobs = await r.device(bob.id, "bobs");
   const added = await proposeAdd(r, alice);
-  const fromDevice = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const fromDevice = await r.submit(laptop, "device.lines", {
+    device: laptop.id,
+    lines: [],
+    base: [],
+  });
   const fromWeb = await form(r.cloud, "/devices/revoke", [["device", laptop.id]], alice.session);
-  const theirs = await r.submit(bobs, "device.lines", { device: bobs.id, lines: [] });
+  const theirs = await r.submit(bobs, "device.lines", { device: bobs.id, lines: [], base: [] });
   const { openDatabase } = await import("@fluxvita/batolin/src/sqlite.ts");
   const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
   const { resetPasskeys } = await import("../src/web/passkey-reset.ts");
@@ -703,22 +708,26 @@ test("proposal.decided: told once, decided here or in another process", async (t
   const r = await rig(t);
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
-  const here = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const here = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   assert.equal(
     (await post(r.cloud, `/confirm/${here.proposal_id}/reject`, {}, alice.session)).status,
     200,
   );
   assert.deepEqual(r.decided, [`laptop:${here.proposal_id}:rejected`]);
   // Every kind of decision made here: confirmed, failed, expired, cancelled by a revocation.
-  const ok = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const ok = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   await confirm(r.cloud, ok.proposal_id, alice.session, alice.authenticator);
   const rules = JSON.stringify({ version: 1 });
   const taken = await r.submit(laptop, "line.create", { name: "taken", rules });
   r.cloud.control.createLine(alice.id, { name: "taken", rules });
   await confirm(r.cloud, taken.proposal_id, alice.session, alice.authenticator);
-  const late = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const late = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   const phone = await r.device(alice.id, "phone");
-  const fromPhone = await r.submit(phone, "device.lines", { device: phone.id, lines: [] });
+  const fromPhone = await r.submit(phone, "device.lines", {
+    device: phone.id,
+    lines: [],
+    base: [],
+  });
   r.cloud.control.revokeDevice(phone.id);
   r.advance(15 * 60_000);
   r.cloud.proposals.sweep();
@@ -729,7 +738,7 @@ test("proposal.decided: told once, decided here or in another process", async (t
   r.cloud.proposals.announceDecided();
   assert.equal(r.decided.length, told, "none told again");
   // Another process decides (a direct write, as the reset command makes): the timer tells it.
-  const there = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const there = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   const { openDatabase } = await import("@fluxvita/batolin/src/sqlite.ts");
   const { CONTROL_MIGRATIONS } = await import("../src/storage.ts");
   const other = openDatabase(join(r.cloud.dataDir, "control.db"), {
@@ -835,4 +844,41 @@ test("line.create's page: a hostile device name in joining is escaped", async (t
   assert.doesNotMatch(row, /<script>/);
   assert.doesNotMatch(row, /‮/);
   assert.match(row, /&lt;script&gt;/);
+});
+
+// Fails if the devices page does not carry the device's lines as the page shows them (0029
+// base), the form's proposal does not keep them, or its confirmation page does not say what the
+// device joins and leaves (its names unregistered on a line it leaves).
+test("device.lines from the page: its base; will join, will leave", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  const laptop = await r.device(alice.id, "laptop");
+  for (const name of ["alpha", "beta", "gamma"]) {
+    r.cloud.control.createLine(alice.id, { name, rules: JSON.stringify({ version: 1 }) });
+  }
+  r.cloud.control.setDeviceLines(laptop.id, ["alpha", "beta"]);
+  const page = (await get(r.cloud, "/devices", alice.session)).body;
+  assert.match(page, /name="base" value="alpha"/);
+  assert.match(page, /name="base" value="beta"/);
+  assert.doesNotMatch(page, /name="base" value="gamma"/);
+  const made = await form(
+    r.cloud,
+    "/devices/lines",
+    [
+      ["device", laptop.id],
+      ["lines", "alpha"],
+      ["lines", "gamma"],
+      ["base", "alpha"],
+      ["base", "beta"],
+    ],
+    alice.session,
+  );
+  assert.equal(made.status, 303, made.body);
+  const id = idOf(made.location);
+  const params = r.cloud.proposals.get(id)?.content.params as Record<string, unknown>;
+  assert.deepEqual(params["base"], ["alpha", "beta"]);
+  const confirm = (await get(r.cloud, `/confirm/${id}`, alice.session)).body;
+  assert.match(confirm, /<dt>Will join<\/dt><dd><ul><li><code>gamma<\/code><\/li><\/ul><\/dd>/);
+  assert.match(confirm, /<dt>Will leave<\/dt><dd><ul><li><code>beta<\/code><\/li><\/ul>/);
+  assert.match(confirm, /names are unregistered/);
 });

@@ -66,7 +66,7 @@ test("a device's submission: the content fixed as 5.10's object", async (t) => {
   const short = await r.cloud.proposals.submitProposal(
     laptop.id,
     await laptop.submission(
-      r.payload("device.lines", { device: phone.id, lines: [] }, { exp: created + 120 }),
+      r.payload("device.lines", { device: phone.id, lines: [], base: [] }, { exp: created + 120 }),
     ),
   );
   const shortContent = JSON.parse(
@@ -249,7 +249,7 @@ test("a device's submission: the JWS and its payload checked", async (t) => {
     ],
     [
       "a line not the user's",
-      async () => r.submit(laptop, "device.lines", { ...revoke, lines: ["nope"] }),
+      async () => r.submit(laptop, "device.lines", { ...revoke, lines: ["nope"], base: [] }),
       "not_allowed",
     ],
   ];
@@ -301,13 +301,15 @@ test("a device's submission: the JWS and its payload checked", async (t) => {
   );
   // A line that is someone else's.
   assert.equal(
-    await refusal(r.submit(laptop, "device.lines", { device: laptop.id, lines: ["taken"] })),
+    await refusal(
+      r.submit(laptop, "device.lines", { device: laptop.id, lines: ["taken"], base: [] }),
+    ),
     "not_allowed",
   );
   // A revoked device submits nothing.
   r.cloud.control.revokeDevice(phone.id);
   assert.equal(
-    await refusal(r.submit(phone, "device.lines", { device: phone.id, lines: [] })),
+    await refusal(r.submit(phone, "device.lines", { device: phone.id, lines: [], base: [] })),
     "bad_credential",
   );
 });
@@ -319,7 +321,7 @@ test("proposal.get: the device's own, expired when past its time", async (t) => 
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
   const phone = await r.device(alice.id, "phone");
-  const made = await r.submit(laptop, "device.lines", { device: phone.id, lines: [] });
+  const made = await r.submit(laptop, "device.lines", { device: phone.id, lines: [], base: [] });
   const state = (d: FakeDevice, id: unknown) => {
     try {
       return r.cloud.proposals.proposalState(d.id, id).state;
@@ -417,7 +419,11 @@ test("confirming: performed once, the device told", async (t) => {
   );
   // device.lines and line.create, performed.
   r.cloud.control.createLine(alice.id, { name: "team", rules: JSON.stringify({ version: 1 }) });
-  const lines = await r.submit(laptop, "device.lines", { device: laptop.id, lines: ["team"] });
+  const lines = await r.submit(laptop, "device.lines", {
+    device: laptop.id,
+    lines: ["team"],
+    base: [],
+  });
   assert.equal(
     (await confirm(r.cloud, lines.proposal_id, alice.session, alice.authenticator)).status,
     200,
@@ -445,7 +451,7 @@ test("the challenge: bound to the proposal and the web session, once, five minut
   const r = await rig(t);
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
-  const lines = () => r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const lines = () => r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   const other = r.accounts.createSession(alice.id);
   const a = await lines();
   const fromOther = await assertion(r.cloud, a.proposal_id, alice.session, alice.authenticator);
@@ -538,7 +544,7 @@ test("once: two connections confirming; expired and not yet swept", async (t) =>
   ];
   assert.deepEqual(outcomes, [{ ok: true }, { ok: false, state: "not_pending" }]);
   assert.deepEqual(revoked, [phone.id], "performed once");
-  const late = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const late = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   r.advance(PROPOSAL_MS);
   assert.deepEqual(r.cloud.proposals.confirm(alice.id, late.proposal_id), {
     ok: false,
@@ -546,7 +552,7 @@ test("once: two connections confirming; expired and not yet swept", async (t) =>
   });
   // Another user cannot confirm it either.
   const bob = await r.user("bob");
-  const fresh = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const fresh = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   assert.deepEqual(r.cloud.proposals.confirm(bob.id, fresh.proposal_id), {
     ok: false,
     state: "not_pending",
@@ -590,7 +596,11 @@ test("confirmed but it fails: failed with the reason, nothing changed", async (t
   r.cloud.control.createLine(alice.id, { name: "mine", rules });
   r.cloud.control.createLine(alice.id, { name: "other", rules });
   r.cloud.control.setDeviceLines(laptop.id, ["other"]);
-  const lines = await r.submit(laptop, "device.lines", { device: laptop.id, lines: ["mine"] });
+  const lines = await r.submit(laptop, "device.lines", {
+    device: laptop.id,
+    lines: ["mine"],
+    base: ["other"],
+  });
   r.cloud.stores.control.prepare("UPDATE lines SET owner = ? WHERE name = 'mine'").run(bob.id);
   const moved = await confirm(r.cloud, lines.proposal_id, alice.session, alice.authenticator);
   assert.equal(moved.status, 409, JSON.stringify(moved.body));
@@ -605,7 +615,11 @@ test("a revoked device's proposals are void", async (t) => {
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
   const phone = await r.device(alice.id, "phone");
-  const fromPhone = await r.submit(phone, "device.lines", { device: phone.id, lines: [] });
+  const fromPhone = await r.submit(phone, "device.lines", {
+    device: phone.id,
+    lines: [],
+    base: [],
+  });
   const revoke = await r.submit(laptop, "device.revoke", { device: phone.id });
   assert.equal(
     (await confirm(r.cloud, revoke.proposal_id, alice.session, alice.authenticator)).status,
@@ -625,7 +639,11 @@ test("a revoked device's proposals are void", async (t) => {
   assert.doesNotMatch(phonePage.body, /id="confirm-proposal"/);
   // Revoked by any path: from the commit on it cannot be confirmed, before it is recorded.
   const tablet = await r.device(alice.id, "tablet");
-  const fromTablet = await r.submit(tablet, "device.lines", { device: tablet.id, lines: [] });
+  const fromTablet = await r.submit(tablet, "device.lines", {
+    device: tablet.id,
+    lines: [],
+    base: [],
+  });
   r.cloud.stores.control
     .prepare("UPDATE devices SET revoked_at = ? WHERE id = ?")
     .run(new Date(r.clock()).toISOString(), tablet.id);
@@ -648,13 +666,17 @@ test("a revoked device's proposals are void", async (t) => {
     now: r.clock,
   });
   const pen = await r.device(alice.id, "pen");
-  const fromPen = await r.submit(pen, "device.lines", { device: pen.id, lines: [] });
+  const fromPen = await r.submit(pen, "device.lines", { device: pen.id, lines: [], base: [] });
   const revokePen = await r.submit(laptop, "device.revoke", { device: pen.id });
   assert.deepEqual(deaf.confirm(alice.id, revokePen.proposal_id), { ok: true });
   assert.equal(deaf.get(fromPen.proposal_id)?.state, "cancelled");
   // And the control plane's own revocation records it.
   const watch = await r.device(alice.id, "watch");
-  const fromWatch = await r.submit(watch, "device.lines", { device: watch.id, lines: [] });
+  const fromWatch = await r.submit(watch, "device.lines", {
+    device: watch.id,
+    lines: [],
+    base: [],
+  });
   r.cloud.control.revokeDevice(watch.id);
   assert.ok(r.decided.includes(`watch:${fromWatch.proposal_id}:cancelled:initiator_revoked`));
 });
@@ -670,7 +692,7 @@ test("a device's submission: ES256 only, even from a recorded key", async (t) =>
     const jwk = await exportJWK(pair.publicKey);
     const id = await calculateJwkThumbprint(jwk, "sha256");
     r.cloud.control.addDevice({ id, user: alice.id, name: `probe-${alg}` });
-    const jws = await new SignJWT(r.payload("device.lines", { device: id, lines: [] }))
+    const jws = await new SignJWT(r.payload("device.lines", { device: id, lines: [], base: [] }))
       .setProtectedHeader({ alg, typ: "batolin-proposal+jwt", jwk })
       .sign(pair.privateKey);
     assert.equal(await refusal(r.cloud.proposals.submitProposal(id, jws)), "bad_credential", alg);
@@ -732,7 +754,7 @@ test("at most 10 pending per device (a guardrail)", async (t) => {
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
   const phone = await r.device(alice.id, "phone");
-  const ask = () => r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const ask = () => r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   const made: string[] = [];
   for (let i = 0; i < 9; i++) made.push((await ask()).proposal_id);
   // The tenth from another connection to control.db, the eleventh back on the first.
@@ -744,11 +766,11 @@ test("at most 10 pending per device (a guardrail)", async (t) => {
   const other = new Proposals({ db: second, origin: ORIGIN, control: control2, now: r.clock });
   t.after(() => other.close());
   const tenth = await laptop.submission(
-    r.payload("device.lines", { device: laptop.id, lines: [] }),
+    r.payload("device.lines", { device: laptop.id, lines: [], base: [] }),
   );
   made.push((await other.submitProposal(laptop.id, tenth)).proposal_id);
   const eleventh = await laptop.submission(
-    r.payload("device.lines", { device: laptop.id, lines: [] }),
+    r.payload("device.lines", { device: laptop.id, lines: [], base: [] }),
   );
   assert.equal(
     await refusal(r.cloud.proposals.submitProposal(laptop.id, eleventh)),
@@ -760,7 +782,9 @@ test("at most 10 pending per device (a guardrail)", async (t) => {
     "on either connection",
   );
   // Another device has its own ten.
-  assert.ok((await r.submit(phone, "device.lines", { device: phone.id, lines: [] })).proposal_id);
+  assert.ok(
+    (await r.submit(phone, "device.lines", { device: phone.id, lines: [], base: [] })).proposal_id,
+  );
   // One decided: room again, and the refused submission's jti was not spent.
   assert.equal((await post(r.cloud, `/confirm/${made[0]}/reject`, {}, alice.session)).status, 200);
   assert.ok((await r.cloud.proposals.submitProposal(laptop.id, eleventh)).proposal_id);
@@ -775,19 +799,23 @@ test("decided proposals go after 30 days (a guardrail)", async (t) => {
   const r = await rig(t);
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
-  const old = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const old = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   assert.equal(
     (await post(r.cloud, `/confirm/${old.proposal_id}/reject`, {}, alice.session)).status,
     200,
   );
   r.advance(DECIDED_KEEP_MS - 1000);
   const later = r.accounts.createSession(alice.id); // the first web session has long ended
-  const young = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const young = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   assert.equal(
     (await post(r.cloud, `/confirm/${young.proposal_id}/reject`, {}, later)).status,
     200,
   );
-  const waiting = await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+  const waiting = await r.submit(laptop, "device.lines", {
+    device: laptop.id,
+    lines: [],
+    base: [],
+  });
   r.cloud.proposals.sweep();
   assert.ok(r.cloud.proposals.get(old.proposal_id), "not yet 30 days");
   r.advance(1000);
@@ -821,7 +849,7 @@ test("the pending count and the insert in one transaction, across processes", as
   const alice = await r.user("alice");
   const laptop = await r.device(alice.id, "laptop");
   for (let i = 0; i < 9; i++) {
-    await r.submit(laptop, "device.lines", { device: laptop.id, lines: [] });
+    await r.submit(laptop, "device.lines", { device: laptop.id, lines: [], base: [] });
   }
   const sqlite = new URL("../../local/src/sqlite.ts", import.meta.url).href;
   const storage = new URL("../src/storage.ts", import.meta.url).href;
@@ -858,7 +886,9 @@ test("the pending count and the insert in one transaction, across processes", as
   child.stderr.on("data", (c) => {
     stderr += c;
   });
-  const jws = await laptop.submission(r.payload("device.lines", { device: laptop.id, lines: [] }));
+  const jws = await laptop.submission(
+    r.payload("device.lines", { device: laptop.id, lines: [], base: [] }),
+  );
   await new Promise<void>((resolve, reject) => {
     child.stdout.on("data", (c) => {
       if (String(c).includes("locked")) resolve();
