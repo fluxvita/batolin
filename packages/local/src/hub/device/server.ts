@@ -713,8 +713,13 @@ export class DeviceServer {
     this.unwait(c);
     c.ready = true;
     this.grace.back(c.device);
-    // device.list's last_seen: the last connection accepted (5.10).
-    this.o.control.deviceSeen?.(c.device, this.now());
+    // device.list's last_seen: the last connection accepted (5.10). Best effort: a failed write
+    // (a full disk, say) is logged and the connection goes on, as before last_seen was kept.
+    try {
+      this.o.control.deviceSeen?.(c.device, this.now());
+    } catch (err) {
+      this.log(`recording when ${c.device} was last seen failed: ${String(err)}`);
+    }
     if (older !== undefined && older !== c) {
       this.log(`${c.device}: a newer connection replaced the older`);
       this.end(older, "replaced", "a newer connection of this device took over");

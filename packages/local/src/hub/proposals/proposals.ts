@@ -1621,7 +1621,6 @@ export class Proposals {
     if (joined === undefined) throw new ControlError("not_joined", `not taking part in ${line}`);
   }
 
-  /** The device, the user's and not revoked: its name now. */
   /**
    * A LAN hub (5.11): revoking `device` must leave the administrator's account a device not
    * revoked, as device.withdraw does: otherwise no one could approve a device, confirm user.add
@@ -1650,6 +1649,7 @@ export class Proposals {
     }
   }
 
+  /** The device, the user's and not revoked: its name now. */
   private usersDevice(device: unknown, user: string): string {
     if (typeof device !== "string") throw new ControlError("bad_request", "params.device");
     const r = this.o.db

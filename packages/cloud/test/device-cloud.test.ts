@@ -316,10 +316,25 @@ test("in the cloud: notices at hello, pushed, acknowledged", async (t) => {
   assert.deepEqual(r.cloud.notices.noticesFor(r.device.id), [], "acknowledged: not given again");
 });
 
-// Fails if device.list is not there on a public deployment too (5.10: both deployments), or does
-// not list this device as self, with its check code and a last_seen from its connection.
+// Fails if device.list is not there on a public deployment too (5.10: both deployments), lists
+// another account's device, or does not list this device as self, with its check code and a
+// last_seen from its connection.
 test("in the cloud: device.list", async (t) => {
   const r = await rig(t);
+  // Another account's device: never listed.
+  const bob = new Accounts(r.cloud.stores.control).login({
+    issuer: "https://idp.example.com",
+    subject: "u-2",
+    provider: "corp",
+    displayName: "Bob",
+    email: null,
+    emailVerified: false,
+    orgs: [],
+  });
+  const theirs = await FakeDevice.create();
+  r.cloud.stores.control
+    .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)")
+    .run(theirs.id, bob, "bobs", new Date().toISOString());
   const d = await connect(r);
   t.after(() => d.ws.close());
   const listed = (await d.ask("device.list"))["result"] as {

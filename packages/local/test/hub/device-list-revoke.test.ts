@@ -50,6 +50,19 @@ describe("device.list (5.10)", () => {
   });
 });
 
+describe("device.list's last_seen, best effort (5.10)", () => {
+  // Fails if a connection is refused or ended because recording when it was accepted failed (a
+  // full disk, say): last_seen is best effort, the connection goes on as before it was kept.
+  it("its write failing: the device connects all the same", async (t) => {
+    const r = await rig(t);
+    r.reopen().exec(`CREATE TRIGGER no_last_seen BEFORE UPDATE OF last_seen ON devices
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END;`);
+    const ch = await r.connect(r.members.admin);
+    const listed = result(await ch.ask("device.list", {})) as unknown as Listed[];
+    assert.equal(listed.find((d) => d.self)?.last_seen, null, "not recorded, connected");
+  });
+});
+
 describe("device.revoke's params and the administrator's last device (5.10, 5.11)", () => {
   // Fails if both or neither of device and device_name are taken, another account's device or a
   // name not of this account is anything but not_found, or the content does not hold the

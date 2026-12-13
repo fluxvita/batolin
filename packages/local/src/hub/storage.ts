@@ -369,10 +369,6 @@ export const USER_IDS = `
 `;
 
 /**
- * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
- * user_version. Its third step marks the database as having two chains.
- */
-/**
  * When each device's last connection was accepted (5.10 device.list `last_seen`, Unix
  * milliseconds); null for one never connected since.
  */
@@ -380,6 +376,10 @@ export const DEVICE_LAST_SEEN = `
   ALTER TABLE devices ADD COLUMN last_seen INTEGER;
 `;
 
+/**
+ * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
+ * user_version. Its third step marks the database as having two chains.
+ */
 export const CONTROL_MIGRATIONS: readonly string[] = [
   CREATED,
   CONTROL_PLANE,
