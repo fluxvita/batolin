@@ -110,6 +110,8 @@ export function listenProblem(address: string): string | null {
   } catch {
     return "not an IPv6 address";
   }
+  // One spelling only (::1, never 0:0:0:0:0:0:0:1 or ::0001): what is written is what checks see.
+  if (canonical !== address.toLowerCase()) return "an IPv6 address not written in its normal form";
   if (canonical === "::") return "an unspecified address listens on every interface";
   if (/^ff/i.test(canonical)) return "a multicast address";
   // IPv4-mapped (::ffff:a.b.c.d, written by URL as ::ffff:xxxx:xxxx): the IPv4 address's rules.

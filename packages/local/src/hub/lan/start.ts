@@ -49,7 +49,7 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
-import { Advertiser, type MdnsTransport } from "./mdns/service.ts";
+import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
 
@@ -517,14 +517,16 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...(options.mdns === undefined ? {} : { transport: options.mdns }),
       log,
     });
-    if (lanAddress !== null && !/^(127\.|::1$)/.test(lanAddress)) {
+    if (advertisable(lanAddress)) {
       await advertiser.start({
         networkId: hub.file.network_id,
         fingerprint: hub.file.certificate.fingerprint,
         port,
         addresses: [lanAddress],
+        network: hub.file.listen.network,
+        interface: hub.file.listen.interface,
       });
-      cleanup.push(() => advertiser.stop());
+      cleanup.push(() => void advertiser.stop());
     }
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
     cleanup.push(() => removeOwnAddr(checked.path, key));
@@ -589,6 +591,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           closing ??= (async () => {
             closeProposals();
             closeDevices();
+            // Its goodbye sent before its sockets close (5.11).
+            await advertiser.stop();
             await closeServers();
             undo();
           })();

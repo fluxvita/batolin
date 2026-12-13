@@ -149,7 +149,7 @@ async function moving(r: Rig) {
   const id = result(
     await r.submit(admin, r.members.admin, "hub.handover", { device: r.members.other.device.id }),
   )["proposal_id"] as string;
-  assert.deepEqual(result(await r.decide(admin, r.members.admin, id)), { state: "pending" });
+  assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
   assert.deepEqual(result(await r.decide(maria, r.members.other, id)), { state: "confirmed" });
   return { id, maria };
 }

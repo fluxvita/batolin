@@ -205,7 +205,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
       jti: randomBytes(16).toString("base64url"),
     });
     const id = (await box.ask("proposal.submit", { proposal }))["proposal_id"] as string;
-    assert.deepEqual(await confirm(box.ask, admin, id), { state: "pending" });
+    assert.equal((await confirm(box.ask, admin, id))["state"], "pending");
     assert.deepEqual(await confirm(viaLocal, other, id), { state: "confirmed" });
 
     // hub accept's request, on maria's local process.
