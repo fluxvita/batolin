@@ -145,6 +145,8 @@ idle sleep: held off
 other devices join with: batolin device join --lan 192.168.1.20
 ```
 
+The hub announces itself on the local network by mDNS, which is how `device join --lan` without an address finds it; with `--listen 127.0.0.1` it listens on this computer only and announces nothing.
+
 While the hub runs, it asks the computer not to sleep when idle (closing the lid still does); where that cannot be asked, `btl hub status` shows idle sleep as unavailable and the hub runs anyway. `--allow-idle-sleep` lets the computer sleep. `btl hub status` shows the hub, `btl hub stop` stops it, and `btl hub start` starts it again as it was.
 
 **The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on? [y/N]`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
@@ -177,7 +179,7 @@ It shows what you are approving, and asks:
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  proposed by lan:julian on device "laptop" at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z
+  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
   approve device "laptop" into your account
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
@@ -199,8 +201,10 @@ The next command you run on each of your devices shows what happened to your acc
 batolin: !! notices from the hub about your account:
 batolin: !! 2026-12-13T05:24:18.000Z: device “laptop” was registered on your account (approved with a check code on one of your devices)
 batolin: !! 2026-12-13T05:24:18.000Z: a confirm key was registered for your device “laptop” (confirmed on your device “box”)
-batolin: !! if this was not you, tell the hub's administrator: someone else may have a device or a confirm key on your account
+batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 ```
+
+`btl device list` lists your account's devices with their check codes (7.11).
 
 ### 7.4 Share a line (on box), and take part in it (on laptop)
 
@@ -238,7 +242,11 @@ this device takes part in team (confirmed)
 
 ### 7.5 Sessions on both computers
 
-Name sessions as in section 4, on each computer: for example `/rename team:dev` in a session on box and `/rename team:ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5). A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
+Name sessions as in section 4, on each computer: for example `/rename team:dev` in a session on box and `/rename team:ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5).
+
+On a shared line, a session's name is registered with the hub before the session is taken for that seat. If the hub refuses it (another device has the name, or the line's rules do not allow it), or cannot be reached, the session is not taken: `batolin status` does not list it, and the name is asked for again 30 seconds later, or as soon as the line's names or rules change. A session renamed onto such a name stays the seat it was, and `btl doctor` says it is still that seat.
+
+A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
 
 ### 7.6 Change the rules
 
@@ -249,15 +257,23 @@ btl rules push team
 ```
 
 ```
+To change the rules of team, confirm at:
+  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
+Waiting for the confirmation… (the rules in effect stay until then)
+```
+
+Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and your passphrase:
+
+```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
   ...
   change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...
-To change the rules of team, confirm at:
-  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
-Waiting for the confirmation… (the rules in effect stay until then)
+```
+
+```
 the rules of team are changed (confirmed); they take effect here once pulled
 ```
 
@@ -334,7 +350,14 @@ The port stays unless you give one. The certificate stays too, so devices find t
 
 ### 7.10 A forgotten passphrase
 
-- **On one device, with another that still works:** revoking the device from another one and joining it again is not in this version yet.
+- **On one device, with another that still works:** on the other device, find it with `btl device list` and revoke it with `btl device revoke <name>` (7.11). Then on the device whose passphrase is forgotten:
+
+  ```sh
+  btl device reset-key
+  btl device join --lan 192.168.1.20
+  ```
+
+  `device reset-key` gives it a new device key and retires its confirm key; `device join` sets a new passphrase, and you approve it from the other device as in 7.3. It joins as a new device: add its lines again (7.4).
 - **The administrator, on every device:** reset it on the hub's computer, while the hub runs, in two steps. The first asks before it replaces the key (`--yes` off a terminal):
 
   ```sh
@@ -360,13 +383,48 @@ The port stays unless you give one. The certificate stays too, so devices find t
 
   If the hub runs as a separate user, the first command is run as you and the second as that user, with the file copied to where that user can read it. Your other devices are told (`btl doctor` shows it there for 7 days). If you did not do this, look at the hub's computer.
 
-### 7.11 `btl doctor` on a LAN hub
+  Your other devices confirm nothing now. From the hub's computer, revoke each of them (`btl device revoke <name>`), then on each run `btl device reset-key` and `btl device join --lan <address>`, as above.
+
+### 7.11 A lost device
+
+If a computer of yours is lost or stolen, revoke it from another of your devices. First find it:
+
+```sh
+btl device list
+```
+
+```
+"desk"  T0NF0-V1M4X  last seen 2026-12-13T07:01:57.185Z
+"box"  2X9P4-2FY4H  last seen 2026-12-13T07:01:45.164Z
+"laptop"  8E3WA-YJPVV  this device  last seen 2026-12-13T07:01:51.166Z
+```
+
+Each line is a device of your account: its name, its check code, which one is this device, and when it last connected. A device you do not recognize, or a check code you did not compare, is one to revoke. Then revoke it, confirmed on the spot as in 7.4:
+
+```sh
+btl device revoke desk
+```
+
+```
+Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
+  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
+  revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
+  its names on every line released, what the relay holds for it dropped, its token and its confirm key void
+  to be used again, it joins anew
+...
+the device "desk" is revoked
+```
+
+`btl device list` then shows it as `revoked`. Whoever has it can no longer connect as it or confirm anything with it. Your own device is not revoked this way: `btl device reset-key` does that, and replaces its key. On a LAN hub, the administrator's last device that is not revoked cannot be revoked.
+
+### 7.12 `btl doctor` on a LAN hub
 
 The line `hub:` shows the connection (`connected`, `connecting`, `offline`). What it may report besides:
 
 | Finding | Level | What to do |
 |---|---|---|
 | The hub is not online, with when this device last connected | warning | Check the hub's computer is on. After 7 days, join again (7.8). |
+| This device is revoked | error | It no longer reaches the hub; see 7.11. |
 | The administrator's confirm key was reset on the hub's computer | warning | If it was not you, look at that computer. |
 | Two hubs advertise this network | warning | Stop the one that should not run. |
 | The hub is enabled but not running (on the hub's computer) | error | `btl hub start`. |

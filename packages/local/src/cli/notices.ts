@@ -72,7 +72,7 @@ export function noticesText(
     `batolin: !! notices from ${upstream} about your account:`,
     ...lines,
     lan
-      ? "batolin: !! if this was not you, tell the hub's administrator: someone else may have a device or a confirm key on your account"
+      ? "batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)"
       : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
     "",
   ].join("\n");
