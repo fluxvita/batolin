@@ -27,7 +27,7 @@ import { type CloudAddress, cloudAddress } from "./address.ts";
 import { type CloudFile, readCloudFile, writeCloudFile } from "./cloud-file.ts";
 import { abortableSleep, CLIENT_ID, DEVICE_CODE_GRANT, type Pending } from "./join.ts";
 import { publicJwk } from "./jws.ts";
-import { observingFetch, type Pin, pinnedTls } from "./pinned.ts";
+import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 import { dial } from "./websocket.ts";
@@ -73,13 +73,15 @@ export interface LanJoinOptions {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Tests only: the waits between withdrawal tries (5.11 device.withdraw, hub_moving). */
-  withdrawSleep?: (ms: number) => Promise<void>;
+  withdrawSleep?: (ms: number, stop: AbortSignal) => Promise<void>;
   /** Tests only: how long a withdrawal goes on (WITHDRAW_DEADLINE_MS by default). */
   withdrawDeadlineMs?: number;
   /** How a hub.moved's address is checked while withdrawing; in-process only (tests). */
   addressCheck?: AddressCheck;
   /** Told what a withdrawal waits for (the hub handing over), each time it waits. */
   withdrawing?: (why: string) => void;
+  /** A second interruption (CommandContext.again): what a withdrawal begun on one stops on. */
+  again?: AbortSignal;
   /**
    * A rejoin (5.11 "移交中枢"): this device's cloud.json as it is. The device, marked on the hub,
    * joins again with the keys it has; its network must be the one recorded; once approved its
@@ -272,20 +274,17 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       networkId,
       epoch: typeof given === "number" && Number.isSafeInteger(given) ? given : 0,
       now,
+      // A withdrawal begun on an interruption stops on the next one; else on the first.
+      ...(o.signal.aborted ? (o.again === undefined ? {} : { stop: o.again }) : { stop: o.signal }),
       ...(o.withdrawSleep === undefined ? {} : { sleep: o.withdrawSleep }),
       ...(o.withdrawDeadlineMs === undefined ? {} : { deadlineMs: o.withdrawDeadlineMs }),
       ...(o.addressCheck === undefined ? {} : { addressCheck: o.addressCheck }),
       ...(o.withdrawing === undefined ? {} : { waiting: o.withdrawing }),
     });
     throw new LanJoinError(
-      {
-        code: "not_allowed",
-        message: done
-          ? `${why}: this device withdrew itself, nothing was written; join again (batolin device reset-key first)`
-          : `${why}, and this device could not withdraw itself: it is still valid on the hub; have the account's owner revoke it from another device (batolin device revoke)`,
-      },
+      { code: "not_allowed", message: `${why}${withdrawalSaid(done)}` },
       true,
-      done,
+      done.kind === "withdrawn",
     );
   };
   // Interrupted once approved (Ctrl-C between the token and cloud.json): not recognized (5.11).
@@ -348,8 +347,8 @@ type WithdrawTry =
   | { kind: "moving" }
   /** The hub handed over: its hub.moved, to check and follow. */
   | { kind: "moved"; moved: unknown }
-  /** Refused for good (not_allowed, say): not tried again. */
-  | { kind: "refused"; code: string }
+  /** Refused for good (not_allowed, say): not tried again; the hub's message as it gave it. */
+  | { kind: "refused"; code: string; message: string }
   /** No answer (the hub gone, a timeout): tried again after a wait. */
   | { kind: "unreachable" };
 
@@ -390,13 +389,17 @@ async function withdrawOnce(
         } catch {
           return;
         }
-        const code = (f["error"] as { code?: string } | undefined)?.code;
+        const error = f["error"] as { code?: string; message?: unknown } | undefined;
+        const code = error?.code;
         if (f["event"] === "hub.moved") {
           resolveDone({ kind: "moved", moved: f["moved"] });
         } else if (f["id"] === "w") {
           if (f["ok"] === true) resolveDone({ kind: "withdrawn" });
           else if (code === "hub_moving") resolveDone({ kind: "moving" });
-          else resolveDone({ kind: "refused", code: code ?? "internal" });
+          else {
+            const message = typeof error?.message === "string" ? error.message : "";
+            resolveDone({ kind: "refused", code: code ?? "internal", message });
+          }
         } else if (f["id"] === null && f["ok"] === true && !said && r.ok) {
           // hello answered: withdraw.
           said = true;
@@ -428,21 +431,42 @@ export interface WithdrawOptions {
   epoch: number;
   now?: () => number;
   /** Waits between tries: not the join's signal (a withdrawal after an interruption goes on). */
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, stop: AbortSignal) => Promise<void>;
   deadlineMs?: number;
   /** How a hub.moved's address is checked (moved.ts AddressCheck); in-process only (tests). */
   addressCheck?: AddressCheck;
-  /** Told what it waits for (a hub handing over), once each time it waits. */
+  /** Told what it waits for (a hub handing over), and until when, each time it waits. */
   waiting?: (why: string) => void;
+  /** Stops the tries (a second interruption): given up as it stands. */
+  stop?: AbortSignal;
+  /** Tests only: what renews the token on a hub followed to (pinned to its certificate). */
+  renew?: (address: CloudAddress, pin: Pin) => Promise<string | Refusal>;
 }
 
+/** A hub's refusal: its code and its message. */
+export interface Refusal {
+  code: string;
+  message: string;
+}
+
+/** What a withdrawal came to (5.11 device.withdraw). */
+export type Withdrawal =
+  | { kind: "withdrawn" }
+  /** Refused for good: what the hub said. */
+  | { kind: "refused"; code: string; message: string }
+  /** Not done by the deadline, or stopped (a second interruption). */
+  | { kind: "not_done"; stopped: boolean };
+
+/** At most this many hub.moved followed in one withdrawal (each a hub trusted already). */
+const WITHDRAW_MOVES = 2;
+
 /**
- * device.withdraw with the token just got (5.11): whether the device withdrew itself. A hub
- * handing over (hub_moving) or not answering is tried again with 5.10's backoff, up to
- * WITHDRAW_DEADLINE_MS: the hand-over failing, the old hub takes it once unfrozen; succeeding,
- * its hub.moved is checked against the certificate this join saw (and the network, a later
- * epoch) and the device withdraws itself on the new hub. Nothing is written meanwhile. A refusal
- * (not_allowed) is not tried again.
+ * device.withdraw with the token just got (5.11): what came of it. A hub handing over
+ * (hub_moving) or not answering is tried again with 5.10's backoff, up to WITHDRAW_DEADLINE_MS:
+ * the hand-over failing, the old hub takes it once unfrozen; succeeding, its hub.moved is checked
+ * against the certificate this join saw (and the network, a later epoch), a token got from the
+ * new hub (the old one's tokens are not handed over), and the device withdraws itself there; at
+ * most WITHDRAW_MOVES of them. Nothing is written meanwhile. A refusal is not tried again.
  */
 export async function withdrawDevice(
   address: CloudAddress,
@@ -450,19 +474,40 @@ export async function withdrawDevice(
   token: string,
   pin: Pin,
   o: WithdrawOptions,
-): Promise<boolean> {
+): Promise<Withdrawal> {
   const now = o.now ?? Date.now;
-  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const stop = o.stop ?? new AbortController().signal;
+  const sleep = o.sleep ?? abortableSleep;
   const deadline = now() + (o.deadlineMs ?? WITHDRAW_DEADLINE_MS);
+  const until = new Date(deadline).toTimeString().slice(0, 5);
+  const renew =
+    o.renew ??
+    (async (at: CloudAddress, held: Pin): Promise<string | Refusal> => {
+      const r = await new TokenClient({
+        key,
+        address: at,
+        fetch: pinnedFetch(held),
+        // A LAN hub's renewal names its network (5.11).
+        audience: `lan:${o.networkId}`,
+        now,
+      }).renew();
+      if (r.ok) return r.token.token;
+      return r.reply.kind === "unreachable"
+        ? { code: "unreachable", message: r.reply.reason }
+        : { code: r.reply.error, message: r.reply.description ?? r.reply.error };
+    });
   let at = address;
   let held = pin;
+  let current = token;
   let epoch = o.epoch;
+  let moves = 0;
   let wait = WITHDRAW_BACKOFF_FIRST_MS;
   for (;;) {
-    const t = await withdrawOnce(at, key, token, held, now);
-    if (t.kind === "withdrawn") return true;
-    if (t.kind === "refused") return false;
-    if (t.kind === "moved") {
+    if (stop.aborted) return { kind: "not_done", stopped: true };
+    let t = await withdrawOnce(at, key, current, held, now);
+    if (t.kind === "withdrawn") return { kind: "withdrawn" };
+    if (t.kind === "refused") return { kind: "refused", code: t.code, message: t.message };
+    if (t.kind === "moved" && moves < WITHDRAW_MOVES) {
       const c = checkMoved(
         t.moved,
         { certificate: Buffer.from(held.certificate, "base64url"), network_id: o.networkId, epoch },
@@ -470,24 +515,63 @@ export async function withdrawDevice(
         o.addressCheck,
       );
       if (typeof c !== "string") {
-        // Followed: withdrawn on the new hub, at once.
-        at = cloudAddress(c.address);
-        held = { certificate: c.certificate, fingerprint: c.fingerprint };
+        // Followed: a token of the new hub's first (the old one's are not handed over), then
+        // withdrawn there at once.
+        const next = cloudAddress(c.address);
+        const nextPin = { certificate: c.certificate, fingerprint: c.fingerprint };
+        const got = await renew(next, nextPin);
+        if (typeof got !== "string" && got.code !== "unreachable") {
+          return { kind: "refused", code: got.code, message: got.message };
+        }
+        moves += 1;
+        at = next;
+        held = nextPin;
         epoch = c.epoch;
-        wait = WITHDRAW_BACKOFF_FIRST_MS;
-        continue;
+        if (typeof got === "string") {
+          current = got;
+          wait = WITHDRAW_BACKOFF_FIRST_MS;
+          if (now() >= deadline) return { kind: "not_done", stopped: false };
+          continue;
+        }
+        // The new hub not reached yet: waited for as any other.
+        t = { kind: "unreachable" };
       }
       // Not one this join can take: as no answer.
     }
-    if (now() + wait > deadline) return false;
+    if (now() + wait > deadline) return { kind: "not_done", stopped: false };
     o.waiting?.(
-      t.kind === "moving"
-        ? "the hub is handing over: withdrawing this device again once it is done"
-        : "the hub does not answer: withdrawing this device again",
+      `${
+        t.kind === "moving"
+          ? "the hub is handing over: withdrawing this device again once it is done"
+          : "the hub does not answer: withdrawing this device again"
+      }, until ${until} at most; stopping now (Ctrl-C again) leaves this device valid on the hub`,
     );
-    await sleep(wait);
+    try {
+      await sleep(wait, stop);
+    } catch {
+      return { kind: "not_done", stopped: true };
+    }
     wait = Math.min(wait * 2, WITHDRAW_BACKOFF_MAX_MS);
   }
+}
+
+/** What the person is told of a withdrawal (5.11): done, refused (as the hub said), or not. */
+export function withdrawalSaid(w: Withdrawal): string {
+  if (w.kind === "withdrawn") {
+    return ": this device withdrew itself, nothing was written; join again (batolin device reset-key first)";
+  }
+  const still = ", and this device could not withdraw itself: it is still valid on the hub";
+  if (w.kind === "refused" && w.code === "not_allowed") {
+    // The administrator's last device, say: a revocation from another device is refused alike.
+    return `${still} (the hub refused: not_allowed${w.message === "" ? "" : `, ${w.message}`})`;
+  }
+  const why =
+    w.kind === "refused"
+      ? ` (the hub refused: ${w.code})`
+      : w.stopped
+        ? " (stopped)"
+        : " (the hub did not take it in time)";
+  return `${still}${why}; have the account's owner revoke it from another device (batolin device revoke)`;
 }
 
 function unreachable(message: string): LanJoinError {

@@ -150,6 +150,8 @@ export interface Io {
   stdout: Writable;
   stderr: Writable;
   signal?: AbortSignal;
+  /** Aborted on a second interruption (CommandContext.again). */
+  again?: AbortSignal;
   /** In place of the process tree check (tests run inside whatever session runs them). */
   inHostSession?: () => Promise<boolean>;
 }
@@ -246,6 +248,7 @@ export async function main(
     stdout: io.stdout,
     stderr: io.stderr,
     signal,
+    ...(io.again === undefined ? {} : { again: io.again }),
     json: globals.json,
     inHostSession: io.inHostSession ?? processTreeForTests.inHostSession ?? (() => inHostSession()),
     ...(globals.line === undefined ? {} : { line: globals.line }),
@@ -450,9 +453,14 @@ async function readAll(stream: Readable): Promise<string> {
 // Run as a program (also through a symlink, as a package manager installs `bin`).
 if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
   const controller = new AbortController();
+  // A second interruption: what goes on once interrupted stops on it (CommandContext.again).
+  const again = new AbortController();
   // SIGHUP too: a terminal hung up (ssh gone) must not be left in raw mode by start's lists.
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(sig, () => controller.abort(new Error(sig)));
+    process.on(sig, () => {
+      if (controller.signal.aborted) again.abort(new Error(sig));
+      else controller.abort(new Error(sig));
+    });
   }
   process.exitCode = await main(process.argv.slice(2), {
     env: process.env,
@@ -460,5 +468,6 @@ if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
     stdout: process.stdout,
     stderr: process.stderr,
     signal: controller.signal,
+    again: again.signal,
   });
 }

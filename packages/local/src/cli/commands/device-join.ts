@@ -396,6 +396,8 @@ async function joinLanCommand(
         },
         // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
         withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
+        // A withdrawal begun on Ctrl-C stops on the next one (5.11).
+        ...(ctx.again === undefined ? {} : { again: ctx.again }),
         ...(deps.now === undefined ? {} : { now: deps.now }),
         ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       });

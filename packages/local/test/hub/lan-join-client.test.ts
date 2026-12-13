@@ -450,7 +450,7 @@ describe("what a hub not trusted yet may ask of a joining device (5.11)", () => 
     });
     const seenCert = makeCertificate("seen-hub");
     const sb = new Sandbox(t);
-    const ok = await withdrawDevice(
+    const w = await withdrawDevice(
       cloudAddress(`https://127.0.0.1:${(server.address() as AddressInfo).port}`),
       deviceKey(sb.home),
       "a-token",
@@ -458,7 +458,7 @@ describe("what a hub not trusted yet may ask of a joining device (5.11)", () => 
       // Not tried again: refused by its first try's failing at once.
       { networkId: "A".repeat(22), epoch: 1, deadlineMs: 0 },
     );
-    assert.equal(ok, false);
+    assert.deepEqual(w, { kind: "not_done", stopped: false });
     assert.equal(bytes, 0, "no token, no proof reached it");
   });
 });
