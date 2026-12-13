@@ -10,7 +10,7 @@ import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { sweepReplaceTemps } from "../../files.ts";
+import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { openDatabase } from "../../sqlite.ts";
@@ -369,9 +369,40 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const closeDevices = once(() => deviceServer.close("shutdown"));
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
+    // GET /lan/moved (5.11 "地址变了"): this hub's own hub.moved (a new hub's after a hand-over,
+    // a restored one's), as written in its directory; no token (a device asking has none for
+    // this hub yet). None: 404. Read at each request: it is written while the hub runs.
+    const ownMoved: Route = (req, res, path) => {
+      if (path !== "/lan/moved") return false;
+      if (req.method !== "GET") {
+        sendJson(res, 405, { error: "method_not_allowed" });
+        return true;
+      }
+      const moved = ((): { content?: unknown; signature?: unknown } | null => {
+        try {
+          const text = readOwnFile(join(checked.path, "moved.json"));
+          return text === null
+            ? null
+            : (JSON.parse(text) as { content?: unknown; signature?: unknown });
+        } catch {
+          return null;
+        }
+      })();
+      if (
+        moved === null ||
+        typeof moved.content !== "string" ||
+        typeof moved.signature !== "string"
+      ) {
+        sendJson(res, 404, { error: "not_found" });
+        return true;
+      }
+      sendJson(res, 200, { content: moved.content, signature: moved.signature });
+      return true;
+    };
     const routes: Route[] = [
       (q, r, path) => tokens.handle(q, r, path),
       (q, r, path) => joining.route(q, r, path),
+      ownMoved,
     ];
     // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, to a request
     // authorized with the holder's key (process.ts holderAuthorization: a MAC over the method,

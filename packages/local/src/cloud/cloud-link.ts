@@ -19,12 +19,14 @@ import {
   type DeviceKeyState,
   readDeviceKey,
 } from "../device-key.ts";
+import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { type AddressCheck, checkMoved, type MovedContent } from "../hub/lan/moved.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
   type CloudFile,
   type CloudFileState,
+  certificateFingerprint,
   readCloudFile,
   writeCloudFile,
 } from "./cloud-file.ts";
@@ -35,7 +37,7 @@ import {
   type ConnectionTimers,
   REAL_TIMERS,
 } from "./connection.ts";
-import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
+import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
@@ -146,6 +148,14 @@ export interface CloudLinkOptions {
   ownMoved?: (moved: unknown, content: MovedContent) => string | null;
   /** How a hub.moved's address is checked (moved.ts AddressCheck); in-process only (tests). */
   movedAddress?: AddressCheck;
+  /**
+   * Finding a LAN hub again by mDNS (5.11 "地址变了"): the hubs found nearby, and a connection
+   * observing one's certificate. The real ones by default; tests give their own.
+   */
+  findHub?: {
+    discover?: () => Promise<Found[]>;
+    observe?: (origin: string) => Promise<ObservedHub>;
+  };
 }
 
 /**
@@ -275,6 +285,11 @@ export type ConnectResult = "connecting" | "not_joined" | "unusable";
 /** The states only `batolin device connect` leaves (5.10). */
 const WAITING = new Set<CloudState>(["replaced", "revoked", "reregister_required"]);
 
+/** 5.11 "地址变了" (initial values): failures in a row before looking, and the looks' backoff. */
+export const SEEK_AFTER = 3;
+export const SEEK_FIRST_MS = 30_000;
+export const SEEK_MAX_MS = 5 * 60_000;
+
 export class CloudLink {
   private readonly o: CloudLinkOptions;
   private readonly now: () => number;
@@ -294,6 +309,12 @@ export class CloudLink {
    * turn of the event loop, before the reading) is not followed, whatever its epoch.
    */
   private followedOn: { file: CloudFile; link: Link } | null = null;
+  /** Connections failed in a row since the last one that connected (5.11 "地址变了"). */
+  private failures = 0;
+  /** When the hub may be looked for by mDNS next, and the gap after that (a backoff). */
+  private nextSeek = 0;
+  private seekGap = SEEK_FIRST_MS;
+  private seeking = false;
   /** cloud.json's contents when it is read but cannot be used (the key), else null. */
   private unusableFile: CloudFile | null = null;
   private lastLook = 0;
@@ -310,6 +331,21 @@ export class CloudLink {
    * read again at once, so that the link is made anew with the new pin. Anything else, not
    * followed, logged; cloud.json as it was.
    */
+  /** The connection's states, counted: after SEEK_AFTER failures in a row, the hub looked for. */
+  private readonly lost: CloudHandler = {
+    state: (s) => {
+      if (s === "connected") {
+        this.failures = 0;
+        this.nextSeek = 0;
+        this.seekGap = SEEK_FIRST_MS;
+        return;
+      }
+      if (s !== "offline") return;
+      this.failures += 1;
+      if (this.failures >= SEEK_AFTER) void this.seek();
+    },
+  };
+
   private readonly moved: CloudHandler = {
     event: (f) => {
       if (f["event"] !== "hub.moved") return false;
@@ -536,6 +572,104 @@ export class CloudLink {
     }
   }
 
+  /**
+   * 5.11 "地址变了": a LAN hub not reached at its pinned address, looked for by mDNS (at most
+   * once a backoff interval). Each hub found for this network is tried on a connection that only
+   * observes: the certificate pinned, only the address is changed; another, its GET /lan/moved
+   * must be a hub.moved the pinned hub signed, later, unexpired, for this very certificate, and
+   * only then is it pinned. Until one of these holds, nothing else goes on that connection (no
+   * token, no proof). What is followed is written to cloud.json and read again.
+   */
+  private async seek(): Promise<void> {
+    const file = this.current?.file;
+    if (
+      file === undefined ||
+      file.mode !== "lan" ||
+      file.certificate === undefined ||
+      file.network_id === undefined
+    ) {
+      return;
+    }
+    const now = this.now();
+    if (this.seeking || now < this.nextSeek) return;
+    this.seeking = true;
+    this.nextSeek = now + this.seekGap;
+    this.seekGap = Math.min(this.seekGap * 2, SEEK_MAX_MS);
+    try {
+      const found = await (this.o.findHub?.discover ?? (() => discover()))();
+      for (const hub of found) {
+        if (hub.networkId !== file.network_id) continue;
+        const host = hub.address.includes(":") ? `[${hub.address}]` : hub.address;
+        const origin = `https://${host}:${hub.port}`;
+        if (origin === file.origin) continue;
+        if (await this.tryFound(file, origin)) return;
+      }
+    } catch (err) {
+      this.o.log(`cloud: looking for the hub failed: ${String(err)}`);
+    } finally {
+      this.seeking = false;
+    }
+  }
+
+  /** One hub found at `origin`, tried as seek() says; whether it was followed. */
+  private async tryFound(file: CloudFile, origin: string): Promise<boolean> {
+    let seen: ObservedHub;
+    try {
+      seen = await (this.o.findHub?.observe ?? ((o) => observeHub(o)))(origin);
+    } catch {
+      return false;
+    }
+    try {
+      const fingerprint = certificateFingerprint(seen.certificate);
+      let next: CloudFile;
+      if (fingerprint === file.fingerprint) {
+        // The hub pinned, at another address: only the address changes.
+        next = { ...file, origin };
+      } else {
+        const moved = await seen.moved();
+        const checked = checkMoved(
+          moved,
+          {
+            certificate: Buffer.from(file.certificate as string, "base64url"),
+            network_id: file.network_id as string,
+            epoch: file.epoch as number,
+          },
+          Math.floor(this.now() / 1000),
+          this.o.movedAddress,
+        );
+        if (typeof checked === "string") {
+          this.o.log(`cloud: the hub at ${origin} not followed: ${checked}`);
+          return false;
+        }
+        // The certificate it presented must be the one its hub.moved hands over to.
+        if (checked.fingerprint !== fingerprint) {
+          this.o.log(`cloud: the hub at ${origin} not followed: it is not the hub.moved's`);
+          return false;
+        }
+        next = {
+          ...file,
+          origin,
+          certificate: checked.certificate,
+          fingerprint: checked.fingerprint,
+          epoch: checked.epoch,
+        };
+      }
+      // cloud.json still the one looked for (nothing followed meanwhile).
+      if (this.current?.file !== file) return false;
+      writeCloudFile(this.o.home, next);
+      this.o.log(
+        `cloud: the hub found at ${origin}${next.fingerprint === file.fingerprint ? "" : ` (epoch ${next.epoch})`}: following`,
+      );
+      setImmediate(() => this.read(true));
+      return true;
+    } catch (err) {
+      this.o.log(`cloud: the hub at ${origin} not followed: ${String(err)}`);
+      return false;
+    } finally {
+      seen.close();
+    }
+  }
+
   private followMoved(moved: unknown): void {
     if (this.current !== null && this.followedOn === this.current) {
       this.o.log("cloud: hub.moved not followed: one was followed on this link already");
@@ -625,7 +759,7 @@ export class CloudLink {
       log: this.o.log,
       // The streams first: an event with a stream is never another handler's.
       // hub.moved first (5.11): a LAN hub handed over, followed before anything else sees it.
-      handlers: [this.moved, this.streams, ...(this.o.handlers ?? [])],
+      handlers: [this.moved, this.streams, this.lost, ...(this.o.handlers ?? [])],
       ...(this.o.queue === undefined
         ? {}
         : {

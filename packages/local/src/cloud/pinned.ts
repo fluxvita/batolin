@@ -102,6 +102,45 @@ export function observingFetch(): { fetch: typeof fetch; pin(): Pin | null } {
   return { fetch: f, pin: () => seen };
 }
 
+/** A hub found by its broadcast, seen on one connection: its certificate, and its hub.moved. */
+export interface ObservedHub {
+  /** The certificate it presented (DER). */
+  certificate: Buffer;
+  /**
+   * GET /lan/moved on that same connection, once: its hub.moved as given, null when it has none
+   * (404). Nothing else is ever sent on the connection: no token, no DPoP proof (5.11).
+   */
+  moved(): Promise<unknown>;
+  close(): void;
+}
+
+/**
+ * A connection to a hub found by its broadcast (5.11 "地址变了"), its certificate recorded and
+ * not checked (the caller compares it with the one pinned, or with a hub.moved's).
+ */
+export async function observeHub(origin: string, signal?: AbortSignal): Promise<ObservedHub> {
+  const url = new URL(origin);
+  const socket = await observe(url, signal);
+  const der = socket.getPeerCertificate(true).raw;
+  let asked = false;
+  return {
+    certificate: der,
+    moved: async () => {
+      if (asked) throw new Error("one request on an observed connection");
+      asked = true;
+      const res = await requestOver(
+        new URL("/lan/moved", url).href,
+        { method: "GET", ...(signal === undefined ? {} : { signal }) },
+        () => ({ createConnection: () => socket }),
+      );
+      if (res.status === 404) return null;
+      if (res.status !== 200) throw new Error(`/lan/moved answered ${res.status}`);
+      return (await res.json()) as unknown;
+    },
+    close: () => socket.destroy(),
+  };
+}
+
 /** A TLS connection to `url`'s host, any certificate taken; resolves once its handshake is done. */
 function observe(url: URL, signal: AbortSignal | undefined): Promise<TLSSocket> {
   return new Promise((resolve, reject) => {
