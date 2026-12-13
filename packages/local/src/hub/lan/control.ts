@@ -14,7 +14,7 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { HOME_ENV, prepareHome } from "../../home.ts";
 import { processAlive } from "../../local/lock.ts";
 import { holderAuthorization, holderConfirmed, LOCK_FILE, recordedKey } from "../process.ts";
-import { readAcceptRecord } from "./accept-record.ts";
+import { nextStep, readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
@@ -193,7 +193,7 @@ export interface HubStatus {
   /** The running process's request not to sleep while idle; null when it is not running. */
   idle_sleep: AwakeState | null;
   /** A hand-over to this machine not finished yet (hub accept), or null. */
-  handover: { proposal_id: string; stage: string } | null;
+  handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
 
 /**
@@ -243,11 +243,13 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
 }
 
 /** A hand-over to this machine not finished yet (hub accept, handover.json), or null. */
-function handoverOf(dir: string): { proposal_id: string; stage: string } | null {
+export function handoverOf(
+  dir: string,
+): { proposal_id: string; stage: string; next: string | null } | null {
   const r = readAcceptRecord(dir);
   return r === null || r.stage === "started"
     ? null
-    : { proposal_id: r.proposal_id, stage: r.stage };
+    : { proposal_id: r.proposal_id, stage: r.stage, next: nextStep(r.stage) };
 }
 
 function listenOf(file: HubFile, port: number): string[] {

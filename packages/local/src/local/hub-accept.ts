@@ -26,7 +26,7 @@
 // that ended mid-way) is begun again. A retired hub removes handover.json with its other files.
 
 import { createHash } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -38,6 +38,7 @@ import { prepareHome } from "../home.ts";
 import {
   type AcceptRecord,
   HANDOVER_FILE,
+  nextStep,
   readAcceptRecord,
   writeAcceptRecord,
 } from "../hub/lan/accept-record.ts";
@@ -100,8 +101,27 @@ const MADE = [
   "relay.db-shm",
 ];
 
+/**
+ * What a hand-over made, removed. Interrupted half-way, what is left must not be gone on with:
+ * handover.json is first rewritten `initialized` (a hand-over begun again from nothing, never a
+ * commit sent for a hub whose files are gone) and removed last.
+ */
 function wipe(dir: string): void {
-  for (const name of MADE) rmSync(join(dir, name), { force: true });
+  const r = readAcceptRecord(dir);
+  if (r !== null && r.stage !== "initialized")
+    writeAcceptRecord(dir, { ...r, stage: "initialized" });
+  for (const name of MADE) {
+    if (name !== HANDOVER_FILE) rmSync(join(dir, name), { force: true });
+  }
+  rmSync(join(dir, HANDOVER_FILE), { force: true });
+}
+
+/** Whether the new hub's files a commit hands the network to are all there. */
+function madeWhole(dir: string): boolean {
+  return (
+    readHub(dir) !== null &&
+    ["key.pem", "cert.pem", "control.db"].every((f) => existsSync(join(dir, f)))
+  );
 }
 
 /**
@@ -153,13 +173,100 @@ export function acceptCheck(home: string, proposalId?: string): UnderWay | null 
   if (proposalId !== undefined && record.proposal_id !== proposalId) {
     throw new ProtocolError(
       "not_allowed",
-      `a hand-over (${record.proposal_id}, ${record.stage}) to this machine is under way here already`,
+      `a hand-over (${record.proposal_id}, ${record.stage}) to this machine is under way here already: ${nextStep(record.stage)}`,
     );
   }
   return { proposal_id: record.proposal_id, stage: record.stage };
 }
 
 const failed = (message: string) => new ProtocolError("internal", message);
+
+/** What batolin hub accept --abandon removed: the hand-over's proposal and the stage it was at. */
+export interface Abandoned {
+  proposal_id: string;
+  stage: AcceptRecord["stage"];
+}
+
+/**
+ * Gives up the hand-over to this machine (5.11 "放弃接手"; `proposalId` when given must be its
+ * own), removing what it made, only: before the commit was sent; or, the commit sent with no
+ * answer, when the old hub says the hand-over failed (transfer_failed: it unfroze), read only
+ * (proposal.show: the commit is never sent again, which would complete it), or when the old hub
+ * cannot be reached and the person said it is gone (`oldHubGone`). Otherwise not_allowed and
+ * nothing touched; offline when the old hub cannot be reached and the person has not said so.
+ */
+export async function abandonHandover(
+  o: { home: string; hub: HubPort | null },
+  proposalId: string | undefined,
+  oldHubGone: boolean,
+): Promise<Abandoned> {
+  const dir = prepareHome(hubDir(o.home), undefined, { socket: false }).path;
+  if (underWay.has(dir)) {
+    throw new ProtocolError(
+      "not_allowed",
+      "a hand-over to this machine is under way in the local process now: batolin hub status shows where it stands",
+    );
+  }
+  const r = readAcceptRecord(dir);
+  if (
+    r === null ||
+    r.stage === "started" ||
+    (proposalId !== undefined && r.proposal_id !== proposalId)
+  ) {
+    throw new ProtocolError("not_found", "no hand-over to this machine to give up");
+  }
+  const done = (): Abandoned => {
+    wipe(dir);
+    return { proposal_id: r.proposal_id, stage: r.stage };
+  };
+  if (r.stage === "initialized" || r.stage === "transferred") return done();
+  if (r.stage === "committed") {
+    throw new ProtocolError(
+      "not_allowed",
+      `the hand-over cannot be given up: ${nextStep(r.stage)}`,
+    );
+  }
+  // Committing: the old hub asked, read only.
+  underWay.add(dir);
+  try {
+    let shown: Record<string, unknown>;
+    try {
+      if (o.hub === null) throw new ProtocolError("offline", "no link to a LAN hub here");
+      shown = result(
+        await o.hub.request("proposal.show", { proposal_id: r.proposal_id }),
+        "proposal.show",
+      );
+    } catch (err) {
+      if (!(err instanceof ProtocolError && err.code === "offline")) throw err;
+      // The old hub pushed its hub.moved meanwhile (followMoved): the network is this machine's.
+      const now = readAcceptRecord(dir);
+      if (now?.proposal_id !== r.proposal_id || now.stage !== "committing") {
+        throw new ProtocolError(
+          "not_allowed",
+          `the hand-over cannot be given up: ${nextStep(now?.stage ?? "started")}`,
+        );
+      }
+      if (!oldHubGone) {
+        throw new ProtocolError(
+          "offline",
+          "the old hub cannot be reached: give the hand-over up only if it is gone and the hand-over did not complete",
+        );
+      }
+      return done();
+    }
+    // The old hub's answer is for this hand-over, or nothing is taken from it.
+    if (shown["proposal_id"] !== r.proposal_id || shown["kind"] !== "hub.handover") {
+      throw failed("the old hub showed another proposal than this hand-over's: nothing removed");
+    }
+    if (shown["state"] === "failed" && shown["reason"] === "transfer_failed") return done();
+    throw new ProtocolError(
+      "not_allowed",
+      "the old hub is still waiting for this commit (up to 10 minutes from when both confirmed): give it up once it has unfrozen, or finish it with batolin hub accept",
+    );
+  } finally {
+    underWay.delete(dir);
+  }
+}
 
 /** The result of a request on the hub, or its error as a ProtocolError. */
 function result(reply: Record<string, unknown>, op: string): Record<string, unknown> {
@@ -396,6 +503,14 @@ function write(
  * commit again later), `committed` with the hub.moved once checked.
  */
 async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<AcceptRecord> {
+  // The network is never handed to a hub whose files are not all there (a removal interrupted
+  // by an older batolin, say): before the commit, what is left goes; once sent, it is kept.
+  if (!madeWhole(dir)) {
+    if (r.stage === "transferred") wipe(dir);
+    throw failed(
+      `the new hub's files are not all there (${r.stage}): nothing was sent; batolin hub status shows where it stands`,
+    );
+  }
   const sending: AcceptRecord = { ...r, stage: "committing" };
   writeAcceptRecord(dir, sending);
   let moved: unknown;
@@ -590,6 +705,18 @@ export function hubAcceptHandlers(o: {
         const id = f["proposal_id"];
         const port = f["port"];
         const listen = f["listen"] as Listen | undefined;
+        if (f["abandon"] === true) {
+          if (id !== undefined && (typeof id !== "string" || !PROPOSAL_ID.test(id))) {
+            throw new ProtocolError("bad_request", "proposal_id");
+          }
+          return {
+            abandoned: await abandonHandover(
+              { home: o.home, hub: o.hub },
+              id as string | undefined,
+              f["old_hub_gone"] === true,
+            ),
+          };
+        }
         if (f["check"] === true) {
           // Checked, nothing done (the command line, before it confirms anything).
           if (id !== undefined && (typeof id !== "string" || !PROPOSAL_ID.test(id))) {
