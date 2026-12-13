@@ -186,6 +186,36 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
       f["ok"] === true ? "ok" : (f["error"] as { code: string }).code,
     );
     assert.deepEqual(outcomes.sort(), ["ok", "taken"], JSON.stringify([claimed, registered]));
+    // Registered once: the second waited for the name's lock and found it held.
+    assert.equal(s.asked.length, 1);
+  });
+
+  // Fails if one session gets two seats when its claims for both are in flight at once (the
+  // review's probe: the cloud answering in 50 ms, requests on one connection handled at once),
+  // or two claims of the same session for the same seat do not end on one instance.
+  it("one session's claims at once: one seat; the same seat twice: one instance", async (t) => {
+    const s = await serve(t);
+    s.control.delay = 50;
+    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    const [dev, rev] = await Promise.all([s.claim("dev", "s1", 4242), s.claim("rev", "s1", 4242)]);
+    const outcomes = [dev, rev].map((f) =>
+      f["ok"] === true ? "ok" : (f["error"] as { code: string }).code,
+    );
+    assert.deepEqual(outcomes.sort(), ["ok", "session_held"], JSON.stringify([dev, rev]));
+    assert.equal([s.live("dev"), s.live("rev")].filter((x) => x !== null).length, 1, "one seat");
+    const t2 = await serve(t);
+    t2.control.delay = 50;
+    await t2.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    const [a, b] = await Promise.all([t2.claim("dev", "s1", 4242), t2.claim("dev", "s1", 4242)]);
+    assert.equal(ok(a)["instance"], ok(b)["instance"], "one instance");
+  });
+
+  // Fails if a name the rules let no session take (here a reserved one) is asked of the
+  // control plane before it is refused here.
+  it("a name no session may take: refused here, nothing asked", async (t) => {
+    const s = await serve(t);
+    assert.equal(code(await s.claim("system", "s1", 4242)), "not_allowed");
+    assert.deepEqual(s.asked, []);
   });
 });
 

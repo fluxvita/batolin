@@ -673,27 +673,40 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const hostEnv = parseHostEnv(p["host_env"]);
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;
-    const current = identities.seat(line, seat)?.instance ?? null;
-    if (
-      current !== null &&
-      current.ended === null &&
-      current.host === host &&
-      current.sessionId === sessionId
-    ) {
-      return { instance: current.instance };
-    }
-    // 4.2: a session is one seat at a time. Another seat's already (a rename is followed from
-    // the session list, not by claiming again): session_held, which the adapter retries quietly.
-    const held = identities
-      .liveInstancesOf(host)
-      .find((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
-    if (held !== undefined) {
-      throw new ProtocolError(
-        "session_held",
-        `session ${sessionId} is the instance of ${held.seat} on ${held.line}`,
-      );
-    }
+    /**
+     * This session as it stands: the seat's live instance already (its instance), or another
+     * seat's (session_held: 4.2, a session is one seat at a time; a rename is followed from the
+     * session list, not by claiming again, and the adapter retries quietly); null otherwise.
+     * Judged before anything is asked of the cloud, and again after: a claim of the same
+     * session for another seat may have finished while the cloud answered (requests on one
+     * connection are handled at once).
+     */
+    const asItStands = (): { instance: string } | null => {
+      const current = identities.seat(line, seat)?.instance ?? null;
+      if (
+        current !== null &&
+        current.ended === null &&
+        current.host === host &&
+        current.sessionId === sessionId
+      ) {
+        return { instance: current.instance };
+      }
+      const held = identities
+        .liveInstancesOf(host)
+        .find((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
+      if (held !== undefined) {
+        throw new ProtocolError(
+          "session_held",
+          `session ${sessionId} is the instance of ${held.seat} on ${held.line}`,
+        );
+      }
+      return null;
+    };
+    const already = asItStands();
+    if (already !== null) return already;
     const take = () => {
+      const now = asItStands();
+      if (now !== null) return now;
       // 4.14 as of !234: on a line on the cloud, an instance only for a name registered there.
       notRegistered(identities, line, seat);
       // A launch of batolin's whose instance came up after all: its credential is bound to
@@ -718,8 +731,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     // 4.2, 5.0: on a line on the cloud, a name this device does not hold is registered with the
     // control plane first (it judges the name the line's only one), then claimed; offline,
-    // neither (offline, the adapter tries again at its next scan). In the name's lock, which
-    // seat.register takes too: what the other did meanwhile is judged after it (taken).
+    // neither (offline, the adapter tries again at its next scan). What makes one claim or
+    // registration of a seat win is take() judging everything again after the cloud answered;
+    // the name's lock, which seat.register takes too, only saves registering it twice. Registered
+    // but judged unable to take it here, the name stays this device's on the cloud, on purpose
+    // (not unregistered): as a temporary seat's name stays once its instance exits.
     const cloud = this.cloudNames;
     if (cloud?.isJoined(line) && !cloud.holds(line, "seat", seat)) {
       // Nothing asked of the cloud for a seat this session could not take anyway.
