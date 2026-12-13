@@ -160,6 +160,15 @@ export type StopResult =
  */
 export async function stopHub(dir: string, waitMs = STOP_WAIT_MS): Promise<StopResult> {
   disableHub(dir);
+  return stopHubProcess(dir, waitMs);
+}
+
+/**
+ * The hub's process stopped, its enabled mark left as it is (uninstall, 5.11: the data directory's
+ * disabled mark keeps it from being started alongside): SIGTERM to the process holding the lock,
+ * once it answers as the holder; waits up to `waitMs` for it to exit.
+ */
+export async function stopHubProcess(dir: string, waitMs = STOP_WAIT_MS): Promise<StopResult> {
   const pid = await runningHub(dir);
   if (pid === null) return { state: "not_running" };
   process.kill(pid, "SIGTERM");
