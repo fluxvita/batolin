@@ -30,6 +30,7 @@ import {
 } from "../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
+import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
@@ -1784,6 +1785,8 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
+  // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
+  void startHubAlong(paths.home, { log: (l) => log.write(l) });
   return local;
 }
 

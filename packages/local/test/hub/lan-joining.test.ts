@@ -17,6 +17,7 @@ import { ControlPlane } from "../../src/hub/control/plane.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
+import { hubStatus } from "../../src/hub/lan/control.ts";
 import { joinCheckCode } from "../../src/hub/lan/join-check-code.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { Proposals } from "../../src/hub/proposals/proposals.ts";
@@ -423,7 +424,8 @@ describe("a device joining a LAN hub (5.11)", () => {
 
 describe("members and pending joins (5.11)", () => {
   // Fails if join.list leaves out a revealed join, lists one only committed, shows a user code,
-  // or join.reject does not clear it (the new device's poll denied, the list empty after).
+  // or join.reject does not clear it (the new device's poll denied, the list empty after); or
+  // hub status does not count the joins waiting as join.list lists them (5.11).
   it("join.list and join.reject", async (t) => {
     const r = await rig(t);
     const ch = await r.connect(r.members.spare);
@@ -433,6 +435,7 @@ describe("members and pending joins (5.11)", () => {
     assert.equal((await r.post("/lan/join/commit", commitForm(k, "desk"), k.device)).status, 200);
     const listed = result(await ch.ask("join.list")) as unknown as Record<string, unknown>[];
     assert.equal(listed.length, 1, "the committed one is not listed");
+    assert.equal((await hubStatus(r.dir))?.pending_joins, 1, "hub status: one waiting");
     const [one] = listed as [Record<string, unknown>];
     assert.deepEqual(Object.keys(one).sort(), [
       "address",
@@ -451,6 +454,7 @@ describe("members and pending joins (5.11)", () => {
     );
     assert.deepEqual(result(await ch.ask("join.reject", { index: one["index"] })), {});
     assert.deepEqual(result(await ch.ask("join.list")), []);
+    assert.equal((await hubStatus(r.dir))?.pending_joins, 0, "hub status: none after");
     assert.equal(code(await ch.ask("join.reject", { index: one["index"] })), "not_found", "gone");
     const denied = await poll(r, j, reveal["device_code"] as string);
     assert.equal(denied.json["error"], "access_denied");

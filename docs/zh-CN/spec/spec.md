@@ -754,7 +754,7 @@ flowchart LR
   - 文字输出给出用户码、确认地址、核对码，并写明要在网页上核对这串核对码；连局域网中枢时没有确认地址，写明要在自己另一台设备的 `batolin device approve` 上核对。`--json` 时先输出一行 `{state: "pending", user_code, verification_uri, verification_uri_complete, check_code, expires_in}`（用入网密钥时没有这一行），成功时再输出 `{state: "connected", origin, device_id, device_name}`；失败时照下面的错误输出。
 - **`batolin device reset-key`**：
   - 登记过云端的（有 `cloud.json`），先经 `cloud.propose` 交一份吊销这台设备的提案（`device.revoke`），打印确认地址（`--json` 时输出 `{state: "pending", proposal_id, confirm_url}`），用 `cloud.proposal` 轮询到它有结果。默认一直等（提案本身 15 分钟就过期），`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断（Ctrl-C）时退出码 `130`。这几种情形都什么都不改，旧密钥照常有效。吊销一经确认，云端就以 `revoked` 结束这台设备的连接，之后 `cloud.proposal` 只能回 `offline`；所以轮询时遇到 `offline`，命令看 `local.status`：`cloud.state` 是 `revoked`、而且 `origin` 和 `device_id` 都是这台设备的，就当作已经确认（不论是这份提案还是别的途径吊销的，旧设备都已经吊销了）。
-  - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），本机有 `confirm-key.json` 时把它退役（改名留作备份，同 `device confirm-key reset --local`：这台设备一被吊销，它的确认密钥在中枢上就作废了，留着只会挡住重新加入），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
+  - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），本机有 `confirm-key.json` 时把它退役（改名留作备份，同 `device confirm-key reset --local`：这台设备一被吊销，它的确认密钥在中枢上就作废了，留着只会挡住重新加入），最后输出 `{state: "reset", device_id: <新的指纹>, confirm_key_retired: <退役后的文件名>}`（`confirm_key_retired` 是确认密钥退役后在数据目录里的文件名，告诉人备份在哪；本机没有确认密钥时为 `null`），提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
@@ -1958,7 +1958,7 @@ sequenceDiagram
 - 公网部署用通行密钥证明「人在场」（5.1）。局域网里没有域名，用不了通行密钥，换成每台设备上的一把**确认密钥**：一对 P-256 密钥，私钥用这台设备上的人自己设的**口令**加密后存在数据目录里（口令经 scrypt 派生密钥，再用 AES-256-GCM 加密；口令至少 12 个字符，护栏；文件格式和参数见 4.15 `confirm-key.json`）。公钥登记在中枢上，归这台设备所属的账号。
 - 确认密钥在设备加入**之前**生成：设备在发起设备码流程（或者用配对码交出密钥）之前，先让人设口令、生成确认密钥，它的公钥随加入请求一起交给中枢，写进 `device.approve` 的参数，也算进核对码（下面）。批准的那一刻，中枢登记的就是人比对过的那一把，没有「批准之后再补登记」的空档。网络里第一台设备（中枢那台）在 `hub start` 时同样先生成再登记。
 - 一台设备至多一把确认密钥，登记之后只有重设（下面「忘了口令」）能换；设备的令牌、设备私钥都换不了它。拷走了设备私钥的人能以这台设备的身份收发，但不能给它登记一把自己的确认密钥。
-- 确认一份提案：能确认它的那个人，在他自己的一台设备上执行 `batolin confirm <proposal_id>`（或在 `batolin ui` 里），设备从中枢取回提案对象，照 5.10「确认页」的内容显示；人输入这台设备上的口令，设备在本地解开确认私钥（命令行或 `batolin ui` 的进程自己读口令、解开私钥、签名，本机进程不经手口令和私钥，签好的 `r‖s` 经 4.14 `cloud.control` 交给中枢），签名（前像是这串字节：域串（`"batolin-lan-confirm-v1"`，UTF-8）、一个 `0x00`、`network_id` 解码后的 16 字节、提案内容的 SHA-256 的 32 字节（设备自己按 JCS 算，下面 `proposal.show`）、随机数解码后的 32 字节，依次拼接。用确认私钥对前像做 ES256 签名：ECDSA P-256，签名运算内部对前像做一次 SHA-256，不要先自己哈希一遍再签（那是两层哈希）；签名是 64 字节的 `r‖s`。测试向量见 `research/lan-hub-test-vectors.md`）（提案内容的 SHA-256 由设备自己对取回的内容按 JCS 算，下面 `proposal.show`）（随机数由中枢给，和这份提案、这条设备连接绑定，只能用一次；不像 5.10 那样绑定网页会话），交给中枢。口令和私钥都不离开这台设备，中枢只存公钥，被攻破的中枢、备份、中间人都拿不到任何人的口令。
+- 确认一份提案：能确认它的那个人，在他自己的一台设备上执行 `batolin confirm <proposal_id>`（在 `batolin ui` 里确认，随网页界面的可写部分提供，见 `process/v1-scope.md`），设备从中枢取回提案对象，照 5.10「确认页」的内容显示；人输入这台设备上的口令，设备在本地解开确认私钥（命令行或 `batolin ui` 的进程自己读口令、解开私钥、签名，本机进程不经手口令和私钥，签好的 `r‖s` 经 4.14 `cloud.control` 交给中枢），签名（前像是这串字节：域串（`"batolin-lan-confirm-v1"`，UTF-8）、一个 `0x00`、`network_id` 解码后的 16 字节、提案内容的 SHA-256 的 32 字节（设备自己按 JCS 算，下面 `proposal.show`）、随机数解码后的 32 字节，依次拼接。用确认私钥对前像做 ES256 签名：ECDSA P-256，签名运算内部对前像做一次 SHA-256，不要先自己哈希一遍再签（那是两层哈希）；签名是 64 字节的 `r‖s`。测试向量见 `research/lan-hub-test-vectors.md`）（提案内容的 SHA-256 由设备自己对取回的内容按 JCS 算，下面 `proposal.show`）（随机数由中枢给，和这份提案、这条设备连接绑定，只能用一次；不像 5.10 那样绑定网页会话），交给中枢。口令和私钥都不离开这台设备，中枢只存公钥，被攻破的中枢、备份、中间人都拿不到任何人的口令。
 - 中枢执行前按顺序检查：签名的公钥登记在某台设备上，这台设备没被吊销，就是交来确认的这条连接认定的设备；这台设备所属的账号，正是 5.10 种类表「谁能确认」那一列在此刻算出的账号；不符的回 `not_allowed`。签名对得上内容和随机数，才照 5.10「确认」原子地执行一次。
 - 口令输错只在本机：解不开私钥就什么都交不出去，没有发到中枢的「失败」可计，别人也没法用错的口令把这个人锁住。本机的尝试速度由 scrypt 决定，是护栏。
 - 强度：确认密钥挡得住别的设备、网络上的人、被攻破的中枢，是边界；挡不住这台设备上同一个操作系统用户之下的进程：它能换掉 `PATH` 里的 `batolin`、改显示的提案内容、截下输入的口令，之后就能以这个人的名义确认任何事（8.2）。这和公网部署里通行密钥放在同一台电脑上一样（5.1），只是局域网没有「在手机上确认」那种设备之外的路。
@@ -2124,7 +2124,7 @@ sequenceDiagram
 
 **和公网部署的关系**
 
-- 同一套规则和协议。一个网络从局域网换到公网（或反过来）不是无缝的：设备要在新的部署里重新登记，line 和规则可以照搬原文，但 `grants`、`open` 里的 `lan:<名字>` 要换成公网的账号标识。`batolin hub export-rules` 导出全部 line 的规则原文，供人手工改了再在新部署里建。
+- 同一套规则和协议。一个网络从局域网换到公网（或反过来）不是无缝的：设备要在新的部署里重新登记，line 和规则可以照搬原文，但 `grants`、`open` 里的 `lan:<名字>` 要换成公网的账号标识。导出规则供人手工改写的办法还没有规定（[#244](https://github.com/fluxvita/batolin/issues/244)）。
 - 入站通道照 5.7，地址是中枢的局域网地址。
 
 ---
