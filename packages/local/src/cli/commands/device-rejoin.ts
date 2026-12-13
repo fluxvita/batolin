@@ -8,15 +8,15 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { confirmPage } from "../confirm-page.ts";
-import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { visible } from "../picker.ts";
+import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
+import { type Submitted, showable } from "../proposal-wait.ts";
 
 const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
+const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 
 export interface RejoinDeps {
-  /** Tests only: the passphrase, in place of asking it in the terminal. */
-  passphrase?: () => Promise<string | null>;
+  /** Tests only: the person's choice, in place of asking it in the terminal. */
+  ask?: (question: string) => Promise<Choice>;
 }
 
 export function deviceRejoinCommand(deps: RejoinDeps = {}): Command {
@@ -39,67 +39,42 @@ export function deviceRejoinCommand(deps: RejoinDeps = {}): Command {
         throw new UsageError("a device id is 43 base64url characters");
       }
       const params = typeof id === "string" ? { device: id } : { device_name: positionals[0] };
-      // The passphrase must be to be had before anything is submitted: off a terminal, only from
-      // --passphrase-file (4.13). Else a usage error, nothing sent.
       const passphraseFile =
         typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
-      const tty =
-        (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
-        (ctx.stdout as { isTTY?: boolean }).isTTY === true;
-      if (passphraseFile === undefined && !tty && deps.passphrase === undefined) {
-        throw new UsageError(
-          "not in a terminal: give the passphrase in a file only you can read, with --passphrase-file <path>",
-        );
-      }
-      const d = await lanDevice(ctx, "batolin device rejoin");
       const client = await ctx.connect();
       const submitted = (await client.request(
         "cloud.propose",
         { kind: "device.rejoin", params },
         { signal: ctx.signal },
-      )) as { proposal_id?: unknown };
-      const proposalId = submitted.proposal_id;
-      if (typeof proposalId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(proposalId)) {
+      )) as Submitted;
+      if (!showable(submitted) || !PROPOSAL_ID.test(submitted.proposal_id)) {
         throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
       }
-      // What is shown and confirmed is the proposal's content as the hub keeps it: the device it
-      // resolved, its name and its account.
-      const content = await pendingContent(d.control, proposalId, "confirm", "device.rejoin");
-      ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
-      const decided = await decide(ctx, d, {
-        id: proposalId,
-        content,
-        kind: "confirm",
+      // Confirmed on the spot (4.13 "局域网上交了就当场确认", confirming.ts): shown, then the
+      // person's choice in a terminal, or a confirmation with --passphrase-file; off a terminal
+      // without one, only submitted and said how to confirm it (batolin confirm <id>).
+      const done = await confirmHere(ctx, {
+        command: "batolin device rejoin",
+        submitted,
+        kind: "device.rejoin",
         passphraseFile,
-        ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
+        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
       });
-      if (decided === null) {
-        ctx.stderr.write(
-          `batolin: not confirmed; proposal ${proposalId} stays pending until it expires: batolin confirm ${proposalId}\n`,
+      const pid = submitted.proposal_id;
+      if (done === "confirmed") {
+        ctx.emit(
+          { state: "marked", proposal_id: pid },
+          () =>
+            "marked to join again for 24 hours: on that device, batolin device join --lan <hub address> --rejoin",
         );
         return EXIT.ok;
       }
-      const p = (content["params"] ?? {}) as Record<string, unknown>;
-      const state = String(decided["state"]);
-      if (state !== "confirmed") {
-        ctx.emit(
-          { proposal_id: proposalId, ...decided },
-          () =>
-            `the rejoin was not confirmed: ${visible(state)}${decided["reason"] === undefined ? "" : ` (${visible(String(decided["reason"]))})`}`,
-        );
+      if (done === "rejected" || done === "failed") {
+        ctx.emit({ state: done, proposal_id: pid }, () => `the rejoin ${pid}: ${done}`);
         return EXIT.error;
       }
-      ctx.emit(
-        {
-          state: "marked",
-          proposal_id: proposalId,
-          device: p["device"],
-          device_name: p["device_name"],
-          account: p["account"],
-        },
-        () =>
-          `"${visible(String(p["device_name"]))}" of ${visible(String(p["account"]))} may join again for 24 hours: on it, batolin device join --lan <hub address> --rejoin`,
-      );
+      // Submitted, not confirmed here (left, or another account's to confirm): said already.
+      ctx.emit({ state: "submitted", proposal_id: pid }, () => `submitted: ${pid}`);
       return EXIT.ok;
     },
   };

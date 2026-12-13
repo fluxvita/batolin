@@ -7,16 +7,15 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { confirmPage } from "../confirm-page.ts";
-import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { visible } from "../picker.ts";
+import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
+import { type Submitted, showable } from "../proposal-wait.ts";
 
 const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 
 export interface HandoverDeps {
-  /** Tests only: the passphrase, in place of asking it in the terminal. */
-  passphrase?: () => Promise<string | null>;
+  /** Tests only: the person's choice, in place of asking it in the terminal. */
+  ask?: (question: string) => Promise<Choice>;
 }
 
 export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
@@ -41,70 +40,42 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
         throw new UsageError("a device id is 43 base64url characters");
       }
       const params = typeof id === "string" ? { device: id } : { device_name: positionals[0] };
-      // The passphrase must be to be had before anything is submitted: off a terminal, only from
-      // --passphrase-file (4.13). Else a usage error, nothing sent.
       const passphraseFile =
         typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
-      const tty =
-        (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
-        (ctx.stdout as { isTTY?: boolean }).isTTY === true;
-      if (passphraseFile === undefined && !tty && deps.passphrase === undefined) {
-        throw new UsageError(
-          "not in a terminal: give the passphrase in a file only you can read, with --passphrase-file <path>",
-        );
-      }
-      const d = await lanDevice(ctx, "batolin hub handover");
       const client = await ctx.connect();
       const submitted = (await client.request(
         "cloud.propose",
         { kind: "hub.handover", params },
         { signal: ctx.signal },
-      )) as { proposal_id?: unknown };
-      const proposalId = submitted.proposal_id;
-      if (typeof proposalId !== "string" || !PROPOSAL_ID.test(proposalId)) {
+      )) as Submitted;
+      if (!showable(submitted) || !PROPOSAL_ID.test(submitted.proposal_id)) {
         throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
       }
-      // What is shown and confirmed is the content as the hub keeps it: the target it resolved.
-      const content = await pendingContent(d.control, proposalId, "confirm", "hub.handover");
-      ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
-      const decided = await decide(ctx, d, {
-        id: proposalId,
-        content,
-        kind: "confirm",
+      // Confirmed on the spot (4.13 "局域网上交了就当场确认", confirming.ts): shown, then the
+      // person's choice in a terminal, or a confirmation with --passphrase-file; off a terminal
+      // without one, only submitted and said how to confirm it (batolin confirm <id>).
+      const done = await confirmHere(ctx, {
+        command: "batolin hub handover",
+        submitted,
+        kind: "hub.handover",
         passphraseFile,
-        ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
+        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
       });
-      if (decided === null) {
-        ctx.stderr.write(
-          `batolin: not confirmed; proposal ${proposalId} stays pending until it expires: batolin confirm ${proposalId}\n`,
+      const pid = submitted.proposal_id;
+      if (done === "pending") {
+        // Confirmed first here: the target confirms second (confirmHere said where).
+        ctx.emit(
+          { state: "awaiting_target", proposal_id: pid },
+          () => `until it is confirmed there, withdraw it with: batolin confirm --reject ${pid}`,
         );
         return EXIT.ok;
       }
-      const p = (content["params"] ?? {}) as Record<string, unknown>;
-      const state = String(decided["state"]);
-      // Confirmed first: pending, for the target's account.
-      if (state !== "pending") {
-        ctx.emit(
-          { proposal_id: proposalId, ...decided },
-          () =>
-            `the hand-over was not confirmed: ${visible(state)}${decided["reason"] === undefined ? "" : ` (${visible(String(decided["reason"]))})`}`,
-        );
+      if (done === "rejected" || done === "failed") {
+        ctx.emit({ state: done, proposal_id: pid }, () => `the hand-over ${pid}: ${done}`);
         return EXIT.error;
       }
-      ctx.emit(
-        {
-          state: "awaiting_target",
-          proposal_id: proposalId,
-          device: p["device"],
-          device_name: p["device_name"],
-          user: p["user"],
-        },
-        () =>
-          [
-            `confirmed here; now on "${visible(String(p["device_name"]))}" (${visible(String(p["user"]))}): batolin hub accept`,
-            `until it is confirmed there, withdraw it with: batolin confirm --reject ${proposalId}`,
-          ].join("\n"),
-      );
+      // Submitted, not confirmed here (left, or another account's to confirm): said already.
+      ctx.emit({ state: "submitted", proposal_id: pid }, () => `submitted: ${pid}`);
       return EXIT.ok;
     },
   };
