@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -16,7 +17,7 @@ import {
 import { CloudLink } from "../../src/cloud/cloud-link.ts";
 import { observeHub } from "../../src/cloud/pinned.ts";
 import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
-import { makeCertificate } from "../../src/hub/lan/certificate.ts";
+import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { signMoved } from "../../src/hub/lan/moved.ts";
 import { Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO, type Member, NETWORK, rig } from "./lan-rig.ts";
@@ -49,7 +50,9 @@ async function lostDevice(
     mode: 0o600,
   });
   writeCloudFile(sb.home, {
-    origin: `https://127.0.0.1:${await deadPort()}`,
+    // A name for this machine, not 127.0.0.1 (that address a device never changes: the hub's
+    // own machine's): refused at once, then looked for.
+    origin: `https://localhost:${await deadPort()}`,
     device_id: m.device.id,
     device_name: "box",
     mode: "lan",
@@ -134,5 +137,81 @@ describe("a device finding its LAN hub again (5.11 地址变了)", () => {
     t.after(() => seen.close());
     assert.equal(certificateFingerprint(seen.certificate), r.fingerprint);
     assert.equal(await seen.moved(), null);
+  });
+});
+
+describe("the observing connection: bounded, one request (5.11)", () => {
+  /** A TLS server with a hub-like certificate; `onRequest` sees each request (never answered). */
+  async function tlsServer(t: TestContext, onRequest: (path: string) => void) {
+    const cert = makeCertificate("a-peer");
+    const server = createHttpsServer({ cert: pemOf(cert.der), key: cert.keyPem }, (req) => {
+      onRequest(req.url ?? "");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    return `https://127.0.0.1:${(server.address() as { port: number }).port}`;
+  }
+
+  // Fails if a peer that takes the connection and never does TLS holds the observer beyond its
+  // time.
+  it("no TLS handshake: given up in time", async (t) => {
+    const silent = createServer(() => {});
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
+    t.after(() => silent.close());
+    const started = Date.now();
+    await assert.rejects(
+      observeHub(
+        `https://127.0.0.1:${(silent.address() as { port: number }).port}`,
+        undefined,
+        200,
+      ),
+      /no TLS handshake in time/,
+    );
+    assert.ok(Date.now() - started < 3000);
+  });
+
+  // Fails if the observing connection takes a peer speaking TLS 1.2 (a LAN hub speaks 1.3 only).
+  it("TLS 1.2 only: refused", async (t) => {
+    const cert = makeCertificate("old-tls");
+    const server = createHttpsServer({
+      cert: pemOf(cert.der),
+      key: cert.keyPem,
+      maxVersion: "TLSv1.2",
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    t.after(() => server.close());
+    await assert.rejects(
+      observeHub(
+        `https://127.0.0.1:${(server.address() as { port: number }).port}`,
+        undefined,
+        2000,
+      ),
+    );
+  });
+
+  // Fails if a peer that does TLS but never answers GET /lan/moved holds it beyond its time.
+  it("no answer to GET /lan/moved: given up in time", async (t) => {
+    const origin = await tlsServer(t, () => {});
+    const seen = await observeHub(origin, undefined, 200);
+    t.after(() => seen.close());
+    const started = Date.now();
+    await assert.rejects(seen.moved());
+    assert.ok(Date.now() - started < 3000);
+  });
+
+  // Fails if a second request can go on an observed connection (5.11: GET /lan/moved, once,
+  // and nothing else), or the server sees more than the one.
+  it("one request only: the second refused, the server saw one", async (t) => {
+    const paths: string[] = [];
+    const origin = await tlsServer(t, (p) => paths.push(p));
+    const seen = await observeHub(origin, undefined, 300);
+    t.after(() => seen.close());
+    await assert.rejects(seen.moved());
+    await assert.rejects(seen.moved(), /one request on an observed connection/);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(paths, ["/lan/moved"]);
   });
 });
