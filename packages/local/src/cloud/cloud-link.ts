@@ -38,8 +38,10 @@ import {
 import {
   CloudConnection,
   ConnectionLost,
+  type ConnectionOptions,
   type ConnectionState,
   type ConnectionTimers,
+  LAN_BACKOFF_MAX_MS,
   REAL_TIMERS,
 } from "./connection.ts";
 import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
@@ -191,7 +193,7 @@ export function realLink(
     renew: () => tokens.renew(),
     dial,
     ...(connect === undefined ? {} : { connect }),
-    ...(pin === null ? {} : { tls: pinnedTls(pin) }),
+    ...connectionOptionsFor(p.file),
     // Where the relay's queue was made durable to (5.10 hello `queue`).
     queue: () => p.queue?.() ?? null,
     onHello: (reply) => dispatchHello(handlers, reply, conn, p.log),
@@ -204,6 +206,21 @@ export function realLink(
     skew: () => tokens.skew(),
   });
   return conn;
+}
+
+/**
+ * What a connection takes from cloud.json: a LAN hub's certificate pinned (pinned.ts), and its
+ * reconnections backed off to a minute at most (5.11: a hub on the same network comes back
+ * sooner); a public deployment's, neither.
+ */
+export function connectionOptionsFor(
+  file: CloudFile,
+): Pick<ConnectionOptions, "tls" | "backoffMaxMs"> {
+  const pin = pinOf(file);
+  return {
+    ...(pin === null ? {} : { tls: pinnedTls(pin) }),
+    ...(file.mode === "lan" ? { backoffMaxMs: LAN_BACKOFF_MAX_MS } : {}),
+  };
 }
 
 /**
@@ -568,6 +585,11 @@ export class CloudLink {
       const moved = addresses !== undefined && addresses !== this.lastAddresses;
       if (addresses !== undefined) this.lastAddresses = addresses;
       this.read(false);
+      // Woken, or another network: the hub may be found at once (5.11), the looks' backoff anew.
+      if (slept || moved) {
+        this.nextSeek = 0;
+        this.seekGap = SEEK_FIRST_MS;
+      }
       if ((slept || moved) && this.current !== null && !WAITING.has(this.current.link.state)) {
         this.o.log(`cloud: ${slept ? "woke up" : "the network changed"}; connecting again`);
         this.current.link.wake();

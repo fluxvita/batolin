@@ -6,7 +6,9 @@ import {
   BACKOFF_MAX_MS,
   CloudConnection,
   type ConnectionLost,
+  type ConnectionOptions,
   type ConnectionState,
+  LAN_BACKOFF_MAX_MS,
   PING_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
 } from "../src/cloud/connection.ts";
@@ -121,7 +123,7 @@ function token(n: number, expiresAt: number): RenewResult {
   return { ok: true, token: { token: `tok-${n}`, expiresAt, deviceId: KEY.thumbprint } };
 }
 
-function rig() {
+function rig(extra: Partial<ConnectionOptions> = {}) {
   const c = clock();
   const renewals: RenewResult[] = [];
   let renewed = 0;
@@ -156,6 +158,7 @@ function rig() {
     now: c.now,
     timers: c.timers,
     random: () => 0.5,
+    ...extra,
   });
   /** Connects and takes hello; the socket. */
   const up = async () => {
@@ -271,6 +274,23 @@ describe("connecting", () => {
     while (r.c.now() - T0 < renewAt + PING_TIMEOUT_MS + 2_000) await step();
     assert.equal(r.renewed(), 2, "renewed");
     assert.equal(r.dialled.at(-1)?.headers["authorization"], "DPoP tok-2");
+  });
+
+  // Fails if a LAN hub's connection backs off past a minute (5.11), or doubles otherwise.
+  it("a LAN hub's back-off: up to 60 s", async () => {
+    const r = rig({ backoffMaxMs: LAN_BACKOFF_MAX_MS });
+    for (let i = 0; i < 10; i++) r.dials.push({ ok: false, kind: "failed", reason: "down" });
+    r.conn.start();
+    await flush();
+    for (const d of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]) {
+      const before = r.dialled.length;
+      r.c.advance(d - 1);
+      await flush();
+      assert.equal(r.dialled.length, before, `not before ${d}`);
+      r.c.advance(1);
+      await flush();
+      assert.equal(r.dialled.length, before + 1, `at ${d}`);
+    }
   });
 
   // Fails if failures are not backed off 1 s doubling to 5 minutes, or a hello taken does not
