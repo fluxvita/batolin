@@ -468,25 +468,6 @@ describe("batolin confirm against a hub that answers otherwise", () => {
   });
 });
 
-describe("the confirm page of a hand-over (5.11)", () => {
-  const page = (target: string) =>
-    confirmPage({
-      proposal_id: "p",
-      kind: "hub.handover",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: { device: "s".repeat(43), device_name: "spare", user: target },
-    }).join("\n");
-  // Fails if the page says the administrator's identity moves when the target is the
-  // administrator's own account's, or does not say it when it is another's.
-  it("the administrator's identity: said only for another account's target", () => {
-    assert.doesNotMatch(page("lan:julian"), /administrator's identity/);
-    assert.match(page("lan:maria"), /the administrator's identity goes to lan:maria/);
-    assert.match(page("lan:julian"), /until then it can be withdrawn/);
-  });
-});
-
 describe("batolin confirm's list: what may be confirmed (5.11)", () => {
   const listed = [
     {

@@ -719,7 +719,7 @@ export class Proposals {
           // Under a savepoint: a failure undoes the operation alone, and the proposal is
           // recorded as failed in this same transaction (5.10).
           ops.attempt(() => {
-            secret = this.perform(proposalId, content, ops, now, by);
+            secret = this.perform(proposalId, content, userId, ops, now, by);
             if (content.kind === "device.revoke") {
               // Its pending proposals are cancelled with the revocation, in this transaction.
               voided.push(...this.voidPending(content.params.device, now));
@@ -834,6 +834,8 @@ export class Proposals {
     kind: string;
     content: string;
     initiator: Initiator;
+    /** Who made it, as the hub knows them (users.id): the table's user_id, what is decided on. */
+    userId: string;
     now: number;
     expires: number;
   } {
@@ -841,13 +843,18 @@ export class Proposals {
       throw new ControlError("not_allowed", "a device may not make this kind of proposal");
     }
     const params = this.checkParams(p, by);
+    // The content names the user as devices and people know them: their stable identifier
+    // (5.10, lan:<name> on a LAN hub), never the hub's own id for them. What is decided on is the
+    // table's user_id (insert), not the content.
+    const stable = stableIdOf(this.o.db, by.user);
+    if (stable === null) throw new ControlError("internal", "the user has no stable identifier");
     // The device's name as it is now (5.10): the content keeps it, whatever it is renamed to. A
     // device asking to be approved is not recorded yet: it is named as it named itself.
     const initiator: Initiator =
       p.kind === "device.approve"
-        ? { user: by.user, device: p.params.device, device_name: p.params.device_name }
+        ? { user: stable, device: p.params.device, device_name: p.params.device_name }
         : {
-            user: by.user,
+            user: stable,
             device: by.device,
             device_name: by.device === null ? null : this.deviceName(by.device),
           };
@@ -875,7 +882,7 @@ export class Proposals {
       }
       throw err;
     }
-    return { id, kind: p.kind, content, initiator, now, expires };
+    return { id, kind: p.kind, content, initiator, userId: by.user, now, expires };
   }
 
   /**
@@ -921,7 +928,7 @@ export class Proposals {
       db.prepare(
         `INSERT INTO proposals (id, kind, content, user_id, initiator_device, created, expires)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(p.id, p.kind, p.content, p.initiator.user, device, p.now, p.expires);
+      ).run(p.id, p.kind, p.content, p.userId, device, p.now, p.expires);
       if (own) db.exec("COMMIT");
     } catch (err) {
       if (own && db.isTransaction) db.exec("ROLLBACK");
@@ -970,11 +977,12 @@ export class Proposals {
   private perform(
     proposalId: string,
     content: ProposalContent,
+    /** Who made it (the table's user_id; the confirm matched it): what is decided on. */
+    user: string,
     ops: ConfirmedOps,
     now: number,
     by: string | null = null,
   ): { join_key: string } | { invite_url: string } | undefined {
-    const user = content.initiator.user;
     switch (content.kind) {
       case "device.approve":
         // A rejoin (5.11): the device as it is, its mark cleared; nothing registered anew.

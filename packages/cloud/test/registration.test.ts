@@ -227,7 +227,11 @@ test("the device code flow: code entered, proposal confirmed, token given once",
   const id = proposalOf(entered.location);
   const content = r.cloud.proposals.get(id)?.content;
   assert.equal(content?.kind, "device.approve");
-  assert.deepEqual(content?.initiator, { user: alice.id, device: d.id, device_name: "build-box" });
+  assert.deepEqual(content?.initiator, {
+    user: "corp:alice",
+    device: d.id,
+    device_name: "build-box",
+  });
   assert.equal(content?.kind === "device.approve" && content.params.device, d.id);
   const row = r.cloud.stores.control.prepare("SELECT expires FROM device_authorizations").get() as {
     expires: number;
