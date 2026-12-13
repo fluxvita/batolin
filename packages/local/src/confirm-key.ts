@@ -29,9 +29,11 @@ import {
 import {
   closeSync,
   constants,
+  existsSync,
   fsyncSync,
   linkSync,
   lstatSync,
+  renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -52,6 +54,31 @@ import {
 import { canonicalize } from "./hub/proposals/jcs.ts";
 
 export const CONFIRM_KEY_FILE = "confirm-key.json";
+
+/** A name for a retired confirm key file: confirm-key.replaced-<time>.json, one not taken. */
+export function retiredName(home: string, now: Date): string {
+  const stamp = now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d+Z$/, "Z");
+  for (let n = 1; ; n++) {
+    const name = `confirm-key.replaced-${stamp}${n === 1 ? "" : `-${n}`}.json`;
+    if (!existsSync(join(home, name))) return name;
+  }
+}
+
+/**
+ * Retires this device's confirm key (5.11): confirm-key.json renamed to
+ * confirm-key.replaced-<time>.json in the data directory (still only the owner's: the rename
+ * keeps it), not removed. The name it has now, or null when there was none.
+ */
+export function retireConfirmKey(home: string, now: Date = new Date()): string | null {
+  const path = join(home, CONFIRM_KEY_FILE);
+  if (!existsSync(path)) return null;
+  const name = retiredName(home, now);
+  renameSync(path, join(home, name));
+  return name;
+}
 
 /** scrypt's parameters for a new key (5.11's initial values). */
 export const KDF_N = 2 ** 17;

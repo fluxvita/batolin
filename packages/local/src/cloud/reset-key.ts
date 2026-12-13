@@ -9,6 +9,7 @@
 // with the new key could revoke.
 
 import { RequestError } from "../client.ts";
+import { retireConfirmKey } from "../confirm-key.ts";
 import { readDeviceKey, replaceDeviceKey } from "../device-key.ts";
 import { type CloudFile, readCloudFile, removeCloudFile } from "./cloud-file.ts";
 
@@ -48,6 +49,11 @@ export interface Reset {
   origin: string | null;
   /** Its cloud.json's mode (cloud, lan), or null when it had none. */
   mode: "cloud" | "lan" | null;
+  /**
+   * The name the retired confirm key has now (confirm-key.replaced-<time>.json in the data
+   * directory), or null when there was none.
+   */
+  confirm_key_retired: string | null;
 }
 
 /**
@@ -87,11 +93,16 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
   }
   const before = readDeviceKey(o.home);
   const key = replaceDeviceKey(o.home);
+  // The confirm key goes with the old device (5.11): revoking the device voids it on the hub,
+  // and a public key is registered only once, so it could never be registered again. Retired
+  // (renamed, kept): the next join makes a new one under a new passphrase.
+  const retired = retireConfirmKey(o.home);
   return {
     device_id: key.thumbprint,
     previous: before.kind === "present" ? before.key.thumbprint : null,
     old,
     origin,
     mode,
+    confirm_key_retired: retired,
   };
 }

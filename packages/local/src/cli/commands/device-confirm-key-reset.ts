@@ -9,7 +9,7 @@
 // case the passphrase comes back. Operators only. `--code` (a reset code, 0.4.0) is not in this
 // version.
 
-import { existsSync, renameSync } from "node:fs";
+import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
 import { readCloudFile } from "../../cloud/cloud-file.ts";
@@ -20,6 +20,7 @@ import {
   type PublicJwk,
   passphraseProblem,
   readConfirmKey,
+  retireConfirmKey,
 } from "../../confirm-key.ts";
 import { writeResetFile } from "../../confirm-key-reset.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
@@ -31,18 +32,6 @@ import { isSession } from "../setup-run.ts";
 const tty = (ctx: CommandContext) =>
   (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
   (ctx.stdout as { isTTY?: boolean }).isTTY === true;
-
-/** A name for the old key file: confirm-key.replaced-<time>.json, one not taken. */
-function backupName(home: string, now: Date): string {
-  const stamp = now
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d+Z$/, "Z");
-  for (let n = 1; ; n++) {
-    const name = `confirm-key.replaced-${stamp}${n === 1 ? "" : `-${n}`}.json`;
-    if (!existsSync(join(home, name))) return name;
-  }
-}
 
 export interface ResetDeps {
   /** Tests only: the person's answer, in place of asking in the terminal. */
@@ -142,8 +131,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       const now = (deps.now ?? (() => new Date()))();
       const path = join(home, CONFIRM_KEY_FILE);
       // The old one kept, renamed: the passphrase may come back.
-      const backup = existsSync(path) ? backupName(home, now) : null;
-      if (backup !== null) renameSync(path, join(home, backup));
+      const backup = retireConfirmKey(home, now);
       let jwk: PublicJwk;
       try {
         jwk = createConfirmKey(home, passphrase);
