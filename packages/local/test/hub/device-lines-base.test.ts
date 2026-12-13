@@ -110,6 +110,45 @@ describe("device.lines's base (0029)", () => {
   });
 });
 
+describe("device.lines's base: a superset, and none on a device in no line (0029)", () => {
+  // Fails if a base that holds every line the device takes part in and one more passes (the
+  // sizes not compared: every line now is in it).
+  it("a base that is a strict superset: lines_changed", (t) => {
+    const s = store(t);
+    for (const name of ["a", "b", "c"]) {
+      s.control.inTransaction((ops) => ops.createLine(s.user, { name, rules: RULES }));
+    }
+    s.control.inTransaction((ops) => ops.setDeviceLines(s.box, ["a", "b"]));
+    const { proposal_id: id } = s.proposals.create(
+      { kind: "device.lines", params: { device: s.box, lines: ["a"], base: ["a", "b", "c"] } },
+      { user: s.user, device: s.box },
+    );
+    const r = s.proposals.confirm(s.user, id) as { ok: boolean; state?: string; reason?: string };
+    assert.deepEqual([r.ok, r.state, r.reason], [false, "failed", "lines_changed"]);
+    assert.deepEqual(s.linesOf(s.box), ["a", "b"], "nothing changed");
+  });
+
+  // Fails if a proposal stored without base passes on a device that takes part in no line (a
+  // missing base taken for an empty one).
+  it("no base, the device in no line: lines_changed", (t) => {
+    const s = store(t);
+    s.control.inTransaction((ops) => ops.createLine(s.user, { name: "a", rules: RULES }));
+    const { proposal_id: id } = s.proposals.create(
+      { kind: "device.lines", params: { device: s.box, lines: ["a"], base: [] } },
+      { user: s.user, device: s.box },
+    );
+    const row = s.db.prepare("SELECT content FROM proposals WHERE id = ?").get(id) as {
+      content: string;
+    };
+    const content = JSON.parse(row.content) as { params: Record<string, unknown> };
+    delete content.params["base"];
+    s.db.prepare("UPDATE proposals SET content = ? WHERE id = ?").run(JSON.stringify(content), id);
+    const r = s.proposals.confirm(s.user, id) as { ok: boolean; state?: string; reason?: string };
+    assert.deepEqual([r.ok, r.state, r.reason], [false, "failed", "lines_changed"]);
+    assert.deepEqual(s.linesOf(s.box), [], "nothing changed");
+  });
+});
+
 describe("device.lines's confirm page (0029)", () => {
   // Fails if the page does not say what the device will join and leave against its base, and
   // that its names are unregistered on a line it leaves.
