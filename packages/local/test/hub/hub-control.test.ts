@@ -27,11 +27,12 @@ import { EXIT } from "../../src/cli/command.ts";
 import { joinCommand } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
 import { createConfirmKey } from "../../src/confirm-key.ts";
-import { HOME_ENV, prepareHome } from "../../src/home.ts";
+import { DISABLED_FILE, HOME_ENV, prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import {
+  disableHub,
   ENABLED_FILE,
   enableHub,
   hubDir,
@@ -42,6 +43,7 @@ import {
 } from "../../src/hub/lan/control.ts";
 import { initHub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import { startHubAlong } from "../../src/hub/lan/start-along.ts";
 import {
   holderAnswers,
   holderAuthorization,
@@ -49,6 +51,8 @@ import {
   holderMac,
 } from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
+import { runLocalProcess } from "../../src/local/process.ts";
+import { SANDBOX_CONFIG } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -815,5 +819,54 @@ describe("idle sleep, as hub start says", () => {
       mode: 0o600,
     });
     assert.throws(() => readHub(h.dir), /not a hub file/);
+  });
+});
+
+describe("the hub started along with the local process (5.11)", () => {
+  // Fails if an enabled hub not running is not started along, is started again while it runs,
+  // or is started with the disabled mark or without the enabled mark.
+  it("enabled, not running: started; running: not again; disabled or not enabled: never", async (t) => {
+    const { home, dir } = hubHome(t);
+    const lines: string[] = [];
+    const log = (l: string) => lines.push(l);
+    const never: typeof spawnHub = async () => {
+      throw new Error("not to be started");
+    };
+    writeFileSync(join(home, DISABLED_FILE), "");
+    assert.equal(await startHubAlong(home, { log, spawn: never }), "disabled");
+    rmSync(join(home, DISABLED_FILE));
+    disableHub(dir);
+    assert.equal(await startHubAlong(home, { log, spawn: never }), "not_enabled");
+    enableHub(dir);
+    assert.equal(await startHubAlong(home, { log }), "started");
+    const pid = await runningHub(dir);
+    assert.ok(pid !== null, lines.join("\n"));
+    t.after(() => {
+      if (processAlive(pid)) process.kill(pid, "SIGKILL");
+    });
+    assert.equal(await startHubAlong(home, { log, spawn: never }), "running");
+    assert.equal(await runningHub(dir), pid, "the same hub");
+  });
+
+  // Fails if starting the local process (runLocalProcess, what a command or hook starts) does
+  // not start an enabled hub that is not running, as after the machine started again.
+  it("the local process started: the hub is back", async (t) => {
+    const { home, dir } = hubHome(t);
+    writeFileSync(join(home, "config.json"), `${JSON.stringify(SANDBOX_CONFIG)}\n`, {
+      mode: 0o600,
+    });
+    assert.equal(await runningHub(dir), null);
+    const local = await runLocalProcess(home);
+    assert.ok(local !== null);
+    t.after(() => local.stop());
+    let pid: number | null = null;
+    for (let i = 0; i < 200 && pid === null; i++) {
+      pid = await runningHub(dir);
+      if (pid === null) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(pid !== null, "the hub started along");
+    t.after(() => {
+      if (pid !== null && processAlive(pid)) process.kill(pid, "SIGKILL");
+    });
   });
 });
