@@ -16,7 +16,7 @@ import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
-import { checkOwnSocket } from "../files.ts";
+import { checkOwnSocket, readOwnFile } from "../files.ts";
 import {
   type CheckedHome,
   isDisabled,
@@ -645,6 +645,8 @@ export class LocalProcess {
                 }),
                 // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
                 remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
+                // The lines on the cloud this device takes part in (hello's lines, 4.14).
+                lines: [...(store?.cloudLines.joined() ?? [])].sort(),
               },
               builtin_adapters: this.builtin?.states() ?? [],
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
@@ -1462,6 +1464,14 @@ export function localParts(
   const sync = new CloudSync({
     lines: store.cloudLines,
     log,
+    // The rules file there, for the draft's base on a line newly taken part in (5.0).
+    draftText: (line) => {
+      try {
+        return readOwnFile(join(paths.home, LINES_DIR, line, "rules.json"));
+      } catch {
+        return null;
+      }
+    },
     // A new hello: seats that failed are tried again.
     afterPull: async () => {
       // Lines joined before a crash between joining and adopting, or by an older version,

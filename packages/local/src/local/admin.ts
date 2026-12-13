@@ -58,7 +58,11 @@ export interface LocalStatus {
    * This device's cloud (4.15 cloud.json, 5.10): `none`, or the connection's state; and the
    * remote seats whose $sys.seat is not followed for the cap (5.10, !237).
    */
-  cloud: CloudStatus & { remote_follow_dropped: { line: string; seat: string }[] };
+  cloud: CloudStatus & {
+    remote_follow_dropped: { line: string; seat: string }[];
+    /** The lines on the cloud this device takes part in, by name (hello's lines, 4.14). */
+    lines: string[];
+  };
 }
 
 export interface AdminOptions {

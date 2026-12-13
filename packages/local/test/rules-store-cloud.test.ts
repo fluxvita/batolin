@@ -464,3 +464,41 @@ test("a collaborator's rules are read as a view; the owner's as full rules", (t)
   assert.equal(s.view("ops").rules?.view, "collaborator");
   assert.equal(s.view("own").rules?.view, "full");
 });
+
+// Fails if a line newly taken part in does not get its draft's base when this device's rules
+// file is the very rules pulled (as after rules pull: line share's), or gets one when the file
+// differs, the view is a collaborator's, or a base is there already (5.0 "第一次参加一条 line").
+test("a new line's draft base: recorded only when the file is these rules", (t) => {
+  const dir = home(t);
+  const store = Store.open(join(dir, "local.db"));
+  t.after(() => store.close());
+  store.cloudLines.setJoined(["same", "other", "view", "based"]);
+  const text = JSON.stringify(CLOUD_RULES);
+  const snap = (line: string, draftText: string | null, extra = {}) => ({
+    line,
+    version: 1,
+    retention_days: 14,
+    rulesText: text,
+    rulesProblem: null,
+    rulesVersion: "rv-1",
+    names: [],
+    subscriptions: [],
+    draftText,
+    ...extra,
+  });
+  // The same rules, written otherwise (indented, top-level keys reversed): the same document.
+  const reversed = Object.fromEntries(Object.entries(CLOUD_RULES).reverse());
+  const reordered = `${JSON.stringify(reversed, null, 4)}\n`;
+  store.cloudLines.put(snap("same", reordered));
+  assert.equal(store.cloudLines.get("same")?.draftBase, "rv-1");
+  store.cloudLines.put(snap("other", '{"version": 1}'));
+  assert.equal(store.cloudLines.get("other")?.draftBase, null);
+  store.cloudLines.put(snap("view", text, { view: "collaborator" }));
+  assert.equal(store.cloudLines.get("view")?.draftBase, null);
+  store.cloudLines.setDraft("based", { base: "rv-0" });
+  store.cloudLines.put(snap("based", text));
+  assert.equal(store.cloudLines.get("based")?.draftBase, "rv-0", "a base there is kept");
+  // No file: nothing.
+  store.cloudLines.put(snap("other", null, { rulesVersion: "rv-2" }));
+  assert.equal(store.cloudLines.get("other")?.draftBase, null);
+});

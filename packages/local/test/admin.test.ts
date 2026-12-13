@@ -123,6 +123,7 @@ describe("local.status (4.14)", () => {
           problem: null,
           skew_ms: null,
           remote_follow_dropped: [],
+          lines: [],
         },
       },
     );
@@ -191,6 +192,7 @@ describe("device.connect (4.14)", () => {
       problem: null,
       skew_ms: null,
       remote_follow_dropped: [],
+      lines: [],
     });
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
@@ -220,6 +222,7 @@ describe("device.connect (4.14)", () => {
       problem: "cloud.json refused: mode 644",
       skew_ms: null,
       remote_follow_dropped: [],
+      lines: [],
     });
   });
 });
