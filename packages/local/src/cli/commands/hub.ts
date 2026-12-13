@@ -32,7 +32,7 @@ import {
   stopHub,
   userResetViaHub,
 } from "../../hub/lan/control.ts";
-import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
+import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
@@ -317,13 +317,17 @@ export const hubStart: Command = {
       const r = await firstStart(ctx, home, values);
       if (r !== EXIT.ok) return r;
     } else {
-      // Set at the first start; changing them is not done here (yet): never ignored silently.
-      for (const option of ["listen", "admin", "passphrase-file"]) {
+      // Set at the first start: never ignored silently.
+      for (const option of ["admin", "passphrase-file"]) {
         if (values[option] !== undefined) {
           throw new UsageError(
-            `the hub is set up already: --${option} is for its first start (its address and port, its administrator and this device's confirm key stay as they are; batolin hub status shows them)`,
+            `the hub is set up already: --${option} is for its first start (its administrator and this device's confirm key stay as they are; batolin hub status shows them)`,
           );
         }
+      }
+      // Another address (5.11 "地址与监听"): only while the hub is stopped.
+      if (typeof values["listen"] === "string") {
+        await relisten(ctx, home, dir, values["listen"]);
       }
       enableHub(dir);
       const pid = await runningHub(dir);
@@ -388,6 +392,51 @@ export const hubStart: Command = {
     return EXIT.ok;
   },
 };
+
+/**
+ * `hub start --listen` on a hub set up already (5.11 "地址与监听"): refused while it runs (hub
+ * stop first); stopped, the address checked as at the first start (a usage error otherwise,
+ * nothing changed) and written into hub.json as one given (explicit, not followed), what was
+ * recorded as lost dropped. The port stays unless given; given another, this machine's own
+ * cloud.json (https://127.0.0.1:<port>) follows. The certificate, network id and epoch stay:
+ * the other devices find it as an address changed (the same certificate).
+ */
+async function relisten(
+  ctx: CommandContext,
+  home: string,
+  dir: string,
+  given: string,
+): Promise<void> {
+  const pid = await runningHub(dir);
+  if (pid !== null) {
+    throw new RequestError({
+      code: "not_allowed",
+      message: `the hub is running (pid ${pid}): batolin hub stop first, then batolin hub start --listen ${given}`,
+    });
+  }
+  const hub = readHub(dir);
+  if (hub === null)
+    throw new RequestError({ code: "internal", message: "the hub's files are gone" });
+  const where = await chooseListen(ctx, given);
+  // Without a port, the one it has (devices and printed join commands name it).
+  const port = portGiven(given) ? where.port : hub.file.port;
+  if (port === 0) {
+    throw new UsageError("the hub's port is kept once chosen: give a port other than 0");
+  }
+  writeHubFile(dir, { ...hub.file, port, listen: where.listen });
+  if (port !== hub.file.port) {
+    const cloud = readCloudFile(home);
+    const own = `https://127.0.0.1:${hub.file.port}`;
+    if (cloud.kind === "present" && cloud.file.origin === own) {
+      writeCloudFile(home, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
+    }
+  }
+}
+
+/** Whether `--listen`'s value names a port ([<IPv6>]:<port>, <IPv4>:<port>). */
+function portGiven(value: string): boolean {
+  return /^\[[^\]]+\]:\d+$/.test(value) || /^[^:[\]]+:\d+$/.test(value);
+}
 
 /**
  * The first `hub start` (5.11): the same-user consequence confirmed, the address, the
