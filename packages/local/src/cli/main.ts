@@ -25,6 +25,7 @@ import { deviceConnect, deviceShow } from "./commands/device.ts";
 import { deviceApprove } from "./commands/device-approve.ts";
 import { deviceConfirmKeyReset } from "./commands/device-confirm-key-reset.ts";
 import { deviceJoin } from "./commands/device-join.ts";
+import { deviceLines, deviceLinesAdd, deviceLinesRemove } from "./commands/device-lines.ts";
 import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
@@ -35,6 +36,7 @@ import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts"
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
+import { lineShare } from "./commands/line-share.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -75,6 +77,9 @@ export const COMMANDS: readonly Command[] = [
   capSet,
   deviceJoin,
   deviceResetKey,
+  deviceLines,
+  deviceLinesAdd,
+  deviceLinesRemove,
   deviceShow,
   deviceConnect,
   doctor,
@@ -86,6 +91,7 @@ export const COMMANDS: readonly Command[] = [
   lineInit,
   lineLs,
   lineUse,
+  lineShare,
   localStatus,
   localStop,
   hubStart,
