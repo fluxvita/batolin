@@ -354,10 +354,16 @@ The port stays unless you give one. The certificate stays too, so devices find t
 
   ```sh
   btl device reset-key
-  btl device join --lan 192.168.1.20
   ```
 
-  `device reset-key` gives it a new device key and retires its confirm key; `device join` sets a new passphrase, and you approve it from the other device as in 7.3. It joins as a new device: add its lines again (7.4).
+  ```
+  this device's key is replaced: zxVYMlmQBIetWHMkPSPaboH5fANtkZDruZsnEPF3OlE
+  it has left https://192.168.1.20:7443
+  its confirm key went with the old device (kept as confirm-key.replaced-20261213T074324Z.json); joining makes a new one under a new passphrase
+  join again with: batolin device join --lan 192.168.1.20
+  ```
+
+  Then run the command it gives. `device join` asks for a new passphrase, and you approve it from the other device as in 7.3. It joins as a new device: add its lines again (7.4).
 - **The administrator, on every device:** reset it on the hub's computer, while the hub runs, in two steps. The first asks before it replaces the key (`--yes` off a terminal):
 
   ```sh
@@ -415,7 +421,7 @@ Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
 the device "desk" is revoked
 ```
 
-`btl device list` then shows it as `revoked`. Whoever has it can no longer connect as it or confirm anything with it. Your own device is not revoked this way: `btl device reset-key` does that, and replaces its key. On a LAN hub, the administrator's last device that is not revoked cannot be revoked.
+`btl device list` then shows it as `revoked`; it stays in the list, so a device that joined again after it was revoked shows twice, once revoked. Whoever has it can no longer connect as it or confirm anything with it. Your own device is not revoked this way: `btl device reset-key` does that, and replaces its key. On a LAN hub, the administrator's last device that is not revoked cannot be revoked.
 
 ### 7.12 `btl doctor` on a LAN hub
 
