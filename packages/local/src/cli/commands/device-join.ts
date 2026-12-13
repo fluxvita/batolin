@@ -448,7 +448,11 @@ async function confirmKeyFor(
       if (e instanceof ConfirmKeyError) {
         throw new RequestError({
           code: "bad_request",
-          message: `${e.message}: nothing sent. A passphrase forgotten: batolin device confirm-key reset`,
+          message:
+            `${e.message}: nothing sent. A passphrase forgotten: on another device of yours, ` +
+            "batolin device revoke <this device>; then here batolin device reset-key and batolin " +
+            "device join --lan again. With no other device, on the hub's machine as its " +
+            "administrator: batolin device confirm-key reset --local",
         });
       }
       throw e;

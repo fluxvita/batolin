@@ -106,6 +106,11 @@ export const hubStatusCommand: Command = {
         `administrator: ${s.admin ?? "none yet"}`,
         `idle sleep: ${idleSleep(s.allow_idle_sleep, s.idle_sleep)}`,
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
+        ...(s.pending_joins === null
+          ? []
+          : [
+              `joins waiting for approval: ${s.pending_joins}${s.pending_joins > 0 ? " (batolin device approve --list)" : ""}`,
+            ]),
         ...(s.handover === null ? [] : handoverLines(s.handover)),
         `log: ${s.log}`,
       ].join("\n"),
