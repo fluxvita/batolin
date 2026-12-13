@@ -19,6 +19,7 @@ import {
   writeCloudFile,
 } from "../src/cloud/cloud-file.ts";
 import { type CloudStatus, resetKey } from "../src/cloud/reset-key.ts";
+import { CONFIRM_KEY_FILE, createConfirmKey } from "../src/confirm-key.ts";
 import { DEVICE_KEY_FILE, deviceKey, readDeviceKey, replaceDeviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
@@ -68,7 +69,7 @@ describe("resetKey", () => {
       assert.equal(r.old, "not_joined", before);
       assert.deepEqual(
         Object.keys(r).sort(),
-        ["device_id", "mode", "old", "origin", "previous"],
+        ["confirm_key_retired", "device_id", "mode", "old", "origin", "previous"],
         "no key",
       );
       assert.equal(r.origin, null);
@@ -262,5 +263,25 @@ describe("the data directory's steps", () => {
       readdirSync(dir).filter((e) => e.endsWith(".tmp")),
       [],
     );
+  });
+});
+
+describe("resetKey retires the confirm key (5.11)", () => {
+  // Fails if the confirm key stays confirm-key.json (it went with the old device: revoked on the
+  // hub, and a public key is registered only once), is removed rather than kept renamed (the
+  // same bytes, only the owner's), or its new name is not given; or anything is said of one
+  // when there is none.
+  it("renamed and kept, its name given; none: null", async (t) => {
+    const dir = home(t);
+    createConfirmKey(dir, "a passphrase long enough");
+    const before = readFileSync(join(dir, CONFIRM_KEY_FILE), "utf8");
+    const r = await resetKey({ home: dir, cloud: null, revoke: noRevoke });
+    assert.match(String(r.confirm_key_retired), /^confirm-key\.replaced-\d{8}T\d{6}Z\.json$/);
+    assert.ok(!readdirSync(dir).includes(CONFIRM_KEY_FILE), "no confirm-key.json");
+    const kept = join(dir, r.confirm_key_retired as string);
+    assert.equal(readFileSync(kept, "utf8"), before, "the same key");
+    assert.equal(statSync(kept).mode & 0o777, 0o600);
+    const none = await resetKey({ home: home(t), cloud: null, revoke: noRevoke });
+    assert.equal(none.confirm_key_retired, null);
   });
 });

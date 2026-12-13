@@ -197,6 +197,8 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
     const refused = await cli([...nowhere, "--passphrase-file", wrong], j.env);
     assert.equal(refused.code, EXIT.error);
     assert.match(refused.stderr, /nothing sent/);
+    // A way that works said: revoked from another device, then reset-key and join again here.
+    assert.match(refused.stderr, /batolin device revoke .*batolin device reset-key/s);
     const kept = await cli([...nowhere, "--passphrase-file", j.passFile], j.env);
     assert.equal(kept.code, EXIT.error, "unreachable");
     assert.ok(existsSync(join(j.sb.home, CONFIRM_KEY_FILE)), "the one there is kept");

@@ -166,12 +166,23 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           : reset.origin === null
             ? "<cloud address>"
             : reset.origin;
-      ctx.emit({ state: "reset", device_id: reset.device_id }, () =>
-        [
-          `this device's key is replaced: ${reset.device_id}`,
-          ...(reset.origin === null ? [] : [`it has left ${reset.origin}`]),
-          `join again with: batolin device join ${join}`,
-        ].join("\n"),
+      ctx.emit(
+        {
+          state: "reset",
+          device_id: reset.device_id,
+          confirm_key_retired: reset.confirm_key_retired,
+        },
+        () =>
+          [
+            `this device's key is replaced: ${reset.device_id}`,
+            ...(reset.origin === null ? [] : [`it has left ${reset.origin}`]),
+            ...(reset.confirm_key_retired === null
+              ? []
+              : [
+                  `its confirm key went with the old device (kept as ${reset.confirm_key_retired}); joining makes a new one under a new passphrase`,
+                ]),
+            `join again with: batolin device join ${join}`,
+          ].join("\n"),
       );
       return EXIT.ok;
     },
