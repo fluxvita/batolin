@@ -15,6 +15,8 @@ On the hub's machine:
 - idle sleep not held off is an info, with the reason;
 - its LAN address lost is an error, pointing at `batolin hub start --listen`.
 
+A device revoked, or offline longer than its deployment allows, is told to join a LAN hub again with `batolin device join --lan <host>[:<port>]`.
+
 Run from a session, doctor does not check the hub's machine (it says so, as an info): the hub commands are operators' only.
 
 `local.status`'s `cloud` gives `mode`, `last_connected_at` and `user_reset_at`.

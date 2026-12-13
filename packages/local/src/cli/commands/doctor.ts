@@ -201,6 +201,17 @@ export function builtinChecks(
   return found;
 }
 
+/** A LAN hub's origin as device join --lan takes it: <host>[:<port>], 7443 left out. */
+function lanHost(origin: string | null): string {
+  if (origin === null) return "<hub address>";
+  try {
+    const u = new URL(origin);
+    return u.port === "" || u.port === "7443" ? u.hostname : `${u.hostname}:${u.port}`;
+  } catch {
+    return "<hub address>";
+  }
+}
+
 /** The cloud checks of 4.13 on local.status's cloud. */
 export function cloudChecks(c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
@@ -208,6 +219,12 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
   const host = "cloud";
   const upstream = upstreamOf(c.mode);
   const at = c.origin ?? upstream;
+  // How it joins again: a LAN hub's device with --lan <host>[:<port>] (7443 left out), a public
+  // deployment's at its address.
+  const join =
+    c.mode === "lan"
+      ? `batolin device join --lan ${lanHost(c.origin)}`
+      : `batolin device join ${at}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
     out.push({
@@ -222,14 +239,14 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       level: "error",
       code: "cloud_revoked",
       host,
-      message: `this device is revoked on ${at}: batolin device reset-key, then batolin device join ${at}`,
+      message: `this device is revoked on ${at}: batolin device reset-key, then ${join}`,
     });
   } else if (c.state === "reregister_required") {
     out.push({
       level: "error",
       code: "cloud_reregister_required",
       host,
-      message: `this device was offline longer than ${at} allows: join again with batolin device join ${at}`,
+      message: `this device was offline longer than ${at} allows: join again with ${join}`,
     });
   } else if (c.state === "replaced") {
     out.push({

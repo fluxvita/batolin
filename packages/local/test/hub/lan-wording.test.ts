@@ -37,7 +37,10 @@ describe("notices, by deployment", () => {
     lanSays(lan, "notices");
     assert.match(lan, /notices from the hub about your account/);
     assert.match(lan, /approved with a check code on one of your devices/);
-    assert.match(lan, /tell the hub's administrator/);
+    assert.match(
+      lan,
+      /batolin device list\) and revoke one you do not know \(batolin device revoke <name>\)/,
+    );
     const pub = noticesText(notices, "the cloud");
     assert.match(pub, /notices from the cloud about your account/);
     assert.match(pub, /\(device code flow\)/);

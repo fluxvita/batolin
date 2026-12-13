@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { after, before, describe, it, type TestContext } from "node:test";
+import { cloudChecks } from "../src/cli/commands/doctor.ts";
 import {
   doctorLanHooks,
   duplicateHubChecks,
@@ -364,5 +365,32 @@ describe("the LAN's mDNS under node:test (5.11)", () => {
       logged.join("\n"),
     );
     await ad.stop();
+  });
+});
+
+describe("joining again, as the deployment has it (5.11)", () => {
+  // Fails if a revoked device, or one offline past what its deployment allows, is told to join
+  // a LAN hub as a public deployment is joined (device join https://…), or a public
+  // deployment's device as a LAN hub's; or a LAN hub's port is not given (7443 left out).
+  it("revoked, offline too long: device join --lan <host>[:<port>] on a LAN hub", () => {
+    const of = (o: Record<string, unknown>) =>
+      cloudChecks({ device_id: "d", problem: null, ...o } as never)
+        .filter((f) => f.code === "cloud_revoked" || f.code === "cloud_reregister_required")
+        .map((f) => f.message);
+    const [revoked] = of({ state: "revoked", mode: "lan", origin: "https://192.168.1.20:7443" });
+    assert.match(
+      revoked ?? "",
+      /batolin device reset-key, then batolin device join --lan 192\.168\.1\.20$/,
+    );
+    const [ported] = of({ state: "revoked", mode: "lan", origin: "https://192.168.1.20:9000" });
+    assert.match(ported ?? "", /batolin device join --lan 192\.168\.1\.20:9000$/);
+    const [v6] = of({
+      state: "reregister_required",
+      mode: "lan",
+      origin: "https://[fd00::1]:7443",
+    });
+    assert.match(v6 ?? "", /join again with batolin device join --lan \[fd00::1\]$/);
+    const [pub] = of({ state: "revoked", mode: "cloud", origin: "https://batolin.example.com" });
+    assert.match(pub ?? "", /then batolin device join https:\/\/batolin\.example\.com$/);
   });
 });
