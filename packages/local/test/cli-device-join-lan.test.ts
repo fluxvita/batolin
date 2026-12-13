@@ -649,3 +649,112 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)));
   });
 });
+
+describe("batolin device join --lan without an address (5.11 发现)", () => {
+  /** deviceJoinCommand run with `deps`, its pending answer approved on the admin's device. */
+  async function run(
+    t: TestContext,
+    deps: Parameters<typeof deviceJoinCommand>[0],
+    approveWith?: { r: Awaited<ReturnType<typeof rig>>; admin: Channel },
+  ) {
+    const j = joiner(t);
+    const err: string[] = [];
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const ctx = {
+      env: j.env,
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr,
+      signal: new AbortController().signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => {
+        throw new Error("no local process here");
+      },
+      emit: (f: Record<string, unknown>) => {
+        if (f["state"] === "pending" && approveWith !== undefined) {
+          void approve(approveWith.r, approveWith.admin, f["user_code"] as string);
+        }
+      },
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    const result = await deviceJoinCommand(deps)
+      .run(ctx, {
+        values: {
+          lan: true,
+          account: "lan:julian",
+          name: "laptop",
+          "passphrase-file": j.passFile,
+          timeout: "0",
+        } as never,
+        positionals: [],
+      })
+      .catch((e: Error) => e);
+    return { j, result, err: err.join("") };
+  }
+
+  // Fails if the hubs found are not offered by address and fingerprint's first 10, or the one
+  // chosen is not the one joined (its check code compared, cloud.json pinned to it).
+  it("found, listed, the one chosen joined", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const port = Number(new URL(r.origin).port);
+    let offered: string[] = [];
+    const { j, result } = await run(
+      t,
+      {
+        discover: async () => [
+          {
+            address: "192.0.2.50",
+            port: 7443,
+            networkId: "A".repeat(22),
+            fingerprint10: "x".repeat(10),
+          },
+          {
+            address: "127.0.0.1",
+            port,
+            networkId: NETWORK,
+            fingerprint10: r.fingerprint.slice(0, 10),
+          },
+        ],
+        choose: async (_ctx, lines) => {
+          offered = lines;
+          return 1;
+        },
+      },
+      { r, admin },
+    );
+    assert.deepEqual(offered.length, 2);
+    assert.match(
+      offered[1] as string,
+      new RegExp(`127\\.0\\.0\\.1:${port}  certificate ${r.fingerprint.slice(0, 10)}`),
+    );
+    // Joined (cloud.json written); only waiting for a local process, which there is none of.
+    const state = readCloudFile(j.sb.home);
+    assert.ok(state.kind === "present", String(result));
+    assert.equal(state.file.origin, `https://127.0.0.1:${port}`);
+    assert.equal(state.file.fingerprint, r.fingerprint);
+  });
+
+  // Fails if nothing found goes on, or a choice not made sends anything.
+  it("nothing found: not_found; nothing chosen: nothing sent", async (t) => {
+    const none = await run(t, { discover: async () => [], choose: async () => 0 });
+    assert.ok(none.result instanceof Error);
+    assert.match((none.result as Error).message, /no LAN hub answered nearby/);
+    const declined = await run(t, {
+      discover: async () => [
+        {
+          address: "192.0.2.50",
+          port: 7443,
+          networkId: "A".repeat(22),
+          fingerprint10: "x".repeat(10),
+        },
+      ],
+      choose: async () => null,
+    });
+    assert.equal(declined.result, EXIT.ok);
+    assert.match(declined.err, /nothing chosen, nothing sent/);
+    assert.equal(readCloudFile(declined.j.sb.home).kind, "absent");
+  });
+});
