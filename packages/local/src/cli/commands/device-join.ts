@@ -394,6 +394,8 @@ async function joinLanCommand(
           approved = true;
           deps.onApproved?.();
         },
+        // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
+        withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
         ...(deps.now === undefined ? {} : { now: deps.now }),
         ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       });

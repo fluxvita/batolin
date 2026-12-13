@@ -80,6 +80,8 @@ function device(t: TestContext, origin: string, c: ReturnType<typeof clock> = cl
       onPending: () => {},
       sleep: c.sleep,
       now: c.now,
+      // A withdrawal tried once: these fake hubs refuse it at once (its retries have their own).
+      withdrawDeadlineMs: 0,
       ...o,
     }),
   };
@@ -453,6 +455,8 @@ describe("what a hub not trusted yet may ask of a joining device (5.11)", () => 
       deviceKey(sb.home),
       "a-token",
       { certificate: seenCert.der.toString("base64url"), fingerprint: fingerprintOf(seenCert.der) },
+      // Not tried again: refused by its first try's failing at once.
+      { networkId: "A".repeat(22), epoch: 1, deadlineMs: 0 },
     );
     assert.equal(ok, false);
     assert.equal(bytes, 0, "no token, no proof reached it");
