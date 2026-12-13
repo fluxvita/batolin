@@ -160,7 +160,7 @@ export interface CloudLinkOptions {
   /** How a hub.moved's address is checked (moved.ts AddressCheck); in-process only (tests). */
   movedAddress?: AddressCheck;
   /** When a connection was last accepted, kept (the store; across restarts). */
-  lastConnected?: { get(): number | null; set(ms: number): void };
+  lastConnected?: { get(link: string): number | null; set(link: string, ms: number): void };
   /**
    * Finding a LAN hub again by mDNS (5.11 "地址变了"): the hubs found nearby, and a connection
    * observing one's certificate. The real ones by default; tests give their own.
@@ -212,6 +212,17 @@ export function realLink(
     skew: () => tokens.skew(),
   });
   return conn;
+}
+
+/**
+ * What the last connection is recorded against (local.status's last_connected_at): a LAN hub's
+ * network (the same across a hand-over, as the hub is), a public deployment's origin. Joined
+ * elsewhere, the time recorded for the other is not shown as this one's.
+ */
+export function linkOf(file: CloudFile): string {
+  return file.mode === "lan" && typeof file.network_id === "string"
+    ? `lan:${file.network_id}`
+    : file.origin;
 }
 
 /**
@@ -368,7 +379,8 @@ export class CloudLink {
     state: (s) => {
       if (s === "connected") {
         try {
-          this.o.lastConnected?.set(this.now());
+          const file = this.current?.file;
+          if (file !== undefined) this.o.lastConnected?.set(linkOf(file), this.now());
         } catch (err) {
           this.o.log(`cloud: recording the connection: ${String(err)}`);
         }
@@ -551,7 +563,7 @@ export class CloudLink {
         problem: null,
         skew_ms: this.current.link.skew(),
         mode: this.current.file.mode ?? "cloud",
-        last_connected_at: this.lastConnectedIso(),
+        last_connected_at: this.lastConnectedIso(this.current.file),
       };
     }
     // Unusable while a problem stands (lastRead is "unusable" for any cloud.json that is read).
@@ -563,7 +575,7 @@ export class CloudLink {
         problem: this.problemNow,
         skew_ms: null,
         mode: this.unusableFile?.mode ?? null,
-        last_connected_at: this.lastConnectedIso(),
+        last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
       };
     }
     return {
@@ -573,7 +585,7 @@ export class CloudLink {
       problem: null,
       skew_ms: null,
       mode: null,
-      last_connected_at: this.lastConnectedIso(),
+      last_connected_at: null,
     };
   }
 
@@ -685,9 +697,10 @@ export class CloudLink {
     }
   }
 
-  private lastConnectedIso(): string | null {
+  private lastConnectedIso(file: CloudFile | null): string | null {
+    if (file === null) return null;
     try {
-      const ms = this.o.lastConnected?.get() ?? null;
+      const ms = this.o.lastConnected?.get(linkOf(file)) ?? null;
       return ms === null ? null : new Date(ms).toISOString();
     } catch {
       return null;

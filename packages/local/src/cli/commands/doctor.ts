@@ -588,7 +588,12 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(cloud),
     ...lanCloudChecks(cloud as LanCloud | undefined, Date.now()),
-    ...(await hubMachineChecks(home, local.configured_accounts)),
+    ...(await hubMachineChecks(
+      home,
+      local.configured_accounts,
+      undefined,
+      await isSession(ctx, null),
+    )),
     ...(await twice),
     ...builtinChecks(builtins, local.declared_hosts ?? []),
     ...(device.kind === "unusable"

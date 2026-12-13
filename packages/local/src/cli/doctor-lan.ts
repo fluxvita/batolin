@@ -77,10 +77,23 @@ export async function hubMachineChecks(
   home: string,
   configuredAccounts: unknown,
   status: (dir: string) => Promise<HubStatus | null> = hubStatus,
+  /** Run from a session: the hub's holder key is not read nor its status asked (operators only). */
+  inSession = false,
 ): Promise<Finding[]> {
   const dir = hubDir(home);
   const hub = readHub(dir);
   if (hub === null) return [];
+  if (inSession) {
+    return [
+      {
+        level: "info",
+        code: "hub_unchecked",
+        host: "hub",
+        message:
+          "this machine has a LAN hub: it is checked when batolin doctor runs in a terminal not started from a session",
+      },
+    ];
+  }
   const s = await status(dir);
   if (s === null) return [];
   const out: Finding[] = [];

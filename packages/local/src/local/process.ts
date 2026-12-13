@@ -1583,8 +1583,8 @@ export function localParts(
     ...(makeLink === undefined ? {} : { makeLink }),
     // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
     lastConnected: {
-      get: () => store.lastConnectedAt(),
-      set: (ms) => store.setLastConnectedAt(ms),
+      get: (link) => store.lastConnectedAt(link),
+      set: (link, ms) => store.setLastConnectedAt(link, ms),
     },
     // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
     ownMoved: (moved, content) => ownMoved(paths.home, moved, content, addressCheck),

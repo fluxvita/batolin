@@ -20,7 +20,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { enableHub, type HubStatus, hubDir } from "../src/hub/lan/control.ts";
 import { initHub, type Listen } from "../src/hub/lan/hub-data.ts";
-import type { Found } from "../src/hub/lan/mdns/service.ts";
+import { Advertiser, discover, type Found, udpTransport } from "../src/hub/lan/mdns/service.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -148,6 +148,25 @@ describe("the hub's machine (5.11)", () => {
     );
   });
 
+  // Fails if doctor run from a session reads the hub's holder key or asks its status (hub commands
+  // are operators' only), or does not say the hub is checked from a terminal not started from one.
+  it("from a session: not checked, said", async (t) => {
+    const home = hubIn(t, followed);
+    const found = await hubMachineChecks(
+      home,
+      ["claude-code"],
+      async () => {
+        throw new Error("the hub's status asked from a session");
+      },
+      true,
+    );
+    assert.deepEqual(
+      found.map((f) => [f.level, f.code]),
+      [["info", "hub_unchecked"]],
+    );
+    assert.match(found[0]?.message ?? "", /a terminal not started from a session/);
+  });
+
   // Fails if a hub that lost its LAN address (followed, or given with --listen) is not an error
   // pointing at hub start --listen, or one on loopback from the start is reported.
   it("its LAN address lost: error; loopback from the start: nothing", async (t) => {
@@ -208,12 +227,26 @@ describe("the last connection, kept (4.14, 5.11)", () => {
   it("kept in the store, read back by another opening", (t) => {
     const sb = new Sandbox(t);
     const s = Store.open(sb.paths.store, { fullfsync: false });
-    assert.equal(s.lastConnectedAt(), null);
-    s.setLastConnectedAt(NOW);
+    assert.equal(s.lastConnectedAt("lan:A"), null);
+    s.setLastConnectedAt("lan:A", NOW);
     s.close();
     const again = Store.open(sb.paths.store, { fullfsync: false });
     t.after(() => again.close());
-    assert.equal(again.lastConnectedAt(), NOW);
+    assert.equal(again.lastConnectedAt("lan:A"), NOW);
+  });
+
+  // Fails if, joined to another hub, the time this device last reached the one before is given as
+  // the new one's (doctor then says when it "last connected" to a hub it never reached, and not
+  // how to join again); or the new one's, once connected, is not.
+  it("another hub's: not this one's", (t) => {
+    const sb = new Sandbox(t);
+    const s = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => s.close());
+    s.setLastConnectedAt("lan:A", NOW - 9 * DAY);
+    assert.equal(s.lastConnectedAt("lan:B"), null);
+    s.setLastConnectedAt("lan:B", NOW);
+    assert.equal(s.lastConnectedAt("lan:B"), NOW);
+    assert.equal(s.lastConnectedAt("lan:A"), null, "the one before goes");
   });
 });
 
@@ -269,20 +302,60 @@ describe("batolin doctor on a LAN hub's device and machine", () => {
     for (let i = 0; i < 100 && local.cloud?.status().state !== "offline"; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    const out = new PassThrough();
-    const chunks: string[] = [];
-    out.on("data", (d: Buffer) => chunks.push(d.toString()));
-    const code = await main(["doctor", "--json"], {
-      env: { BATOLIN_HOME: sb.home },
-      stdin: Readable.from([]),
-      stdout: out,
-      stderr: new PassThrough(),
-    });
-    const report = JSON.parse(chunks.join("")) as { checks: { level: string; code: string }[] };
-    const codes = report.checks.map((c) => c.code);
+    const doctor = async (session: boolean) => {
+      const out = new PassThrough();
+      const chunks: string[] = [];
+      out.on("data", (d: Buffer) => chunks.push(d.toString()));
+      const code = await main(["doctor", "--json"], {
+        env: { BATOLIN_HOME: sb.home },
+        stdin: Readable.from([]),
+        stdout: out,
+        stderr: new PassThrough(),
+        // Whether it runs in a session is given: this test may itself run in one.
+        inHostSession: async () => session,
+      });
+      const report = JSON.parse(chunks.join("")) as { checks: { level: string; code: string }[] };
+      return { code, codes: report.checks.map((c) => c.code) };
+    };
+    const operator = await doctor(false);
     for (const c of ["hub_offline", "hub_twice", "hub_not_running", "user_reset"]) {
-      assert.ok(codes.includes(c), `${c} in ${codes}`);
+      assert.ok(operator.codes.includes(c), `${c} in ${operator.codes}`);
     }
-    assert.equal(code, 5, "an error: exit 5");
+    assert.equal(operator.code, 5, "an error: exit 5");
+    // From a session: the hub's machine not checked (said), the rest as before.
+    const session = await doctor(true);
+    assert.ok(session.codes.includes("hub_unchecked"), `${session.codes}`);
+    assert.ok(!session.codes.includes("hub_not_running"), `${session.codes}`);
+    for (const c of ["hub_offline", "hub_twice", "user_reset"]) {
+      assert.ok(session.codes.includes(c), `${c} in ${session.codes}`);
+    }
+  });
+});
+
+describe("the LAN's mDNS under node:test (5.11)", () => {
+  // Fails if a test that gives no transport of its own can send to the LAN: the real one throws
+  // under node:test, so discovery (strict) fails and advertising does not start (it logs why).
+  it("the real transport refused", async () => {
+    assert.ok(process.env["NODE_TEST_CONTEXT"] !== undefined, "run by node:test");
+    await assert.rejects(
+      udpTransport({ responder: false }, () => {}),
+      /not used under node:test/,
+    );
+    await assert.rejects(discover({ strict: true }), /not used under node:test/);
+    const logged: string[] = [];
+    const ad = new Advertiser({ log: (l) => logged.push(l) });
+    await ad.start({
+      networkId: NET,
+      fingerprint: "f".repeat(43),
+      port: 7443,
+      addresses: ["192.168.1.20"],
+      network: "192.168.1.0/24",
+      interface: "en0",
+    });
+    assert.ok(
+      logged.some((l) => /advertising failed/.test(l)),
+      logged.join("\n"),
+    );
+    await ad.stop();
   });
 });

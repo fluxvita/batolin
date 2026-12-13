@@ -31,6 +31,7 @@ import {
   dispatchState,
   type Link,
   type LinkParams,
+  linkOf,
   SEEK_FIRST_MS,
   SEEK_TRY_MS,
   WAKE_GAP_MS,
@@ -1493,12 +1494,18 @@ describe("the last connection and the mode (4.14 local.status cloud)", () => {
   // Fails if a connection accepted is not recorded (kept by the caller: the store), or status()
   // does not give it (RFC 3339) and cloud.json's mode.
   it("recorded when connected; given with the mode", async (t) => {
-    let kept: number | null = null;
-    const m = movedRig(t, { lastConnected: { get: () => kept, set: (ms) => (kept = ms) } });
+    let kept: { link: string; ms: number } | null = null;
+    const m = movedRig(t, {
+      lastConnected: {
+        get: (link) => (kept?.link === link ? kept.ms : null),
+        set: (link, ms) => (kept = { link, ms }),
+      },
+    });
     assert.equal(m.r.link.status().last_connected_at, null);
     assert.equal(m.r.link.status().mode, "lan");
     dispatchState(m.first.p.handlers ?? [], "connected", () => {});
-    assert.equal(kept, m.r.c.now());
+    // Recorded against the hub's network (the same across a hand-over, as the hub is).
+    assert.deepEqual(kept, { link: `lan:${m.content.network_id}`, ms: m.r.c.now() });
     assert.equal(m.r.link.status().last_connected_at, new Date(m.r.c.now()).toISOString());
   });
 });
@@ -1520,5 +1527,20 @@ describe("what a connection takes from cloud.json (5.11)", () => {
     assert.ok(lan.tls !== undefined);
     const pub = connectionOptionsFor({ ...FILE });
     assert.deepEqual(pub, {});
+  });
+});
+
+describe("what the last connection is recorded against (4.14, 5.11)", () => {
+  // Fails if a LAN hub's is not its network (another hub's time then shown as this one's), or a
+  // public deployment's not its origin.
+  it("a LAN hub: its network; a public deployment: its origin", () => {
+    const lan = { ...FILE, mode: "lan" as const, network_id: "N".repeat(22) };
+    assert.equal(linkOf(lan), `lan:${"N".repeat(22)}`);
+    assert.equal(
+      linkOf({ ...lan, origin: "https://192.0.2.9:7443" }),
+      linkOf(lan),
+      "moved: the same",
+    );
+    assert.equal(linkOf({ ...FILE }), FILE.origin);
   });
 });
