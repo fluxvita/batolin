@@ -85,6 +85,8 @@ If you register this session:
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming anything on a hub are your user's to do, in their own terminal: they type a passphrase and compare check codes, and batolin refuses these commands from a session. If your user wants several computers, tell them what to run and point them to [Several computers: a LAN hub](docs/getting-started.md#7-several-computers-a-lan-hub) in the getting-started guide.
+
 **Always ask your user before you:**
 
 - take in an account they did not name;
@@ -136,14 +138,14 @@ btl start                                     # btl is batolin's short name
 
 The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`; `btl rules show` prints what is in effect.
 
-The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
+The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
 
 ## Status and limits
 
-- **A prerelease.** 0.1 is published as a release candidate (`@next`); commands and files may still change before the release.
+- **0.2 is a prerelease.** 0.1.0 is released (`latest`); 0.2, with several computers, is published as release candidates (`@next`), and its commands and files may still change before 0.2.0.
 - **Claude Code only, for now.** Adapters for Codex, Antigravity and dsh are planned for 0.3.0.
 - **Tested on macOS.** Linux should work by design but has not been tried end to end.
-- **One computer.** The cloud (several computers, colleagues) is in the code but not ready for use.
+- **One local network.** Several computers join through a LAN hub one of them runs (0.2). The public cloud (colleagues, computers on different networks) is in the code but not ready for use.
 - Within one operating-system user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [`SECURITY.md`](SECURITY.md).
 
 ## Install
@@ -178,7 +180,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## Documents
 
-- Getting started on one computer: [`docs/getting-started.md`](docs/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](docs/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
