@@ -23,8 +23,9 @@ import { LOOPBACK_TOO } from "./lan-rig.ts";
 //   handover-e2e does); hub handover and hub accept run as a person runs them, the new hub as
 //   hub accept starts it (its real process, on ::1 or 127.0.0.2); messages after the move; desk,
 //   off through it, following the hand-over and getting its message once.
-// A hand-over to a real LAN address, a hub process checking it as it runs, is left to acceptance
-// on real machines.
+// The devices' cloud links never look for their hub on the network either (a stand-in for mDNS,
+// lan-network.ts). A hand-over to a real LAN address, a hub process checking it as it runs, is
+// left to acceptance on real machines.
 
 /** `b` joins the hub at `port` as `name` of lan:julian, approved on `a` (device approve). */
 async function joinTo(a: Computer, b: Computer, port: number, name: string): Promise<void> {
@@ -162,7 +163,7 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
   it("(A) real processes: start, join, share, send; the one away gets it once", {
     timeout: 180_000,
   }, async (t) => {
-    const { box, desk, dev } = await network(t, { inProcess: false });
+    const { box, laptop, desk, dev } = await network(t, { inProcess: false });
     assert.equal(box.hubPids().length, 1, "hub start's own process");
     desk.stopLocal();
     assert.equal((await dev.send("qa", "while desk is off"))["relayed"], true);
@@ -171,6 +172,8 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     await rulesHere(desk);
     const queued = await arrives(desk, "qa", "while desk is off");
     assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
+    // Never looked for the hub (their cloud.json names 127.0.0.1, the hub's own machine).
+    assert.deepEqual([box.seeks(), laptop.seeks(), desk.seeks()], [0, 0, 0]);
   });
 
   // Fails if the hand-over a person makes breaks: hub handover confirmed on box on the spot, hub
@@ -228,5 +231,6 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     const queued = await arrives(desk, "qa", "while desk is off");
     assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
     assert.equal(multicast.length, 0, "nothing multicast: a hub on loopback advertises nothing");
+    assert.deepEqual([box.seeks(), laptop.seeks(), desk.seeks()], [0, 0, 0], "no hub looked for");
   });
 });

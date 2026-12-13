@@ -113,6 +113,8 @@ export interface Computer {
   }>;
   /** The bodies queued for seat `seat` on `line` (queue.list, a new operator's connection). */
   queuedFor(line: string, seat: string): Promise<string[]>;
+  /** How often its cloud link looked for the hub (never on the network: a stand-in). */
+  seeks(): number;
   /** cloud.json, or null. */
   cloudFile(): CloudFile | null;
   /**
@@ -154,6 +156,8 @@ export async function computer(
   };
   const passFile = join(tempDir(t, "bl-pass-"), "pass");
   writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
+  // How often its cloud link looked for the hub (it never does on the network here).
+  let seeks = 0;
   // The local process: stopped and started again as a new one in the same data directory (a
   // stopped one does not start again: its store is closed).
   const newLocal = () =>
@@ -165,6 +169,13 @@ export async function computer(
         undefined,
         undefined,
         o.addressCheck ?? LOOPBACK_TOO,
+        // Never looking for the hub on the network (mDNS): found nothing, counted.
+        {
+          discover: async () => {
+            seeks += 1;
+            return [];
+          },
+        },
       ),
       // This process, not a session's: an operator (4.2).
       snapshots: new ProcessSnapshots({
@@ -271,6 +282,7 @@ export async function computer(
           ).map((q) => String(q.message.body)),
       };
     },
+    seeks: () => seeks,
     cloudState: () => local.cloud?.status().state ?? "none",
     connected: (ms = 20_000) => until(() => local.cloud?.status().state === "connected", ms),
     cloudFile: () => {
