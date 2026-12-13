@@ -122,7 +122,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
       code: "not_allowed",
       message:
         `this device is registered to ${had.origin} as ${had.device_id}; a device joins one ` +
-        "cloud (batolin device reset-key first)",
+        "cloud or LAN hub (batolin device reset-key first)",
     });
   }
   const key = deviceKey(o.home);

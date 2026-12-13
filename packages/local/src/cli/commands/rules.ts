@@ -3,6 +3,7 @@
 
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
+import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal } from "../confirming.ts";
 import {
@@ -86,7 +87,7 @@ export const rulesForget: Command = {
 
 export const rulesPull: Command = {
   name: "rules pull",
-  summary: "on a line on the cloud: write the cloud's current rules into the draft",
+  summary: "on a line on the cloud or LAN hub: write its current rules into the draft",
   usage: "batolin rules pull <line>",
   async run(ctx, { positionals }) {
     const line = one(positionals, "line");
@@ -97,7 +98,7 @@ export const rulesPull: Command = {
     };
     ctx.emit(r, () =>
       [
-        `wrote the cloud's rules of ${line} into lines/${line}/rules.json (rules version ${r.rules_version})`,
+        `wrote ${upstreamForEnv(ctx.env)}'s rules of ${line} into lines/${line}/rules.json (rules version ${r.rules_version})`,
         ...(r.backup === null
           ? []
           : [`the draft there before is in ${r.backup} (an earlier one there is replaced)`]),
@@ -111,7 +112,8 @@ export const rulesPull: Command = {
 export function rulesPushCommand(deps: WaitDeps = {}): Command {
   return {
     name: "rules push",
-    summary: "on a line on the cloud: submit the draft as a rule change, and wait for it",
+    summary:
+      "on a line on the cloud or LAN hub: submit the draft as a rule change, and wait for it",
     usage: "batolin rules push <line> [--timeout <seconds>] [--passphrase-file <path>]",
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
@@ -240,9 +242,9 @@ export const rulesShow: Command = {
       }
       const from =
         r.source === "cloud"
-          ? "the cloud's rules"
+          ? `${upstreamForEnv(ctx.env)}'s rules`
           : r.source === "view"
-            ? "the view of the cloud's rules you get as a collaborator (the rest is not visible to you)"
+            ? `the view of ${upstreamForEnv(ctx.env)}'s rules you get as a collaborator (the rest is not visible to you)`
             : r.source === "stale"
               ? "the last valid version (the current rules cannot be used; see batolin rules check)"
               : r.source === "default"

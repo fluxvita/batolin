@@ -4,6 +4,7 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
+import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { cloudLines, linesBecome, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
@@ -11,7 +12,7 @@ import { operator } from "./account.ts";
 
 export const deviceLines: Command = {
   name: "device lines",
-  summary: "list the lines on the cloud this device takes part in",
+  summary: "list the lines on the cloud or LAN hub this device takes part in",
   usage: "batolin device lines",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments (add or remove a line)");
@@ -19,7 +20,9 @@ export const deviceLines: Command = {
     const client = await operator(ctx, "batolin device lines");
     const { lines } = await cloudLines(ctx, client);
     ctx.emit({ lines }, () =>
-      lines.length === 0 ? "this device takes part in no line on the cloud" : lines.join("\n"),
+      lines.length === 0
+        ? `this device takes part in no line on ${upstreamForEnv(ctx.env)}`
+        : lines.join("\n"),
     );
     return EXIT.ok;
   },
@@ -31,8 +34,8 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
     name: `device lines ${change}`,
     summary:
       change === "add"
-        ? "have this device take part in a line on the cloud"
-        : "have this device stop taking part in a line on the cloud",
+        ? "have this device take part in a line on the cloud or LAN hub"
+        : "have this device stop taking part in a line on the cloud or LAN hub",
     usage: `batolin device lines ${change} <line> [--timeout <seconds>] [--passphrase-file <path>]`,
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {

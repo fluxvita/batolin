@@ -118,7 +118,7 @@ export function joinedAlready(home: string, origin: string): LanJoined | null {
   }
   throw new LanJoinError({
     code: "not_allowed",
-    message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud (batolin device reset-key first)`,
+    message: `this device is registered to ${had.origin} as ${had.device_id}; a device joins one cloud or LAN hub (batolin device reset-key first)`,
   });
 }
 

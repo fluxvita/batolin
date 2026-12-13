@@ -569,7 +569,7 @@ export class Proposals {
     }
     const { kind, params, aud, iat, exp, jti } = payload;
     if (aud !== this.o.origin) {
-      throw new ControlError("bad_request", "the proposal's aud is not this cloud's address");
+      throw new ControlError("bad_request", "the proposal's aud is not this deployment's address");
     }
     if (
       typeof iat !== "number" ||

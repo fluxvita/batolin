@@ -6,11 +6,14 @@
 // with that reason; the last follower leaving closes it.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { Upstream } from "./deployment.ts";
 import { type RemoteSeatStatus, remoteObject } from "./status-link.ts";
 import type { StreamHandlers } from "./streams.ts";
 
 /** What opens a stream on the control channel (CloudLink.openStream, !228). */
 export interface StreamOpener {
+  /** What it reaches, as a person is told (CloudLink.upstream); absent: the cloud. */
+  upstream?(): Upstream;
   openStream(
     op: string,
     params: Record<string, unknown>,
@@ -91,7 +94,7 @@ export class RemoteFollows {
       if (err instanceof ProtocolError && err.code === "offline") {
         throw new ProtocolError(
           "offline",
-          `${seat} is not on this device, and the cloud cannot be reached: ${err.message}`,
+          `${seat} is not on this device, and ${this.link.upstream?.() ?? "the cloud"} cannot be reached: ${err.message}`,
         );
       }
       throw err;
@@ -151,7 +154,10 @@ export class RemoteFollows {
           finish(() =>
             reject(
               reason === "offline"
-                ? new ProtocolError("offline", `${seat} is not on this device, and the cloud went`)
+                ? new ProtocolError(
+                    "offline",
+                    `${seat} is not on this device, and ${this.link.upstream?.() ?? "the cloud"} went`,
+                  )
                 : new ProtocolError("not_found", `${seat} is no longer there (${reason})`),
             ),
           ),

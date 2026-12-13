@@ -12,6 +12,7 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
+import type { Upstream } from "../cloud/deployment.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
@@ -66,6 +67,8 @@ export interface LocalStatus {
 }
 
 export interface AdminOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   /** The rules; null for in-process test instances that do not load them. */
   rules: RulesStore | null;
   /** The local configuration; null likewise. */
@@ -248,7 +251,7 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
           // A line on the cloud: rules.check checks only the files (drafts), so say it here.
           const why = view.problems.find((p) => p.severity === "error")?.message ?? view.state;
           return {
-            text: `The cloud's rules of line ${line} are ${view.state}: ${why}. No seat may publish, subscribe or register by name there until they can be used.`,
+            text: `${(o.upstream?.() ?? "the cloud") === "the hub" ? "The hub" : "The cloud"}'s rules of line ${line} are ${view.state}: ${why}. No seat may publish, subscribe or register by name there until they can be used.`,
           };
         }
         if (view.rules === null) {

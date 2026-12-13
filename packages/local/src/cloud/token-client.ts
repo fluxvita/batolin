@@ -104,7 +104,7 @@ export class TokenClient {
       sent,
     });
     if (!endpoint.startsWith(`${this.o.address.origin}/`)) {
-      return unreachable(`${endpoint} is not under the cloud's address ${this.o.address.origin}`);
+      return unreachable(`${endpoint} is not under the address joined, ${this.o.address.origin}`);
     }
     let res: Response;
     let text: string;

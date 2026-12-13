@@ -32,7 +32,7 @@ export async function cloudLines(
   if (typeof device !== "string") {
     throw new RequestError({
       code: "bad_request",
-      message: "this device has not joined a cloud: batolin device join first",
+      message: "this device has not joined a cloud or a LAN hub: batolin device join first",
     });
   }
   const lines = status.cloud?.lines;

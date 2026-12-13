@@ -12,6 +12,7 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName, isReservedName, RESERVED_REASON } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { Upstream } from "../cloud/deployment.ts";
 import type { CloudNames } from "../cloud/names.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import type { Config } from "../protocol/config.ts";
@@ -60,6 +61,8 @@ export interface OnlineAdapter {
 }
 
 export interface AdaptersOptions {
+  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: () => Upstream;
   store: Store;
   declarations: AdapterDeclarations;
   states: States | null;
@@ -448,7 +451,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         continue;
       }
       try {
-        notRegistered(identities, to.line, to.seat);
+        notRegistered(identities, to.line, to.seat, this.o.upstream?.());
       } catch {
         continue;
       }
@@ -708,7 +711,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const now = asItStands();
       if (now !== null) return now;
       // 4.14 as of !234: on a line on the cloud, an instance only for a name registered there.
-      notRegistered(identities, line, seat);
+      notRegistered(identities, line, seat, this.o.upstream?.());
       // A launch of batolin's whose instance came up after all: its credential is bound to
       // this session (4.14), whatever the rules or the configuration say now (a seat with
       // management rights is batolin's to start; an instance on record is claimed while
@@ -894,7 +897,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.checkKind(launch, host);
     const fresh = record.state !== "started";
     // A new instance only for a name registered there (4.14 as of !234): this launch fails.
-    if (fresh) notRegistered(this.o.store.identities, record.line, record.seat);
+    if (fresh) {
+      notRegistered(this.o.store.identities, record.line, record.seat, this.o.upstream?.());
+    }
     let bound: { instance: string };
     const started = () =>
       launcher.started({
@@ -1149,11 +1154,16 @@ export const REFUSAL_MS = 30_000;
 /** What claims and renames need of the control plane's names (cloud/names.ts CloudNames). */
 export type AdapterCloudNames = Pick<CloudNames, "isJoined" | "holds" | "register" | "locks">;
 
-function notRegistered(identities: Identities, line: string, seat: string): void {
+function notRegistered(
+  identities: Identities,
+  line: string,
+  seat: string,
+  upstream: Upstream = "the cloud",
+): void {
   if (identities.holderOf(line, seat) === null) {
     throw new ProtocolError(
       "not_registered",
-      `${seat} is not registered on line ${line}, which is on the cloud; it has no instance yet`,
+      `${seat} is not registered on line ${line}, which is on ${upstream}; it has no instance yet`,
     );
   }
 }

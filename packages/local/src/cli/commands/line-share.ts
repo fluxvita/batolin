@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
+import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { UnsafeFileError } from "../../files.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LINES_DIR } from "../../local/line-files.ts";
@@ -58,7 +59,8 @@ export function checkShared(line: string, text: string): void {
 export function lineShareCommand(deps: WaitDeps = {}): Command {
   return {
     name: "line share",
-    summary: "put a line of this device's own on the cloud, this device taking part in it",
+    summary:
+      "put a line of this device's own on the cloud or LAN hub it joined, this device taking part in it",
     usage: "batolin line share <line> [--timeout <seconds>] [--passphrase-file <path>]",
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
@@ -71,7 +73,7 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       if ((await cloudLines(ctx, client)).lines.includes(line)) {
         throw new RequestError({
           code: "bad_request",
-          message: `line ${line} is on the cloud already: its rules change with rules push`,
+          message: `line ${line} is on ${upstreamForEnv(ctx.env)} already: its rules change with rules push`,
         });
       }
       // The rules file as it is (4.2: opened as the owner's file only); rules.read is the web
@@ -118,8 +120,8 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
           command: "batolin line share",
           kind: "line.create",
           params: { name: line, rules: text },
-          doing: `put ${line} on the cloud`,
-          what: `putting ${line} on the cloud`,
+          doing: `put ${line} on ${upstreamForEnv(ctx.env)}`,
+          what: `putting ${line} on ${upstreamForEnv(ctx.env)}`,
           unchanged: `${line} stays this device's own`,
           values,
         },
@@ -131,8 +133,8 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       const joined = await pulledHere(ctx, client, line, deps);
       ctx.emit({ state: "confirmed", proposal_id: id, joined }, () =>
         joined
-          ? `${line} is on the cloud, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`
-          : `${line} is on the cloud (confirmed); this device takes part in it once its local process hears of it`,
+          ? `${line} is on ${upstreamForEnv(ctx.env)}, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`
+          : `${line} is on ${upstreamForEnv(ctx.env)} (confirmed); this device takes part in it once its local process hears of it`,
       );
       return EXIT.ok;
     },

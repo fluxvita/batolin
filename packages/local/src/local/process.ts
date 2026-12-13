@@ -5,6 +5,7 @@ import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
+import { upstreamIn } from "../cloud/deployment.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
@@ -205,6 +206,7 @@ export class LocalProcess {
       (cloud === null || store === null
         ? undefined
         : new CloudNames({
+            upstream: () => cloud.upstream(),
             lines: store.cloudLines,
             deviceId: () => cloud.deviceId(),
             request: (op, params) => cloud.request(op, params),
@@ -239,6 +241,7 @@ export class LocalProcess {
       );
     }
     this.callers = new Callers({
+      upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       identities: store?.identities ?? null,
       // 4.13 "当前 line": where an operator's hello without a line goes.
       currentLine: () => store?.currentLine() ?? "default",
@@ -285,6 +288,7 @@ export class LocalProcess {
       store === null
         ? null
         : new Messages({
+            upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             policy: extra.policy ?? DEFAULT_POLICY,
@@ -615,6 +619,7 @@ export class LocalProcess {
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
           ...adminHandlers({
+            upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
             config: extra.config ?? null,
             declarations: this.declarations,
@@ -714,6 +719,7 @@ export class LocalProcess {
                 : {
                     request: (op, params) => cloud.request(op, params),
                     connectionId: () => cloud.connectionId(),
+                    upstream: () => cloud.upstream(),
                   },
             ...(store === null ? {} : { lines: store.cloudLines }),
             connected: () => cloud?.status().state === "connected",
@@ -1452,6 +1458,7 @@ export function localParts(
   const usage = new CountedUsage({ store, rules: stores.rules });
   const shared = { declarations, usage, states, planned: new Signal() };
   const adapters = new Adapters({
+    upstream: () => upstreamIn(paths.home),
     store,
     declarations,
     states,
@@ -1602,12 +1609,14 @@ export function localParts(
     ...(findHub === undefined ? {} : { findHub }),
   });
   const cloudNames = new CloudNames({
+    upstream: () => cloud.upstream(),
     lines: store.cloudLines,
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
   });
 
   const subs = new CloudSubs({
+    upstream: () => cloud.upstream(),
     lines: store.cloudLines,
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),

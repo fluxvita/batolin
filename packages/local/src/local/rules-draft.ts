@@ -14,6 +14,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { ConnectionLost } from "../cloud/connection.ts";
+import { upstreamIn } from "../cloud/deployment.ts";
 import { PullRefused } from "../cloud/sync.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
@@ -59,7 +60,7 @@ function lineOf(ctx: RequestContext, o: RulesDraftOptions): string {
   if (line === "default" || !o.lines.isJoined(line)) {
     throw new ProtocolError(
       "not_found",
-      `this device does not take part in line ${line} on a cloud`,
+      `this device does not take part in line ${line} on ${upstreamIn(o.home)}`,
     );
   }
   return line;
@@ -104,13 +105,16 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
         joined(o.home);
         const line = lineOf(ctx, o);
         if (o.pull === null) {
-          throw new ProtocolError("not_found", "this local process has no connection to a cloud");
+          throw new ProtocolError(
+            "not_found",
+            "this local process has no connection to a cloud or a LAN hub",
+          );
         }
         try {
           await o.pull(line);
         } catch (err) {
           if (err instanceof ConnectionLost) {
-            throw new ProtocolError("offline", `this needs the cloud: ${err.message}`);
+            throw new ProtocolError("offline", `this needs ${upstreamIn(o.home)}: ${err.message}`);
           }
           if (err instanceof PullRefused) {
             throw new ProtocolError("internal", `pulling ${line}: ${err.message}`, {
@@ -130,7 +134,7 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
         if (cached.rulesText === null || cached.rulesVersion === null) {
           throw new ProtocolError(
             "internal",
-            `the cloud gave no rules or rules_version for ${line}`,
+            `${upstreamIn(o.home)} gave no rules or rules_version for ${line}`,
           );
         }
         const text = `${JSON.stringify(JSON.parse(cached.rulesText), null, 2)}\n`;

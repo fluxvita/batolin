@@ -26,6 +26,12 @@ export interface Listen {
   /** CIDR, e.g. 192.168.1.0/24. */
   network: string | null;
   gateway: string | null;
+  /**
+   * The LAN address it stopped listening on (gone from this machine, or from its network), while
+   * it listens on 127.0.0.1 only: what doctor reports (5.11). Never there for a hub on loopback
+   * from the start (--listen 127.0.0.1, or no LAN then); gone once it listens on a LAN again.
+   */
+  lost?: string;
 }
 
 export interface HubFile {
@@ -144,6 +150,12 @@ export function readHub(dir: string): Hub | null {
     const why = typeof address === "string" ? listenProblem(address) : "not a string";
     throw new HubDataError(
       `${join(dir, HUB_FILE)}: listen.address ${JSON.stringify(address)}: ${why}`,
+    );
+  }
+  const lost = file.listen?.lost;
+  if (lost !== undefined && (typeof lost !== "string" || listenProblem(lost) !== null)) {
+    throw new HubDataError(
+      `${join(dir, HUB_FILE)}: listen.lost ${JSON.stringify(lost)}: not an address`,
     );
   }
   const certPem = readOwnFile(join(dir, CERT_FILE));

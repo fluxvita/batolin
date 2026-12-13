@@ -126,15 +126,16 @@ export async function hubMachineChecks(
     });
   }
   const listen = hub.file.listen;
-  const hadLan = listen.explicit || listen.interface !== null || listen.network !== null;
-  if (listen.address === null && hadLan) {
+  // Only an address it stopped listening on (listen.lost): a hub on loopback from the start
+  // (--listen 127.0.0.1) has none.
+  if (listen.address === null && typeof listen.lost === "string") {
     out.push({
       level: "error",
       code: "hub_lan_lost",
       host,
       message: listen.explicit
-        ? "the hub's LAN address (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>"
-        : `the hub's LAN address on ${visible(listen.interface ?? "its interface")} is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>`,
+        ? `the hub's LAN address ${visible(listen.lost)} (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>`
+        : `the hub's LAN address ${visible(listen.lost)} on ${visible(listen.interface ?? "its interface")} is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>`,
     });
   }
   return out;

@@ -4,6 +4,7 @@
 // again, e.g. after its connection was replaced (5.10).
 
 import { existsSync } from "node:fs";
+import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { type DeviceKeyState, readDeviceKey } from "../../device-key.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
@@ -55,13 +56,16 @@ export const deviceShow: Command = {
 
 export const deviceConnect: Command = {
   name: "device connect",
-  summary: "connect to the cloud again (after this device's connection was replaced)",
+  summary: "connect to the cloud or LAN hub again (after this device's connection was replaced)",
   usage: "batolin device connect",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const client = await ctx.connect();
     const result = await client.request("device.connect");
-    ctx.emit(result, () => "connecting to the cloud again; see batolin local status");
+    ctx.emit(
+      result,
+      () => `connecting to ${upstreamForEnv(ctx.env)} again; see batolin local status`,
+    );
     return EXIT.ok;
   },
 };
