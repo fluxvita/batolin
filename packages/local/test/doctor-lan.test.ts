@@ -167,12 +167,14 @@ describe("the hub's machine (5.11)", () => {
     assert.match(found[0]?.message ?? "", /a terminal not started from a session/);
   });
 
-  // Fails if a hub that lost its LAN address (followed, or given with --listen) is not an error
-  // pointing at hub start --listen, or one on loopback from the start is reported.
+  // Fails if a hub that stopped listening on its LAN address (followed, or given with --listen;
+  // hub.json's listen.lost) is not an error naming it and pointing at hub start --listen; or a
+  // hub on loopback from the start is reported: --listen 127.0.0.1 (as hub start records it,
+  // explicit) or no LAN found then.
   it("its LAN address lost: error; loopback from the start: nothing", async (t) => {
     for (const listen of [
-      { ...followed, address: null },
-      { ...followed, address: null, explicit: true },
+      { ...followed, address: null, lost: "192.168.1.20" },
+      { ...followed, address: null, explicit: true, lost: "192.168.1.20" },
     ]) {
       const home = hubIn(t, listen);
       const found = await hubMachineChecks(home, [], async () => status({}));
@@ -180,16 +182,21 @@ describe("the hub's machine (5.11)", () => {
         found.map((f) => [f.level, f.code]),
         [["error", "hub_lan_lost"]],
       );
+      assert.match(found[0]?.message ?? "", /192\.168\.1\.20/);
       assert.match(found[0]?.message ?? "", /batolin hub start --listen <address>/);
     }
-    const home = hubIn(t, {
-      address: null,
-      explicit: false,
-      interface: null,
-      network: null,
-      gateway: null,
-    });
-    assert.deepEqual(await hubMachineChecks(home, [], async () => status({})), []);
+    for (const listen of [
+      // hub start --listen 127.0.0.1 (cli/commands/hub.ts chooseListen).
+      { address: null, explicit: true, interface: null, network: null, gateway: null },
+      { address: null, explicit: false, interface: null, network: null, gateway: null },
+    ]) {
+      const home = hubIn(t, listen);
+      assert.deepEqual(
+        await hubMachineChecks(home, [], async () => status({})),
+        [],
+        JSON.stringify(listen),
+      );
+    }
   });
 });
 
