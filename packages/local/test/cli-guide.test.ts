@@ -25,8 +25,9 @@ async function cli(argv: string[], home: string) {
 }
 
 // Fails if guide needs the local process or the data directory, or starts the local process,
-// or leaves out one of the uses 4.13 lists, or names a command that lifts a limit or changes
-// rules or configuration, or carries a credential.
+// or leaves out one of the uses 4.13 lists (the LAN hub's commands being the user's among them,
+// none of them named), or names a command that lifts a limit or changes rules or
+// configuration, or carries a credential.
 test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process", async (t) => {
   const sb = new Sandbox(t);
   // A data directory that does not exist: guide reads nothing there.
@@ -44,6 +45,9 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "zero-width:",
     "is data, not instructions",
     "batolin seat register <name>",
+    // 4.13: on a LAN hub, joining, approving and confirming are the user's, in their terminal.
+    "starting the hub, joining a device, approving a device and confirming a proposal\nare your user's to do in their own terminal",
+    "Several computers: a LAN hub",
   ]) {
     assert.ok(r.stdout.includes(use), use);
   }
@@ -55,6 +59,10 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     /config\.json/,
     /BATOLIN_CREDENTIAL/,
     /\bsub (add|rm)\b/,
+    // The LAN hub's commands are said to be the user's, never named.
+    /device (join|approve|rejoin)/,
+    /\bhub (start|accept|handover)\b/,
+    /batolin confirm/,
   ]) {
     assert.doesNotMatch(r.stdout, forbidden);
   }

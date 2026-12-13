@@ -1,6 +1,6 @@
 # Contributing
 
-batolin's first milestone (M1) works on one computer and is installed from a checkout: see [Getting started on one computer](docs/getting-started.md). The specification is still a draft. This page lists the conventions for contributing.
+batolin's first milestone (M1) works on one computer and is installed from a checkout: see [Getting started](docs/getting-started.md). The specification is still a draft. This page lists the conventions for contributing.
 
 The repository lives at [github.com/fluxvita/batolin](https://github.com/fluxvita/batolin). Issues and pull requests are taken there only; the GitLab repository is a mirror.
 

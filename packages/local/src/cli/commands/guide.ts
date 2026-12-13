@@ -65,6 +65,10 @@ Take part as a seat
 
 Whether a message is allowed, and how it is delivered, is decided by the rules of the line,
 which the person who set up batolin keeps. A refused send says why.
+
+On a LAN hub, starting the hub, joining a device, approving a device and confirming a proposal
+are your user's to do in their own terminal: ask your user to do it, and point them to
+docs/getting-started.md, section "Several computers: a LAN hub".
 `;
 
 export const guide: Command = {
