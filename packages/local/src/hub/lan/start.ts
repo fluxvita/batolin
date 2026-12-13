@@ -544,20 +544,50 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // Following the interface's address (5.11 "地址与监听", follow.ts): looked at every
     // FOLLOW_MS; moved, the LAN server opened anew on the new address (the same port) before the
     // old one closes, hub.json and the advertisement updated; lost, 127.0.0.1 only.
+    let stopFollowing: () => Promise<void> = async () => {};
     let listenNow: Listen = hub.file.listen;
-    let following = false;
-    const follow = async (): Promise<void> => {
-      if (following) return;
-      following = true;
+    // Closing: a look under way is waited for, and none acts after (no server opened, hub.json
+    // written or advertisement started for a hub that is closed or retired).
+    let closed = false;
+    let looking: Promise<void> | null = null;
+    const follow = (): Promise<void> => {
+      if (closed || looking !== null) return looking ?? Promise.resolve();
+      looking = followOnce().finally(() => {
+        looking = null;
+      });
+      return looking;
+    };
+    stopFollowing = async () => {
+      closed = true;
+      await looking;
+    };
+    const followOnce = async (): Promise<void> => {
       try {
         const d = followAddress(listenNow, (options.interfaces ?? networkInterfaces)());
-        if (d.kind === "keep") return;
+        if (closed || d.kind === "keep") return;
+        if (d.kind === "network") {
+          // The same address, its mask changed: who it answers follows (no server opened anew).
+          listenNow = d.listen;
+          const now = readHub(checked.path);
+          if (now !== null) writeHubFile(checked.path, { ...now.file, listen: d.listen });
+          if (advertising && advertisable(d.listen.address)) {
+            advertiser.update(advertised({ ...d.listen, address: d.listen.address }));
+          }
+          log(`the LAN network is ${d.listen.network ?? "?"} now`);
+          return;
+        }
         const old = servers[1] ?? null;
         let next: Listen;
         if (d.kind === "move") {
           const address = d.listen.address as string;
           try {
-            deviceServer.attach(await openServer(address));
+            const opened = await openServer(address);
+            if (closed) {
+              servers.splice(servers.indexOf(opened), 1);
+              opened.close();
+              return;
+            }
+            deviceServer.attach(opened);
             next = d.listen;
             log(`the LAN address is ${address} now (was ${listenNow.address ?? "none"})`);
           } catch (err) {
@@ -580,7 +610,14 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         if (advertisable(next.address)) {
           const ad = advertised({ ...next, address: next.address });
           if (advertising) advertiser.update(ad);
-          else await advertiser.start(ad);
+          else {
+            await advertiser.start(ad);
+            // Closed meanwhile: what was just started goes too.
+            if (closed) {
+              await advertiser.stop();
+              return;
+            }
+          }
           advertising = true;
         } else if (advertising) {
           await advertiser.stop();
@@ -588,8 +625,6 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         }
       } catch (err) {
         log(`following the LAN address: ${String(err)}`);
-      } finally {
-        following = false;
       }
     };
     const followTimer = setInterval(() => void follow(), options.followMs ?? FOLLOW_MS);
@@ -657,6 +692,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           // The device connections end first (their own close, 5.10), then the servers: an open
           // wss connection is not one closeAllConnections drops, and server.close() would wait.
           closing ??= (async () => {
+            // A look at the LAN address under way, waited for (none starts after).
+            await stopFollowing();
             closeProposals();
             closeDevices();
             // Its goodbye sent before its sockets close (5.11).

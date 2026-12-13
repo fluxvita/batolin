@@ -25,6 +25,7 @@ import {
   CHECK_MS,
   CloudLink,
   type CloudLinkOptions,
+  connectionOptionsFor,
   dispatchEvent,
   dispatchHello,
   dispatchState,
@@ -1257,6 +1258,10 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     m.r.c.advance(CHECK_MS);
     await fail(m, 1);
     assert.equal(looks, 2, "the backoff started anew");
+    // From its first step: the next look 30 s on, not the 60 s it had doubled to before.
+    m.r.c.advance(SEEK_FIRST_MS);
+    await fail(m, 1);
+    assert.equal(looks, 3, "30 s on");
   });
 
   // Fails if the pinned hub found at another address is not followed by its address alone, or
@@ -1471,5 +1476,25 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     await fail(m, 3);
     await tick();
     assert.equal(observed, 0);
+  });
+});
+
+describe("what a connection takes from cloud.json (5.11)", () => {
+  // Fails if a LAN hub's connection is not pinned and backed off to a minute at most, or a public
+  // deployment's is either.
+  it("a LAN hub: pinned, 60 s at most; a public deployment: neither", () => {
+    const cert = makeCertificate("a-hub");
+    const lan = connectionOptionsFor({
+      ...FILE,
+      mode: "lan",
+      certificate: cert.der.toString("base64url"),
+      fingerprint: certificateFingerprint(cert.der),
+      network_id: Buffer.alloc(16, 7).toString("base64url"),
+      epoch: 1,
+    });
+    assert.equal(lan.backoffMaxMs, 60_000);
+    assert.ok(lan.tls !== undefined);
+    const pub = connectionOptionsFor({ ...FILE });
+    assert.deepEqual(pub, {});
   });
 });

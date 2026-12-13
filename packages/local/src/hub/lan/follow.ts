@@ -13,6 +13,8 @@ import type { Listen } from "./hub-data.ts";
 export type Follow =
   | { kind: "keep" }
   | { kind: "move"; listen: Listen }
+  /** The same address, its network changed (its mask): recorded, nothing reopened. */
+  | { kind: "network"; listen: Listen }
   | { kind: "loopback"; why: string };
 
 /** How often the hub looks at its interface (5.11: initial value 30 s). */
@@ -39,7 +41,16 @@ export function followAddress(
   }
   // Nothing recorded to follow (a hub on loopback from the start).
   if (listen.interface === null || listen.network === null) return { kind: "keep" };
-  if (listen.address !== null && present(listen.address, listen.interface)) return { kind: "keep" };
+  if (listen.address !== null && present(listen.address, listen.interface)) {
+    // Its mask may have changed: the network it answers and advertises to follows.
+    const now = candidates(interfaces, platform).find(
+      (c) => c.interface === listen.interface && c.address === listen.address,
+    );
+    if (now !== undefined && now.network !== listen.network) {
+      return { kind: "network", listen: { ...listen, network: now.network } };
+    }
+    return { kind: "keep" };
+  }
   // The same interface, a candidate still, the same network.
   const next = candidates(interfaces, platform).find(
     (c) => c.interface === listen.interface && c.network === listen.network,

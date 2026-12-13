@@ -46,6 +46,18 @@ describe("what a hub does when its interface's address changes (5.11)", () => {
     assert.equal(followAddress(followed, {}, "darwin").kind, "loopback");
   });
 
+  // Fails if a mask changed on the same address is not followed as a network change (who the
+  // hub answers and advertises to), or is taken for a move (a server opened anew on it).
+  it("the same address, another mask: its network, nothing moved", () => {
+    assert.deepEqual(
+      followAddress(followed, { en0: [v4("192.168.1.20", "255.255.0.0")] }, "darwin"),
+      {
+        kind: "network",
+        listen: { ...followed, network: "192.168.0.0/16" },
+      },
+    );
+  });
+
   // Fails if an address written with --listen is ever followed (moved), or kept once gone.
   it("written with --listen: never moved; gone, loopback", () => {
     const written = { ...followed, explicit: true };
@@ -189,3 +201,142 @@ describe("a hub following its address", () => {
     assert.ok(refused, "the old LAN server closed");
   });
 });
+
+describe("a hub closing while it follows (the review of #216)", () => {
+  // Fails if a look at the LAN address under way when the hub closes goes on after it: a LAN
+  // server opened, hub.json written, an advertisement started (an endpoint left answering for a
+  // hub that is closed). The look is made to be under way then: close() is called while the
+  // interfaces are read, and the mDNS transport takes 150 ms to open.
+  it("closed during a look: nothing opened, written or advertised after", async (t) => {
+    let lan: { iface: string; address: string; network: string };
+    lan = realLanForClose();
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-follow-close-")));
+    chmodSync(dir, 0o700);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    initHub(dir, {
+      networkId: "KioqKioqKioqKioqKioqKg",
+      port: 0,
+      listen: {
+        address: null,
+        explicit: false,
+        interface: lan.iface,
+        network: lan.network,
+        gateway: null,
+      },
+    });
+    const s = openLanStores(dir);
+    s.relay.close();
+    s.control.close();
+    let open = 0;
+    const transport: MdnsTransport = async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      open++;
+      return {
+        multicast: () => {},
+        unicast: () => {},
+        close: async () => {
+          open--;
+        },
+      } as MdnsEndpoint;
+    };
+    let closing: Promise<void> | null = null;
+    let hub: Awaited<ReturnType<typeof startLanHub>> | null = null;
+    hub = await startLanHub(dir, {
+      log: () => {},
+      mdns: transport,
+      followMs: 20,
+      interfaces: () => {
+        if (closing === null && hub !== null) closing = hub.close();
+        return networkInterfaces();
+      },
+    });
+    const started = hub;
+    for (let i = 0; i < 100 && closing === null; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(closing !== null, "closed during a look");
+    await closing;
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(readHub(dir)?.file.listen.address, null, "hub.json not written after");
+    assert.equal(open, 0, "no advertisement left");
+    const refused = await new Promise<boolean>((resolve) => {
+      const c = connect({ host: lan.address, port: started.port });
+      c.once("connect", () => {
+        c.destroy();
+        resolve(false);
+      });
+      c.once("error", () => resolve(true));
+    });
+    assert.ok(refused, "no LAN server left");
+  });
+});
+
+describe("a hub closing while it starts advertising a new address", () => {
+  // Fails if the advertisement a look starts while the hub closes is left answering for a hub
+  // that is closed (an endpoint not closed), or a LAN server is left: close() then happens while
+  // the advertisement's sockets open (150 ms). What the look wrote before (hub.json) stands.
+  it("closed while the advertisement opens: no endpoint, no server left", async (t) => {
+    const lan = realLanForClose();
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-follow-close2-")));
+    chmodSync(dir, 0o700);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    initHub(dir, {
+      networkId: "KioqKioqKioqKioqKioqKg",
+      port: 0,
+      listen: {
+        address: null,
+        explicit: false,
+        interface: lan.iface,
+        network: lan.network,
+        gateway: null,
+      },
+    });
+    const s = openLanStores(dir);
+    s.relay.close();
+    s.control.close();
+    let open = 0;
+    let closing: Promise<void> | null = null;
+    let hub: Awaited<ReturnType<typeof startLanHub>> | null = null;
+    const transport: MdnsTransport = async () => {
+      // The look is starting the advertisement: the hub closes now.
+      if (closing === null && hub !== null) closing = hub.close();
+      await new Promise((r) => setTimeout(r, 150));
+      open++;
+      return {
+        multicast: () => {},
+        unicast: () => {},
+        close: async () => {
+          open--;
+        },
+      } as MdnsEndpoint;
+    };
+    hub = await startLanHub(dir, { log: () => {}, mdns: transport, followMs: 20 });
+    const started = hub;
+    for (let i = 0; i < 200 && closing === null; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(closing !== null, "closed while advertising started");
+    await closing;
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(open, 0, "no advertisement left");
+    const refused = await new Promise<boolean>((resolve) => {
+      const c = connect({ host: lan.address, port: started.port });
+      c.once("connect", () => {
+        c.destroy();
+        resolve(false);
+      });
+      c.once("error", () => resolve(true));
+    });
+    assert.ok(refused, "no LAN server left");
+  });
+});
+
+/** This machine's first private IPv4 address on a physical interface. */
+function realLanForClose(): { iface: string; address: string; network: string } {
+  for (const [iface, infos] of Object.entries(networkInterfaces())) {
+    if (!/^(en|eth|wl)/.test(iface)) continue;
+    for (const i of infos ?? []) {
+      if (i.family !== "IPv4" || i.internal) continue;
+      if (!/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address)) continue;
+      const network = networkOf(i.address, i.netmask);
+      if (network !== null) return { iface, address: i.address, network };
+    }
+  }
+  throw new Error("this machine has no private IPv4 address on a physical interface");
+}
