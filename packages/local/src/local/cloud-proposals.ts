@@ -391,5 +391,18 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         return reason === undefined ? { state } : { state, reason };
       },
     ],
+    [
+      // 4.14 cloud.devices: device.list (5.10) through the control channel, its reply as it is.
+      "cloud.devices",
+      async ({ caller }: RequestContext) => {
+        operatorOnly(caller, "cloud.devices");
+        joined(o.home);
+        const r = await ask(linked(o.channel), "device.list", {});
+        if (!Array.isArray(r)) {
+          throw new ProtocolError("internal", "the cloud's reply to device.list is not a list");
+        }
+        return r;
+      },
+    ],
   ];
 }
