@@ -110,7 +110,7 @@ test("join_key.issue: shown once on the result page, kept by its hash only", asy
   assert.match(page, /Issue a join key/);
   assert.match(page, /“build-box”/);
   const content = r.cloud.proposals.get(id)?.content;
-  assert.deepEqual(content?.initiator, { user: alice.id, device: null, device_name: null });
+  assert.deepEqual(content?.initiator, { user: "corp:alice", device: null, device_name: null });
   const response = await assertion(r.cloud, id, alice.session, alice.authenticator);
   const res = await fetch(`http://127.0.0.1:${r.cloud.port}/confirm/${id}`, {
     method: "POST",
@@ -420,7 +420,7 @@ test("the devices page: forms that propose, from this site, by an admitted user"
   );
   assert.equal(lines.status, 303, lines.body);
   const content = r.cloud.proposals.get(idOf(lines.location))?.content;
-  assert.deepEqual(content?.initiator, { user: alice.id, device: null, device_name: null });
+  assert.deepEqual(content?.initiator, { user: "corp:alice", device: null, device_name: null });
   assert.deepEqual(content?.params, {
     device: laptop.id,
     device_name: "laptop",

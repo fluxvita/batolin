@@ -116,7 +116,8 @@ export class Confirming implements LanOps {
     const user = c.user;
     const p = this.o.proposals.get(id);
     if (p !== null && p.content.kind === "hub.handover" && this.o.handover !== undefined) {
-      const initiator = p.content.initiator.user;
+      // Who made it as the hub recorded it (the content names them by their stable identifier).
+      const initiator = p.userId;
       const who = this.o.handover.confirmer(id, initiator);
       if (who === null) return null;
       const first = who.first && who.user === user;
@@ -248,7 +249,7 @@ export class Confirming implements LanOps {
     if (!ok) throw new ProtocolError("bad_credential", "the signature does not verify");
     // hub.handover: decided on its initiator's behalf once this account's turn is checked; the
     // administrator's confirmation only recorded, the target's account's carrying it out.
-    const owner = proposal.content.initiator.user;
+    const owner = proposal.userId;
     if (proposal.content.kind === "hub.handover" && this.o.handover !== undefined) {
       const who = this.o.handover.confirmer(id, owner);
       if (kind === "confirm" && who?.first === true) {

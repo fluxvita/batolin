@@ -44,7 +44,7 @@ test("a device's submission: the content fixed as 5.10's object", async (t) => {
     proposal_id: made.proposal_id,
     kind: "device.revoke",
     params: { device: phone.id, device_name: "phone" },
-    initiator: { user: alice.id, device: laptop.id, device_name: "laptop" },
+    initiator: { user: "corp:alice", device: laptop.id, device_name: "laptop" },
     created,
     exp: Math.floor((r.clock() + PROPOSAL_MS) / 1000),
     origin: ORIGIN,
