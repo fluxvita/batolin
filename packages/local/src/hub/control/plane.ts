@@ -23,6 +23,7 @@ import {
   type OpenSide,
   type Parties,
   partyOf,
+  RULES_TEXT_MAX_BYTES,
   type Rules,
   rulesFor as rulesOfName,
   validateRules,
@@ -293,7 +294,7 @@ interface PullCursor {
 const PAGE_OVERHEAD = 1024;
 
 /** The longest rules text the control plane takes (5.10, rules given to it; initial value). */
-export const RULES_TEXT_MAX = 256 * 1024;
+export const RULES_TEXT_MAX = RULES_TEXT_MAX_BYTES;
 
 /**
  * A collaborator's view of the rules (6.2 协作者看到的规则): version (3), the top-level limits,

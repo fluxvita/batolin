@@ -595,7 +595,9 @@ export class CloudSync {
         names,
         subscriptions,
         ...parties,
-        draftText: this.o.draftText?.(line) ?? null,
+        ...(this.o.draftText === undefined
+          ? {}
+          : { draftText: () => this.o.draftText?.(line) ?? null }),
       },
       began,
     );

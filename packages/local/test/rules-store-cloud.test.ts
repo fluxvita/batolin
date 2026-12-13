@@ -467,13 +467,15 @@ test("a collaborator's rules are read as a view; the owner's as full rules", (t)
 
 // Fails if a line newly taken part in does not get its draft's base when this device's rules
 // file is the very rules pulled (as after rules pull: line share's), or gets one when the file
-// differs, the view is a collaborator's, or a base is there already (5.0 "第一次参加一条 line").
+// differs, the view is a collaborator's, or a base is there already (5.0 "第一次参加一条 line");
+// or if the file is read when no base could be recorded from it.
 test("a new line's draft base: recorded only when the file is these rules", (t) => {
   const dir = home(t);
   const store = Store.open(join(dir, "local.db"));
   t.after(() => store.close());
-  store.cloudLines.setJoined(["same", "other", "view", "based"]);
+  store.cloudLines.setJoined(["same", "other", "view", "based", "lone"]);
   const text = JSON.stringify(CLOUD_RULES);
+  const reads: string[] = [];
   const snap = (line: string, draftText: string | null, extra = {}) => ({
     line,
     version: 1,
@@ -483,7 +485,10 @@ test("a new line's draft base: recorded only when the file is these rules", (t) 
     rulesVersion: "rv-1",
     names: [],
     subscriptions: [],
-    draftText,
+    draftText: () => {
+      reads.push(line);
+      return draftText;
+    },
     ...extra,
   });
   // The same rules, written otherwise (indented, top-level keys reversed): the same document.
@@ -493,12 +498,22 @@ test("a new line's draft base: recorded only when the file is these rules", (t) 
   assert.equal(store.cloudLines.get("same")?.draftBase, "rv-1");
   store.cloudLines.put(snap("other", '{"version": 1}'));
   assert.equal(store.cloudLines.get("other")?.draftBase, null);
+  // No file: nothing.
+  store.cloudLines.put(snap("other", null, { rulesVersion: "rv-2" }));
+  assert.equal(store.cloudLines.get("other")?.draftBase, null);
+  assert.deepEqual(reads, ["same", "other", "other"]);
+  // Not read at all: a collaborator's view, a base there already (kept).
+  reads.length = 0;
   store.cloudLines.put(snap("view", text, { view: "collaborator" }));
   assert.equal(store.cloudLines.get("view")?.draftBase, null);
   store.cloudLines.setDraft("based", { base: "rv-0" });
   store.cloudLines.put(snap("based", text));
   assert.equal(store.cloudLines.get("based")?.draftBase, "rv-0", "a base there is kept");
-  // No file: nothing.
-  store.cloudLines.put(snap("other", null, { rulesVersion: "rv-2" }));
-  assert.equal(store.cloudLines.get("other")?.draftBase, null);
+  store.cloudLines.put(snap("same", reordered, { rulesVersion: "rv-3" }));
+  assert.equal(store.cloudLines.get("same")?.draftBase, "rv-1");
+  assert.deepEqual(reads, [], "the file read only when a base could come of it");
+  // Rules with a lone surrogate (no JCS form): no crash, no base.
+  const lone = '{"version": 1, "names": ["a\\ud800"]}';
+  assert.doesNotThrow(() => store.cloudLines.put(snap("lone", lone, { rulesText: lone })));
+  assert.equal(store.cloudLines.get("lone")?.draftBase, null);
 });
