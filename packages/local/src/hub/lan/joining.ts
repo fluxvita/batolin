@@ -375,6 +375,11 @@ export class Joining implements LanOps {
     }
   }
 
+  /** How many joins wait for approval now (join.list's), for hub status (5.11). */
+  waitingCount(): number {
+    return this.waiting(this.now()).length;
+  }
+
   /** Revealed joins waiting for approval, a claimed one included: not their user codes. */
   private waiting(now: number): {
     index: number;
