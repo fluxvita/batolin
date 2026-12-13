@@ -1400,6 +1400,12 @@ export function localParts(
    * hub.accept. In-process only (tests on one machine); main's parts give none.
    */
   addressCheck?: AddressCheck,
+  /**
+   * How the cloud link looks for its LAN hub when it cannot reach it (cloud-link.ts findHub):
+   * in-process only (tests on one machine, which never look on the network); main's parts give
+   * none (mDNS on the network).
+   */
+  findHub?: CloudLinkOptions["findHub"],
 ): Pick<
   Registry,
   | "rules"
@@ -1589,6 +1595,7 @@ export function localParts(
     // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
     ownMoved: (moved, content) => ownMoved(paths.home, moved, content, addressCheck),
     ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),
+    ...(findHub === undefined ? {} : { findHub }),
   });
   const cloudNames = new CloudNames({
     lines: store.cloudLines,
