@@ -1923,7 +1923,7 @@ function decodeCursor(next: unknown): PullCursor {
     if (!ok) throw new Error();
     return c;
   } catch {
-    throw new ControlError("bad_request", "next is not one this cloud gave");
+    throw new ControlError("bad_request", "next is not one given here");
   }
 }
 

@@ -158,7 +158,7 @@ describe("helloNotices and noticesText", () => {
     });
     assert.deepEqual(unsafe, []);
     assert.equal(text.trimEnd().split("\n").length, 5, "one line each, and two around");
-    assert.match(text, /cloud notice passkey\.\?added/);
+    assert.match(text, /notice passkey\.\?added/);
     assert.match(text, /signature counter went back/);
     // Not seen as it is, though not a control or format character (as device names).
     assert.match(noticesText([{ action: "device.added", at: 1, device: "a\u115fb" }]), /“a\?b”/);

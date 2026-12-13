@@ -2,6 +2,7 @@
 // reset-key`, `rules push`): cloud.proposal polled until the proposal is no longer pending.
 
 import { type Client, RequestError } from "../client.ts";
+import { upstreamForEnv } from "../cloud/deployment.ts";
 import { abortableSleep } from "../cloud/join.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import type { CommandContext } from "./command.ts";
@@ -82,7 +83,7 @@ export async function waitForProposal(
           code: "offline",
           message:
             o.expiredMessage ??
-            `the cloud cannot be reached and the proposal for ${o.what} has expired; nothing ` +
+            `${upstreamForEnv(ctx.env)} cannot be reached and the proposal for ${o.what} has expired; nothing ` +
               `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
         });
       }

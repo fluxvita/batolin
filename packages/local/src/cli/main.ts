@@ -9,6 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { AbortedError, Client, DisabledError, LocalUnavailable, RequestError } from "../client.ts";
+import { upstreamForEnv } from "../cloud/deployment.ts";
 import { UnsafeHomeError } from "../home.ts";
 import { VERSION } from "../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "./command.ts";
@@ -261,7 +262,9 @@ export async function main(
       });
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
-      if (client.cloudNotices.length > 0) io.stderr.write(noticesText(client.cloudNotices));
+      if (client.cloudNotices.length > 0) {
+        io.stderr.write(noticesText(client.cloudNotices, upstreamForEnv(io.env)));
+      }
       return client;
     },
     emit(result, text) {

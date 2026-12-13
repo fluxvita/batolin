@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import type { Upstream } from "../cloud/deployment.ts";
 import type { SeatState } from "./states.ts";
 
 /** The truncation threshold when the local configuration sets none (4.6, 4.15). */
@@ -536,7 +537,10 @@ const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
  * carry free text (no failure reasons, session names, `waiting_for`) and never a command that
  * lifts a limit. Throws on a value that does not fit (a bug in the caller, not an input).
  */
-export function notice(n: Notice): { subject: string; body: string } {
+export function notice(
+  n: Notice,
+  upstream: Upstream = "the cloud",
+): { subject: string; body: string } {
   if (!isName(n.seat)) throw new Error(`not a seat name: ${n.seat}`);
   const inbox = `$sys.notice.${n.seat}`;
   switch (n.kind) {
@@ -564,7 +568,7 @@ export function notice(n: Notice): { subject: string; body: string } {
       return {
         subject: inbox,
         body:
-          `the cloud refused to ${what} seat ${n.seat} ${n.action === "add" ? "to" : "from"} ` +
+          `${upstream} refused to ${what} seat ${n.seat} ${n.action === "add" ? "to" : "from"} ` +
           `${n.pattern} (${n.code}); the subscription change was not made\n`,
       };
     }
@@ -620,8 +624,8 @@ export function notice(n: Notice): { subject: string; body: string } {
         subject: inbox,
         body: n.local
           ? `message ${n.id} was delivered to the subscribers here, but not sent to other ` +
-            "devices: this device left the cloud\n"
-          : `message ${n.id} was not sent: this device left the cloud\n`,
+            `devices: this device left ${upstream}\n`
+          : `message ${n.id} was not sent: this device left ${upstream}\n`,
       };
     case "limited":
       checkId(n.id);

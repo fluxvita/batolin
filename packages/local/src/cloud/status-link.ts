@@ -9,6 +9,7 @@ import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
+import type { Upstream } from "./deployment.ts";
 
 /** The longest waiting_for the cloud takes (5.10 status.report). */
 export const REPORT_WAITING_FOR_BYTES = 256;
@@ -318,6 +319,8 @@ export function remoteObject(
 /** The control channel, as far as seats on other devices need it (CloudLink.request). */
 export interface RemoteChannel {
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** What it reaches, as a person is told (CloudLink.upstream); absent: the cloud. */
+  upstream?(): Upstream;
 }
 
 export interface RemoteSeatsOptions {
@@ -332,6 +335,11 @@ export class RemoteSeats {
 
   constructor(o: RemoteSeatsOptions) {
     this.o = o;
+  }
+
+  /** What the channel reaches, as a person is told. */
+  private up(): Upstream {
+    return this.o.channel.upstream?.() ?? "the cloud";
   }
 
   /** Whether `seat` on `line` is held by another device (the cache). */
@@ -352,7 +360,7 @@ export class RemoteSeats {
       if (err instanceof ProtocolError && err.code === "offline") {
         throw new ProtocolError(
           "offline",
-          `${seat} is not on this device, and the cloud cannot be reached: ${err.message}`,
+          `${seat} is not on this device, and ${this.up()} cannot be reached: ${err.message}`,
         );
       }
       throw err;
@@ -362,14 +370,14 @@ export class RemoteSeats {
       const code = typeof error["code"] === "string" ? error["code"] : "internal";
       const message = typeof error["message"] === "string" ? error["message"] : code;
       if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
-      throw new ProtocolError("internal", `the cloud refused status.get: ${code}: ${message}`, {
+      throw new ProtocolError("internal", `${this.up()} refused status.get: ${code}: ${message}`, {
         cloud_code: code,
       });
     }
     const result = (reply["result"] ?? {}) as Record<string, unknown>;
     const object = remoteObject(line, seat, result);
     if (typeof object === "string") {
-      throw new ProtocolError("internal", `the cloud's state of ${seat} is not one: ${object}`);
+      throw new ProtocolError("internal", `${this.up()}'s state of ${seat} is not one: ${object}`);
     }
     return object;
   }

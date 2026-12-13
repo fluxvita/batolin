@@ -51,10 +51,10 @@ describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
     assert.doesNotMatch(shared.stderr, /batolin confirm/, "confirmed on the spot");
     assert.deepEqual(await listed(), ["team"]);
     assert.equal(readFileSync(file, "utf8"), SHARED, "the file as it was, byte for byte");
-    // Shared again: on the cloud already.
+    // Shared again: on the hub already.
     const again = await a.cli(["line", "share", "team", ...pass]);
     assert.notEqual(again.code, EXIT.ok);
-    assert.match(again.stderr, /on the cloud already/);
+    assert.match(again.stderr, /on the hub already/);
     // Taking part already: adding it again is refused, nothing submitted.
     const twice = await a.cli(["device", "lines", "add", "team", ...pass]);
     assert.notEqual(twice.code, EXIT.ok);

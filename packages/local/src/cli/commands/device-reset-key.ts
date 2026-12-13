@@ -12,6 +12,7 @@
 
 import { AbortedError, type Client, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { type CloudStatus, resetKey } from "../../cloud/reset-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -28,9 +29,9 @@ import {
 export type ResetKeyDeps = WaitDeps;
 
 /** The warning `--force` prints whenever the old device is left unrevoked (4.13, 8.2). */
-const UNREVOKED =
+const unrevokedWarning = (upstream: string) =>
   "batolin: WARNING: the old device is not revoked. Until its revocation is confirmed, whoever " +
-  "has the old private key can still connect to the cloud as this device (8.2).";
+  `has the old private key can still connect to ${upstream} as this device (8.2).`;
 
 export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
   return {
@@ -91,7 +92,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
               : `the revocation of ${file.device_id} could not be submitted: ${why}`;
             if (force) {
               ctx.stderr.write(`batolin: ${what}\n`);
-              ctx.stderr.write(`${UNREVOKED}\n`);
+              ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
               return "forced";
             }
             throw new RequestError({
@@ -99,10 +100,10 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
               // here is not the command's wait running out (exit 3).
               code: err instanceof RequestError && err.code !== "timeout" ? err.code : "offline",
               message: maybe
-                ? `${what}. Nothing changed here: look on the cloud's pages, and once it is ` +
-                  "confirmed run this again (--force replaces the key without waiting)"
+                ? `${what}. Nothing changed here: ${lookForIt(upstreamForEnv(ctx.env))}, and once ` +
+                  "it is confirmed run this again (--force replaces the key without waiting)"
                 : `${what}. Nothing changed. If this device is revoked already, or cannot ` +
-                  "reach the cloud, --force replaces the key without the revocation",
+                  `reach ${upstreamForEnv(ctx.env)}, --force replaces the key without the revocation`,
             });
           }
           if (!showable(submitted)) {
@@ -121,7 +122,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             ].join("\n"),
           );
           if (force) {
-            ctx.stderr.write(`${UNREVOKED}\n`);
+            ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
             return "forced";
           }
           // On a LAN hub, confirmed right here when this account confirms it (4.13).
@@ -149,7 +150,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
                 "the revocation is not confirmed yet; nothing changed, the old key stays in use " +
                 "(the proposal can still be confirmed; run this again afterwards)",
               expiredMessage:
-                "the cloud cannot be reached and the revocation's proposal has expired; nothing " +
+                `${upstreamForEnv(ctx.env)} cannot be reached and the revocation's proposal has expired; nothing ` +
                 "changed, the old key stays in use. If it was confirmed meanwhile, run this " +
                 "again once connected: the device is then seen revoked",
             },
@@ -158,7 +159,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           return "confirmed";
         },
       });
-      const join = reset.origin === null ? "<cloud address>" : reset.origin;
+      // A LAN hub's device joins again with --lan, at the hub's address (5.11).
+      const join =
+        reset.mode === "lan"
+          ? `--lan ${reset.origin === null ? "<hub address>" : new URL(reset.origin).host}`
+          : reset.origin === null
+            ? "<cloud address>"
+            : reset.origin;
       ctx.emit({ state: "reset", device_id: reset.device_id }, () =>
         [
           `this device's key is replaced: ${reset.device_id}`,

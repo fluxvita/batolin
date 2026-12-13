@@ -22,6 +22,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
+import { lookForIt, type Upstream, upstreamIn } from "../cloud/deployment.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
@@ -82,6 +83,8 @@ export interface ProposalChannel {
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The control connection's number now (CloudLink.connectionId); null: not connected. */
   connectionId?(): number | null;
+  /** What it reaches, as a person is told (CloudLink.upstream); absent: "the cloud". */
+  upstream?(): Upstream;
 }
 
 /**
@@ -98,16 +101,17 @@ export async function ask(
     reply = await channel.request(op, params);
   } catch (err) {
     if (!(err instanceof ProtocolError && err.code === "offline")) throw err;
+    const up = channel.upstream?.() ?? "the cloud";
     if (op === "proposal.submit" && err.extra["sent"] === true) {
       // It may have been created: submitting again could make a second one.
       throw new ProtocolError(
         "offline",
-        `${err.message}. The proposal may have been submitted already: look on the cloud's ` +
-          "pages before submitting it again",
+        `${err.message}. The proposal may have been submitted already: ${lookForIt(up)} ` +
+          "before submitting it again",
         err.extra,
       );
     }
-    throw new ProtocolError("offline", `this needs the cloud: ${err.message}`, err.extra);
+    throw new ProtocolError("offline", `this needs ${up}: ${err.message}`, err.extra);
   }
   if (reply["ok"] === true) {
     const result = reply["result"];
@@ -117,9 +121,13 @@ export async function ask(
   const code = typeof error["code"] === "string" ? error["code"] : "internal";
   const message = typeof error["message"] === "string" ? error["message"] : code;
   if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
-  throw new ProtocolError("internal", `the cloud refused ${op}: ${code}: ${message}`, {
-    cloud_code: code,
-  });
+  throw new ProtocolError(
+    "internal",
+    `${channel.upstream?.() ?? "the cloud"} refused ${op}: ${code}: ${message}`,
+    {
+      cloud_code: code,
+    },
+  );
 }
 
 export interface ProposalOptions {
@@ -142,7 +150,10 @@ export function operatorOnly(caller: Caller, op: string): void {
 export function joined(home: string): { file: CloudFile; key: DeviceKey } {
   const cloud = readCloudFile(home);
   if (cloud.kind === "absent") {
-    throw new ProtocolError("not_found", "this device has not joined a cloud (no cloud.json)");
+    throw new ProtocolError(
+      "not_found",
+      "this device has not joined a cloud or a LAN hub (no cloud.json)",
+    );
   }
   const key = readDeviceKey(home);
   if (
@@ -161,7 +172,10 @@ export function joined(home: string): { file: CloudFile; key: DeviceKey } {
 /** The channel, or not_found when this local process has no cloud link. */
 export function linked(channel: ProposalChannel | null): ProposalChannel {
   if (channel === null) {
-    throw new ProtocolError("not_found", "this local process has no connection to a cloud");
+    throw new ProtocolError(
+      "not_found",
+      "this local process has no connection to a cloud or a LAN hub",
+    );
   }
   return channel;
 }
@@ -335,11 +349,14 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (cached === null) {
           throw new ProtocolError(
             "not_found",
-            `${line} is not a line on the cloud taken part in: it has no collaborators`,
+            `${line} is not a line on ${upstreamIn(o.home)} taken part in: it has no collaborators`,
           );
         }
         if (cached.pulledAt === null) {
-          throw new ProtocolError("offline", `${line} has not been pulled from the cloud yet`);
+          throw new ProtocolError(
+            "offline",
+            `${line} has not been pulled from ${upstreamIn(o.home)} yet`,
+          );
         }
         return {
           line,
