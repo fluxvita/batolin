@@ -16,7 +16,7 @@ import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confi
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
-import { readAcceptRecord } from "../../hub/lan/accept-record.ts";
+import { type AcceptStage, readAcceptRecord } from "../../hub/lan/accept-record.ts";
 import { LAN_NAME } from "../../hub/lan/accounts.ts";
 import { candidates, DEFAULT_PORT, isPrivateIPv4, parseListen } from "../../hub/lan/addresses.ts";
 import type { AwakeState } from "../../hub/lan/awake.ts";
@@ -32,7 +32,7 @@ import {
   userResetViaHub,
 } from "../../hub/lan/control.ts";
 import { type Listen, readHub, setAllowIdleSleep } from "../../hub/lan/hub-data.ts";
-import { listenProblemNow } from "../../local/hub-accept.ts";
+import { listenProblemNow, nextStep } from "../../local/hub-accept.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, pendingContent } from "../confirming.ts";
@@ -98,7 +98,10 @@ export const hubStatusCommand: Command = {
         ...(s.online_devices === null ? [] : [`devices connected: ${s.online_devices}`]),
         ...(s.handover === null
           ? []
-          : [`hand-over to this machine: ${s.handover.proposal_id}, ${s.handover.stage}`]),
+          : [
+              `hand-over to this machine: ${s.handover.proposal_id}, ${s.handover.stage}`,
+              `  next: ${nextStep(s.handover.stage as AcceptStage)}`,
+            ]),
         `log: ${s.log}`,
       ].join("\n"),
     );
@@ -530,17 +533,30 @@ export const hubAccept: Command = {
   name: "hub accept",
   summary: "take a LAN hub over: confirm its hand-over to this device, then run it here",
   usage:
-    "batolin hub accept [--listen <address>[:<port>]] [--same-user] [--passphrase-file <path>] [--] [<proposal_id>]",
+    "batolin hub accept [--listen <address>[:<port>]] [--same-user] [--passphrase-file <path>] [--] [<proposal_id>]\n" +
+    "       batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]",
   options: {
     listen: { type: "string" },
     "same-user": { type: "boolean" },
     "passphrase-file": { type: "string" },
+    abandon: { type: "boolean" },
+    "old-hub-gone": { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 1) throw new UsageError("takes at most one proposal id");
     const given = positionals[0];
     if (given !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(given)) {
       throw new UsageError("a proposal id is 22 base64url characters");
+    }
+    if (values["abandon"] === true) {
+      for (const other of ["listen", "same-user", "passphrase-file"]) {
+        if (values[other] !== undefined) throw new UsageError(`--abandon takes no --${other}`);
+      }
+      await operatorHubDir(ctx, "hub accept");
+      return abandon(ctx, given, values["old-hub-gone"] === true);
+    }
+    if (values["old-hub-gone"] !== undefined) {
+      throw new UsageError("--old-hub-gone goes with --abandon");
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
@@ -654,6 +670,59 @@ export const hubAccept: Command = {
     return EXIT.ok;
   },
 };
+
+/** What follows if the old hub took the commit after all (5.11 "放弃接手"), said before asking. */
+const GONE_CONSEQUENCE =
+  "the old hub cannot be reached. Give the hand-over up only if the old hub is gone and the hand-over did not complete: if it did take the commit, the devices follow its hub.moved to a hub that no longer exists (this one, given up), and each has to join again.";
+
+/**
+ * batolin hub accept --abandon (5.11 "放弃接手"): the local process gives the hand-over up when
+ * it may (before the commit, or once the old hub unfroze); the old hub not reached, the
+ * consequence said and the person's word asked (or --old-hub-gone), then asked again with it.
+ */
+async function abandon(
+  ctx: CommandContext,
+  proposalId: string | undefined,
+  oldHubGone: boolean,
+): Promise<number> {
+  const client = await ctx.connect();
+  const ask = (gone: boolean) =>
+    client.request(
+      "hub.accept",
+      {
+        abandon: true,
+        ...(proposalId === undefined ? {} : { proposal_id: proposalId }),
+        ...(gone ? { old_hub_gone: true } : {}),
+      },
+      { signal: ctx.signal },
+    ) as Promise<{ abandoned: { proposal_id: string; stage: string } }>;
+  let r: { abandoned: { proposal_id: string; stage: string } };
+  try {
+    r = await ask(false);
+  } catch (err) {
+    if (!(err instanceof RequestError && err.code === "offline")) throw err;
+    if (!oldHubGone) {
+      if (!interactive(ctx)) {
+        throw new UsageError(`${GONE_CONSEQUENCE} To give it up anyway, give --old-hub-gone.`);
+      }
+      const answer = await readLine(ctx, `${GONE_CONSEQUENCE} Give it up? [y/N] `);
+      if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+        ctx.stderr.write("batolin: nothing changed\n");
+        return EXIT.ok;
+      }
+    } else {
+      ctx.stderr.write(`batolin: ${GONE_CONSEQUENCE}\n`);
+    }
+    r = await ask(true);
+  }
+  const a = r.abandoned;
+  ctx.emit(
+    { state: "abandoned", ...a },
+    () =>
+      `the hand-over ${visible(a.proposal_id)} (${visible(a.stage)}) is given up: what it made here is removed`,
+  );
+  return EXIT.ok;
+}
 
 /** The one pending hub.handover to this device, if there is exactly one; else undefined. */
 async function handoverToMe(

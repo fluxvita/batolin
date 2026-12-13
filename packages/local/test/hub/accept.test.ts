@@ -950,11 +950,11 @@ describe("the local process restarted mid-commit (review of #191)", () => {
    */
   async function leftCommitting(
     t: TestContext,
-    o: { answered: boolean; k?: ReturnType<typeof clock> },
+    o: { answered: boolean; k?: ReturnType<typeof clock>; sweepMs?: number },
   ) {
     const r = await rig(t, {
       addressCheck: LOOPBACK_TOO,
-      ...(o.k === undefined ? {} : { now: o.k.now, sweepMs: 3_600_000 }),
+      ...(o.k === undefined ? {} : { now: o.k.now, sweepMs: o.sweepMs ?? 3_600_000 }),
     });
     const m = await moving(r);
     const home = targetHome(t, r);
@@ -1102,6 +1102,110 @@ describe("the local process restarted mid-commit (review of #191)", () => {
     for (const f of ["hub.json", "handover.json", "control.db", "key.pem"]) {
       assert.equal(existsSync(join(s.dir, f)), false, f);
     }
+  });
+
+  /** The old hub's control channel, each op it is asked recorded. */
+  const asking = (port: HubPort) => {
+    const asked: string[] = [];
+    const real = port.request;
+    port.request = async (op, params) => {
+      asked.push(op);
+      return real(op, params);
+    };
+    return { port, asked };
+  };
+  const gone: HubPort = {
+    request: async () => {
+      throw new ProtocolError("offline", "the cloud cannot be reached now", { sent: false });
+    },
+    openStream: async () => {
+      throw new Error("not to be opened");
+    },
+  };
+  const kept = (dir: string) => {
+    assert.equal(readAcceptRecord(dir)?.stage, "committing");
+    assert.ok(existsSync(join(dir, "control.db")), "what was made kept");
+  };
+  const removed = (dir: string) => {
+    for (const f of ["hub.json", "handover.json", "control.db", "key.pem", "cert.pem"]) {
+      assert.equal(existsSync(join(dir, f)), false, f);
+    }
+  };
+  const refused = (re: RegExp) => (e: unknown) =>
+    e instanceof ProtocolError && e.code === "not_allowed" && re.test(e.message);
+
+  // Fails if giving up a `committing` hand-over sends the commit again (the old hub, still
+  // waiting, would then complete it), or removes it while the old hub is still moving; or keeps
+  // it once the old hub unfroze (its hub.handover failed, transfer_failed), read as the target
+  // device, which is maria's (another account than the hand-over's initiator).
+  it("give up, committing: refused while the old hub waits; removed once it unfroze", async (t) => {
+    const k = clock();
+    const s = await leftCommitting(t, { answered: false, k, sweepMs: 20 });
+    const B = await restarted();
+    const a = asking(portOver(s.m.maria));
+    await assert.rejects(
+      B.abandonHandover({ home: s.home, hub: a.port }, undefined, true),
+      refused(/still waiting for this commit/),
+    );
+    assert.deepEqual(a.asked, ["proposal.show"], "read only: the commit not sent again");
+    kept(s.dir);
+    k.advance(TRANSFER_MS);
+    await until(async () => {
+      const shown = result(await s.m.maria.ask("proposal.show", { proposal_id: s.m.id }));
+      return shown["state"] === "failed";
+    }, 10_000);
+    const out = await B.abandonHandover({ home: s.home, hub: a.port }, s.m.id, false);
+    assert.deepEqual(out, { proposal_id: s.m.id, stage: "committing" });
+    assert.ok(!a.asked.includes("hub.transfer.commit"));
+    removed(s.dir);
+  });
+
+  // Fails if, the old hub not reached, a `committing` hand-over is given up without the person's
+  // word that it is gone (offline, nothing touched), or kept with it.
+  it("give up, committing, the old hub gone: only on the person's word", async (t) => {
+    const s = await leftCommitting(t, { answered: false });
+    const B = await restarted();
+    await assert.rejects(
+      B.abandonHandover({ home: s.home, hub: gone }, undefined, false),
+      (e: unknown) => e instanceof ProtocolError && e.code === "offline",
+    );
+    kept(s.dir);
+    assert.deepEqual(await B.abandonHandover({ home: s.home, hub: gone }, undefined, true), {
+      proposal_id: s.m.id,
+      stage: "committing",
+    });
+    removed(s.dir);
+  });
+
+  // Fails if a hand-over whose commit the old hub took is given up: its hub.moved pushed as the
+  // old hub is reached (followMoved, recorded `committed`) wins over the person's word that it is
+  // gone; and a `committed` one is refused, the network being this machine's.
+  it("give up, the old hub moved: refused, even on the person's word", async (t) => {
+    const s = await leftCommitting(t, { answered: true });
+    const B = await restarted();
+    const moved = s.moved();
+    assert.ok(moved !== null);
+    const content = JSON.parse(Buffer.from(moved.content, "base64url").toString()) as MovedContent;
+    // Reached, it pushes its hub.moved, then ends the connection: nothing answered.
+    const pushing: HubPort = {
+      request: async () => {
+        B.ownMoved(s.home, moved, content, LOOPBACK_TOO);
+        throw new ProtocolError("offline", "the connection went", { sent: true });
+      },
+      openStream: async () => {
+        throw new Error("not to be opened");
+      },
+    };
+    await assert.rejects(
+      B.abandonHandover({ home: s.home, hub: pushing }, undefined, true),
+      refused(/batolin hub accept finishes it/),
+    );
+    assert.equal(readAcceptRecord(s.dir)?.stage, "committed");
+    await assert.rejects(
+      B.abandonHandover({ home: s.home, hub: gone }, undefined, true),
+      refused(/batolin hub accept finishes it/),
+    );
+    assert.ok(existsSync(join(s.dir, "control.db")));
   });
 });
 
@@ -1307,5 +1411,226 @@ describe("hub accept on the command line (review of #191)", () => {
     await assert.rejects(c.run(), /aborted/);
     assert.deepEqual(c.sent, ["hub.accept(check)", "hub.accept"]);
     assert.match(c.err.join(""), /local process goes on with the hand-over; batolin hub status/);
+  });
+});
+
+describe("giving a hand-over up before its commit (5.11 放弃接手)", () => {
+  /** A target's hub directory with a hand-over at `stage`, as begin and transfer leave it. */
+  function leftAt(t: TestContext, stage: string) {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-abandon-")));
+    chmodSync(top, 0o700);
+    t.after(() => rmSync(top, { recursive: true, force: true }));
+    const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    const hub = initHub(dir, { networkId: NETWORK, port: PORT, listen: LISTEN });
+    writeRecord(dir, {
+      proposal_id: "P".repeat(22),
+      stage,
+      fingerprint: hub.file.certificate.fingerprint,
+    });
+    return { home, dir };
+  }
+  const untouched: HubPort = {
+    request: async (op) => {
+      throw new Error(`the old hub asked ${op}`);
+    },
+    openStream: async (op) => {
+      throw new Error(`the old hub asked ${op}`);
+    },
+  };
+
+  // Fails if a hand-over the commit was never sent for is not removed outright (the network is
+  // the old hub's still, and it unfreezes in time), or the old hub is asked anything for it.
+  it("initialized, transferred: removed, nothing asked", async (t) => {
+    for (const stage of ["initialized", "transferred"]) {
+      const s = leftAt(t, stage);
+      const { abandonHandover } = await import("../../src/local/hub-accept.ts");
+      assert.deepEqual(await abandonHandover({ home: s.home, hub: untouched }, undefined, false), {
+        proposal_id: "P".repeat(22),
+        stage,
+      });
+      for (const f of ["hub.json", "handover.json", "key.pem", "cert.pem"]) {
+        assert.equal(existsSync(join(s.dir, f)), false, `${stage}: ${f}`);
+      }
+    }
+  });
+
+  // Fails if a `committed` hand-over (its hub.moved checked: the network is this machine's) is
+  // given up, or the old hub asked anything for it, whatever it would answer.
+  it("committed: refused, nothing asked", async (t) => {
+    const { abandonHandover } = await import("../../src/local/hub-accept.ts");
+    const s = leftAt(t, "committed");
+    const unfrozen: HubPort = {
+      request: async (op) => {
+        throw new Error(`the old hub asked ${op}`);
+      },
+      openStream: async () => {
+        throw new Error("not to be opened");
+      },
+    };
+    await assert.rejects(
+      abandonHandover({ home: s.home, hub: unfrozen }, undefined, true),
+      (e: unknown) =>
+        e instanceof ProtocolError &&
+        e.code === "not_allowed" &&
+        /batolin hub accept finishes it/.test(e.message),
+    );
+    assert.ok(existsSync(join(s.dir, "handover.json")));
+    assert.ok(existsSync(join(s.dir, "hub.json")));
+  });
+
+  // Fails if there being no hand-over, or another proposal's, is not not_found with nothing
+  // touched.
+  it("none, or another proposal's: not_found", async (t) => {
+    const { abandonHandover } = await import("../../src/local/hub-accept.ts");
+    const s = leftAt(t, "transferred");
+    await assert.rejects(
+      abandonHandover({ home: s.home, hub: untouched }, "Q".repeat(22), false),
+      (e: unknown) => e instanceof ProtocolError && e.code === "not_found",
+    );
+    assert.ok(existsSync(join(s.dir, "handover.json")));
+    rmSync(join(s.dir, "handover.json"));
+    await assert.rejects(
+      abandonHandover({ home: s.home, hub: untouched }, undefined, false),
+      (e: unknown) => e instanceof ProtocolError && e.code === "not_found",
+    );
+    assert.ok(existsSync(join(s.dir, "hub.json")), "a hub with no hand-over: untouched");
+  });
+
+  // Fails if hub status does not give the next step at each stage of a hand-over under way.
+  it("hub status: the next step at each stage", async (t) => {
+    const want: Record<string, RegExp> = {
+      initialized: /hub accept --abandon \(nothing was handed over yet\)/,
+      transferred: /hub accept --abandon \(nothing was handed over yet\)/,
+      committing: /only once the old hub has unfrozen, or when it is gone/,
+      committed: /the network is this machine's: batolin hub accept finishes it/,
+    };
+    for (const [stage, re] of Object.entries(want)) {
+      const s = leftAt(t, stage);
+      const out: string[] = [];
+      const stdout = new PassThrough();
+      stdout.on("data", (d: Buffer) => out.push(d.toString()));
+      const code = await main(
+        ["hub", "status"],
+        {
+          env: { [HOME_ENV]: s.home, PATH: process.env["PATH"] ?? "" },
+          stdin: Readable.from([]),
+          stdout,
+          stderr: new PassThrough(),
+          inHostSession: async () => false,
+        },
+        COMMANDS,
+      );
+      assert.equal(code, EXIT.ok);
+      assert.match(out.join(""), new RegExp(`hand-over to this machine: P{22}, ${stage}`));
+      assert.match(out.join(""), re, stage);
+    }
+  });
+});
+
+describe("batolin hub accept --abandon", () => {
+  /** A context whose local process is hub-accept.ts's handler, the old hub `hub`. */
+  function contextFor(home: string, hub: HubPort, interactive = false) {
+    const [, handler] = hubAcceptHandlers({ home, hub })[0] as [
+      string,
+      (c: unknown) => Promise<unknown>,
+    ];
+    const sent: Record<string, unknown>[] = [];
+    const client = {
+      request: async (op: string, params: Record<string, unknown>) => {
+        assert.equal(op, "hub.accept");
+        sent.push(params);
+        try {
+          return await handler({ caller: { kind: "operator" }, request: { frame: params } });
+        } catch (e) {
+          if (e instanceof ProtocolError)
+            throw new RequestError({ code: e.code, message: e.message });
+          throw e;
+        }
+      },
+      close: () => {},
+    } as unknown as Client;
+    const err: string[] = [];
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const emitted: unknown[] = [];
+    const ctx = {
+      env: { [HOME_ENV]: home, PATH: "/usr/bin:/bin" },
+      stdin: Readable.from([]),
+      stdout: Object.assign(new PassThrough(), { isTTY: interactive }),
+      stderr,
+      signal: new AbortController().signal,
+      json: true,
+      inHostSession: async () => false,
+      connect: async () => client,
+      emit: (v: unknown) => emitted.push(v),
+      readStdin: async () => "",
+    } as unknown as CommandContext;
+    return { ctx, sent, err, emitted };
+  }
+  const gone: HubPort = {
+    request: async () => {
+      throw new ProtocolError("offline", "the cloud cannot be reached now", { sent: false });
+    },
+    openStream: async () => {
+      throw new Error("not to be opened");
+    },
+  };
+  function committingHere(t: TestContext) {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-abandon-cli-")));
+    chmodSync(top, 0o700);
+    t.after(() => rmSync(top, { recursive: true, force: true }));
+    const home = prepareHome(join(top, "home"), undefined, { socket: false }).path;
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    const hub = initHub(dir, { networkId: NETWORK, port: PORT, listen: LISTEN });
+    writeRecord(dir, {
+      proposal_id: "P".repeat(22),
+      stage: "committing",
+      fingerprint: hub.file.certificate.fingerprint,
+    });
+    return { home, dir };
+  }
+
+  // Fails if, the old hub not reached and off a terminal, giving up goes on without
+  // --old-hub-gone (a usage error naming the consequence, nothing removed), or does not with it.
+  it("the old hub not reached: --old-hub-gone, or a usage error", async (t) => {
+    const s = committingHere(t);
+    const a = contextFor(s.home, gone);
+    await assert.rejects(
+      hubAccept.run(a.ctx, { values: { abandon: true } as never, positionals: [] }),
+      (e: unknown) =>
+        e instanceof UsageError &&
+        /--old-hub-gone/.test(e.message) &&
+        /each has to join again/.test(e.message),
+    );
+    assert.deepEqual(a.sent, [{ abandon: true }]);
+    assert.ok(existsSync(join(s.dir, "handover.json")), "nothing removed");
+    const b = contextFor(s.home, gone);
+    const code = await hubAccept.run(b.ctx, {
+      values: { abandon: true, "old-hub-gone": true } as never,
+      positionals: [],
+    });
+    assert.equal(code, EXIT.ok);
+    assert.deepEqual(b.sent, [{ abandon: true }, { abandon: true, old_hub_gone: true }]);
+    assert.match(b.err.join(""), /each has to join again/, "the consequence said");
+    assert.equal(existsSync(join(s.dir, "handover.json")), false);
+  });
+
+  // Fails if --abandon is taken with what only taking over uses, or --old-hub-gone without it.
+  it("usage", async (t) => {
+    const s = committingHere(t);
+    const a = contextFor(s.home, gone);
+    for (const values of [
+      { abandon: true, listen: "192.0.2.7:7443" },
+      { abandon: true, "same-user": true },
+      { "old-hub-gone": true },
+    ]) {
+      await assert.rejects(
+        hubAccept.run(a.ctx, { values: values as never, positionals: [] }),
+        (e: unknown) => e instanceof UsageError,
+        JSON.stringify(values),
+      );
+    }
+    assert.deepEqual(a.sent, []);
   });
 });
