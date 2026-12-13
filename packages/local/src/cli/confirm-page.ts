@@ -65,9 +65,18 @@ export function confirmPage(content: Record<string, unknown>): string[] {
     initiator["device_name"] == null
       ? text(initiator["user"])
       : `${text(initiator["user"])} on device "${text(initiator["device_name"])}"`;
+  const when = `at ${time(content["created"])}, expires ${time(content["exp"])}`;
+  // device.approve (5.11): its initiator is the device asking to join, its name its own say, no
+  // device of the account yet: never shown as one the account proposed it from.
+  const asking =
+    content["kind"] !== "device.approve"
+      ? null
+      : params["rejoin"] === true
+        ? `  a device that calls itself "${text(initiator["device_name"])}" asks to join ${text(params["account"] ?? initiator["user"])} again; compare the check code (${when})`
+        : `  a new device that calls itself "${text(initiator["device_name"])}" asks to join ${text(initiator["user"])}; compare the check code (${when})`;
   const lines = [
     `Proposal ${text(content["proposal_id"])}: ${kind}`,
-    `  proposed by ${by} at ${time(content["created"])}, expires ${time(content["exp"])}`,
+    asking ?? `  proposed by ${by} ${when}`,
   ];
   switch (content["kind"]) {
     case "device.approve":

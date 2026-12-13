@@ -10,6 +10,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { confirmPage } from "../../src/cli/confirm-page.ts";
 import { signConfirmation } from "../../src/confirm-key.ts";
 import { ControlError } from "../../src/hub/control/errors.ts";
 import { ControlPlane } from "../../src/hub/control/plane.ts";
@@ -622,5 +623,27 @@ describe("device.approve's params by deployment (5.10, 5.11)", () => {
     assert.throws(() => make(cloud, lanParams), refused, "public with both");
     assert.throws(() => make(cloud, { ...base, check_code: "0WW6K-1XQ2A" }), refused);
     assert.ok(make(cloud, base).proposal_id);
+  });
+});
+
+describe("device.approve's confirmation page (5.11)", () => {
+  // Fails if the page made from a real hub's device.approve shows the joining device as one the
+  // account proposed it from ("proposed by … on device …"): its name is its own say, and it is
+  // no device of the account yet; or does not say to compare the check code.
+  it("a new device that calls itself …, asking; never proposed by", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    const { proposal_id: id } = result(
+      await ch.ask("join.claim", { user_code: reveal["user_code"] }),
+    ) as { proposal_id: string };
+    const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+    const page = confirmPage(shown["content"] as Record<string, unknown>).join("\n");
+    assert.match(
+      page,
+      /a new device that calls itself "[^"]+" asks to join lan:julian; compare the check code/,
+    );
+    assert.doesNotMatch(page, /proposed by|on device/);
   });
 });
