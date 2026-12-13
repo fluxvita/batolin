@@ -40,6 +40,7 @@ import {
 import { rememberJti } from "../device/dpop.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
+import { namedDevice } from "../lan/device-param.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
 import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
@@ -241,7 +242,7 @@ export const INVITE_DEFAULT_S = 7 * 24 * 3600;
 /** A proposal as asked for: the parameters the initiator gives. */
 export type ProposalRequest =
   | { kind: "device.approve"; params: DeviceApproveParams }
-  | { kind: "device.revoke"; params: { device: string } }
+  | { kind: "device.revoke"; params: { device: string } | { device_name: string } }
   | { kind: "line.create"; params: { name: string; rules: string } }
   | { kind: "line.rules"; params: { line: string; base: string; rules: string } }
   | {
@@ -1002,6 +1003,8 @@ export class Proposals {
         this.o.approvingIn?.(proposalId, content.params, by);
         return undefined;
       case "device.revoke":
+        // Judged again when performed: the administrator's other devices may be gone since.
+        this.notTheAdministratorsLast(content.params.device);
         ops.revokeDevice(content.params.device, by);
         return undefined;
       case "line.create": {
@@ -1243,9 +1246,15 @@ export class Proposals {
         return given as unknown as DeviceApproveParams;
       }
       case "device.revoke": {
-        only(["device"]);
-        const name = this.usersDevice(given["device"], user);
-        return { device: given["device"] as string, device_name: name };
+        // {device} or {device_name} (5.10, as device.rejoin): a name only among this account's
+        // devices; another account's device, or none, not_found alike (no probing).
+        const d = namedDevice(this.o.db, "device.revoke", user, given);
+        if (d === undefined || d.user !== user) {
+          throw new ControlError("not_found", "no such device of this user");
+        }
+        if (d.revoked_at !== null) throw new ControlError("not_allowed", "the device is revoked");
+        this.notTheAdministratorsLast(d.id);
+        return { device: d.id, device_name: d.name };
       }
       case "line.create": {
         only(["name", "rules"]);
@@ -1613,6 +1622,34 @@ export class Proposals {
   }
 
   /** The device, the user's and not revoked: its name now. */
+  /**
+   * A LAN hub (5.11): revoking `device` must leave the administrator's account a device not
+   * revoked, as device.withdraw does: otherwise no one could approve a device, confirm user.add
+   * or a rejoin. Throws ControlError not_allowed. Nothing on a public deployment (no
+   * administrator).
+   */
+  private notTheAdministratorsLast(device: string): void {
+    const admin = this.o.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
+      | { value: string }
+      | undefined;
+    if (admin === undefined) return;
+    const d = this.o.db.prepare("SELECT user FROM devices WHERE id = ?").get(device) as
+      | { user: string }
+      | undefined;
+    if (d?.user !== admin.value) return;
+    const others = this.o.db
+      .prepare(
+        "SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL AND id != ?",
+      )
+      .get(admin.value, device) as { n: number };
+    if (others.n === 0) {
+      throw new ControlError(
+        "not_allowed",
+        "this is the administrator's last device: join another one first, or hand the hub over",
+      );
+    }
+  }
+
   private usersDevice(device: unknown, user: string): string {
     if (typeof device !== "string") throw new ControlError("bad_request", "params.device");
     const r = this.o.db

@@ -110,7 +110,11 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       );
       break;
     case "device.revoke":
-      lines.push(`  revoke device "${text(params["device_name"])}" (${text(params["device"])})`);
+      lines.push(
+        `  revoke device "${text(params["device_name"])}" (${text(params["device"])}), for good:`,
+        "  its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
+        "  to be used again, it joins anew",
+      );
       break;
     case "line.create":
       lines.push(

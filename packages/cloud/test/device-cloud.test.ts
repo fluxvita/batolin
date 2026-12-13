@@ -315,3 +315,24 @@ test("in the cloud: notices at hello, pushed, acknowledged", async (t) => {
   t.after(() => after.ws.close());
   assert.deepEqual(r.cloud.notices.noticesFor(r.device.id), [], "acknowledged: not given again");
 });
+
+// Fails if device.list is not there on a public deployment too (5.10: both deployments), or does
+// not list this device as self, with its check code and a last_seen from its connection.
+test("in the cloud: device.list", async (t) => {
+  const r = await rig(t);
+  const d = await connect(r);
+  t.after(() => d.ws.close());
+  const listed = (await d.ask("device.list"))["result"] as {
+    device: string;
+    self: boolean;
+    check_code: string;
+    last_seen: number | null;
+    revoked: boolean;
+  }[];
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.device, r.device.id);
+  assert.equal(listed[0]?.self, true);
+  assert.equal(listed[0]?.revoked, false);
+  assert.match(String(listed[0]?.check_code), /^[0-9A-Z]{5}-[0-9A-Z]{5}$/);
+  assert.equal(typeof listed[0]?.last_seen, "number");
+});

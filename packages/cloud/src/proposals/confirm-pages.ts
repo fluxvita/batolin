@@ -307,8 +307,9 @@ function render(c: ProposalContent, userShown: UserShown): string {
     case "device.revoke":
       what =
         "<h2>Revoke a device</h2><p>The device is revoked for good: its names on every line " +
-        "are released for others, it takes part in no line, its connection ends, and its key " +
-        "can never be registered again. Its proposals still waiting are void.</p>";
+        "are released for others, what the relay holds for it is dropped, it takes part in no " +
+        "line, its connection ends and its token is void, and its key can never be registered " +
+        "again: to be used again, it joins anew. Its proposals still waiting are void.</p>";
       data = `<dt>Device</dt><dd>${device(c.params.device_name, c.params.device)}</dd>`;
       break;
     case "line.create":
