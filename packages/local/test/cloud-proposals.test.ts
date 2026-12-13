@@ -26,6 +26,7 @@ assertNotRoot();
 const ORIGIN = "https://cloud.example.test";
 const ID = "AbCdEfGhIjKlMnOpQrStUv";
 const OPERATOR: Caller = { kind: "operator", line: "default" };
+const SEAT = { kind: "seat", line: "default", name: "dev" } as unknown as Caller;
 const NOW = 1_800_000_000_000;
 
 interface Rig {
@@ -588,5 +589,33 @@ describe("cloud.propose on a LAN hub: confirm_by (5.11)", () => {
         JSON.stringify(by),
       );
     }
+  });
+});
+
+describe("cloud.devices (4.14, 5.10 device.list)", () => {
+  // Fails if device.list is not forwarded and its list given back as it is, a non-operator gets
+  // it, a device not joined is anything but not_found (nothing sent), or a reply not a list is
+  // taken.
+  it("forwarded; operators only; not joined: not_found; not a list: internal", async (t) => {
+    const r = rig(t);
+    const list = [
+      {
+        device: r.key.thumbprint,
+        name: "box",
+        check_code: "ABCDE-FGHJK",
+        self: true,
+        last_seen: 1,
+        revoked: false,
+      },
+    ];
+    r.replies.push(list);
+    assert.deepEqual(await r.call("cloud.devices", {}), list);
+    assert.deepEqual(r.sent.at(-1), { op: "device.list", params: {} });
+    await assert.rejects(r.call("cloud.devices", {}, SEAT), refusedWith("not_allowed"));
+    r.replies.push({ not: "a list" });
+    await assert.rejects(r.call("cloud.devices", {}), refusedWith("internal"));
+    const n = rig(t, { join: false });
+    await assert.rejects(n.call("cloud.devices", {}), refusedWith("not_found"));
+    assert.equal(n.sent.length, 0);
   });
 });

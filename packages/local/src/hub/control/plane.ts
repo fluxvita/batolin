@@ -30,6 +30,8 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
+import { checkCode } from "../device/register.ts";
+import type { DeviceListed } from "../device/server.ts";
 import {
   checkPartiesRules,
   collaboratorOn,
@@ -1278,6 +1280,34 @@ export class ControlPlane implements ControlView {
   /** A user's stable identifier (`<provider>:<account>`, user_ids), or null: hello's `user`. */
   stableUser(user: string): string | null {
     return stableIdOf(this.db, user);
+  }
+
+  /** A connection of `device` accepted at `at` (Unix ms): device.list's last_seen (5.10). */
+  deviceSeen(device: string, at: number): void {
+    this.db.prepare("UPDATE devices SET last_seen = ? WHERE id = ?").run(at, device);
+  }
+
+  /** `user`'s devices, revoked ones too, by name: device.list (5.10), `self` the asking one. */
+  devicesOfUser(user: string, self: string): DeviceListed[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT id, name, last_seen, revoked_at FROM devices WHERE user = ? ORDER BY name, id",
+        )
+        .all(user) as {
+        id: string;
+        name: string;
+        last_seen: number | null;
+        revoked_at: string | null;
+      }[]
+    ).map((d) => ({
+      device: d.id,
+      name: d.name,
+      check_code: checkCode(d.id),
+      self: d.id === self,
+      last_seen: d.last_seen,
+      revoked: d.revoked_at !== null,
+    }));
   }
 
   /** The lines the device takes part in. */

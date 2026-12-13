@@ -35,6 +35,17 @@ export const HELLO_WAITING_PER_DEVICE = 4;
 /** A connection whose unsent output passes this is ended: its reader is too far behind. */
 export const SEND_BUFFER_LIMIT = 16 * 1024 * 1024;
 
+/** One of a user's devices, as device.list lists it (5.10). */
+export interface DeviceListed {
+  device: string;
+  name: string;
+  check_code: string;
+  self: boolean;
+  /** Its last connection accepted (Unix ms), or null. */
+  last_seen: number | null;
+  revoked: boolean;
+}
+
 /** What the connection layer needs of the control plane. */
 export interface DeviceControl {
   /** The lines the device takes part in (the `hello` reply). */
@@ -46,6 +57,10 @@ export interface DeviceControl {
   stableUser?(user: string): string | null;
   /** The device's last connection is gone past the grace period (5.5). */
   deviceLost(device: string): void;
+  /** A connection of the device was accepted (its hello) at `at` (device.list `last_seen`). */
+  deviceSeen?(device: string, at: number): void;
+  /** The user's devices, as device.list answers them (5.10); `self` the asking device. */
+  devicesOfUser?(user: string, self: string): DeviceListed[];
   /** A device was revoked: every connection of it ends (5.10). */
   onRevoked?(listener: (device: string) => void): () => void;
 }
@@ -698,6 +713,13 @@ export class DeviceServer {
     this.unwait(c);
     c.ready = true;
     this.grace.back(c.device);
+    // device.list's last_seen: the last connection accepted (5.10). Best effort: a failed write
+    // (a full disk, say) is logged and the connection goes on, as before last_seen was kept.
+    try {
+      this.o.control.deviceSeen?.(c.device, this.now());
+    } catch (err) {
+      this.log(`recording when ${c.device} was last seen failed: ${String(err)}`);
+    }
     if (older !== undefined && older !== c) {
       this.log(`${c.device}: a newer connection replaced the older`);
       this.end(older, "replaced", "a newer connection of this device took over");
@@ -978,6 +1000,12 @@ export class DeviceServer {
         return this.proposals(op).submit(c.device, f["proposal"]);
       case "proposal.get":
         return this.proposals(op).state(c.device, f["proposal_id"]);
+      case "device.list":
+        // Read only (5.10): the asking device's user's devices, revoked ones too.
+        if (this.o.control.devicesOfUser === undefined) {
+          throw new ProtocolError("unknown_op", 'unknown request "device.list"');
+        }
+        return this.o.control.devicesOfUser(c.user, c.device);
       case "name.register":
         return ch().nameRegister(caller, p);
       case "name.unregister":

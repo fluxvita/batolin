@@ -153,12 +153,15 @@ describe("two migration chains", () => {
       assert.equal(meta(db, "web_schema"), String(WEB_CONTROL_MIGRATIONS.length));
       const after = contents(db, Object.keys(completed));
       after["meta"] = (after["meta"] ?? []).filter((r) => !/"key":"(chains|web_schema)"/.test(r));
-      // RULES_VERSION gives each line a random rules_version: random in the reference too.
+      // RULES_VERSION gives each line a random rules_version: random in the reference too. A
+      // column the core chain added after the split (DEVICE_LAST_SEEN) is not in the reference:
+      // its initial value (null) taken out.
       const unversioned = (c: Record<string, string[]>) => ({
         ...c,
         lines: (c["lines"] ?? []).map((r) =>
           r.replace(/"rules_version":"[^"]*"/, '"rules_version":"*"'),
         ),
+        devices: (c["devices"] ?? []).map((r) => r.replace(/,"last_seen":null/, "")),
       });
       assert.deepEqual(
         unversioned(after),

@@ -27,6 +27,7 @@ import { deviceApprove } from "./commands/device-approve.ts";
 import { deviceConfirmKeyReset } from "./commands/device-confirm-key-reset.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceLines, deviceLinesAdd, deviceLinesRemove } from "./commands/device-lines.ts";
+import { deviceList, deviceRevoke } from "./commands/device-list-revoke.ts";
 import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
@@ -81,6 +82,8 @@ export const COMMANDS: readonly Command[] = [
   deviceLines,
   deviceLinesAdd,
   deviceLinesRemove,
+  deviceList,
+  deviceRevoke,
   deviceShow,
   deviceConnect,
   doctor,
