@@ -2,7 +2,7 @@
 "@fluxvita/batolin": patch
 ---
 
-`batolin doctor` checks a LAN hub (5.11).
+`batolin doctor` checks a LAN hub.
 
 On a device of a LAN hub:
 - the hub not online is a warning, with when the device last connected to that hub (kept across restarts; not carried over to a hub joined later) and where; after 7 days or more it adds how to join again if the hub was handed over meanwhile;

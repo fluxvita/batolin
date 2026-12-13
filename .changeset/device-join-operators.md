@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-`batolin device join` is for operators only, as 4.13 has the device commands: run from a session it now answers `not_allowed` (it registered the device before).
+`batolin device join` runs only in your own terminal: from a session it answers `not_allowed` (it used to register the device).
