@@ -650,7 +650,7 @@ flowchart LR
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 列出自己账号下的设备，吊销其中的一台（例如丢了、被偷了的，5.10 `device.revoke`）。只有操作者能用 | `batolin device list`、`batolin device revoke <设备名>`、`batolin device revoke --id <设备标识>` |
 | 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，当场确认（下面「局域网上交了就当场确认」）。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id <设备标识>` |
-| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>] [--new-confirm-key]` |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]` |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号（已经建好的中枢，停着时用 `hub start --listen` 换地址，5.11「地址与监听」）；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve <用户码>`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
@@ -745,7 +745,6 @@ flowchart LR
   - 离开或移除自己之后，提案一落成，这台设备就退出了这条 line（`lines.changed`）；`proposal.get` 不要求设备还在那条 line 上（它只查本设备交的提案），所以照常等到结果，命令行最后输出「已离开」。
   - `collaborator ls`：读 `collaborator.list`，文字输出每人一行：显示名、稳定标识、前缀。
 - **`batolin device join`**：
-  - `--lan` 时另有 `--new-confirm-key`：本机已有的确认密钥解不开（口令忘了）时换成新的，不在交互终端里要带它才换（5.11「设备加入」第 0 步）；和 `--rejoin` 不能一起用。
   - `--lan` 时另有 `--account lan:<名字>`：批准之后中枢回的账号必须和它完全一致，才写 `cloud.json`，否则先 `device.withdraw` 再报错（退出码 `1`）；不在交互终端里时必须带，不带是用法错误（退出码 `2`）；在交互终端里不带时，照 5.11 问本人「已被批准进账号 `lan:<名字>`，是你的吗」。
   - 设备名用 `--name`，不给时用主机名；去掉首尾空白后不能是空的、最长 64 字节、不能有不可见字符（和云端的校验一样），不合格是用法错误（退出码 `2`），不替人截断。
   - 已经有 `cloud.json` 时：同一个云端、`device_id` 就是本机密钥的，提示已经登记，照常等连上，不再走设备码流程；别的云端，或者 `device_id` 不是本机密钥的，拒绝（退出码 `1`），提示先 `batolin device reset-key`。一台设备只登记到一个云端。
@@ -755,7 +754,7 @@ flowchart LR
   - 文字输出给出用户码、确认地址、核对码，并写明要在网页上核对这串核对码；连局域网中枢时没有确认地址，写明要在自己另一台设备的 `batolin device approve` 上核对。`--json` 时先输出一行 `{state: "pending", user_code, verification_uri, verification_uri_complete, check_code, expires_in}`（用入网密钥时没有这一行），成功时再输出 `{state: "connected", origin, device_id, device_name}`；失败时照下面的错误输出。
 - **`batolin device reset-key`**：
   - 登记过云端的（有 `cloud.json`），先经 `cloud.propose` 交一份吊销这台设备的提案（`device.revoke`），打印确认地址（`--json` 时输出 `{state: "pending", proposal_id, confirm_url}`），用 `cloud.proposal` 轮询到它有结果。默认一直等（提案本身 15 分钟就过期），`--timeout` 可以改，超时退出码 `3`；结果是 `rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断（Ctrl-C）时退出码 `130`。这几种情形都什么都不改，旧密钥照常有效。吊销一经确认，云端就以 `revoked` 结束这台设备的连接，之后 `cloud.proposal` 只能回 `offline`；所以轮询时遇到 `offline`，命令看 `local.status`：`cloud.state` 是 `revoked`、而且 `origin` 和 `device_id` 都是这台设备的，就当作已经确认（不论是这份提案还是别的途径吊销的，旧设备都已经吊销了）。
-  - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
+  - 确认之后：先删 `cloud.json`，再换密钥（写到临时文件再改名），本机有 `confirm-key.json` 时把它退役（改名留作备份，同 `device confirm-key reset --local`：这台设备一被吊销，它的确认密钥在中枢上就作废了，留着只会挡住重新加入），最后输出 `{state: "reset", device_id: <新的指纹>}`，提示用 `batolin device join` 重新登记。中途断掉留下的是「没有 `cloud.json`、旧密钥还在」，再跑一遍就行。
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。
@@ -1980,8 +1979,8 @@ sequenceDiagram
 - 一个人在某台设备上忘了口令，那台设备的确认密钥就解不开了，但它照样能收发。他还有别的设备记得口令时，这样办：
   1. 在记得口令的那台设备上 `batolin device list`，认出忘了口令的那台；
   2. 在同一台上 `batolin device revoke <它的名字>`，当场确认；
-  3. 在忘了口令的那台上 `batolin device reset-key`（它已被吊销，直接换密钥）；
-  4. 还在这台上 `batolin device join --lan <地址> --new-confirm-key`：旧的确认密钥文件改名留作备份，设新口令、生成新的确认密钥，照常走核对码；
+  3. 在忘了口令的那台上 `batolin device reset-key`：它已被吊销，直接换设备密钥，同时把本机的确认密钥文件退役（改名留作备份）；
+  4. 还在这台上 `batolin device join --lan <地址>`：没有确认密钥了，设新口令、生成新的，照常走核对码；
   5. 回到记得口令的那台，`batolin device approve <用户码>` 比对核对码、批准。
 - 他所有设备的口令都忘了：管理员交 `user.reset`，用自己的确认密钥确认。执行时这个账号的全部确认密钥作废，中枢生成一个一次性的**重设码**（128 位随机，加上中枢证书的完整指纹，同配对码的格式），只显示在管理员的终端里，1 小时有效（初值），只能用一次，核对输错 5 次作废（护栏）。管理员当面或经可信的渠道把它交给本人，本人在自己的一台设备上执行 `batolin device confirm-key reset --code <重设码>`，设一个新口令、生成新的确认密钥登记上去。他的别的设备仍然没有确认密钥，只能收发；要它们也能确认，从这台设备吊销它们、重新加入（核对码，由他确认）。重设码泄露的后果：拿到它的人如果同时控制着这个账号的一台设备（例如拷走了设备私钥），能抢先用它登记自己的确认密钥，之后以这个人的名义确认；没有这个账号的设备，重设码对他没有用。管理员不知道这个人的新口令，也拿不到他的确认密钥：重设码只能登记「这台已经属于这个账号的设备」上的新公钥，交重设码的连接必须是这个账号的一台设备。
 - 管理员自己全忘了：没有别的管理员可以确认。在中枢那台机器上重设，不要确认，不经重设码（同一台机器，没有要传递的东西），分两步，各由一个操作系统用户做：
@@ -1992,7 +1991,7 @@ sequenceDiagram
 **设备加入：带承诺的核对码**
 
 - `batolin device join --lan <地址>[:<端口>]`：设备生成或沿用自己的密钥（5.10），连上中枢，拿到中枢的证书，然后和中枢做一次带承诺的短串核对（同 ZRTP、蓝牙数字比对的做法）：
-  0. 由本人在自己的终端里执行（4.13：只有操作者能用；会话里的 Agent 可以告诉他怎么做，不能替他执行）。设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用。解不开时（口令忘了），可以换成一把新的：在交互终端里先说明后果、问一次，不在交互终端里要带 `--new-confirm-key`；旧文件改名留作备份（同 `confirm-key reset --local`），再设新口令、生成新的。不换就停下，什么都不发。这不削弱什么：新的确认公钥要经另一台设备比对核对码、批准之后才登记。`--rejoin` 认的是记录里原来那把确认公钥，所以和 `--new-confirm-key` 不能一起用（用法错误，退出码 `2`）。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；
+  0. 由本人在自己的终端里执行（4.13：只有操作者能用；会话里的 Agent 可以告诉他怎么做，不能替他执行）。设备准备好确认密钥（上面「人在场」），加入请求里带上确认公钥。本机已经有 `confirm-key.json` 时沿用它，先用口令解开一次，证明本人能用。解不开就停下，什么都不发，并指出走得通的路：在另一台设备上 `device revoke` 这台，这台 `device reset-key`，再 `device join --lan`、设新口令；只剩中枢那台的管理员用 `device confirm-key reset --local`。被吊销过的设备的确认密钥不能再用：吊销时中枢已经把它作废，一把公钥又只登记一次（作废的也留着记录），所以 `device reset-key` 会把本机的 `confirm-key.json` 退役（下面「忘了口令」），之后加入走「没有才设口令、生成」。没有时才设口令、生成；这次生成的，在批准之前失败或者放弃，就删掉；`reset-key` 退役掉的旧钥匙不恢复，它在中枢上已经作废；
   1. 设备生成 32 字节随机数 `n_d`，先只发它的哈希 `SHA-256(n_d)`；
   2. 中枢生成 32 字节随机数 `n_h`，发给设备；
   3. 设备再发 `n_d`，中枢核对它的哈希。
