@@ -46,7 +46,9 @@ describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
     ]);
     assert.equal(started.code, EXIT.ok, started.stderr);
     assert.ok(await a.connected(), `box: ${a.cloudState()}`);
-    const pass = ["--passphrase-file", a.passFile];
+    // Confirmed on the spot: decided at once, so a short --timeout fails by its exit code (not
+    // the test's own timeout) if the command did not confirm it here.
+    const pass = ["--passphrase-file", a.passFile, "--timeout", "10"];
     const listed = async () => {
       const r = await a.cli(["device", "lines", "--json"]);
       assert.equal(r.code, EXIT.ok, r.stderr);
