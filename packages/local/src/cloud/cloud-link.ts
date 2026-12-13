@@ -559,6 +559,11 @@ export class CloudLink {
       const moved = addresses !== undefined && addresses !== this.lastAddresses;
       if (addresses !== undefined) this.lastAddresses = addresses;
       this.read(false);
+      // Woken, or another network: the hub may be found at once (5.11), the looks' backoff anew.
+      if (slept || moved) {
+        this.nextSeek = 0;
+        this.seekGap = SEEK_FIRST_MS;
+      }
       if ((slept || moved) && this.current !== null && !WAITING.has(this.current.link.state)) {
         this.o.log(`cloud: ${slept ? "woke up" : "the network changed"}; connecting again`);
         this.current.link.wake();

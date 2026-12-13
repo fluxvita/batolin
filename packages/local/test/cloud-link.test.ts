@@ -1236,6 +1236,28 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     assert.equal(looks, 2, "counted anew");
   });
 
+  // Fails if a network change (or waking) does not let the hub be looked for at once, the
+  // looks' backoff started anew (5.11: a laptop opened on another network finds it quickly).
+  it("a network change: looked for again at once", async (t) => {
+    let looks = 0;
+    const m = movedRig(t, {
+      findHub: {
+        discover: async () => {
+          looks++;
+          return [];
+        },
+      },
+    });
+    await fail(m, 3);
+    assert.equal(looks, 1);
+    await fail(m, 1);
+    assert.equal(looks, 1, "within the backoff");
+    m.r.setAddresses("10.9.9.9");
+    m.r.c.advance(CHECK_MS);
+    await fail(m, 1);
+    assert.equal(looks, 2, "the backoff started anew");
+  });
+
   // Fails if the pinned hub found at another address is not followed by its address alone, or
   // anything is asked on the connection (its hub.moved) when its certificate is the pinned one.
   it("the pinned certificate elsewhere: only the address changes, nothing asked", async (t) => {

@@ -8,6 +8,7 @@ import { rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
@@ -45,8 +46,9 @@ import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
+import { FOLLOW_MS, followAddress } from "./follow.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
-import { readHub, writeHubFile } from "./hub-data.ts";
+import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, type MdnsTransport } from "./mdns/service.ts";
@@ -114,6 +116,9 @@ export interface LanHubOptions {
    * hub listening on loopback alone advertises nothing whatever is given (5.11).
    */
   mdns?: MdnsTransport;
+  /** Tests only: the interfaces as the system gives them, and how often they are looked at. */
+  interfaces?: () => ReturnType<typeof networkInterfaces>;
+  followMs?: number;
 }
 
 /**
@@ -473,7 +478,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       }
       return true;
     };
-    for (const host of hosts) {
+    /** A server on `host` at the port (the first picks it for 0), in `servers`. Throws. */
+    const openServer = async (host: string): Promise<Server> => {
       // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
       // user judges the lock; on the LAN address, {ok} alone.
       const healthKey = host === "127.0.0.1" ? key : null;
@@ -490,7 +496,6 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           );
         },
       );
-      servers.push(server);
       try {
         await new Promise<void>((resolve, reject) => {
           server.once("error", reject);
@@ -505,8 +510,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           `cannot listen on ${hostForUrl(host)}:${port}: ${(err as Error).message}`,
         );
       }
+      servers.push(server);
       if (servers.length === 1) port = (server.address() as AddressInfo).port;
-    }
+      return server;
+    };
+    for (const host of [...hosts]) await openServer(host);
     // Port 0: the system picks one the first time, and it is kept from then on (5.11): written
     // back to hub.json, so that cloud.json and the join command stay right after a restart.
     if (hub.file.port === 0) writeHubFile(checked.path, { ...hub.file, port });
@@ -517,15 +525,73 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...(options.mdns === undefined ? {} : { transport: options.mdns }),
       log,
     });
-    if (lanAddress !== null && !/^(127\.|::1$)/.test(lanAddress)) {
-      await advertiser.start({
-        networkId: hub.file.network_id,
-        fingerprint: hub.file.certificate.fingerprint,
-        port,
-        addresses: [lanAddress],
-      });
-      cleanup.push(() => advertiser.stop());
+    const advertisable = (address: string | null): address is string =>
+      address !== null && !/^(127\.|::1$)/.test(address);
+    const advertised = (address: string) => ({
+      networkId: hub.file.network_id,
+      fingerprint: hub.file.certificate.fingerprint,
+      port,
+      addresses: [address],
+    });
+    let advertising = false;
+    if (advertisable(lanAddress)) {
+      await advertiser.start(advertised(lanAddress));
+      advertising = true;
     }
+    cleanup.push(() => advertiser.stop());
+    // Following the interface's address (5.11 "地址与监听", follow.ts): looked at every
+    // FOLLOW_MS; moved, the LAN server opened anew on the new address (the same port) before the
+    // old one closes, hub.json and the advertisement updated; lost, 127.0.0.1 only.
+    let listenNow: Listen = hub.file.listen;
+    let following = false;
+    const follow = async (): Promise<void> => {
+      if (following) return;
+      following = true;
+      try {
+        const d = followAddress(listenNow, (options.interfaces ?? networkInterfaces)());
+        if (d.kind === "keep") return;
+        const old = servers[1] ?? null;
+        let next: Listen;
+        if (d.kind === "move") {
+          const address = d.listen.address as string;
+          try {
+            deviceServer.attach(await openServer(address));
+            next = d.listen;
+            log(`the LAN address is ${address} now (was ${listenNow.address ?? "none"})`);
+          } catch (err) {
+            log(`cannot listen on the new LAN address ${address}: ${String(err)}`);
+            return;
+          }
+        } else {
+          next = { ...listenNow, address: null };
+          log(`not listening on the LAN: ${d.why}`);
+        }
+        if (old !== null) {
+          servers.splice(servers.indexOf(old), 1);
+          old.closeAllConnections();
+          old.close();
+        }
+        hosts.splice(1, hosts.length - 1, ...(next.address === null ? [] : [next.address]));
+        listenNow = next;
+        const now = readHub(checked.path);
+        if (now !== null) writeHubFile(checked.path, { ...now.file, listen: next });
+        if (advertisable(next.address)) {
+          if (advertising) advertiser.update(advertised(next.address));
+          else await advertiser.start(advertised(next.address));
+          advertising = true;
+        } else if (advertising) {
+          advertiser.stop();
+          advertising = false;
+        }
+      } catch (err) {
+        log(`following the LAN address: ${String(err)}`);
+      } finally {
+        following = false;
+      }
+    };
+    const followTimer = setInterval(() => void follow(), options.followMs ?? FOLLOW_MS);
+    followTimer.unref();
+    cleanup.push(() => clearInterval(followTimer));
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
     cleanup.push(() => removeOwnAddr(checked.path, key));
     return running();
@@ -584,6 +650,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         close() {
           clearInterval(sweeping);
           clearInterval(announcing);
+          clearInterval(followTimer);
           // The device connections end first (their own close, 5.10), then the servers: an open
           // wss connection is not one closeAllConnections drops, and server.close() would wait.
           closing ??= (async () => {
