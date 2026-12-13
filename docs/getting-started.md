@@ -1,6 +1,6 @@
-# Getting started on one computer
+# Getting started
 
-This walks through batolin on a single machine: two Claude Code sessions that hand work to each other, one of them on a second Claude account, and a third seat that batolin starts only when a message arrives for it.
+This walks through batolin on a single machine: two Claude Code sessions that hand work to each other, one of them on a second Claude account, and a third seat that batolin starts only when a message arrives for it. Section 7 then joins several computers of one local network through a LAN hub.
 
 Words used below:
 - A **seat** is a named place a session takes part as, on a **line** (a group of seats; the default line is `default`).
@@ -16,7 +16,7 @@ Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`).
 npm install --global @fluxvita/batolin@next
 ```
 
-Only a prerelease is published so far, hence `@next`; once a stable version is out, drop `@next`. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
+`@next` installs the latest prerelease, which section 7 (several computers) needs; without it, npm installs the latest release. The package installs `batolin` and `btl`, its short name; this page uses `btl`. Under a Node.js version manager (fnm, nvm), the install belongs to the Node.js version you installed with: after changing Node.js versions, install batolin again and run `btl start`. To work on batolin itself, install it from a checkout instead: see [From a checkout](../README.md#from-a-checkout) in the README.
 
 ## 2. `btl start`
 
@@ -116,6 +116,265 @@ Run `batolin status` to have it taken up at once. In `orch`, ask:
 `tester` has no session yet. batolin starts one within a second or so (`batolin status` shows it `starting`, then `working`), delivers the message, and the seat replies when done. With `restart: transient` (the default) it is started again for later messages.
 
 If its directory was not trusted, `tester` shows as failed and `batolin doctor` says so: trust the directory as above, then `batolin seat clear tester`.
+
+## 7. Several computers: a LAN hub
+
+Sessions on different computers of one local network reach each other through a **hub**: batolin running on one of the computers, which the others join as **devices**. Everything below is run by you, in your own terminal, on the computer named. Starting a hub, joining a device, approving one and confirming a proposal are yours to do: a session can tell you what to run. batolin refuses most of these commands from a session; `device rejoin` and `hub handover` run in a session only submit their proposal, and confirming it stays yours.
+
+That refusal is a guardrail against a session that goes wrong, not a security boundary. A session that has been manipulated runs as your operating system user, so it could replace the `batolin` on your `PATH` or read what you type into it. For a boundary, run the hub as a separate operating system user (7.1), and type passphrases only in a terminal you opened yourself.
+
+Words used here:
+- The hub has **accounts**, written `lan:<name>`. The first, made when the hub starts, is the network's **administrator**.
+- Each device has a **confirm key**, locked with a **passphrase** you choose on that device. What changes the network (a device approved, a line shared, rules changed, the hub handed over) is a **proposal**, confirmed with the confirm key of a device of the right account.
+- A **check code** is shown on two screens when a device joins. If you compare them, you know the device approved is the one in front of you.
+
+The examples use two computers, `box` (the hub) and `laptop`, on a network where `box` has the address `192.168.1.20`.
+
+### 7.1 Start the hub (on box)
+
+```sh
+btl hub start
+```
+
+The first start sets the hub up. It asks for the administrator's account name (`The administrator's account name:`) and a passphrase for this device's confirm key, twice. Off a terminal, give them with `--admin <name>` and `--passphrase-file <path>`, a file only you can read. It listens on this computer's private address on its Ethernet or wireless interface, port 7443; with several, it asks which, and `--listen <address>[:<port>]` names one.
+
+```
+the hub is running (pid 4039), listening on 127.0.0.1:7443, 192.168.1.20:7443
+certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+idle sleep: held off
+other devices join with: batolin device join --lan 192.168.1.20
+```
+
+While the hub runs, it asks the computer not to sleep when idle (closing the lid still does); where that cannot be asked, `btl hub status` shows idle sleep as unavailable and the hub runs anyway. `--allow-idle-sleep` lets the computer sleep. `btl hub status` shows the hub, `btl hub stop` stops it, and `btl hub start` starts it again as it was.
+
+**The same user.** If the user running the hub also has Claude accounts taken in by batolin (section 2), the sessions of those accounts could change the hub's data directly: approve devices, change rules. `hub start` says so and asks before going on (`Go on? [y/N]`); off a terminal, `--same-user` says yes. For a hub others rely on, run it as a separate operating system user who has no Claude accounts.
+
+### 7.2 Join another computer (on laptop)
+
+Install batolin there and run `btl start` (sections 1 and 2): its sessions take part only once batolin has taken its Claude accounts in. Then run the command the hub printed:
+
+```sh
+btl device join --lan 192.168.1.20
+```
+
+Without an address, it looks for hubs on the network and lists them to choose from. It asks for a new passphrase for this device's confirm key, twice; if this computer has a confirm key already, it asks for that key's passphrase instead. Off a terminal, give `--passphrase-file <path>` and `--account lan:<name>`, the account you expect it to be approved into. Then:
+
+```
+To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
+Check that it shows this check code: V6PEC-1MKA2
+If it shows another, refuse there. Waiting for the approval…
+```
+
+The approval has to come within 5 minutes; after that, run `device join` again.
+
+### 7.3 Approve it (on box)
+
+```sh
+btl device approve VQBC-WKMG
+```
+
+It shows what you are approving, and asks:
+
+```
+Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
+  proposed by lan:julian on device "laptop" at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z
+  approve device "laptop" into your account
+  its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
+  its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
+  check code: V6PEC-1MKA2 (refuse if the device is not at hand)
+Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+```
+
+Answer `y` only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved: "laptop" joins your account`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours? [y/N]`, and once you answer `y`:
+
+```
+joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
+```
+
+`device approve` works in a terminal only. `btl device approve --list` lists the joins waiting, and `--reject <index>` clears one.
+
+The next command you run on each of your devices shows what happened to your account:
+
+```
+batolin: !! notices from the hub about your account:
+batolin: !! 2026-12-13T05:24:18.000Z: device “laptop” was registered on your account (approved with a check code on one of your devices)
+batolin: !! 2026-12-13T05:24:18.000Z: a confirm key was registered for your device “laptop” (confirmed on your device “box”)
+batolin: !! if this was not you, tell the hub's administrator: someone else may have a device or a confirm key on your account
+```
+
+### 7.4 Share a line (on box), and take part in it (on laptop)
+
+A line is on one computer until you share it. Its rules file (`~/.batolin/lines/team/rules.json`) is what the hub starts from, so the line needs one: `btl line init team` writes the default one (`btl line use team` makes it the current line too). `default` is every computer's own line and is not shared. If the rules name a hub in `star`, that hub must be bound to a device in `devices`.
+
+On box, put the line `team` on the hub:
+
+```sh
+btl line share team
+```
+
+```
+To put team on the hub, confirm at:
+  batolin confirm IR-sdN7UieJnx0UWEX0W_g (on one of your devices)
+Waiting for the confirmation… (nothing changes until then)
+```
+
+Then it shows the proposal and asks `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`, and box's passphrase:
+
+```
+team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
+```
+
+On the laptop, take part in it (confirmed the same way, with the laptop's passphrase):
+
+```sh
+btl device lines add team
+```
+
+```
+this device takes part in team (confirmed)
+```
+
+`btl device lines` lists the lines a device takes part in; `btl device lines remove <line>` leaves one.
+
+### 7.5 Sessions on both computers
+
+Name sessions as in section 4, on each computer: for example `/rename team:dev` in a session on box and `/rename team:ops` in one on the laptop. Sessions on a shared line reach each other across computers just as on one: in `dev`, `batolin send ops -` sends to the laptop's `ops`, and `ops` answers with `batolin reply <id>` (section 5). A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
+
+### 7.6 Change the rules
+
+On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in effect are the hub's. Edit the draft, then submit it and confirm it on the spot:
+
+```sh
+btl rules push team
+```
+
+```
+Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
+  ...
+  change the rules of line "team"
+  nothing that may give more than before
+  new rules:
+  ...
+To change the rules of team, confirm at:
+  batolin confirm FR-MvKb_caNMIPV6lObxYA (on one of your devices)
+Waiting for the confirmation… (the rules in effect stay until then)
+the rules of team are changed (confirmed); they take effect here once pulled
+```
+
+The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
+
+A proposal not confirmed on the spot (you answered with anything but `y`, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+
+### 7.7 Hand the hub over to another computer
+
+Only the administrator hands the hub over. To move it from box to the laptop, run on box:
+
+```sh
+btl hub handover laptop
+```
+
+You confirm it there first:
+
+```
+Confirmed here. To be confirmed by lan:julian on the device "laptop", who runs: batolin hub accept
+until it is confirmed there, withdraw it with: batolin confirm --reject rUjKcTjZDNT78WLZ_CRXdw
+```
+
+Then on the laptop. It asks for the laptop's passphrase, and about the same user as `hub start` does (7.1; `--same-user` off a terminal). It listens on port 7443 at this computer's private address, choosing it as `hub start` does; with several, it asks, and off a terminal `--listen <address>[:<port>]` is needed:
+
+```sh
+btl hub accept
+```
+
+```
+this device is the hub now (pid 7718), at https://192.168.1.21:7443
+certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
+the other devices follow it on their own (hub.moved)
+```
+
+The old hub hands everything over, then tells each device where the new one is. box stays a device of the network and connects to the new hub too.
+
+If `hub accept` stops half-way, `btl hub status` on the laptop says where it stands and what to do next. Running `btl hub accept` again goes on with it. `btl hub accept --abandon` gives it up and removes what it made on the laptop, only when that is safe:
+- before the laptop asked the old hub to hand the network over, at once;
+- after that, if the old hub answers and says the hand-over failed (it gave up waiting, after 10 minutes);
+- if the old hub cannot be reached, only once you confirm that it is gone and the hand-over did not complete (asked in a terminal; off a terminal, `--old-hub-gone`). If the old hub did complete it after all, the devices follow it to a hub that no longer exists, and each has to join again (7.8).
+
+### 7.8 A computer that was away
+
+A device that was off during the hand-over follows the hub once it is back, for 7 days. A device that cannot reach its hub shows it in `btl doctor`, and when it has not connected for more than 7 days (or never has), doctor also says how to join again:
+
+1. On one of your devices that is connected, mark it to join again (for 24 hours):
+
+   ```sh
+   btl device rejoin desk
+   ```
+
+   ```
+   marked to join again for 24 hours: on that device, batolin device join --lan <hub address> --rejoin
+   ```
+
+2. On the device that was away:
+
+   ```sh
+   btl device join --lan 192.168.1.21 --rejoin
+   ```
+
+   It asks for this device's passphrase (its confirm key stays the same), then shows a check code, which you compare and approve with `btl device approve` as in 7.3. Its name and lines stay as they were.
+
+### 7.9 The hub's address changed
+
+The hub follows its computer's address on the same interface and network (a new DHCP lease, say), and devices find it again by itself. If its address is gone, or no longer qualifies (the laptop on another network), the hub listens on this computer only, and `btl doctor` on the hub's computer reports an error. To give it an address:
+
+```sh
+btl hub stop
+btl hub start --listen 192.168.1.30
+```
+
+The port stays unless you give one. The certificate stays too, so devices find the hub at its new address.
+
+### 7.10 A forgotten passphrase
+
+- **On one device, with another that still works:** revoking the device from another one and joining it again is not in this version yet.
+- **The administrator, on every device:** reset it on the hub's computer, while the hub runs, in two steps. The first asks before it replaces the key (`--yes` off a terminal):
+
+  ```sh
+  btl device confirm-key reset --local
+  ```
+
+  ```
+  A new confirm key is made; the old one is kept as ~/.batolin/confirm-key.replaced-20261213T052506Z.json.
+  This device confirms nothing until the hub registers the new key. On this machine,
+  the owner of the hub's data directory runs (with the administrator's name):
+    batolin hub user reset <name> --local --key ~/.batolin/confirm-key-reset.json
+  ```
+
+  ```sh
+  btl hub user reset julian --local --key ~/.batolin/confirm-key-reset.json
+  ```
+
+  ```
+  julian's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
+  That device confirms with its new passphrase now. The administrator's other devices confirm
+  nothing until they are revoked and join again (batolin device join --lan).
+  ```
+
+  If the hub runs as a separate user, the first command is run as you and the second as that user, with the file copied to where that user can read it. Your other devices are told (`btl doctor` shows it there for 7 days). If you did not do this, look at the hub's computer.
+
+### 7.11 `btl doctor` on a LAN hub
+
+The line `hub:` shows the connection (`connected`, `connecting`, `offline`). What it may report besides:
+
+| Finding | Level | What to do |
+|---|---|---|
+| The hub is not online, with when this device last connected | warning | Check the hub's computer is on. After 7 days, join again (7.8). |
+| The administrator's confirm key was reset on the hub's computer | warning | If it was not you, look at that computer. |
+| Two hubs advertise this network | warning | Stop the one that should not run. |
+| The hub is enabled but not running (on the hub's computer) | error | `btl hub start`. |
+| The hub's data belongs to a user with Claude accounts taken in (on the hub's computer) | warning | Run the hub as a separate user (7.1). |
+| The hub's LAN address is lost (on the hub's computer) | error | 7.9. |
+| Idle sleep is not held off (on the hub's computer) | info | The reason is given; the hub runs anyway. |
+
+Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
 
 ## When something does not work
 
