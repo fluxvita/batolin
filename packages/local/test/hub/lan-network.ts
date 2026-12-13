@@ -5,9 +5,39 @@
 // process tree check says operator (this process, not a session's). `hub start` starts the hub
 // as its real process, in the computer's own data directory.
 //
-// One machine stands in for several: a hub handed over needs a LAN address other than 127.0.0.1,
-// a loopback one (newHubPlace) that only the address check given in-process (LOOPBACK_TOO, the
-// default here) takes.
+// Using it (acceptance-chain.test.ts is the worked example):
+//
+// - A computer: `const box = await computer(t, "box")`. Everything it makes goes with the test:
+//   its data directory, its passphrase file (`box.passFile`, holding PASS), its connections.
+// - The command line: `await box.cli(["hub", "start", "--listen", "127.0.0.1:0", "--admin",
+//   "julian", "--passphrase-file", box.passFile, "--same-user"])` gives `{code, stdout, stderr}`.
+//   `onLine` gets standard output line by line as it comes (device join's pending line, to
+//   approve on another computer); `env` adds to its environment (a HOME of the test's own, for
+//   commands that look there: never the real one).
+// - Joining: `device join --lan 127.0.0.1:<port> --account lan:julian --passphrase-file …`, its
+//   pending line answered with `other.approve(userCode)` (device approve, said yes, PASS typed).
+// - The local protocol: `request(op, params)` as an operator; `operator()` for a connection of
+//   its own; `seat(line, name)` registers a seat and connects it by its credential (`send(to,
+//   body)`); `queuedFor(line, seat)` reads what is queued for a seat. On a line on the hub,
+//   everything is refused until its rules are pulled (5.0): wait for line.list's rules state to
+//   be other than pending before reading a queue (acceptance-chain.test.ts rulesHere).
+// - Switched off and on: `stopLocal()` stops its local process (its connection to the hub goes);
+//   `startLocal()` starts a new one in the same data directory (a stopped one does not start
+//   again: its store is closed).
+// - Hubs: each hub a command starts (hub start, hub accept) has its pid noted when the command
+//   returns (`hubPids()`), and is stopped by that pid after the test: SIGTERM, then SIGKILL; while
+//   its data directory is there, only if the hub running in it is still that pid; never this
+//   test's own process (a hub run in-process with startLanHub holds the lock under it).
+//   `noteHub()` notes one started some other way.
+// - The network, never the real one: everything listens on loopback addresses, so nothing is
+//   advertised or multicast (5.11: a hub on loopback alone advertises nothing). The cloud link's
+//   look for its hub by mDNS is a stand-in that finds nothing and counts (`seeks()`; assert 0).
+//   Ask before a test that would listen off loopback, multicast or reach the internet.
+// - A hand-over: a real hub process takes no loopback address for the new hub at hub.transfer;
+//   run the old hub in-process from what hub start made (hub start, hub stop, then startLanHub
+//   with addressCheck LOOPBACK_TOO and a recording mDNS transport) and put the new one on a
+//   loopback address other than 127.0.0.1 (newHubPlace: ::1, or 127.0.0.2), which the address
+//   check given in-process (LOOPBACK_TOO, the default here) takes.
 
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
