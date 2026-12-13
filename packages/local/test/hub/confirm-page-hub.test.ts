@@ -69,3 +69,30 @@ describe("the confirm page of a LAN hub's proposals (5.10, 5.11)", () => {
     assert.match(other.page, /until then it can be withdrawn/);
   });
 });
+
+describe("a user with no stable identifier (5.10)", () => {
+  // Fails if a proposal is made for a user the hub has no stable identifier for: its content
+  // would then name them by something else (the hub's own id for them). internal, nothing
+  // recorded.
+  it("internal; no proposal recorded", async (t) => {
+    const r = await rig(t);
+    const s = openLanStores(r.dir);
+    t.after(() => {
+      s.relay.close();
+      s.control.close();
+    });
+    const julian = lanUser(s.control, "julian") as string;
+    s.control.prepare("DELETE FROM user_ids WHERE user_id = ?").run(julian);
+    const before = (s.control.prepare("SELECT count(*) AS n FROM proposals").get() as { n: number })
+      .n;
+    const ch = await r.connect(r.members.admin);
+    const reply = await r.submit(ch, r.members.admin, "device.revoke", {
+      device: r.members.spare.device.id,
+    });
+    assert.equal(reply["ok"], false);
+    assert.equal((reply["error"] as { code: string }).code, "internal");
+    const after = (s.control.prepare("SELECT count(*) AS n FROM proposals").get() as { n: number })
+      .n;
+    assert.equal(after, before, "no proposal recorded");
+  });
+});
