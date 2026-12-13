@@ -304,3 +304,14 @@ describe("confirmed here, another confirmation to come (5.11 confirm_by)", () =>
     assert.match(g.err(), /Confirmed here\. To be confirmed by the account that confirms it now/);
   });
 });
+
+describe("confirmed here, answered pending for a kind with one confirmation (5.11)", () => {
+  // Fails if pending is taken for done whatever the kind (only a hub.handover's is).
+  it("line.rules answered pending: failed", async (t) => {
+    const f = fake(t, {
+      confirmed: { state: "pending", confirm_by: { account: "lan:maria", device_name: null } },
+    });
+    assert.equal(await f.here(), "failed");
+    assert.doesNotMatch(f.err(), /lan:maria|hub accept/);
+  });
+});

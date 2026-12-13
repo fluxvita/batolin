@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
+import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
+import { hubDir, hubStatus } from "../../src/hub/lan/control.ts";
 import { computer } from "./lan-network.ts";
 
 // 4.13 "局域网上交了就当场确认" on a real LAN hub (hub start's own process): a line made through
@@ -61,5 +63,67 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
     const left = await a.cli(["rules", "push", "team", "--timeout", "1"]);
     assert.notEqual(left.code, EXIT.ok);
     assert.match(left.stderr, /batolin confirm [A-Za-z0-9_-]{22}/);
+  });
+
+  // Fails if device reset-key, confirming on the spot the revocation of this very device, takes
+  // the connection the revocation ends for a failure (the answer lost: offline) instead of
+  // waiting for the revocation and going on: one run, exit 0, the device key replaced.
+  it("device reset-key: one run, the key replaced", { timeout: 180_000 }, async (t) => {
+    const a = await computer(t, "box");
+    const started = await a.cli([
+      "hub",
+      "start",
+      "--listen",
+      "127.0.0.1:0",
+      "--admin",
+      "julian",
+      "--passphrase-file",
+      a.passFile,
+      "--same-user",
+    ]);
+    assert.equal(started.code, EXIT.ok, started.stderr);
+    assert.ok(await a.connected(), `box: ${a.cloudState()}`);
+    const status = await hubStatus(hubDir(a.home));
+    assert.ok(status?.running);
+    const b = await computer(t, "laptop");
+    const approvals: Promise<Record<string, unknown>>[] = [];
+    const joined = await b.cli(
+      [
+        "device",
+        "join",
+        "--lan",
+        `127.0.0.1:${status.port}`,
+        "--account",
+        "lan:julian",
+        "--name",
+        "laptop",
+        "--passphrase-file",
+        b.passFile,
+        "--timeout",
+        "30",
+        "--json",
+      ],
+      {
+        onLine: (line) => {
+          const f = JSON.parse(line) as Record<string, unknown>;
+          if (f["state"] === "pending") approvals.push(a.approve(f["user_code"] as string));
+        },
+      },
+    );
+    assert.equal(joined.code, EXIT.ok, joined.stderr + joined.stdout);
+    await Promise.all(approvals);
+    assert.ok(await b.connected(), `laptop: ${b.cloudState()}`);
+    const keyFile = join(b.home, DEVICE_KEY_FILE);
+    const before = readFileSync(keyFile, "utf8");
+    const reset = await b.cli([
+      "device",
+      "reset-key",
+      "--passphrase-file",
+      b.passFile,
+      "--timeout",
+      "30",
+    ]);
+    assert.equal(reset.code, EXIT.ok, reset.stderr);
+    assert.notEqual(readFileSync(keyFile, "utf8"), before, "a new device key");
   });
 });

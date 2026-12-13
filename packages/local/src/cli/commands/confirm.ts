@@ -71,11 +71,10 @@ export const confirm: Command = {
     }
     const state = String(decided["state"]);
     const reason = decided["reason"];
-    if (state === "pending" && kind === "confirm") {
-      // Another confirmation to come (a hub.handover's target, 5.11 confirm_by).
-      const run =
-        content["kind"] === "hub.handover" ? "batolin hub accept" : `batolin confirm ${id}`;
-      ctx.stderr.write(`${whoConfirms(confirmByOf(decided["confirm_by"]))}: ${run}\n`);
+    if (state === "pending" && kind === "confirm" && content["kind"] === "hub.handover") {
+      // Another confirmation to come: only a hub.handover has one (its target's, 5.11
+      // confirm_by); pending after any other kind is an error, as before.
+      ctx.stderr.write(`${whoConfirms(confirmByOf(decided["confirm_by"]))}: batolin hub accept\n`);
       ctx.emit({ proposal_id: id, state }, () => `proposal ${id}: confirmed here, pending`);
       return EXIT.ok;
     }

@@ -199,7 +199,7 @@ export async function confirmHere(
     ask: ((question: string) => Promise<Choice>) | null;
   },
 ): Promise<
-  "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "failed"
+  "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
 > {
   if (o.submitted.confirm_url !== null) return "public";
   const id = o.submitted.proposal_id;
@@ -240,22 +240,34 @@ export async function confirmHere(
     ctx.stderr.write(`Left pending: confirm it later with: ${hint}\n`);
     return "leave";
   }
-  const decided = await decide(ctx, d, {
-    id,
-    content,
-    kind: choice,
-    passphraseFile: o.passphraseFile,
-  });
+  let decided: Record<string, unknown> | null;
+  try {
+    decided = await decide(ctx, d, {
+      id,
+      content,
+      kind: choice,
+      passphraseFile: o.passphraseFile,
+    });
+  } catch (err) {
+    // Sent, its answer lost with the connection: performing it can end this very connection (a
+    // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
+    // (device reset-key's confirmedWhenOffline, say).
+    if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
+      ctx.stderr.write("Sent; its answer was lost with the connection: waiting for the result\n");
+      return "sent";
+    }
+    throw err;
+  }
   if (decided === null) {
     ctx.stderr.write(`Nothing sent: confirm it later with: ${hint}\n`);
     return "left";
   }
   const state = String(decided["state"]);
-  if (state === "pending") {
-    // Confirmed here, another confirmation to come (a hub.handover's target, 5.11 confirm_by).
+  // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
+  // 5.11 confirm_by); pending after any other is not taken for done.
+  if (state === "pending" && content["kind"] === "hub.handover") {
     const next = confirmByOf(decided["confirm_by"]);
-    const run = o.kind === "hub.handover" ? "batolin hub accept" : hint;
-    ctx.stderr.write(`Confirmed here. ${whoConfirms(next)}: ${run}\n`);
+    ctx.stderr.write(`Confirmed here. ${whoConfirms(next)}: batolin hub accept\n`);
     return "pending";
   }
   return state === "confirmed" || state === "rejected" ? state : "failed";
