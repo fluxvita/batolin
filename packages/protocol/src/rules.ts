@@ -27,6 +27,12 @@ export type NameEntry = { exact: string } | { prefix: string };
 
 export type DeliveryMode = "now" | "turn" | "passive" | "hold";
 /** From most to least intrusive (4.6). */
+/**
+ * The longest rules text the control plane takes and a device submits (5.10 "交给控制面的规则",
+ * initial value): one limit for both sides.
+ */
+export const RULES_TEXT_MAX_BYTES = 256 * 1024;
+
 export const MODES: readonly DeliveryMode[] = ["now", "turn", "passive", "hold"];
 
 export interface Lists {

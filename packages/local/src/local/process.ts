@@ -16,7 +16,7 @@ import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
 import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
-import { checkOwnSocket, readOwnFile } from "../files.ts";
+import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
   isDisabled,
@@ -32,6 +32,7 @@ import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
+import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { accountHandlers } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
@@ -1466,8 +1467,10 @@ export function localParts(
     log,
     // The rules file there, for the draft's base on a line newly taken part in (5.0).
     draftText: (line) => {
+      // Its size looked at first (rules-text.ts); one that cannot be read (too large, not the
+      // owner's regular file) is no draft to compare.
       try {
-        return readOwnFile(join(paths.home, LINES_DIR, line, "rules.json"));
+        return readRulesFile(join(paths.home, LINES_DIR, line, "rules.json"));
       } catch {
         return null;
       }
