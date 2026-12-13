@@ -786,14 +786,20 @@ test("device.lines: a collaborator's device, through the proposal", async (t) =>
   await join(s, await invite(s, "b-"));
   const page = await get(s.r.cloud, "/devices", s.bob.session);
   assert.match(page.body, /name="lines" value="team"/);
-  const made = await s.r.submit(s.bobs, "device.lines", { device: s.bobs.id, lines: ["team"] });
+  const made = await s.r.submit(s.bobs, "device.lines", {
+    device: s.bobs.id,
+    lines: ["team"],
+    base: [],
+  });
   const done = await confirm(s.r.cloud, made.proposal_id, s.bob.session, s.bob.authenticator);
   assert.equal(done.status, 200, JSON.stringify(done.body));
   const part = pulled(s, s.bobs, s.bob.id);
   assert.equal(part["view"], "collaborator");
   assert.deepEqual(part["rules"], { version: 3, grants: [], open: [] });
   assert.equal(
-    await refusal(s.r.submit(s.carols, "device.lines", { device: s.carols.id, lines: ["team"] })),
+    await refusal(
+      s.r.submit(s.carols, "device.lines", { device: s.carols.id, lines: ["team"], base: [] }),
+    ),
     "not_allowed",
   );
 });

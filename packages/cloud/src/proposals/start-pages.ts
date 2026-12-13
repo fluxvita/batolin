@@ -52,7 +52,8 @@ export class StartPages {
       }),
       "/devices/lines": (f) => ({
         kind: "device.lines",
-        params: { device: one(f, "device"), lines: f.getAll("lines") },
+        // base: the lines as the page showed them when it was opened (0029).
+        params: { device: one(f, "device"), lines: f.getAll("lines"), base: f.getAll("base") },
       }),
       "/lines/new": (f) => ({
         kind: "line.create",
@@ -283,6 +284,8 @@ export class StartPages {
         return (
           `<li>${head}` +
           `<form method="post" action="/devices/lines"><input type="hidden" name="device" value="${shown(d.id)}">` +
+          // What it takes part in as this page shows it (0029 base): a change since fails it.
+          [...now].map((l) => `<input type="hidden" name="base" value="${shown(l)}">`).join("") +
           `<fieldset><legend>Lines it takes part in</legend>${boxes || "(you own no line yet)"}</fieldset>` +
           `<button type="submit">Propose these lines</button></form>` +
           `<form method="post" action="/devices/revoke"><input type="hidden" name="device" value="${shown(d.id)}">` +

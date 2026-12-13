@@ -430,9 +430,21 @@ function render(c: ProposalContent, userShown: UserShown): string {
         c.params.lines.length === 0
           ? "<li>(none)</li>"
           : c.params.lines.map((l) => `<li><code>${shown(l)}</code></li>`).join("");
+      // What changes against the lines it was made against (0029): joined, and left (its names
+      // there unregistered).
+      const base = c.params.base;
+      const list = (ls: string[]) =>
+        ls.length === 0
+          ? "(none)"
+          : `<ul>${ls.map((l) => `<li><code>${shown(l)}</code></li>`).join("")}</ul>`;
       data =
         `<dt>Device</dt><dd>${device(c.params.device_name, c.params.device)}</dd>` +
-        `<dt>Lines</dt><dd><ul>${lines}</ul></dd>`;
+        `<dt>Lines</dt><dd><ul>${lines}</ul></dd>` +
+        (base === undefined
+          ? ""
+          : `<dt>Will join</dt><dd>${list(c.params.lines.filter((l) => !base.includes(l)))}</dd>` +
+            `<dt>Will leave</dt><dd>${list(base.filter((l) => !c.params.lines.includes(l)))}` +
+            `${base.some((l) => !c.params.lines.includes(l)) ? "<p>On each line it leaves, this device's names are unregistered.</p>" : ""}</dd>`);
       break;
     }
     case "join_key.issue": {
