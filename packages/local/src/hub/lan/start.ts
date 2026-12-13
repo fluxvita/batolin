@@ -49,6 +49,7 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
+import { Advertiser, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
 
@@ -108,6 +109,11 @@ export interface LanHubOptions {
    * (tests on one machine); main.ts gives none.
    */
   addressCheck?: AddressCheck;
+  /**
+   * Tests only: the network mDNS is advertised on (mdns/service.ts; the real one by default). A
+   * hub listening on loopback alone advertises nothing whatever is given (5.11).
+   */
+  mdns?: MdnsTransport;
 }
 
 /**
@@ -474,6 +480,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // back to hub.json, so that cloud.json and the join command stay right after a restart.
     if (hub.file.port === 0) writeHubFile(checked.path, { ...hub.file, port });
     for (const s of servers) deviceServer.attach(s);
+    // Advertised on the LAN (5.11 "发现"): only with a LAN address, never one on loopback (a
+    // trial or a test does not send to the LAN).
+    const advertiser = new Advertiser({
+      ...(options.mdns === undefined ? {} : { transport: options.mdns }),
+      log,
+    });
+    if (lanAddress !== null && !/^(127\.|::1$)/.test(lanAddress)) {
+      await advertiser.start({
+        networkId: hub.file.network_id,
+        fingerprint: hub.file.certificate.fingerprint,
+        port,
+        addresses: [lanAddress],
+      });
+      cleanup.push(() => advertiser.stop());
+    }
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
     cleanup.push(() => removeOwnAddr(checked.path, key));
     return running();

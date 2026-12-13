@@ -32,9 +32,10 @@ import {
 import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
+import { discover, type Found } from "../../hub/lan/mdns/service.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
-import { type Terminal, typeLine, visible } from "../picker.ts";
+import { chooseOne, type Terminal, typeLine, visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -59,6 +60,10 @@ export interface JoinDeps {
   statusPollMs?: number;
   /** Tests only: called when the device is approved, after the command has noted it. */
   onApproved?: () => void;
+  /** Tests only: the hubs found nearby (mdns/service.ts discover by default). */
+  discover?: () => Promise<Found[]>;
+  /** Tests only: the person's choice among `lines` (in a terminal by default); null: none. */
+  choose?: (ctx: CommandContext, lines: string[]) => Promise<number | null>;
 }
 
 export function deviceJoinCommand(deps: JoinDeps = {}): Command {
@@ -67,7 +72,7 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     summary: "register this device with a cloud (the device code flow, or a join key) or a LAN hub",
     usage:
       "batolin device join <cloud address> [--name <name>] [--join-key -] [--timeout <seconds>]\n" +
-      "       batolin device join --lan <address>[:<port>] [--account lan:<name>] [--name <name>] " +
+      "       batolin device join --lan [<address>[:<port>]] [--account lan:<name>] [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]",
     options: {
       name: { type: "string" },
@@ -201,6 +206,47 @@ async function waitConnected(ctx: CommandContext, ms: number, deps: JoinDeps): P
   }
 }
 
+/**
+ * The hub to join, found nearby (5.11 "发现"): listed by address and the first 10 characters of
+ * the certificate fingerprint for the person to choose; a wrong choice shows up as a check code
+ * that does not match. Nothing found, or not in a terminal: said, and the address asked for.
+ */
+async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | null> {
+  if (deps.choose === undefined && !isTerminal(ctx)) {
+    throw new UsageError(
+      "not in a terminal: give the hub's address: batolin device join --lan <address>[:<port>]",
+    );
+  }
+  const hubs = await (deps.discover ?? (() => discover({ signal: ctx.signal })))();
+  if (hubs.length === 0) {
+    throw new RequestError({
+      code: "not_found",
+      message:
+        "no LAN hub answered nearby: give its address (batolin device join --lan <address>[:<port>])",
+    });
+  }
+  const at = (h: Found) =>
+    h.address.includes(":") ? `[${h.address}]:${h.port}` : `${h.address}:${h.port}`;
+  const lines = hubs.map(
+    (h) =>
+      `${visible(at(h))}  certificate ${visible(h.fingerprint10)}…  network ${visible(h.networkId.slice(0, 10))}…`,
+  );
+  const choose =
+    deps.choose ??
+    (async (c: CommandContext, l: string[]) => {
+      const term: Terminal = {
+        input: c.stdin as Terminal["input"],
+        output: c.stdout,
+        signal: c.signal,
+      };
+      const picked = await chooseOne(term, "LAN hub to join (its check code is compared next):", l);
+      return typeof picked === "number" ? picked : null;
+    });
+  const picked = await choose(ctx, lines);
+  const hub = picked === null ? undefined : hubs[picked];
+  return hub === undefined ? null : `https://${at(hub)}`;
+}
+
 /** A local account (5.11 "人"), as --account names it. */
 const LAN_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
 
@@ -277,11 +323,14 @@ async function joinLanCommand(
   if (rejoin && (values["account"] !== undefined || values["name"] !== undefined)) {
     throw new UsageError("--rejoin keeps the device's name and account: no --name, no --account");
   }
-  if (positionals.length === 0) {
-    throw new UsageError("give the hub's address: batolin device join --lan <address>[:<port>]");
-  }
   if (positionals.length > 1) throw new UsageError("takes one address");
-  const origin = lanOrigin(positionals[0] as string);
+  // No address: the hubs nearby, found by mDNS, for the person to choose (5.11 "发现").
+  const origin =
+    positionals.length === 0 ? await chooseHub(ctx, deps) : lanOrigin(positionals[0] as string);
+  if (origin === null) {
+    ctx.stderr.write("batolin: nothing chosen, nothing sent\n");
+    return EXIT.ok;
+  }
   const account = typeof values["account"] === "string" ? values["account"] : null;
   if (account !== null && !LAN_ACCOUNT.test(account)) {
     throw new UsageError("--account is lan:<name>, the account as the hub names it");
