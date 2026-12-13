@@ -372,7 +372,13 @@ function found(answers: DnsRecord[]): Found[] {
  * recognized by its certificate). Empty when nothing answers, or the network cannot be used.
  */
 export async function discover(
-  o: { transport?: MdnsTransport; timeoutMs?: number; signal?: AbortSignal } = {},
+  o: {
+    transport?: MdnsTransport;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    /** Thrown when the network cannot be used, rather than nothing found (doctor). */
+    strict?: boolean;
+  } = {},
 ): Promise<Found[]> {
   const gathered: DnsRecord[] = [];
   const id = randomInt(1, 0xffff);
@@ -386,7 +392,8 @@ export async function discover(
       if (gathered.length > MAX_FOUND * 16) return;
       gathered.push(...m.answers, ...m.additional);
     });
-  } catch {
+  } catch (err) {
+    if (o.strict === true) throw err;
     return [];
   }
   try {

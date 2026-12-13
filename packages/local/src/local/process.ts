@@ -643,7 +643,16 @@ export class LocalProcess {
                   device_id: null,
                   problem: null,
                   skew_ms: null,
+                  mode: null,
+                  last_connected_at: null,
                 }),
+                // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds, null.
+                user_reset_at: (() => {
+                  const id = this.cloud?.deviceId() ?? null;
+                  return id === null
+                    ? null
+                    : (store?.cloudNotices.latest(id, "user.reset") ?? null);
+                })(),
                 // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
                 remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
                 // The lines on the cloud this device takes part in (hello's lines, 4.14).
@@ -1572,6 +1581,11 @@ export function localParts(
     // Where the relay's queue was made durable to (hello's queue).
     queue: (deviceId) => store.cloudLines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
+    // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
+    lastConnected: {
+      get: () => store.lastConnectedAt(),
+      set: (ms) => store.setLastConnectedAt(ms),
+    },
     // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
     ownMoved: (moved, content) => ownMoved(paths.home, moved, content, addressCheck),
     ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),

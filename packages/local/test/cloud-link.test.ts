@@ -283,6 +283,8 @@ describe("the cloud link", () => {
       device_id: null,
       problem: null,
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
     r.join();
     r.c.advance(CHECK_MS);
@@ -298,6 +300,8 @@ describe("the cloud link", () => {
       device_id: r.key().thumbprint,
       problem: null,
       skew_ms: null,
+      mode: "cloud",
+      last_connected_at: null,
     });
     l.skewNow = -1500;
     assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
@@ -329,6 +333,8 @@ describe("the cloud link", () => {
       device_id: FILE.device_id,
       problem: "cloud.json is there but there is no device key",
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
 
     const other = rig(t);
@@ -341,6 +347,8 @@ describe("the cloud link", () => {
       device_id: FILE.device_id,
       problem: "cloud.json's device_id is not this device key's",
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
     // Mended: connecting, no problem; gone: none.
     other.join();
@@ -355,6 +363,8 @@ describe("the cloud link", () => {
       device_id: null,
       problem: null,
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
   });
 
@@ -1449,5 +1459,19 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     await fail(m, 3);
     await tick();
     assert.equal(observed, 0);
+  });
+});
+
+describe("the last connection and the mode (4.14 local.status cloud)", () => {
+  // Fails if a connection accepted is not recorded (kept by the caller: the store), or status()
+  // does not give it (RFC 3339) and cloud.json's mode.
+  it("recorded when connected; given with the mode", async (t) => {
+    let kept: number | null = null;
+    const m = movedRig(t, { lastConnected: { get: () => kept, set: (ms) => (kept = ms) } });
+    assert.equal(m.r.link.status().last_connected_at, null);
+    assert.equal(m.r.link.status().mode, "lan");
+    dispatchState(m.first.p.handlers ?? [], "connected", () => {});
+    assert.equal(kept, m.r.c.now());
+    assert.equal(m.r.link.status().last_connected_at, new Date(m.r.c.now()).toISOString());
   });
 });

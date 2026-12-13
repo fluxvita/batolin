@@ -1,0 +1,18 @@
+---
+"@fluxvita/batolin": patch
+---
+
+`batolin doctor` checks a LAN hub (5.11).
+
+On a device of a LAN hub:
+- the hub not online is a warning, with when the device last connected (now kept across restarts) and where; after 7 days or more it adds how to join again if the hub was handed over meanwhile;
+- the administrator's confirm key reset on the hub's machine (a `user.reset` notice, for 7 days) is a warning;
+- two hubs advertising its network over mDNS is a warning (looked for in parallel with the other checks); mDNS that cannot be used is an info.
+
+On the hub's machine:
+- the hub enabled but not running is an error;
+- the same operating system user with a host account attached is a warning;
+- idle sleep not held off is an info, with the reason;
+- its LAN address lost is an error, pointing at `batolin hub start --listen`.
+
+`local.status`'s `cloud` gives `mode`, `last_connected_at` and `user_reset_at`.

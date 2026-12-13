@@ -68,6 +68,9 @@ export class CloudNotices {
         "UPDATE cloud_notices SET shown_at = ? WHERE device_id = ? AND seq = ? AND shown_at IS NULL",
       ),
       sweep: db.prepare("DELETE FROM cloud_notices WHERE received_at < ?"),
+      latest: db.prepare(
+        "SELECT MAX(at) AS at FROM cloud_notices WHERE device_id = ? AND event = ?",
+      ),
       placeholder: db.prepare(
         `INSERT OR IGNORE INTO cloud_notices
            (device_id, seq, event, at, device_name, method, received_at, shown_at)
@@ -169,6 +172,12 @@ export class CloudNotices {
   markShown(deviceId: string, seqs: readonly number[]): void {
     const at = this.now();
     for (const seq of seqs) this.st("markShown").run(at, deviceId, seq);
+  }
+
+  /** When the latest notice of `event` kept for `deviceId` happened (Unix seconds), or null. */
+  latest(deviceId: string, event: NoticeEvent): number | null {
+    const r = this.st("latest").get(deviceId, event) as { at: number | null } | undefined;
+    return r?.at ?? null;
   }
 
   /** Removes notices received before the retention; returns how many. */

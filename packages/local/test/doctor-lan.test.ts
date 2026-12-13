@@ -1,0 +1,288 @@
+// batolin doctor's LAN hub checks (5.11, 4.13 doctor; cli/doctor-lan.ts): each check's level and
+// what it says, the last connection kept across restarts, and doctor as a whole on a device of a
+// LAN hub that is offline, on the hub's machine. mDNS is never sent to the LAN by a test (5.11):
+// the look is given.
+
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { after, before, describe, it, type TestContext } from "node:test";
+import {
+  doctorLanHooks,
+  duplicateHubChecks,
+  hubMachineChecks,
+  lanCloudChecks,
+} from "../src/cli/doctor-lan.ts";
+import { main } from "../src/cli/main.ts";
+import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { makeCertificate } from "../src/hub/lan/certificate.ts";
+import { enableHub, type HubStatus, hubDir } from "../src/hub/lan/control.ts";
+import { initHub, type Listen } from "../src/hub/lan/hub-data.ts";
+import type { Found } from "../src/hub/lan/mdns/service.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { Store } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+
+const NET = "KioqKioqKioqKioqKioqKg";
+const NOW = Date.parse("2026-12-14T00:00:00.000Z");
+const DAY = 24 * 3600_000;
+
+// No test sends to the LAN: the look is always given here.
+let given: () => Promise<Found[]> = async () => [];
+const real = doctorLanHooks.find;
+before(() => {
+  doctorLanHooks.find = () => given();
+});
+after(() => {
+  doctorLanHooks.find = real;
+});
+
+describe("this device on a LAN hub (5.11)", () => {
+  const lan = (o: Record<string, unknown>) => ({
+    state: "offline",
+    mode: "lan",
+    origin: "https://192.168.1.20:7443",
+    ...o,
+  });
+
+  // Fails if a LAN hub offline is not a warning naming when this device last connected and where,
+  // or is reported on a public deployment's link, or online.
+  it("offline: a warning, when and where", () => {
+    const [w, ...rest] = lanCloudChecks(
+      lan({ last_connected_at: new Date(NOW - DAY).toISOString() }),
+      NOW,
+    );
+    assert.deepEqual(rest, []);
+    assert.equal(w?.level, "warning");
+    assert.equal(w?.code, "hub_offline");
+    assert.match(
+      w?.message ?? "",
+      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off$/,
+    );
+    assert.deepEqual(lanCloudChecks(lan({ mode: "cloud" }), NOW), []);
+    assert.deepEqual(lanCloudChecks(lan({ state: "connected" }), NOW), []);
+  });
+
+  // Fails if a device offline past a hub.moved's life (or never connected) is not told how to
+  // join again (the hub may have been handed over meanwhile), or one offline a day is.
+  it("offline past 7 days, or never: the rejoin said", () => {
+    for (const last of [new Date(NOW - 8 * DAY).toISOString(), null]) {
+      const [w] = lanCloudChecks(lan({ last_connected_at: last }), NOW);
+      assert.match(w?.message ?? "", /batolin device rejoin .* --rejoin here/, String(last));
+    }
+  });
+
+  // Fails if a user.reset notice younger than 7 days is not a warning saying to look at the hub's
+  // machine if it was not the person, or an older one still is.
+  it("user.reset: 7 days, a warning", () => {
+    const fresh = lanCloudChecks(
+      lan({ state: "connected", user_reset_at: (NOW - DAY) / 1000 }),
+      NOW,
+    );
+    assert.deepEqual(
+      fresh.map((f) => [f.level, f.code]),
+      [["warning", "user_reset"]],
+    );
+    assert.match(fresh[0]?.message ?? "", /if it was not you, look at that machine/);
+    assert.deepEqual(
+      lanCloudChecks(lan({ state: "connected", user_reset_at: (NOW - 8 * DAY) / 1000 }), NOW),
+      [],
+    );
+  });
+});
+
+describe("the hub's machine (5.11)", () => {
+  const status = (o: Partial<HubStatus>): HubStatus =>
+    ({
+      running: true,
+      pid: 1,
+      enabled: true,
+      listen: [],
+      port: 7443,
+      fingerprint: "f",
+      network_id: NET,
+      epoch: 1,
+      admin: "lan:julian",
+      online_devices: 0,
+      allow_idle_sleep: false,
+      idle_sleep: { state: "requested" },
+      log: "/x/hub.log",
+      handover: null,
+      ...o,
+    }) as HubStatus;
+  function hubIn(t: TestContext, listen: Listen) {
+    const sb = new Sandbox(t);
+    const dir = hubDir(sb.home);
+    mkdirSync(dir, { mode: 0o700 });
+    initHub(dir, { networkId: NET, port: 0, listen });
+    return sb.home;
+  }
+  const followed: Listen = {
+    address: "192.168.1.20",
+    explicit: false,
+    interface: "en0",
+    network: "192.168.1.0/24",
+    gateway: null,
+  };
+
+  // Fails if a hub enabled but not running is not an error, idle sleep not held off not an info
+  // with its reason, or the same user with an account attached (or unknown) not a warning.
+  it("not running: error; idle sleep: info; the same user attached: warning", async (t) => {
+    const home = hubIn(t, followed);
+    const codes = async (s: Partial<HubStatus>, accounts: unknown) =>
+      (await hubMachineChecks(home, accounts, async () => status(s))).map((f) => [f.level, f.code]);
+    assert.deepEqual(await codes({ running: false }, []), [["error", "hub_not_running"]]);
+    assert.deepEqual(await codes({ running: false, enabled: false }, []), []);
+    assert.deepEqual(
+      await codes({ idle_sleep: { state: "unavailable", reason: "no systemd-inhibit" } }, []),
+      [["info", "hub_idle_sleep"]],
+    );
+    assert.deepEqual(await codes({}, ["claude-code"]), [["warning", "hub_same_user"]]);
+    assert.deepEqual(
+      await codes({}, null),
+      [["warning", "hub_same_user"]],
+      "unknown: taken as attached",
+    );
+  });
+
+  // Fails if a hub that lost its LAN address (followed, or given with --listen) is not an error
+  // pointing at hub start --listen, or one on loopback from the start is reported.
+  it("its LAN address lost: error; loopback from the start: nothing", async (t) => {
+    for (const listen of [
+      { ...followed, address: null },
+      { ...followed, address: null, explicit: true },
+    ]) {
+      const home = hubIn(t, listen);
+      const found = await hubMachineChecks(home, [], async () => status({}));
+      assert.deepEqual(
+        found.map((f) => [f.level, f.code]),
+        [["error", "hub_lan_lost"]],
+      );
+      assert.match(found[0]?.message ?? "", /batolin hub start --listen <address>/);
+    }
+    const home = hubIn(t, {
+      address: null,
+      explicit: false,
+      interface: null,
+      network: null,
+      gateway: null,
+    });
+    assert.deepEqual(await hubMachineChecks(home, [], async () => status({})), []);
+  });
+});
+
+describe("two hubs advertising one network (5.11)", () => {
+  const hub = (f: string, networkId = NET): Found => ({
+    address: "192.168.1.20",
+    port: 7443,
+    networkId,
+    fingerprint10: f,
+  });
+
+  // Fails if two certificates advertised for this network are not a warning, one is, another
+  // network's counts, or mDNS that cannot be used is not said (an info) rather than taken for none.
+  it("two: warning; one, or another network's: nothing; mDNS unusable: info", async () => {
+    const run = (found: Found[]) => duplicateHubChecks(NET, async () => found);
+    assert.deepEqual(
+      (await run([hub("aaaaaaaaaa"), hub("bbbbbbbbbb")])).map((f) => [f.level, f.code]),
+      [["warning", "hub_twice"]],
+    );
+    assert.deepEqual(await run([hub("aaaaaaaaaa"), hub("aaaaaaaaaa")]), []);
+    assert.deepEqual(await run([hub("aaaaaaaaaa"), hub("bbbbbbbbbb", "B".repeat(22))]), []);
+    const off = await duplicateHubChecks(NET, async () => {
+      throw new Error("no UDP socket for mDNS");
+    });
+    assert.deepEqual(
+      off.map((f) => [f.level, f.code]),
+      [["info", "mdns_unavailable"]],
+    );
+  });
+});
+
+describe("the last connection, kept (4.14, 5.11)", () => {
+  // Fails if when a connection was last accepted is not kept across restarts (a laptop back after
+  // long is when doctor needs it).
+  it("kept in the store, read back by another opening", (t) => {
+    const sb = new Sandbox(t);
+    const s = Store.open(sb.paths.store, { fullfsync: false });
+    assert.equal(s.lastConnectedAt(), null);
+    s.setLastConnectedAt(NOW);
+    s.close();
+    const again = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => again.close());
+    assert.equal(again.lastConnectedAt(), NOW);
+  });
+});
+
+describe("batolin doctor on a LAN hub's device and machine", () => {
+  // Fails if doctor does not run the LAN checks: this device's hub offline (its link cannot reach
+  // it), two hubs advertising its network, and, on the hub's machine, the hub enabled but not
+  // running (an error: exit 5).
+  it("offline, two hubs, not running: reported", async (t) => {
+    const sb = new Sandbox(t);
+    const cert = makeCertificate("a-hub");
+    writeCloudFile(sb.home, {
+      origin: "https://127.0.0.1:9",
+      device_id: deviceKey(sb.home).thumbprint,
+      device_name: "box",
+      mode: "lan",
+      certificate: cert.der.toString("base64url"),
+      fingerprint: certificateFingerprint(cert.der),
+      network_id: NET,
+      epoch: 1,
+    });
+    const dir = hubDir(sb.home);
+    mkdirSync(dir, { mode: 0o700 });
+    initHub(dir, {
+      networkId: NET,
+      port: 0,
+      listen: { address: null, explicit: false, interface: null, network: null, gateway: null },
+    });
+    enableHub(dir);
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
+      mode: 0o600,
+    });
+    given = async () => [
+      { address: "192.168.1.20", port: 7443, networkId: NET, fingerprint10: "aaaaaaaaaa" },
+      { address: "192.168.1.21", port: 7443, networkId: NET, fingerprint10: "bbbbbbbbbb" },
+    ];
+    const local = inProcessWithStore(t, sb, (store) => {
+      // The administrator's confirm key reset on the hub's machine yesterday (a notice kept).
+      store.cloudNotices.keep(deviceKey(sb.home).thumbprint, {
+        seq: 1,
+        event: "user.reset",
+        at: Math.floor(Date.now() / 1000) - 24 * 3600,
+        device_name: null,
+        method: null,
+      });
+      return {
+        ...localParts(sb.paths, store, () => {}),
+        snapshots: new ProcessSnapshots({ read: async () => "" }),
+        envReader: async () => null,
+      };
+    });
+    await local.start(identity(sb.home));
+    // The link has tried, and failed: offline.
+    for (let i = 0; i < 100 && local.cloud?.status().state !== "offline"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const out = new PassThrough();
+    const chunks: string[] = [];
+    out.on("data", (d: Buffer) => chunks.push(d.toString()));
+    const code = await main(["doctor", "--json"], {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: out,
+      stderr: new PassThrough(),
+    });
+    const report = JSON.parse(chunks.join("")) as { checks: { level: string; code: string }[] };
+    const codes = report.checks.map((c) => c.code);
+    for (const c of ["hub_offline", "hub_twice", "hub_not_running", "user_reset"]) {
+      assert.ok(codes.includes(c), `${c} in ${codes}`);
+    }
+    assert.equal(code, 5, "an error: exit 5");
+  });
+});

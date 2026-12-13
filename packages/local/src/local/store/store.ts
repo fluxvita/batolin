@@ -540,6 +540,27 @@ export class Store {
       .run(line);
   }
 
+  /**
+   * When a connection to the cloud (or LAN hub) was last accepted, Unix ms; null: never. Kept
+   * across restarts (5.11 "中枢不在线": a laptop back after long is when it matters).
+   */
+  lastConnectedAt(): number | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'cloud_last_connected_at'")
+      .get() as { value: string } | undefined;
+    const n = r === undefined ? Number.NaN : Number(r.value);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+
+  setLastConnectedAt(ms: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('cloud_last_connected_at', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(String(ms));
+  }
+
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */
   settings(): Record<string, unknown> {
     const get = (name: string) =>
