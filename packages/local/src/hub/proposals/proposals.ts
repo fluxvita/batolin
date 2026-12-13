@@ -251,7 +251,7 @@ export type ProposalRequest =
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: { invite_id: string } }
   | { kind: "collaborator.remove"; params: { line: string; user: string } }
-  | { kind: "device.lines"; params: { device: string; lines: string[] } }
+  | { kind: "device.lines"; params: { device: string; lines: string[]; base: string[] } }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
@@ -283,7 +283,19 @@ export type ProposalParams =
   | { kind: "invite.revoke"; params: { line: string; invite_id: string } }
   | { kind: "invite.accept"; params: InviteAcceptParams }
   | { kind: "collaborator.remove"; params: CollaboratorRemoveParams }
-  | { kind: "device.lines"; params: { device: string; device_name: string; lines: string[] } }
+  | {
+      kind: "device.lines";
+      params: {
+        device: string;
+        device_name: string;
+        lines: string[];
+        /**
+         * The device's lines as whoever made it saw them (0029): performed only while they still
+         * are. Absent in a proposal made before it was added.
+         */
+        base?: string[];
+      };
+    }
   | { kind: "join_key.issue"; params: { device_name: string | null; expires_in: number } }
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
@@ -1017,9 +1029,30 @@ export class Proposals {
       case "collaborator.remove":
         ops.removeCollaborator(user, content.params);
         return undefined;
-      case "device.lines":
+      case "device.lines": {
+        // Compare and swap (0029), in this transaction: the device's lines now must be the ones
+        // it was made against, as a set; otherwise the whole proposal fails, nothing changed (a
+        // line joined meanwhile is not left silently). One made before base was added cannot be
+        // compared: it fails the same way, and is made again.
+        const base = content.params.base;
+        const now = (
+          this.o.db
+            .prepare("SELECT line FROM device_lines WHERE device = ? ORDER BY line")
+            .all(content.params.device) as { line: string }[]
+        ).map((r) => r.line);
+        const same =
+          base !== undefined &&
+          new Set(base).size === now.length &&
+          now.every((l) => base.includes(l));
+        if (!same) {
+          throw new ControlError(
+            "lines_changed",
+            "the device's lines changed since the proposal was made: submit it again",
+          );
+        }
         ops.setDeviceLines(content.params.device, content.params.lines);
         return undefined;
+      }
       case "join_key.issue": {
         // At least 256 random bits (5.10), kept by its hash only; the key itself goes back to
         // the confirming page alone.
@@ -1427,11 +1460,17 @@ export class Proposals {
         };
       }
       case "device.lines": {
-        only(["device", "lines"]);
+        only(["device", "lines", "base"]);
         const name = this.usersDevice(given["device"], user);
         const lines = given["lines"];
         if (!Array.isArray(lines) || lines.some((l) => typeof l !== "string" || !isName(l))) {
           throw new ControlError("bad_request", "params.lines is a list of line names");
+        }
+        // The lines the device took part in as whoever made it saw them (0029), required from a
+        // page and from a device alike.
+        const base = given["base"];
+        if (!Array.isArray(base) || base.some((l) => typeof l !== "string" || !isName(l))) {
+          throw new ControlError("bad_request", "params.base is a list of line names");
         }
         const wanted = [...new Set(lines as string[])].sort();
         for (const line of wanted) {
@@ -1450,7 +1489,12 @@ export class Proposals {
             );
           }
         }
-        return { device: given["device"] as string, device_name: name, lines: wanted };
+        return {
+          device: given["device"] as string,
+          device_name: name,
+          lines: wanted,
+          base: [...new Set(base as string[])].sort(),
+        };
       }
       case "join_key.issue": {
         only(["device_name", "expires_in"]);

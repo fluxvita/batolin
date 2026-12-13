@@ -54,23 +54,39 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
       }
       // The whole list, with this line added or taken away (5.10 device.lines).
       const wanted = change === "add" ? [...lines, line].sort() : lines.filter((l) => l !== line);
-      const id = await proposeAndWait(
-        ctx,
-        client,
-        {
-          command: `batolin device lines ${change}`,
-          kind: "device.lines",
-          params: { device, lines: wanted },
-          doing:
-            change === "add"
-              ? `have this device take part in ${line}`
-              : `take this device out of ${line}`,
-          what: change === "add" ? `taking part in ${line}` : `leaving ${line}`,
-          unchanged: "this device's lines stay as they are",
-          values,
-        },
-        deps,
-      );
+      let id: string;
+      try {
+        id = await proposeAndWait(
+          ctx,
+          client,
+          {
+            command: `batolin device lines ${change}`,
+            kind: "device.lines",
+            // base: the lines as they are now (cloud.lines, 0029): changed before it is confirmed,
+            // it fails (lines_changed) and is run again.
+            params: { device, lines: wanted, base: lines },
+            doing:
+              change === "add"
+                ? `have this device take part in ${line}`
+                : `take this device out of ${line}`,
+            what: change === "add" ? `taking part in ${line}` : `leaving ${line}`,
+            unchanged: "this device's lines stay as they are",
+            values,
+          },
+          deps,
+        );
+      } catch (err) {
+        // Its lines changed before it was confirmed (0029): nothing changed; run again, it is
+        // then made against the lines as they are.
+        if (err instanceof RequestError && err.details["reason"] === "lines_changed") {
+          throw new RequestError({
+            code: err.code,
+            reason: "lines_changed",
+            message: `this device's lines changed before it was confirmed; nothing changed: run batolin device lines ${change} ${line} again`,
+          });
+        }
+        throw err;
+      }
       // Added: once its rules are pulled here (what is in effect on it then is the cloud's);
       // removed: once it is gone from this device's lines.
       const seen =

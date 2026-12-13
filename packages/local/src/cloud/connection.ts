@@ -51,6 +51,8 @@ export const PING_TIMEOUT_MS = 75_000;
 /** 5.10: the back-off, 1 s doubling up to 5 minutes, with jitter. */
 export const BACKOFF_FIRST_MS = 1_000;
 export const BACKOFF_MAX_MS = 5 * 60 * 1000;
+/** A LAN hub's (5.11: initial value 60 s): one on the same network comes back sooner. */
+export const LAN_BACKOFF_MAX_MS = 60 * 1000;
 /** After auth_expiring, a failed renewal is tried again from 10 s, up to a minute apart. */
 export const RENEW_RETRY_FIRST_MS = 10_000;
 export const RENEW_RETRY_MAX_MS = 60_000;
@@ -106,6 +108,8 @@ export interface ConnectionOptions {
   now?: () => number;
   timers?: ConnectionTimers;
   random?: () => number;
+  /** The most the back-off waits (BACKOFF_MAX_MS by default; a LAN hub's is shorter). */
+  backoffMaxMs?: number;
   /** The token client's clock difference (TokenClient.skew), handed on by skew(). */
   skew?: () => number | null;
 }
@@ -155,6 +159,8 @@ export class CloudConnection {
   private stateNow: ConnectionState = "offline";
   private running = false;
   private backoff = BACKOFF_FIRST_MS;
+  /** The most the back-off waits (BACKOFF_MAX_MS; LAN_BACKOFF_MAX_MS for a LAN hub). */
+  private readonly backoffMax: number;
   private retryTimer: unknown = null;
   private nextId = 1;
   private readonly pending = new Map<string, Pending>();
@@ -164,6 +170,7 @@ export class CloudConnection {
     this.now = o.now ?? Date.now;
     this.timers = o.timers ?? REAL_TIMERS;
     this.random = o.random ?? Math.random;
+    this.backoffMax = o.backoffMaxMs ?? BACKOFF_MAX_MS;
   }
 
   get state(): ConnectionState {
@@ -588,8 +595,8 @@ export class CloudConnection {
     const jittered = Math.round(this.backoff * (0.75 + this.random() * 0.5));
     // Never past the most the back-off waits, jitter and Retry-After included (a delay past
     // 2^31 - 1 ms would make Node's timer fire at once).
-    const delay = Math.min(Math.max(jittered, atLeastMs), BACKOFF_MAX_MS);
-    this.backoff = Math.min(this.backoff * 2, BACKOFF_MAX_MS);
+    const delay = Math.min(Math.max(jittered, atLeastMs), this.backoffMax);
+    this.backoff = Math.min(this.backoff * 2, this.backoffMax);
     this.cancelRetry();
     this.retryTimer = this.timers.setTimeout(() => {
       this.retryTimer = null;

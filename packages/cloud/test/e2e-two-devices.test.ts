@@ -279,8 +279,9 @@ test("two devices end to end: join, line, seats, messages, offline and back, ref
       seats: [{ match: ["alice"], publish: { deny: ["t.e2e.deny.>"] } }],
     };
     await propose(r, person, opA, "line.create", { name: "ops", rules: JSON.stringify(rules) });
-    await propose(r, person, opA, "device.lines", { device: a.id, lines: ["ops"] });
-    await propose(r, person, opB, "device.lines", { device: b.id, lines: ["ops"] });
+    // A took part in ops by line.create's joining already: its own list, as it is.
+    await propose(r, person, opA, "device.lines", { device: a.id, lines: ["ops"], base: ["ops"] });
+    await propose(r, person, opB, "device.lines", { device: b.id, lines: ["ops"], base: [] });
     await until("both devices take part in ops", () =>
       [a, b].every((d) => d.store.cloudLines.joined().includes("ops")),
     );
