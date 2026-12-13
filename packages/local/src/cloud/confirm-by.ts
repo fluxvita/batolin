@@ -1,6 +1,8 @@
 // A LAN hub's confirm_by (5.11): who confirms a proposal now, in proposal.submit's reply and in
 // proposal.confirm's while it awaits another confirmation (a hub.handover's target).
 
+import { LAN_NAME } from "../hub/lan/account-name.ts";
+
 /** Who confirms: an account (`lan:<name>`), on any of its devices (null) or on the one named. */
 export interface ConfirmBy {
   account: string;
@@ -18,7 +20,13 @@ function showable(t: unknown): t is string {
 export function confirmByOf(by: unknown): ConfirmBy | null {
   if (typeof by !== "object" || by === null) return null;
   const { account, device_name } = by as { account?: unknown; device_name?: unknown };
-  if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) return null;
+  if (
+    typeof account !== "string" ||
+    !account.startsWith("lan:") ||
+    !LAN_NAME.test(account.slice("lan:".length))
+  ) {
+    return null;
+  }
   if (device_name !== null && !showable(device_name)) return null;
   return { account, device_name };
 }

@@ -13,6 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Providers } from "../control/plane.ts";
 import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
+import { LAN_NAME } from "./account-name.ts";
 import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
@@ -21,8 +22,7 @@ import { LAN_REJOINS } from "./rejoins.ts";
 /** The provider id of local accounts (4.15 `grants`: `lan:<name>`). */
 export const LAN = "lan";
 
-/** A local account's name: lowercase letters, digits, `.`, `_`, `-`, 1 to 32, a letter or digit first. */
-export const LAN_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+export { LAN_NAME };
 
 /** The LAN chain's first step: the local accounts. The administrator is in meta (`lan_admin`). */
 const LAN_ACCOUNTS = `

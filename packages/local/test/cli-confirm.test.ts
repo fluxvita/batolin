@@ -608,3 +608,19 @@ describe("batolin confirm: a first confirmation of two (5.11 confirm_by)", () =>
     );
   });
 });
+
+describe("batolin confirm: pending after a kind with one confirmation (5.11)", () => {
+  // Fails if pending is taken for done whatever the kind: only a hub.handover has a second
+  // confirmation; after any other it is an error.
+  it("a revocation answered pending: an error", async (t) => {
+    const f = await fake(t, {
+      answer: (op) =>
+        op === "proposal.confirm"
+          ? { state: "pending", confirm_by: { account: "lan:maria", device_name: null } }
+          : undefined,
+    });
+    assert.equal(await f.run(), EXIT.error);
+    assert.deepEqual(f.results, [{ proposal_id: f.id, state: "pending" }]);
+    assert.doesNotMatch(f.err.join(""), /lan:maria|hub accept/);
+  });
+});
