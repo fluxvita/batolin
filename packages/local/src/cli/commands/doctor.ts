@@ -22,13 +22,22 @@
 import { join } from "node:path";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { RequestError } from "../../client.ts";
+import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { hookEntryProblems } from "../../hook-entry.ts";
+import { hubDir } from "../../hub/lan/control.ts";
+import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import {
+  duplicateHubChecks,
+  hubMachineChecks,
+  type LanCloud,
+  lanCloudChecks,
+} from "../doctor-lan.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -408,6 +417,15 @@ export async function doctorReport(
       adapters?: OnlineAdapter[];
       builtin_adapters?: BuiltinAdapterStatus[];
     };
+  // 5.11's LAN checks: the look for two hubs advertising this network goes on while the rest
+  // are made (2 s of mDNS), for a device on a LAN hub or the hub's machine.
+  const lanNetwork = (() => {
+    const c = readCloudFile(home);
+    if (c.kind === "present" && c.file.mode === "lan" && c.file.network_id)
+      return c.file.network_id;
+    return readHub(hubDir(home))?.file.network_id ?? null;
+  })();
+  const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
   const checks: Finding[] = [];
@@ -569,6 +587,14 @@ export async function doctorReport(
   // rest above.
   const all: Check[] = [
     ...cloudChecks(cloud),
+    ...lanCloudChecks(cloud as LanCloud | undefined, Date.now()),
+    ...(await hubMachineChecks(
+      home,
+      local.configured_accounts,
+      undefined,
+      await isSession(ctx, null),
+    )),
+    ...(await twice),
     ...builtinChecks(builtins, local.declared_hosts ?? []),
     ...(device.kind === "unusable"
       ? [

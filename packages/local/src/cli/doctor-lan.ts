@@ -1,0 +1,177 @@
+// batolin doctor's checks for a LAN hub (5.11, 4.13 doctor): this device's side (the hub not
+// online, a user.reset notice, two hubs advertising one network) and, on the hub's machine, the
+// hub's own (enabled but not running, the same OS user with an account attached, idle sleep not
+// held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
+
+import type { Check } from "../checks.ts";
+import { type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
+import { readHub } from "../hub/lan/hub-data.ts";
+import { discover, type Found } from "../hub/lan/mdns/service.ts";
+import { visible } from "./picker.ts";
+
+type Finding = Check & { host: string };
+
+/** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
+export const doctorLanHooks = {
+  find: (): Promise<Found[]> => discover({ strict: true }),
+};
+
+/** hub.moved's life (5.11: 7 days): offline past it, a hand-over may have left this device. */
+const MOVED_LIFE_MS = 7 * 24 * 3600_000;
+/** How long a user.reset notice is reported (orch: 7 days). */
+const USER_RESET_SHOWN_MS = 7 * 24 * 3600_000;
+
+/** local.status's cloud, as these checks read it. */
+export interface LanCloud {
+  state: string;
+  mode?: string | null;
+  origin: string | null;
+  last_connected_at?: string | null;
+  user_reset_at?: number | null;
+}
+
+/**
+ * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
+ * and where; offline past a hub.moved's life, the rejoin said too. A user.reset notice (5.11
+ * "忘了口令"; no level named: a warning) for 7 days.
+ */
+export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] {
+  if (c === undefined || c.mode !== "lan") return [];
+  const out: Finding[] = [];
+  const at = visible(c.origin ?? "the hub");
+  if (c.state === "offline") {
+    const last = c.last_connected_at ?? null;
+    const lastMs = last === null ? Number.NaN : Date.parse(last);
+    const when = last === null ? "never connected yet" : `last connected ${visible(last)}`;
+    const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
+    out.push({
+      level: "warning",
+      code: "hub_offline",
+      host: "cloud",
+      message:
+        `the LAN hub at ${at} is not online (${when}): its machine may be asleep or off` +
+        (long
+          ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
+          : ""),
+    });
+  }
+  const reset = c.user_reset_at ?? null;
+  if (reset !== null && now - reset * 1000 < USER_RESET_SHOWN_MS) {
+    out.push({
+      level: "warning",
+      code: "user_reset",
+      host: "cloud",
+      message: `the administrator's confirm key was reset locally on the hub's machine (${new Date(reset * 1000).toISOString()}): if it was not you, look at that machine`,
+    });
+  }
+  return out;
+}
+
+/**
+ * On the hub's machine (its directory under this data directory): enabled and not running is
+ * an error (5.11); the same OS user with a host account attached a warning (5.11 "中枢"); idle
+ * sleep not held off an info (5.11 "睡眠"); its LAN address lost an error, for a followed one
+ * (5.11 "地址与监听") and, a level 5.11 does not name, for one written with --listen too.
+ */
+export async function hubMachineChecks(
+  home: string,
+  configuredAccounts: unknown,
+  status: (dir: string) => Promise<HubStatus | null> = hubStatus,
+  /** Run from a session: the hub's holder key is not read nor its status asked (operators only). */
+  inSession = false,
+): Promise<Finding[]> {
+  const dir = hubDir(home);
+  const hub = readHub(dir);
+  if (hub === null) return [];
+  if (inSession) {
+    return [
+      {
+        level: "info",
+        code: "hub_unchecked",
+        host: "hub",
+        message:
+          "this machine has a LAN hub: it is checked when batolin doctor runs in a terminal not started from a session",
+      },
+    ];
+  }
+  const s = await status(dir);
+  if (s === null) return [];
+  const out: Finding[] = [];
+  const host = "hub";
+  if (s.enabled && !s.running) {
+    out.push({
+      level: "error",
+      code: "hub_not_running",
+      host,
+      message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
+    });
+  }
+  // Unknown (config.json not adopted) is taken as attached, as hub start takes it.
+  const attached = !Array.isArray(configuredAccounts) || configuredAccounts.length > 0;
+  if (attached) {
+    out.push({
+      level: "warning",
+      code: "hub_same_user",
+      host,
+      message:
+        "the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended",
+    });
+  }
+  if (s.idle_sleep?.state === "unavailable") {
+    out.push({
+      level: "info",
+      code: "hub_idle_sleep",
+      host,
+      message: `the hub could not ask the system not to sleep while idle: ${visible(s.idle_sleep.reason)}`,
+    });
+  }
+  const listen = hub.file.listen;
+  const hadLan = listen.explicit || listen.interface !== null || listen.network !== null;
+  if (listen.address === null && hadLan) {
+    out.push({
+      level: "error",
+      code: "hub_lan_lost",
+      host,
+      message: listen.explicit
+        ? "the hub's LAN address (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>"
+        : `the hub's LAN address on ${visible(listen.interface ?? "its interface")} is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Two hubs advertising one network (5.11: the old one back after a restore, a network split
+ * after a forced takeover): a warning. mDNS that cannot be used: an info, the check skipped.
+ */
+export async function duplicateHubChecks(
+  networkId: string,
+  find: () => Promise<Found[]> = () => doctorLanHooks.find(),
+): Promise<Finding[]> {
+  let found: Found[];
+  try {
+    found = await find();
+  } catch {
+    return [
+      {
+        level: "info",
+        code: "mdns_unavailable",
+        host: "hub",
+        message:
+          "mDNS cannot be used here: whether two hubs advertise this network was not checked",
+      },
+    ];
+  }
+  const prints = [
+    ...new Set(found.filter((f) => f.networkId === networkId).map((f) => f.fingerprint10)),
+  ];
+  if (prints.length < 2) return [];
+  return [
+    {
+      level: "warning",
+      code: "hub_twice",
+      host: "hub",
+      message: `${prints.length} hubs advertise this network (certificates ${prints.map((p) => `${visible(p)}…`).join(", ")}): an old hub back after a restore, or the network split; stop the one that should not run`,
+    },
+  ];
+}

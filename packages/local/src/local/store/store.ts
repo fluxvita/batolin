@@ -1,4 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
@@ -538,6 +539,36 @@ export class Store {
          ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
       )
       .run(line);
+  }
+
+  /**
+   * When a connection to the cloud (or LAN hub) was last accepted, Unix ms; null: never. Kept
+   * across restarts (5.11 "中枢不在线": a laptop back after long is when it matters).
+   */
+  /**
+   * When a connection to `link` (cloud-link.ts linkOf: a LAN hub's network, or a public
+   * deployment's origin) was last accepted, in Unix milliseconds; null when never, or when the
+   * one recorded is another's (joined elsewhere since: its time is not this one's).
+   */
+  lastConnectedAt(link: string): number | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'cloud_last_connected_at'")
+      .get() as { value: string } | undefined;
+    if (r === undefined) return null;
+    const v = parseJson(r.value);
+    if (!v.ok || typeof v.value !== "object" || v.value === null) return null;
+    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
+    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
+  }
+
+  /** Records a connection to `link` accepted at `ms`: the one recorded before goes. */
+  setLastConnectedAt(link: string, ms: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('cloud_last_connected_at', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify({ link, at: ms }));
   }
 
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */

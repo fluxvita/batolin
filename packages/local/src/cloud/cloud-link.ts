@@ -68,6 +68,10 @@ export interface CloudStatus {
   problem: string | null;
   /** The cloud's clock minus this device's (ms), from the last token reply; null before one. */
   skew_ms: number | null;
+  /** cloud.json's mode (cloud, lan), null with none (4.14). */
+  mode: string | null;
+  /** When a connection was last accepted (RFC 3339), null: never (4.14, 5.11). */
+  last_connected_at: string | null;
 }
 
 /** What CloudLink needs of a connection (CloudConnection). */
@@ -155,6 +159,8 @@ export interface CloudLinkOptions {
   ownMoved?: (moved: unknown, content: MovedContent) => string | null;
   /** How a hub.moved's address is checked (moved.ts AddressCheck); in-process only (tests). */
   movedAddress?: AddressCheck;
+  /** When a connection was last accepted, kept (the store; across restarts). */
+  lastConnected?: { get(link: string): number | null; set(link: string, ms: number): void };
   /**
    * Finding a LAN hub again by mDNS (5.11 "地址变了"): the hubs found nearby, and a connection
    * observing one's certificate. The real ones by default; tests give their own.
@@ -206,6 +212,17 @@ export function realLink(
     skew: () => tokens.skew(),
   });
   return conn;
+}
+
+/**
+ * What the last connection is recorded against (local.status's last_connected_at): a LAN hub's
+ * network (the same across a hand-over, as the hub is), a public deployment's origin. Joined
+ * elsewhere, the time recorded for the other is not shown as this one's.
+ */
+export function linkOf(file: CloudFile): string {
+  return file.mode === "lan" && typeof file.network_id === "string"
+    ? `lan:${file.network_id}`
+    : file.origin;
 }
 
 /**
@@ -361,6 +378,12 @@ export class CloudLink {
   private readonly lost: CloudHandler = {
     state: (s) => {
       if (s === "connected") {
+        try {
+          const file = this.current?.file;
+          if (file !== undefined) this.o.lastConnected?.set(linkOf(file), this.now());
+        } catch (err) {
+          this.o.log(`cloud: recording the connection: ${String(err)}`);
+        }
         this.failures = 0;
         this.nextSeek = 0;
         this.seekGap = SEEK_FIRST_MS;
@@ -539,6 +562,8 @@ export class CloudLink {
         device_id: this.current.file.device_id,
         problem: null,
         skew_ms: this.current.link.skew(),
+        mode: this.current.file.mode ?? "cloud",
+        last_connected_at: this.lastConnectedIso(this.current.file),
       };
     }
     // Unusable while a problem stands (lastRead is "unusable" for any cloud.json that is read).
@@ -549,9 +574,19 @@ export class CloudLink {
         device_id: this.unusableFile?.device_id ?? null,
         problem: this.problemNow,
         skew_ms: null,
+        mode: this.unusableFile?.mode ?? null,
+        last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
       };
     }
-    return { state: "none", origin: null, device_id: null, problem: null, skew_ms: null };
+    return {
+      state: "none",
+      origin: null,
+      device_id: null,
+      problem: null,
+      skew_ms: null,
+      mode: null,
+      last_connected_at: null,
+    };
   }
 
   /**
@@ -659,6 +694,16 @@ export class CloudLink {
       this.o.log(`cloud: looking for the hub failed: ${String(err)}`);
     } finally {
       this.seeking = false;
+    }
+  }
+
+  private lastConnectedIso(file: CloudFile | null): string | null {
+    if (file === null) return null;
+    try {
+      const ms = this.o.lastConnected?.get(linkOf(file)) ?? null;
+      return ms === null ? null : new Date(ms).toISOString();
+    } catch {
+      return null;
     }
   }
 

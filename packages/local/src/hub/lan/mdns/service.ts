@@ -372,7 +372,13 @@ function found(answers: DnsRecord[]): Found[] {
  * recognized by its certificate). Empty when nothing answers, or the network cannot be used.
  */
 export async function discover(
-  o: { transport?: MdnsTransport; timeoutMs?: number; signal?: AbortSignal } = {},
+  o: {
+    transport?: MdnsTransport;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    /** Thrown when the network cannot be used, rather than nothing found (doctor). */
+    strict?: boolean;
+  } = {},
 ): Promise<Found[]> {
   const gathered: DnsRecord[] = [];
   const id = randomInt(1, 0xffff);
@@ -386,7 +392,8 @@ export async function discover(
       if (gathered.length > MAX_FOUND * 16) return;
       gathered.push(...m.answers, ...m.additional);
     });
-  } catch {
+  } catch (err) {
+    if (o.strict === true) throw err;
     return [];
   }
   try {
@@ -507,10 +514,18 @@ export function udpTransportWith(o: {
   };
 }
 
-/** The real network: the mDNS port and groups, IPv4 and IPv6. */
-export const udpTransport: MdnsTransport = udpTransportWith({
-  port: MDNS_PORT,
-  v4: MDNS_V4,
-  v6: MDNS_V6,
-  join: true,
-});
+const lanTransport = udpTransportWith({ port: MDNS_PORT, v4: MDNS_V4, v6: MDNS_V6, join: true });
+
+/**
+ * The real network: the mDNS port and groups, IPv4 and IPv6. Under node:test it throws instead
+ * (a guardrail: a test that forgot to give its own transport fails rather than sending to the
+ * LAN, 5.11); advertising and discovery alike take it as unusable.
+ */
+export const udpTransport: MdnsTransport = (how, onPacket) => {
+  if (process.env["NODE_TEST_CONTEXT"] !== undefined) {
+    return Promise.reject(
+      new Error("mDNS on the LAN is not used under node:test: give a transport"),
+    );
+  }
+  return lanTransport(how, onPacket);
+};
