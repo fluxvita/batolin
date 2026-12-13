@@ -131,6 +131,8 @@ export class Confirming implements LanOps {
 
   /** The proposals the caller's account may confirm now: pending, theirs, not expired. */
   private list(c: DeviceConnection): Record<string, unknown>[] {
+    // user_id: the column Proposals.confirmerOf reads; changing one changes the other. Each row
+    // is then checked by decidable (through confirmable).
     const rows = this.o.db
       .prepare(
         "SELECT id FROM proposals WHERE user_id = ? AND state = 'pending' AND expires > ? ORDER BY created",
@@ -251,7 +253,19 @@ export class Confirming implements LanOps {
       const who = this.o.handover.confirmer(id, owner);
       if (kind === "confirm" && who?.first === true) {
         this.o.handover.confirmFirst(id, proposal.content.params);
-        return { state: "pending" };
+        // Who confirms next (5.11 confirm_by): the target device itself, of the target's account.
+        const target = this.o.db
+          .prepare(
+            `SELECT d.name, a.name AS account FROM devices d
+             JOIN lan_accounts a ON a.user_id = d.user WHERE d.id = ?`,
+          )
+          .get(proposal.content.params.device) as { name: string; account: string } | undefined;
+        return target === undefined
+          ? { state: "pending" }
+          : {
+              state: "pending",
+              confirm_by: { account: `lan:${target.account}`, device_name: target.name },
+            };
       }
     }
     const as = proposal.content.kind === "hub.handover" ? owner : c.user;

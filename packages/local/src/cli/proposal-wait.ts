@@ -15,6 +15,8 @@ const EXPIRY_GRACE_MS = 60_000;
 
 /** What the wait uses that tests replace. */
 export interface WaitDeps {
+  /** Tests only: the person's choice for a proposal confirmed here (confirming.ts confirmHere). */
+  ask?: (question: string) => Promise<"confirm" | "reject" | "leave">;
   now?: () => number;
   pollMs?: number;
   /** Waits `ms`, or rejects with AbortedError when `signal` aborts. */
@@ -119,6 +121,8 @@ export function printable(text: unknown): boolean {
 export interface Submitted {
   proposal_id: string;
   confirm_url: string | null;
+  /** On a LAN hub, who confirms it (5.11); null or absent when the hub does not say. */
+  confirm_by?: { account: string; device_name: string | null } | null;
 }
 
 /** Whether a submitted proposal's id and page can go to a terminal as they are. */
