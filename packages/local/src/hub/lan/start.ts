@@ -51,7 +51,7 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { Joining } from "./joining.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
-import { Advertiser, type MdnsTransport } from "./mdns/service.ts";
+import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
 
@@ -525,20 +525,22 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...(options.mdns === undefined ? {} : { transport: options.mdns }),
       log,
     });
-    const advertisable = (address: string | null): address is string =>
-      address !== null && !/^(127\.|::1$)/.test(address);
-    const advertised = (address: string) => ({
+    // What it advertises for a listen: its address, and its network and interface (who it
+    // answers, where it speaks: mdns/service.ts).
+    const advertised = (listen: Listen & { address: string }) => ({
       networkId: hub.file.network_id,
       fingerprint: hub.file.certificate.fingerprint,
       port,
-      addresses: [address],
+      addresses: [listen.address],
+      network: listen.network,
+      interface: listen.interface,
     });
     let advertising = false;
     if (advertisable(lanAddress)) {
-      await advertiser.start(advertised(lanAddress));
+      await advertiser.start(advertised({ ...hub.file.listen, address: lanAddress }));
       advertising = true;
     }
-    cleanup.push(() => advertiser.stop());
+    cleanup.push(() => void advertiser.stop());
     // Following the interface's address (5.11 "地址与监听", follow.ts): looked at every
     // FOLLOW_MS; moved, the LAN server opened anew on the new address (the same port) before the
     // old one closes, hub.json and the advertisement updated; lost, 127.0.0.1 only.
@@ -576,11 +578,12 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         const now = readHub(checked.path);
         if (now !== null) writeHubFile(checked.path, { ...now.file, listen: next });
         if (advertisable(next.address)) {
-          if (advertising) advertiser.update(advertised(next.address));
-          else await advertiser.start(advertised(next.address));
+          const ad = advertised({ ...next, address: next.address });
+          if (advertising) advertiser.update(ad);
+          else await advertiser.start(ad);
           advertising = true;
         } else if (advertising) {
-          advertiser.stop();
+          await advertiser.stop();
           advertising = false;
         }
       } catch (err) {
@@ -656,6 +659,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           closing ??= (async () => {
             closeProposals();
             closeDevices();
+            // Its goodbye sent before its sockets close (5.11).
+            await advertiser.stop();
             await closeServers();
             undo();
           })();

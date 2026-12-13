@@ -31,6 +31,7 @@ import {
   type Link,
   type LinkParams,
   SEEK_FIRST_MS,
+  SEEK_TRY_MS,
   WAKE_GAP_MS,
 } from "../src/cloud/cloud-link.ts";
 import type { ConnectionState } from "../src/cloud/connection.ts";
@@ -1336,6 +1337,123 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
         cc.what,
       );
     }
+  });
+
+  // Fails if a found hub that never finishes (holds the connection, never answers) keeps the
+  // look from going on: the next one is tried once its time is out, and followed.
+  it("one that never finishes: the next tried after its time", async (t) => {
+    const tried: string[] = [];
+    const m: ReturnType<typeof movedRig> = movedRig(t, {
+      findHub: {
+        discover: async () => [
+          there("192.0.2.40", m.content.network_id),
+          there("192.0.2.41", m.content.network_id),
+        ],
+        observe: async (origin) => {
+          tried.push(origin);
+          if (origin.includes("192.0.2.40")) return new Promise(() => {});
+          return seen(m.old.der, null).observed;
+        },
+      },
+    });
+    await fail(m, 3);
+    await tick();
+    assert.deepEqual(tried, ["https://192.0.2.40:7443"]);
+    m.r.c.advance(SEEK_TRY_MS);
+    await tick();
+    await tick();
+    assert.deepEqual(tried, ["https://192.0.2.40:7443", "https://192.0.2.41:7443"]);
+    const f = readCloudFile(m.r.sb.home);
+    assert.equal(f.kind === "present" ? f.file.origin : null, "https://192.0.2.41:7443");
+  });
+
+  // Fails if a look rolls cloud.json back: a later pin written meanwhile (a hub.moved followed
+  // while the look went on) is never replaced by what the look found from the older one.
+  it("a later pin written meanwhile: not rolled back", async (t) => {
+    const m: ReturnType<typeof movedRig> = movedRig(t, {
+      findHub: {
+        discover: async () => [there("192.0.2.40", m.content.network_id)],
+        observe: async () => {
+          const on = readCloudFile(m.r.sb.home);
+          assert.ok(on.kind === "present");
+          writeCloudFile(m.r.sb.home, {
+            ...on.file,
+            fingerprint: m.content.fingerprint,
+            certificate: m.content.certificate,
+            epoch: 2,
+          });
+          return seen(m.old.der, null).observed;
+        },
+      },
+    });
+    await fail(m, 3);
+    await tick();
+    const f = readCloudFile(m.r.sb.home);
+    assert.ok(f.kind === "present");
+    assert.deepEqual([f.file.epoch, f.file.fingerprint], [2, m.content.fingerprint]);
+    assert.match(m.r.logs.join("\n"), /cloud.json changed meanwhile/);
+  });
+
+  // Fails if an address a hub may not be at (loopback, link-local, multicast) is tried, or a
+  // device reaching its hub on 127.0.0.1 (the hub's own machine) looks for it at all.
+  it("addresses not a hub's: not tried; a device on 127.0.0.1: never looks", async (t) => {
+    let observed = 0;
+    let looked = 0;
+    const m: ReturnType<typeof movedRig> = movedRig(t, {
+      findHub: {
+        discover: async () => {
+          looked++;
+          return ["127.0.0.1", "fe80::1", "224.0.0.251"].map((a) => there(a, m.content.network_id));
+        },
+        observe: async () => {
+          observed++;
+          throw new Error("not to be tried");
+        },
+      },
+    });
+    await fail(m, 3);
+    await tick();
+    assert.deepEqual([looked, observed], [1, 0]);
+    const own: ReturnType<typeof movedRig> = movedRig(t, {
+      findHub: {
+        discover: async () => {
+          looked++;
+          return [];
+        },
+      },
+    });
+    const on = readCloudFile(own.r.sb.home);
+    assert.ok(on.kind === "present");
+    writeCloudFile(own.r.sb.home, { ...on.file, origin: "https://127.0.0.1:7443" });
+    own.r.c.advance(CHECK_MS);
+    const link = own.r.links.at(-1) as FakeLink;
+    for (let i = 0; i < 3; i++) dispatchState(link.p.handlers ?? [], "offline", () => {});
+    await tick();
+    assert.equal(looked, 1, "the hub's own machine: not looked for");
+  });
+
+  // Fails if hubs advertising the pinned certificate are not tried before the others.
+  it("the pinned certificate's first", async (t) => {
+    const tried: string[] = [];
+    const m: ReturnType<typeof movedRig> = movedRig(t, {
+      findHub: {
+        discover: async () => [
+          there("192.0.2.40", m.content.network_id),
+          {
+            ...there("192.0.2.41", m.content.network_id),
+            fingerprint10: certificateFingerprint(m.old.der).slice(0, 10),
+          },
+        ],
+        observe: async (origin) => {
+          tried.push(origin);
+          throw new Error("refused");
+        },
+      },
+    });
+    await fail(m, 3);
+    await tick();
+    await tick();
+    assert.equal(tried[0], "https://192.0.2.41:7443");
   });
 
   // Fails if a hub of another network found is tried at all.

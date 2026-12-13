@@ -803,6 +803,8 @@ test("line.create's page: the device that submitted it joins", async (t) => {
     { kind: "line.create", params: { name: "team", rules: '{"version": 1}' } },
     { user: alice.id, device: laptop.id },
   );
+  // A public deployment says nothing of who confirms (its page is the way): no confirm_by.
+  assert.equal("confirm_by" in fromDevice, false);
   const page = (await get(r.cloud, `/confirm/${fromDevice.proposal_id}`, alice.session)).body;
   assert.match(page, /<dt>Joins it<\/dt>/);
   assert.match(page, /“laptop”/);
@@ -812,4 +814,25 @@ test("line.create's page: the device that submitted it joins", async (t) => {
   );
   const plain = (await get(r.cloud, `/confirm/${fromPage.proposal_id}`, alice.session)).body;
   assert.doesNotMatch(plain, /Joins it/);
+});
+
+// Fails if the joining device's name reaches the page unescaped: markup, or bidi controls that
+// could reorder what the page says (5.10: names shown as they are, invisible characters visible).
+test("line.create's page: a hostile device name in joining is escaped", async (t) => {
+  const r = await rig(t);
+  const alice = await r.user("alice");
+  // A device whose name is hostile: as the hub records it when the proposal is made.
+  const evil = "<script>alert(1)</script>‮box";
+  const laptop = await r.device(alice.id, evil);
+  const made = r.cloud.proposals.create(
+    { kind: "line.create", params: { name: "team", rules: '{"version": 1}' } },
+    { user: alice.id, device: laptop.id },
+  );
+  const page = (await get(r.cloud, `/confirm/${made.proposal_id}`, alice.session)).body;
+  const start = page.indexOf("<dt>Joins it</dt>");
+  assert.ok(start >= 0);
+  const row = page.slice(start, page.indexOf("</dd>", start));
+  assert.doesNotMatch(row, /<script>/);
+  assert.doesNotMatch(row, /‮/);
+  assert.match(row, /&lt;script&gt;/);
 });

@@ -9,7 +9,7 @@
 // a loopback one (newHubPlace) that only the address check given in-process (LOOPBACK_TOO, the
 // default here) takes.
 
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,7 +124,7 @@ export async function computer(
   // gone already.
   const hubs = new Set<number>();
   t.after(async () => {
-    for (const pid of hubs) await stopByPid(pid);
+    for (const pid of hubs) await stopByPid(pid, hubDir(sb.home));
   });
   const sb = new Sandbox(t);
   /** Notes the pid of the hub running in this computer's data directory, if one is. */
@@ -194,7 +194,10 @@ export async function computer(
     hubPids: () => [...hubs],
     async request(op, params = {}) {
       shared ??= await operator();
-      return shared.request(op, params);
+      const r = await shared.request(op, params);
+      // A hub this computer's local process started (hub.accept): its pid noted too.
+      if (op === "hub.accept") await noteHub();
+      return r;
     },
     cloudState: () => local.cloud?.status().state ?? "none",
     connected: (ms = 20_000) => until(() => local.cloud?.status().state === "connected", ms),
@@ -224,9 +227,14 @@ export async function computer(
   return self;
 }
 
-/** Stops the process `pid` (a hub this test started): SIGTERM, then SIGKILL after 5 s. */
-async function stopByPid(pid: number): Promise<void> {
+/**
+ * Stops the process `pid` (a hub this test started): SIGTERM, then SIGKILL after 5 s. While its
+ * data directory is still there, only when the hub running in it is still `pid`: a pid reused by
+ * another process since is not signalled.
+ */
+async function stopByPid(pid: number, dir: string): Promise<void> {
   if (!processAlive(pid)) return;
+  if (existsSync(dir) && (await runningHub(dir)) !== pid) return;
   process.kill(pid, "SIGTERM");
   const end = Date.now() + 5_000;
   while (processAlive(pid) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));

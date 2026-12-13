@@ -20,7 +20,12 @@ import {
   readDeviceKey,
 } from "../device-key.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
-import { type AddressCheck, checkMoved, type MovedContent } from "../hub/lan/moved.ts";
+import {
+  type AddressCheck,
+  checkMoved,
+  type MovedContent,
+  movedAddressProblem,
+} from "../hub/lan/moved.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
@@ -289,6 +294,10 @@ const WAITING = new Set<CloudState>(["replaced", "revoked", "reregister_required
 export const SEEK_AFTER = 3;
 export const SEEK_FIRST_MS = 30_000;
 export const SEEK_MAX_MS = 5 * 60_000;
+/** The most one try (or the discovery) may take, and a whole look. */
+export const SEEK_TRY_MS = 12_000;
+export const SEEK_DEADLINE_MS = 60_000;
+const TIMED_OUT = Symbol("timed out");
 
 export class CloudLink {
   private readonly o: CloudLinkOptions;
@@ -595,19 +604,39 @@ export class CloudLink {
     ) {
       return;
     }
+    // The hub's own machine reaches it on 127.0.0.1: that address is never changed.
+    if (/^https:\/\/(127\.0\.0\.1|\[::1\]):/.test(file.origin)) return;
     const now = this.now();
     if (this.seeking || now < this.nextSeek) return;
     this.seeking = true;
     this.nextSeek = now + this.seekGap;
     this.seekGap = Math.min(this.seekGap * 2, SEEK_MAX_MS);
     try {
-      const found = await (this.o.findHub?.discover ?? (() => discover()))();
-      for (const hub of found) {
+      const found = await this.within(
+        (this.o.findHub?.discover ?? (() => discover()))(),
+        SEEK_TRY_MS,
+      );
+      if (found === TIMED_OUT) return;
+      const deadline = this.now() + SEEK_DEADLINE_MS;
+      const addressCheck = this.o.movedAddress ?? movedAddressProblem;
+      const pinned10 = (file.fingerprint ?? "").slice(0, 10);
+      // Those advertising the pinned certificate first (the cheap case), then the others.
+      const ordered = [...found].sort(
+        (a, b) => Number(b.fingerprint10 === pinned10) - Number(a.fingerprint10 === pinned10),
+      );
+      for (const hub of ordered) {
+        if (this.now() >= deadline) break;
         if (hub.networkId !== file.network_id) continue;
         const host = hub.address.includes(":") ? `[${hub.address}]` : hub.address;
         const origin = `https://${host}:${hub.port}`;
-        if (origin === file.origin) continue;
-        if (await this.tryFound(file, origin)) return;
+        // Only an address a hub may be at (moved.ts: not loopback, multicast, link-local, …).
+        if (origin === file.origin || addressCheck(origin) !== null) continue;
+        // Each bounded: one that holds the connection, or never answers, gives way to the next;
+        // whatever it does after its time is not taken.
+        const live = { on: true };
+        const tried = await this.within(this.tryFound(file, origin, live), SEEK_TRY_MS);
+        live.on = false;
+        if (tried === true) return;
       }
     } catch (err) {
       this.o.log(`cloud: looking for the hub failed: ${String(err)}`);
@@ -616,8 +645,28 @@ export class CloudLink {
     }
   }
 
-  /** One hub found at `origin`, tried as seek() says; whether it was followed. */
-  private async tryFound(file: CloudFile, origin: string): Promise<boolean> {
+  /** `p`, or TIMED_OUT after `ms` (on this link's timers). */
+  private within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+    return new Promise((resolve, reject) => {
+      const timer = this.timers.setTimeout(() => resolve(TIMED_OUT), ms);
+      p.then(
+        (v) => {
+          this.timers.clearTimeout(timer);
+          resolve(v);
+        },
+        (err: unknown) => {
+          this.timers.clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  /**
+   * One hub found at `origin`, tried as seek() says; whether it was followed. Nothing is written
+   * once `live.on` is false (its time ran out).
+   */
+  private async tryFound(file: CloudFile, origin: string, live: { on: boolean }): Promise<boolean> {
     let seen: ObservedHub;
     try {
       seen = await (this.o.findHub?.observe ?? ((o) => observeHub(o)))(origin);
@@ -659,8 +708,20 @@ export class CloudLink {
           epoch: checked.epoch,
         };
       }
-      // cloud.json still the one looked for (nothing followed meanwhile).
-      if (this.current?.file !== file) return false;
+      // cloud.json still the one looked for (nothing followed meanwhile, on this link or on
+      // disk): never back to an older pin or epoch.
+      if (!live.on || this.current?.file !== file || this.followedOn === this.current) return false;
+      const disk = (this.o.readFile ?? readCloudFile)(this.o.home);
+      if (disk.kind !== "present") return false;
+      const same = next.fingerprint === file.fingerprint;
+      if (
+        same
+          ? disk.file.epoch !== file.epoch || disk.file.fingerprint !== file.fingerprint
+          : (disk.file.epoch ?? 0) >= (next.epoch ?? 0)
+      ) {
+        this.o.log(`cloud: the hub at ${origin} not followed: cloud.json changed meanwhile`);
+        return false;
+      }
       writeCloudFile(this.o.home, next);
       this.o.log(
         `cloud: the hub found at ${origin}${next.fingerprint === file.fingerprint ? "" : ` (epoch ${next.epoch})`}: following`,

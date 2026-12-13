@@ -4,17 +4,21 @@
 // and the real UDP sockets on 127.0.0.1 (no test sends to the LAN: 5.11).
 
 import assert from "node:assert/strict";
+import { createSocket } from "node:dgram";
 import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, isIP } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { listenProblem } from "../../src/hub/lan/addresses.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
 import {
   type Advertised,
   Advertiser,
+  advertisable,
   DISCOVER_MS,
   discover,
+  foundForTest,
   instanceName,
   type MdnsEndpoint,
   type MdnsTransport,
@@ -22,6 +26,7 @@ import {
   udpTransportWith,
 } from "../../src/hub/lan/mdns/service.ts";
 import {
+  type DnsRecord,
   decode,
   encode,
   MAX_PACKET,
@@ -38,6 +43,8 @@ const HUB: Advertised = {
   fingerprint: FP,
   port: 7443,
   addresses: ["192.168.1.20", "fd00::5"],
+  network: "192.168.1.0/24",
+  interface: "en0",
 };
 
 /** A PRNG with a fixed seed (mulberry32): the same packets every run. */
@@ -53,27 +60,28 @@ function prng(seed: number) {
 }
 
 /** A network made here: every endpoint's multicast reaches every responder; unicast its peer. */
-function network() {
+function network(askerAddress = "192.168.1.30") {
   const responders = new Map<number, (p: Buffer, from: Peer) => void>();
   const askers = new Map<number, (p: Buffer, from: Peer) => void>();
   const sent: { packet: Buffer; to: string }[] = [];
   let ports = 40000;
   const transport: MdnsTransport = async ({ responder }, onPacket) => {
     const port = responder ? 5353 : ++ports;
-    const self: Peer = { address: "192.168.1.30", port };
+    const self: Peer = { address: responder ? "192.168.1.20" : askerAddress, port };
     (responder ? responders : askers).set(port, onPacket);
     const endpoint: MdnsEndpoint = {
       multicast: (packet) => {
         sent.push({ packet, to: "multicast" });
-        for (const [p, f] of [...responders, ...askers])
+        for (const [p, f] of [...responders, ...askers]) {
           if (p !== port) setImmediate(() => f(packet, self));
+        }
       },
       unicast: (packet, to) => {
         sent.push({ packet, to: `${to.address}:${to.port}` });
         const f = askers.get(to.port) ?? responders.get(to.port);
         if (f !== undefined) setImmediate(() => f(packet, self));
       },
-      close: () => {
+      close: async () => {
         (responder ? responders : askers).delete(port);
       },
     };
@@ -212,10 +220,10 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     const ad = new Advertiser({ transport: n.transport, log: () => {} });
     await ad.start(HUB);
     const hubs = await discover({ transport: n.transport, timeoutMs: 50 });
-    ad.stop();
+    await ad.stop();
     assert.deepEqual(hubs.map((h) => [h.address, h.port, h.networkId, h.fingerprint10]).sort(), [
       ["192.168.1.20", 7443, NET, FP.slice(0, 10)],
-      ["fd00:0:0:0:0:0:0:5", 7443, NET, FP.slice(0, 10)],
+      ["fd00::5", 7443, NET, FP.slice(0, 10)],
     ]);
     assert.equal(instanceName(NET, FP), `${NET.slice(0, 10)}-${FP.slice(0, 10)}`);
   });
@@ -249,8 +257,8 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     asker.multicast(q);
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(n.sent.length, quiet + 1, "only the question itself");
-    asker.close();
-    ad.stop();
+    await asker.close();
+    await ad.stop();
   });
 
   // Fails if stopping does not say goodbye (TTL 0), or a change does not say goodbye to the old
@@ -260,7 +268,7 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
     const ad = new Advertiser({ transport: n.transport, log: () => {} });
     await ad.start(HUB);
     ad.update({ ...HUB, addresses: ["192.168.1.21"] });
-    ad.stop();
+    await ad.stop();
     const announced = n.sent
       .filter((s) => s.to === "multicast")
       .map((s) => decode(s.packet) as Message);
@@ -317,7 +325,7 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
       }
     });
     const hubs = await discover({ transport: n.transport, timeoutMs: 50 });
-    liar.close();
+    await liar.close();
     assert.ok(hubs.length <= 32, String(hubs.length));
     assert.ok(hubs.length > 0);
     assert.ok(hubs.every((h) => h.networkId === NET && h.fingerprint10 === FP.slice(0, 10)));
@@ -340,9 +348,9 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
       bind4: "127.0.0.1",
     });
     const ad = new Advertiser({ transport, log: () => {} });
-    await ad.start({ ...HUB, addresses: ["192.168.1.20"] });
+    await ad.start({ ...HUB, addresses: ["192.168.1.20"], network: "127.0.0.0/8" });
     const hubs = await discover({ transport, timeoutMs: 300 });
-    ad.stop();
+    await ad.stop();
     assert.deepEqual(
       hubs.map((h) => [h.address, h.port]),
       [["192.168.1.20", 7443]],
@@ -399,5 +407,229 @@ describe("the hub advertises with a LAN address only (5.11)", () => {
     const quiet = network();
     await hubOn(t, "::1", quiet.transport);
     assert.equal(quiet.sent.length, 0, "loopback: not advertised");
+  });
+});
+
+describe("who a hub answers, and how often (5.11, RFC 6762 11)", () => {
+  const question = (id = 9) =>
+    encode({
+      id,
+      response: false,
+      questions: [{ name: SERVICE, type: TYPE.PTR, unicast: true }],
+      answers: [],
+      additional: [],
+    });
+  /** What an endpoint at `address` (a port of its own) gets back for `packets`. */
+  async function asked(address: string, packets: Buffer[]) {
+    const n = network(address);
+    const ad = new Advertiser({ transport: n.transport, log: () => {} });
+    await ad.start(HUB);
+    const got: Message[] = [];
+    const asker = await n.transport({ responder: false }, (p) => {
+      const m = decode(p);
+      if (m !== null) got.push(m);
+    });
+    const before = n.sent.length;
+    for (const p of packets) asker.multicast(p);
+    await new Promise((r) => setTimeout(r, 30));
+    await asker.close();
+    await ad.stop();
+    return { got, after: n.sent.slice(before) };
+  }
+
+  // Fails if a hub answers an asker that is not on its network nor link-local (a VPN's, a
+  // public interface's: it would tell them its network and address), or not one on its network.
+  it("its network and link-local only", async () => {
+    assert.equal((await asked("10.8.0.2", [question()])).got.length, 0, "a VPN's address");
+    assert.equal((await asked("203.0.113.9", [question()])).got.length, 0, "a public one");
+    assert.equal((await asked("192.168.1.77", [question()])).got.length, 1, "its network");
+    assert.equal((await asked("fe80::1%en0", [question()])).got.length, 1, "link-local");
+  });
+
+  // Fails if one asker is answered more than once a second (reflection), or a response is
+  // answered at all (two hubs would set each other off).
+  it("once a second per asker; a response never answered", async () => {
+    assert.equal(
+      (await asked("192.168.1.77", [question(1), question(2), question(3)])).got.length,
+      1,
+    );
+    const response = encode({
+      id: 0,
+      response: true,
+      questions: [{ name: SERVICE, type: TYPE.PTR, unicast: false }],
+      answers: [],
+      additional: [],
+    });
+    const r = await asked("192.168.1.77", [response]);
+    assert.equal(r.got.length, 0);
+    // Nothing sent but the asker's own packet (and the hub's goodbye when it stopped).
+    assert.equal(
+      r.after.filter((s) => decode(s.packet)?.additional.some((x) => x.ttl > 0)).length,
+      0,
+    );
+  });
+
+  // Fails if the question in an answer is the asker's own (written back as it came, it can be
+  // anything) rather than the hub's.
+  it("the answer's question is the hub's own", async () => {
+    const theirs = encode({
+      id: 4,
+      response: false,
+      questions: [
+        { name: SERVICE, type: TYPE.PTR, unicast: true },
+        { name: "evil.example", type: TYPE.A, unicast: true },
+      ],
+      answers: [],
+      additional: [],
+    });
+    const { got } = await asked("192.168.1.77", [theirs]);
+    assert.deepEqual(
+      got[0]?.questions.map((q) => q.name),
+      [SERVICE],
+    );
+  });
+
+  // Fails if a hub on loopback, in any spelling, would advertise; or such a spelling may be
+  // listened on.
+  it("loopback in any spelling: never advertised; one spelling of IPv6 only", () => {
+    for (const a of ["::1", "127.0.0.5", "::ffff:127.0.0.1"])
+      assert.equal(advertisable(a), false, a);
+    assert.equal(advertisable("192.168.1.20"), true);
+    assert.equal(advertisable(null), false);
+    assert.match(String(listenProblem("0:0:0:0:0:0:0:1")), /normal form/);
+    assert.match(String(listenProblem("::0001")), /normal form/);
+    assert.equal(listenProblem("fd00::5"), null);
+  });
+});
+
+describe("what discovery takes (5.11)", () => {
+  // Fails if discovery takes an answer not to its question (another id, not from the mDNS
+  // port), or an address no hub may be at (loopback, link-local without a zone, multicast).
+  it("its question's answers only; a hub's addresses only", async () => {
+    const n = network();
+    const answer = (id: number, address: string) =>
+      encode({
+        id,
+        response: true,
+        questions: [],
+        answers: [
+          {
+            name: SERVICE,
+            type: TYPE.PTR,
+            target: `${instanceName(NET, FP)}.${SERVICE}`,
+            ttl: 10,
+            flush: false,
+          },
+        ],
+        additional: [
+          {
+            name: `${instanceName(NET, FP)}.${SERVICE}`,
+            type: TYPE.SRV,
+            priority: 0,
+            weight: 0,
+            port: 7443,
+            target: "h.local",
+            ttl: 10,
+            flush: true,
+          },
+          {
+            name: `${instanceName(NET, FP)}.${SERVICE}`,
+            type: TYPE.TXT,
+            strings: [`n=${NET}`, `f=${FP.slice(0, 10)}`],
+            ttl: 10,
+            flush: true,
+          },
+          isIP(address) === 6
+            ? { name: "h.local", type: TYPE.AAAA, address, ttl: 10, flush: true }
+            : { name: "h.local", type: TYPE.A, address, ttl: 10, flush: true },
+        ],
+      });
+    let theirId = 0;
+    // On a port of its own (not the mDNS port): only answers carrying the question's id count.
+    const liar = await n.transport({ responder: false }, (p, from) => {
+      const q = decode(p);
+      if (q === null || q.response) return;
+      theirId = q.id;
+      // Answered from port 40999 (not the mDNS port) with another id: not taken.
+      liar.unicast(answer(theirId + 1, "192.0.2.10"), from);
+      for (const a of ["127.0.0.1", "fe80:0:0:0:0:0:0:1", "224.0.0.251"])
+        liar.unicast(answer(theirId, a), from);
+      liar.unicast(answer(theirId, "192.0.2.11"), from);
+    });
+    const hubs = await discover({ transport: n.transport, timeoutMs: 30 });
+    await liar.close();
+    assert.deepEqual(
+      hubs.map((h) => h.address),
+      ["192.0.2.11"],
+    );
+  });
+
+  // Fails if a flood of TXT and SRV records for one instance is gone through as a product
+  // (hundreds by hundreds): it is cut to a few of each.
+  it("a flood for one instance: bounded work", () => {
+    const full = `${instanceName(NET, FP)}.${SERVICE}`;
+    // Each one valid (the instance's own TXT, one port, one address): without a bound, every TXT
+    // by every SRV would be gone through, each address checked.
+    const records = [
+      { name: SERVICE, type: TYPE.PTR, target: full, ttl: 10, flush: false },
+      ...Array.from({ length: 400 }, () => ({
+        name: full,
+        type: TYPE.TXT,
+        strings: [`n=${NET}`, `f=${FP.slice(0, 10)}`],
+        ttl: 10,
+        flush: true,
+      })),
+      ...Array.from({ length: 400 }, () => ({
+        name: full,
+        type: TYPE.SRV,
+        priority: 0,
+        weight: 0,
+        port: 7443,
+        target: "h.local",
+        ttl: 10,
+        flush: true,
+      })),
+      { name: "h.local", type: TYPE.A, address: "192.0.2.5", ttl: 10, flush: true },
+    ] as DnsRecord[];
+    const started = Date.now();
+    foundForTest(records);
+    assert.ok(Date.now() - started < 100, String(Date.now() - started));
+  });
+});
+
+describe("a goodbye on real sockets (5.11)", () => {
+  // Fails if a hub's goodbye (TTL 0) is not actually sent before its sockets close (a send
+  // waits for the system, and a socket closed at once drops it): on 127.0.0.1, never the LAN.
+  it("stop: the goodbye reaches the network", async (t) => {
+    const listener = createSocket("udp4");
+    const got: Message[] = [];
+    listener.on("message", (p) => {
+      const m = decode(p);
+      if (m !== null) got.push(m);
+    });
+    await new Promise<void>((r) => listener.bind(0, "127.0.0.1", () => r()));
+    t.after(() => listener.close());
+    const sendPort = (listener.address() as { port: number }).port;
+    const probe = createServer();
+    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise((r) => probe.close(r));
+    const transport = udpTransportWith({
+      port,
+      v4: "127.0.0.1",
+      v6: null,
+      join: false,
+      bind4: "127.0.0.1",
+      sendPort,
+    });
+    const ad = new Advertiser({ transport, log: () => {} });
+    await ad.start({ ...HUB, addresses: ["192.168.1.20"] });
+    await ad.stop();
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(got.length >= 2, String(got.length));
+    assert.ok(
+      (got.at(-1) as Message).additional.every((r) => r.ttl === 0),
+      "the last: goodbye",
+    );
   });
 });

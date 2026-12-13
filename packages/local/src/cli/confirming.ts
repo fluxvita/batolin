@@ -8,6 +8,7 @@
 import { createHash, type KeyObject } from "node:crypto";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
+import { confirmByOf } from "../cloud/confirm-by.ts";
 import {
   ConfirmKeyError,
   type ConfirmKind,
@@ -18,9 +19,10 @@ import {
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { CommandContext } from "./command.ts";
-import { confirmSummary } from "./confirm-page.ts";
+import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { askPassphrase } from "./passphrase.ts";
-import { visible } from "./picker.ts";
+import { type Terminal, typeLine, visible } from "./picker.ts";
+import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
@@ -169,4 +171,136 @@ export async function decide(
       throw e;
     }
   }
+}
+
+/** What the person chooses for a proposal they may confirm here: confirm, reject, or leave it. */
+export type Choice = "confirm" | "reject" | "leave";
+
+/**
+ * 4.13 "局域网上交了就当场确认": after a command has submitted a proposal through cloud.propose,
+ * confirm it right here when it went to a LAN hub and this device's account is the one that may
+ * confirm it now (proposal.list says may_confirm for it: one listed only to be rejected, a
+ * staged hand-over's to its administrator, is not confirmed here): the content fetched and checked
+ * to be this proposal's and of `kind`, its page shown, then the person's choice (in a terminal) or
+ * a confirmation (out of one, with a passphrase file), signed with this device's confirm key.
+ * Otherwise only said: on a public deployment the page is the way (said already); another account
+ * confirms (who, and how); out of a terminal with no passphrase file, `batolin confirm <id>`. What
+ * was done.
+ */
+export async function confirmHere(
+  ctx: CommandContext,
+  o: {
+    /** The command, for its refusals ("batolin rules push"). */
+    command: string;
+    submitted: Submitted;
+    kind: string;
+    passphraseFile: string | undefined;
+    /** Asks the person (in a terminal); tests give their own. Null: not in a terminal. */
+    ask: ((question: string) => Promise<Choice>) | null;
+  },
+): Promise<
+  "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
+> {
+  if (o.submitted.confirm_url !== null) return "public";
+  const id = o.submitted.proposal_id;
+  const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
+  if (o.ask === null && o.passphraseFile === undefined) {
+    ctx.stderr.write(
+      `Not in a terminal and no --passphrase-file: submitted, not confirmed. Confirm it with: ${hint}\n`,
+    );
+    return "left";
+  }
+  const d = await lanDevice(ctx, o.command);
+  const listed = (await d.control("proposal.list")) as unknown as {
+    proposal_id?: unknown;
+    may_confirm?: unknown;
+  }[];
+  if (
+    !Array.isArray(listed) ||
+    !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
+  ) {
+    ctx.stderr.write(`${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint}\n`);
+    return "not_ours";
+  }
+  // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
+  const content = await pendingContent(d.control, id, "confirm", o.kind);
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  let choice: Choice = "confirm";
+  if (o.ask !== null) {
+    try {
+      choice = await o.ask(
+        "Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending",
+      );
+    } catch {
+      // Interrupted while asked: left as it is.
+      choice = "leave";
+    }
+  }
+  if (choice === "leave") {
+    ctx.stderr.write(`Left pending: confirm it later with: ${hint}\n`);
+    return "leave";
+  }
+  let decided: Record<string, unknown> | null;
+  try {
+    decided = await decide(ctx, d, {
+      id,
+      content,
+      kind: choice,
+      passphraseFile: o.passphraseFile,
+    });
+  } catch (err) {
+    // Sent, its answer lost with the connection: performing it can end this very connection (a
+    // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
+    // (device reset-key's confirmedWhenOffline, say).
+    if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
+      ctx.stderr.write("Sent; its answer was lost with the connection: waiting for the result\n");
+      return "sent";
+    }
+    throw err;
+  }
+  if (decided === null) {
+    ctx.stderr.write(`Nothing sent: confirm it later with: ${hint}\n`);
+    return "left";
+  }
+  const state = String(decided["state"]);
+  // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
+  // 5.11 confirm_by); pending after any other is not taken for done.
+  if (state === "pending" && content["kind"] === "hub.handover") {
+    const next = confirmByOf(decided["confirm_by"]);
+    ctx.stderr.write(`Confirmed here. ${whoConfirms(next)}: batolin hub accept\n`);
+    return "pending";
+  }
+  return state === "confirmed" || state === "rejected" ? state : "failed";
+}
+
+/** Who still confirms a proposal this account may not confirm now (5.11 confirm_by). */
+export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
+  if (by === null) return "To be confirmed by the account that confirms it now, which runs";
+  const where =
+    by.device_name === null
+      ? "on one of its devices"
+      : `on the device ${JSON.stringify(visible(by.device_name))}`;
+  return `To be confirmed by ${by.account} ${where}, who runs`;
+}
+
+/** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */
+export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
+  const term: Terminal = {
+    input: ctx.stdin as Terminal["input"],
+    output: ctx.stdout,
+    signal: ctx.signal,
+  };
+  const answer = await typeLine(term, `${question} [y/r/N] `);
+  if (typeof answer !== "string") return "leave";
+  if (/^y(es)?$/i.test(answer)) return "confirm";
+  if (/^r(eject)?$/i.test(answer)) return "reject";
+  return "leave";
+}
+
+/** Whether standard input and output are both a terminal. */
+export function inTerminal(ctx: CommandContext): boolean {
+  return (
+    (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
+    (ctx.stdout as { isTTY?: boolean }).isTTY === true
+  );
 }

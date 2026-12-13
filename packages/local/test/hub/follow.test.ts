@@ -108,7 +108,7 @@ describe("a hub following its address", () => {
           if (m !== null) sent.push(m);
         },
         unicast: () => {},
-        close: () => {},
+        close: async () => {},
       }) as MdnsEndpoint;
     return { sent, transport };
   }

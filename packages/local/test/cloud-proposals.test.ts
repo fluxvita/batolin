@@ -553,3 +553,40 @@ describe("cloud.control (4.14, 5.11)", () => {
     assert.deepEqual(await answer("proposal.reject"), { state: "rejected" });
   });
 });
+
+describe("cloud.propose on a LAN hub: confirm_by (5.11)", () => {
+  // Fails if the hub's confirm_by is not passed on, or one that is not an account name and a
+  // device name a terminal shows as they are (or null) is passed on instead of null.
+  it("passed on when it is one; null otherwise", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    const params = { device: r.key.thumbprint };
+    const good = [
+      { account: "lan:maria", device_name: null },
+      { account: "lan:maria", device_name: "other" },
+    ];
+    for (const by of good) {
+      r.replies.push({ proposal_id: ID, confirm_url: null, confirm_by: by });
+      const got = await r.call("cloud.propose", { kind: "device.revoke", params });
+      assert.deepEqual(got, { proposal_id: ID, confirm_url: null, confirm_by: by });
+    }
+    for (const by of [
+      undefined,
+      "lan:maria",
+      { account: "maria", device_name: null },
+      { account: "lan:Maria", device_name: null },
+      { account: "lan:maria", device_name: "box\u001b[31m" },
+      { account: "lan:maria", device_name: "box‮" },
+      { account: "lan:maria", device_name: "" },
+      { account: "lan:maria", device_name: "d".repeat(65) },
+      { account: "lan:maria" },
+    ]) {
+      r.replies.push({ proposal_id: ID, confirm_url: null, confirm_by: by });
+      const got = await r.call("cloud.propose", { kind: "device.revoke", params });
+      assert.deepEqual(
+        got,
+        { proposal_id: ID, confirm_url: null, confirm_by: null },
+        JSON.stringify(by),
+      );
+    }
+  });
+});
