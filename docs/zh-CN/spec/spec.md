@@ -2107,6 +2107,7 @@ sequenceDiagram
   - 已经核对过 `hub.moved` 的（网络已经交给这台机器），拒绝，提示用 `batolin hub accept` 做完。
 
   `batolin hub status` 和 `hub accept` 因为有接手在途而拒绝时，按它所处的阶段说下一步：再执行 `hub accept` 会怎样，能不能放弃、怎么放弃。
+- 接手所处的阶段：目标设备每走一步都记下来（`hub/` 里），是固定的这几个，`hub status`、4.14 `hub.accept` 的 `under_way` 和 `abandoned` 里给的都是它，命令行据此说下一步：`initialized`（新中枢的数据目录建好了，状态还没收完）、`transferred`（状态收完、`digest` 核对过，`commit` 还没发）、`committing`（`commit` 发了，还没收到回复）、`committed`（`hub.moved` 核对过，最后一步（新纪元写进新中枢的文件、管理员转移、起新中枢）还没做完）、`started`（新中枢起来了，接手完成；`hub status` 不再显示它）。
 
 **和公网部署的关系**
 
