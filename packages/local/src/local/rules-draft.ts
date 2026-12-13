@@ -13,10 +13,10 @@ import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { canonicalJson } from "../cloud/canonical.ts";
 import { ConnectionLost } from "../cloud/connection.ts";
 import { PullRefused } from "../cloud/sync.ts";
 import { checkOwnDir, openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
+import { canonicalize } from "../hub/proposals/jcs.ts";
 import {
   joined,
   linked,
@@ -204,8 +204,16 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
           }
           throw err;
         }
-        // Once a pull brings these rules (confirmed), the base moves on with them.
-        o.lines.setDraft(line, { pushed: canonicalJson(JSON.parse(text)) });
+        // Once a pull brings these rules (confirmed), the base moves on with them. Rules with no
+        // JCS form (a lone surrogate in a string) are not recorded: the base then stays, and a
+        // later change is pulled first.
+        let pushed: string | null = null;
+        try {
+          pushed = canonicalize(JSON.parse(text));
+        } catch {
+          pushed = null;
+        }
+        o.lines.setDraft(line, { pushed });
         return submitted;
       },
     ],
