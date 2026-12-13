@@ -1,5 +1,82 @@
 # @fluxvita/batolin
 
+## 0.2.0-rc.0
+
+### Minor Changes
+
+- b1747b4: Several computers of one local network work together through a LAN hub that one of them runs.
+  
+  - **The hub.** `batolin hub start` sets the hub up the first time: its certificate, network and the administrator's account (`--admin`), and this computer's confirm key (its passphrase typed twice, or `--passphrase-file`). It listens on this computer's private Ethernet or wireless address, port 7443 (`--listen <address>[:<port>]` names one), and always on 127.0.0.1, through which this computer's own device reaches it. If this user's sessions are attached to a Claude account, it states that they could change the hub's data and asks first (`--same-user` off a terminal). `batolin hub stop` and `batolin hub status` stop and show it (`hub status` counts the joins waiting for approval). Once started, the hub starts again along with batolin's local process (after the computer restarts, the first command or hook starts both), until `hub stop`. While it runs, the hub asks the computer not to sleep when idle (`--allow-idle-sleep` lets it).
+  - **Joining.** `batolin device join --lan [<address>[:<port>]]` joins another computer. Without an address, it finds the hubs on the network by mDNS and lists them. It prepares the device's confirm key, then shows a user code and a check code. On a device of yours already joined, `batolin device approve <user code>` shows the same check code and asks whether the device is at hand. Approved, the joining device asks whether the account is yours (`--account lan:<name>` off a terminal), then pins the hub's certificate. `batolin device approve --list` and `--reject <index>` show and clear the joins waiting. Joining and approving run in your own terminal only.
+  - **Addresses.** The hub follows its computer's address on the same interface and network, and its devices find it again at a new address (the same certificate) by mDNS. If its address is gone, it listens on 127.0.0.1 only until `batolin hub start --listen <address>`, run while it is stopped, gives it another; the port and the certificate stay.
+
+### Patch Changes
+
+- 2774833: `batolin device join` runs only in your own terminal: from a session it answers `not_allowed` (it used to register the device).
+- ee7ebb5: A lost or stolen device is revoked from another of yours: `batolin device list` finds it, `batolin device revoke <name>` revokes it.
+  
+  `batolin device list` lists the devices of this device's account: name, check code, which one is this device, when each last connected, and which are revoked. `batolin device revoke <name>` (or `--id <device id>`) revokes one of them, confirmed on the spot on a LAN hub; this device itself is `batolin device reset-key`'s. `device.revoke` takes `device` or `device_name` (a name among this account's devices), and its confirmation pages say what a revocation does. On a LAN hub, the administrator's last device not revoked cannot be revoked (`device reset-key` included). The local protocol has `cloud.devices`, the control channel `device.list` (both deployments).
+  
+  The confirmation page of a device asking to join (`batolin device approve`, `batolin confirm`) says a new device that calls itself by its name asks to join the account, to compare the check code, rather than showing it as the device the proposal came from.
+- 8276979: `batolin doctor` checks a LAN hub.
+  
+  On a device of a LAN hub:
+  - the hub not online is a warning, with when the device last connected to that hub (kept across restarts; not carried over to a hub joined later) and where; after 7 days or more it adds how to join again if the hub was handed over meanwhile;
+  - the administrator's confirm key reset on the hub's machine (a `user.reset` notice, for 7 days) is a warning;
+  - two hubs advertising its network over mDNS is a warning (looked for in parallel with the other checks); mDNS that cannot be used is an info.
+  
+  On the hub's machine:
+  - the hub enabled but not running is an error;
+  - the same operating system user with a host account attached is a warning;
+  - idle sleep not held off is an info, with the reason;
+  - its LAN address lost is an error, pointing at `batolin hub start --listen`.
+  
+  A device revoked, or offline longer than its deployment allows, is told to join a LAN hub again with `batolin device join --lan <host>[:<port>]`.
+  
+  Run from a session, doctor does not check the hub's machine (it says so, as an info): the hub commands are operators' only.
+  
+  `local.status`'s `cloud` gives `mode`, `last_connected_at` and `user_reset_at`.
+- 6f30c9d: `batolin guide` tells the agent in a session that on a LAN hub, starting the hub, joining a device, approving one and confirming a proposal are the user's to do in their own terminal, and that batolin refuses them from a session; it points to the getting-started guide's section on several computers.
+- b1747b4: The LAN hub can be handed over to another computer, and the devices follow it.
+  
+  - `batolin hub handover <device name>` (or `--id <device id>`), run by the administrator, submits the hand-over and confirms it there. Until the target confirms it, the administrator can withdraw it (`batolin confirm --reject`). If the target is another account's device, the administrator's identity goes to that account.
+  - `batolin hub accept` on the target confirms it with that device's confirm key, takes the hub's state over and starts the new hub. It asks about the same user as `hub start`, and checks the new address and port before anything is confirmed (7443 unless `--listen` says).
+  - If it stops half-way, `batolin hub status` says where it stands and what to do next, and `hub accept` again goes on with it. `batolin hub accept --abandon` gives it up when that is safe: before the commit; once the old hub says the hand-over failed (read without sending the commit again); or, if the old hub cannot be reached, once you confirm it is gone (`--old-hub-gone` off a terminal), after the consequence is stated.
+  - The old hub tells each device where the new one is, and the devices follow it: its signature is checked against the pinned certificate. A device that was away follows it once back, for 7 days.
+  - After that, `batolin device rejoin <device name>` on a connected device marks it for 24 hours, and `batolin device join --lan <address> --rejoin` on it joins again with its own keys and a check code you compare. Its name, lines and confirm key stay as they were.
+- 19fbb09: A proposal's `initiator.user` is the initiator's stable identifier (`lan:<name>` on a LAN hub, `<provider>:<account>` on a public deployment), not the hub's own id for the user.
+- 309a7e8: On a LAN hub, what changes the network is confirmed on your own devices, with a key only you can unlock.
+  
+  - **The confirm key.** Each device has one, made when it joins (or when the hub starts) and kept in `<data directory>/confirm-key.json`, encrypted under a passphrase of at least 12 characters. The passphrase is typed in a terminal without echo, or read from a file only its owner may read (`--passphrase-file`), never from an argument, an environment variable or standard input. `batolin device passphrase` changes it. The local process never reads the key.
+  - **Confirming.** `batolin confirm [<proposal id>]` shows a proposal (its kind, who proposed it, by their `lan:<name>`, and its key points; a rules change lists first what may give more than before), asks the passphrase and confirms it; `--reject` rejects it. Without an id it lists what waits for your account.
+  - **On the spot.** The commands that submit a proposal (`line share`, `device lines add` and `remove`, `rules push`, `device reset-key`, `hub handover`, `device rejoin`) confirm it right there when your account confirms it. In a terminal, they show the proposal, let you confirm, reject or leave it pending, then ask the passphrase; with `--passphrase-file`, they confirm it. Off a terminal without one, they submit it and say how to confirm it (`batolin confirm <id>`).
+- b1747b4: The LAN hub's administrator, having forgotten every passphrase, resets their confirm key on the hub's computer.
+  
+  `batolin device confirm-key reset --local` gives this computer's device a new confirm key under a new passphrase (it asks first; `--yes` off a terminal) and writes a reset file. `batolin hub user reset <name> --local --key <file>`, run by the owner of the hub's data directory while the hub runs, registers it. The hub checks that the name is the administrator's and the device theirs, connected from this computer. The administrator's other devices are told, and `batolin doctor` shows it there for 7 days. A LAN hub also tells an account's devices whenever one of their confirm keys is registered or revoked, with the device it was confirmed on; the next command run on each of them prints it.
+- b1747b4: Groundwork: the hub's core (control plane, relay, devices' tokens and connections, proposals) is in this package, under `hub/`, shared by the LAN hub and the public deployment, whose web side stays in the unpublished cloud package (decision 0028).
+  
+  - **The LAN hub's process** listens with TLS and its own certificate, and takes device connections over `wss`. Its migration chain adds the LAN's accounts (`lan:<name>`) and each device's confirm key in force.
+  - **Joining** uses a committed check code (`/lan/join/commit`, `/lan/join/reveal`, `join.claim`).
+  - **Proposals** are confirmed by a confirm key's signature, over a preimage the command line and the hub build with one shared module. Devices sign them for the network (`aud` `lan:<network_id>`).
+  - **A hand-over** freezes the hub, streams its state with a digest, and commits by signing `hub.moved`; ten minutes without a commit, it unfreezes.
+  - **`network_id`** is taken in its one spelling only.
+  - **New local request `cloud.control {operation, params}`** (operators only): it forwards a LAN hub's `join.*` and `proposal.*` operations.
+  - **A hub process proves it holds its data directory** by challenge and response; an address an earlier version recorded (a token) is still read until 0.3.0.
+- b1747b4: Lines are shared from the command line, and sessions on a shared line reach each other across computers.
+  
+  - `batolin line share <line>` puts a line of this computer's own on the LAN hub or cloud it joined, its rules file as the first rules (checked first: valid, at most 256 KiB, a `star` hub bound in `devices`), and this device takes part in it. It returns once the rules are here, so a change can be pushed right after.
+  - `batolin device lines` lists the shared lines this device takes part in, and `device lines add <line>` and `remove <line>` change them. A change made after another one was proposed fails (`lines_changed`) rather than undoing it; run it again then.
+  - A session named `<line>:<seat>` on a shared line is registered with the hub first, then claimed: offline, or refused (the name taken by another device, or not allowed by the rules), it is not claimed. It is asked again after 30 seconds, or at once when the line's names or rules change.
+- 66542a0: On a LAN hub, what batolin says names the hub, not the cloud. This covers command output (`line share`, `device lines`, `rules`, `device connect`, `device reset-key`, `uninstall`, `doctor`, `local status`), errors from the local process, and the account notices: those no longer mention the cloud's pages, passkeys or the device code flow, and, if it was not you, point at `batolin device list` and `batolin device revoke`. A device leaving a LAN hub with `device reset-key` is told to join again with `--lan`. A public deployment's text is unchanged.
+- 2097a9b: A device that forgot its passphrase can join a LAN hub again: revoke it from another device (`batolin device revoke`), then on it run `batolin device reset-key` and `batolin device join --lan`. `device reset-key` now retires this device's confirm key with the old device (renamed to `confirm-key.replaced-<time>.json`, kept): revoking a device voids its confirm key on the hub, and a public key is registered only once. `device join --lan` then makes a new one under a new passphrase, and its refusal of a confirm key it cannot unlock says this way.
+- 7b35d24: `batolin uninstall` on a LAN hub's computer no longer ends the network without a word. It says the computer is the hub and that every other device loses it, recommends `batolin hub handover` first, and stops the hub's process with the local process (its enabled mark kept). `--purge` then keeps the whole data directory, the hub's data with it, and says why; `--purge --purge-hub` deletes it too. `--json` gives `hub: {stopped, kept}`.
+  
+  `batolin device join <address>` without `--lan`, reaching a LAN hub, says the certificate is not trusted and to add `--lan` if it is a LAN hub (it never takes the LAN flow by itself).
+- Updated dependencies [b1747b4]
+- Updated dependencies [b1747b4]
+- Updated dependencies [b1747b4]
+  - @fluxvita/batolin-protocol@0.2.0-rc.0
+
 ## 0.1.0
 
 ### Minor Changes
