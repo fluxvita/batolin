@@ -4,9 +4,10 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
-import { cloudLines, linesBecome, proposeAndWait, timeoutOf } from "../cloud-lines.ts";
+import { cloudLines, linesBecome, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
+import { operator } from "./account.ts";
 
 export const deviceLines: Command = {
   name: "device lines",
@@ -14,7 +15,8 @@ export const deviceLines: Command = {
   usage: "batolin device lines",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments (add or remove a line)");
-    const client = await ctx.connect();
+    // Operators only: refused in a session from its environment first (4.13).
+    const client = await operator(ctx, "batolin device lines");
     const { lines } = await cloudLines(ctx, client);
     ctx.emit({ lines }, () =>
       lines.length === 0 ? "this device takes part in no line on the cloud" : lines.join("\n"),
@@ -38,7 +40,7 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
       const line = positionals[0] as string;
       if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
       timeoutOf(values);
-      const client = await ctx.connect();
+      const client = await operator(ctx, `batolin device lines ${change}`);
       const { device, lines } = await cloudLines(ctx, client);
       const has = lines.includes(line);
       if (change === "add" ? has : !has) {
@@ -69,12 +71,12 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
         },
         deps,
       );
-      const seen = await linesBecome(
-        ctx,
-        client,
-        (now) => now.includes(line) === (change === "add"),
-        deps,
-      );
+      // Added: once its rules are pulled here (what is in effect on it then is the cloud's);
+      // removed: once it is gone from this device's lines.
+      const seen =
+        change === "add"
+          ? await pulledHere(ctx, client, line, deps)
+          : await linesBecome(ctx, client, (now) => !now.includes(line), deps);
       ctx.emit({ state: "confirmed", proposal_id: id, lines: wanted, seen }, () =>
         change === "add"
           ? `this device takes part in ${line} (confirmed)`

@@ -58,6 +58,32 @@ export async function linesBecome(
   return false;
 }
 
+/**
+ * Waits until this device takes part in `line` (local.status's cloud.lines) and its rules are
+ * pulled here (line.list's rules state no longer pending, 5.0): whether that came to pass.
+ */
+export async function pulledHere(
+  ctx: CommandContext,
+  client: Client,
+  line: string,
+  deps: WaitDeps,
+): Promise<boolean> {
+  const sleep =
+    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let i = 0; i < SEEN_TRIES; i++) {
+    if ((await cloudLines(ctx, client)).lines.includes(line)) {
+      const listed = (await client.request("line.list", {}, { signal: ctx.signal })) as {
+        line?: unknown;
+        rules?: { state?: unknown };
+      }[];
+      const entry = Array.isArray(listed) ? listed.find((l) => l?.line === line) : undefined;
+      if (entry !== undefined && entry.rules?.state !== "pending") return true;
+    }
+    await sleep(SEEN_EVERY_MS, ctx.signal);
+  }
+  return false;
+}
+
 /** --timeout's seconds (0, the default: until it is decided). */
 export function timeoutOf(values: Record<string, unknown>): number {
   const s = values["timeout"] === undefined ? 0 : Number(values["timeout"]);

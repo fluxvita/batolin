@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
-import { computer, type Ran } from "./lan-network.ts";
+import { computer } from "./lan-network.ts";
 
 // batolin line share and batolin device lines on a real LAN hub (hub start's own process), each
 // confirmed on the spot with --passphrase-file (4.13), as a person uses them.
@@ -12,16 +12,6 @@ import { computer, type Ran } from "./lan-network.ts";
 const SHARED = '{\n    "version": 1\n}\n';
 const CHANGED = { version: 1, seats: [{ match: ["alice"], publish: { deny: ["t.e2e.deny.>"] } }] };
 const OTHER = '{\n    "version": 1,\n    "names": ["bob"]\n}\n';
-
-/** Runs `f` until it exits 0, for what waits on the hub's lines.changed reaching the device. */
-async function untilOk(f: () => Promise<Ran>): Promise<Ran> {
-  let r = await f();
-  for (let n = 0; r.code !== EXIT.ok && n < 80; n++) {
-    await new Promise((res) => setTimeout(res, 250));
-    r = await f();
-  }
-  return r;
-}
 
 describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
   // Fails if line share does not put the line on the hub with this device in it, or rewrites the
@@ -65,22 +55,30 @@ describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
     const again = await a.cli(["line", "share", "team", ...pass]);
     assert.notEqual(again.code, EXIT.ok);
     assert.match(again.stderr, /on the cloud already/);
-    // The draft is based on these rules, as after rules pull: changed and pushed, no pull first.
+    // Taking part already: adding it again is refused, nothing submitted.
+    const twice = await a.cli(["device", "lines", "add", "team", ...pass]);
+    assert.notEqual(twice.code, EXIT.ok);
+    assert.match(twice.stderr, /takes part in team already/);
+    // The draft is based on these rules once line share returns, as after rules pull: changed
+    // and pushed at once, no pull first and no waiting.
     writeFileSync(file, `${JSON.stringify(CHANGED, null, 2)}\n`, { mode: 0o600 });
-    const pushed = await untilOk(() => a.cli(["rules", "push", "team", ...pass]));
+    const pushed = await a.cli(["rules", "push", "team", ...pass]);
     assert.equal(pushed.code, EXIT.ok, pushed.stderr);
 
     const removed = await a.cli(["device", "lines", "remove", "team", ...pass]);
     assert.equal(removed.code, EXIT.ok, removed.stderr);
     assert.deepEqual(await listed(), []);
+    // Not taking part: removing it again is refused.
+    const gone = await a.cli(["device", "lines", "remove", "team", ...pass]);
+    assert.notEqual(gone.code, EXIT.ok);
+    assert.match(gone.stderr, /does not take part in team/);
 
     // Back in, the rules file there not the line's rules: left as it is, no base (5.0).
     writeFileSync(file, OTHER, { mode: 0o600 });
     const added = await a.cli(["device", "lines", "add", "team", ...pass]);
     assert.equal(added.code, EXIT.ok, added.stderr);
     assert.deepEqual(await listed(), ["team"]);
-    // Pulled meanwhile (the rules in effect are the cloud's), the file untouched.
-    await untilOk(() => a.cli(["rules", "show", "--line", "team"]));
+    // Its rules pulled when add returns (the cloud's in effect), the file untouched.
     assert.equal(readFileSync(file, "utf8"), OTHER);
     const refused = await a.cli(["rules", "push", "team", ...pass]);
     assert.notEqual(refused.code, EXIT.ok);
