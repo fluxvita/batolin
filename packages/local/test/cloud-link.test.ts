@@ -31,6 +31,7 @@ import {
   dispatchState,
   type Link,
   type LinkParams,
+  linkOf,
   SEEK_FIRST_MS,
   SEEK_TRY_MS,
   WAKE_GAP_MS,
@@ -284,6 +285,8 @@ describe("the cloud link", () => {
       device_id: null,
       problem: null,
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
     r.join();
     r.c.advance(CHECK_MS);
@@ -299,6 +302,8 @@ describe("the cloud link", () => {
       device_id: r.key().thumbprint,
       problem: null,
       skew_ms: null,
+      mode: "cloud",
+      last_connected_at: null,
     });
     l.skewNow = -1500;
     assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
@@ -330,6 +335,8 @@ describe("the cloud link", () => {
       device_id: FILE.device_id,
       problem: "cloud.json is there but there is no device key",
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
 
     const other = rig(t);
@@ -342,6 +349,8 @@ describe("the cloud link", () => {
       device_id: FILE.device_id,
       problem: "cloud.json's device_id is not this device key's",
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
     // Mended: connecting, no problem; gone: none.
     other.join();
@@ -356,6 +365,8 @@ describe("the cloud link", () => {
       device_id: null,
       problem: null,
       skew_ms: null,
+      mode: null,
+      last_connected_at: null,
     });
   });
 
@@ -1479,6 +1490,26 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
   });
 });
 
+describe("the last connection and the mode (4.14 local.status cloud)", () => {
+  // Fails if a connection accepted is not recorded (kept by the caller: the store), or status()
+  // does not give it (RFC 3339) and cloud.json's mode.
+  it("recorded when connected; given with the mode", async (t) => {
+    let kept: { link: string; ms: number } | null = null;
+    const m = movedRig(t, {
+      lastConnected: {
+        get: (link) => (kept?.link === link ? kept.ms : null),
+        set: (link, ms) => (kept = { link, ms }),
+      },
+    });
+    assert.equal(m.r.link.status().last_connected_at, null);
+    assert.equal(m.r.link.status().mode, "lan");
+    dispatchState(m.first.p.handlers ?? [], "connected", () => {});
+    // Recorded against the hub's network (the same across a hand-over, as the hub is).
+    assert.deepEqual(kept, { link: `lan:${m.content.network_id}`, ms: m.r.c.now() });
+    assert.equal(m.r.link.status().last_connected_at, new Date(m.r.c.now()).toISOString());
+  });
+});
+
 describe("what a connection takes from cloud.json (5.11)", () => {
   // Fails if a LAN hub's connection is not pinned and backed off to a minute at most, or a public
   // deployment's is either.
@@ -1496,5 +1527,20 @@ describe("what a connection takes from cloud.json (5.11)", () => {
     assert.ok(lan.tls !== undefined);
     const pub = connectionOptionsFor({ ...FILE });
     assert.deepEqual(pub, {});
+  });
+});
+
+describe("what the last connection is recorded against (4.14, 5.11)", () => {
+  // Fails if a LAN hub's is not its network (another hub's time then shown as this one's), or a
+  // public deployment's not its origin.
+  it("a LAN hub: its network; a public deployment: its origin", () => {
+    const lan = { ...FILE, mode: "lan" as const, network_id: "N".repeat(22) };
+    assert.equal(linkOf(lan), `lan:${"N".repeat(22)}`);
+    assert.equal(
+      linkOf({ ...lan, origin: "https://192.0.2.9:7443" }),
+      linkOf(lan),
+      "moved: the same",
+    );
+    assert.equal(linkOf({ ...FILE }), FILE.origin);
   });
 });
