@@ -4,6 +4,7 @@
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { askInTerminal, confirmHere, inTerminal } from "../confirming.ts";
 import {
   confirmWhere,
   type Submitted,
@@ -111,8 +112,8 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
   return {
     name: "rules push",
     summary: "on a line on the cloud: submit the draft as a rule change, and wait for it",
-    usage: "batolin rules push <line> [--timeout <seconds>]",
-    options: { timeout: { type: "string" } },
+    usage: "batolin rules push <line> [--timeout <seconds>] [--passphrase-file <path>]",
+    options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
       const line = one(positionals, "line");
       // 0, the default: until it is decided (the proposal expires by itself in 15 minutes).
@@ -145,6 +146,15 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
           "Waiting for the confirmation… (the rules in effect stay until then)",
         ].join("\n"),
       );
+      // On a LAN hub, confirmed right here when this account confirms it (4.13).
+      await confirmHere(ctx, {
+        command: "batolin rules push",
+        submitted,
+        kind: "line.rules",
+        passphraseFile:
+          typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
+        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+      });
       await waitForProposal(
         ctx,
         client,

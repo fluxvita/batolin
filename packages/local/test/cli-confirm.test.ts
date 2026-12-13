@@ -583,3 +583,44 @@ describe("the confirm page's devices and users (5.10)", () => {
     assert.equal(visible("a\u2028b\u2029c\u3164d\u115Fe\u1160f\uFFA0g"), "a?b?c?d?e?f?g");
   });
 });
+
+describe("batolin confirm: a first confirmation of two (5.11 confirm_by)", () => {
+  // Fails if a hand-over confirmed first is reported as a failure, or without who confirms next,
+  // on which device and how (batolin hub accept).
+  it("pending, the target device named, batolin hub accept", async (t) => {
+    const id = "P".repeat(22);
+    const f = await fake(t, {
+      content: {
+        ...contentOf(id),
+        kind: "hub.handover",
+        params: { device: "s".repeat(43), device_name: "other", user: "lan:maria" },
+      },
+      answer: (op) =>
+        op === "proposal.confirm"
+          ? { state: "pending", confirm_by: { account: "lan:maria", device_name: "other" } }
+          : undefined,
+    });
+    assert.equal(await f.run(), EXIT.ok);
+    assert.deepEqual(f.results, [{ proposal_id: id, state: "pending" }]);
+    assert.match(
+      f.err.join(""),
+      /To be confirmed by lan:maria on the device "other", who runs: batolin hub accept/,
+    );
+  });
+});
+
+describe("batolin confirm: pending after a kind with one confirmation (5.11)", () => {
+  // Fails if pending is taken for done whatever the kind: only a hub.handover has a second
+  // confirmation; after any other it is an error.
+  it("a revocation answered pending: an error", async (t) => {
+    const f = await fake(t, {
+      answer: (op) =>
+        op === "proposal.confirm"
+          ? { state: "pending", confirm_by: { account: "lan:maria", device_name: null } }
+          : undefined,
+    });
+    assert.equal(await f.run(), EXIT.error);
+    assert.deepEqual(f.results, [{ proposal_id: f.id, state: "pending" }]);
+    assert.doesNotMatch(f.err.join(""), /lan:maria|hub accept/);
+  });
+});

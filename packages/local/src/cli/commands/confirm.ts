@@ -9,10 +9,11 @@
 // the challenge and the answer is refused (bad_request), and a new challenge is asked once.
 
 import { RequestError } from "../../client.ts";
+import { confirmByOf } from "../../cloud/confirm-by.ts";
 import type { ConfirmKind } from "../../confirm-key.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
-import { type Control, decide, lanDevice, pendingContent } from "../confirming.ts";
+import { type Control, decide, lanDevice, pendingContent, whoConfirms } from "../confirming.ts";
 import { chooseOne, type Terminal, visible } from "../picker.ts";
 
 /** A proposal id as the hub makes them. */
@@ -70,6 +71,13 @@ export const confirm: Command = {
     }
     const state = String(decided["state"]);
     const reason = decided["reason"];
+    if (state === "pending" && kind === "confirm" && content["kind"] === "hub.handover") {
+      // Another confirmation to come: only a hub.handover has one (its target's, 5.11
+      // confirm_by); pending after any other kind is an error, as before.
+      ctx.stderr.write(`${whoConfirms(confirmByOf(decided["confirm_by"]))}: batolin hub accept\n`);
+      ctx.emit({ proposal_id: id, state }, () => `proposal ${id}: confirmed here, pending`);
+      return EXIT.ok;
+    }
     ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
       state === "failed"
         ? `proposal ${id}: failed (${visible(String(reason))})`
