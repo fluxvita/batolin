@@ -1885,7 +1885,7 @@ sequenceDiagram
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
 - 别的设备上的席位，`seat.wait` 带 `after`（4.14）第一版回 `not_allowed`：要判断那条消息交出之后的一轮，需要持有设备上的投递历史，第一版不上报。不带 `after` 的照常按 `status.follow` 等。
 
-**发给持有前缀下的新名字**：`msg.send` 的收件名字还没登记、但匹配某台设备 `name.hold` 的前缀时，中继在接受这条消息的同一个事务里替那台设备登记这个名字（照 `name.register` 的全部检查，另查那台设备在这个前缀下已经登记的名字数没到 `max_names`），再照常排队送达；那台设备从 `sync.changed` 得知新名字，按通配席位生成席位并拉起。检查不过时，这条消息照发给没登记的名字的情形回错误（`unknown_name`、`not_allowed`、`limit_reached`），什么都不登记。发送方本机只要在缓存的 `holds` 里看到匹配的前缀，就把消息交给中继，不在本机回 `unknown_name`；离线时回 `offline`（要云端判定，见下面「离线时」）。那台设备收到一个匹配它持有前缀、而它已经没有对应通配席位的名字时，注销它。
+**发给持有前缀下的新名字**：`msg.send` 的收件名字还没登记、但匹配某台设备 `name.hold` 的前缀时，中继先替那台设备登记这个名字（照 `name.register` 的全部检查，另查那台设备在这个前缀下已经登记的名字数没到 `max_names`），再照常接受、排队、送达。两步不在一个事务里（局域网中枢的控制面和中继是两个数据库文件）：登记不成，不接受这条消息，回 `{accepted: false, reason}`，`reason` 是 `not_allowed` 或 `limit_reached`；登记成了而接受失败（例如 `queue_full`），名字留着，照 4.8 空闲 7 天后由那台设备注销。那台设备从 `sync.changed` 得知新名字，按通配席位生成席位并拉起。发送方本机只要在缓存的 `holds` 里看到匹配的前缀，就把消息交给中继，不在本机回 `unknown_name`；离线时回 `offline`（要云端判定，见下面「离线时」）。那台设备收到一个匹配它持有前缀、而它已经没有对应通配席位的名字时，注销它。
 
 **中继队列**
 
@@ -1895,7 +1895,7 @@ sequenceDiagram
 |---|---|
 | `{accepted: true}` | 从本机待发出里删掉。发到 Thread 而其中有的收件席位在中继的队列满了时另带 `limited: [席位…]`，同 4.10，给发件方系统通知（`limited`，带消息的 `id` 和这些席位） |
 | `{accepted: true, duplicate: true}` | 来源的 `dedup_key` 命中（4.6），当作已接受，删掉，不通知错误 |
-| `{accepted: false, reason}` | 永久拒收：删掉，记进运行记录，发件方是席位时给它系统通知（`message_rejected`，带消息的 `id` 和 `reason`，5.3）。本机的 `msg.publish` 在这之前已经回了接受：例如发到别的设备上的 `seat.<席位>` 而它在中继的队列满了，这里才回 `queue_full`，和 4.10 本机队列满时直接回 `queue_full` 不同，因为本机接受时不知道远端队列的状态（离线时还可能先存着）。`reason` 是 `not_owner`（发件的席位或来源不归属这台设备）、`stale_holder`（持有代号不是当前的，5.4）、`not_allowed`（规则不允许）、`not_joined`、`expired`（超过保留期限）、`body_too_large`、`bad_request`（信封不合格，见下）、`queue_full`（发到 `seat.<席位>` 而它在中继的队列满了）、`duplicate_id`（这个 `id` 已经被别的设备用过）之一 |
+| `{accepted: false, reason}` | 永久拒收：删掉，记进运行记录，发件方是席位时给它系统通知（`message_rejected`，带消息的 `id` 和 `reason`，5.3）。本机的 `msg.publish` 在这之前已经回了接受：例如发到别的设备上的 `seat.<席位>` 而它在中继的队列满了，这里才回 `queue_full`，和 4.10 本机队列满时直接回 `queue_full` 不同，因为本机接受时不知道远端队列的状态（离线时还可能先存着）。`reason` 是 `not_owner`（发件的席位或来源不归属这台设备）、`stale_holder`（持有代号不是当前的，5.4）、`not_allowed`（规则不允许）、`not_joined`、`expired`（超过保留期限）、`body_too_large`、`bad_request`（信封不合格，见下）、`queue_full`（发到 `seat.<席位>` 而它在中继的队列满了）、`duplicate_id`（这个 `id` 已经被别的设备用过）、`limit_reached`（发给持有前缀下的新名字，而那台设备在这个前缀下的名字数到了 `max_names`，见下面「发给持有前缀下的新名字」）之一；不认识的 `reason`，旧版本的设备只当字符串记下 |
 | 错误回复（`ok: false`）或没有回复 | 临时的：留在待发出里，在同一条连接上按退避重发（初值 1 秒，上限 5 分钟）；断了就重连后再发 |
 
 - 中继先把消息和它的去重记录在同一个事务里持久化，再回 `accepted: true`（4.6）。去重按（发件设备，`id`）：同一台设备再发同一个 `id`，回第一次的结果；别的设备发同一个 `id`，回 `duplicate_id`。
