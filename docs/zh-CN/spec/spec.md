@@ -180,7 +180,7 @@ flowchart LR
 
 - 它是已认领的实例：调用方是这个实例的席位。
 - 它是宿主的会话，但没有被认领（例如从另一个会话的命令行里打开、宿主不列出的会话）：调用方是**未认领的会话**（带着从外层实例继承来的凭据的除外：凭据与会话对不上时拒绝，见 4.14）。它能看、能等，能把自己登记成席位（4.1），登记之前不能发消息；并且和席位一样受 4.13 的收紧；不继续往上找到外层的席位，也不算操作者。
-- 一路往上都没有宿主会话进程：调用方是操作者（见下）。但会话里常见的写法会断开进程关系（`nohup`、`setsid`、会话里起的终端复用服务、核对时命令行已经退出），所以命令行另把环境里的宿主会话标记作为提示带上（例如 Claude Code 的会话 ID，由适配器声明是哪几个变量）。带着这样的标记、进程关系却找不到宿主会话进程时，按标记里的会话认定：已认领的就是那个席位，否则是未认领的会话。进程号核对失败（进程已不在、不属于本用户）时同样按未认领的会话处理，不算操作者。这些标记会话可以清掉，挡的是无意中脱离，是护栏。
+- 一路往上都没有宿主会话进程：调用方是操作者（见下）。但会话里常见的写法会断开进程关系（`nohup`、`setsid`、会话里起的终端复用服务、核对时命令行已经退出），所以命令行另把环境里的宿主会话标记作为提示带上（例如 Claude Code 的会话 ID，由适配器声明是哪几个变量）。带着这样的标记、进程关系却找不到宿主会话进程时，按标记里的会话认定：已认领的就是那个席位，否则是未认领的会话。进程号核对失败（进程已不在、不属于本用户）时同样按未认领的会话处理，不算操作者。这些标记会话可以清掉，挡的是无意中脱离，是护栏。不采信或拒绝一个会话标记，从来不会让调用方成为操作者：一个不被采信或被拒绝的标记，调用方按未认领的会话处理。
 
 「宿主会话进程」指任何一个适配器认得出的。认的依据以「进程号出现在宿主的会话列表里」为主；宿主不列出的嵌套会话，由适配器按进程的特征辅助认出（例如可执行文件和参数，要排除宿主自己的后台进程）。辅助的办法认不出时会继续往上找到外层的席位，这是护栏的缺口，不是边界。
 
@@ -589,7 +589,7 @@ stateDiagram-v2
 - **启动**：batolin 启动的席位，第一批不带 `--conversation`，从输出里取对话 ID 记下，此后每批续接它；`start.prompt` 只在第一批带。
 - **hook 的输出只写明确的值**：`Stop` 明写 `decision`（不让它停时才是 `continue`，其余情况写允许停的值），不靠缺字段时宿主怎么做：`PreToolUse` 回 `{}` 就和文档说的相反（下一条）。hook 失败、超时、输出不合格时宿主当作没有输出（fail open），这一点对 batolin 是安全的方向：消息留在队列里，下一次再送。
 - **hook 装在哪**：batolin 自己的插件目录 `~/.gemini/config/plugins/batolin/`，放进去就生效，不改用户的 `~/.gemini/config/hooks.json`。应用和命令行都加载它，所以装一次两边都有（插件目录的加载是实测的，官方文档没有写）。`plugin.json` 带 batolin 写的标记，标出是哪个数据目录装的（同 Claude Code 的 hook 项认本数据目录的办法）；拿掉（`account rm --host`、`uninstall`）时只删 `plugins/` 下 `name` 是 `batolin`、带本数据目录标记的那一个目录，`plugins/` 下的别的东西一概不动；标记不对时不删，只报告。
-- **`doctor`**：启用了而插件不在，`warning`（消息送不进 Antigravity 的对话）；插件是别的数据目录装的，`warning`；有本数据目录的插件而没启用，`info`；插件是旧版本，`info`（`batolin start` 会更新它）。打开和删除照 4.2 的文件规矩（不跟随符号链接，核对属主）。**不挂 `PreToolUse`**：桌面应用里这个 hook 回 `{}` 会拦下每一个工具调用（实测记录 §6）；明写 `allow` 又会越过 Antigravity 自己的权限检查，没有「不表态」的写法。所以这个宿主上读不到 `ask_question` 一类的提问。
+- **`doctor`**：启用了而插件不在，`warning`（消息送不进 Antigravity 的对话）；插件是别的数据目录装的，`warning`；有本数据目录的插件而没启用，`info`；插件是旧版本，`info`（`batolin start` 会更新它）。打开和删除照 4.2 的文件规矩（不跟随符号链接，核对属主）。`~/.gemini`、`~/.gemini/config` 或 `plugins/` 是符号链接时（常见于指向 dotfiles 仓库），不装，报 `skipped` 和原因，`doctor` 给 `warning`：`hooks.json` 里写着这台设备的数据目录路径，装进去可能被提交进那个仓库；同 skill 的父目录是符号链接时的做法（4.13）。**不挂 `PreToolUse`**：桌面应用里这个 hook 回 `{}` 会拦下每一个工具调用（实测记录 §6）；明写 `allow` 又会越过 Antigravity 自己的权限检查，没有「不表态」的写法。所以这个宿主上读不到 `ask_question` 一类的提问。
 - **会话变量**：宿主会话标记（`session_env`）是 `ANTIGRAVITY_CONVERSATION_ID`。只属于会话的变量（`session_only_env`）：`ANTIGRAVITY_AGENT`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_APP_DATA_DIR`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_LS_VERSION`、`ANTIGRAVITY_PROJECT_ID`、`ANTIGRAVITY_SOURCE_METADATA`、`ANTIGRAVITY_TRAJECTORY_ID`、`AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`。其中 `ANTIGRAVITY_CSRF_TOKEN` 是应用本机接口的凭据：从环境里清掉，不写进运行记录和状态，batolin 不用它。
 - **认定调用方**（4.2）：应用的对话共用应用的一个进程，命令行的对话在两批之间没有进程，沿进程关系往上多半找不到会话进程，主要靠会话标记 `ANTIGRAVITY_CONVERSATION_ID` 认定。这是 4.2 已经说明的护栏。`host_process` 只列 `agy`；应用的 `language_server` 是所有应用对话共用的，不算会话进程。
 - **进入**（4.13）：命令行的对话是 `agy --conversation <对话 ID>`（`attach_command`，`open_command` 同形）；应用的对话没有接入命令，界面写明在 Antigravity 应用里打开它。
@@ -752,7 +752,7 @@ flowchart LR
   - `account ls`：列出这些账号、各自的配置目录（本机进程认定的，4.14 `configured_accounts` 的 `config_dir`）、hook 装了没有、现在列不列得出会话（4.14 `unlisted`）。
   - `account add <配置目录>`：目录不存在时是用法错误（退出码 `2`），提示先用这个账号打开一次 Claude Code，什么都不写（免得打错的路径留在 `scan` 里）。一步做完：写进 `scan`、给这个目录装 hook（同 `hook install --config-dir`，一样先列出、问一次）、本机进程立即采用新的配置。和 `start` 第 2 步做的一样，只是不问别的。目录按当前目录解析成绝对路径，再解析成真实路径；写进 `scan` 的是真实路径。和默认账号或 `scan` 里已有的某一项真实路径相同的，算已经在了，不重复写，照样补装 hook。
   - `account rm <配置目录>`：从 `scan` 里删掉（按真实路径和每一项的真实路径比较），并从这个目录的设置文件里删掉本数据目录的 hook 项（同 `hook uninstall --config-dir`，先列出、问一次，同样备份）：batolin 不再去这个账号找会话，留着 hook 也没用。默认账号删不了（回 `bad_request`，它是 `adapters.<宿主>.env`，要改就改本机配置）。目录已经不存在时照样从 `scan` 删掉，没有 hook 可删，不算失败。
-  - **拿掉一个账号或关掉一种宿主，结束它的实例**：`account rm`（一个配置目录），以及 `account rm --host` 或把 `adapters.<宿主>.enabled` 改成 `false`（`accounts` 为 `single` 的宿主），本机配置采用的那一刻，属于这个账号或这种宿主的实例都按 4.1「实例退出」处理：认领放掉，同名的会话之后照常能被认领（不会因为旧的认领一直 `taken`，要人 `seat rebind`）；席位的名字、未送达的队列、订阅都留着，排队的消息等下一个实例，和别的实例退出一样。batolin 不去停宿主里人自己打开的会话；batolin 启动的、正在跑的实例照「席位从配置里删掉了」等它空闲时停掉（4.8）。这种宿主的事先声明的席位从此起不来，`doctor` 报出。
+  - **拿掉一个账号或关掉一种宿主，结束它的实例**：`account rm`（一个配置目录），以及 `account rm --host` 或把 `adapters.<宿主>.enabled` 改成 `false`（`accounts` 为 `single` 的宿主），本机配置采用的那一刻，属于这个账号或这种宿主的实例都按 4.1「实例退出」处理：认领放掉，同名的会话之后照常能被认领（不会因为旧的认领一直 `taken`，要人 `seat rebind`）；席位的名字、未送达的队列、订阅都留着，排队的消息等下一个实例，和别的实例退出一样。batolin 不去停宿主里人自己打开的会话；batolin 启动的、正在跑的实例照「席位从配置里删掉了」等它空闲时停掉（4.8）。这种宿主的事先声明的席位从此起不来，`doctor` 报出。只在采用配置的那一刻结束还不够：插件或 hook 还没拿掉时，会话下一次开始会经 hook 重新登记、又收得到消息。所以 `accounts` 为 `single` 的宿主没启用的整段时间里，本机进程都拒绝它：带着这种宿主的 `session_hint` 的调用方仍然是会话（未认领的会话，4.2），受 4.13 对会话的全部限制，只是登记和认领席位都回 `not_allowed`（`seat.register` 等），也收不到消息；适配器不拉起（4.14「自带适配器」）。关掉一种宿主，绝不能让它的调用方变得更强：要是把标记当作没有，这种会话里执行的命令既没有标记、往上也找不到会话进程，就会被当成操作者。
   - `add`、`rm` 的 hook 那一步失败时，`scan` 的改动不撤回（重新执行是幂等的）：说明 `scan` 已经改了、hook 没装上或没删掉，修好后重新执行同一条命令。
   - 改本机配置由本机进程做（4.14 `account.add`、`account.remove`）：
     - 本机配置当前合格时：读出、只改 `adapters.<宿主>.scan` 这一处、写回 2 空格缩进的 JSON（排版和键的顺序可能变，`$comment` 照样保留），写之前把原文件备份成 `config.json.bak`，写到临时文件再改名，写之前复查文件在这段时间里没被改过（改过就回 `bad_request`，让人重试）；写完立即重读、采用。
