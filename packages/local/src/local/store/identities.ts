@@ -132,7 +132,13 @@ export class Identities {
    * Tells the store which host kinds declared `instances: per_batch` (4.14). Their instances are
    * the host's conversations, not its processes: no host pid or start time is ever recorded for
    * them, so a batch's process ending, or the next batch running under another pid, never tells
-   * the instance apart (4.7). They are known by their session id alone.
+   * the instance apart (4.7). They are known by their session id alone, so one without a session
+   * id is refused.
+   *
+   * The declarations it reads are the ones on record: the last of each host kind, kept across an
+   * adapter going away and a restart of the local process until that host's adapter says hello
+   * again (adapter-declarations.ts). An instance made meanwhile (seat.register, rebind) follows
+   * the host's last declaration.
    */
   usePerBatch(perBatch: (host: string) => boolean): void {
     this.perBatch = perBatch;
@@ -548,6 +554,10 @@ export class Identities {
     const holder = this.holderOf(line, name);
     if (holder === null) throw new NoHolder(line, name);
     const recordedProcess = this.hostProcess(session.host, session.hostPid, session.hostStart);
+    // Known by neither a process nor an id, it could never be told apart or seen to end.
+    if (session.host !== null && this.perBatch(session.host) && session.sessionId === null) {
+      throw new Error(`an instance of ${session.host} needs its session id`);
+    }
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db

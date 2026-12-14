@@ -2678,6 +2678,104 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     assert.equal(handed?.hostStart, null);
   });
 
+  // Fails if a per_batch seat can be rebound to a process its adapter does not list with a
+  // conversation id: the instance would have neither a pid nor an id, never be told apart or seen
+  // to end, and the process's hint-less callers would be taken for the operator (4.14: per_batch
+  // is rebound by session id). Listed with an id, the rebind is the conversation's, no pid kept.
+  it("rebind by pid: refused unless listed with its conversation id", async (t) => {
+    const s = await serve(t);
+    // The test process stands in for an agy process: its executable is node.
+    const decl = {
+      ...PER_BATCH,
+      host_process: { exe: ["node"], exclude_args: [], resident_args: [] },
+    };
+    const a = await s.adapter(decl);
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid: null,
+        host_env: {},
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const op = await s.open();
+    const refused = await op.request("seat.rebind", { seat: "fe", pid: process.pid });
+    assert.equal(code(refused), "bad_request");
+    assert.match(
+      String((refused["error"] as Record<string, unknown>)["message"]),
+      /rebind a antigravity seat by its session id/,
+    );
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.sessionId, "c1", "unchanged");
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [
+          { session_id: "c1", pid: null, name: "default:fe", status: null, state: null },
+          { session_id: "c2", pid: process.pid, name: null, status: null, state: null },
+        ],
+      }),
+    );
+    ok(await op.request("seat.rebind", { seat: "fe", pid: process.pid }));
+    const fe = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(fe?.sessionId, "c2");
+    assert.equal(fe?.hostPid, null);
+  });
+
+  // Fails if the store makes a per_batch host's instance known by nothing: no pid is ever kept for
+  // one, so without a session id it could not be told apart (a backstop under every path).
+  it("the store refuses a per_batch instance with no session id", async (t) => {
+    const s = await claimedFe(t);
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    assert.throws(
+      () =>
+        s.store.identities.newInstance("default", "be", "session", caps, {
+          host: "antigravity",
+          sessionId: null,
+          hostPid: 5010,
+          hostStart: "Mon Dec 14 22:00:00 2026",
+        }),
+      /an instance of antigravity needs its session id/,
+    );
+    assert.equal(s.store.identities.seat("default", "be")?.instance ?? null, null);
+  });
+
+  // Fails if an instance recorded with a pid while its host was declared resident is ended once
+  // the host declares per_batch and lists the conversation with no pid, or another batch's pid.
+  it("declared per_batch after a resident claim: the old instance is matched by id", async (t) => {
+    const s = await serve(t);
+    const first = await s.adapter(testDeclaration("antigravity"));
+    await first.event("instances");
+    ok(
+      await first.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid: 4242,
+        host_env: {},
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const instance = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(instance?.hostPid, 4242);
+    first.conn.close();
+    await until(() => s.local.adapters?.online("antigravity") === false);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    for (const pid of [null, null, 5001, 5001]) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{}],
+          sessions: [{ session_id: "c1", pid, name: "default:fe", status: null, state: null }],
+        }),
+      );
+      assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, `pid ${pid}`);
+    }
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.instance, instance?.instance);
+  });
+
   // Fails if a per_batch host's launch cannot report its conversation before a process is known
   // (pid null), or a reported pid is recorded against the instance.
   it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
