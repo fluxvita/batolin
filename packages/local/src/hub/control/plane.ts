@@ -144,6 +144,11 @@ export interface SeatStatus {
   instance: string | null;
   waiting_for: string | null;
   capabilities: Record<string, unknown> | null;
+  /**
+   * True on the unknown the control plane writes when the holding device is found gone (5.5),
+   * and only there: a device's status.report never carries it (reportedStatus drops it).
+   */
+  lost?: true;
 }
 
 /**
@@ -153,6 +158,16 @@ export interface SeatStatus {
 export type FollowEnd = "released" | "not_joined" | "revoked";
 
 /** What `status.follow` calls: each change, then once, its end. */
+/**
+ * A seat's status as a device is given it (status.get, status.follow, status.list): with
+ * `device_name`, the name of the device holding it, when that device is the asking user's own
+ * (5.10, 6.2: another user's devices are not named).
+ */
+export type ShownStatus = SeatStatus & { device_name?: string };
+
+/** A name of another device as status.list gives it: a seat's status, or a source's. */
+export type ListedStatus = ShownStatus | { line: string; seat: string; state: "unknown" };
+
 export interface FollowListener {
   status(s: SeatStatus): void;
   end(reason: FollowEnd): void;
@@ -866,7 +881,9 @@ export class ControlPlane implements ControlView {
           .all(device) as { line: string; name: string }[],
     );
     const since = this.ts();
-    for (const { line, name } of seats) this.setStatus(unknownStatus(line, name, since));
+    for (const { line, name } of seats) {
+      this.setStatus({ ...unknownStatus(line, name, since), lost: true });
+    }
   }
 
   // ---- the control channel's names (5.10 name.register, name.unregister) ----
@@ -1080,9 +1097,42 @@ export class ControlPlane implements ControlView {
    * `status.get`: the status of a seat the caller's user sees (not_found otherwise: no such
    * seat, or another user's, 5.10 and 6.2). `unknown` when nothing has been reported.
    */
-  statusGet(c: Caller, p: { line: string; seat: string }): SeatStatus {
+  statusGet(c: Caller, p: { line: string; seat: string }): ShownStatus {
     this.read(() => this.visibleSeat(c, p.line, p.seat));
-    return this.statusOf(p.line, p.seat);
+    return this.shown(c, this.statusOf(p.line, p.seat));
+  }
+
+  /**
+   * `status.list`: every name of other devices on `line` the caller's user sees, as sync.pull's
+   * names (6.2): a seat's status as status.get gives it (`unknown` when nothing has been reported,
+   * or its holder is gone), a source's only its name and `unknown` (status.report is a seat's).
+   * Read only, from what is kept here; not_joined when the caller's device does not take part.
+   */
+  statusList(c: Caller, p: { line: string }): ListedStatus[] {
+    return this.read(() => {
+      this.joinedRules(c, p.line);
+      const names = this.visibleSnapshot(c, p.line).names;
+      // Another user's names have no device here (null): none of them is the caller's device.
+      return names
+        .filter((n) => n.device !== c.device)
+        .map(
+          (n): ListedStatus =>
+            n.kind === "seat"
+              ? this.shown(c, this.statusOf(p.line, n.name))
+              : { line: p.line, seat: n.name, state: "unknown" },
+        );
+    });
+  }
+
+  /** `s` as `c` is given it: the holding device's name when it is `c`'s user's (ShownStatus). */
+  private shown(c: Caller, s: SeatStatus): ShownStatus {
+    const holder = this.db
+      .prepare(
+        `SELECT d.user AS user, d.name AS name FROM names n JOIN devices d ON d.id = n.device
+         WHERE n.line = ? AND n.name = ? AND n.kind = 'seat'`,
+      )
+      .get(s.line, s.seat) as { user: string; name: string } | undefined;
+    return holder !== undefined && holder.user === c.user ? { ...s, device_name: holder.name } : s;
   }
 
   /**
@@ -1094,12 +1144,17 @@ export class ControlPlane implements ControlView {
     c: Caller,
     p: { line: string; seat: string },
     listener: FollowListener,
-  ): { status: SeatStatus; close(): void } {
+  ): { status: ShownStatus; close(): void } {
     this.read(() => this.visibleSeat(c, p.line, p.seat));
-    const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener };
+    // Each status as this follower is given it: the device's name for the user's own (shown).
+    const own: FollowListener = {
+      status: (s) => listener.status(this.shown(c, s)),
+      end: (reason) => listener.end(reason),
+    };
+    const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener: own };
     const key = statusKey(p.line, p.seat);
     this.follows.set(key, (this.follows.get(key) ?? new Set()).add(f));
-    return { status: this.statusOf(p.line, p.seat), close: () => this.unfollow(f) };
+    return { status: this.shown(c, this.statusOf(p.line, p.seat)), close: () => this.unfollow(f) };
   }
 
   // ---- sync.pull (5.10) ----
@@ -1894,6 +1949,10 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
   if (waiting_for !== undefined && waiting_for !== null) {
     if (typeof waiting_for !== "string" || Buffer.byteLength(waiting_for) > WAITING_FOR_BYTES) {
       throw bad(`waiting_for must be a string of at most ${WAITING_FOR_BYTES} bytes, or null`);
+    }
+    // Shown on other devices' terminals: no control characters (in depth: they show it as data).
+    if (/\p{Cc}/u.test(waiting_for)) {
+      throw bad("waiting_for must have no control characters");
     }
   }
   let caps: Capabilities | null = null;

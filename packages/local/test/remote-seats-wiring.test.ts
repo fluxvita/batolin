@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLink } from "../src/cloud/cloud-link.ts";
 import { RemoteFollows } from "../src/cloud/remote-follow.ts";
 import { MAX_NOTICE_STREAMS, RemoteSeatNotices } from "../src/cloud/remote-notices.ts";
-import { RemoteSeats } from "../src/cloud/status-link.ts";
+import {
+  RemoteSeats,
+  STATUS_LIST_REUSE_MS,
+  STATUS_LIST_TIMEOUT_MS,
+} from "../src/cloud/status-link.ts";
 import type { StreamHandlers } from "../src/cloud/streams.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { world } from "./world.ts";
@@ -27,6 +32,8 @@ const STATE = {
 function link(deviceId: string | null = ME) {
   const streams: { params: Record<string, unknown>; h: StreamHandlers; closed: boolean }[] = [];
   const asked: unknown[] = [];
+  /** What status.list answers (a reply, or an error thrown); a list of none by default. */
+  let list: (() => Promise<Record<string, unknown>>) | null = null;
   let gate: Promise<void> | null = null;
   /** Opens of these seats wait until released. */
   const held = new Map<string, Promise<void>>();
@@ -44,6 +51,7 @@ function link(deviceId: string | null = ME) {
     connect: () => "not_joined",
     request: async (op: string, params: Record<string, unknown>) => {
       asked.push([op, params]);
+      if (op === "status.list") return list === null ? { id: "1", ok: true, result: [] } : list();
       return { id: "1", ok: true, result: STATE };
     },
     openStream: async (_op: string, params: Record<string, unknown>, h: StreamHandlers) => {
@@ -83,7 +91,10 @@ function link(deviceId: string | null = ME) {
       release();
     };
   };
-  return { cloud: fake as unknown as CloudLink, streams, asked, hold, holdSeat };
+  const answerList = (f: () => Promise<Record<string, unknown>>) => {
+    list = f;
+  };
+  return { cloud: fake as unknown as CloudLink, streams, asked, hold, holdSeat, answerList };
 }
 
 async function setup(t: TestContext, deviceId: string | null = ME) {
@@ -109,20 +120,130 @@ async function setup(t: TestContext, deviceId: string | null = ME) {
   return { ...l, w, op };
 }
 
-// Fails if a named remote seat is not asked of the cloud and given in 4.14's shape, or one
-// appears among the line's own when no seat is named (!227).
-it("status.get: named, asked of the cloud; not among the line's own", async (t) => {
+// Fails if a named remote seat is not asked of the cloud and given in 4.14's shape (its holding
+// device's name when the cloud gives one, remote_reason null for a state it has).
+it("status.get: named, asked of the cloud", async (t) => {
   const s = await setup(t);
   const named = await s.op.request("status.get", { seat: "w-2" });
   assert.equal(named["ok"], true, JSON.stringify(named));
   const [o] = named["result"] as Record<string, unknown>[];
   assert.deepEqual(
-    [o?.["seat"], o?.["state"], o?.["instance"], o?.["host"], o?.["usage"]],
-    ["w-2", "working", "2.1", null, []],
+    [o?.["seat"], o?.["state"], o?.["instance"], o?.["host"], o?.["usage"], o?.["remote_reason"]],
+    ["w-2", "working", "2.1", null, [], null],
   );
+  assert.equal(o?.["device_name"], null, "none given");
   assert.deepEqual(s.asked, [["status.get", { line: "ops", seat: "w-2" }]]);
+});
+
+/** status.get without a seat on line ops: the seats and their remote_reason, by name. */
+async function whole(s: Awaited<ReturnType<typeof setup>>) {
   const all = await s.op.request("status.get", {});
-  assert.deepEqual(all["result"], [], "only this device's");
+  assert.equal(all["ok"], true, JSON.stringify(all));
+  return all["result"] as Record<string, unknown>[];
+}
+
+// Fails if status.get without a seat does not give the names of other devices on a line on the
+// cloud (4.14): from one status.list, not one status.get each; each with why its state is not
+// known: never reported (unknown, since null), its holder gone (the cloud's lost), a source, and
+// none for an unknown its device reported;
+// the holding device's name kept; a name the cloud no longer gives (w-3 here) left out.
+it("status.get without a seat: the whole line, in one status.list", async (t) => {
+  const s = await setup(t);
+  s.answerList(async () => ({
+    id: "1",
+    ok: true,
+    result: [
+      { line: "ops", seat: "w-2", ...STATE, device_name: "laptop" },
+      {
+        line: "ops",
+        seat: "w-4",
+        state: "unknown",
+        since: null,
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+      },
+      {
+        line: "ops",
+        seat: "w-5",
+        state: "unknown",
+        since: "2026-12-08T11:00:00.000Z",
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+        lost: true,
+      },
+      // Its device reported unknown itself (a seat with no session): known.
+      {
+        line: "ops",
+        seat: "w-6",
+        state: "unknown",
+        since: "2026-12-08T11:00:00.000Z",
+        instance: "1.1",
+        waiting_for: null,
+        capabilities: null,
+      },
+      { line: "ops", seat: "in", state: "unknown" },
+    ],
+  }));
+  const all = await whole(s);
+  assert.deepEqual(
+    all.map((o) => [o["seat"], o["state"], o["remote_reason"], o["device_name"] ?? null]),
+    [
+      ["in", "unknown", "source", null],
+      ["w-2", "working", null, "laptop"],
+      ["w-4", "unknown", "not_reported", null],
+      ["w-5", "unknown", "holder_offline", null],
+      ["w-6", "unknown", null, null],
+    ],
+  );
+  assert.deepEqual(s.asked, [["status.list", { line: "ops" }]], "one round trip");
+  // An operator's: session_name and account there, null (4.14).
+  assert.deepEqual([all[1]?.["session_name"], all[1]?.["account"]], [null, null]);
+});
+
+// Fails if status.get without a seat refuses, or lists nothing of other devices, when the cloud
+// cannot be reached, refuses status.list or gives what is not one: the cache's names then,
+// unknown, offline (4.14).
+it("status.get without a seat, the cloud not reached: the cache's names, offline", async (t) => {
+  const s = await setup(t);
+  for (const answer of [
+    async () => {
+      throw new ProtocolError("offline", "not connected");
+    },
+    async () => ({ id: "1", ok: false, error: { code: "not_joined", message: "no" } }),
+    async () => ({ id: "1", ok: true, result: { not: "a list" } }),
+    // A name that is not one, or more names than the line could have: not taken at all.
+    async () => ({ id: "1", ok: true, result: [{ line: "ops", seat: "w 2\u001b", ...STATE }] }),
+    async () => ({
+      id: "1",
+      ok: true,
+      result: Array.from({ length: 65 }, (_, i) => ({ line: "ops", seat: `n-${i}`, ...STATE })),
+    }),
+    // One entry that is not a state: the answer is not taken at all.
+    async () => ({
+      id: "1",
+      ok: true,
+      result: [
+        { line: "ops", seat: "w-2", ...STATE },
+        { line: "ops", seat: "w-3", ...STATE, state: "asleep" },
+      ],
+    }),
+  ]) {
+    s.answerList(answer);
+    // Past the reuse of the last answer: each of these is asked of the cloud.
+    await new Promise((r) => setTimeout(r, STATUS_LIST_REUSE_MS + 20));
+    const before = s.asked.length;
+    const listed = await whole(s);
+    assert.equal(s.asked.length, before + 1, "asked");
+    assert.deepEqual(
+      listed.map((o) => [o["seat"], o["state"], o["remote_reason"]]),
+      [
+        ["w-2", "unknown", "offline"],
+        ["w-3", "unknown", "offline"],
+      ],
+    );
+  }
 });
 
 // Fails if status.follow of a remote seat does not go on the cloud's stream (states forwarded),
@@ -364,4 +485,96 @@ it("status.follow of a whole line closed: its remote streams closed", async (t) 
     s.streams.every((x) => x.closed),
     "every remote stream closed",
   );
+});
+
+// Fails if status.list not answering in time leaves status.get waiting (offline after
+// STATUS_LIST_TIMEOUT_MS, 5 s), or the wait is anything but that.
+it("status.list not answering in time: the cache's names, offline", async () => {
+  let fire: (() => void) | null = null;
+  let after = 0;
+  const seats = new RemoteSeats({
+    lines: {
+      joined: () => ["ops"],
+      get: () => ({ names: [{ kind: "seat", name: "w-2", device: OTHER, holder: 2 }] }),
+    },
+    deviceId: () => ME,
+    channel: { request: () => new Promise(() => {}) },
+    setTimer: (fn, ms) => {
+      fire = fn;
+      after = ms;
+      return () => {};
+    },
+  });
+  const listed = seats.list("ops");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(after, STATUS_LIST_TIMEOUT_MS);
+  assert.equal(STATUS_LIST_TIMEOUT_MS, 5_000);
+  (fire as unknown as () => void)();
+  // Answered once the wait is up, not later (a wait that never ends fails here, not by timeout).
+  const late = new Promise<"late">((r) => setTimeout(() => r("late"), 1_000).unref());
+  const got = await Promise.race([listed, late]);
+  assert.notEqual(got, "late", "listed once the wait was up");
+  assert.deepEqual(
+    (got as Awaited<typeof listed>).map((o) => [o.seat, o.state, o.remote_reason]),
+    [["w-2", "unknown", "offline"]],
+  );
+  // Not a line taken part in, or no device: nothing.
+  const none = new RemoteSeats({
+    lines: { joined: () => [], get: () => null },
+    deviceId: () => ME,
+    channel: { request: async () => ({ ok: true, result: [] }) },
+  });
+  assert.deepEqual(await none.list("ops"), []);
+});
+
+// Fails if a name given twice is listed twice, status.lists of a line asked meanwhile are not
+// one, an answer is not used again within STATUS_LIST_REUSE_MS (1 s: sessions poll status), or
+// is used again after it.
+it("status.list: one per line at a time, used again for a second; a name once", async () => {
+  let asked = 0;
+  let clock = 1_000_000;
+  let answer: (v: Record<string, unknown>) => void = () => {};
+  const seats = new RemoteSeats({
+    lines: {
+      joined: () => ["ops"],
+      get: () => ({ names: [{ kind: "seat", name: "w-2", device: OTHER, holder: 2 }] }),
+    },
+    deviceId: () => ME,
+    channel: {
+      request: () => {
+        asked++;
+        return new Promise((r) => {
+          answer = r;
+        });
+      },
+    },
+    now: () => clock,
+  });
+  const a = seats.list("ops");
+  const b = seats.list("ops");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(asked, 1, "one asked for both");
+  answer({
+    ok: true,
+    result: [
+      { line: "ops", seat: "w-2", ...STATE },
+      { line: "ops", seat: "w-2", ...STATE, state: "idle" },
+    ],
+  });
+  assert.deepEqual(
+    (await a).map((o) => [o.seat, o.state]),
+    [["w-2", "working"]],
+    "the first of a name given twice",
+  );
+  assert.deepEqual(await b, await a);
+  clock += STATUS_LIST_REUSE_MS - 1;
+  await seats.list("ops");
+  assert.equal(asked, 1, "used again within the second");
+  assert.equal(STATUS_LIST_REUSE_MS, 1_000);
+  clock += 1;
+  const c = seats.list("ops");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(asked, 2, "asked again after it");
+  answer({ ok: true, result: [] });
+  assert.deepEqual(await c, []);
 });

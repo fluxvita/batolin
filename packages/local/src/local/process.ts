@@ -1879,6 +1879,7 @@ function remoteOption(
   return {
     isRemote: (line, seat) => seats.isRemote(line, seat),
     get: (line, seat) => seats.get(line, seat),
+    list: (line) => seats.list(line),
     follow: (line, seat, listener) => follows.follow(line, seat, listener),
     wait: (line, seat, until, timeoutMs, signal) =>
       follows.wait(line, seat, until, timeoutMs, signal),
