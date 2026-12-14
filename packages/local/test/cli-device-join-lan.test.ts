@@ -402,6 +402,20 @@ describe("the pending text (4.13)", () => {
     });
     assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
   });
+
+  // Fails if the two codes are not each on a line of their own saying what it is for: the user
+  // code typed on the other device, the check code compared there and not typed.
+  it("says which code is typed and which compared", () => {
+    const text = lanPendingText({
+      user_code: "VQBC-WKMG",
+      check_code: "V6PEC-1MKA2",
+      verification_uri: null,
+      verification_uri_complete: null,
+      expires_in: 300,
+    });
+    assert.match(text, /^ {2}user code \(type it on your other device\): +VQBC-WKMG$/m);
+    assert.match(text, /^ {2}check code \(compare it there, do not type it\): +V6PEC-1MKA2$/m);
+  });
 });
 
 describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {

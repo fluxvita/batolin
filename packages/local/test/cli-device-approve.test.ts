@@ -9,6 +9,7 @@ import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
   askInTerminal,
   deviceApproveCommand,
+  looksLikeCheckCode,
   userCodeOf,
 } from "../src/cli/commands/device-approve.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
@@ -255,6 +256,18 @@ describe("batolin device approve (4.13, 5.11)", () => {
     const r = await rig(t);
     await assert.rejects(r.run(["ABCD-EFGH"], { ask: () => true }), UsageError, "vowels");
     await assert.rejects(r.run(["BCDF-GHJ"], { ask: () => true }), UsageError, "seven");
+    // The check code typed instead (#254's acceptance): said to be one, the user code asked for.
+    for (const check of ["HVPXC-5254M", "hvpxc5254m"]) {
+      await assert.rejects(r.run([check], { ask: () => true }), (e: Error) => {
+        assert.ok(e instanceof UsageError, String(e));
+        assert.match(e.message, /that is the check code, which is for comparing/);
+        assert.match(e.message, /type the user code the new device shows \(XXXX-XXXX/);
+        return true;
+      });
+    }
+    await assert.rejects(r.run(["BCDF-GHJ"], { ask: () => true }), (e: Error) =>
+      /a user code is 8 letters/.test(e.message),
+    );
     await assert.rejects(r.run(["BCDF-GHJK"], { ask: () => true }), (e: Error) =>
       /Wrong codes are counted/.test(e.message),
     );
@@ -271,6 +284,11 @@ describe("a user code as typed (5.10)", () => {
     assert.equal(userCodeOf("ACDF-GHJK"), null);
     assert.equal(userCodeOf("BCDF-GHJ"), null);
     assert.equal(userCodeOf("BCDF-GHJKL"), null);
+    // The check code's form: 10 of Crockford's base32 (no I, L, O, U), a hyphen at most.
+    assert.ok(looksLikeCheckCode("HVPXC5254M") && looksLikeCheckCode(" v6pec-1mka2 "));
+    for (const not of ["BCDF-GHJK", "HVPXC-5254", "HVPXC-5254MM", "HVPXI-5254M", "HV-PXC5254M"]) {
+      assert.equal(looksLikeCheckCode(not), false, not);
+    }
     // Not made into the letters by upper-casing, nor spaces or hyphens taken away inside.
     for (const odd of [
       "BCDF-GHJß",

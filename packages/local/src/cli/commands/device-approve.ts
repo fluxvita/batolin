@@ -53,6 +53,14 @@ export function userCodeOf(typed: string): string | null {
   return LETTERS.test(letters) ? `${letters.slice(0, 4)}-${letters.slice(4)}` : null;
 }
 
+/**
+ * Whether `typed` has the check code's form (10 characters of Crockford's base32, a hyphen in
+ * the middle at most, any case): what the new device shows to compare, typed here instead.
+ */
+export function looksLikeCheckCode(typed: string): boolean {
+  return /^[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}$/i.test(typed.trim());
+}
+
 export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
   return {
     name: "device approve",
@@ -86,6 +94,12 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         throw new UsageError("takes the user code the new device shows");
       }
       const code = userCodeOf(positionals[0] as string);
+      if (code === null && looksLikeCheckCode(positionals[0] as string)) {
+        throw new UsageError(
+          "that is the check code, which is for comparing: type the user code the new device " +
+            "shows (XXXX-XXXX, 8 letters); this command then shows the check code to compare",
+        );
+      }
       if (code === null) {
         throw new UsageError(
           "a user code is 8 letters (BCDFGHJKLMNPQRSTVWXZ), as the new device shows it: XXXX-XXXX",
