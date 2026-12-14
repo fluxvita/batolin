@@ -27,7 +27,8 @@ export type HostEnv = Record<string, string>;
  */
 export interface AdapterSession {
   session_id: string;
-  pid: number;
+  /** Null from a per_batch host for a conversation with no process now (4.14). */
+  pid: number | null;
   name: string | null;
   status: string | null;
   state: string | null;
@@ -62,6 +63,10 @@ export interface AdapterDeclaration {
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */
   host_tags: string[];
+  /** 4.14 `accounts`: left out for one account per configuration directory (Claude Code). */
+  accounts?: "config_dir" | "single";
+  /** 4.14 `instances`: left out for resident session processes (Claude Code). */
+  instances?: "resident" | "per_batch";
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */

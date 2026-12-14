@@ -35,7 +35,7 @@ import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
-import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
+import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
@@ -1965,6 +1965,16 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
 }
 
 /**
+ * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): every host but one
+ * with one login, which only once `adapters.<host>.enabled` is true (4.13, 4.15). Not written, or
+ * no configuration adopted: not enabled. The default keeps batolin out of a program's
+ * conversations until a person turns it on.
+ */
+export function builtinActive(config: () => Config | null): (host: string) => boolean {
+  return (host) => host !== "antigravity" || config()?.adapters.get(host)?.enabled === true;
+}
+
+/**
  * The adapters that come with batolin, by `adapters.<host>.builtin` of the local configuration
  * (4.15, default true; read each time), their output in the data directory.
  */
@@ -1978,6 +1988,7 @@ function builtinAdapters(
     hosts: BUILTIN_HOSTS,
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
+    active: builtinActive(() => config.view().config),
     available: (host) => hostAvailable(host, process.env["PATH"]),
     ...late,
     start: (host) =>

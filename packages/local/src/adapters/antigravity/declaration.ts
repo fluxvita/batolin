@@ -1,0 +1,54 @@
+// What the Antigravity adapter declares in `hello` (specification 4.11 "Antigravity", 4.14
+// "版本与握手"; research/antigravity-probes).
+
+import type { AdapterDeclaration } from "../claude-code/types.ts";
+
+export const HOST = "antigravity";
+
+/**
+ * The variables Antigravity sets in the commands a conversation runs (research/antigravity-probes
+ * §6), and the one it sets in a hook's process. All belong to one conversation (4.11
+ * `session_only_env`). `ANTIGRAVITY_CSRF_TOKEN` is the credential of the app's local interface:
+ * cleared like the rest, never used by batolin (4.11).
+ */
+export const SESSION_ONLY_ENV = [
+  "ANTIGRAVITY_AGENT",
+  "ANTIGRAVITY_AGENTAPI_EXE",
+  "ANTIGRAVITY_APP_DATA_DIR",
+  "ANTIGRAVITY_CONVERSATION_ID",
+  "ANTIGRAVITY_CSRF_TOKEN",
+  "ANTIGRAVITY_LS_ADDRESS",
+  "ANTIGRAVITY_LS_VERSION",
+  "ANTIGRAVITY_PROJECT_ID",
+  "ANTIGRAVITY_SOURCE_METADATA",
+  "ANTIGRAVITY_TRAJECTORY_ID",
+  "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP",
+] as const;
+
+/** The conversation marker in a conversation's commands and hooks (4.2 `session_hint`). */
+export const SESSION_ENV = ["ANTIGRAVITY_CONVERSATION_ID"] as const;
+
+/**
+ * The declaration (4.14). One login for the app and the CLI (`accounts: single`, no account
+ * variables); an instance is a conversation, run one batch per process (`instances: per_batch`).
+ * Only `agy` runs a conversation as a process of its own; the app's language server serves all
+ * of the app's conversations and is not one (4.11). Nothing is pushed yet: delivery comes with
+ * the hook (`push` and `take` empty until then).
+ */
+export function declaration(): AdapterDeclaration {
+  return {
+    host: HOST,
+    host_process: { exe: ["agy"], exclude_args: [], resident_args: [] },
+    session_env: [...SESSION_ENV],
+    session_only_env: [...SESSION_ONLY_ENV],
+    default_capabilities: { push: [], take: [], confirms: false },
+    account_env: [],
+    permission_modes: [],
+    skip_permission_modes: [],
+    open_command: ["agy", "--conversation", "{session_id}"],
+    // The probes found no wrapping tags; to be checked again when the host's version changes.
+    host_tags: [],
+    accounts: "single",
+    instances: "per_batch",
+  };
+}

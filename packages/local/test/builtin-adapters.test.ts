@@ -260,3 +260,71 @@ test("stop: SIGTERM, SIGKILL after 10 s, nothing started again", async () => {
   assert.equal(w.children.length, 1);
   assert.equal(w.timers.size, 0, "no timer left");
 });
+
+// Fails if a host its supervisor is told not to have an adapter for (Antigravity not enabled) is
+// started, listed in states (local.status would show it to everyone), its connections refused
+// `taken`, or its running adapter kept once it is turned off; or once on again, not started.
+test("active false: not started, not listed, not managed; turned off, stopped", () => {
+  let on = false;
+  const r = rig({
+    hosts: ["claude-code", "antigravity"],
+    active: (h) => h !== "antigravity" || on,
+  });
+  r.b.start();
+  assert.equal(r.children.length, 1, "claude-code only");
+  assert.deepEqual(
+    r.b.states().map((s) => s.host),
+    ["claude-code"],
+  );
+  assert.equal(r.b.manages("antigravity"), false);
+  assert.equal(r.b.manages("claude-code"), true);
+  assert.ok(!r.logs.some((l) => l.includes("antigravity")), r.logs.join("\n"));
+  on = true;
+  r.b.reconcile();
+  assert.equal(r.children.length, 2);
+  assert.equal(r.b.manages("antigravity"), true);
+  assert.deepEqual(
+    r.b.states().map((s) => s.host),
+    ["claude-code", "antigravity"],
+  );
+  on = false;
+  r.b.reconcile();
+  assert.deepEqual(r.children[1]?.signals, ["SIGTERM"]);
+  assert.deepEqual(
+    r.b.states().map((s) => [s.host, s.state]),
+    [
+      ["claude-code", "starting"],
+      ["antigravity", "stopping"],
+    ],
+    "listed while it stops",
+  );
+  r.children[1]?.exit(0);
+  r.advance(BUILTIN_BACKOFF.maxMs);
+  assert.deepEqual(
+    r.b.states().map((s) => s.host),
+    ["claude-code"],
+  );
+  assert.equal(r.children.length, 2, "not started again");
+});
+
+// Fails if the Antigravity adapter is started for a person who never turned it on: it reads the
+// program's conversation lists, so its default is off (4.15 `adapters.<host>.enabled`), also with
+// no configuration adopted; or if another host's builtin adapter is held to that switch.
+test("builtinActive: Antigravity only once enabled; other hosts always", async () => {
+  const { builtinActive } = await import("../src/local/process.ts");
+  const { validateConfig } = await import("../src/protocol/config.ts");
+  const with_ = (adapters: Record<string, unknown> | undefined) => {
+    const parsed = validateConfig(
+      JSON.stringify({ version: 1, ...(adapters ? { adapters } : {}) }),
+    );
+    assert.ok(parsed.config, JSON.stringify(parsed.problems));
+    return builtinActive(() => parsed.config);
+  };
+  assert.equal(builtinActive(() => null)("antigravity"), false, "no configuration adopted");
+  assert.equal(with_(undefined)("antigravity"), false, "not written");
+  assert.equal(with_({ antigravity: {} })("antigravity"), false, "the host listed, not enabled");
+  assert.equal(with_({ antigravity: { enabled: false } })("antigravity"), false);
+  assert.equal(with_({ antigravity: { enabled: true } })("antigravity"), true);
+  assert.equal(builtinActive(() => null)("claude-code"), true);
+  assert.equal(with_({ "claude-code": { enabled: false } })("claude-code"), true);
+});
