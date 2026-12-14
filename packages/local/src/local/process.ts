@@ -860,7 +860,8 @@ export class LocalProcess {
                 append: (e) => store.appendEvent(e),
                 sessionOf: (conn) => this.callers.sessionIdOf(conn),
               })),
-          // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
+          // account.add and account.remove (4.14, 0021): config.json's scan (or a host with one
+          // login's enabled), nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
             : accountHandlers({
@@ -868,6 +869,7 @@ export class LocalProcess {
                 config: extra.config,
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
+                accounts: (host) => this.declarations.get(host)?.accounts,
               })),
           // line.init and rules.show (4.14, 0020).
           ...lineRequestHandlers({

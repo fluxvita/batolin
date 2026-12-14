@@ -304,3 +304,55 @@ describe("account.add: checks before writing", () => {
     assert.throws(() => add(request({ CLAUDE_CONFIG_DIR: "rel/dir" })), /must be an absolute path/);
   });
 });
+
+describe("account.add and account.remove for a host with one login (4.13, 4.14)", () => {
+  const ag = (env?: unknown) => ({ host: "antigravity", ...(env === undefined ? {} : { env }) });
+
+  // Fails if add does not write adapters.antigravity.enabled true (keeping the host's other
+  // settings and the rest of the file), is not idempotent, or remove does not take the key out
+  // (off is the default; false is not written), or is not idempotent either.
+  it("add writes enabled; remove takes it out; both idempotent", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      adapters: { antigravity: { builtin: true }, "claude-code": { scan: [] } },
+    });
+    const first = result(await s.op.request("account.add", ag()));
+    assert.equal(first["changed"], true);
+    assert.equal(first["backup"], join(s.sb.home, "config.json.bak"));
+    assert.deepEqual(fileOf(s.sb.home)["adapters"], {
+      antigravity: { builtin: true, enabled: true },
+      "claude-code": { scan: [] },
+    });
+    assert.equal(result(await s.op.request("account.add", ag({})))["changed"], false);
+    assert.equal(result(await s.op.request("account.remove", ag()))["changed"], true);
+    assert.deepEqual(fileOf(s.sb.home)["adapters"]["antigravity"], { builtin: true });
+    assert.equal(result(await s.op.request("account.remove", ag()))["changed"], false);
+  });
+
+  // Fails if, with no config.json ever adopted, add does not create one that enables the host,
+  // or remove creates one.
+  it("no config.json: add creates it enabled; remove writes nothing", async (t) => {
+    const s = await serve(t);
+    assert.equal(result(await s.op.request("account.remove", ag()))["changed"], false);
+    assert.equal(existsSync(join(s.sb.home, "config.json")), false);
+    assert.equal(result(await s.op.request("account.add", ag()))["changed"], true);
+    assert.deepEqual(fileOf(s.sb.home), {
+      version: 1,
+      adapters: { antigravity: { enabled: true } },
+    });
+  });
+
+  // Fails if an env naming an account is taken for a host that has none (it would be written
+  // nowhere, or into scan, which does not apply to such a host).
+  it("an env is refused: one login names no account", async (t) => {
+    const s = await serve(t, { version: 1 });
+    for (const env of [{ CLAUDE_CONFIG_DIR: "/x" }, { ANY: "/x" }, null, "x"]) {
+      assert.equal(
+        code(await s.op.request("account.add", ag(env))),
+        "bad_request",
+        JSON.stringify(env),
+      );
+    }
+    assert.deepEqual(fileOf(s.sb.home), { version: 1 });
+  });
+});
