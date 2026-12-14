@@ -270,7 +270,8 @@ export class LocalProcess {
             },
             queued: (line, name) =>
               store.messaging.queueOf(line, name, ["queued", "handed", "unconfirmed"]).length > 0,
-            // On a line on the cloud the name goes there too (4.8: name.unregister), under its lock.
+            // On a line on the cloud the name goes there too (4.8: name.unregister), under its
+            // lock.
             released: (line, name) => {
               const names = cloudNames;
               if (names === undefined || !names.isJoined(line)) return;

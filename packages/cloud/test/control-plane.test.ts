@@ -659,6 +659,8 @@ describe("sync.pull (5.10)", () => {
         // A line with collaborators: its rules at version 3 (4.15).
         rules: { ...rules, version: 3 },
         collaborators: [{ user: "corp:bob", name: null, prefix: "bobs" }],
+        // No prefix held on the line (5.10 name.hold).
+        holds: [],
         names: [
           { kind: "seat", name: "bobs", device: null, holder: 1, user: "corp:bob" },
           { kind: "seat", name: "dev", device: "a1", holder: 1, user: "alice" },
