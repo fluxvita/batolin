@@ -248,6 +248,8 @@ On a shared line, a session's name is registered with the hub before the session
 
 A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
 
+**A seat on the other computer that a message starts.** A common setup: you work on one computer, and the other runs a seat batolin starts when a message arrives for it (section 6, `run: on_message`). No session needs to be open on that computer, but batolin has to be running there. batolin does not start by itself when the computer starts: run `btl start`, or any `btl` command, once after each restart. On a shared line, the seat's name is registered with the hub when that computer's batolin connects to it, and again when it joins the line or the seat's declaration changes. Until then, a message to that seat is refused at once: the sender's `batolin send` fails with `unknown_name` (`there is no seat tester on line team`), and nothing is kept for it. Once it is registered, that computer may be off: messages to the seat wait on the hub and arrive when it is back, within the retention period.
+
 ### 7.6 Change the rules
 
 On a shared line, `~/.batolin/lines/team/rules.json` is a draft: the rules in effect are the hub's. Edit the draft, then submit it and confirm it on the spot:
