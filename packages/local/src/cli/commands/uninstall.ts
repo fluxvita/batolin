@@ -301,7 +301,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
 
       // 1. The hooks.
       const hooks = await hookUninstall.run(
-        { ...ctx, json: false, ...(ctx.json ? { stdout: quiet() } : {}) },
+        { ...ctx, json: false, ...(ctx.json ? { stdout: quiet(), emit: () => {} } : {}) },
         { values: { "config-dir": dirs, yes: true } as OptionValues, positionals: [] },
       );
       result.hooks.ok = hooks === EXIT.ok;
