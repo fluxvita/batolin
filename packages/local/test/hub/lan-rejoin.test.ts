@@ -193,7 +193,7 @@ describe("device.rejoin (5.11)", () => {
   // Fails if a rejoin may be claimed by another account than the device's (but the
   // administrator), or if its approval goes through once the mark is gone (expired meanwhile):
   // then it fails, and no token is given.
-  it("claimed by its account or the administrator; approved only while marked", async (t) => {
+  it("claimed by its account or the administrator, by user code or index; approved only while marked", async (t) => {
     const { k, r, admin } = await setup(t);
     const maria = await r.connect(r.members.other);
     await mark(r, admin, r.members.admin, { device_name: "spare" });
@@ -203,9 +203,12 @@ describe("device.rejoin (5.11)", () => {
       code(await maria.ask("join.claim", { user_code: reveal["user_code"] })),
       "not_found",
     );
-    const { proposal_id: id } = result(
-      await admin.ask("join.claim", { user_code: reveal["user_code"] }),
-    ) as { proposal_id: string };
+    // By join.list's index (#258): the same for maria; the administrator claims it so.
+    const [waiting] = result(await admin.ask("join.list")) as unknown as [{ index: number }];
+    assert.equal(code(await maria.ask("join.claim", { index: waiting.index })), "not_found");
+    const { proposal_id: id } = result(await admin.ask("join.claim", { index: waiting.index })) as {
+      proposal_id: string;
+    };
     // The mark runs out before the approval is confirmed (the approval itself lasts as long as
     // the device code, much less than a day: the mark's end is set here).
     r.reopen()

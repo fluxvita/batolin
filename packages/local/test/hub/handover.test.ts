@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { connect as tlsConnect } from "node:tls";
 import { pinnedTls } from "../../src/cloud/pinned.ts";
+import { PROPOSALS_CHANGED_MIN_MS } from "../../src/hub/device/server.ts";
 import { addLanDevice, addLanUser } from "../../src/hub/lan/accounts.ts";
 import { certify, fingerprintOf, makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { addConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
@@ -80,8 +81,8 @@ async function transfer(
 
 describe("hub.handover: proposed and confirmed twice (5.11)", () => {
   // Fails if the administrator's confirmation carries the hand-over out alone, or a second one by
-  // the administrator stands for the target's account's; or the target's account cannot see and
-  // confirm it second; or it is not then moving (frozen: a change refused with hub_moving, the
+  // the administrator stands for the target's account's; or the target's account is not told of
+  // it (proposals.changed), cannot see and confirm it second; or it is not then moving (frozen: a change refused with hub_moving, the
   // other pending proposals cancelled with hub_moved; reading still answered).
   it("the administrator, then the target's account; then frozen", async (t) => {
     const r = await rig(t);
@@ -93,6 +94,14 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
     )["proposal_id"] as string;
     assert.equal(code(await r.decide(maria, r.members.other, id)), "not_found", "not hers yet");
     assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
+    // The target's account is told (5.11 proposals.changed): when it was proposed, and again
+    // once it became the one to confirm (merged into one after the second, at most once a second).
+    await new Promise((resolve) => setTimeout(resolve, PROPOSALS_CHANGED_MIN_MS + 300));
+    assert.equal(
+      maria.unasked.filter((f) => f["event"] === "proposals.changed").length,
+      2,
+      "the target's device told twice",
+    );
     // The administrator again: not the account to confirm now (the target's is). It may still
     // withdraw it (a rejection, below), so the refusal is the decision's, not the challenge's.
     assert.equal(code(await r.decide(admin, r.members.admin, id)), "not_allowed");
