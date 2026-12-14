@@ -23,9 +23,16 @@ import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
+import { existingDataDirId } from "../../data-id.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
 import { Store } from "../../local/store/store.ts";
+import {
+  applyPlugin,
+  type PluginPlan,
+  type PluginRemove,
+  planPluginRemove,
+} from "../antigravity-plugin.ts";
 import {
   type Command,
   type CommandContext,
@@ -41,6 +48,7 @@ import {
   waitForProposal,
 } from "../proposal-wait.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
+import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
 import { homeAccounts } from "./start.ts";
@@ -148,7 +156,13 @@ async function stillRunning(ctx: CommandContext): Promise<boolean> {
 
 /** What `--json` gives (4.13 uninstall): each step's result, in order. */
 export interface UninstallResult {
-  hooks: { dirs: string[]; ok: boolean; note: string | null };
+  hooks: {
+    dirs: string[];
+    ok: boolean;
+    note: string | null;
+    /** batolin's Antigravity plugin (4.13): absent when it could not be looked at. */
+    plugin?: { dir: string; result: string; message: string };
+  };
   /** Step 2: null when not done (no --purge, or no cloud.json). */
   revoke: "confirmed" | "forced" | "failed" | "timeout" | null;
   stop: {
@@ -247,6 +261,15 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       const homeDir = ctx.env["HOME"] ?? "";
       if (homeDir !== "") all.push(...homeAccounts(homeDir));
       const dirs = distinctReal(all);
+      // batolin's plugin in Antigravity's configuration, this data directory's only (4.13): taken
+      // out with the hooks, whether Antigravity is enabled or not.
+      const gemini = geminiConfigDir(ctx);
+      let plugin: PluginPlan<PluginRemove> | null = null;
+      try {
+        plugin = planPluginRemove(gemini, existingDataDirId(home));
+      } catch (err) {
+        warn(`batolin's Antigravity plugin is not looked at: ${(err as Error).message}`);
+      }
       const cloud = readCloudFile(home);
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
@@ -284,7 +307,11 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       say("batolin uninstall will:");
       steps.forEach((step, i) => {
         say(`  ${i + 1}. ${step}`);
-        if (i === 0) for (const d of dirs) say(`     ${d}`);
+        if (i === 0) {
+          for (const d of dirs) say(`     ${d}`);
+          if (plugin?.changes != null)
+            say(`     and take batolin's Antigravity plugin out: ${plugin.dir}`);
+        }
       });
       // Deleting the data directory is not undone: asked with no as the default.
       if (interactive && values["yes"] !== true && !(await confirm(ctx, "Go on?", !purge))) {
@@ -305,6 +332,16 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         { values: { "config-dir": dirs, yes: true } as OptionValues, positionals: [] },
       );
       result.hooks.ok = hooks === EXIT.ok;
+      if (plugin !== null) {
+        applyPlugin(plugin, gemini);
+        result.hooks.plugin = { dir: plugin.dir, result: plugin.result, message: plugin.message };
+        if (plugin.result === "removed")
+          say(`${plugin.dir}: batolin's Antigravity plugin taken out`);
+        if (plugin.result === "failed") {
+          warn(`${plugin.dir}: ${plugin.message}`);
+          result.hooks.ok = false;
+        }
+      }
       let failed = !result.hooks.ok;
 
       // 2. Revoking.
