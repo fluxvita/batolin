@@ -111,6 +111,7 @@ describe("batolin local status", () => {
         resident_processes: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
+        remote_wildcard_seats: [],
         // No cloud.json: not joined to a cloud.
         cloud: {
           state: "none",

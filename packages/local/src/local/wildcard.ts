@@ -75,6 +75,8 @@ export interface LocalWildcardsOptions {
   running(line: string, name: string): boolean;
   /** Whether anything is queued for the seat (not yet finished). */
   queued(line: string, name: string): boolean;
+  /** A name gone here (sweep): on a line on the cloud, unregistered there too. */
+  released?(line: string, name: string): void;
   now?: () => number;
   /** Whether a seat of that name is registered here already (seat.register, a claim). */
   isRegistered(line: string, name: string): boolean;
@@ -199,6 +201,7 @@ export class LocalWildcards {
       if (this.o.names.remove(n.line, n.name)) {
         gone.push(n.name);
         this.o.retire?.(n.line, n.name);
+        this.o.released?.(n.line, n.name);
         this.o.log(
           `wildcard seat ${n.prefix} on line ${n.line}: ${n.name} unregistered (${withdrawn ? "no longer made a seat" : "idle for seven days"})`,
         );
@@ -249,7 +252,14 @@ export class LocalWildcards {
    * The wildcard seats of the configuration in effect, as local.status gives them (4.14); a line
    * on the cloud's hold `pending` until the cloud holds it (`onCloud`). None while invalid.
    */
-  status(onCloud: (line: string) => boolean): WildcardStatus[] {
+  status(
+    onCloud: (line: string) => boolean,
+    /** The prefix's hold on the cloud as last answered (DeclaredHolds); null: not known. */
+    holdOf: (
+      line: string,
+      prefix: string,
+    ) => { hold: "pending" | "held" | "refused"; problem: string | null } | null = () => null,
+  ): WildcardStatus[] {
     const config = this.o.config();
     if (config === null) return [];
     return config.wildcards.map((w) => {
@@ -265,10 +275,51 @@ export class LocalWildcards {
         max_names: w.max_names,
         running: names.filter((n) => this.o.running(w.line, n)).length,
         names,
-        hold: onCloud(w.line) ? "pending" : "local",
-        hold_problem: null,
+        ...(() => {
+          if (!onCloud(w.line)) return { hold: "local" as const, hold_problem: null };
+          const h = holdOf(w.line, w.prefix) ?? { hold: "pending" as const, problem: null };
+          return { hold: h.hold, hold_problem: h.problem };
+        })(),
       };
     });
+  }
+
+  /**
+   * A line on the cloud whose names changed (5.10 sync.changed): a seat name this device holds
+   * there, under one of its wildcard seats and declared nowhere plainly, was registered for it
+   * by the relay (name.hold): recorded as that wildcard seat's, so that it is a seat declared and
+   * takes what the relay sends it. The names given are this device's on the line.
+   */
+  adopt(line: string, mine: readonly string[], myPrefixes: readonly string[] = []): void {
+    const config = this.o.config();
+    if (config === null) return;
+    let added = false;
+    for (const name of mine) {
+      if (this.o.names.has(line, name)) continue;
+      if (config.seats.some((s) => s.line === line && s.name === name)) continue;
+      if (this.o.isRegistered(line, name)) continue;
+      const w = wildcardFor(config, line, name);
+      if (w === null) {
+        // Under a prefix this device holds, but no wildcard seat of it now (removed since): the
+        // name is let go there (5.10 "发给持有前缀下的新名字").
+        if (myPrefixes.some((p) => name.length > p.length && name.startsWith(p))) {
+          this.o.released?.(line, name);
+          this.o.log(`line ${line}: ${name} was registered for a wildcard seat no longer here`);
+        }
+        continue;
+      }
+      // Past its max_names here too (hardening: the hub counts them): not taken, let go.
+      if (this.o.names.under(line, w.prefix).length >= w.max_names) {
+        this.o.released?.(line, name);
+        this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} is past its max_names`);
+        continue;
+      }
+      if (this.o.names.add(line, name, w.prefix)) {
+        added = true;
+        this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} registered by the hub`);
+      }
+    }
+    if (added) this.o.changed();
   }
 
   /** A message for `name` on `line`: its idle days start again when it is a wildcard seat's. */

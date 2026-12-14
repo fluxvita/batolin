@@ -64,6 +64,9 @@ export const WILDCARD_LIMITS = {
   max_names: { default: 8, max: 256 },
 } as const;
 
+/** The most wildcard seats on one line (4.8: as many prefixes as a device holds on a line). */
+export const WILDCARDS_PER_LINE = 32;
+
 /** The shortest wildcard prefix (4.15). */
 export const WILDCARD_PREFIX_MIN = 2;
 
@@ -447,6 +450,19 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
     }
   }
 
+  // More wildcard seats on a line than its hub lets a device hold prefixes (4.8, 5.10): refused,
+  // the first past the bound said.
+  const perLine = new Map<string, number>();
+  for (const w of config.wildcards) {
+    const n = (perLine.get(w.line) ?? 0) + 1;
+    perLine.set(w.line, n);
+    if (n === WILDCARDS_PER_LINE + 1) {
+      c.error(
+        ["seats", w.index, "name"],
+        `line ${w.line} has more than ${WILDCARDS_PER_LINE} wildcard seats`,
+      );
+    }
+  }
   // Two wildcard seats of a line whose prefixes overlap (one is the other's prefix): refused.
   for (const [n, w] of config.wildcards.entries()) {
     for (const v of config.wildcards.slice(0, n)) {

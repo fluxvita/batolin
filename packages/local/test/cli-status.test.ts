@@ -497,7 +497,12 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
         request: async (op: string) => {
           asked.push(op);
           if (op === "status.get") return [];
-          if (op === "local.status") return { wildcard_seats: [wildcard] };
+          if (op === "local.status") {
+            return {
+              wildcard_seats: [wildcard],
+              remote_wildcard_seats: [{ line: "team", prefix: "wk" }],
+            };
+          }
           throw new Error(op);
         },
         close: () => {},
@@ -513,7 +518,7 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
     };
     assert.equal(
       (await run(false)).out[0],
-      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local\nline default\nno seats or sources",
+      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local\nwildcard seat wk… on line team: on another device (a new name under it is started there)\nline default\nno seats or sources",
     );
     const json = await run(true);
     assert.deepEqual(json.out, [[]]);

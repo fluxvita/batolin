@@ -71,6 +71,8 @@ export type ControlChannel = Pick<
   | "syncPull"
   | "nameRegister"
   | "nameUnregister"
+  | "nameHold"
+  | "nameUnhold"
   | "subAdd"
   | "subRemove"
   | "statusReport"
@@ -200,6 +202,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "device.withdraw",
   "name.register",
   "name.unregister",
+  "name.hold",
+  "name.unhold",
   "sub.add",
   "sub.remove",
   "msg.send",
@@ -1056,6 +1060,12 @@ export class DeviceServer {
         return ch().nameRegister(caller, p);
       case "name.unregister":
         ch().nameUnregister(caller, p);
+        return {};
+      case "name.hold":
+        ch().nameHold(caller, p);
+        return {};
+      case "name.unhold":
+        ch().nameUnhold(caller, p);
         return {};
       case "sub.add":
         return ch().subAdd(caller, p);

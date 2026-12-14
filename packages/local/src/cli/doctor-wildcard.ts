@@ -26,6 +26,11 @@ export function wildcardLine(w: WildcardStatus): string {
   );
 }
 
+/** Another device's wildcard seat as status prints it first (text only, 4.8). */
+export function remoteWildcardLine(w: { line: string; prefix: string }): string {
+  return `wildcard seat ${visible(w.prefix)}… on line ${visible(w.line)}: on another device (a new name under it is started there)`;
+}
+
 /**
  * The permission modes of `kind` that skip confirmation (4.11): its online adapter's declaration,
  * else, for the adapter that comes with batolin, its own; none known otherwise.

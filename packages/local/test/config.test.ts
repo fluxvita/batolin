@@ -15,6 +15,7 @@ import {
   type Start,
   validateConfig,
   WILDCARD_LIMITS,
+  WILDCARDS_PER_LINE,
   wildcardMatches,
 } from "../src/protocol/config.ts";
 
@@ -569,4 +570,22 @@ test("a wildcard seat's names: its prefix and at least one character more", () =
   assert.equal(wildcardMatches(w, "dev"), false, "the prefix alone is not one");
   assert.equal(wildcardMatches(w, "de"), false);
   assert.equal(wildcardMatches(w, "qadev1"), false);
+});
+
+test("at most 32 wildcard seats on a line (4.8: as many prefixes as a hub lets a device hold)", () => {
+  const many = (n: number, line = "team") =>
+    Array.from({ length: n }, (_, i) => ({
+      ...WILD,
+      line,
+      name: { prefix: `w${String(i).padStart(2, "0")}x` },
+    }));
+  assert.ok(validateConfig(JSON.stringify(withWild(...many(32)))).config, "32: taken");
+  const e = rejected(withWild(...many(33)));
+  assert.ok(
+    e.some((p) => p.path === "/seats/32/name"),
+    JSON.stringify(e),
+  );
+  // Counted per line: 32 here and some on another line are taken.
+  assert.ok(validateConfig(JSON.stringify(withWild(...many(32), ...many(2, "ops")))).config);
+  assert.equal(WILDCARDS_PER_LINE, 32);
 });

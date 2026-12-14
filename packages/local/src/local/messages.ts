@@ -126,6 +126,11 @@ export interface RelayPort {
   /** Whether this device holds `seat` there. */
   holds(line: string, seat: string): boolean;
   /**
+   * Whether `seat`, a name no device has, falls under a prefix a device holds there as cached
+   * (5.10 sync.pull `holds`, name.hold): the relay registers it for that device. Absent: never.
+   */
+  held?(line: string, seat: string): boolean;
+  /**
    * Whether `line` is shared with collaborators as far as this device knows (6.2): names not in
    * the cache are then not seen, and answered as not there. Absent: never.
    */
@@ -287,9 +292,25 @@ export class Messages {
     if (inbox !== null && here) this.o.wildcards?.touch(line, inbox);
     // Another device's seat goes to the relay; a name this device holds there but has no seat
     // for here, or a name on no device, is unknown_name (as before the relay).
+    // A name on no device but under a prefix a device holds (5.10 name.hold): the relay's to
+    // register for that device, so it goes to the relay; which needs the cloud (offline).
+    const underHold =
+      inbox !== null &&
+      !here &&
+      relay !== null &&
+      !relay.holds(line, inbox) &&
+      !relay.named(line, inbox) &&
+      relay.held?.(line, inbox) === true;
+    if (underHold && relay?.connected() !== true) {
+      throw new ProtocolError(
+        "offline",
+        `${inbox} on line ${line} is for the hub to register (a wildcard seat's prefix), and ${this.o.upstream?.() ?? "the cloud"} cannot be reached`,
+      );
+    }
     if (
       inbox !== null &&
       !here &&
+      !underHold &&
       (relay === null || relay.holds(line, inbox) || !relay.named(line, inbox))
     ) {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
