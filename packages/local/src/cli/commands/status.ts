@@ -9,7 +9,7 @@ import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
-import { wildcardLine } from "../doctor-wildcard.ts";
+import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import { duration, onLine, str } from "../text.ts";
 import { shown } from "./doctor.ts";
 
@@ -168,7 +168,11 @@ export const status: Command = {
  * when local.status gives neither, or is not this caller's to ask.
  */
 async function headLines(client: Client, signal: AbortSignal): Promise<string[]> {
-  let s: { cloud?: { confirmable?: unknown }; wildcard_seats?: unknown };
+  let s: {
+    cloud?: { confirmable?: unknown };
+    wildcard_seats?: unknown;
+    remote_wildcard_seats?: unknown;
+  };
   try {
     s = (await client.request("local.status", {}, { signal })) as typeof s;
   } catch (err) {
@@ -177,7 +181,14 @@ async function headLines(client: Client, signal: AbortSignal): Promise<string[]>
   }
   const waiting = waitingProposals(s.cloud?.confirmable);
   const wildcards = Array.isArray(s.wildcard_seats) ? (s.wildcard_seats as WildcardStatus[]) : [];
-  return [...(waiting === null ? [] : [waiting]), ...wildcards.map(wildcardLine)];
+  const remote = Array.isArray(s.remote_wildcard_seats)
+    ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
+    : [];
+  return [
+    ...(waiting === null ? [] : [waiting]),
+    ...wildcards.map(wildcardLine),
+    ...remote.map(remoteWildcardLine),
+  ];
 }
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */

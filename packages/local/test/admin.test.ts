@@ -118,6 +118,7 @@ describe("local.status (4.14)", () => {
         resident_processes: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
+        remote_wildcard_seats: [],
         cloud: {
           state: "none",
           origin: null,

@@ -47,7 +47,9 @@ export type SendRefusal =
   | "body_too_large"
   | "bad_request"
   | "queue_full"
-  | "duplicate_id";
+  | "duplicate_id"
+  /** A name under a held prefix past that device's max_names (5.10 name.hold). */
+  | "limit_reached";
 
 /** A `msg.send` reply (5.10). A temporary failure is thrown instead (an `ok: false` reply). */
 export type SendResult =
@@ -316,7 +318,35 @@ export class Relay {
       parties,
     );
     if (!verdict.ok) throw new Refused("not_allowed", verdict.reason);
-    const seats = this.recipients(snap, env, parties);
+    // `seat.<x>` registered by no device, under a prefix a device holds (5.10 name.hold):
+    // registered for that device first, then routed to as any seat. The control plane's database
+    // is not the relay's: it is committed before this transaction is.
+    const target = parseSubject(env.subject);
+    let routed = snap;
+    if (
+      target.ok &&
+      target.value.kind === "seat" &&
+      !snap.names.some(
+        (n) => n.kind === "seat" && n.name === (target.value as { seat: string }).seat,
+      )
+    ) {
+      // Whether the sender may reach the name is judged first (6.2, a boundary), by whose it
+      // would be (its prefix: a collaborator's or the owner's): nothing is registered for a
+      // sender that may not send there.
+      if (!reachable(snap.rules, parties, env.from.name, target.value.seat)) {
+        throw new Refused("not_allowed", `no seat ${target.value.seat} this sender may reach`);
+      }
+      const held = this.view.registerHeld?.(env.line, target.value.seat) ?? null;
+      if (held !== null && "refused" in held) {
+        // As a message to a name registered nowhere: not_allowed, or limit_reached (5.10).
+        throw new Refused(
+          held.refused === "limit_reached" ? "limit_reached" : "not_allowed",
+          held.message,
+        );
+      }
+      if (held !== null) routed = this.view.snapshot(env.line) ?? snap;
+    }
+    const seats = this.recipients(routed, env, parties);
     // 4.6 (after the rules and the recipient's name, 4.15's order): a source's dedup_key seen
     // within the retention is taken as accepted and goes nowhere again.
     if (this.sourceDuplicate(env, at) !== null) return { accepted: true, duplicate: true };

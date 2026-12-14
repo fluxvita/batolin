@@ -68,7 +68,7 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
     summary: "revoke a device of this account (a lost or stolen one), confirmed by the account",
     usage:
       "batolin device revoke <device name> [--timeout <seconds>] [--passphrase-file <path>]\n" +
-      "       batolin device revoke --id <device id> [--timeout <seconds>] [--passphrase-file <path>]",
+      "       batolin device revoke --id=<device id> [--timeout <seconds>] [--passphrase-file <path>]",
     options: {
       id: { type: "string" },
       timeout: { type: "string" },
@@ -77,7 +77,7 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
     async run(ctx, { values, positionals }) {
       const id = values["id"];
       if (typeof id === "string" ? positionals.length > 0 : positionals.length !== 1) {
-        throw new UsageError("give the device: by its name, or by --id <device id>");
+        throw new UsageError("give the device: by its name, or by --id=<device id>");
       }
       if (typeof id === "string" && !DEVICE_ID.test(id)) {
         throw new UsageError("a device id is 43 base64url characters");

@@ -127,6 +127,46 @@ async function serve(t: TestContext, answer: () => Record<string, unknown>) {
 const ACCEPTED = { accepted: true };
 
 describe("msg.publish on a line on the cloud", () => {
+  // Fails if a name on no device, under a prefix another device holds (5.10 sync.pull holds,
+  // name.hold), is not handed to the relay (it registers it there); the prefix alone, or a name
+  // under no prefix, is anything but unknown_name; or such a name is taken while offline.
+  it("a name under a held prefix: the relay; offline: offline", async (t) => {
+    const s = await serve(t, () => ACCEPTED);
+    const dev = await s.seat("dev");
+    s.store.cloudLines.put({
+      line: "ops",
+      version: 2,
+      retention_days: 14,
+      rulesText: JSON.stringify({ version: 1 }),
+      rulesProblem: null,
+      names: [
+        { kind: "seat", name: "far", device: OTHER, holder: 1 },
+        {
+          kind: "seat",
+          name: "dev",
+          device: (s.store.cloudLines.get("ops")?.names ?? [])[1]?.device as string,
+          holder: 1,
+        },
+      ],
+      subscriptions: [],
+      holds: [{ prefix: "wk", device: OTHER }],
+    });
+    const held = ok(await dev.request("msg.publish", { subject: "seat.wk001", body: "x" }));
+    assert.equal(held["relayed"], true);
+    for (const name of ["wk", "zz001"]) {
+      assert.equal(
+        code(await dev.request("msg.publish", { subject: `seat.${name}`, body: "x" })),
+        "unknown_name",
+        name,
+      );
+    }
+    s.link.state = "offline";
+    assert.equal(
+      code(await dev.request("msg.publish", { subject: "seat.wk002", body: "x" })),
+      "offline",
+    );
+  });
+
   // Fails if a seat held here is not delivered to here (and not relayed), a seat on another
   // device is not handed to the relay (or delivered here), or a name on no device is not
   // unknown_name.

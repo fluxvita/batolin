@@ -72,6 +72,8 @@ export interface LocalStatus {
   };
   /** The wildcard seats of the configuration in effect (4.8, 4.14). */
   wildcard_seats: WildcardStatus[];
+  /** The prefixes other devices hold on the lines on the cloud (5.10 holds, 4.8). */
+  remote_wildcard_seats: { line: string; prefix: string }[];
 }
 
 export interface AdminOptions {

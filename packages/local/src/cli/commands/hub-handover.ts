@@ -24,7 +24,7 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
     summary: "hand the LAN hub over to another device (confirmed here first, then on the target)",
     usage:
       "batolin hub handover [--passphrase-file <path>] <device name>\n" +
-      "       batolin hub handover [--passphrase-file <path>] --id <device id>",
+      "       batolin hub handover [--passphrase-file <path>] --id=<device id>",
     options: {
       id: { type: "string" },
       "passphrase-file": { type: "string" },

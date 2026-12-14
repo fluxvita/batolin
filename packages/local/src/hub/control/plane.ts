@@ -16,6 +16,7 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   boundDevice,
+  entriesOverlap,
   INITIAL_LIMITS,
   maySubscribeByRules,
   nameListed,
@@ -210,6 +211,16 @@ export interface ControlView {
   /** A device was revoked: the relay drops its queue (5.10 "设备被吊销之后"). */
   onRevoked(listener: (device: string) => void): () => void;
   /**
+   * A message is sent to seat `name` of `line`, registered by no device (5.10 "发给持有前缀下的
+   * 新名字"): registered now for the device holding a prefix it falls under, as name.register
+   * would (its checks, and that device's names under the prefix below its max_names). Null when
+   * no prefix is held over it; the refusal's code otherwise (nothing registered).
+   */
+  registerHeld?(
+    line: string,
+    name: string,
+  ): { holder: number } | { refused: string; message: string } | null;
+  /**
    * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
    * devices sent there and is still queued, not pushed, goes (no notice: they are the sender).
    */
@@ -271,8 +282,22 @@ export interface SnapshotPart {
   retention_days?: number;
   rules?: unknown;
   collaborators?: { user: string; name: string | null; prefix: string }[];
+  /** The prefixes held on the line (name.hold), in the line's first part only. */
+  holds?: PulledHold[];
   names: PulledName[];
   subscriptions: SubscriptionRecord[];
+}
+
+/**
+ * A prefix held on a line as a device is given it (5.10 sync.pull `holds`): another user's
+ * without its device, as names are. Kept apart from `names`: a device of a version before it
+ * checks every name it is given and would refuse the snapshot.
+ */
+export interface PulledHold {
+  prefix: string;
+  kind: "seat";
+  device: string | null;
+  user: string;
 }
 
 /** A name as a device is given it (5.10 sync.pull): another user's without its device. */
@@ -295,6 +320,7 @@ interface PulledSnapshot {
   rules_version: string;
   rulesDoc: unknown;
   names: PulledName[];
+  holds: PulledHold[];
   subscriptions: SubscriptionRecord[];
   collaborators: { user: string; name: string | null; prefix: string }[];
 }
@@ -572,6 +598,9 @@ export class ControlPlane implements ControlView {
       .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
       .all(p.line) as { name: string; kind: NameKind; device: string }[];
     const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
+    // Prefixes the new rules no longer let their holders keep (5.10 name.hold): an owner's the
+    // names no longer cover, one over a name bound to another device, one over the star's hub.
+    this.releaseHoldsLost(p.line, rules);
     // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4); a
     // collaborator's by their grants entry.
     const parties = partiesOf(this.db, p.line);
@@ -774,6 +803,8 @@ export class ControlPlane implements ControlView {
     for (const device of devices) {
       leave.run(device, p.line);
       released.push(...this.releaseNames(p.line, device));
+      // Its prefixes go with its names (5.10 name.hold); the line's version is bumped below.
+      this.releaseHolds(p.line, device);
     }
     const version = this.bump(p.line);
     const after = devices.map((device) => ({ device, lines: this.linesOf(device) }));
@@ -826,7 +857,9 @@ export class ControlPlane implements ControlView {
     for (const line of wanted) put.run(device, line);
     for (const line of left) {
       const names = this.releaseNames(line, device);
-      if (names.length > 0) released.push({ line, names, version: this.bump(line) });
+      // Its prefixes go with its names (5.10 name.hold); either changes the line.
+      const holds = this.releaseHolds(line, device);
+      if (names.length > 0 || holds > 0) released.push({ line, names, version: this.bump(line) });
     }
     const after = this.linesOf(device);
     return () => {
@@ -842,12 +875,16 @@ export class ControlPlane implements ControlView {
   private revokeDeviceIn(device: string, by: string | null = null): () => void {
     const released: { line: string; names: ReleasedName[]; version: number }[] = [];
     this.device(device);
-    // Every line it holds a name on, whether or not it still takes part in it.
+    // Every line it holds a name or a prefix on, whether or not it still takes part in it.
     const held = this.db
-      .prepare("SELECT DISTINCT line FROM names WHERE device = ? ORDER BY line")
+      .prepare(
+        `SELECT line FROM names WHERE device = ?1 UNION SELECT line FROM name_holds WHERE device = ?1
+         ORDER BY line`,
+      )
       .all(device) as { line: string }[];
     for (const { line } of held) {
       const names = this.releaseNames(line, device);
+      this.releaseHolds(line, device);
       released.push({ line, names, version: this.bump(line) });
     }
     this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
@@ -920,6 +957,12 @@ export class ControlPlane implements ControlView {
         throw new ControlError("not_allowed", `${p.name} cannot be registered from this device`);
       }
       registrable(rules, c.device, p, parties);
+      // A seat name under another device's prefix is that device's to register (name.hold).
+      // A binding of the rules' devices wins over a hold: registrable has let it through.
+      if (p.kind === "seat" && boundDevice(rules, p.name) !== c.device) {
+        const hold = this.holdOf(p.line, p.name);
+        if (hold !== null && hold.device !== c.device) throw this.taken(c, hold.device, p.name);
+      }
       const held = this.db
         .prepare("SELECT kind, device, holder FROM names WHERE line = ? AND name = ?")
         .get(p.line, p.name) as { kind: NameKind; device: string; holder: number } | undefined;
@@ -949,6 +992,146 @@ export class ControlPlane implements ControlView {
     });
     if (result.version !== null) this.changed(p.line, result.version, []);
     return { holder: result.holder };
+  }
+
+  /**
+   * `name.hold` (5.10, 4.8 wildcard seats, decision 0031): the caller's device holds the seat
+   * name prefix `prefix` on `line`, with at most `max_names` of its names under it; held already
+   * by it, max_names is updated. name_taken when another device holds an overlapping prefix (one
+   * starts the other) or has a name under it (with `device` for the same user's); not_allowed
+   * when the rules' names are written and none covers the whole prefix, the prefix matches the
+   * star's hub, or it is not in the caller's range (a collaborator's prefix, or the owner's
+   * outside every collaborator's).
+   */
+  nameHold(c: Caller, p: { line: string; prefix: string; max_names: number }): void {
+    if (!isName(p.prefix) || p.prefix.length < HOLD_PREFIX_MIN) {
+      throw new ControlError(
+        "bad_request",
+        `prefix must be a name of at least ${HOLD_PREFIX_MIN} characters`,
+      );
+    }
+    const max = p.max_names;
+    if (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1 || max > HOLD_MAX_NAMES) {
+      throw new ControlError(
+        "bad_request",
+        `max_names must be an integer from 1 to ${HOLD_MAX_NAMES}`,
+      );
+    }
+    let version: number | null = null;
+    this.tx(() => {
+      const rules = this.joinedRules(c, p.line);
+      const collaborator = this.inRange(c, p.line, p.prefix);
+      // The owner's prefix is judged by the rules' names; a collaborator's by their grants, as
+      // name.register judges their names (registrable).
+      if (
+        !collaborator &&
+        rules.names !== null &&
+        !rules.names.some((e) => "prefix" in e && p.prefix.startsWith(e.prefix))
+      ) {
+        throw new ControlError(
+          "not_allowed",
+          `the rules of ${p.line} do not allow every name under ${p.prefix}`,
+        );
+      }
+      if (rules.star !== null && rules.star.hub.startsWith(p.prefix)) {
+        throw new ControlError("not_allowed", `${p.prefix} would match the hub ${rules.star.hub}`);
+      }
+      // A name the rules' devices bind to another device under it: that device's, not the hold's.
+      if (
+        rules.devices.some(
+          (d) =>
+            d.device !== c.device && d.match.some((e) => entriesOverlap({ prefix: p.prefix }, e)),
+        )
+      ) {
+        throw new ControlError(
+          "not_allowed",
+          `the rules of ${p.line} bind a name under ${p.prefix} to another device`,
+        );
+      }
+      const holds = this.db
+        .prepare("SELECT prefix, device, max_names FROM name_holds WHERE line = ?")
+        .all(p.line) as { prefix: string; device: string; max_names: number }[];
+      for (const h of holds) {
+        const overlaps = h.prefix.startsWith(p.prefix) || p.prefix.startsWith(h.prefix);
+        if (overlaps && h.device !== c.device) throw this.taken(c, h.device, p.prefix);
+      }
+      const other = this.db
+        .prepare(
+          `SELECT device FROM names WHERE line = ? AND device != ? AND substr(name, 1, ?) = ?
+             AND length(name) > ? LIMIT 1`,
+        )
+        .get(p.line, c.device, p.prefix.length, p.prefix, p.prefix.length) as
+        | { device: string }
+        | undefined;
+      if (other !== undefined) throw this.taken(c, other.device, p.prefix);
+      const mine = holds.find((h) => h.prefix === p.prefix && h.device === c.device);
+      if (mine !== undefined && Number(mine.max_names) === max) return;
+      // A guardrail on what a device makes every device of the line pull (5.10).
+      if (
+        mine === undefined &&
+        holds.filter((h) => h.device === c.device).length >= HOLDS_PER_DEVICE
+      ) {
+        throw new ControlError(
+          "limit_reached",
+          `a device holds at most ${HOLDS_PER_DEVICE} prefixes on a line`,
+        );
+      }
+      this.db
+        .prepare(
+          `INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (line, prefix) DO UPDATE SET max_names = excluded.max_names`,
+        )
+        .run(p.line, p.prefix, c.device, max, this.ts());
+      version = this.bump(p.line);
+    });
+    if (version !== null) this.changed(p.line, version, []);
+  }
+
+  /** `name.unhold`: the caller's device lets its prefix go; the names under it stay. */
+  nameUnhold(c: Caller, p: { line: string; prefix: string }): void {
+    if (!isName(p.prefix)) throw new ControlError("bad_request", "prefix must be a name");
+    let version: number | null = null;
+    this.tx(() => {
+      this.joinedRules(c, p.line);
+      const gone = this.db
+        .prepare("DELETE FROM name_holds WHERE line = ? AND prefix = ? AND device = ?")
+        .run(p.line, p.prefix, c.device);
+      if (Number(gone.changes) === 1) version = this.bump(p.line);
+    });
+    if (version !== null) this.changed(p.line, version, []);
+  }
+
+  /**
+   * A prefix in the caller's range on `line` (6.1, 6.2), as name.register's checks go by name,
+   * here by overlap: a collaborator's device holds only within its prefix; the owner's outside
+   * every collaborator's. Anyone else (not the owner, not a collaborator now) holds nothing.
+   */
+  private inRange(c: Caller, line: string, prefix: string): boolean {
+    const owner = (
+      this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+    ).owner;
+    const collaborator = collaboratorOn(this.db, line, c.user);
+    const parties = partiesOf(this.db, line);
+    const refuse = () =>
+      new ControlError("not_allowed", `${prefix} cannot be held from this device`);
+    if (collaborator !== null) {
+      if (partyOf(prefix, parties) !== collaborator.user) throw refuse();
+      return true;
+    }
+    if (c.user !== owner) throw refuse();
+    if (
+      parties.collaborators.some((k) => k.prefix.startsWith(prefix) || prefix.startsWith(k.prefix))
+    ) {
+      throw refuse();
+    }
+    // Nor over a collaborator's prefix still to come (an open invitation, 6.1).
+    const invites = this.db
+      .prepare("SELECT prefix FROM invites WHERE line = ? AND state = 'open' AND expires > ?")
+      .all(line, this.now()) as { prefix: string }[];
+    if (invites.some((x) => x.prefix.startsWith(prefix) || prefix.startsWith(x.prefix))) {
+      throw refuse();
+    }
+    return false;
   }
 
   /**
@@ -1199,8 +1382,14 @@ export class ControlPlane implements ControlView {
     for (; li < cursor.lines.length; li++, item = 0) {
       const [line] = cursor.lines[li] as [string, number];
       const full = this.visibleSnapshot(c, line);
-      const items: ({ names: PulledName } | { subscriptions: SubscriptionRecord })[] = [
+      // Names, then the prefixes held, then subscriptions: each paged item by item (5.10).
+      type Item =
+        | { names: PulledName }
+        | { holds: PulledHold }
+        | { subscriptions: SubscriptionRecord };
+      const items: Item[] = [
         ...full.names.map((n) => ({ names: n })),
+        ...full.holds.map((h) => ({ holds: h })),
         ...full.subscriptions.map((s) => ({ subscriptions: s })),
       ];
       const part: SnapshotPart = {
@@ -1217,6 +1406,7 @@ export class ControlPlane implements ControlView {
             }
           : {}),
         names: [],
+        holds: [],
         subscriptions: [],
       };
       size += byteSize(part) + 1;
@@ -1226,13 +1416,15 @@ export class ControlPlane implements ControlView {
       }
       out.push(part);
       for (; item < items.length; item++) {
-        const it = items[item] as { names: PulledName } | { subscriptions: SubscriptionRecord };
-        const add = byteSize("names" in it ? it.names : it.subscriptions) + 1;
+        const it = items[item] as Item;
+        const add =
+          byteSize("names" in it ? it.names : "holds" in it ? it.holds : it.subscriptions) + 1;
         if (size + add > budget) {
           return { snapshots: out, next: encodeCursor({ lines: cursor.lines, at: [li, item] }) };
         }
         size += add;
         if ("names" in it) part.names.push(it.names);
+        else if ("holds" in it) (part.holds as PulledHold[]).push(it.holds);
         else part.subscriptions.push(it.subscriptions);
       }
     }
@@ -1414,6 +1606,18 @@ export class ControlPlane implements ControlView {
       names.push({ ...n, device: user === me ? n.device : null, user });
     }
     const mine = new Set(names.filter((n) => n.user === me).map((n) => n.name));
+    // The prefixes held, by the same rules of what is seen (the prefix stands for its names).
+    const holds: PulledHold[] = [];
+    const rows = this.db
+      .prepare(
+        "SELECT h.prefix, h.device, d.user FROM name_holds h JOIN devices d ON d.id = h.device WHERE h.line = ? ORDER BY h.prefix",
+      )
+      .all(line) as { prefix: string; device: string; user: string }[];
+    for (const h of rows) {
+      const user = stable(h.user);
+      if (!opened(h.prefix, user)) continue;
+      holds.push({ prefix: h.prefix, kind: "seat", device: user === me ? h.device : null, user });
+    }
     return {
       line,
       version: full.version,
@@ -1429,6 +1633,7 @@ export class ControlPlane implements ControlView {
           })
         : collaboratorView(full.rules_text, me),
       names,
+      holds,
       // Only the subscriptions of this user's own seats.
       subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
       collaborators: all
@@ -1617,6 +1822,145 @@ export class ControlPlane implements ControlView {
       .get(line, name) as { device: string; holder: number };
     this.db.prepare("DELETE FROM subscriptions WHERE line = ? AND seat = ?").run(line, name);
     return { name, device: held.device, holder: Number(held.holder) };
+  }
+
+  /** ControlView.registerHeld: a name under a held prefix, registered for its holder. */
+  registerHeld(
+    line: string,
+    name: string,
+  ): { holder: number } | { refused: string; message: string } | null {
+    if (!isName(name)) return null;
+    let result: { holder: number } | { refused: string; message: string } | null = null;
+    let version: number | null = null;
+    this.tx(() => {
+      const hold = this.holdOf(line, name);
+      if (hold === null) return;
+      if (this.db.prepare("SELECT 1 FROM names WHERE line = ? AND name = ?").get(line, name)) {
+        return;
+      }
+      const refuse = (message: string) => {
+        result = { refused: "not_allowed", message };
+      };
+      // The holder still takes part in the line, not revoked (a revocation lets its holds go).
+      const holding = this.deviceInfo(hold.device);
+      const takesPart = this.db
+        .prepare("SELECT 1 FROM device_lines WHERE device = ? AND line = ?")
+        .get(hold.device, line);
+      if (holding === null || holding.revoked || takesPart === undefined) {
+        refuse(`no device may take ${name} now`);
+        return;
+      }
+      // Whose the name is (6.1): the holder's user's range, as name.register has it.
+      const parties = partiesOf(this.db, line);
+      const owner = (
+        this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+      ).owner;
+      const party = collaboratorOn(this.db, line, holding.user)?.user ?? null;
+      if ((holding.user !== owner && party === null) || partyOf(name, parties) !== party) {
+        refuse(`${name} is not the holder's to take`);
+        return;
+      }
+      const rules = this.rulesOf(line).rules;
+      if (rules.star !== null && rules.star.hub === name) {
+        refuse(`${name} is the hub of ${line}`);
+        return;
+      }
+      const under = this.db
+        .prepare(
+          `SELECT count(*) AS n FROM names WHERE line = ? AND device = ? AND kind = 'seat'
+             AND substr(name, 1, ?) = ? AND length(name) > ?`,
+        )
+        .get(line, hold.device, hold.prefix.length, hold.prefix, hold.prefix.length) as {
+        n: number;
+      };
+      if (Number(under.n) >= Number(hold.max_names)) {
+        result = {
+          refused: "limit_reached",
+          message: `the wildcard seat ${hold.prefix} has all the names it may have`,
+        };
+        return;
+      }
+      try {
+        registrable(rules, hold.device, { line, kind: "seat", name }, parties);
+      } catch (err) {
+        if (!(err instanceof ControlError)) throw err;
+        result = { refused: err.code, message: err.message };
+        return;
+      }
+      const last = this.db
+        .prepare("SELECT last FROM name_holders WHERE line = ? AND name = ?")
+        .get(line, name) as { last: number } | undefined;
+      const holder = (last?.last ?? 0) + 1;
+      this.db
+        .prepare(
+          `INSERT INTO name_holders (line, name, last) VALUES (?, ?, ?)
+           ON CONFLICT (line, name) DO UPDATE SET last = excluded.last`,
+        )
+        .run(line, name, holder);
+      this.db
+        .prepare(
+          "INSERT INTO names (line, name, kind, device, holder, registered) VALUES (?, ?, 'seat', ?, ?, ?)",
+        )
+        .run(line, name, hold.device, holder, this.ts());
+      version = this.bump(line);
+      result = { holder };
+    });
+    if (version !== null) this.changed(line, version, []);
+    return result;
+  }
+
+  /** The hold a seat name falls under on `line` (its prefix and at least one more), or null. */
+  private holdOf(
+    line: string,
+    name: string,
+  ): { prefix: string; device: string; max_names: number } | null {
+    return (
+      (this.db
+        .prepare(
+          // A hold whose device no longer takes part in the line counts for nothing (in depth:
+          // leaving the line, a revocation and a collaborator's removal let it go).
+          `SELECT h.prefix, h.device, h.max_names FROM name_holds h
+           JOIN device_lines dl ON dl.device = h.device AND dl.line = h.line
+           WHERE h.line = ? AND substr(?, 1, length(h.prefix)) = h.prefix
+             AND length(?) > length(h.prefix)`,
+        )
+        .get(line, name, name) as
+        | { prefix: string; device: string; max_names: number }
+        | undefined) ?? null
+    );
+  }
+
+  /** The prefixes `rules` no longer allow on `line` go (inside the rules' transaction). */
+  private releaseHoldsLost(line: string, rules: Rules): void {
+    const owner = (
+      this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+    ).owner;
+    const holds = this.db
+      .prepare(
+        "SELECT h.prefix, h.device, d.user FROM name_holds h JOIN devices d ON d.id = h.device WHERE h.line = ?",
+      )
+      .all(line) as { prefix: string; device: string; user: string }[];
+    const drop = this.db.prepare("DELETE FROM name_holds WHERE line = ? AND prefix = ?");
+    for (const h of holds) {
+      const ownersCovered =
+        h.user !== owner ||
+        rules.names === null ||
+        rules.names.some((e) => "prefix" in e && h.prefix.startsWith(e.prefix));
+      const boundElsewhere = rules.devices.some(
+        (d) =>
+          d.device !== h.device && d.match.some((e) => entriesOverlap({ prefix: h.prefix }, e)),
+      );
+      const hub = rules.star !== null && rules.star.hub.startsWith(h.prefix);
+      if (!ownersCovered || boundElsewhere || hub) drop.run(line, h.prefix);
+    }
+  }
+
+  /** Lets every prefix `device` holds in `line` go (inside a transaction); how many. */
+  private releaseHolds(line: string, device: string): number {
+    return Number(
+      this.db.prepare("DELETE FROM name_holds WHERE line = ? AND device = ?").run(line, device)
+        .changes,
+    );
   }
 
   /** Unregisters every name of `device` in `line` (inside a transaction); returns them. */
@@ -1897,6 +2241,12 @@ export function rulesFor(
   }
   return doc;
 }
+
+/** 5.10 name.hold: the shortest prefix, and the most names under one (4.15's bounds). */
+const HOLD_PREFIX_MIN = 2;
+const HOLD_MAX_NAMES = 256;
+/** 5.10 name.hold: the most prefixes one device holds on a line (a guardrail). */
+const HOLDS_PER_DEVICE = 32;
 
 const statusKey = (line: string, seat: string) => `${line}\n${seat}`;
 

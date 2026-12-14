@@ -15,6 +15,14 @@ export interface CachedName {
   /** The stable identifier of the user it belongs to (5.10); absent from older clouds. */
   user?: string;
 }
+/** A prefix held on a line (5.10 sync.pull `holds`, name.hold), as checked when pulled. */
+export interface CachedHold {
+  prefix: string;
+  /** The device holding it; null when it is another user's (6.2: not told which device). */
+  device: string | null;
+  user?: string;
+}
+
 /** A subscription (5.10 sync.pull `subscriptions`), as checked when pulled. */
 export interface CachedSubscription {
   seat: string;
@@ -78,6 +86,8 @@ export interface PulledSnapshot {
   view?: LineView | null;
   owner?: string | null;
   collaborators?: CachedCollaborator[];
+  /** 5.10 `holds`: the prefixes held on the line; absent (none) from a cloud before them. */
+  holds?: CachedHold[];
   /**
    * Reads this device's rules file for the line as it is now (its text, or null when there is
    * none or it cannot be read): called only when the draft has no base yet and the view is not a
@@ -124,6 +134,8 @@ export interface CachedLine {
   view: LineView | null;
   owner: string | null;
   collaborators: CachedCollaborator[];
+  /** The prefixes held on the line (5.10 name.hold), as last pulled; absent: none. */
+  holds?: CachedHold[];
 }
 
 interface Row {
@@ -144,6 +156,7 @@ interface Row {
   view: string | null;
   owner: string | null;
   collaborators: string;
+  holds: string;
 }
 
 export class CloudLines {
@@ -664,6 +677,7 @@ export class CloudLines {
       view: r.view === "owner" || r.view === "collaborator" ? r.view : null,
       owner: r.owner,
       collaborators: JSON.parse(r.collaborators) as CachedCollaborator[],
+      holds: JSON.parse(r.holds) as CachedHold[],
     };
   }
 
@@ -703,7 +717,7 @@ export class CloudLines {
            good_rules_text = CASE WHEN ? THEN ? ELSE good_rules_text END,
            good_version = CASE WHEN ? THEN ? ELSE good_version END,
            rules_problem = ?, names = ?, subscriptions = ?, pulled_at = ?, rules_version = ?,
-           view = ?, owner = ?, collaborators = ?
+           view = ?, owner = ?, collaborators = ?, holds = ?
          WHERE line = ?`,
       )
       .run(
@@ -725,6 +739,7 @@ export class CloudLines {
         s.view ?? null,
         s.owner ?? null,
         JSON.stringify(s.collaborators ?? []),
+        JSON.stringify(s.holds ?? []),
         s.line,
       );
     const done = Number(result.changes) > 0;

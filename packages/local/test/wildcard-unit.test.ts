@@ -174,6 +174,42 @@ describe("the names that go (4.8)", () => {
     assert.equal(rulesAllowName(null, "dev001"), false);
   });
 
+  // Fails if a name the hub registered for this device past its wildcard seat's max_names is
+  // taken here (hardening: the hub counts them too) rather than let go.
+  it("adopt: past max_names here, let go", () => {
+    const names: WildcardName[] = [];
+    const released: string[] = [];
+    const w = new LocalWildcards({
+      config: () => configWith({ ...DEV, max_names: 1 }),
+      names: {
+        all: () => [...names],
+        under: (line, prefix) =>
+          names.filter((n) => n.line === line && n.prefix === prefix).map((n) => n.name),
+        has: (line, name) => names.some((n) => n.line === line && n.name === name),
+        add: (line, name, prefix) => {
+          names.push({ line, name, prefix, registered_at: 0, last_message: 0 });
+          return true;
+        },
+        touch: () => {},
+        remove: () => false,
+      },
+      isRegistered: () => false,
+      nameAllowed: () => true,
+      isHub: () => false,
+      running: () => false,
+      queued: () => false,
+      released: (_l, n) => released.push(n),
+      log: () => {},
+      changed: () => {},
+    });
+    w.adopt("default", ["dev001", "dev002"], ["dev"]);
+    assert.deepEqual(
+      names.map((n) => n.name),
+      ["dev001"],
+    );
+    assert.deepEqual(released, ["dev002"]);
+  });
+
   // Fails if the seats the names are do not carry the declaration's start with {seat} made the
   // name (everywhere in the prompt, nowhere else), on_message and transient, or a name whose
   // wildcard seat is gone is a seat still.

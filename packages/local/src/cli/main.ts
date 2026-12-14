@@ -32,7 +32,7 @@ import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
-import { guide } from "./commands/guide.ts";
+import { guide, guideRules } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
@@ -89,6 +89,7 @@ export const COMMANDS: readonly Command[] = [
   deviceConnect,
   doctor,
   guide,
+  guideRules,
   hookClaudeCode,
   hookInstall,
   hookPrint,
@@ -294,7 +295,7 @@ export async function main(
         allowPositionals: true,
       });
     } catch (e) {
-      throw new UsageError((e as Error).message);
+      throw new UsageError(usageOf(e as Error));
     }
     const code = (await command.run(ctx, args)) ?? EXIT.ok;
     // Ended by its output failing (a --follow stops through its signal and returns): a reader
@@ -324,6 +325,18 @@ function closedExit(closed: OutputClosed, io: Io): number {
   if (closed.code === "EPIPE") return EXIT.ok;
   io.stderr.write(`batolin: ${closed.message}\n`);
   return EXIT.error;
+}
+
+/**
+ * What a command line parseArgs refuses is said as (the usage error's message). A value
+ * starting with "-" given apart from its option (`--id -abc`) is taken for an option there: a
+ * device id is base64url and may well start with "-", so the way to write it is said.
+ */
+function usageOf(e: Error): string {
+  const m = /^Option '(--[a-z][a-z-]*)' argument is ambiguous/.exec(e.message);
+  if (m === null) return e.message;
+  const option = m[1] as string;
+  return `${option}'s value starts with "-" (a device id may): write it as ${option}=<value>, as in ${option}=-abc`;
 }
 
 /** Maps an error to its message and exit code (4.13). */
