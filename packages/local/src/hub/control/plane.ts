@@ -598,6 +598,9 @@ export class ControlPlane implements ControlView {
       .prepare("SELECT name, kind, device FROM names WHERE line = ? ORDER BY name")
       .all(p.line) as { name: string; kind: NameKind; device: string }[];
     const released = namesLost(rules, held).map((n) => this.release(p.line, n.name));
+    // Prefixes the new rules no longer let their holders keep (5.10 name.hold): an owner's the
+    // names no longer cover, one over a name bound to another device, one over the star's hub.
+    this.releaseHoldsLost(p.line, rules);
     // Dynamic subscriptions the new rules no longer allow go, as on a device (4.4); a
     // collaborator's by their grants entry.
     const parties = partiesOf(this.db, p.line);
@@ -800,6 +803,8 @@ export class ControlPlane implements ControlView {
     for (const device of devices) {
       leave.run(device, p.line);
       released.push(...this.releaseNames(p.line, device));
+      // Its prefixes go with its names (5.10 name.hold); the line's version is bumped below.
+      this.releaseHolds(p.line, device);
     }
     const version = this.bump(p.line);
     const after = devices.map((device) => ({ device, lines: this.linesOf(device) }));
@@ -1912,13 +1917,42 @@ export class ControlPlane implements ControlView {
     return (
       (this.db
         .prepare(
-          `SELECT prefix, device, max_names FROM name_holds
-           WHERE line = ? AND substr(?, 1, length(prefix)) = prefix AND length(?) > length(prefix)`,
+          // A hold whose device no longer takes part in the line counts for nothing (in depth:
+          // leaving the line, a revocation and a collaborator's removal let it go).
+          `SELECT h.prefix, h.device, h.max_names FROM name_holds h
+           JOIN device_lines dl ON dl.device = h.device AND dl.line = h.line
+           WHERE h.line = ? AND substr(?, 1, length(h.prefix)) = h.prefix
+             AND length(?) > length(h.prefix)`,
         )
         .get(line, name, name) as
         | { prefix: string; device: string; max_names: number }
         | undefined) ?? null
     );
+  }
+
+  /** The prefixes `rules` no longer allow on `line` go (inside the rules' transaction). */
+  private releaseHoldsLost(line: string, rules: Rules): void {
+    const owner = (
+      this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+    ).owner;
+    const holds = this.db
+      .prepare(
+        "SELECT h.prefix, h.device, d.user FROM name_holds h JOIN devices d ON d.id = h.device WHERE h.line = ?",
+      )
+      .all(line) as { prefix: string; device: string; user: string }[];
+    const drop = this.db.prepare("DELETE FROM name_holds WHERE line = ? AND prefix = ?");
+    for (const h of holds) {
+      const ownersCovered =
+        h.user !== owner ||
+        rules.names === null ||
+        rules.names.some((e) => "prefix" in e && h.prefix.startsWith(e.prefix));
+      const boundElsewhere = rules.devices.some(
+        (d) =>
+          d.device !== h.device && d.match.some((e) => entriesOverlap({ prefix: h.prefix }, e)),
+      );
+      const hub = rules.star !== null && rules.star.hub.startsWith(h.prefix);
+      if (!ownersCovered || boundElsewhere || hub) drop.run(line, h.prefix);
+    }
   }
 
   /** Lets every prefix `device` holds in `line` go (inside a transaction); how many. */

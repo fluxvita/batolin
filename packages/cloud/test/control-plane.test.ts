@@ -1657,8 +1657,10 @@ describe("name.hold's bounds (5.10; #277's review)", () => {
         "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'zz', 'a2', 8, 'x')",
       )
       .run();
+    // Its device off the line: the hold counts for nothing (holdOf), or is refused; either way
+    // nothing is registered.
     const left = r.cp.registerHeld("team", "zz001");
-    assert.ok(left !== null && "refused" in left && left.refused === "not_allowed");
+    assert.ok(left === null || ("refused" in left && left.refused === "not_allowed"));
     assert.equal(r.db().prepare("SELECT 1 FROM names WHERE name = 'zz001'").get(), undefined);
   });
 
@@ -1798,5 +1800,65 @@ describe("name.hold and the rules' devices and star (5.10 4.15; #277's review)",
       () => r.cp.nameRegister(C2, { line: "team", kind: "seat", name: "qqx" }),
       "the binding wins over the hold",
     );
+  });
+});
+
+describe("every path that releases names lets holds go (5.10; #277's second review)", () => {
+  const hold = (prefix: string) => ({ line: "team", prefix, max_names: 8 });
+  const holds = (r: ReturnType<typeof rig>) =>
+    (
+      r.db().prepare("SELECT prefix FROM name_holds ORDER BY prefix").all() as { prefix: string }[]
+    ).map((h) => h.prefix);
+
+  // Fails if a removed collaborator's prefix stays held (pulled by the owner, refusing the
+  // owner's names under it, back as it was if they are invited again).
+  it("a collaborator removed: their holds go; the owner registers under the prefix", (t) => {
+    const r = rig(t);
+    team(r);
+    bobJoins(r);
+    r.cp.nameHold(B1, hold("bobsw"));
+    r.cp.inTransaction((ops) =>
+      ops.removeCollaborator("alice", { line: "team", user: "corp:bob" }),
+    );
+    assert.deepEqual(holds(r), []);
+    assert.doesNotThrow(() =>
+      r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "bobswx" }),
+    );
+  });
+
+  // Fails if the rules narrowed leave held a prefix they no longer allow: an owner's the names no
+  // longer cover, one over the star's hub. One they still allow stays.
+  it("the rules narrowed: the holds they no longer allow go", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameHold(A1, hold("wk"));
+    r.cp.nameHold(A1, hold("qa"));
+    const base = (
+      r.db().prepare("SELECT rules_version FROM lines WHERE name = 'team'").get() as {
+        rules_version: string;
+      }
+    ).rules_version;
+    r.cp.inTransaction((ops) =>
+      ops.changeRules("alice", {
+        line: "team",
+        base,
+        rules: JSON.stringify({ version: 1, names: ["dev", { prefix: "q" }] }),
+      }),
+    );
+    assert.deepEqual(holds(r), ["qa"], "wk no longer covered; qa still is");
+  });
+
+  // Fails if a hold whose device no longer takes part in the line (left behind) still counts:
+  // names registered for it, or another device's name.register under it refused.
+  it("a hold of a device off the line counts for nothing", (t) => {
+    const r = rig(t);
+    team(r);
+    r.db()
+      .prepare(
+        "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'wk', 'b1', 8, 'x')",
+      )
+      .run();
+    assert.equal(r.cp.registerHeld("team", "wk001"), null);
+    assert.doesNotThrow(() => r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "wk002" }));
   });
 });
