@@ -1019,6 +1019,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     followed.close();
     r.cp.statusReport(A1, report());
     assert.equal(seen.length, 1, "closed: told nothing more");
+    // Reported again by its device: lost goes with the unknown.
+    assert.deepEqual(r.cp.statusGet(A2, { line: "team", seat: "dev" }), reported);
   });
 
   // Fails if a follow goes on after its seat was released (without telling it unknown first)
