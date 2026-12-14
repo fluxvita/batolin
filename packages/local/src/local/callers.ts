@@ -14,6 +14,7 @@ import {
   type Capabilities,
   type Hello,
   parseCapabilities,
+  perBatch,
 } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -985,6 +986,15 @@ export class Callers {
         throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
       }
       const listed = this.o.hostSessions.byPid(pid);
+      // A per_batch host's instance is its conversation, known by its id alone (4.14): a process
+      // is taken only while its adapter lists it with that id. Otherwise the instance would have
+      // neither, and nothing could tell it apart or see it end.
+      if (perBatch(this.o.declarations?.all().find((d) => d.host === host)) && !listed?.sessionId) {
+        throw new ProtocolError(
+          "bad_request",
+          `process ${pid} is not listed as a ${host} conversation now: rebind a ${host} seat by its session id`,
+        );
+      }
       session = {
         host,
         sessionId: listed?.sessionId ?? null,

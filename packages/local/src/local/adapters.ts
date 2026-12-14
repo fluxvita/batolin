@@ -354,7 +354,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private hostSession(host: string, s: ListedSession): HostSession {
     const owner = this.o.store.identities
       .liveInstancesOf(host)
-      .find(({ instance }) => listedAs(instance, s));
+      .find(({ instance }) => listedAs(instance, s, this.perBatch(host)));
     return {
       host,
       sessionId: s.session_id,
@@ -427,7 +427,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     let changed = false;
     for (const { line, seat, instance } of identities.liveInstancesOf(host)) {
       if (instance.claimedName === null || instance.sessionId === null) continue;
-      const s = list.find((x) => listedAs(instance, x));
+      const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
       if (s === undefined || s.name === null || s.name === instance.claimedName) continue;
       const colon = s.name.indexOf(":");
       if (colon < 0) {
@@ -522,7 +522,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   sessionName(line: string, seat: string): string | null {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
     if (instance === null || instance.ended !== null || instance.host === null) return null;
-    return this.listed.get(instance.host)?.find((x) => listedAs(instance, x))?.name ?? null;
+    const host = instance.host;
+    return (
+      this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)))?.name ?? null
+    );
   }
 
   /**
@@ -532,7 +535,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   nameMismatch(line: string, seat: string): string | null {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
     if (instance === null || instance.ended !== null || instance.host === null) return null;
-    const s = this.listed.get(instance.host)?.find((x) => listedAs(instance, x));
+    const host = instance.host;
+    const s = this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)));
     if (s === undefined || s.name === null || s.name === `${line}:${seat}`) return null;
     return s.name;
   }
@@ -619,7 +623,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       // read: neither missing nor present this time.
       if (instance.hostEnv === null) continue;
       if (!listedEnvs.has(canonical(accountOnly(instance.hostEnv, account)))) continue;
-      const here = list.some((s) => listedAs(instance, s));
+      const here = list.some((s) => listedAs(instance, s, this.perBatch(host)));
       if (here) {
         this.missing.delete(instance.seq);
         continue;
@@ -1069,9 +1073,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
 /**
  * Whether a listed session is this instance: by what is known of it, its session id and pid,
- * either one when only one is (registered by a hint, or rebound by a pid before any list).
+ * either one when only one is (registered by a hint, or rebound by a pid before any list). For a
+ * per_batch host by its session id alone (4.14): a pid recorded before the host declared so is
+ * not compared.
  */
-function listedAs(instance: InstanceRecord, s: ListedSession): boolean {
+function listedAs(instance: InstanceRecord, s: ListedSession, perBatchHost = false): boolean {
+  if (perBatchHost) return instance.sessionId !== null && instance.sessionId === s.session_id;
   if (instance.sessionId !== null && instance.sessionId !== s.session_id) return false;
   if (instance.hostPid !== null && instance.hostPid !== s.pid) return false;
   return instance.sessionId !== null || instance.hostPid !== null;
