@@ -609,6 +609,8 @@ export class LocalProcess {
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
+      // A host with one login turned off: its instances end (4.13 `account rm --host`).
+      this.adapters?.endTurnedOff();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -788,6 +790,9 @@ export class LocalProcess {
                   host_process: d?.host_process ?? null,
                   default_capabilities: d?.default_capabilities ?? null,
                   account_env: d?.account_env ?? [],
+                  // 4.14: always both, a field the adapter left out as the value in effect.
+                  accounts: d?.accounts ?? "config_dir",
+                  instances: d?.instances ?? "resident",
                   permission_modes: d?.permission_modes ?? [],
                   skip_permission_modes: d?.skip_permission_modes ?? [],
                   session_env: d?.session_env ?? [],

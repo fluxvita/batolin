@@ -254,6 +254,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return null;
   }
 
+  /**
+   * A host with one login (4.14 `accounts: single`) that the adopted local configuration does not
+   * enable: its live instances end as any instance exits (4.1, 4.13 "拿掉一个账号或关掉一种宿主"):
+   * the claim is let go, so a session by the same name is claimed again later; the seat keeps its
+   * name, queue and subscriptions. Nothing in the host is stopped. With no configuration adopted
+   * nothing is judged: an invalid config.json must not end instances.
+   */
+  endTurnedOff(): void {
+    const config = this.o.config();
+    if (config === null) return;
+    for (const d of this.o.declarations.all()) {
+      if (d.accounts !== "single" || config.adapters.get(d.host)?.enabled === true) continue;
+      for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(d.host)) {
+        this.o.log?.(`${line}:${seat}: ${d.host} is not enabled; its instance ends`);
+        this.exit(line, seat, instance);
+      }
+    }
+  }
+
   /** The configuration or the instances changed: a new scan set goes to each adapter. */
   rescan(): void {
     for (const [host, a] of this.attached) {

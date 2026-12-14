@@ -139,6 +139,9 @@ describe("adapter.attach (4.14)", () => {
         host_process: DECLARATION.host_process,
         default_capabilities: DECLARATION.default_capabilities,
         account_env: [ACCOUNT],
+        // Not declared: reported as the values in effect (4.14).
+        accounts: "config_dir",
+        instances: "resident",
         permission_modes: [],
         skip_permission_modes: [],
         session_env: [],
@@ -2774,6 +2777,85 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, `pid ${pid}`);
     }
     assert.equal(s.store.identities.seat("default", "fe")?.instance?.instance, instance?.instance);
+  });
+
+  // Fails if local.status leaves out what a host declared about its accounts and instances
+  // (account ls, doctor and the ui read them there, 4.14), or reports another value.
+  it("local.status shows the declared accounts and instances", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const op = await s.open();
+    const status = ok(await op.request("local.status"));
+    const entry = (status["adapters"] as Record<string, unknown>[]).find(
+      (x) => x["host"] === "antigravity",
+    );
+    assert.equal(entry?.["accounts"], "single");
+    assert.equal(entry?.["instances"], "per_batch");
+  });
+
+  // Fails if turning a host with one login off (enabled no longer true in the adopted
+  // config.json) leaves its instances claimed, so the seat stays taken (4.13); if the seat loses
+  // its name or queue then; if a resident host's instance ends with it; or if an invalid
+  // config.json, which is not adopted, ends anything.
+  it("turned off: its instances end; the seat stays; others and invalid files do nothing", async (t) => {
+    const enabled = (on: boolean) => ({
+      version: 1,
+      adapters: { antigravity: on ? { enabled: true } : {} },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, enabled(true));
+    const ag = await s.adapter(PER_BATCH);
+    await ag.event("instances");
+    const cc = await s.adapter();
+    await cc.event("instances");
+    const claim = (a: typeof ag, seat: string, session: string, pid: number | null, env = {}) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: env,
+        capabilities: { push: [], confirms: false },
+      });
+    ok(await claim(ag, "fe", "c1", null));
+    ok(await claim(cc, "dev", "s1", 4242, { [ACCOUNT]: "" }));
+    const fe = () => s.store.identities.seat("default", "fe");
+    const write = (doc: unknown) =>
+      writeFileSync(
+        join(s.sb.home, "config.json"),
+        typeof doc === "string" ? doc : JSON.stringify(doc),
+        {
+          mode: 0o600,
+        },
+      );
+    write("{ not json");
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    assert.equal(fe()?.instance?.ended, null, "an invalid config.json ends nothing");
+    write(enabled(false));
+    await until(() => fe()?.instance?.ended !== null, 10_000);
+    assert.notEqual(fe(), null, "the seat keeps its name");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "claude-code");
+    // The claim was let go: a session by the same name is claimed, not answered taken.
+    assert.notEqual(ok(await claim(ag, "fe", "c2", null))["instance"], undefined);
+    assert.equal(fe()?.instance?.sessionId, "c2");
+  });
+
+  // Fails if instances end when no configuration was ever adopted (config.json invalid since the
+  // local process started): nothing is turned off then, only nothing is known.
+  it("no configuration adopted: nothing is turned off", async (t) => {
+    const s = await serve(t, { version: 2 });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    const fe = s.store.identities.newInstance("default", "fe", "session", caps, {
+      host: "antigravity",
+      sessionId: "c1",
+      hostPid: null,
+      hostStart: null,
+    });
+    s.local.adapters?.endTurnedOff();
+    assert.equal(s.store.identities.instance(fe.seq)?.ended, null);
   });
 
   // Fails if a per_batch host's launch cannot report its conversation before a process is known
