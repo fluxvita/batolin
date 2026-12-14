@@ -69,6 +69,10 @@ async function rig(t: TestContext, config: Record<string, unknown> = { version: 
     await running;
   });
   await until(() => local.adapters?.online("antigravity") === true);
+  // The scan the adapter makes as soon as it attached reads the empty listing: done before a test
+  // sets its own, or the test's first scan would join it and see nothing.
+  await until(() => local.adapters?.hasList("antigravity") === true);
+  await adapter.scanOnce();
   const fe = () => store.identities.seat("default", "fe")?.instance ?? null;
   return {
     sb,
