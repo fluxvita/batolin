@@ -165,8 +165,9 @@ btl device join --lan 192.168.1.20
 
 ```
 To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-Check that it shows this check code: V6PEC-1MKA2
-If it shows another, refuse there. Waiting for the approval…
+  user code (type it on your other device):        VQBC-WKMG
+  check code (compare it there, do not type it):  V6PEC-1MKA2
+If it shows another check code, refuse there. Waiting for the approval…
 ```
 
 批准要在 5 分钟内做；过了时间，再执行一次 `device join`。
