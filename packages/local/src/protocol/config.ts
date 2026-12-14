@@ -38,6 +38,38 @@ export interface DeclaredSeat {
   start: Start | null;
 }
 
+/**
+ * A wildcard seat (4.8, decision 0031): a family of names starting with `prefix`, each started
+ * on a message with this one `start` (its prompt's `{seat}` the name); run on_message, restart
+ * transient.
+ */
+export interface WildcardSeat {
+  line: string;
+  prefix: string;
+  kind: string;
+  start: Start;
+  /** Its seats' instances running at once (1–32, 2 by default). */
+  max_running: number;
+  /** Its names registered at once (1–256, 8 by default). */
+  max_names: number;
+  /** Its index in `seats`, for what is said of it. */
+  index: number;
+}
+
+/** 4.15: a wildcard seat's limits and their bounds. */
+export const WILDCARD_LIMITS = {
+  max_running: { default: 2, max: 32 },
+  max_names: { default: 8, max: 256 },
+} as const;
+
+/** The shortest wildcard prefix (4.15). */
+export const WILDCARD_PREFIX_MIN = 2;
+
+/** Whether `name` is one of the wildcard seat's: its prefix and at least one character more. */
+export function wildcardMatches(w: Pick<WildcardSeat, "prefix">, name: string): boolean {
+  return name.length > w.prefix.length && name.startsWith(w.prefix);
+}
+
 export interface AdapterSettings {
   builtin: boolean;
   /** The default account environment for this host's commands (4.11). */
@@ -48,6 +80,8 @@ export interface AdapterSettings {
 
 export interface Config {
   seats: DeclaredSeat[];
+  /** The wildcard seats (4.8): `seats` entries whose name is `{"prefix": …}`. */
+  wildcards: WildcardSeat[];
   adapters: Map<string, AdapterSettings>;
   launcher: {
     max_instances: number;
@@ -80,6 +114,7 @@ export const CONFIG_DEFAULTS = {
 export function defaultConfig(): Config {
   return {
     seats: [],
+    wildcards: [],
     adapters: new Map(),
     launcher: { ...CONFIG_DEFAULTS.launcher },
     retention: { ...CONFIG_DEFAULTS.retention },
@@ -355,11 +390,22 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
       const o = c.object(
         item,
         path,
-        ["line", "name", "kind", "run", "restart", "start"],
+        ["line", "name", "kind", "run", "restart", "start", "max_running", "max_names"],
         ["name", "kind", "run"],
       );
       if (o === null) continue;
       const line = o["line"] === undefined ? DEFAULT_LINE : c.name(o["line"], [...path, "line"]);
+      // {"prefix": …}: a wildcard seat (4.8), checked on its own.
+      const rawName = o["name"];
+      if (rawName !== null && typeof rawName === "object" && !Array.isArray(rawName)) {
+        const w = wildcard(c, o, path, line, i);
+        if (w !== null) config.wildcards.push(w);
+        continue;
+      }
+      for (const k of ["max_running", "max_names"]) {
+        if (o[k] !== undefined)
+          c.error([...path, k], 'only a wildcard seat ({"prefix": …}) has it');
+      }
       let name = o["name"] === undefined ? null : c.name(o["name"], [...path, "name"]);
       if (name !== null && isReservedName(name)) {
         c.error([...path, "name"], `must not be a reserved name: ${RESERVED_REASON}`);
@@ -396,6 +442,19 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
       }
       seen.add(key);
       config.seats.push({ line, name, kind, run, restart, start: s });
+    }
+  }
+
+  // Two wildcard seats of a line whose prefixes overlap (one is the other's prefix): refused.
+  for (const [n, w] of config.wildcards.entries()) {
+    for (const v of config.wildcards.slice(0, n)) {
+      if (v.line !== w.line) continue;
+      if (w.prefix.startsWith(v.prefix) || v.prefix.startsWith(w.prefix)) {
+        c.error(
+          ["seats", w.index, "name", "prefix"],
+          `overlaps the wildcard seat ${v.prefix} on line ${w.line} (one prefix starts the other)`,
+        );
+      }
     }
   }
 
@@ -531,6 +590,74 @@ export function checkAgainstAdapter(
 /** The hosts no adapter has declared yet, for the seats that name them (reported by doctor). */
 export function hostsWithoutAdapter(config: Config, known: (host: string) => boolean): string[] {
   return [...new Set(config.seats.map((s) => s.kind))].filter((h) => !known(h)).sort();
+}
+
+// ---- wildcard seats ----
+
+/**
+ * A wildcard seat's entry (4.15 `name` {"prefix": …}, 4.8): the prefix a name of at least 2
+ * characters, matching no reserved name; run on_message, restart transient (or not written);
+ * start required; max_running 1–32, max_names 1–256. Null when it is not one (said in `c`).
+ */
+function wildcard(
+  c: Checker,
+  o: Record<string, JsonValue>,
+  path: Path,
+  line: string | null,
+  index: number,
+): WildcardSeat | null {
+  const n = c.object(o["name"], [...path, "name"], ["prefix"], ["prefix"]);
+  let prefix = n === null ? null : c.name(n["prefix"], [...path, "name", "prefix"]);
+  if (prefix !== null && prefix.length < WILDCARD_PREFIX_MIN) {
+    c.error([...path, "name", "prefix"], `must be at least ${WILDCARD_PREFIX_MIN} characters`);
+    prefix = null;
+  }
+  if (prefix !== null && RESERVED_FOR_WILDCARDS.some((r) => r.startsWith(prefix as string))) {
+    prefix = reservedPrefix(c, path);
+  }
+  const kind = o["kind"] === undefined ? null : c.name(o["kind"], [...path, "kind"]);
+  if (o["run"] !== "on_message") {
+    c.error([...path, "run"], "a wildcard seat's run must be on_message");
+  }
+  if (o["restart"] !== undefined && o["restart"] !== "transient") {
+    c.error([...path, "restart"], "a wildcard seat's restart must be transient (or not written)");
+  }
+  let s: Start | null = null;
+  if (o["start"] !== undefined) s = start(c, o["start"], [...path, "start"]);
+  else c.error(path, 'missing the key "start" (a wildcard seat is started on a message)');
+  const limit = (key: "max_running" | "max_names"): number | null => {
+    const v = o[key];
+    if (v === undefined) return WILDCARD_LIMITS[key].default;
+    const max = WILDCARD_LIMITS[key].max;
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > max) {
+      c.error([...path, key], `must be an integer from 1 to ${max}`);
+      return null;
+    }
+    return v;
+  };
+  const maxRunning = limit("max_running");
+  const maxNames = limit("max_names");
+  if (
+    line === null ||
+    prefix === null ||
+    kind === null ||
+    s === null ||
+    o["run"] !== "on_message" ||
+    (o["restart"] !== undefined && o["restart"] !== "transient") ||
+    maxRunning === null ||
+    maxNames === null
+  ) {
+    return null;
+  }
+  return { line, prefix, kind, start: s, max_running: maxRunning, max_names: maxNames, index };
+}
+
+/** The names a wildcard prefix may not match (4.8, 4.3): the reserved ones. */
+const RESERVED_FOR_WILDCARDS: readonly string[] = ["system"];
+
+function reservedPrefix(c: Checker, path: Path): null {
+  c.error([...path, "name", "prefix"], `must not match a reserved name: ${RESERVED_REASON}`);
+  return null;
 }
 
 // ---- environments ----
