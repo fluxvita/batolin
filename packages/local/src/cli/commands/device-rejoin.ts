@@ -25,7 +25,7 @@ export function deviceRejoinCommand(deps: RejoinDeps = {}): Command {
     summary: "mark a device to join the LAN hub again (it was away through a hand-over)",
     usage:
       "batolin device rejoin [--passphrase-file <path>] <device name>\n" +
-      "       batolin device rejoin [--passphrase-file <path>] --id <device id>",
+      "       batolin device rejoin [--passphrase-file <path>] --id=<device id>",
     options: {
       id: { type: "string" },
       "passphrase-file": { type: "string" },
