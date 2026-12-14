@@ -32,7 +32,7 @@ import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
-import { guide } from "./commands/guide.ts";
+import { guide, guideRules } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
@@ -89,6 +89,7 @@ export const COMMANDS: readonly Command[] = [
   deviceConnect,
   doctor,
   guide,
+  guideRules,
   hookClaudeCode,
   hookInstall,
   hookPrint,
