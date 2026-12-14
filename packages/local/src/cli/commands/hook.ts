@@ -4,6 +4,7 @@
 // counts from this process's start (hook/run.ts).
 
 import { performance } from "node:perf_hooks";
+import { nothingFor, runAntigravityHook } from "../../adapters/antigravity/hook.ts";
 import { hintCommand, selfCommand } from "../../adapters/claude-code/hook/output.ts";
 import { runHook } from "../../adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
@@ -45,6 +46,48 @@ export const hookClaudeCode: Command = {
       ),
     });
     if (out !== "") ctx.stdout.write(out);
+    return 0;
+  },
+};
+
+/**
+ * `batolin hook antigravity <Event>`: the Antigravity hook (4.11), as batolin's plugin runs it.
+ * Like the Claude Code hook it never fails, never changes the exit code from 0 and never starts
+ * the local process; it always prints an explicit output, "nothing to do" included (4.11).
+ */
+export const hookAntigravity: Command = {
+  name: "hook antigravity",
+  summary: "run the Antigravity hook for an event (batolin's plugin runs this)",
+  usage: "batolin hook antigravity <Event>",
+  quiet: true,
+  async run(ctx, { positionals }) {
+    ctx.stdout.on("error", () => {});
+    ctx.stderr.on("error", () => {});
+    const event = positionals.at(-1) ?? "";
+    // 4.13 uninstall: with the disabled mark the hook does nothing and succeeds.
+    try {
+      const home = resolveEndpoint(ctx.env).home;
+      if (home !== null && isDisabled(checkHome(home).path)) {
+        ctx.stdout.write(nothingFor(event));
+        return 0;
+      }
+    } catch {
+      // Not a data directory that passes the checks: the hook goes on as without the mark.
+    }
+    const out = await runAntigravityHook({
+      event,
+      stdin: ctx.stdin,
+      env: ctx.env,
+      pid: process.pid,
+      startedAt: performance.timeOrigin,
+      elapsedMs: () => performance.now(),
+      exchange: clientExchange({ env: ctx.env }),
+      command: hintCommand(
+        onPath("batolin", ctx.env["PATH"]),
+        selfCommand(ctx.env, process.execPath, process.argv[1] ?? ""),
+      ),
+    });
+    ctx.stdout.write(out);
     return 0;
   },
 };

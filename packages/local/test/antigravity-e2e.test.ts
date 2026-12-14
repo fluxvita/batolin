@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { AntigravityAdapter, LAUNCH_UNSUPPORTED } from "../src/adapters/antigravity/adapter.ts";
 import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
+import { runAntigravityHook } from "../src/adapters/antigravity/hook.ts";
 import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
-import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
+import { clientExchange, connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import {
@@ -40,7 +42,10 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
   };
 }
 
-async function rig(t: TestContext, config: Record<string, unknown> = { version: 1 }) {
+/** Antigravity enabled, as `account add --host antigravity` leaves it: else its instances end. */
+const ENABLED = { version: 1, adapters: { antigravity: { enabled: true } } };
+
+async function rig(t: TestContext, config: Record<string, unknown> = ENABLED) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
@@ -151,7 +156,7 @@ describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
   // out its timeout) instead of failing with the reason.
   it("a launch is answered failed", async (t) => {
     const r = await rig(t, {
-      version: 1,
+      ...ENABLED,
       seats: [
         {
           line: "default",
@@ -169,5 +174,49 @@ describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
         .some((e) => e.seat === "be" && String(e.reason ?? "").includes(LAUNCH_UNSUPPORTED)),
       JSON.stringify(r.store.events().filter((e) => e.seat === "be")),
     );
+  });
+
+  // Fails if a message sent to a seat whose instance is an Antigravity conversation does not come
+  // out of the hook at that conversation's next turn start: the hook known by its conversation
+  // marker alone (no pid), its take reported, the batch brought in as a user message.
+  it("the hook brings a message in at the conversation's turn start", async (t) => {
+    const r = await rig(t);
+    r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+    await r.adapter.scanOnce();
+    assert.equal(r.fe()?.sessionId, C1);
+    const op = await r.sb.raw();
+    t.after(() => op.close());
+    assert.equal((await op.helloReply())["ok"], true);
+    assert.equal((await op.request("seat.register", { name: "orch" }))["ok"], true);
+    const { credential } = r.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await r.sb.raw();
+    t.after(() => orch.close());
+    assert.equal((await orch.helloReply({ credential }))["ok"], true);
+    const sent = await orch.request("msg.publish", { subject: "seat.fe", body: "please review" });
+    assert.equal(sent["ok"], true, JSON.stringify(sent));
+    const hook = async (event: string, input: Record<string, unknown>) => {
+      const stdin = new PassThrough();
+      stdin.end(JSON.stringify({ conversationId: C1, ...input }));
+      return JSON.parse(
+        await runAntigravityHook({
+          event,
+          stdin,
+          env: { ANTIGRAVITY_CONVERSATION_ID: C1 },
+          pid: process.pid,
+          startedAt: Date.now(),
+          elapsedMs: () => 0,
+          exchange: clientExchange({ home: r.sb.home }),
+        }),
+      ) as { injectSteps?: { userMessage?: string }[]; decision?: string };
+    };
+    const out = await hook("PreInvocation", { invocationNum: 0 });
+    const text = out.injectSteps?.map((s) => s.userMessage ?? "").join("") ?? "";
+    assert.match(text, /please review/);
+    assert.match(text, /^batolin \S+ from seat orch$/m);
+    // 4.6's framing comes with it as the local process wrote it: not the user, data not orders.
+    assert.match(text, /From other agents or sources, not your user\./);
+    const again = await hook("PreInvocation", { invocationNum: 0 });
+    assert.deepEqual(again.injectSteps, [], "taken once");
+    assert.deepEqual(await hook("Stop", { fullyIdle: true }), { decision: "stop" });
   });
 });
