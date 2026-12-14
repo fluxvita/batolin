@@ -11,6 +11,8 @@ import { type AdapterLink, RequestError } from "../src/adapters/claude-code/link
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
 const C3 = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const C4 = "d0d0d0d0-1111-4222-8333-444455556666";
+const C5 = "e0e0e0e0-1111-4222-8333-444455556666";
 
 function conv(id: string, title: string, extra: Partial<Conversation> = {}): Conversation {
   return {
@@ -74,16 +76,19 @@ async function rig(answer: (op: string, params: Record<string, unknown>) => unkn
 }
 
 // Fails if a session is reported with a pid, a killed conversation is reported, an app
-// conversation gets a host_id (only `agy --conversation` attaches, 4.11), an empty title is not
-// null, or `listed` does not name the one environment.
-test("adapter.sessions: no pid, killed left out, host_id for CLI conversations only", async () => {
+// conversation gets a host_id (only `agy --conversation` attaches, 4.11), a conversation neither
+// titled `<line>:<seat>` nor the adapter's is reported (its title would leave this process), or
+// `listed` does not name the one environment.
+test("adapter.sessions: seat titles only, no pid, killed left out, host_id for the CLI's", async () => {
   const r = await rig(() => ({ instance: "1.1" }));
   r.set({
     listed: true,
     conversations: [
       conv(C1, "default:fe"),
-      conv(C2, "", { appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" }),
+      conv(C2, "default:be", { appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" }),
       conv(C3, "default:qa", { killed: true }),
+      conv(C4, ""),
+      conv(C5, "Fix the login page", { appDataDir: APP_DIR }),
     ],
   });
   await r.adapter.scanOnce();
@@ -102,7 +107,7 @@ test("adapter.sessions: no pid, killed left out, host_id for CLI conversations o
       {
         session_id: C2,
         pid: null,
-        name: null,
+        name: "default:be",
         status: "CASCADE_RUN_STATUS_RUNNING",
         state: null,
         host_env: {},
@@ -110,18 +115,115 @@ test("adapter.sessions: no pid, killed left out, host_id for CLI conversations o
     ],
     listed: [{}],
   });
+  assert.ok(!JSON.stringify(r.sent).includes("Fix the login page"));
   assert.deepEqual(
     r.sent.filter((s) => s.op === "adapter.claim").map((s) => s.params),
-    [
-      {
-        line: "default",
-        seat: "fe",
-        session_id: C1,
-        pid: null,
-        host_env: {},
-        capabilities: { push: [], confirms: false },
-      },
-    ],
+    [C1, C2].map((id, i) => ({
+      line: "default",
+      seat: ["fe", "be"][i],
+      session_id: id,
+      pid: null,
+      host_env: {},
+      capabilities: { push: [], confirms: false },
+    })),
+  );
+  await r.done();
+});
+
+// Fails if the report grows with the conversations nobody claims: twenty thousand of them (agy -p
+// makes one per batch) and one titled as a seat must still make a small report and a claim, far
+// under the protocol's frame limit.
+test("many unrelated conversations: a small report, the seat still claimed", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  const many = Array.from({ length: 20_000 }, (_, i) =>
+    conv(`00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`, `Summary number ${i}`),
+  );
+  r.set({ listed: true, conversations: [...many, conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  const report = r.sent.find((s) => s.op === "adapter.sessions")?.params;
+  assert.deepEqual(
+    ((report?.["sessions"] ?? []) as { session_id: string }[]).map((s) => s.session_id),
+    [C1],
+  );
+  assert.ok(JSON.stringify(report).length < 1024, `${JSON.stringify(report).length} bytes`);
+  assert.deepEqual(
+    r.adapter.instances().map((i) => i.session_id),
+    [C1],
+  );
+  await r.done();
+});
+
+// Fails if a claimed conversation renamed away from its seat's name is no longer reported: the
+// local process must see the rename to let it leave the seat (4.2), and an empty title as none.
+test("a claimed conversation renamed is still reported", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  for (const [title, name] of [
+    ["Notes on the release", "Notes on the release"],
+    ["", null],
+  ] as const) {
+    r.sent.length = 0;
+    r.set({ listed: true, conversations: [conv(C1, title)] });
+    await r.adapter.scanOnce();
+    const report = r.sent.find((s) => s.op === "adapter.sessions")?.params;
+    assert.deepEqual(
+      ((report?.["sessions"] ?? []) as { session_id: string; name: string | null }[]).map((s) => [
+        s.session_id,
+        s.name,
+      ]),
+      [[C1, name]],
+    );
+  }
+  await r.done();
+});
+
+// Fails if an index that cannot be read is logged at every scan (every 5 s) instead of once
+// until the reason changes or it is read again.
+test("an unreadable index is logged once until it changes", async () => {
+  const r = await rig(() => null);
+  const broken: Listing = { listed: false, error: "antigravity/conversation_summaries.db: locked" };
+  r.set(broken);
+  for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+  r.set({ listed: false, error: "antigravity/conversation_summaries.db: disk I/O error" });
+  await r.adapter.scanOnce();
+  r.set({ listed: true, conversations: [] });
+  await r.adapter.scanOnce();
+  r.set(broken);
+  await r.adapter.scanOnce();
+  assert.deepEqual(
+    r.logs.filter((l) => l.startsWith("conversations not listed")).map((l) => l.split(": ").pop()),
+    ["locked", "disk I/O error", "locked"],
+  );
+  await r.done();
+});
+
+// Fails if a scan asked for while one runs returns before that one is done (a caller would read
+// the state before the scan it waited for).
+test("a scan asked for while one runs waits for it", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = false;
+  const r = await rig(async (op) => {
+    if (op === "adapter.sessions" && held) await gate;
+    return { instance: "1.1" };
+  });
+  held = true;
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  const first = r.adapter.scanOnce();
+  let joinedDone = false;
+  const joined = r.adapter.scanOnce().then(() => {
+    joinedDone = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(joinedDone, false, "not before the running scan is done");
+  release();
+  await Promise.all([first, joined]);
+  assert.deepEqual(
+    r.adapter.instances().map((i) => i.session_id),
+    [C1],
   );
   await r.done();
 });

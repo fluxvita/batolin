@@ -2,7 +2,14 @@
 // (research/antigravity-probes §3) into a temporary directory; ids and titles are fictional.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -61,7 +68,7 @@ test("readConversations: no index yet is null", () => {
   }
 });
 
-test("readConversations: the used columns only, flags as booleans, rows without an id skipped", () => {
+test("readConversations: the used columns only, flags as booleans, ids not UUIDs skipped", () => {
   const { dir, path, host } = fixture();
   try {
     insert(host, A, "ops:reviewer");
@@ -72,6 +79,10 @@ test("readConversations: the used columns only, flags as booleans, rows without 
       app_data_dir: "antigravity",
     });
     insert(host, "", "no id");
+    // An id that would be taken for an option once in the host's argv, and other non-UUIDs.
+    insert(host, "--settings=/x", "default:fe");
+    insert(host, "0f8e2c1a", "default:fe");
+    insert(host, `${A} `, "default:fe");
     const got = readConversations(path);
     assert.deepEqual(got, [
       {
@@ -132,5 +143,29 @@ test("readConversations: a file that is not the index throws", () => {
     assert.throws(() => readConversations(path));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Fails if reading changes the host's files: a connection that may write checkpoints the WAL into
+// the main file when it is the last to close. A copy of the files, taken while the WAL still held
+// rows and with no connection open, is read; the main file and the WAL must be byte for byte the
+// same afterwards.
+test("readConversations: the host's main file and WAL are left as they were", () => {
+  const { dir, path, host } = fixture();
+  const copyDir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agy-")));
+  try {
+    insert(host, A, "ops:reviewer");
+    insert(host, B, "ops:writer");
+    const copy = join(copyDir, "conversation_summaries.db");
+    copyFileSync(path, copy);
+    copyFileSync(`${path}-wal`, `${copy}-wal`);
+    const before = [readFileSync(copy), readFileSync(`${copy}-wal`)];
+    assert.ok(before[1] !== undefined && before[1].length > 0, "the WAL holds the rows");
+    assert.equal(readConversations(copy)?.length, 2);
+    assert.deepEqual([readFileSync(copy), readFileSync(`${copy}-wal`)], before);
+  } finally {
+    host.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(copyDir, { recursive: true, force: true });
   }
 });

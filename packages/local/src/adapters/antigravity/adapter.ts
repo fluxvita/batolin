@@ -9,9 +9,16 @@
 // instance as it ends any instance missing from two full lists in a row; a listing with an index
 // that could not be read lists no environment, and ends nothing.
 //
+// Only two kinds of conversation are reported: those titled `<line>:<seat>`, and those that are
+// the adapter's instances (a claimed conversation renamed is still reported, so the local process
+// sees the rename, 4.2). Every other conversation, and its title (a summary the model writes of
+// its content), stays in this process: the report stays bounded however many conversations the
+// host keeps, and `agy -p` makes one per batch.
+//
 // Not here yet: delivery (the hook and its plugin directory), states, and starting a
 // conversation, which is answered adapter.failed.
 
+import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { InstanceRef, LaunchEvent } from "../claude-code/types.ts";
@@ -55,7 +62,10 @@ export class AntigravityAdapter {
     this.signalStop = () => resolve(null);
   });
   private scanTimer: ReturnType<typeof setInterval> | null = null;
-  private scanning = false;
+  /** The scan running now, which a scan asked for meanwhile joins. */
+  private scanning: Promise<void> | null = null;
+  /** The last reason the indexes could not be read, logged once until it changes. */
+  private unread: string | null = null;
   /** The instances the adapter is responsible for, by session id. */
   private readonly owned = new Map<string, ConversationInstance>();
   /** What was last logged about a refused claim, by session id: logged again only on change. */
@@ -213,19 +223,30 @@ export class AntigravityAdapter {
 
   /**
    * One scan: read both indexes, report them, claim what is titled `<line>:<seat>`. Scans do not
-   * overlap: one still running when the timer fires is not joined by another.
+   * overlap: one asked for while another runs gets that one's promise.
    */
-  async scanOnce(): Promise<void> {
-    if (this.scanning || this.link === null) return;
-    this.scanning = true;
+  scanOnce(): Promise<void> {
+    if (this.scanning !== null) return this.scanning;
+    if (this.link === null) return Promise.resolve();
+    const link = this.link;
+    this.scanning = this.scan(link).finally(() => {
+      this.scanning = null;
+    });
+    return this.scanning;
+  }
+
+  private async scan(link: AdapterLink): Promise<void> {
     try {
-      const link = this.link;
       const listing = this.o.list(this.o.geminiDir);
-      if (!listing.listed) this.o.log(`conversations not listed: ${listing.error}`);
+      if (!listing.listed && listing.error !== this.unread) {
+        this.o.log(`conversations not listed: ${listing.error}`);
+      }
+      this.unread = listing.listed ? null : listing.error;
       const conversations = listing.listed ? listing.conversations : [];
       await link.request("adapter.sessions", {
         sessions: conversations
           .filter((c) => !c.killed)
+          .filter((c) => this.owned.has(c.id) || parseSeatName(c.title) !== null)
           .map((c) => ({
             session_id: c.id,
             pid: null,
@@ -245,8 +266,6 @@ export class AntigravityAdapter {
       for (const c of candidates) await this.claim(link, c.line, c.seat, c.session_id);
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
-    } finally {
-      this.scanning = false;
     }
   }
 

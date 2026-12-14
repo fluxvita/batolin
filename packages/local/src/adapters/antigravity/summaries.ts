@@ -31,6 +31,13 @@ export interface Conversation {
   lastModified: string;
 }
 
+/**
+ * A conversation id as Antigravity makes them: a UUID. Anything else in the index is skipped: an
+ * id goes into the host's argv later (`agy --conversation=<id>`), and one that looked like an
+ * option would be taken for one.
+ */
+export const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const COLUMNS =
   "conversation_id, title, status, not_fully_idle, killed, app_data_dir, last_modified_time";
 
@@ -44,7 +51,7 @@ function flag(value: unknown): boolean {
 
 /**
  * The conversations in the index at `path`, or null when there is no index yet (the host has not
- * been used with that data directory). Rows without a conversation id are skipped. Throws when the
+ * been used with that data directory). Rows whose id is not a UUID are skipped. Throws when the
  * file is there but cannot be read as the index (another schema, a broken file).
  */
 export function readConversations(path: string): Conversation[] | null {
@@ -55,7 +62,7 @@ export function readConversations(path: string): Conversation[] | null {
     const out: Conversation[] = [];
     for (const row of rows) {
       const id = text(row["conversation_id"]);
-      if (id === "") continue;
+      if (!CONVERSATION_ID.test(id)) continue;
       out.push({
         id,
         title: text(row["title"]),

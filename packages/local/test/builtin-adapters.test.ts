@@ -306,3 +306,25 @@ test("active false: not started, not listed, not managed; turned off, stopped", 
   );
   assert.equal(r.children.length, 2, "not started again");
 });
+
+// Fails if the Antigravity adapter is started for a person who never turned it on: it reads the
+// program's conversation lists, so its default is off (4.15 `adapters.<host>.enabled`), also with
+// no configuration adopted; or if another host's builtin adapter is held to that switch.
+test("builtinActive: Antigravity only once enabled; other hosts always", async () => {
+  const { builtinActive } = await import("../src/local/process.ts");
+  const { validateConfig } = await import("../src/protocol/config.ts");
+  const with_ = (adapters: Record<string, unknown> | undefined) => {
+    const parsed = validateConfig(
+      JSON.stringify({ version: 1, ...(adapters ? { adapters } : {}) }),
+    );
+    assert.ok(parsed.config, JSON.stringify(parsed.problems));
+    return builtinActive(() => parsed.config);
+  };
+  assert.equal(builtinActive(() => null)("antigravity"), false, "no configuration adopted");
+  assert.equal(with_(undefined)("antigravity"), false, "not written");
+  assert.equal(with_({ antigravity: {} })("antigravity"), false, "the host listed, not enabled");
+  assert.equal(with_({ antigravity: { enabled: false } })("antigravity"), false);
+  assert.equal(with_({ antigravity: { enabled: true } })("antigravity"), true);
+  assert.equal(builtinActive(() => null)("claude-code"), true);
+  assert.equal(with_({ "claude-code": { enabled: false } })("claude-code"), true);
+});
