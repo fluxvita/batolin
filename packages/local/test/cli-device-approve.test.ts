@@ -200,7 +200,17 @@ async function rig(t: TestContext) {
     const code = await command.run(ctx, { values: (o.values ?? {}) as never, positionals: args });
     return { code, results, err: err.join(""), questions, offered };
   };
-  return { join: join_, onHub, run };
+  /** local.status's cloud.confirmable, as the local process has it (4.13). */
+  const confirmable = async () => {
+    const c = await connect(sb.home, { client: { kind: "cli", version: "0.0.0" } });
+    try {
+      const s = (await c.request("local.status", {})) as { cloud: { confirmable: unknown } };
+      return s.cloud.confirmable;
+    } finally {
+      c.close();
+    }
+  };
+  return { join: join_, onHub, run, confirmable };
 }
 
 describe("batolin device approve (4.13, 5.11)", () => {
@@ -307,6 +317,40 @@ describe("batolin device approve (4.13, 5.11)", () => {
     });
     await r.join();
     await assert.rejects(r.run([]), /not in a terminal/);
+  });
+
+  // Fails if the local process's count of the proposals waiting for this device (4.13
+  // cloud.confirmable) does not follow the hub's proposals.changed: none, one once a join is
+  // claimed (its approval this account's to confirm), none again once it is decided.
+  it("cloud.confirmable follows proposals.changed", async (t) => {
+    const r = await rig(t);
+    const until = async (want: unknown) => {
+      for (let i = 0; i < 200; i++) {
+        if ((await r.confirmable()) === want) return true;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return false;
+    };
+    assert.ok(await until(0), `none waiting: ${String(await r.confirmable())}`);
+    const j = await r.join();
+    let answer: (yes: boolean) => void = () => {};
+    let asked: () => void = () => {};
+    const askedNow = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const running = r.run([j.userCode], {
+      ask: () => {
+        asked();
+        return new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }) as unknown as boolean;
+      },
+    });
+    await askedNow;
+    assert.ok(await until(1), `claimed: ${String(await r.confirmable())}`);
+    answer(false);
+    assert.equal(((await running).results[0] as { state: string }).state, "rejected");
+    assert.ok(await until(0), `decided: ${String(await r.confirmable())}`);
   });
 
   // Fails if --list shows a user code or misses a join, or --reject does not clear it.

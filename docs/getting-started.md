@@ -173,10 +173,10 @@ The approval has to come within 5 minutes; after that, run `device join` again.
 ### 7.3 Approve it (on box)
 
 ```sh
-btl device approve VQBC-WKMG
+btl device approve
 ```
 
-It shows what you are approving, and asks:
+With one join waiting, it takes that one; with several, it lists them (index, device name, address, since when) for you to choose. `btl device approve VQBC-WKMG`, with the user code the new device shows, takes that one instead. Either way, the check code compared next is what makes sure it is the device in front of you. It shows what you are approving, and asks:
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
@@ -195,6 +195,12 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 ```
 
 `device approve` works in a terminal only. `btl device approve --list` lists the joins waiting, and `--reject <index>` clears one.
+
+While proposals wait for this device's confirmation (this approval, a line to share, a rule change), `btl status` says so on its first line and `btl doctor` warns, with the same words:
+
+```
+1 proposal waits for this device's confirmation: batolin confirm
+```
 
 The next command you run on each of your devices shows what happened to your account:
 
