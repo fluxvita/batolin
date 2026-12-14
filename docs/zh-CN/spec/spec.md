@@ -577,7 +577,7 @@ stateDiagram-v2
 **Antigravity**（实测记录 `research/antigravity-probes.md`）
 
 - 两个入口：桌面应用和命令行 `agy`。数据分两处（应用 `~/.gemini/antigravity`，命令行 `~/.gemini/antigravity-cli`），共用 `~/.gemini/config`（插件、skill、全局 hook）和系统钥匙串里的同一个登录。适配器声明 `accounts: "single"`、`instances: "per_batch"`（4.14），`account_env` 为空。
-- **发现**：读命令行数据目录里的 `conversation_summaries.db`（它也索引应用的对话），只读打开；读不了的这一次不算列出（不放进 `listed`），不能当成对话都没了。只取这几列：`conversation_id`、`title`、`status`、`not_fully_idle`、`killed`、`app_data_dir`、`last_modified_time`；表里有对话内容（`preview` 等），不读。会话 ID 是对话 ID；`host_id` 也是对话 ID，只给命令行的对话（`app_data_dir` 为 `antigravity-cli`）。`pid` 只在一批正在跑时有，应用的对话总是 `null`。
+- **发现**：两个数据目录各有一份 `conversation_summaries.db`（列相同），两份都读，按 `conversation_id` 合并；同一个对话两份都有时，取它所属的程序那一份的行（`app_data_dir` 指的那一份）。命令行那份只顺带收了一部分应用的对话，不全，不能只读它。只读打开（SQLite 的 `mode=ro`；不用 `immutable`，那会读不到宿主写进 WAL 还没合并的行）。库是 WAL 模式时，只读打开会在缺 `-shm`、`-wal` 时建出这两个文件：它们是 SQLite 自己的文件，宿主打开时用的也是它们，不算 batolin 改了宿主的目录。两份都读成了才算这一次列出（放进 `listed`）：一份的文件不存在（那个程序从没用过）算空、算读成；任何一份打开或读出错，这一次整体不算列出，不能当成对话都没了。只取这几列：`conversation_id`、`title`、`status`、`not_fully_idle`、`killed`、`app_data_dir`、`last_modified_time`；表里有对话内容（`preview` 等），不读。会话 ID 是对话 ID；`host_id` 也是对话 ID，只给命令行的对话（`app_data_dir` 为 `antigravity-cli`）。`pid` 只在一批正在跑时有，应用的对话总是 `null`。
 - **认领**：对话的标题是会话名，恰好是 `<line>:<席位>` 才认领，写法和 Claude Code 的会话名相同；改名跟随照 4.2。应用和命令行的对话都认。
 - **状态**：`status` 为 `RUNNING`、`BUSY`、`CANCELING` 的是 `working`；`IDLE` 而 `not_fully_idle` 为真的也是 `working`（还有后台的事没做完，4.7 的 `idle` 要求没有）；`IDLE` 而 `not_fully_idle` 为假的是 `idle`；`killed` 为真的是实例退出（4.7）。宿主没有「等人」的状态，也没有权限询问的事件，这个宿主的席位不会因为等人而成为 `blocked`。
 - **一轮的起止**：hook 里 `invocationNum` 为 0 的 `PreInvocation` 是一轮开始（这个事件每次调用模型都触发），`Stop` 是一轮结束。
