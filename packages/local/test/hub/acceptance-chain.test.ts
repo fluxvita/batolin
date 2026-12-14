@@ -398,6 +398,50 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
       `followed: ${[...followed].sort().join(", ")}`,
     );
   });
+
+  // Fails if a wildcard seat on another computer (4.8, 5.10 name.hold) cannot be reached across
+  // devices: its prefix not held on the hub once that computer is connected, a message to a new
+  // name under it (one no device has) not registered for that computer by the relay, not
+  // starting it there with the declaration's start (its prompt's {seat} the name), or not
+  // reaching its queue.
+  it("(E) a wildcard seat on another computer: a message to a new name starts it there", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { box, desk, dev } = await network(t, { inProcess: false });
+    writeFileSync(
+      join(desk.home, "config.json"),
+      `${JSON.stringify({
+        version: 1,
+        seats: [
+          {
+            line: "team",
+            name: { prefix: "wk" },
+            kind: "testhost",
+            run: "on_message",
+            start: { argv: ["testhost"], cwd: desk.home, prompt: "You are {seat}." },
+          },
+        ],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const adapter = await launchingAdapter(t, desk);
+    // Held on the hub (local.status's wildcard_seats).
+    const hold = async () => {
+      const s = (await desk.request("local.status")) as { wildcard_seats?: { hold: string }[] };
+      return s.wildcard_seats?.[0]?.hold;
+    };
+    assert.ok(await until(async () => (await hold()) === "held", 60_000), `hold: ${await hold()}`);
+    // box learns the prefix from the hub's holds; until then wk002 is unknown there.
+    assert.equal((await sendWhenKnown(dev, "wk002", "a task"))["relayed"], true);
+    assert.ok(
+      await until(() => adapter.launches.some((l) => l["seat"] === "wk002"), 60_000),
+      "wk002 started on desk",
+    );
+    const l = adapter.launches.find((x) => x["seat"] === "wk002") as Record<string, unknown>;
+    assert.equal((l["start"] as { prompt: string }).prompt, "You are wk002.");
+    await arrives(desk, "wk002", "a task");
+    assert.deepEqual([box.seeks(), desk.seeks()], [0, 0]);
+  });
 });
 
 /**

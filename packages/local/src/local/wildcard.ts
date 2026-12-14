@@ -290,7 +290,7 @@ export class LocalWildcards {
    * by the relay (name.hold): recorded as that wildcard seat's, so that it is a seat declared and
    * takes what the relay sends it. The names given are this device's on the line.
    */
-  adopt(line: string, mine: readonly string[]): void {
+  adopt(line: string, mine: readonly string[], myPrefixes: readonly string[] = []): void {
     const config = this.o.config();
     if (config === null) return;
     let added = false;
@@ -299,7 +299,15 @@ export class LocalWildcards {
       if (config.seats.some((s) => s.line === line && s.name === name)) continue;
       if (this.o.isRegistered(line, name)) continue;
       const w = wildcardFor(config, line, name);
-      if (w === null) continue;
+      if (w === null) {
+        // Under a prefix this device holds, but no wildcard seat of it now (removed since): the
+        // name is let go there (5.10 "发给持有前缀下的新名字").
+        if (myPrefixes.some((p) => name.length > p.length && name.startsWith(p))) {
+          this.o.released?.(line, name);
+          this.o.log(`line ${line}: ${name} was registered for a wildcard seat no longer here`);
+        }
+        continue;
+      }
       if (this.o.names.add(line, name, w.prefix)) {
         added = true;
         this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} registered by the hub`);

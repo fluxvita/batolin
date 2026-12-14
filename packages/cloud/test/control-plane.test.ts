@@ -1580,3 +1580,43 @@ describe("name.hold: seat name prefixes held by a device (5.10, 4.8 wildcard sea
     assert.equal(r.db().prepare("SELECT count(*) AS n FROM name_holds").get()?.["n"], 0);
   });
 });
+
+describe("sync.pull's holds, apart from names (5.10, compatible with devices before them)", () => {
+  /**
+   * What a device of 0.2.0-rc.0 checks of every name it is given (sync.ts checkName then): a
+   * name that fails it makes the whole snapshot refused.
+   */
+  const oldCheck = (n: Record<string, unknown>) =>
+    (n["kind"] === "seat" || n["kind"] === "source") &&
+    typeof n["name"] === "string" &&
+    /^[a-z0-9_-]+$/.test(n["name"]) &&
+    (n["device"] === null || typeof n["device"] === "string") &&
+    typeof n["holder"] === "number" &&
+    Number.isSafeInteger(n["holder"]) &&
+    n["holder"] >= 1;
+
+  // Fails if a prefix held goes into names (a device before holds would refuse the snapshot), is
+  // missing from holds, or holds give another user's device.
+  it("holds in their own field; every name still one an older device takes", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.cp.nameHold(A1, { line: "team", prefix: "wk", max_names: 8 });
+    assert.deepEqual(r.cp.registerHeld("team", "wk001"), { holder: 1 });
+    bobJoins(r);
+    const own = r.cp.syncPull(A2, { lines: ["team"] }).snapshots[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(own["holds"], [{ prefix: "wk", kind: "seat", device: "a1", user: "alice" }]);
+    const names = own["names"] as Record<string, unknown>[];
+    assert.ok(names.length >= 2);
+    for (const n of names) assert.ok(oldCheck(n), `an older device refuses ${JSON.stringify(n)}`);
+    // bob, a collaborator to whom nothing is opened, sees none of alice's holds.
+    const bobs = r.cp.syncPull(B1, { lines: ["team"] }).snapshots[0] as unknown as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(bobs["holds"], []);
+  });
+});

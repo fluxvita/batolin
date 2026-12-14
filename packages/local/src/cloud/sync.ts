@@ -31,6 +31,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import type {
   CachedCollaborator,
+  CachedHold,
   CachedName,
   CachedSubscription,
   CloudLines,
@@ -595,6 +596,7 @@ export class CloudSync {
         names,
         subscriptions,
         ...parties,
+        holds: checkHolds(first["holds"], bad),
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),
@@ -629,6 +631,36 @@ export class CloudSync {
  * null for another user's name (6.2), `user` its user's stable identifier (absent from a cloud
  * before collaborators).
  */
+/**
+ * The prefixes held on the line (5.10 sync.pull `holds`, the first page's): absent from a cloud
+ * before them (none). Each `{prefix, kind: "seat", device, user}`, else the snapshot is refused.
+ */
+function checkHolds(value: unknown, bad: (why: string) => Error): CachedHold[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_ITEMS)
+    throw bad(`holds ${show(value)} is not a list`);
+  return value.map((h) => {
+    const o = h as Record<string, unknown> | null;
+    const device = o?.["device"];
+    const user = o?.["user"];
+    if (
+      o === null ||
+      typeof o !== "object" ||
+      o["kind"] !== "seat" ||
+      !isName(o["prefix"]) ||
+      !(device === null || (typeof device === "string" && device !== "" && device.length <= 256)) ||
+      !(user === undefined || (typeof user === "string" && user !== "" && user.length <= 512))
+    ) {
+      throw bad(`a hold that is not {prefix, kind: "seat", device, user}: ${show(h)}`);
+    }
+    return {
+      prefix: o["prefix"],
+      device: device as string | null,
+      ...(user === undefined ? {} : { user: user as string }),
+    };
+  });
+}
+
 function checkName(value: unknown, bad: (why: string) => Error): CachedName {
   const o = value as Record<string, unknown> | null;
   const device = o?.["device"];

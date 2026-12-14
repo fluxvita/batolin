@@ -371,6 +371,10 @@ export class LocalProcess {
                     connected: () => cloud.status().state === "connected",
                     named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
                     holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
+                    held: (line: string, seat: string) =>
+                      (store.cloudLines.get(line)?.holds ?? []).some(
+                        (h) => seat.length > h.prefix.length && seat.startsWith(h.prefix),
+                      ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
                   },
@@ -520,10 +524,14 @@ export class LocalProcess {
       store.cloudLines.onLineChanged((line) => {
         const me = cloud.deviceId();
         if (me === null) return;
-        const mine = (store.cloudLines.get(line)?.names ?? [])
+        const cached = store.cloudLines.get(line);
+        const mine = (cached?.names ?? [])
           .filter((n) => n.kind === "seat" && n.device === me)
           .map((n) => n.name);
-        wildcards.adopt(line, mine);
+        const myPrefixes = (cached?.holds ?? [])
+          .filter((h) => h.device === me)
+          .map((h) => h.prefix);
+        wildcards.adopt(line, mine, myPrefixes);
       });
     }
     if (status !== null && messages !== null && store !== null) {

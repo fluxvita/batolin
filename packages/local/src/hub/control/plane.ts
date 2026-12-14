@@ -281,8 +281,22 @@ export interface SnapshotPart {
   retention_days?: number;
   rules?: unknown;
   collaborators?: { user: string; name: string | null; prefix: string }[];
+  /** The prefixes held on the line (name.hold), in the line's first part only. */
+  holds?: PulledHold[];
   names: PulledName[];
   subscriptions: SubscriptionRecord[];
+}
+
+/**
+ * A prefix held on a line as a device is given it (5.10 sync.pull `holds`): another user's
+ * without its device, as names are. Kept apart from `names`: a device of a version before it
+ * checks every name it is given and would refuse the snapshot.
+ */
+export interface PulledHold {
+  prefix: string;
+  kind: "seat";
+  device: string | null;
+  user: string;
 }
 
 /** A name as a device is given it (5.10 sync.pull): another user's without its device. */
@@ -305,6 +319,7 @@ interface PulledSnapshot {
   rules_version: string;
   rulesDoc: unknown;
   names: PulledName[];
+  holds: PulledHold[];
   subscriptions: SubscriptionRecord[];
   collaborators: { user: string; name: string | null; prefix: string }[];
 }
@@ -1336,6 +1351,7 @@ export class ControlPlane implements ControlView {
               retention_days: full.retention_days,
               rules: full.rulesDoc,
               collaborators: full.collaborators,
+              holds: full.holds,
             }
           : {}),
         names: [],
@@ -1536,6 +1552,18 @@ export class ControlPlane implements ControlView {
       names.push({ ...n, device: user === me ? n.device : null, user });
     }
     const mine = new Set(names.filter((n) => n.user === me).map((n) => n.name));
+    // The prefixes held, by the same rules of what is seen (the prefix stands for its names).
+    const holds: PulledHold[] = [];
+    const rows = this.db
+      .prepare(
+        "SELECT h.prefix, h.device, d.user FROM name_holds h JOIN devices d ON d.id = h.device WHERE h.line = ? ORDER BY h.prefix",
+      )
+      .all(line) as { prefix: string; device: string; user: string }[];
+    for (const h of rows) {
+      const user = stable(h.user);
+      if (!opened(h.prefix, user)) continue;
+      holds.push({ prefix: h.prefix, kind: "seat", device: user === me ? h.device : null, user });
+    }
     return {
       line,
       version: full.version,
@@ -1551,6 +1579,7 @@ export class ControlPlane implements ControlView {
           })
         : collaboratorView(full.rules_text, me),
       names,
+      holds,
       // Only the subscriptions of this user's own seats.
       subscriptions: full.subscriptions.filter((s) => mine.has(s.seat)),
       collaborators: all
