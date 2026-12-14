@@ -573,7 +573,8 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(marked(r.members.spare.device.id), true);
     assert.match(ok.stderr, /mark device "spare" of lan:julian/);
     const theirs = await cli(
-      ["device", "rejoin", "--id", r.members.other.device.id, "--passphrase-file", j.passFile],
+      // --id=<id>: a device id is base64url and may start with "-" (as the usage writes it).
+      ["device", "rejoin", `--id=${r.members.other.device.id}`, "--passphrase-file", j.passFile],
       j.env,
     );
     assert.equal(theirs.code, EXIT.ok, theirs.stderr);
