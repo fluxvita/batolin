@@ -520,3 +520,93 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
     assert.deepEqual(json.asked, ["status.get"]);
   });
 });
+
+describe("batolin status: proposals waiting for this device (4.13 #258)", () => {
+  /** status run against a stand-in local process: status.get none, local.status `cloud`. */
+  const run = async (cloud: unknown, json: boolean) => {
+    const out: unknown[] = [];
+    const asked: string[] = [];
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async (op: string) => {
+        asked.push(op);
+        if (op === "status.get") return [];
+        if (op === "local.status") return { cloud };
+        throw new Error(op);
+      },
+      close: () => {},
+    };
+    const ctx = {
+      json,
+      signal: new AbortController().signal,
+      connect: async () => client,
+      emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+    } as never;
+    assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+    return { out, asked };
+  };
+
+  // Fails if the line is not first when proposals wait for this device, is printed when none
+  // do or the count is not known, or --json's result (status.get's) gets it or asks for it.
+  it("first, in the text only", async () => {
+    const two = await run({ confirmable: 2 }, false);
+    assert.equal(
+      two.out[0],
+      "2 proposals wait for this device's confirmation: batolin confirm\nline team\nno seats or sources",
+    );
+    for (const cloud of [{ confirmable: 0 }, { confirmable: null }, {}]) {
+      assert.equal((await run(cloud, false)).out[0], "line team\nno seats or sources");
+    }
+    const json = await run({ confirmable: 2 }, true);
+    assert.deepEqual(json.out, [[]]);
+    assert.deepEqual(json.asked, ["status.get"], "not asked for --json");
+  });
+});
+
+describe("batolin status: what comes first, both (4.13, 4.8)", () => {
+  // Fails if, with proposals waiting and a wildcard seat, the waiting line is not first and the
+  // wildcard seat's next, or local.status is asked more than once for them.
+  it("the proposals waiting, then the wildcard seats; one local.status", async () => {
+    const asked: string[] = [];
+    const out: string[] = [];
+    const client = {
+      caller: { kind: "operator", line: "default" },
+      request: async (op: string) => {
+        asked.push(op);
+        if (op === "status.get") return [];
+        return {
+          cloud: { confirmable: 1 },
+          wildcard_seats: [
+            {
+              line: "default",
+              prefix: "dev",
+              kind: "claude-code",
+              argv: ["claude"],
+              cwd: "/srv",
+              permission_mode: null,
+              max_running: 2,
+              max_names: 8,
+              running: 0,
+              names: [],
+              hold: "local",
+              hold_problem: null,
+            },
+          ],
+        };
+      },
+      close: () => {},
+    };
+    const ctx = {
+      json: false,
+      signal: new AbortController().signal,
+      connect: async () => client,
+      emit: (_r: unknown, text: () => string) => out.push(text()),
+    } as never;
+    assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+    assert.deepEqual(out[0]?.split("\n").slice(0, 2), [
+      "1 proposal waits for this device's confirmation: batolin confirm",
+      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
+    ]);
+    assert.deepEqual(asked, ["status.get", "local.status"]);
+  });
+});

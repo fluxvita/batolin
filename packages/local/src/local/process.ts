@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
+import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
@@ -695,6 +696,8 @@ export class LocalProcess {
                 remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
                 // The lines on the cloud this device takes part in (hello's lines, 4.14).
                 lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+                // Proposals waiting for this device's confirmation (4.13); null: not known.
+                confirmable: extra.confirmable?.count() ?? null,
               },
               // The wildcard seats of the configuration in effect (4.8).
               wildcard_seats:
@@ -1215,6 +1218,8 @@ export interface Registry {
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
    */
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
+  /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
+  confirmable: Confirmable;
   /** The messages accepted here for the relay (5.3 "本机待发出"). */
   outbox: CloudOutbox;
   /** What the relay sends down (5.10 msg.deliver, msg.expired, msg.rejected). */
@@ -1480,6 +1485,7 @@ export function localParts(
   | "remote"
   | "statusReporter"
   | "cloudSync"
+  | "confirmable"
   | "outbox"
   | "inbox"
 > &
@@ -1621,6 +1627,13 @@ export function localParts(
   });
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  // How many proposals wait for this device's confirmation (4.13): asked at each connection
+  // and on each proposals.changed (5.11).
+  const confirmable = new Confirmable({
+    request: (op, params) => cloud.request(op, params),
+    lan: () => cloud.status().mode === "lan",
+    log,
+  });
   const cloud = new CloudLink({
     home: paths.home,
     version: VERSION,
@@ -1634,6 +1647,7 @@ export function localParts(
       { state: (s) => statusReporter.state(s) },
       { state: (s) => outbox.state(s) },
       inbox,
+      confirmable,
     ],
     // Declarations changed while connected: registered or unregistered then too.
     onConnectedLook: () => void declaredSeats?.reconcile(),
@@ -1720,6 +1734,7 @@ export function localParts(
     statusReporter,
     cloudSync: sync,
     remote,
+    confirmable,
     outbox,
     inbox,
     ...(addressCheck === undefined ? {} : { addressCheck }),

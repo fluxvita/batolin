@@ -64,6 +64,11 @@ export interface LocalStatus {
     remote_follow_dropped: { line: string; seat: string }[];
     /** The lines on the cloud this device takes part in, by name (hello's lines, 4.14). */
     lines: string[];
+    /**
+     * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
+     * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).
+     */
+    confirmable: number | null;
   };
   /** The wildcard seats of the configuration in effect (4.8, 4.14). */
   wildcard_seats: WildcardStatus[];
