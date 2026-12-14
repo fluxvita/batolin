@@ -119,6 +119,25 @@ export function printable(text: unknown): boolean {
 }
 
 /** A submitted proposal: its confirmation page, or null on a LAN hub (5.11: no web pages). */
+/**
+ * A proposal left pending where it could be confirmed here (4.13 "局域网上交了就当场确认"): the
+ * person chose to leave it, or there was no terminal and no passphrase file to confirm it with.
+ * The command stops waiting and exits 0 (main: `--json` gives `{state: "pending", proposal_id,
+ * confirm_by}`), who confirms it and until when said already. `next` is said after it, when there
+ * is more to do once it is confirmed.
+ */
+export class LeftPending extends Error {
+  readonly proposalId: string;
+  readonly confirmBy: Submitted["confirm_by"] | null;
+  readonly next: string | null;
+  constructor(submitted: Submitted, next: string | null = null) {
+    super(`left pending: ${submitted.proposal_id}`);
+    this.proposalId = submitted.proposal_id;
+    this.confirmBy = submitted.confirm_by ?? null;
+    this.next = next;
+  }
+}
+
 export interface Submitted {
   proposal_id: string;
   confirm_url: string | null;
