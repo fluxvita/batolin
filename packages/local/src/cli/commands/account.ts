@@ -7,8 +7,13 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Client, RequestError } from "../../client.ts";
+import { existingDataDirId } from "../../data-id.ts";
+import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
+import { VERSION } from "../../version.ts";
+import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
@@ -213,6 +218,58 @@ export async function accountRows(
   return rows;
 }
 
+/** A host with one login as account ls lists it (4.13): one row. */
+export interface SingleHostRow {
+  host: string;
+  /** adapters.<host>.enabled of config.json as it is now. */
+  enabled: boolean;
+  /** The host's data directories, from batolin's own list (not from the adapter). */
+  data_dirs: string[];
+  /** batolin's plugin in the host's configuration (cli/antigravity-plugin.ts pluginState). */
+  plugin: "current" | "older" | "absent" | "occupied" | "linked" | "not there";
+  sessions: "listed" | "cannot list" | "adapter offline";
+}
+
+/** The data directories of Antigravity's two programs (4.11 "Antigravity"). */
+const ANTIGRAVITY_DIRS = ["antigravity", "antigravity-cli"];
+
+async function singleHostRow(
+  ctx: CommandContext,
+  client: Client,
+  host: string,
+): Promise<SingleHostRow> {
+  const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    adapters?: { host: string; unlisted?: Record<string, string>[] }[];
+  };
+  const online = (local.adapters ?? []).find((a) => a.host === host);
+  let enabled = false;
+  try {
+    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    enabled = text !== null && validateConfig(text).config?.adapters.get(host)?.enabled === true;
+  } catch {
+    // Not readable: not shown as enabled.
+  }
+  const gemini = geminiConfigDir(ctx);
+  let dataId: string | null = null;
+  try {
+    dataId = existingDataDirId(resolveHome(ctx.env));
+  } catch {
+    // Unknown: a plugin there is shown as not this data directory's.
+  }
+  return {
+    host,
+    enabled,
+    data_dirs: ANTIGRAVITY_DIRS.map((d) => join(gemini, "..", d)),
+    plugin: pluginState(gemini, VERSION, dataId) ?? "not there",
+    sessions:
+      online === undefined
+        ? "adapter offline"
+        : (online.unlisted ?? []).length > 0
+          ? "cannot list"
+          : "listed",
+  };
+}
+
 export const accountLs: Command = {
   name: "account ls",
   summary: "list the accounts batolin looks for sessions in, with their hooks",
@@ -220,6 +277,26 @@ export const accountLs: Command = {
   options: { host: { type: "string" } },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const single = singleHostOf(values);
+    if (single !== null) {
+      const client = await ctx.connect();
+      const row = await singleHostRow(ctx, client, single);
+      ctx.emit([row], () =>
+        table(
+          ["HOST", "ENABLED", "DATA DIRS", "PLUGIN", "SESSIONS"],
+          [
+            [
+              row.host,
+              row.enabled ? "yes" : "no",
+              row.data_dirs.join(", "),
+              row.plugin,
+              row.sessions,
+            ],
+          ],
+        ),
+      );
+      return EXIT.ok;
+    }
     const { host } = hostOf(values);
     // A setup command (4.13 "接入命令"): sessions too.
     const client = await ctx.connect();

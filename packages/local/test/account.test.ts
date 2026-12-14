@@ -401,6 +401,37 @@ describe("batolin account --host antigravity (4.13)", () => {
     assert.equal(existsSync(join(r.plugin, "..")), true);
   });
 
+  // Fails if account ls --host antigravity does not show one row: whether it is enabled, the two
+  // data directories, and batolin's plugin there, before and after add.
+  it("ls: one row, enabled and its plugin", async (t) => {
+    const r = await rig(t);
+    const ls = async () => {
+      const out = await cli(["account", "ls", "--host", "antigravity", "--json"], r.e);
+      assert.equal(out.code, EXIT.ok, out.stderr);
+      return JSON.parse(out.stdout) as Record<string, unknown>[];
+    };
+    const gemini = join(realpathSync(r.e.HOME), ".gemini");
+    const before = await ls();
+    assert.equal(before.length, 1);
+    assert.deepEqual(
+      { ...before[0], sessions: undefined },
+      {
+        host: "antigravity",
+        enabled: false,
+        data_dirs: [join(gemini, "antigravity"), join(gemini, "antigravity-cli")],
+        plugin: "absent",
+        sessions: undefined,
+      },
+    );
+    assert.equal(
+      (await cli(["account", "add", "--host", "antigravity", "--yes"], r.e)).code,
+      EXIT.ok,
+    );
+    const after = (await ls())[0];
+    assert.equal(after?.["enabled"], true);
+    assert.equal(after?.["plugin"], "current");
+  });
+
   // Fails if the plugin is written without --yes when no terminal can be asked, or a directory
   // is taken for a host that has none.
   it("--yes needed without a terminal; no directory taken", async (t) => {
