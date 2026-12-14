@@ -10,7 +10,7 @@ import { LauncherRecords } from "./launcher.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { MIGRATIONS } from "./schema.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
-import { WildcardNames } from "./wildcard-names.ts";
+import { CloudHolds, WildcardNames } from "./wildcard-names.ts";
 
 export { StoreError } from "../../sqlite.ts";
 
@@ -140,6 +140,8 @@ export class Store {
   readonly cloudNotices: CloudNotices;
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
+  /** The prefixes this device holds on the cloud (5.10 name.hold). */
+  readonly cloudHolds: CloudHolds;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -166,6 +168,7 @@ export class Store {
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
+    this.cloudHolds = new CloudHolds(db);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {

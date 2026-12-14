@@ -79,3 +79,29 @@ export class WildcardNames {
     );
   }
 }
+
+/** The prefixes this device holds on the cloud (migration CLOUD_HOLDS; 5.10 name.hold). */
+export class CloudHolds {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  all(): { line: string; prefix: string }[] {
+    return this.db.prepare("SELECT line, prefix FROM cloud_holds ORDER BY line, prefix").all() as {
+      line: string;
+      prefix: string;
+    }[];
+  }
+
+  add(line: string, prefix: string): void {
+    this.db
+      .prepare("INSERT INTO cloud_holds (line, prefix) VALUES (?, ?) ON CONFLICT DO NOTHING")
+      .run(line, prefix);
+  }
+
+  remove(line: string, prefix: string): void {
+    this.db.prepare("DELETE FROM cloud_holds WHERE line = ? AND prefix = ?").run(line, prefix);
+  }
+}
