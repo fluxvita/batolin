@@ -163,8 +163,9 @@ Without an address, it looks for hubs on the network and lists them to choose fr
 
 ```
 To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-Check that it shows this check code: V6PEC-1MKA2
-If it shows another, refuse there. Waiting for the approval…
+  user code (type it on your other device):        VQBC-WKMG
+  check code (compare it there, do not type it):  V6PEC-1MKA2
+If it shows another check code, refuse there. Waiting for the approval…
 ```
 
 The approval has to come within 5 minutes; after that, run `device join` again.
