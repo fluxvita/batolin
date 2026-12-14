@@ -53,6 +53,11 @@ export interface SeatSpec {
   /** startFingerprint of its start; null when run is manual and no start is written. */
   start: string | null;
   requires: readonly string[];
+  /**
+   * A wildcard seat's (4.8): the seats of one wildcard seat share `key`, and at most `max` of
+   * them have an instance at once (its max_running), within max_instances.
+   */
+  group?: { key: string; prefix: string; max: number };
 }
 
 /** The seat's persisted control state. */
@@ -199,6 +204,8 @@ export type Reason =
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
   | { code: "no_adapter"; kind: string }
   | { code: "limit_instances"; max: number }
+  /** Its wildcard seat has max_running instances already (4.8). */
+  | { code: "limit_running"; prefix: string; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: number }
   /** Its declared start changed; it takes effect at the next start. */
   | { code: "start_changed" }
@@ -318,6 +325,12 @@ export function plan(input: PlanInput): Plan {
     actions.push({ kind: "report", line: seat.line, seat: seat.name, reason });
 
   let active = input.seats.filter((s) => s.current !== null).length + (input.others ?? 0);
+  /** Per wildcard seat (4.8): its seats with an instance now. */
+  const running = new Map<string, number>();
+  for (const s of input.seats) {
+    const g = s.spec?.group;
+    if (g !== undefined && s.current !== null) running.set(g.key, (running.get(g.key) ?? 0) + 1);
+  }
   const starts = input.starts.filter((t) => now - t < HOUR_MS).sort((a, b) => a - b);
 
   // Seats with an instance: only ours are ever stopped.
@@ -467,6 +480,11 @@ export function plan(input: PlanInput): Plan {
       report(seat, { code: "limit_instances", max: input.limits.max_instances });
       continue;
     }
+    const group = seat.spec?.group;
+    if (group !== undefined && (running.get(group.key) ?? 0) >= group.max) {
+      report(seat, { code: "limit_running", prefix: group.prefix, max: group.max });
+      continue;
+    }
     if (starts.length >= input.limits.starts_per_hour) {
       const oldest = starts[starts.length - input.limits.starts_per_hour] ?? now;
       const nextAtLimit = oldest + HOUR_MS;
@@ -493,6 +511,7 @@ export function plan(input: PlanInput): Plan {
         : { kind: "fresh" };
     actions.push({ kind: "launch", line: seat.line, seat: seat.name, mode, restart });
     active++;
+    if (group !== undefined) running.set(group.key, (running.get(group.key) ?? 0) + 1);
     starts.push(now);
   }
 

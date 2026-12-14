@@ -31,6 +31,7 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
+import type { WildcardStatus } from "../../local/wildcard.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import {
@@ -39,6 +40,7 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
+import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -612,6 +614,10 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(cloud),
     ...lanCloudChecks(cloud as LanCloud | undefined, Date.now()),
+    ...wildcardChecks(
+      (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
+      (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
+    ),
     ...(await hubMachineChecks(
       home,
       local.configured_accounts,

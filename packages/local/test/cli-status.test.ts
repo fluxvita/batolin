@@ -12,6 +12,7 @@ import { EXIT } from "../src/cli/command.ts";
 import {
   followPrinter,
   showSeat,
+  status,
   row as statusRow,
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
@@ -467,5 +468,55 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     }
     assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
     assert.match(showSeat(evil), /where: on laptop/);
+  });
+});
+
+describe("batolin status: this device's wildcard seats first (4.8)", () => {
+  // Fails if the wildcard seats are not first in the text, or --json's result (status.get's)
+  // gets them or asks for them.
+  it("first, in the text only", async () => {
+    const wildcard = {
+      line: "default",
+      prefix: "dev",
+      kind: "claude-code",
+      argv: ["claude"],
+      cwd: "/srv",
+      permission_mode: null,
+      max_running: 2,
+      max_names: 8,
+      running: 0,
+      names: [],
+      hold: "local",
+      hold_problem: null,
+    };
+    const run = async (json: boolean) => {
+      const out: unknown[] = [];
+      const asked: string[] = [];
+      const client = {
+        caller: { kind: "operator", line: "default" },
+        request: async (op: string) => {
+          asked.push(op);
+          if (op === "status.get") return [];
+          if (op === "local.status") return { wildcard_seats: [wildcard] };
+          throw new Error(op);
+        },
+        close: () => {},
+      };
+      const ctx = {
+        json,
+        signal: new AbortController().signal,
+        connect: async () => client,
+        emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+      } as never;
+      assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+      return { out, asked };
+    };
+    assert.equal(
+      (await run(false)).out[0],
+      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local\nline default\nno seats or sources",
+    );
+    const json = await run(true);
+    assert.deepEqual(json.out, [[]]);
+    assert.deepEqual(json.asked, ["status.get"]);
   });
 });

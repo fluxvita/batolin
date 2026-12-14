@@ -4,9 +4,11 @@
 // state, since and usage, and is shown so.
 
 import type { Client } from "../../client.ts";
-import { AbortedError } from "../../client.ts";
+import { AbortedError, RequestError } from "../../client.ts";
+import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { wildcardLine } from "../doctor-wildcard.ts";
 import { duration, onLine, str } from "../text.ts";
 import { shown } from "./doctor.ts";
 
@@ -143,15 +145,33 @@ export const status: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
+    // This device's wildcard seats, first (4.8; text only): what any name they match starts.
+    const wildcards = ctx.json ? [] : await wildcardsHere(client, ctx.signal);
     ctx.emit(objects, () =>
-      onLine(
-        client,
-        objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
-      ),
+      [
+        ...wildcards.map(wildcardLine),
+        onLine(
+          client,
+          objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+        ),
+      ].join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/** local.status's wildcard_seats (4.8), or none: not given, or not this caller's to ask. */
+async function wildcardsHere(client: Client, signal: AbortSignal): Promise<WildcardStatus[]> {
+  try {
+    const s = (await client.request("local.status", {}, { signal })) as {
+      wildcard_seats?: unknown;
+    };
+    return Array.isArray(s.wildcard_seats) ? (s.wildcard_seats as WildcardStatus[]) : [];
+  } catch (err) {
+    if (err instanceof RequestError) return [];
+    throw err;
+  }
+}
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */
 const GONE_REASONS: ReadonlySet<string> = new Set(["released", "not_joined"]);

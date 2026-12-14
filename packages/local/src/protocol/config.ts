@@ -36,6 +36,8 @@ export interface DeclaredSeat {
   restart: Restart;
   /** Null only when `run` is `manual` and no `start` is written. */
   start: Start | null;
+  /** A seat a wildcard seat made of a name (4.8): its prefix and max_running. */
+  wildcard?: { prefix: string; max_running: number };
 }
 
 /**
