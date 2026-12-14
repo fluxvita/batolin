@@ -15,8 +15,36 @@ type StateObject = Record<string, unknown> & {
   line: string;
   seat: string;
   state: string;
-  since: string;
+  /** Null for a name on another device whose state the cloud has never had. */
+  since: string | null;
 };
+
+/** Why the state of a name on another device is not known (4.14 `remote_reason`), in words. */
+const REMOTE_REASONS: Readonly<Record<string, string>> = {
+  offline: "state unknown: not connected to the hub (listed as last pulled)",
+  not_reported: "state unknown: not reported yet",
+  holder_offline: "state unknown: its device is offline",
+  source: "state unknown: a source on another device",
+};
+
+/** Whether `o` is a name on another device (4.14: it carries remote_reason, null or not). */
+const isRemote = (o: StateObject) => "remote_reason" in o;
+
+/**
+ * Where a name on another device is, and why its state is not known: "on laptop" (device_name,
+ * for the user's own devices only), "on another device" otherwise.
+ */
+function remoteNote(o: StateObject): string[] {
+  if (!isRemote(o)) return [];
+  const name = o["device_name"];
+  const reason = o["remote_reason"];
+  return [
+    typeof name === "string" ? `on ${shown(name)}` : "on another device",
+    ...(typeof reason === "string"
+      ? [REMOTE_REASONS[reason] ?? `state unknown: ${shown(reason)}`]
+      : []),
+  ];
+}
 
 const isSource = (o: StateObject) => !("instance" in o);
 
@@ -33,8 +61,8 @@ function launcherText(view: unknown): string | null {
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject): string {
-  if (isSource(o)) return "";
-  const parts: string[] = [];
+  if (isSource(o)) return remoteNote(o).join("; ");
+  const parts: string[] = remoteNote(o);
   if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${o["waiting_for"]}`);
   // 4.2: the session was renamed and did not follow (or does not follow renames at all).
   if (typeof o["name_mismatch"] === "string") {
@@ -60,15 +88,17 @@ function sameCell(o: StateObject): string {
   return same.length === 0 ? "-" : same.map((s) => s.name).join(", ");
 }
 
-function row(o: StateObject): string[] {
+/** A row of the table `status` prints (exported for tests). */
+export function row(o: StateObject): string[] {
   const seat = !isSource(o);
   return [
     o.seat,
     seat ? "seat" : "source",
     o.state,
-    o.since,
+    o.since ?? "-",
     seat ? String(o["instance"] ?? "-") : "-",
-    seat ? String(o["undelivered"] ?? 0) : "-",
+    // A seat on another device: what is queued for it is that device's to count (null).
+    seat && !isRemote(o) ? String(o["undelivered"] ?? 0) : "-",
     usageCell(o),
     seat ? sameCell(o) : "-",
     note(o),

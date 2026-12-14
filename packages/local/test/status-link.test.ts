@@ -402,7 +402,9 @@ describe("seats on other devices", () => {
   });
 
   // Fails if a remote seat's object is not a seat's shape with only 4.14's seven fields filled
-  // (!227), the rest null or empty, or an answer that is not a state is taken.
+  // (!227), device_name and remote_reason added, the rest null or empty; the cloud's unknown not
+  // told apart by its since (never reported, its holder gone); a device_name that is not a string
+  // or an answer that is not a state taken.
   it("remoteObject: a seat's shape, seven fields filled", () => {
     const o = remoteObject("ops", "w-2", {
       state: "blocked",
@@ -411,9 +413,14 @@ describe("seats on other devices", () => {
       waiting_for: "approval",
       capabilities: { push: ["turn"], take: [], confirms: true },
       host: "claude-code",
+      device_name: "laptop",
     });
     assert.ok(typeof o !== "string");
-    assert.deepEqual(Object.keys(o).sort(), Object.keys(seat("ops", "w-1")).sort(), "same shape");
+    assert.deepEqual(
+      Object.keys(o).sort(),
+      [...Object.keys(seat("ops", "w-1")), "device_name", "remote_reason"].sort(),
+      "a seat's shape, and the two",
+    );
     assert.deepEqual(o, {
       line: "ops",
       seat: "w-2",
@@ -432,6 +439,8 @@ describe("seats on other devices", () => {
       name_mismatch: null,
       launcher: null,
       open: null,
+      device_name: "laptop",
+      remote_reason: null,
     });
     const unknown = remoteObject("ops", "w-2", {
       state: "unknown",
@@ -441,12 +450,42 @@ describe("seats on other devices", () => {
       capabilities: null,
     });
     assert.ok(typeof unknown !== "string" && unknown.since === null);
+    assert.deepEqual([unknown.remote_reason, unknown.device_name], ["not_reported", null]);
+    const gone = remoteObject("ops", "w-2", {
+      state: "unknown",
+      since: "2026-12-07T11:00:00.000Z",
+      instance: null,
+      waiting_for: null,
+      capabilities: null,
+      lost: true,
+    });
+    assert.ok(typeof gone !== "string" && gone.remote_reason === "holder_offline");
+    assert.equal("lost" in (gone as object), false, "not passed on");
+    // Its device's own report of unknown (no session, say), with or without an instance: known.
+    for (const instance of ["1.1", null]) {
+      const own = remoteObject("ops", "w-2", {
+        state: "unknown",
+        since: "2026-12-07T11:00:00.000Z",
+        instance,
+        waiting_for: null,
+        capabilities: null,
+      });
+      assert.ok(typeof own !== "string" && own.remote_reason === null, String(instance));
+    }
     for (const bad of [
       { state: "asleep", since: null, instance: null, waiting_for: null, capabilities: null },
       { state: "idle", since: 5, instance: null, waiting_for: null, capabilities: null },
       { state: "idle", since: null, instance: 3, waiting_for: null, capabilities: null },
       { state: "idle", since: null, instance: null, waiting_for: [], capabilities: null },
       { state: "idle", since: null, instance: null, waiting_for: null, capabilities: { push: 1 } },
+      {
+        state: "idle",
+        since: null,
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+        device_name: 7,
+      },
     ]) {
       assert.equal(typeof remoteObject("ops", "w-2", bad), "string", JSON.stringify(bad));
     }

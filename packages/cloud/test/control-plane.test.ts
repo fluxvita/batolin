@@ -785,6 +785,7 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
     ...over,
   });
+  // As alice's devices are given it: dev is held by her a1, named laptop (5.10 device_name).
   const reported = {
     line: "team",
     seat: "dev",
@@ -793,6 +794,7 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     instance: "1.7",
     waiting_for: null,
     capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false },
+    device_name: "laptop",
   };
   const unknown = (since: string | null = null) => ({
     line: "team",
@@ -802,6 +804,7 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     instance: null,
     waiting_for: null,
     capabilities: null,
+    device_name: "laptop",
   });
 
   /** team with a1's seat dev, and bob's b1 on the line holding bobs. */
@@ -870,6 +873,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
         A1,
         report({
           extra: "dropped",
+          // Only the control plane marks a status lost (5.5): a device's is dropped.
+          lost: true,
           capabilities: { push: ["now", "turn"], take: ["passive"], confirms: false, more: 1 },
         }),
       ),
@@ -906,6 +911,85 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     );
   });
 
+  // Fails if the holding device's name is given to another user's device (6.2, a boundary: the
+  // owner sees bob's seat, not which device holds it) or not given to the user's own.
+  it("device_name: for the user's own devices only", (t) => {
+    const r = seated(t);
+    const bobs = { line: "team", seat: "bobs" };
+    assert.equal("device_name" in r.cp.statusGet(A1, bobs), false, "alice sees bob's seat");
+    assert.equal(r.cp.statusGet(B1, bobs).device_name, "bobs", "bob's own");
+    const seen: object[] = [];
+    const f = r.cp.statusFollow(A2, bobs, { status: (s) => seen.push(s), end() {} });
+    assert.equal("device_name" in f.status, false);
+    r.cp.statusReport(B1, { ...report(), seat: "bobs", instance: "1.1" });
+    assert.equal(seen.length, 1);
+    assert.equal("device_name" in (seen[0] as object), false, "nor in what follows");
+    f.close();
+  });
+
+  // Fails if status.list misses a name of another device the caller's user sees, gives one of
+  // the caller's own device or one the user does not see (a collaborator's view, 6.2), gives a
+  // source anything but its name and unknown, gives device_name for another user's device, or
+  // takes a line the device does not take part in.
+  it("status.list: the names of other devices the user sees", (t) => {
+    const r = rig(t);
+    // A third device of alice's, its identifier as 5.10 has them, the source hook bound to it.
+    const HOOK = `${"H".repeat(42)}1`;
+    r.cp.addDevice({ id: HOOK, user: "alice", name: "hookbox" });
+    team(r, {
+      version: 2,
+      names: ["dev", "bobs", "ops"],
+      sources: { hook: { publish: ["t.hook.>"] } },
+      devices: [{ match: ["hook"], device: HOOK }],
+    });
+    r.cp.setDeviceLines(HOOK, ["team"]);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    bobJoins(r);
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "ops" });
+    const hookbox = { device: HOOK, user: "alice", rulesVersions: [1, 2] };
+    r.cp.nameRegister(hookbox, { line: "team", kind: "source", name: "hook" });
+    r.cp.statusReport(A1, report());
+    const byName = (l: readonly { seat: string }[]) =>
+      [...l].sort((a, b) => (a.seat < b.seat ? -1 : 1));
+    // a2 sees bob's bobs (no device named: another user's), a1's dev, hookbox's hook.
+    assert.deepEqual(byName(r.cp.statusList(A2, { line: "team" })), [
+      {
+        line: "team",
+        seat: "bobs",
+        state: "unknown",
+        since: null,
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+      },
+      reported,
+      { line: "team", seat: "hook", state: "unknown" },
+    ]);
+    // a1 sees a2's ops (named desktop), not its own dev.
+    assert.deepEqual(
+      byName(r.cp.statusList(A1, { line: "team" })).map((s) => [
+        s.seat,
+        (s as { device_name?: string }).device_name,
+      ]),
+      [
+        ["bobs", undefined],
+        ["hook", undefined],
+        ["ops", "desktop"],
+      ],
+    );
+    // bob, a collaborator to whom nothing is opened, sees none of alice's; b1 is his only device.
+    assert.deepEqual(r.cp.statusList(B1, { line: "team" }), []);
+    assert.equal(
+      code(() => r.cp.statusList(A1, { line: "nowhere" })),
+      "not_joined",
+    );
+    assert.equal(
+      code(() => r.cp.statusList(A1, { line: "no such/line" })),
+      "bad_request",
+    );
+  });
+
   // Fails if a follow does not start with the current status, misses a change, is told one
   // that changed nothing, is told after it was closed, or a device found lost leaves its seats
   // as they were (5.5).
@@ -926,7 +1010,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
     r.cp.deviceLost("a1");
     assert.equal(seen.length, 1);
     const lost = seen[0] as { state: string; since: string };
-    assert.deepEqual(lost, unknown(lost.since));
+    // Marked lost: the control plane's own unknown (5.5), not one the device reported.
+    assert.deepEqual(lost, { ...unknown(lost.since), lost: true });
     assert.ok(lost.since !== null && !Number.isNaN(Date.parse(lost.since)));
     assert.deepEqual(r.cp.statusGet(A2, { line: "team", seat: "dev" }), lost);
     r.cp.deviceLost("b1");

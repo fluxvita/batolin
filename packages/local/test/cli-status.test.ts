@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
-import { followPrinter, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
+import { followPrinter, row as statusRow, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -370,5 +370,74 @@ describe("status --follow's output after lost", () => {
       ["b  gone (unknown)\n"],
     );
     assert.match(err.join(""), /3 updates were dropped/);
+  });
+});
+
+describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", () => {
+  const remote = (over: Record<string, unknown>) => ({
+    line: "team",
+    seat: "ops",
+    state: "working",
+    since: "2026-12-14T08:00:00.000Z",
+    instance: "2.1",
+    host: null,
+    session_id: null,
+    last_active: null,
+    capabilities: null,
+    undelivered: null,
+    unconfirmed: null,
+    usage: [],
+    waiting_for: null,
+    same_name: [],
+    name_mismatch: null,
+    launcher: null,
+    open: null,
+    device_name: "laptop",
+    remote_reason: null,
+    ...over,
+  });
+
+  // Fails if a seat on another device is not said to be on its device (on another device when
+  // the device is not named: another user's), its state's absence not said with its reason, or
+  // its undelivered and a missing since are shown as this device's numbers.
+  it("on which device; why its state is unknown", () => {
+    assert.deepEqual(statusRow(remote({})), [
+      "ops",
+      "seat",
+      "working",
+      "2026-12-14T08:00:00.000Z",
+      "2.1",
+      "-",
+      "-",
+      "-",
+      "on laptop",
+    ]);
+    const never = statusRow(
+      remote({ state: "unknown", since: null, instance: null, remote_reason: "not_reported" }),
+    );
+    assert.equal(never[3], "-");
+    assert.equal(never[8], "on laptop; state unknown: not reported yet");
+    assert.equal(
+      statusRow(
+        remote({ device_name: null, state: "unknown", remote_reason: "holder_offline" }),
+      )[8],
+      "on another device; state unknown: its device is offline",
+    );
+    assert.equal(
+      statusRow(remote({ state: "unknown", remote_reason: "offline" }))[8],
+      "on laptop; state unknown: not connected to the hub (listed as last pulled)",
+    );
+    const source = statusRow({
+      line: "team",
+      seat: "hook",
+      state: "unknown",
+      since: null,
+      usage: null,
+      remote_reason: "source",
+    });
+    assert.deepEqual(
+      [source[1], source[8]],
+      ["source", "on another device; state unknown: a source on another device"],
+    );
   });
 });
