@@ -71,10 +71,13 @@ export type ControlChannel = Pick<
   | "syncPull"
   | "nameRegister"
   | "nameUnregister"
+  | "nameHold"
+  | "nameUnhold"
   | "subAdd"
   | "subRemove"
   | "statusReport"
   | "statusGet"
+  | "statusList"
   | "statusFollow"
 >;
 
@@ -124,6 +127,9 @@ export interface DeviceProposals {
     ) => void,
   ): () => void;
 }
+
+/** 5.11: proposals.changed goes to a device at most once in this long; more are merged. */
+export const PROPOSALS_CHANGED_MIN_MS = 1000;
 
 /** 5.10: `auth_expiring` this long before the access token expires. */
 export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
@@ -196,6 +202,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "device.withdraw",
   "name.register",
   "name.unregister",
+  "name.hold",
+  "name.unhold",
   "sub.add",
   "sub.remove",
   "msg.send",
@@ -241,6 +249,11 @@ export interface DeviceServerOptions {
   notices?: DeviceNotices;
   /** How often new notices are looked for (they may be written by another process). */
   noticePollMs?: number;
+  /**
+   * A LAN hub's proposals changing for some accounts (5.11): `{"event":"proposals.changed"}`
+   * goes to those accounts' devices online, at most once a PROPOSALS_CHANGED_MIN_MS each.
+   */
+  onProposalsChanged?: (listener: (users: readonly string[]) => void) => () => void;
   now?: () => number;
   timers?: Timers;
   log?: (line: string) => void;
@@ -305,6 +318,8 @@ export class DeviceServer {
   private readonly all = new Set<Conn>();
   /** Each device's connections past the handshake and waiting for their hello. */
   private readonly waiting = new Map<string, number>();
+  /** Per device: when proposals.changed last went, and the one merged to go after it. */
+  private readonly proposalsChanged = new Map<string, { at: number; later: unknown | null }>();
 
   constructor(o: DeviceServerOptions) {
     this.o = o;
@@ -325,6 +340,12 @@ export class DeviceServer {
       this.scheduleNotices();
     }
     off(
+      o.onProposalsChanged?.((users) => {
+        for (const c of this.current.values())
+          if (users.includes(c.user)) this.tellProposals(c.device);
+      }),
+    );
+    off(
       o.proposals?.onDecided((device, proposalId, decided) => {
         const c = this.current.get(device);
         if (c !== undefined) {
@@ -336,6 +357,31 @@ export class DeviceServer {
 
   /** What close() unsubscribes from. */
   private readonly unsubscribers: (() => unknown)[] = [];
+
+  /**
+   * `{"event":"proposals.changed"}` to the device's current connection (5.11): at once, or, within
+   * PROPOSALS_CHANGED_MIN_MS of the last, once that is up (any more meanwhile merged into it).
+   * Flow control, not a security measure.
+   */
+  private tellProposals(device: string): void {
+    const now = this.now();
+    const had = this.proposalsChanged.get(device);
+    if (had?.later != null) return;
+    const send = () => {
+      const c = this.current.get(device);
+      if (c !== undefined) this.send(c, { event: "proposals.changed" });
+      this.proposalsChanged.set(device, { at: this.now(), later: null });
+    };
+    const wait = had === undefined ? 0 : had.at + PROPOSALS_CHANGED_MIN_MS - now;
+    if (wait <= 0) {
+      send();
+      return;
+    }
+    this.proposalsChanged.set(device, {
+      at: had?.at ?? now,
+      later: this.timers.setTimeout(send, wait),
+    });
+  }
 
   /** Takes `/v1/device` upgrades on `server`; other upgrades are refused. */
   attach(server: Server): void {
@@ -418,6 +464,10 @@ export class DeviceServer {
   close(code: EndCode = "internal"): void {
     this.detachServer();
     for (const u of this.unsubscribers.splice(0)) u();
+    for (const t of this.proposalsChanged.values()) {
+      if (t.later !== null) this.timers.clearTimeout(t.later);
+    }
+    this.proposalsChanged.clear();
     if (this.noticeTimer !== null) this.timers.clearTimeout(this.noticeTimer);
     this.noticeTimer = null;
     for (const c of [...this.all]) this.end(c, code, "the server is stopping");
@@ -1011,6 +1061,12 @@ export class DeviceServer {
       case "name.unregister":
         ch().nameUnregister(caller, p);
         return {};
+      case "name.hold":
+        ch().nameHold(caller, p);
+        return {};
+      case "name.unhold":
+        ch().nameUnhold(caller, p);
+        return {};
       case "sub.add":
         return ch().subAdd(caller, p);
       case "sub.remove":
@@ -1021,6 +1077,8 @@ export class DeviceServer {
         return {};
       case "status.get":
         return ch().statusGet(caller, p);
+      case "status.list":
+        return ch().statusList(caller, p);
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {

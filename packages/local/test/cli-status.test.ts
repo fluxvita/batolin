@@ -9,7 +9,13 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
-import { followPrinter, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
+import {
+  followPrinter,
+  showSeat,
+  status,
+  row as statusRow,
+  WAIT_DEFAULT_MS,
+} from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -370,5 +376,242 @@ describe("status --follow's output after lost", () => {
       ["b  gone (unknown)\n"],
     );
     assert.match(err.join(""), /3 updates were dropped/);
+  });
+});
+
+describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", () => {
+  const remote = (over: Record<string, unknown>) => ({
+    line: "team",
+    seat: "ops",
+    state: "working",
+    since: "2026-12-14T08:00:00.000Z",
+    instance: "2.1",
+    host: null,
+    session_id: null,
+    last_active: null,
+    capabilities: null,
+    undelivered: null,
+    unconfirmed: null,
+    usage: [],
+    waiting_for: null,
+    same_name: [],
+    name_mismatch: null,
+    launcher: null,
+    open: null,
+    device_name: "laptop",
+    remote_reason: null,
+    ...over,
+  });
+
+  // Fails if a seat on another device is not said to be on its device (on another device when
+  // the device is not named: another user's), its state's absence not said with its reason, or
+  // its undelivered and a missing since are shown as this device's numbers.
+  it("on which device; why its state is unknown", () => {
+    assert.deepEqual(statusRow(remote({})), [
+      "ops",
+      "seat",
+      "working",
+      "2026-12-14T08:00:00.000Z",
+      "2.1",
+      "-",
+      "-",
+      "-",
+      "on laptop",
+    ]);
+    const never = statusRow(
+      remote({ state: "unknown", since: null, instance: null, remote_reason: "not_reported" }),
+    );
+    assert.equal(never[3], "-");
+    assert.equal(never[8], "on laptop; state unknown: not reported yet");
+    assert.equal(
+      statusRow(
+        remote({ device_name: null, state: "unknown", remote_reason: "holder_offline" }),
+      )[8],
+      "on another device; state unknown: its device is offline",
+    );
+    assert.equal(
+      statusRow(remote({ state: "unknown", remote_reason: "offline" }))[8],
+      "on laptop; state unknown: not connected to the hub (listed as last pulled)",
+    );
+    const source = statusRow({
+      line: "team",
+      seat: "hook",
+      state: "unknown",
+      since: null,
+      usage: null,
+      remote_reason: "source",
+    });
+    assert.deepEqual(
+      [source[1], source[8]],
+      ["source", "on another device; state unknown: a source on another device"],
+    );
+  });
+
+  // Fails if text another device reported (a collaborator's, through status.list) reaches the
+  // terminal with its control characters, in status's table or in seat show.
+  it("another device's text shown as data", () => {
+    const evil = remote({
+      seat: "ops",
+      since: "\u001b]0;x\u0007",
+      instance: "\u001b[2J",
+      waiting_for: "\u001b[31mred\u009b",
+      state: "blocked",
+    });
+    const texts = [...statusRow(evil), showSeat(evil)];
+    // No C0 or C1 control character but the newlines seat show puts between its lines.
+    const control = (c: string) => {
+      const n = c.codePointAt(0) as number;
+      return c !== "\n" && (n < 0x20 || (n >= 0x7f && n <= 0x9f));
+    };
+    for (const text of texts) {
+      assert.ok(![...text].some(control), JSON.stringify(text));
+    }
+    assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
+    assert.match(showSeat(evil), /where: on laptop/);
+  });
+});
+
+describe("batolin status: this device's wildcard seats first (4.8)", () => {
+  // Fails if the wildcard seats are not first in the text, or --json's result (status.get's)
+  // gets them or asks for them.
+  it("first, in the text only", async () => {
+    const wildcard = {
+      line: "default",
+      prefix: "dev",
+      kind: "claude-code",
+      argv: ["claude"],
+      cwd: "/srv",
+      permission_mode: null,
+      max_running: 2,
+      max_names: 8,
+      running: 0,
+      names: [],
+      hold: "local",
+      hold_problem: null,
+    };
+    const run = async (json: boolean) => {
+      const out: unknown[] = [];
+      const asked: string[] = [];
+      const client = {
+        caller: { kind: "operator", line: "default" },
+        request: async (op: string) => {
+          asked.push(op);
+          if (op === "status.get") return [];
+          if (op === "local.status") {
+            return {
+              wildcard_seats: [wildcard],
+              remote_wildcard_seats: [{ line: "team", prefix: "wk" }],
+            };
+          }
+          throw new Error(op);
+        },
+        close: () => {},
+      };
+      const ctx = {
+        json,
+        signal: new AbortController().signal,
+        connect: async () => client,
+        emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+      } as never;
+      assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+      return { out, asked };
+    };
+    assert.equal(
+      (await run(false)).out[0],
+      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local\nwildcard seat wk… on line team: on another device (a new name under it is started there)\nline default\nno seats or sources",
+    );
+    const json = await run(true);
+    assert.deepEqual(json.out, [[]]);
+    assert.deepEqual(json.asked, ["status.get"]);
+  });
+});
+
+describe("batolin status: proposals waiting for this device (4.13 #258)", () => {
+  /** status run against a stand-in local process: status.get none, local.status `cloud`. */
+  const run = async (cloud: unknown, json: boolean) => {
+    const out: unknown[] = [];
+    const asked: string[] = [];
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async (op: string) => {
+        asked.push(op);
+        if (op === "status.get") return [];
+        if (op === "local.status") return { cloud };
+        throw new Error(op);
+      },
+      close: () => {},
+    };
+    const ctx = {
+      json,
+      signal: new AbortController().signal,
+      connect: async () => client,
+      emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+    } as never;
+    assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+    return { out, asked };
+  };
+
+  // Fails if the line is not first when proposals wait for this device, is printed when none
+  // do or the count is not known, or --json's result (status.get's) gets it or asks for it.
+  it("first, in the text only", async () => {
+    const two = await run({ confirmable: 2 }, false);
+    assert.equal(
+      two.out[0],
+      "2 proposals wait for this device's confirmation: batolin confirm\nline team\nno seats or sources",
+    );
+    for (const cloud of [{ confirmable: 0 }, { confirmable: null }, {}]) {
+      assert.equal((await run(cloud, false)).out[0], "line team\nno seats or sources");
+    }
+    const json = await run({ confirmable: 2 }, true);
+    assert.deepEqual(json.out, [[]]);
+    assert.deepEqual(json.asked, ["status.get"], "not asked for --json");
+  });
+});
+
+describe("batolin status: what comes first, both (4.13, 4.8)", () => {
+  // Fails if, with proposals waiting and a wildcard seat, the waiting line is not first and the
+  // wildcard seat's next, or local.status is asked more than once for them.
+  it("the proposals waiting, then the wildcard seats; one local.status", async () => {
+    const asked: string[] = [];
+    const out: string[] = [];
+    const client = {
+      caller: { kind: "operator", line: "default" },
+      request: async (op: string) => {
+        asked.push(op);
+        if (op === "status.get") return [];
+        return {
+          cloud: { confirmable: 1 },
+          wildcard_seats: [
+            {
+              line: "default",
+              prefix: "dev",
+              kind: "claude-code",
+              argv: ["claude"],
+              cwd: "/srv",
+              permission_mode: null,
+              max_running: 2,
+              max_names: 8,
+              running: 0,
+              names: [],
+              hold: "local",
+              hold_problem: null,
+            },
+          ],
+        };
+      },
+      close: () => {},
+    };
+    const ctx = {
+      json: false,
+      signal: new AbortController().signal,
+      connect: async () => client,
+      emit: (_r: unknown, text: () => string) => out.push(text()),
+    } as never;
+    assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+    assert.deepEqual(out[0]?.split("\n").slice(0, 2), [
+      "1 proposal waits for this device's confirmation: batolin confirm",
+      "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
+    ]);
+    assert.deepEqual(asked, ["status.get", "local.status"]);
   });
 });

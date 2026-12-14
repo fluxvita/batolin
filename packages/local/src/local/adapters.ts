@@ -15,7 +15,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { CloudNames } from "../cloud/names.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
-import type { Config } from "../protocol/config.ts";
+import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -800,6 +800,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);
+    }
+    // A name under a wildcard seat of this device, declared nowhere plainly (4.2, 4.8): only the
+    // wildcard seat makes it a seat, never a session by its name or by a rename.
+    const config = this.o.config();
+    if (
+      config !== null &&
+      config.wildcards.some((w) => w.line === line && wildcardMatches(w, seat)) &&
+      !config.seats.some((s) => s.line === line && s.name === seat && s.wildcard === undefined)
+    ) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${seat} falls under a wildcard seat of the local configuration: a session is not claimed for it`,
+      );
     }
     if (!policy.isDeclared(line, seat) && !policy.nameAllowed(line, seat)) {
       throw new ProtocolError("not_allowed", `the rules do not allow the name ${seat} on ${line}`);

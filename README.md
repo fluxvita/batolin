@@ -138,7 +138,7 @@ btl start                                     # btl is batolin's short name
 
 The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`; `btl rules show` prints what is in effect.
 
-The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md).
+The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](docs/getting-started.md) (in Chinese: [`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)).
 
 ## Status and limits
 
@@ -180,7 +180,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](docs/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)

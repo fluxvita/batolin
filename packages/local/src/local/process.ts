@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
+import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
+import { DeclaredHolds } from "../cloud/declared-holds.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
 import { CloudNames } from "../cloud/names.ts";
@@ -87,6 +89,7 @@ import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
+import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
@@ -119,6 +122,8 @@ export class LocalProcess {
   readonly recorded: RecordedSessions | null;
   /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
+  /** The wildcard seats of the lines not on the cloud (4.8); null without a store. */
+  readonly wildcards: LocalWildcards | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
   private readonly snapshots: ProcessSnapshots;
@@ -241,8 +246,64 @@ export class LocalProcess {
         ),
       );
     }
+    // The wildcard seats of the lines not on the cloud (4.8): names registered under them.
+    const config = extra.config;
+    const policy = extra.policy ?? DEFAULT_POLICY;
+    const wildcards =
+      store === null || config === undefined
+        ? null
+        : new LocalWildcards({
+            config: () => config.view().config,
+            names: store.wildcardNames,
+            isRegistered: (line, name) => store.identities.seat(line, name) !== null,
+            // The rules file as it is, not the policy (which lets a declared seat's name be).
+            nameAllowed: (line, name) => {
+              const rules = extra.rules?.view(line).rules ?? null;
+              return rules === null ? policy.nameAllowed(line, name) : rulesAllowName(rules, name);
+            },
+            isHub: (line, name) => extra.rules?.view(line).rules?.star?.hub === name,
+            retire: (line, name) => this.callers.retireName(line, name),
+            changed: () => config.derivedChanged(),
+            running: (line, name) => {
+              const i = store.identities.seat(line, name)?.instance ?? null;
+              return i !== null && i.ended === null;
+            },
+            queued: (line, name) =>
+              store.messaging.queueOf(line, name, ["queued", "handed", "unconfirmed"]).length > 0,
+            // On a line on the cloud the name goes there too (4.8: name.unregister), under its
+            // lock.
+            released: (line, name) => {
+              const names = cloudNames;
+              if (names === undefined || !names.isJoined(line)) return;
+              void names.locks
+                .run(line, name, () => names.unregister(line, "seat", name))
+                .catch((err) =>
+                  log.write(`wildcard seat name ${name} on line ${line}: ${String(err)}`),
+                );
+            },
+            log: (line) => log.write(line),
+          });
+    this.wildcards = wildcards;
+    // config.json adopted (a wildcard seat removed, say): its names are looked over at once.
+    if (store !== null && wildcards !== null) {
+      store.onEvent((e) => {
+        if (e.type === "files" && e.line === undefined) {
+          queueMicrotask(() => {
+            try {
+              wildcards.sweep();
+            } catch (err) {
+              // The store closed meanwhile (stopping): the next start looks them over.
+              log.write(`wildcard seats: looking the names over failed: ${String(err)}`);
+            }
+          });
+        }
+      });
+    }
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+      ...(wildcards === null
+        ? {}
+        : { wildcardPrefix: (line: string, name: string) => wildcards.prefixOf(line, name) }),
       identities: store?.identities ?? null,
       // 4.13 "当前 line": where an operator's hello without a line goes.
       currentLine: () => store?.currentLine() ?? "default",
@@ -302,6 +363,7 @@ export class LocalProcess {
                     (extra.declaredSeats as DeclaredSeats).notRegistered(line, seat),
                 }),
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
+            ...(wildcards === null ? {} : { wildcards }),
             ...(extra.outbox === undefined || cloudNames === undefined || cloud === null
               ? {}
               : {
@@ -310,6 +372,10 @@ export class LocalProcess {
                     connected: () => cloud.status().state === "connected",
                     named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
                     holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
+                    held: (line: string, seat: string) =>
+                      (store.cloudLines.get(line)?.holds ?? []).some(
+                        (h) => seat.length > h.prefix.length && seat.startsWith(h.prefix),
+                      ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
                   },
@@ -450,6 +516,24 @@ export class LocalProcess {
     // whole-line status.follow gives may have changed (4.14).
     if (status !== null && store !== null && extra.remote !== undefined) {
       store.cloudLines.onLineChanged((line) => status.namesChanged(line));
+    }
+    // A name the relay registered for this device under one of its wildcard seats (5.10
+    // name.hold): a seat of that wildcard seat from now on (4.8).
+    if (store !== null && this.wildcards !== null && this.cloud !== null) {
+      const wildcards = this.wildcards;
+      const cloud = this.cloud;
+      store.cloudLines.onLineChanged((line) => {
+        const me = cloud.deviceId();
+        if (me === null) return;
+        const cached = store.cloudLines.get(line);
+        const mine = (cached?.names ?? [])
+          .filter((n) => n.kind === "seat" && n.device === me)
+          .map((n) => n.name);
+        const myPrefixes = (cached?.holds ?? [])
+          .filter((h) => h.device === me)
+          .map((h) => h.prefix);
+        wildcards.adopt(line, mine, myPrefixes);
+      });
     }
     if (status !== null && messages !== null && store !== null) {
       const remote = extra.remote;
@@ -667,7 +751,28 @@ export class LocalProcess {
                 remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
                 // The lines on the cloud this device takes part in (hello's lines, 4.14).
                 lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+                // Proposals waiting for this device's confirmation (4.13); null: not known.
+                confirmable: extra.confirmable?.count() ?? null,
               },
+              // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
+              // under one, sent to, is registered and started there (4.8).
+              remote_wildcard_seats: (() => {
+                const me = this.cloud?.deviceId() ?? null;
+                if (store === null || me === null) return [];
+                return store.cloudLines
+                  .joined()
+                  .flatMap((line) =>
+                    (store.cloudLines.get(line)?.holds ?? [])
+                      .filter((h) => h.device !== me)
+                      .map((h) => ({ line, prefix: h.prefix })),
+                  );
+              })(),
+              // The wildcard seats of the configuration in effect (4.8).
+              wildcard_seats:
+                this.wildcards?.status(
+                  (line) => store?.cloudLines.isJoined(line) === true,
+                  (line, prefix) => extra.declaredHolds?.state(line, prefix) ?? null,
+                ) ?? [],
               builtin_adapters: this.builtin?.states() ?? [],
               adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
                 const d = this.declarations.get(a.host);
@@ -925,6 +1030,7 @@ export class LocalProcess {
     this.launcher?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
+    this.wildcards?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
@@ -1089,6 +1195,7 @@ export class LocalProcess {
     this.cloud?.stop();
     this.launcher?.stop();
     this.cleanup?.stop();
+    this.wildcards?.stop();
     this.recorded?.stop();
     this.lineEvents?.stop();
     this.states?.stop();
@@ -1182,6 +1289,10 @@ export interface Registry {
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
    */
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
+  /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
+  confirmable: Confirmable;
+  /** The wildcard seats' prefixes held on the cloud (5.10 name.hold). */
+  declaredHolds: DeclaredHolds;
   /** The messages accepted here for the relay (5.3 "本机待发出"). */
   outbox: CloudOutbox;
   /** What the relay sends down (5.10 msg.deliver, msg.expired, msg.rejected). */
@@ -1246,9 +1357,35 @@ export function openFileStores(
   const onState = (e: FilesEvent) => {
     store.appendEvent({ ts: now().toISOString(), type: "files", ...e });
     changed();
+    // A rules file's change: which seats of wildcard seats the rules allow may have changed
+    // (4.8). After the rules store's work (it is in the middle of judging).
+    if (e.line !== undefined) {
+      queueMicrotask(() => {
+        try {
+          config.derivedChanged();
+        } catch (err) {
+          // The store closed meanwhile (stopping): nothing to judge again.
+          log(`wildcard seats: judging their seats again failed: ${String(err)}`);
+        }
+      });
+    }
   };
   const adoption = adoptionFile(home);
-  const config = new ConfigStore({ home, adoption, now, log, onState });
+  // The rules, once made (they are made after the configuration, which asks below at once).
+  let rulesNow: RulesStore | null = null;
+  // The names wildcard seats made seats of (4.8): seats declared, in the view, while the line's
+  // rules allow them (judged again when the rules change).
+  const config = new ConfigStore({
+    home,
+    adoption,
+    now,
+    log,
+    onState,
+    derived: (c) =>
+      derivedSeats(c, store.wildcardNames.all(), (line, name) =>
+        rulesNow === null ? true : rulesAllowName(rulesNow.view(line).rules, name),
+      ),
+  });
   const rules = new RulesStore({
     home,
     adoption,
@@ -1266,6 +1403,7 @@ export function openFileStores(
     ],
   });
   config.connectRules(rules);
+  rulesNow = rules;
   return { config, rules };
 }
 
@@ -1439,6 +1577,8 @@ export function localParts(
   | "remote"
   | "statusReporter"
   | "cloudSync"
+  | "confirmable"
+  | "declaredHolds"
   | "outbox"
   | "inbox"
 > &
@@ -1511,6 +1651,8 @@ export function localParts(
       );
       // Step 3, then step 4: a failure of one does not hold up the next (5.10).
       await stepAsync("step 3", () => declaredSeats?.afterHello());
+      // With the declared seats: the wildcard seats' prefixes (5.10 name.hold).
+      await stepAsync("step 3, the prefixes", () => declaredHolds.reconcile());
       await stepAsync("step 4", () => cloudSubs?.flush());
     },
     // Step 5 (5.10 sync.ready): the relay starts sending down; the ready hooks follow.
@@ -1532,6 +1674,7 @@ export function localParts(
     },
     afterJoin: async () => {
       await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
+      await stepAsync("step 3's prefixes for lines joined", () => declaredHolds.reconcile());
       await stepAsync("step 4 for lines joined", () => cloudSubs?.flush());
     },
     // 5.0 "第一次参加一条 line": the line's own subscriptions here become requests to the
@@ -1580,6 +1723,26 @@ export function localParts(
   });
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  // How many proposals wait for this device's confirmation (4.13): asked at each connection
+  // and on each proposals.changed (5.11).
+  // The wildcard seats' prefixes held on the cloud (5.10 name.hold, 4.8).
+  const declaredHolds = new DeclaredHolds({
+    request: (op, params) => cloud.request(op, params),
+    joined: () => store.cloudLines.joined(),
+    wildcards: () => {
+      const c = stores.config.view().config;
+      return c === null
+        ? null
+        : c.wildcards.map((w) => ({ line: w.line, prefix: w.prefix, max_names: w.max_names }));
+    },
+    held: store.cloudHolds,
+    log,
+  });
+  const confirmable = new Confirmable({
+    request: (op, params) => cloud.request(op, params),
+    lan: () => cloud.status().mode === "lan",
+    log,
+  });
   const cloud = new CloudLink({
     home: paths.home,
     version: VERSION,
@@ -1592,10 +1755,15 @@ export function localParts(
       notices,
       { state: (s) => statusReporter.state(s) },
       { state: (s) => outbox.state(s) },
+      { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
       inbox,
+      confirmable,
     ],
     // Declarations changed while connected: registered or unregistered then too.
-    onConnectedLook: () => void declaredSeats?.reconcile(),
+    onConnectedLook: () => {
+      void declaredSeats?.reconcile();
+      void declaredHolds.reconcile().catch((err) => log(`cloud: the prefixes: ${String(err)}`));
+    },
     // Where the relay's queue was made durable to (hello's queue).
     queue: (deviceId) => store.cloudLines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
@@ -1679,6 +1847,8 @@ export function localParts(
     statusReporter,
     cloudSync: sync,
     remote,
+    confirmable,
+    declaredHolds,
     outbox,
     inbox,
     ...(addressCheck === undefined ? {} : { addressCheck }),
@@ -1864,6 +2034,7 @@ function remoteOption(
   return {
     isRemote: (line, seat) => seats.isRemote(line, seat),
     get: (line, seat) => seats.get(line, seat),
+    list: (line) => seats.list(line),
     follow: (line, seat, listener) => follows.follow(line, seat, listener),
     wait: (line, seat, until, timeoutMs, signal) =>
       follows.wait(line, seat, until, timeoutMs, signal),

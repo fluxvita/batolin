@@ -14,6 +14,9 @@ import {
   instanceEnv,
   type Start,
   validateConfig,
+  WILDCARD_LIMITS,
+  WILDCARDS_PER_LINE,
+  wildcardMatches,
 } from "../src/protocol/config.ts";
 
 /** The example of 4.15, verbatim. */
@@ -484,4 +487,105 @@ test("the reserved name system (4.3): a declared seat named system is refused", 
     errors.some((p) => /reserved/.test(p.message)),
     JSON.stringify(errors),
   );
+});
+
+// ---- wildcard seats (4.8, 4.15, decision 0031) ----
+
+const WILD = {
+  line: "team",
+  name: { prefix: "dev" },
+  kind: "claude-code",
+  run: "on_message",
+  start: { argv: ["claude"], cwd: "/srv/app", prompt: "You are {seat}." },
+};
+const withWild = (...seats: Record<string, unknown>[]) => ({ version: 1, seats });
+
+test("a wildcard seat: adopted apart from the seats, with its limits", () => {
+  const v = validateConfig(
+    JSON.stringify(
+      withWild(WILD, { ...WILD, name: { prefix: "qa" }, max_running: 32, max_names: 256 }, SEAT),
+    ),
+  );
+  assert.ok(v.config, JSON.stringify(v.problems));
+  assert.deepEqual(
+    v.config.seats.map((s) => s.name),
+    ["dev"],
+    "only the plain seat among seats (a wildcard is no seat)",
+  );
+  assert.deepEqual(
+    v.config.wildcards.map((w) => [w.line, w.prefix, w.max_running, w.max_names, w.index]),
+    [
+      ["team", "dev", WILDCARD_LIMITS.max_running.default, WILDCARD_LIMITS.max_names.default, 0],
+      ["team", "qa", 32, 256, 1],
+    ],
+  );
+  assert.equal(v.config.wildcards[0]?.start.prompt, "You are {seat}.", "{seat} kept as written");
+  assert.deepEqual(
+    [WILDCARD_LIMITS.max_running.default, WILDCARD_LIMITS.max_names.default],
+    [2, 8],
+  );
+  // restart transient written: taken.
+  assert.ok(validateConfig(JSON.stringify(withWild({ ...WILD, restart: "transient" }))).config);
+});
+
+test("a wildcard seat rejected: prefix, run, restart, start, limits, overlaps, reserved names", () => {
+  const cases: [unknown, string][] = [
+    [withWild({ ...WILD, name: { prefix: "d" } }), "/seats/0/name/prefix"],
+    [withWild({ ...WILD, name: { prefix: "Dev" } }), "/seats/0/name/prefix"],
+    [withWild({ ...WILD, name: { prefix: "dev", other: 1 } }), "/seats/0/name/other"],
+    [withWild({ ...WILD, name: {} }), "/seats/0/name"],
+    // system starts with "sy": a reserved name would match.
+    [withWild({ ...WILD, name: { prefix: "sy" } }), "/seats/0/name/prefix"],
+    [withWild({ ...WILD, run: "always" }), "/seats/0/run"],
+    [withWild({ ...WILD, restart: "permanent" }), "/seats/0/restart"],
+    [withWild({ ...WILD, start: undefined }), "/seats/0"],
+    [withWild({ ...WILD, max_running: 0 }), "/seats/0/max_running"],
+    [withWild({ ...WILD, max_running: 33 }), "/seats/0/max_running"],
+    [withWild({ ...WILD, max_names: 257 }), "/seats/0/max_names"],
+    [withWild({ ...WILD, max_names: 1.5 }), "/seats/0/max_names"],
+    // A plain seat has no limits of these.
+    [withSeat({ max_running: 2 }), "/seats/0/max_running"],
+    // Two of a line overlapping (one prefix starts the other); on another line, taken (below).
+    [withWild(WILD, { ...WILD, name: { prefix: "devx" } }), "/seats/1/name/prefix"],
+    [withWild(WILD, { ...WILD, name: { prefix: "dev" } }), "/seats/1/name/prefix"],
+  ];
+  for (const [doc, path] of cases) {
+    const e = rejected(doc);
+    assert.ok(
+      e.some((p) => p.path === path),
+      `${JSON.stringify(doc)}: ${JSON.stringify(e)}`,
+    );
+  }
+  assert.ok(
+    validateConfig(
+      JSON.stringify(withWild(WILD, { ...WILD, line: "ops", name: { prefix: "devx" } })),
+    ).config,
+    "overlapping on two lines: taken",
+  );
+});
+
+test("a wildcard seat's names: its prefix and at least one character more", () => {
+  const w = { prefix: "dev" };
+  assert.equal(wildcardMatches(w, "dev002"), true);
+  assert.equal(wildcardMatches(w, "dev"), false, "the prefix alone is not one");
+  assert.equal(wildcardMatches(w, "de"), false);
+  assert.equal(wildcardMatches(w, "qadev1"), false);
+});
+
+test("at most 32 wildcard seats on a line (4.8: as many prefixes as a hub lets a device hold)", () => {
+  const many = (n: number, line = "team") =>
+    Array.from({ length: n }, (_, i) => ({
+      ...WILD,
+      line,
+      name: { prefix: `w${String(i).padStart(2, "0")}x` },
+    }));
+  assert.ok(validateConfig(JSON.stringify(withWild(...many(32)))).config, "32: taken");
+  const e = rejected(withWild(...many(33)));
+  assert.ok(
+    e.some((p) => p.path === "/seats/32/name"),
+    JSON.stringify(e),
+  );
+  // Counted per line: 32 here and some on another line are taken.
+  assert.ok(validateConfig(JSON.stringify(withWild(...many(32), ...many(2, "ops")))).config);
+  assert.equal(WILDCARDS_PER_LINE, 32);
 });

@@ -100,6 +100,11 @@ const IDENTIFY_ATTEMPTS = 3;
 export interface CallersOptions {
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
+  /**
+   * The prefix of the local wildcard seat a name falls under (4.8), or null: sessions cannot
+   * take such a name (4.2). Absent: none.
+   */
+  wildcardPrefix?: (line: string, name: string) => string | null;
   identities: Identities | null;
   /**
    * The current line (4.13 "当前 line"): an operator's hello without `line` goes to it; never an
@@ -1093,6 +1098,13 @@ export class Callers {
     if (bySession && p.hasAdmin(line, name)) {
       throw new ProtocolError("not_allowed", `${name} has admin rights; a session cannot take it`);
     }
+    const prefix = bySession ? (this.o.wildcardPrefix?.(line, name) ?? null) : null;
+    if (prefix !== null) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${name} falls under the wildcard seat ${prefix} of the local configuration; a session cannot take it`,
+      );
+    }
   }
 
   /** A seat whose current instance an adapter claimed (adapters fill HostSessions). */
@@ -1111,6 +1123,24 @@ export class Callers {
       if (identity.credentialId !== undefined && ids.has(identity.credentialId))
         this.o.retire(conn);
     }
+  }
+
+  /**
+   * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
+   * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
+   * and every connection identified as it is retired. Called with no instance and nothing queued.
+   */
+  retireName(line: string, name: string): void {
+    const identities = this.o.identities;
+    if (identities === null || identities.seat(line, name) === null) return;
+    const revoked = identities.revokeSeatCredentials(line, name);
+    const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
+    transaction(() => {
+      identities.removeSeat(line, name);
+      this.o.seatUnregistered?.(line, name);
+    });
+    this.retireCredentials(revoked);
+    this.retireSeat(line, name, "");
   }
 
   /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */

@@ -157,6 +157,8 @@ export interface ConfigPeer {
 export interface RulesPeek {
   /** Its sources: the valid current version's, else the version in effect's; null if none. */
   sources: ReadonlySet<string> | null;
+  /** That version's star hub (4.15 `star`), or null: no wildcard seat's prefix may match it. */
+  hub?: string | null;
   /** That version's modification time. */
   mtime: bigint | null;
   /** The file's identity, so a change is noticed. */
@@ -651,6 +653,7 @@ export class RulesStore {
       const v = this.cloudView(line);
       return {
         sources: new Set(v.rules?.sources.keys() ?? []),
+        hub: v.rules?.star?.hub ?? null,
         mtime: null,
         key: `cloud:${this.cloud.revision()}`,
       };
@@ -669,7 +672,12 @@ export class RulesStore {
         const text = readOwnFile(join(this.home, file));
         const v = text === null ? null : validateRules(text, line, file, EMPTY_DIRECTORY);
         if (v?.rules)
-          peek = { sources: new Set(v.rules.sources.keys()), mtime: fp.mtime, key: fp.key };
+          peek = {
+            sources: new Set(v.rules.sources.keys()),
+            hub: v.rules.star?.hub ?? null,
+            mtime: fp.mtime,
+            key: fp.key,
+          };
       } catch {
         // Unreadable: the version in effect counts.
       }
@@ -678,6 +686,7 @@ export class RulesStore {
       const good = this.cache.get(line)?.lastGood ?? null;
       peek = {
         sources: good ? new Set(good.rules.sources.keys()) : null,
+        hub: good?.rules.star?.hub ?? null,
         mtime: good?.mtime ?? null,
         key: fp.key,
       };

@@ -13,6 +13,7 @@ export type LauncherView =
   | { code: "no_adapter"; kind: string }
   | { code: "host_settings_invalid"; kind: string }
   | { code: "limit_instances"; max: number }
+  | { code: "limit_running"; prefix: string; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: string }
   | {
       code:
@@ -43,6 +44,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
     case "no_adapter":
     case "host_settings_invalid":
     case "limit_instances":
+    case "limit_running":
     case "not_registered":
       return { ...reason };
     default:

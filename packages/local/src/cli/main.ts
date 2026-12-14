@@ -32,7 +32,7 @@ import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
-import { guide } from "./commands/guide.ts";
+import { guide, guideRules } from "./commands/guide.ts";
 import { hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
@@ -67,6 +67,7 @@ import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
 import { visible } from "./picker.ts";
+import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
 export { sessionHint };
@@ -88,6 +89,7 @@ export const COMMANDS: readonly Command[] = [
   deviceConnect,
   doctor,
   guide,
+  guideRules,
   hookClaudeCode,
   hookInstall,
   hookPrint,
@@ -150,6 +152,8 @@ export interface Io {
   stdout: Writable;
   stderr: Writable;
   signal?: AbortSignal;
+  /** Aborted on a second interruption (CommandContext.again). */
+  again?: AbortSignal;
   /** In place of the process tree check (tests run inside whatever session runs them). */
   inHostSession?: () => Promise<boolean>;
 }
@@ -246,6 +250,7 @@ export async function main(
     stdout: io.stdout,
     stderr: io.stderr,
     signal,
+    ...(io.again === undefined ? {} : { again: io.again }),
     json: globals.json,
     inHostSession: io.inHostSession ?? processTreeForTests.inHostSession ?? (() => inHostSession()),
     ...(globals.line === undefined ? {} : { line: globals.line }),
@@ -290,7 +295,7 @@ export async function main(
         allowPositionals: true,
       });
     } catch (e) {
-      throw new UsageError((e as Error).message);
+      throw new UsageError(usageOf(e as Error));
     }
     const code = (await command.run(ctx, args)) ?? EXIT.ok;
     // Ended by its output failing (a --follow stops through its signal and returns): a reader
@@ -320,6 +325,18 @@ function closedExit(closed: OutputClosed, io: Io): number {
   if (closed.code === "EPIPE") return EXIT.ok;
   io.stderr.write(`batolin: ${closed.message}\n`);
   return EXIT.error;
+}
+
+/**
+ * What a command line parseArgs refuses is said as (the usage error's message). A value
+ * starting with "-" given apart from its option (`--id -abc`) is taken for an option there: a
+ * device id is base64url and may well start with "-", so the way to write it is said.
+ */
+function usageOf(e: Error): string {
+  const m = /^Option '(--[a-z][a-z-]*)' argument is ambiguous/.exec(e.message);
+  if (m === null) return e.message;
+  const option = m[1] as string;
+  return `${option}'s value starts with "-" (a device id may): write it as ${option}=<value>, as in ${option}=-abc`;
 }
 
 /** Maps an error to its message and exit code (4.13). */
@@ -353,6 +370,15 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson("unreachable", e.message);
     else err(`batolin: unreachable: ${e.message}`);
     return EXIT.unreachable;
+  }
+  if (e instanceof LeftPending) {
+    // Not an error (4.13): the person left the proposal pending; the command said how to
+    // confirm it.
+    if (json) {
+      const pending = { state: "pending", proposal_id: e.proposalId, confirm_by: e.confirmBy };
+      io.stdout.write(`${JSON.stringify(pending)}\n`);
+    } else if (e.next !== null) err(e.next);
+    return EXIT.ok;
   }
   if (e instanceof AbortedError) {
     err("batolin: interrupted");
@@ -450,9 +476,14 @@ async function readAll(stream: Readable): Promise<string> {
 // Run as a program (also through a symlink, as a package manager installs `bin`).
 if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
   const controller = new AbortController();
+  // A second interruption: what goes on once interrupted stops on it (CommandContext.again).
+  const again = new AbortController();
   // SIGHUP too: a terminal hung up (ssh gone) must not be left in raw mode by start's lists.
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.on(sig, () => controller.abort(new Error(sig)));
+    process.on(sig, () => {
+      if (controller.signal.aborted) again.abort(new Error(sig));
+      else controller.abort(new Error(sig));
+    });
   }
   process.exitCode = await main(process.argv.slice(2), {
     env: process.env,
@@ -460,5 +491,6 @@ if (process.argv[1] !== undefined && isThisFile(process.argv[1])) {
     stdout: process.stdout,
     stderr: process.stderr,
     signal: controller.signal,
+    again: again.signal,
   });
 }

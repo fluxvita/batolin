@@ -163,8 +163,9 @@ Without an address, it looks for hubs on the network and lists them to choose fr
 
 ```
 To approve this device, run on another device of yours: batolin device approve VQBC-WKMG
-Check that it shows this check code: V6PEC-1MKA2
-If it shows another, refuse there. Waiting for the approval…
+  user code (type it on your other device):        VQBC-WKMG
+  check code (compare it there, do not type it):  V6PEC-1MKA2
+If it shows another check code, refuse there. Waiting for the approval…
 ```
 
 The approval has to come within 5 minutes; after that, run `device join` again.
@@ -172,10 +173,10 @@ The approval has to come within 5 minutes; after that, run `device join` again.
 ### 7.3 Approve it (on box)
 
 ```sh
-btl device approve VQBC-WKMG
+btl device approve
 ```
 
-It shows what you are approving, and asks:
+With one join waiting, it takes that one; with several, it lists them (index, device name, address, since when) for you to choose. `btl device approve VQBC-WKMG`, with the user code the new device shows, takes that one instead. Either way, the check code compared next is what makes sure it is the device in front of you. It shows what you are approving, and asks:
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
@@ -194,6 +195,12 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 ```
 
 `device approve` works in a terminal only. `btl device approve --list` lists the joins waiting, and `--reject <index>` clears one.
+
+While proposals wait for this device's confirmation (this approval, a line to share, a rule change), `btl status` says so on its first line and `btl doctor` warns, with the same words:
+
+```
+1 proposal waits for this device's confirmation: batolin confirm
+```
 
 The next command you run on each of your devices shows what happened to your account:
 
@@ -247,6 +254,8 @@ Name sessions as in section 4, on each computer: for example `/rename team:dev` 
 On a shared line, a session's name is registered with the hub before the session is taken for that seat. If the hub refuses it (another device has the name, or the line's rules do not allow it), or cannot be reached, the session is not taken: `batolin status` does not list it, and the name is asked for again 30 seconds later, or as soon as the line's names or rules change. A session renamed onto such a name stays the seat it was, and `btl doctor` says it is still that seat.
 
 A computer that is off when a message is sent to it gets it once it is back, if that is within the line's retention period (14 days unless the line says otherwise).
+
+**A seat on the other computer that a message starts.** A common setup: you work on one computer, and the other runs a seat batolin starts when a message arrives for it (section 6, `run: on_message`). No session needs to be open on that computer, but batolin has to be running there. batolin does not start by itself when the computer starts: run `btl start`, or any `btl` command, once after each restart. On a shared line, the seat's name is registered with the hub when that computer's batolin connects to it, and again when it joins the line or the seat's declaration changes. Until then, a message to that seat is refused at once: the sender's `batolin send` fails with `unknown_name` (`there is no seat tester on line team`), and nothing is kept for it. Right after it is registered, the sending computer learns the name when the hub passes it on, which is usually quick; a send that still fails with `unknown_name` then was not kept either, and sending again a moment later works. Once it is registered, that computer may be off: messages to the seat wait on the hub and arrive when it is back, within the retention period.
 
 ### 7.6 Change the rules
 
