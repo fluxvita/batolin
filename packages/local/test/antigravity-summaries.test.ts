@@ -45,10 +45,10 @@ function insert(
     .run(
       id,
       title,
-      (extra.status as string) ?? "CASCADE_RUN_STATUS_IDLE",
-      (extra.not_fully_idle as number) ?? 0,
-      (extra.killed as number) ?? 0,
-      (extra.app_data_dir as string) ?? "antigravity-cli",
+      (extra["status"] as string) ?? "CASCADE_RUN_STATUS_IDLE",
+      (extra["not_fully_idle"] as number) ?? 0,
+      (extra["killed"] as number) ?? 0,
+      (extra["app_data_dir"] as string) ?? "antigravity-cli",
     );
 }
 

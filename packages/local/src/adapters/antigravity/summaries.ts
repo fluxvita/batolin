@@ -54,16 +54,16 @@ export function readConversations(path: string): Conversation[] | null {
     const rows = db.prepare(`SELECT ${COLUMNS} FROM conversation_summaries`).all();
     const out: Conversation[] = [];
     for (const row of rows) {
-      const id = text(row.conversation_id);
+      const id = text(row["conversation_id"]);
       if (id === "") continue;
       out.push({
         id,
-        title: text(row.title),
-        status: text(row.status),
-        notFullyIdle: flag(row.not_fully_idle),
-        killed: flag(row.killed),
-        appDataDir: text(row.app_data_dir),
-        lastModified: text(row.last_modified_time),
+        title: text(row["title"]),
+        status: text(row["status"]),
+        notFullyIdle: flag(row["not_fully_idle"]),
+        killed: flag(row["killed"]),
+        appDataDir: text(row["app_data_dir"]),
+        lastModified: text(row["last_modified_time"]),
       });
     }
     return out;

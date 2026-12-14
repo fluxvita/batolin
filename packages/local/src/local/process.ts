@@ -1978,6 +1978,9 @@ function builtinAdapters(
     hosts: BUILTIN_HOSTS,
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
+    // A host with one login is looked at only once enabled (4.15 `adapters.<host>.enabled`).
+    active: (host) =>
+      host !== "antigravity" || config.view().config?.adapters.get(host)?.enabled === true,
     available: (host) => hostAvailable(host, process.env["PATH"]),
     ...late,
     start: (host) =>

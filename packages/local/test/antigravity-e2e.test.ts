@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { AntigravityAdapter, LAUNCH_UNSUPPORTED } from "../src/adapters/antigravity/adapter.ts";
+import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
+import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
+import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
+import { localParts } from "../src/local/process.ts";
+import type { Store } from "../src/local/store/store.ts";
+import {
+  assertNotRoot,
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  until,
+  writeFileSync,
+} from "./helpers.ts";
+
+assertNotRoot();
+
+// The Antigravity adapter's own loop against a real local process (4.11 "Antigravity", 4.14):
+// conversations titled `<line>:<seat>` are claimed with no pid, an instance outlives its batches,
+// a conversation killed or gone ends it, an index that cannot be read ends nothing, and a launch
+// is answered failed. The host's indexes are played (`list`): nothing under ~/.gemini is read.
+
+const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
+
+function conv(id: string, title: string, extra: Partial<Conversation> = {}): Conversation {
+  return {
+    id,
+    title,
+    status: "CASCADE_RUN_STATUS_IDLE",
+    notFullyIdle: false,
+    killed: false,
+    appDataDir: CLI_DIR,
+    lastModified: "2026-12-14 21:53:00",
+    ...extra,
+  };
+}
+
+async function rig(t: TestContext, config: Record<string, unknown> = { version: 1 }) {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+  writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
+    mode: 0o600,
+  });
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  let listing: Listing = { listed: true, conversations: [] };
+  const logs: string[] = [];
+  const adapter = new AntigravityAdapter({
+    connect: (hello) => connectAdapter(hello, { home: sb.home }),
+    geminiDir: "/nonexistent/.gemini",
+    list: () => listing,
+    version: "0.0.0",
+    pid: process.pid,
+    scanIntervalMs: 3_600_000,
+    backoffMinMs: 10,
+    backoffMaxMs: 50,
+    log: (line) => logs.push(line),
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await until(() => local.adapters?.online("antigravity") === true);
+  const fe = () => store.identities.seat("default", "fe")?.instance ?? null;
+  return {
+    sb,
+    store,
+    local,
+    adapter,
+    logs,
+    fe,
+    set: (next: Listing) => {
+      listing = next;
+    },
+  };
+}
+
+describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
+  // Fails if a conversation titled `<line>:<seat>` is not claimed (or is claimed with a pid on
+  // record), an ordinary title is, or a killed one is.
+  it("claims by title, with no process on record", async (t) => {
+    const r = await rig(t);
+    r.set({
+      listed: true,
+      conversations: [
+        conv(C1, "default:fe"),
+        conv(C2, "Fix the login page", { appDataDir: APP_DIR }),
+        conv("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "default:qa", { killed: true }),
+      ],
+    });
+    await r.adapter.scanOnce();
+    const fe = r.fe();
+    assert.equal(fe?.sessionId, C1);
+    assert.equal(fe?.host, "antigravity");
+    assert.equal(fe?.hostPid, null);
+    assert.deepEqual(fe?.hostEnv, {});
+    assert.equal(r.store.identities.seat("default", "qa"), null, "killed: not claimed");
+    assert.deepEqual(
+      r.adapter.instances().map((i) => i.session_id),
+      [C1],
+    );
+    // What the local process keeps of the declaration (4.14), which made the null pid acceptable.
+    const declared = r.store.adapterDeclarations().find((d) => d.host === "antigravity");
+    assert.equal(declared?.instances, "per_batch");
+    assert.equal(declared?.accounts, "single");
+  });
+
+  // Fails if the instance ends, or is replaced, while its conversation is listed scan after
+  // scan; or if a conversation killed, or gone, does not end it after two scans.
+  it("an instance stays while listed; killed or gone ends it", async (t) => {
+    const r = await rig(t);
+    r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+    await r.adapter.scanOnce();
+    const first = r.fe()?.instance;
+    for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+    assert.equal(r.fe()?.instance, first);
+    assert.equal(r.fe()?.ended, null);
+    r.set({ listed: true, conversations: [conv(C1, "default:fe", { killed: true })] });
+    await r.adapter.scanOnce();
+    assert.equal(r.fe()?.ended, null, "one scan");
+    await r.adapter.scanOnce();
+    assert.notEqual(r.fe()?.ended, null);
+    assert.deepEqual(r.adapter.instances(), []);
+  });
+
+  // Fails if an index that could not be read is taken for every conversation gone: scans that
+  // list nothing (listed empty) must not end the instance however many there are.
+  it("an index that cannot be read ends nothing", async (t) => {
+    const r = await rig(t);
+    r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+    await r.adapter.scanOnce();
+    r.set({ listed: false, error: "antigravity/conversation_summaries.db: database is locked" });
+    for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+    assert.equal(r.fe()?.ended, null);
+    assert.ok(r.logs.some((l) => l.includes("database is locked")));
+  });
+
+  // Fails if a launch for an Antigravity seat is left without an answer (the launcher would wait
+  // out its timeout) instead of failing with the reason.
+  it("a launch is answered failed", async (t) => {
+    const r = await rig(t, {
+      version: 1,
+      seats: [
+        {
+          line: "default",
+          name: "be",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv" },
+        },
+      ],
+    });
+    await until(() => r.store.identities.latestLaunch("default", "be")?.state === "failed");
+    assert.ok(
+      r.store
+        .events()
+        .some((e) => e.seat === "be" && String(e.reason ?? "").includes(LAUNCH_UNSUPPORTED)),
+      JSON.stringify(r.store.events().filter((e) => e.seat === "be")),
+    );
+  });
+});
