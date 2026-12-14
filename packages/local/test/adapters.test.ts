@@ -2503,6 +2503,8 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
 
 describe("instances: per_batch (4.7, 4.14)", () => {
   /** A host whose instances are conversations run one batch per process (Antigravity's shape). */
+  /** Antigravity enabled: a host with one login turned off ends its instances (4.13). */
+  const ENABLED = { version: 1, adapters: { antigravity: { enabled: true } } };
   const PER_BATCH = testDeclaration("antigravity", {
     accounts: "single",
     instances: "per_batch",
@@ -2511,7 +2513,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
 
   /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
   async function claimedFe(t: TestContext, pid: number | null = null) {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     const a = await s.adapter(PER_BATCH);
     await a.event("instances");
     const claimed = ok(
@@ -2686,7 +2688,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // to end, and the process's hint-less callers would be taken for the operator (4.14: per_batch
   // is rebound by session id). Listed with an id, the rebind is the conversation's, no pid kept.
   it("rebind by pid: refused unless listed with its conversation id", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     // The test process stands in for an agy process: its executable is node.
     const decl = {
       ...PER_BATCH,
@@ -2748,7 +2750,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // Fails if an instance recorded with a pid while its host was declared resident is ended once
   // the host declares per_batch and lists the conversation with no pid, or another batch's pid.
   it("declared per_batch after a resident claim: the old instance is matched by id", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     const first = await s.adapter(testDeclaration("antigravity"));
     await first.event("instances");
     ok(
@@ -2782,7 +2784,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // Fails if local.status leaves out what a host declared about its accounts and instances
   // (account ls, doctor and the ui read them there, 4.14), or reports another value.
   it("local.status shows the declared accounts and instances", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     const a = await s.adapter(PER_BATCH);
     await a.event("instances");
     const op = await s.open();
@@ -2862,7 +2864,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // (pid null), or a reported pid is recorded against the instance.
   it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
     const s = await serve(t, {
-      version: 1,
+      ...ENABLED,
       seats: [
         {
           line: "default",

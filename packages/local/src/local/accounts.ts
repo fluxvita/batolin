@@ -1,9 +1,9 @@
 // account.add and account.remove (4.14, 4.13 "batolin account"; decision record 0021): the local
 // process edits the accounts batolin looks for sessions in, `adapters.<host>.scan` in config.json
 // (or, for a host with one login, 4.14 `accounts: single`, whether it is looked at at all:
-// `adapters.<host>.enabled`), and nothing else. The one place the command line has config.json changed for a person: the
-// list of accounts on this machine is not policy, and writing absolute paths into JSON by hand
-// was where getting started went wrong.
+// `adapters.<host>.enabled`), and nothing else. The one place the command line has config.json
+// changed for a person: the list of accounts on this machine is not policy, and writing absolute
+// paths into JSON by hand was where getting started went wrong.
 //
 // - config.json valid: read, only adapters.<host>.scan changed, written back as 2-space JSON
 //   (layout and key order may change; $comment keys stay), the original copied to
@@ -47,7 +47,7 @@ const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   antigravity: [],
 };
 
-/** The adapters that come with batolin for a host with one login, before any has declared itself. */
+/** batolin's own adapters for a host with one login, before any has declared itself. */
 const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
 
 /** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */

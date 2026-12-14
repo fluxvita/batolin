@@ -1,5 +1,5 @@
 // doctor's finding on batolin's Antigravity plugin (4.13): the level for each state, by whether
-// config.json enables Antigravity. A pure function; the plugin's states are cli/antigravity-plugin.ts's.
+// config.json enables Antigravity. A pure function; the states are cli/antigravity-plugin.ts's.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

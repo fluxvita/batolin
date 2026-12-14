@@ -50,7 +50,7 @@ const MANIFEST = "plugin.json";
 const HOOKS = "hooks.json";
 const FILES = [MANIFEST, HOOKS] as const;
 
-/** Where the plugin goes under Antigravity's shared configuration directory (`~/.gemini/config`). */
+/** Where the plugin goes under Antigravity's shared configuration (`~/.gemini/config`). */
 export function pluginPlace(geminiConfig: string) {
   const plugins = join(geminiConfig, "plugins");
   const own = join(plugins, "batolin");
