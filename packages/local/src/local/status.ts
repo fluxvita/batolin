@@ -142,6 +142,11 @@ export interface StatusOptions {
   remote?: {
     isRemote(line: string, seat: string): boolean;
     get(line: string, seat: string): Promise<unknown>;
+    /**
+     * Every name of other devices on a line on the cloud this user sees, with its state as far
+     * as it can be had (status.get without a seat, 4.14); none for a line not taken part in.
+     */
+    list?(line: string): Promise<readonly { seat: string }[]>;
     /** Follows a remote seat (one cloud stream shared); what stops following. */
     follow(
       line: string,
@@ -705,11 +710,20 @@ export class Status {
             ...this.o.store.identities.sourcesOf(line).map((s) => this.knownOf("source", line, s)),
           ]
         : [this.target(line, name)];
-    const out: StatusObject[] = [];
+    const out: unknown[] = [];
     const shown = this.shownTo(ctx.caller);
     for (const k of targets) {
       const object = await this.current(k);
       if (object !== null) out.push(shown(object));
+    }
+    // Without a seat, the whole line (4.14): then the names of other devices on a line on the
+    // cloud, those this device has here left out.
+    if (name === undefined && this.o.remote?.list !== undefined) {
+      const here = new Set(out.map((o) => (o as { seat: string }).seat));
+      for (const object of await this.o.remote.list(line)) {
+        if (here.has(object.seat)) continue;
+        out.push(isSeatObject(object) ? shown(object) : object);
+      }
     }
     return out;
   }

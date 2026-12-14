@@ -349,6 +349,55 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
     assert.deepEqual([box.seeks(), desk.seeks()], [0, 0]);
   });
+
+  // Fails if seats on another device of a line on the hub are not shown as 4.13 and 4.14 say:
+  // status.get without a seat (and batolin status) lists them with this device's, each on its
+  // device (device_name, the same user's devices here) and with its remote_reason; naming one
+  // asks the hub for it; a whole-line status.follow (status --follow) includes them.
+  it("(D) seats on another device in status: listed, named, and followed", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { box } = await network(t, { inProcess: false });
+    const op = await connect(box.home, {
+      client: { kind: "cli", version: "0.0.0-test" },
+      line: "team",
+    });
+    t.after(() => op.close());
+    type Listed = { seat: string; device_name?: string | null; remote_reason?: string | null };
+    const listed = (await op.request("status.get", {})) as Listed[];
+    const of = (seat: string) => listed.find((x) => x.seat === seat);
+    assert.deepEqual(listed.map((x) => x.seat).sort(), ["dev", "ops", "qa"], "the whole line");
+    assert.equal(of("dev")?.remote_reason, undefined, "box's own");
+    for (const [seat, device] of [
+      ["ops", "laptop"],
+      ["qa", "desk"],
+    ] as const) {
+      assert.equal(of(seat)?.device_name, device, seat);
+      assert.ok(
+        of(seat)?.remote_reason === null || of(seat)?.remote_reason === "not_reported",
+        `${seat}: ${JSON.stringify(of(seat))}`,
+      );
+    }
+    const printed = await box.cli(["status", "team"]);
+    assert.equal(printed.code, 0, printed.stderr);
+    assert.match(printed.stdout, /\nops +seat +.* on laptop/);
+    assert.match(printed.stdout, /\nqa +seat +.* on desk/);
+    const named = (await op.request("status.get", { seat: "ops" })) as Listed[];
+    assert.deepEqual(
+      named.map((x) => [x.seat, x.device_name]),
+      [["ops", "laptop"]],
+    );
+    const followed = new Set<string>();
+    const stream = await op.stream("status.follow", {}, (e) => {
+      const st = e["status"] as { seat?: string } | undefined;
+      if (e.event === "state" && typeof st?.seat === "string") followed.add(st.seat);
+    });
+    t.after(() => stream.close().catch(() => {}));
+    assert.ok(
+      await until(() => followed.has("ops") && followed.has("qa"), 30_000),
+      `followed: ${[...followed].sort().join(", ")}`,
+    );
+  });
 });
 
 /**

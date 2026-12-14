@@ -75,6 +75,7 @@ export type ControlChannel = Pick<
   | "subRemove"
   | "statusReport"
   | "statusGet"
+  | "statusList"
   | "statusFollow"
 >;
 
@@ -1021,6 +1022,8 @@ export class DeviceServer {
         return {};
       case "status.get":
         return ch().statusGet(caller, p);
+      case "status.list":
+        return ch().statusList(caller, p);
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {
