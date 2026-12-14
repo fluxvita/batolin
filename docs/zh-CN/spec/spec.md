@@ -402,6 +402,7 @@ stateDiagram-v2
 ```
 
 - 状态：`starting`、`idle`、`working`、`blocked`、`stopped`、`failed`，以及 `unknown`。适配器分不清 `idle`、`working`、`blocked` 时报 `running`。来源只有 `connected`、`disconnected` 两种状态（4.14）。
+- `instances` 为 `per_batch` 的宿主（4.14），实例是宿主的一个对话，不是一个进程：一批跑完、进程正常退出，不算实例退出，状态是 `idle`，实例照旧，只是没有进程（`pid` 为 `null`）；下一批接着这个对话。所以发件方 `wait --until idle --after <id>` 等的「那条消息之后的一轮做完」，就是那一批的进程正常退出。实例退出只在对话没了的时候：宿主把它标为被杀掉、从宿主的会话列表里消失（只在成功列出的范围里算，4.14 `listed`）、事先声明的席位从配置里删掉、改名跟随（4.2）。一批异常退出照常是 `failed` 或 `attention`（4.16）。
 - `blocked` 是停在一件要人处理的事上：等人批准、等人回答，或者一轮因宿主出错结束、上一件事没做完（4.16）。是哪一种看状态对象的 `attention`。
 - **拿不准时不报 `idle`。** `idle` 会被当成「可以派活」「上一件事做完了」。宿主的后台任务、子代理还在跑时算 `working`。本机进程重启后，所有席位先是 `unknown`，等适配器重新上报。
 - 只用宿主自己给出的信息：宿主的接口、hook、harness 的自上报。不解析终端画面。
@@ -437,6 +438,7 @@ stateDiagram-v2
 
 - 本机进程比较「应当运行的」和「实际在运行的」：缺了就起。触发时机：配置变化、定时复查（初值 60 秒）、实例退出、本机进程启动、`on_message` 的席位有了一条可以唤醒它的待送达消息。只能按 `passive` 或 `hold` 送达的消息不触发启动；判断时只看 4.6 的第 1–3、5 项，席位没有实例时第 4 项按这种宿主的适配器声明的默认能力算（4.14）。`on_message` 的席位异常退出后，同样等有了可以唤醒它的消息才重新拉起，不按 `restart` 立即重启。
 - 每次启动计入这个席位的用量（4.10）。
+- `per_batch` 的宿主（4.14、4.7）：每送一批消息起一个进程，跑完一轮就退出。正常的一批不计入 `starts_per_hour`：那个上限防的是崩溃后反复重启，一批一个进程是正常的运行；异常退出的一批照常计入，所以反复崩溃照样被拦住。一批在跑时，它的进程计入 `max_instances`；两批之间不计。这种席位的限速靠 4.10 的 `seat_hour`（每一批是一次唤醒）。
 - 本机进程持久化记录自己启动过哪些实例。**只停止和替换自己启动的实例**；人打开的会话被认领后，batolin 不停它、不换它，配置与它不符时只报告。
 - **配置改了，对已经在跑的、batolin 启动的实例**：
   - `start` 改了：不替换正在跑的实例，下次启动（含续接失败后的重新开始）时生效；运行视图和 `doctor` 报告「配置已改，下次启动生效」。
@@ -570,7 +572,25 @@ stateDiagram-v2
 
 依赖未公开接口的适配器（Claude Code 收件 socket 的行格式不在文档里）按实测过的宿主版本启用这些能力；不在表里的能力按 4.6 第 4 项降级。启动时能从外面观察到的部分（例如收件 socket 是否存在、能否写入）照样探测，失败时退回另一种形状。
 
-第一版的宿主是 Claude Code、Codex、Antigravity 和 dsh（范围和先后见 `process/v1-scope.md`）。适配器的能力声明用这四种宿主检验；Codex、Antigravity 的入口以各自的实测记录为准，实测记录出来之前，能力声明不定稿。
+第一版的宿主是 Claude Code、Codex、Antigravity 和 dsh（范围和先后见 `process/v1-scope.md`）。适配器的能力声明用这四种宿主检验；Codex 的入口以它的实测记录为准，实测记录出来之前，能力声明不定稿。
+
+**Antigravity**（实测记录 `research/antigravity-probes.md`）
+
+- 两个入口：桌面应用和命令行 `agy`。数据分两处（应用 `~/.gemini/antigravity`，命令行 `~/.gemini/antigravity-cli`），共用 `~/.gemini/config`（插件、skill、全局 hook）和系统钥匙串里的同一个登录。适配器声明 `accounts: "single"`、`instances: "per_batch"`（4.14），`account_env` 为空。
+- **发现**：读命令行数据目录里的 `conversation_summaries.db`（它也索引应用的对话），只读打开；读不了的这一次不算列出（不放进 `listed`），不能当成对话都没了。只取这几列：`conversation_id`、`title`、`status`、`not_fully_idle`、`killed`、`app_data_dir`、`last_modified_time`；表里有对话内容（`preview` 等），不读。会话 ID 是对话 ID；`host_id` 也是对话 ID，只给命令行的对话（`app_data_dir` 为 `antigravity-cli`）。`pid` 只在一批正在跑时有，应用的对话总是 `null`。
+- **认领**：对话的标题是会话名，恰好是 `<line>:<席位>` 才认领，写法和 Claude Code 的会话名相同；改名跟随照 4.2。应用和命令行的对话都认。
+- **状态**：`status` 为 `RUNNING`、`BUSY`、`CANCELING` 的是 `working`；`IDLE` 而 `not_fully_idle` 为真的也是 `working`（还有后台的事没做完，4.7 的 `idle` 要求没有）；`IDLE` 而 `not_fully_idle` 为假的是 `idle`；`killed` 为真的是实例退出（4.7）。宿主没有「等人」的状态，也没有权限询问的事件，这个宿主的席位不会因为等人而成为 `blocked`。
+- **一轮的起止**：hook 里 `invocationNum` 为 0 的 `PreInvocation` 是一轮开始（这个事件每次调用模型都触发），`Stop` 是一轮结束。
+- **送达**：
+  - 应用的对话只有发现、状态、`passive` 和 `turn`（一轮开始时由 `PreInvocation` 的 `injectSteps` 带入）。应用另有一个本机接口能给对话送消息，但要读应用记下的 CSRF 令牌，等于适配器读宿主的凭据，batolin 不用它。
+  - 命令行的对话另有 `now`：对话空闲时起一批 `agy -p <这批消息> --conversation <对话 ID>`，跑完一轮退出（4.8 的计数）。对话被人在终端里开着时也照样可以，记录按先后是一条（实测记录 §5）。
+- **启动**：batolin 启动的席位，第一批不带 `--conversation`，从输出里取对话 ID 记下，此后每批续接它；`start.prompt` 只在第一批带。
+- **hook 装在哪**：batolin 自己的插件目录 `~/.gemini/config/plugins/batolin/`，放进去就生效，不改用户的 `~/.gemini/config/hooks.json`。应用和命令行都加载它，所以装一次两边都有。**不挂 `PreToolUse`**：桌面应用里这个 hook 回 `{}` 会拦下每一个工具调用（实测记录 §6）；明写 `allow` 又会越过 Antigravity 自己的权限检查，没有「不表态」的写法。所以这个宿主上读不到 `ask_question` 一类的提问。
+- **会话变量**：宿主会话标记（`session_env`）是 `ANTIGRAVITY_CONVERSATION_ID`。只属于会话的变量（`session_only_env`）：`ANTIGRAVITY_AGENT`、`ANTIGRAVITY_AGENTAPI_EXE`、`ANTIGRAVITY_APP_DATA_DIR`、`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_LS_VERSION`、`ANTIGRAVITY_PROJECT_ID`、`ANTIGRAVITY_SOURCE_METADATA`、`ANTIGRAVITY_TRAJECTORY_ID`、`AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP`。其中 `ANTIGRAVITY_CSRF_TOKEN` 是应用本机接口的凭据：从环境里清掉，不写进运行记录和状态，batolin 不用它。
+- **认定调用方**（4.2）：应用的对话共用应用的一个进程，命令行的对话在两批之间没有进程，沿进程关系往上多半找不到会话进程，主要靠会话标记 `ANTIGRAVITY_CONVERSATION_ID` 认定。这是 4.2 已经说明的护栏。`host_process` 只列 `agy`；应用的 `language_server` 是所有应用对话共用的，不算会话进程。
+- **进入**（4.13）：命令行的对话是 `agy --conversation <对话 ID>`（`attach_command`，`open_command` 同形）；应用的对话没有接入命令，界面写明在 Antigravity 应用里打开它。
+- **额度**：只看得到撞上了上限（`Stop` 带的错误），读不到还剩多少；撞上时照 4.16 暂停这个账号，也就是整个宿主。
+- 宿主包装消息的标签（`host_tags`）实测里没有，为空；宿主版本变了要重测。实测只做过 macOS 上的一个版本（应用 2.40.0，`agy` 1.5.30）。
 
 ### 4.12 运行记录与查询
 
@@ -723,7 +743,7 @@ flowchart LR
   - 不在交互终端里时不问，用参数代替：`--yes`（照默认的勾选做：已经接入的和从常驻进程找到的；从主目录里猜到的不接入，要用 `--account` 写明），`--account <配置目录>`（可以重复；给了它就只接入这些加上已经接入的，不再去找；目录不存在时是用法错误，什么都不做；存在但不像账号目录的照样接入，在汇总里标出），`--line <名字>`。不在交互终端里、又没带 `--yes` 时，是用法错误（退出码 `2`）。`--json` 时输出 `{local, accounts: [{host, config_dir, found_by, selected, scan, hook}], line, doctor}`（`line` 是这次之后的当前 line，没问也照样给）：`found_by` 是 `default`、`scan`、`resident`、`home` 或 `given`；`scan`、`hook`、`skill` 是这一步的结果（`hook` 同 `hook install` 的 `result`，另有 `absent`：目录还不存在；`skill` 同 `hook install` 里的 `skill`）。
   - 在第 3 步（当前 line）那一问按 `Ctrl-C`、`Ctrl-D` 或输入断了：第 2 步接入的账号已经写好，不撤回；`start` 到此结束，退出码 `0`，提示当前 line 还没设、可以用 `batolin line use` 设。
   - 退出码：都做成了（或者本来就不用做）是 `0`；人答了不做是 `0`；有任何一步失败是 `1`（目录还不存在不算失败；`doctor` 自己没跑成，即退出码既不是 `0` 也不是 `5`，算失败）；没有失败而 `doctor` 有 `error` 级的问题是 `5`；两种都有时是 `1`；拉不起本机进程是 `4`。
-- **`batolin account`**：batolin 去找人打开的会话的账号，就是本机配置里的默认账号（`adapters.<宿主>.env`）加 `adapters.<宿主>.scan` 列出的那些（4.14 的 `scan`）。会话也能用（下面「接入命令」）。`--host` 不写时是 `claude-code`。
+- **`batolin account`**：batolin 去找人打开的会话的账号，就是本机配置里的默认账号（`adapters.<宿主>.env`）加 `adapters.<宿主>.scan` 列出的那些（4.14 的 `scan`）。会话也能用（下面「接入命令」）。`--host` 不写时是 `claude-code`。宿主声明 `accounts` 为 `single` 时（4.14，例如 Antigravity），它只有一个账号，没有配置目录：`account add --host <宿主>`、`account rm --host <宿主>` 不带目录，只是接入或拿掉这种宿主：写或删本机配置里的 `adapters.<宿主>.enabled`（4.15），并装上或拿掉它的 hook（Antigravity 是 batolin 自己的插件目录，4.11「Antigravity」）；`account ls` 每种这样的宿主一行，写宿主名、它的数据目录（适配器报的）、hook 装了没有；`start` 第 2 步的账号列表里它只占一项，写宿主名，不写路径。状态对象的 `account` 对这种宿主的实例是宿主名，不是路径；4.16 的暂停按账号，对这种宿主就是整个宿主（应用和命令行共用一个登录、一份额度）。
   - `account ls`：列出这些账号、各自的配置目录（本机进程认定的，4.14 `configured_accounts` 的 `config_dir`）、hook 装了没有、现在列不列得出会话（4.14 `unlisted`）。
   - `account add <配置目录>`：目录不存在时是用法错误（退出码 `2`），提示先用这个账号打开一次 Claude Code，什么都不写（免得打错的路径留在 `scan` 里）。一步做完：写进 `scan`、给这个目录装 hook（同 `hook install --config-dir`，一样先列出、问一次）、本机进程立即采用新的配置。和 `start` 第 2 步做的一样，只是不问别的。目录按当前目录解析成绝对路径，再解析成真实路径；写进 `scan` 的是真实路径。和默认账号或 `scan` 里已有的某一项真实路径相同的，算已经在了，不重复写，照样补装 hook。
   - `account rm <配置目录>`：从 `scan` 里删掉（按真实路径和每一项的真实路径比较），并从这个目录的设置文件里删掉本数据目录的 hook 项（同 `hook uninstall --config-dir`，先列出、问一次，同样备份）：batolin 不再去这个账号找会话，留着 hook 也没用。默认账号删不了（回 `bad_request`，它是 `adapters.<宿主>.env`，要改就改本机配置）。目录已经不存在时照样从 `scan` 删掉，没有 hook 可删，不算失败。
@@ -869,7 +889,7 @@ flowchart LR
 | `session_hint` | 可选。调用方环境里的宿主会话标记（4.2）：`host`（最长 64 个字符）和 `session_id`（最长 256 个字符），超了回 `bad_request`。哪几个环境变量算标记由适配器声明。只是提示。 |
 | `credential` | 可选。实例或来源的凭据（4.2）。命令行在环境里有 `BATOLIN_CREDENTIAL` 时自动带上。 |
 | `line` | 可选。操作者和未认领的会话用它选 line。不写时：操作者用本机进程记着的当前 line（4.13「当前 line」，没设过时是 `default`），未认领的会话用这台设备的默认 line `default`。调用方是席位或来源时，要么不写，要么与它所属的 line 相同，否则回 `bad_request`。 |
-| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…],"resident_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的后台进程（不是会话的那些）；`resident_args` 认出其中托管会话、环境会传给会话的常驻进程（4.11「常驻进程带进来的环境」），每一项也要在 `exclude_args` 里，宿主没有这种进程时为空数组；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个 batolin 启动的会话的命令的模板。可选的 `attach_command`：接入一个正在跑的会话的命令的模板（`argv`，用 `{host_id}` 填入这个会话的宿主标识，例如 Claude Code 的 `["claude", "attach", "{host_id}"]`），宿主没有这种接入方式时不写。这些字段都必填，`host_process` 里的 `exe`、`exclude_args`、`resident_args` 也都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 和 `{host_id}` 两者合起来在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`resident_args` 必须是 `exclude_args` 的子集，`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。`account_env`、`session_env`、`session_only_env` 的每一项必须是变量名（`[A-Za-z_][A-Za-z0-9_]*`，和本机配置 4.15 的规则一样）；`session_only_env` 还不能含 4.11 实例环境里的基础变量（`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`LC_*`、`TERM`、`TMPDIR`），也不能含 `BATOLIN` 和 `BATOLIN_` 开头的变量（包括 `BATOLIN_HOME`）。不合格回 `bad_request`。这是护栏：本机进程按记下的会话变量清掉自己和实例环境里的变量，而且记录只增不减，一个写错的声明会让本机进程和所有实例从此缺了这些变量。 |
+| `adapter` | `client.kind` 为 `adapter` 时必填：`host`（宿主的种类，与 4.8 声明里的 `kind` 取值相同，例如 `claude-code`）；`host_process`：`{"exe":[可执行文件名…],"exclude_args":[参数里的特征串…],"resident_args":[参数里的特征串…]}`，用于 4.2 的辅助认定，`exclude_args` 排除宿主自己的后台进程（不是会话的那些）；`resident_args` 认出其中托管会话、环境会传给会话的常驻进程（4.11「常驻进程带进来的环境」），每一项也要在 `exclude_args` 里，宿主没有这种进程时为空数组；`session_env`：环境里哪几个变量是宿主会话标记，命令行据此填 `session_hint`；`session_only_env`：只属于一个会话的全部环境变量（4.11 的清单，包含 `session_env`），拉起本机进程时清掉，实例的环境里不能有；`default_capabilities`：这种宿主的实例通常能做到的能力，席位还没有实例时用（4.8）；`permission_modes`：这种宿主认识的全部权限模式的值（4.15 据此校验声明）；`skip_permission_modes`：其中哪些算「跳过确认」（4.11）；`host_tags`：宿主包装消息用的标签起头（例如 `<cross-session-message`），所有来源类别的正文里都要处理（4.6）；`account_env`：这种宿主选账号、选配置目录的环境变量名（例如 Claude Code 的 `CLAUDE_CONFIG_DIR`），本机进程据此拼出各实例的 `host_env`（见下面「适配器」）；`open_command`：用宿主原生的方式打开一个 batolin 启动的会话的命令的模板。可选的 `attach_command`：接入一个正在跑的会话的命令的模板（`argv`，用 `{host_id}` 填入这个会话的宿主标识，例如 Claude Code 的 `["claude", "attach", "{host_id}"]`），宿主没有这种接入方式时不写。可选的 `accounts`：这种宿主怎么分账号，`config_dir`（一个账号一个配置目录，按 `account_env` 选，例如 Claude Code）或 `single`（宿主只有一个登录，没有按目录分账号的办法，例如 Antigravity；这时 `account_env` 为空，`host_env` 恒为 `{}`，账号怎么接入见 4.13 `batolin account`），不写是 `config_dir`。可选的 `instances`：一个实例和宿主的进程是什么关系，`resident`（实例就是一个一直在跑的会话进程，例如 Claude Code）或 `per_batch`（实例是宿主的一个对话，每送一批消息起一个进程跑完一轮就退出，两批之间没有进程，见 4.7、4.8），不写是 `resident`。两项取别的值回 `bad_request`。自带的适配器由同一版本的本机进程拉起；外部的适配器声明了 `single` 或 `per_batch` 时，要核对 `hello` 回复里的本机进程版本，太旧的不认识这两项，它就退出并说明。这些字段都必填，`host_process` 里的 `exe`、`exclude_args`、`resident_args` 也都必填，缺了任何一个回 `bad_request`。`host` 是非空字符串；`host_process` 的 `exe`、`exclude_args` 都必填；`default_capabilities` 的 `push`、`take`、`confirms` 都必填；`open_command` 可以是 `null`（宿主没有这种方式），不是 `null` 时是非空的字符串数组，第一个元素不能是空串，`{session_id}` 和 `{host_id}` 两者合起来在整个数组里恰好出现一次，可以是某个元素的一部分（例如 `--resume={session_id}`），按字面替换、不经 shell；其余是列表。列表可以是空的，空列表表示这种宿主确实没有这一类（`exe` 为空时，4.2 的辅助认定认不出宿主不列出的嵌套会话，这是 4.2 已经承认的护栏缺口）。`resident_args` 必须是 `exclude_args` 的子集，`skip_permission_modes` 必须是 `permission_modes` 的子集，`session_env` 必须是 `session_only_env` 的子集，否则同样回 `bad_request`。`account_env`、`session_env`、`session_only_env` 的每一项必须是变量名（`[A-Za-z_][A-Za-z0-9_]*`，和本机配置 4.15 的规则一样）；`session_only_env` 还不能含 4.11 实例环境里的基础变量（`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`LC_*`、`TERM`、`TMPDIR`），也不能含 `BATOLIN` 和 `BATOLIN_` 开头的变量（包括 `BATOLIN_HOME`）。不合格回 `bad_request`。这是护栏：本机进程按记下的会话变量清掉自己和实例环境里的变量，而且记录只增不减，一个写错的声明会让本机进程和所有实例从此缺了这些变量。 |
 
 成功时的回复：
 
@@ -1024,7 +1044,7 @@ flowchart LR
 | `rules.explain` | S、U、O | `seat` | `{text}`：给人看的说明。联网的 line 上，协作者的设备只说明这个用户自己的名字，别人的名字回 `not_found`（6.2） | 4.13 |
 | `line.list` | S、U、O | — | 操作者看这台设备上存在的全部 line（4.15），席位和未认领的会话只看自己所在的那一条。`[{line, seats, sources, messages_hour, limited_hour, blocked, failed, attention, rules}]`：`seats`、`sources` 是个数；`messages_hour`、`limited_hour` 是最近一小时（滑动）运行记录里这个 line 的 `accepted`、`limited` 事件数；`blocked`、`failed` 是合成的状态为 `blocked`、`failed` 的席位个数；`attention` 是 `attention` 不为 `null` 的席位个数（4.16）；`rules` 是 `{state, since}`，`state` 为 `ok`、`stale`（运行中改坏了，用的是 `since` 那个时刻合格的版本）、`invalid`（4.15）或 `pending`（联网的 line 还没从云端拉到规则，按无效处理，5.0） | 4.13 |
 | `adapter.attach` | A | — | 开流：先是一个 `instances` 事件：`{instances: [{line, seat, instance, session_id, pid, host_env}], scan: [host_env…]}`，列出它现在负责的全部实例和要扫描的会话列表；之后是 `assigned`、`scan`、`deliver`、`launch`、`stop` 事件 | 4.8、4.11 |
-| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的。另有必填的 `listed`：这一次成功列出的环境（`host_env` 的数组）；某个环境这次没列出来（例如宿主的命令超时），就不放进 `listed`，其余环境照常报 | — | 4.2 |
+| `adapter.sessions` | A | `sessions`：`[{session_id, pid, name, status, state, host_env, host_id?}]`，`pid` 在这个会话此刻没有自己的进程时为 `null`（`per_batch` 的宿主在两批之间；没有单独进程的会话，例如 Antigravity 应用里的对话，它们共用应用的一个进程），`host_id` 可选，是宿主自己用来指这个会话的标识（例如 Claude Code `claude agents` 列出的短 id，实测记录 §11），没有就不写；`scan` 里每个环境下宿主会话列表的全量合在一起，`status`、`state` 是宿主给的原值，`host_env` 是在哪个环境下列出来的。另有必填的 `listed`：这一次成功列出的环境（`host_env` 的数组）；某个环境这次没列出来（例如宿主的命令超时），就不放进 `listed`，其余环境照常报 | — | 4.2 |
 | `adapter.claim` | A | `line`；`seat`；`session_id`；`pid`；`host_env`；`capabilities`（`push`、`confirms`，见「能力」） | `instance` | 4.2 |
 | `adapter.started` | A | `launch`；`session_id`；`pid`；`capabilities`（`push`、`confirms`，见「能力」）；可选 `host_id`（同 `adapter.sessions`） | `instance` | 4.8 |
 | `adapter.failed` | A | `launch`；`reason`（给人看的说明）；可选 `code`：有固定语法的失败类别，本机进程据此决定怎么处理，现在只有 `host_untrusted`（宿主要求人先在这个工作目录里接受信任，启动器把席位标为 `failed`，`launcher` 为 `host_untrusted`，不计入退避的重试）；没有 `code` 或者不认识的，按普通的启动失败处理 | — | 4.8 |
@@ -1358,7 +1378,7 @@ flowchart LR
 
 | 键 | 含义 |
 |---|---|
-| `adapters` | 宿主到 `{builtin, env, scan}`，`builtin` 默认 `true`；为 `false` 时不拉起自带的适配器，改由外部的适配器接入（4.14）。`env` 是本机进程替这种宿主执行命令时默认用的账号环境（4.11）。`scan` 是另外要扫描的账号环境的列表，每项和 `env` 同样形状（例如 `{"CLAUDE_CONFIG_DIR": "/home/alice/.claude-work"}`）：人自己用别的账号打开的会话，不必先声明一个席位也能被看见、被认领（4.14 的 `scan`）。和 `env` 一样只能用适配器 `account_env` 里的变量（依赖宿主的检查）。 |
+| `adapters` | 宿主到 `{builtin, env, scan, enabled}`；`enabled` 只用于声明 `accounts` 为 `single` 的宿主（4.14）：`true` 时 batolin 去找这种宿主的会话，不写或 `false` 时不找，`env`、`scan` 对它不适用（`account add --host`、`account rm --host` 改它，4.13）。其余：`builtin` 默认 `true`；为 `false` 时不拉起自带的适配器，改由外部的适配器接入（4.14）。`env` 是本机进程替这种宿主执行命令时默认用的账号环境（4.11）。`scan` 是另外要扫描的账号环境的列表，每项和 `env` 同样形状（例如 `{"CLAUDE_CONFIG_DIR": "/home/alice/.claude-work"}`）：人自己用别的账号打开的会话，不必先声明一个席位也能被看见、被认领（4.14 的 `scan`）。和 `env` 一样只能用适配器 `account_env` 里的变量（依赖宿主的检查）。 |
 | `launcher` | 4.8 的初值：`max_instances`（并发实例数上限）、`starts_per_hour`（每小时启动次数上限）、`recheck_seconds`（定时复查的间隔）、`launch_timeout_seconds`（启动的时限，4.14）。 |
 | `retention` | `dedup_days`（去重记录，4.6）、`log_days`（运行记录，4.12）、`history_messages` 和 `history_days`（每个主题保留的历史，4.12）。 |
 | `delivery` | `truncate_bytes`：正文截断的阈值（4.6）。 |
@@ -1449,7 +1469,7 @@ flowchart LR
   - 这个账号下有一个实例的一轮正常结束了（上报方报 `turn: end` 而没有 `error`），例如人在里面继续用、证明账号恢复了。
   - 操作者对这个账号下的任何一个席位执行 `seat clear`。管理席位按 4.9 能清的只是那个席位自己的 `attention`，不解除账号的暂停：暂停管的是它范围之外的席位。
 - 解除后启动器按定时复查照常启动，受 4.8 的并发数和每小时启动次数上限约束。解除不改 `attention`：撞上的那个席位仍是 `blocked`，直到它开始新的一轮（例如解除后推进去的下一条消息）。
-- 状态对象的 `account_paused`（4.14）：席位所在的账号在暂停中时是 `{reason, since, until}`，否则为 `null`；同一个账号下的每个席位都带，不只是撞上的那个。暂停和解除各写一条 `attention` 运行记录（`paused`、`resumed`），记在触发它的那个席位上。全部暂停中的账号看 `local.status` 的 `paused_accounts`。`msg.publish` 结果的 `deliveries` 不反映暂停。
+- 状态对象的 `account_paused`（4.14）：席位所在的账号（`accounts` 为 `single` 的宿主是整个宿主，4.13）在暂停中时是 `{reason, since, until}`，否则为 `null`；同一个账号下的每个席位都带，不只是撞上的那个。暂停和解除各写一条 `attention` 运行记录（`paused`、`resumed`），记在触发它的那个席位上。全部暂停中的账号看 `local.status` 的 `paused_accounts`。`msg.publish` 结果的 `deliveries` 不反映暂停。
 - 暂停是护栏：它让一个已经用尽的账号不再被反复启动和唤醒，不是限制谁能用这个账号。`error`、`retry_at` 可以由席位自己的连接报（4.14「状态上报」），一个会话能借此暂停同一个账号下别的席位、或者用一轮正常结束解除暂停；会话本来就能停掉同一个操作系统用户的别的会话，这是护栏，不是边界（8.2）。
 
 **有限次的恢复**
