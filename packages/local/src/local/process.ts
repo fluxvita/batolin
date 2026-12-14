@@ -754,6 +754,19 @@ export class LocalProcess {
                 // Proposals waiting for this device's confirmation (4.13); null: not known.
                 confirmable: extra.confirmable?.count() ?? null,
               },
+              // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
+              // under one, sent to, is registered and started there (4.8).
+              remote_wildcard_seats: (() => {
+                const me = this.cloud?.deviceId() ?? null;
+                if (store === null || me === null) return [];
+                return store.cloudLines
+                  .joined()
+                  .flatMap((line) =>
+                    (store.cloudLines.get(line)?.holds ?? [])
+                      .filter((h) => h.device !== me)
+                      .map((h) => ({ line, prefix: h.prefix })),
+                  );
+              })(),
               // The wildcard seats of the configuration in effect (4.8).
               wildcard_seats:
                 this.wildcards?.status(

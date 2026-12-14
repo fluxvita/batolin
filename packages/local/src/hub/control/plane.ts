@@ -16,6 +16,7 @@ import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   boundDevice,
+  entriesOverlap,
   INITIAL_LIMITS,
   maySubscribeByRules,
   nameListed,
@@ -851,7 +852,9 @@ export class ControlPlane implements ControlView {
     for (const line of wanted) put.run(device, line);
     for (const line of left) {
       const names = this.releaseNames(line, device);
-      if (names.length > 0) released.push({ line, names, version: this.bump(line) });
+      // Its prefixes go with its names (5.10 name.hold); either changes the line.
+      const holds = this.releaseHolds(line, device);
+      if (names.length > 0 || holds > 0) released.push({ line, names, version: this.bump(line) });
     }
     const after = this.linesOf(device);
     return () => {
@@ -867,12 +870,16 @@ export class ControlPlane implements ControlView {
   private revokeDeviceIn(device: string, by: string | null = null): () => void {
     const released: { line: string; names: ReleasedName[]; version: number }[] = [];
     this.device(device);
-    // Every line it holds a name on, whether or not it still takes part in it.
+    // Every line it holds a name or a prefix on, whether or not it still takes part in it.
     const held = this.db
-      .prepare("SELECT DISTINCT line FROM names WHERE device = ? ORDER BY line")
+      .prepare(
+        `SELECT line FROM names WHERE device = ?1 UNION SELECT line FROM name_holds WHERE device = ?1
+         ORDER BY line`,
+      )
       .all(device) as { line: string }[];
     for (const { line } of held) {
       const names = this.releaseNames(line, device);
+      this.releaseHolds(line, device);
       released.push({ line, names, version: this.bump(line) });
     }
     this.db.prepare("DELETE FROM device_lines WHERE device = ?").run(device);
@@ -946,7 +953,8 @@ export class ControlPlane implements ControlView {
       }
       registrable(rules, c.device, p, parties);
       // A seat name under another device's prefix is that device's to register (name.hold).
-      if (p.kind === "seat") {
+      // A binding of the rules' devices wins over a hold: registrable has let it through.
+      if (p.kind === "seat" && boundDevice(rules, p.name) !== c.device) {
         const hold = this.holdOf(p.line, p.name);
         if (hold !== null && hold.device !== c.device) throw this.taken(c, hold.device, p.name);
       }
@@ -1007,8 +1015,11 @@ export class ControlPlane implements ControlView {
     let version: number | null = null;
     this.tx(() => {
       const rules = this.joinedRules(c, p.line);
-      this.inRange(c, p.line, p.prefix);
+      const collaborator = this.inRange(c, p.line, p.prefix);
+      // The owner's prefix is judged by the rules' names; a collaborator's by their grants, as
+      // name.register judges their names (registrable).
       if (
+        !collaborator &&
         rules.names !== null &&
         !rules.names.some((e) => "prefix" in e && p.prefix.startsWith(e.prefix))
       ) {
@@ -1019,6 +1030,18 @@ export class ControlPlane implements ControlView {
       }
       if (rules.star !== null && rules.star.hub.startsWith(p.prefix)) {
         throw new ControlError("not_allowed", `${p.prefix} would match the hub ${rules.star.hub}`);
+      }
+      // A name the rules' devices bind to another device under it: that device's, not the hold's.
+      if (
+        rules.devices.some(
+          (d) =>
+            d.device !== c.device && d.match.some((e) => entriesOverlap({ prefix: p.prefix }, e)),
+        )
+      ) {
+        throw new ControlError(
+          "not_allowed",
+          `the rules of ${p.line} bind a name under ${p.prefix} to another device`,
+        );
       }
       const holds = this.db
         .prepare("SELECT prefix, device, max_names FROM name_holds WHERE line = ?")
@@ -1038,6 +1061,16 @@ export class ControlPlane implements ControlView {
       if (other !== undefined) throw this.taken(c, other.device, p.prefix);
       const mine = holds.find((h) => h.prefix === p.prefix && h.device === c.device);
       if (mine !== undefined && Number(mine.max_names) === max) return;
+      // A guardrail on what a device makes every device of the line pull (5.10).
+      if (
+        mine === undefined &&
+        holds.filter((h) => h.device === c.device).length >= HOLDS_PER_DEVICE
+      ) {
+        throw new ControlError(
+          "limit_reached",
+          `a device holds at most ${HOLDS_PER_DEVICE} prefixes on a line`,
+        );
+      }
       this.db
         .prepare(
           `INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES (?, ?, ?, ?, ?)
@@ -1068,7 +1101,7 @@ export class ControlPlane implements ControlView {
    * here by overlap: a collaborator's device holds only within its prefix; the owner's outside
    * every collaborator's. Anyone else (not the owner, not a collaborator now) holds nothing.
    */
-  private inRange(c: Caller, line: string, prefix: string): void {
+  private inRange(c: Caller, line: string, prefix: string): boolean {
     const owner = (
       this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
     ).owner;
@@ -1078,7 +1111,7 @@ export class ControlPlane implements ControlView {
       new ControlError("not_allowed", `${prefix} cannot be held from this device`);
     if (collaborator !== null) {
       if (partyOf(prefix, parties) !== collaborator.user) throw refuse();
-      return;
+      return true;
     }
     if (c.user !== owner) throw refuse();
     if (
@@ -1086,6 +1119,14 @@ export class ControlPlane implements ControlView {
     ) {
       throw refuse();
     }
+    // Nor over a collaborator's prefix still to come (an open invitation, 6.1).
+    const invites = this.db
+      .prepare("SELECT prefix FROM invites WHERE line = ? AND state = 'open' AND expires > ?")
+      .all(line, this.now()) as { prefix: string }[];
+    if (invites.some((x) => x.prefix.startsWith(prefix) || prefix.startsWith(x.prefix))) {
+      throw refuse();
+    }
+    return false;
   }
 
   /**
@@ -1336,8 +1377,14 @@ export class ControlPlane implements ControlView {
     for (; li < cursor.lines.length; li++, item = 0) {
       const [line] = cursor.lines[li] as [string, number];
       const full = this.visibleSnapshot(c, line);
-      const items: ({ names: PulledName } | { subscriptions: SubscriptionRecord })[] = [
+      // Names, then the prefixes held, then subscriptions: each paged item by item (5.10).
+      type Item =
+        | { names: PulledName }
+        | { holds: PulledHold }
+        | { subscriptions: SubscriptionRecord };
+      const items: Item[] = [
         ...full.names.map((n) => ({ names: n })),
+        ...full.holds.map((h) => ({ holds: h })),
         ...full.subscriptions.map((s) => ({ subscriptions: s })),
       ];
       const part: SnapshotPart = {
@@ -1351,10 +1398,10 @@ export class ControlPlane implements ControlView {
               retention_days: full.retention_days,
               rules: full.rulesDoc,
               collaborators: full.collaborators,
-              holds: full.holds,
             }
           : {}),
         names: [],
+        holds: [],
         subscriptions: [],
       };
       size += byteSize(part) + 1;
@@ -1364,13 +1411,15 @@ export class ControlPlane implements ControlView {
       }
       out.push(part);
       for (; item < items.length; item++) {
-        const it = items[item] as { names: PulledName } | { subscriptions: SubscriptionRecord };
-        const add = byteSize("names" in it ? it.names : it.subscriptions) + 1;
+        const it = items[item] as Item;
+        const add =
+          byteSize("names" in it ? it.names : "holds" in it ? it.holds : it.subscriptions) + 1;
         if (size + add > budget) {
           return { snapshots: out, next: encodeCursor({ lines: cursor.lines, at: [li, item] }) };
         }
         size += add;
         if ("names" in it) part.names.push(it.names);
+        else if ("holds" in it) (part.holds as PulledHold[]).push(it.holds);
         else part.subscriptions.push(it.subscriptions);
       }
     }
@@ -1784,6 +1833,33 @@ export class ControlPlane implements ControlView {
       if (this.db.prepare("SELECT 1 FROM names WHERE line = ? AND name = ?").get(line, name)) {
         return;
       }
+      const refuse = (message: string) => {
+        result = { refused: "not_allowed", message };
+      };
+      // The holder still takes part in the line, not revoked (a revocation lets its holds go).
+      const holding = this.deviceInfo(hold.device);
+      const takesPart = this.db
+        .prepare("SELECT 1 FROM device_lines WHERE device = ? AND line = ?")
+        .get(hold.device, line);
+      if (holding === null || holding.revoked || takesPart === undefined) {
+        refuse(`no device may take ${name} now`);
+        return;
+      }
+      // Whose the name is (6.1): the holder's user's range, as name.register has it.
+      const parties = partiesOf(this.db, line);
+      const owner = (
+        this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as { owner: string }
+      ).owner;
+      const party = collaboratorOn(this.db, line, holding.user)?.user ?? null;
+      if ((holding.user !== owner && party === null) || partyOf(name, parties) !== party) {
+        refuse(`${name} is not the holder's to take`);
+        return;
+      }
+      const rules = this.rulesOf(line).rules;
+      if (rules.star !== null && rules.star.hub === name) {
+        refuse(`${name} is the hub of ${line}`);
+        return;
+      }
       const under = this.db
         .prepare(
           `SELECT count(*) AS n FROM names WHERE line = ? AND device = ? AND kind = 'seat'
@@ -1800,12 +1876,7 @@ export class ControlPlane implements ControlView {
         return;
       }
       try {
-        registrable(
-          this.rulesOf(line).rules,
-          hold.device,
-          { line, kind: "seat", name },
-          partiesOf(this.db, line),
-        );
+        registrable(rules, hold.device, { line, kind: "seat", name }, parties);
       } catch (err) {
         if (!(err instanceof ControlError)) throw err;
         result = { refused: err.code, message: err.message };
@@ -1850,10 +1921,16 @@ export class ControlPlane implements ControlView {
     );
   }
 
+  /** Lets every prefix `device` holds in `line` go (inside a transaction); how many. */
+  private releaseHolds(line: string, device: string): number {
+    return Number(
+      this.db.prepare("DELETE FROM name_holds WHERE line = ? AND device = ?").run(line, device)
+        .changes,
+    );
+  }
+
   /** Unregisters every name of `device` in `line` (inside a transaction); returns them. */
   private releaseNames(line: string, device: string): ReleasedName[] {
-    // Its prefixes go with its names (5.10 name.hold).
-    this.db.prepare("DELETE FROM name_holds WHERE line = ? AND device = ?").run(line, device);
     const names = (
       this.db
         .prepare("SELECT name FROM names WHERE line = ? AND device = ? ORDER BY name")
@@ -2134,6 +2211,8 @@ export function rulesFor(
 /** 5.10 name.hold: the shortest prefix, and the most names under one (4.15's bounds). */
 const HOLD_PREFIX_MIN = 2;
 const HOLD_MAX_NAMES = 256;
+/** 5.10 name.hold: the most prefixes one device holds on a line (a guardrail). */
+const HOLDS_PER_DEVICE = 32;
 
 const statusKey = (line: string, seat: string) => `${line}\n${seat}`;
 

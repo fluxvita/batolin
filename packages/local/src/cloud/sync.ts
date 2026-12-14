@@ -554,9 +554,13 @@ export class CloudSync {
     }
     const names: CachedName[] = [];
     const subscriptions: CachedSubscription[] = [];
+    // The prefixes held (5.10 holds), paged as names are; absent from a cloud before them.
+    const holds: CachedHold[] = [];
     for (const p of parts) {
       if (JSON.stringify(p["version"]) !== version) throw bad("parts of two versions");
       for (const n of Array.isArray(p["names"]) ? p["names"] : []) names.push(checkName(n, bad));
+      holds.push(...checkHolds(p["holds"], bad));
+      if (holds.length > MAX_ITEMS) throw bad(`over ${MAX_ITEMS} holds`);
       for (const s of Array.isArray(p["subscriptions"]) ? p["subscriptions"] : []) {
         subscriptions.push(checkSubscription(s, bad));
       }
@@ -596,7 +600,7 @@ export class CloudSync {
         names,
         subscriptions,
         ...parties,
-        holds: checkHolds(first["holds"], bad),
+        holds,
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),

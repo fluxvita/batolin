@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { A1, A2, env, reason, rig } from "./relay-rig.ts";
+import { A1, A2, B1, env, reason, rig } from "./relay-rig.ts";
 
 // A message to a name under a held prefix (5.10 name.hold, "发给持有前缀下的新名字"; 4.8 wildcard
 // seats): the relay registers the name for the holding device, then queues it as for any seat;
@@ -58,5 +58,19 @@ describe("msg.send to a name under a held prefix (5.10 name.hold)", () => {
     assert.deepEqual((r.items("a2").at(-1) as { to?: string[] }).to, ["wk001"]);
     // Counted once under the prefix: its max_names of 1 is reached.
     assert.equal(reason(send(r, "seat.wk002")), "limit_reached");
+  });
+
+  // Fails if a sender that may not reach the name (another user's seat, nothing opened to it,
+  // 6.2) gets it registered for the holder before being refused: refused first, nothing made.
+  it("a sender that may not reach it: refused, nothing registered", (t) => {
+    const r = rig(t);
+    r.cp.nameHold(A2, { line: "team", prefix: "wk", max_names: 8 });
+    const fromBob = env({
+      subject: "seat.wk001",
+      id: nextId(),
+      from: { kind: "seat", name: "bobs", instance: "1.1" },
+    });
+    assert.equal(reason(r.relay.send(B1, fromBob)), "not_allowed");
+    assert.equal(owner(r, "wk001"), undefined, "nothing registered for alice's a2");
   });
 });

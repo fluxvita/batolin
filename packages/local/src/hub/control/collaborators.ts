@@ -221,6 +221,14 @@ export function prefixClash(
   const mine = { prefix };
   const names = db.prepare("SELECT name FROM names WHERE line = ?").all(line) as { name: string }[];
   if (names.some((n) => n.name.startsWith(prefix))) return "a registered name is in it";
+  // A prefix a device holds (5.10 name.hold, a wildcard seat's) overlapping it: its names would
+  // be that device's to register.
+  const holds = db.prepare("SELECT prefix FROM name_holds WHERE line = ?").all(line) as {
+    prefix: string;
+  }[];
+  if (holds.some((h) => entriesOverlap(mine, { prefix: h.prefix }))) {
+    return "it overlaps a prefix a device holds";
+  }
   if (collaboratorsOf(db, line).some((c) => entriesOverlap(mine, { prefix: c.prefix }))) {
     return "it overlaps a collaborator's prefix";
   }

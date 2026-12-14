@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
+import { prefixClash } from "@fluxvita/batolin/src/hub/control/collaborators.ts";
 import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
 import {
   ControlPlane,
@@ -12,7 +13,9 @@ import {
   rulesFor,
 } from "@fluxvita/batolin/src/hub/control/plane.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
+import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
+import { checkName as rc0CheckName } from "./fixtures-rc0-check-name.ts";
 
 // The control plane (5.0, 5.10): lines and their first rules, which lines a device takes part
 // in, names and their holder numbers, revoking a device, and what the relay reads (0009).
@@ -1585,17 +1588,17 @@ describe("name.hold: seat name prefixes held by a device (5.10, 4.8 wildcard sea
 
 describe("sync.pull's holds, apart from names (5.10, compatible with devices before them)", () => {
   /**
-   * What a device of 0.2.0-rc.0 checks of every name it is given (sync.ts checkName then): a
-   * name that fails it makes the whole snapshot refused.
+   * Whether a device of 0.2.0-rc.0 takes a name it is given: that version's own checkName, kept
+   * verbatim (fixtures-rc0-check-name.ts); a name it refuses makes it refuse the whole snapshot.
    */
-  const oldCheck = (n: Record<string, unknown>) =>
-    (n["kind"] === "seat" || n["kind"] === "source") &&
-    typeof n["name"] === "string" &&
-    /^[a-z0-9_-]+$/.test(n["name"]) &&
-    (n["device"] === null || typeof n["device"] === "string") &&
-    typeof n["holder"] === "number" &&
-    Number.isSafeInteger(n["holder"]) &&
-    n["holder"] >= 1;
+  const oldCheck = (n: Record<string, unknown>) => {
+    try {
+      rc0CheckName(n, (why) => new Error(why));
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // Fails if a prefix held goes into names (a device before holds would refuse the snapshot), is
   // missing from holds, or holds give another user's device.
@@ -1620,5 +1623,180 @@ describe("sync.pull's holds, apart from names (5.10, compatible with devices bef
       unknown
     >;
     assert.deepEqual(bobs["holds"], []);
+  });
+});
+
+describe("name.hold's bounds (5.10; #277's review)", () => {
+  const hold = (prefix: string, max_names = 8) => ({ line: "team", prefix, max_names });
+  const holdsOf = (r: ReturnType<typeof rig>) =>
+    (
+      r.db().prepare("SELECT prefix, device FROM name_holds ORDER BY prefix").all() as {
+        prefix: string;
+        device: string;
+      }[]
+    ).map((h) => `${h.device}:${h.prefix}`);
+  const version = (r: ReturnType<typeof rig>) =>
+    (r.db().prepare("SELECT version FROM lines WHERE name = 'team'").get() as { version: number })
+      .version;
+
+  // Fails if a revoked device keeps a prefix it holds on a line where it has no name (the relay
+  // would go on registering names for it), the line's version does not move, or a hold of a
+  // device no longer on the line, or revoked, still gets names registered for it.
+  it("revoked, or off the line: its holds go, nothing registered for it", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameHold(A2, hold("wk"));
+    const before = version(r);
+    r.cp.revokeDevice("a2");
+    assert.deepEqual(holdsOf(r), [], "gone with the revocation");
+    assert.ok(version(r) > before, "the line changed");
+    assert.equal(r.cp.registerHeld("team", "wk001"), null);
+    // A hold left behind (written as an older version might have): refused, nothing registered.
+    r.db()
+      .prepare(
+        "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'zz', 'a2', 8, 'x')",
+      )
+      .run();
+    const left = r.cp.registerHeld("team", "zz001");
+    assert.ok(left !== null && "refused" in left && left.refused === "not_allowed");
+    assert.equal(r.db().prepare("SELECT 1 FROM names WHERE name = 'zz001'").get(), undefined);
+  });
+
+  // Fails if a device leaving a line where it holds only prefixes keeps them, or the line's
+  // version does not move.
+  it("leaving the line with holds only: they go, the version moves", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameHold(A1, hold("wk"));
+    const before = version(r);
+    r.cp.setDeviceLines("a1", []);
+    assert.deepEqual(holdsOf(r), []);
+    assert.ok(version(r) > before);
+  });
+
+  // Fails if an owner's prefix is held over an open invitation's (a collaborator to come), a
+  // collaborator's prefix is invited over a held one, or a name under a hold is registered for a
+  // holder whose range it is not in (another user's prefix).
+  it("the ranges: open invitations, held prefixes, whose a name is", (t) => {
+    const r = rig(t);
+    team(r);
+    r.db()
+      .prepare(
+        `INSERT INTO invites (id, code_hash, line, inviter, prefix, bind, proposal_id, created, expires, state)
+         VALUES ('i1', 'h1', 'team', 'alice', 'qq', NULL, 'p1', 0, ?, 'open')`,
+      )
+      .run(Date.now() + 3_600_000);
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("q"))),
+      "bad_request",
+      "too short anyway",
+    );
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("qqx"))),
+      "not_allowed",
+      "under the invite",
+    );
+    r.cp.nameHold(A1, hold("bo"));
+    assert.equal(
+      prefixClash(r.db(), "team", "bobs", { ...DEFAULT_RULES }, Date.now()),
+      "it overlaps a prefix a device holds",
+    );
+    // bob a collaborator with bobs after all (written as a race might leave it): bobs1 is his,
+    // never alice's hold's.
+    bobJoins(r);
+    const theirs = r.cp.registerHeld("team", "bobs1");
+    assert.ok(theirs !== null && "refused" in theirs && theirs.refused === "not_allowed");
+  });
+
+  // Fails if a device holds more than 32 prefixes of a line, or a collaborator's prefix is judged
+  // by the owner's names rather than their grants.
+  it("32 a device; a collaborator's prefix by their grants", (t) => {
+    const r = rig(t);
+    team(r);
+    for (let i = 0; i < 32; i++) r.cp.nameHold(A1, hold(`p${String(i).padStart(2, "0")}`));
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("p99"))),
+      "limit_reached",
+    );
+    r.cp.nameHold(A1, hold("p00", 4)); // the same one again: max_names updated, no new hold
+    const s = rig(t);
+    team(s, { version: 1, names: ["dev"] });
+    bobJoins(s);
+    assert.doesNotThrow(() => s.cp.nameHold(B1, hold("bobsw")), "by bob's grants");
+    assert.deepEqual(holdsOf(s), ["b1:bobsw"]);
+  });
+
+  // Fails if holds are not paged item by item (a page over the frame limit, or one with no next
+  // while some are left), or some are lost across the pages.
+  it("paged item by item", (t) => {
+    const r = rig(t, 8192);
+    team(r);
+    const put = r
+      .db()
+      .prepare(
+        "INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', ?, 'a1', 8, 'x')",
+      );
+    for (let i = 0; i < 300; i++) put.run(`h${String(i).padStart(3, "0")}`);
+    let next: string | undefined;
+    let seen = 0;
+    let pages = 0;
+    do {
+      const page = r.cp.syncPull(A2, next === undefined ? { lines: ["team"] } : { next });
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 8192, `page ${pages} under the limit`);
+      for (const part of page.snapshots) seen += (part.holds ?? []).length;
+      next = page.next;
+      pages++;
+    } while (next !== undefined && pages < 100);
+    assert.equal(seen, 300);
+    assert.ok(pages > 1, "more than one page");
+  });
+});
+
+describe("name.hold and the rules' devices and star (5.10 4.15; #277's review)", () => {
+  const K1 = `${"K".repeat(42)}1`;
+  const K2 = `${"K".repeat(42)}2`;
+  const C1 = { device: K1, user: "alice", rulesVersions: [1, 2] };
+  const C2 = { device: K2, user: "alice", rulesVersions: [1, 2] };
+  function bound(t: TestContext, rules: object) {
+    const r = rig(t);
+    r.cp.addDevice({ id: K1, user: "alice", name: "laptop-k" });
+    r.cp.addDevice({ id: K2, user: "alice", name: "desktop-k" });
+    r.cp.createLine("alice", { name: "team", rules: JSON.stringify(rules) });
+    r.cp.setDeviceLines(K1, ["team"]);
+    r.cp.setDeviceLines(K2, ["team"]);
+    return r;
+  }
+
+  // Fails if a prefix is held over a name the rules' devices bind to another device, a bound
+  // device's name.register is refused for a hold over it, or a prefix over the star's hub is held.
+  it("bound names and the star hub", (t) => {
+    const r = bound(t, {
+      version: 2,
+      star: { hub: "wkhub" },
+      devices: [
+        { device: K1, match: ["wkhub"] },
+        { device: K2, match: ["qqx"] },
+      ],
+    });
+    assert.equal(
+      code(() => r.cp.nameHold(C1, { line: "team", prefix: "wk", max_names: 8 })),
+      "not_allowed",
+      "the hub under it",
+    );
+    assert.equal(
+      code(() => r.cp.nameHold(C1, { line: "team", prefix: "qq", max_names: 8 })),
+      "not_allowed",
+      "K2's qqx under it",
+    );
+    // A hold over it left behind: the binding wins.
+    r.db()
+      .prepare(
+        `INSERT INTO name_holds (line, prefix, device, max_names, held_at) VALUES ('team', 'qq', ?, 8, 'x')`,
+      )
+      .run(K1);
+    assert.doesNotThrow(
+      () => r.cp.nameRegister(C2, { line: "team", kind: "seat", name: "qqx" }),
+      "the binding wins over the hold",
+    );
   });
 });

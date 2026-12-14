@@ -330,6 +330,12 @@ export class Relay {
         (n) => n.kind === "seat" && n.name === (target.value as { seat: string }).seat,
       )
     ) {
+      // Whether the sender may reach the name is judged first (6.2, a boundary), by whose it
+      // would be (its prefix: a collaborator's or the owner's): nothing is registered for a
+      // sender that may not send there.
+      if (!reachable(snap.rules, parties, env.from.name, target.value.seat)) {
+        throw new Refused("not_allowed", `no seat ${target.value.seat} this sender may reach`);
+      }
       const held = this.view.registerHeld?.(env.line, target.value.seat) ?? null;
       if (held !== null && "refused" in held) {
         // As a message to a name registered nowhere: not_allowed, or limit_reached (5.10).

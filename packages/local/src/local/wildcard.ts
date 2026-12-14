@@ -308,6 +308,12 @@ export class LocalWildcards {
         }
         continue;
       }
+      // Past its max_names here too (hardening: the hub counts them): not taken, let go.
+      if (this.o.names.under(line, w.prefix).length >= w.max_names) {
+        this.o.released?.(line, name);
+        this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} is past its max_names`);
+        continue;
+      }
       if (this.o.names.add(line, name, w.prefix)) {
         added = true;
         this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} registered by the hub`);
