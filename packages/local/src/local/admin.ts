@@ -26,6 +26,7 @@ import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { RunEvent } from "./store/store.ts";
+import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
 export interface LocalStatus {
@@ -69,6 +70,8 @@ export interface LocalStatus {
      */
     confirmable: number | null;
   };
+  /** The wildcard seats of the configuration in effect (4.8, 4.14). */
+  wildcard_seats: WildcardStatus[];
 }
 
 export interface AdminOptions {

@@ -5,9 +5,11 @@
 
 import type { Client } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
+import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
+import { wildcardLine } from "../doctor-wildcard.ts";
 import { duration, onLine, str } from "../text.ts";
 import { shown } from "./doctor.ts";
 
@@ -144,12 +146,12 @@ export const status: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
-    // Proposals waiting for this device's confirmation, first (4.13; text only): the local
-    // process's count, nothing asked of the hub for it. local.status is an operator's.
-    const waiting = ctx.json ? null : await waitingHere(client, ctx.signal);
+    // First, in the text only (local.status, nothing asked of the hub for it): the proposals
+    // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
+    const head = ctx.json ? [] : await headLines(client, ctx.signal);
     ctx.emit(objects, () =>
       [
-        ...(waiting === null ? [] : [waiting]),
+        ...head,
         onLine(
           client,
           objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
@@ -161,19 +163,21 @@ export const status: Command = {
 };
 
 /**
- * The line saying how many proposals wait for this device's confirmation (local.status's
- * cloud.confirmable, 4.13), or null: none, not known, or local.status not this caller's to ask.
+ * The lines status prints first (text only), from local.status: how many proposals wait for this
+ * device's confirmation (cloud.confirmable, 4.13), then this device's wildcard seats (4.8). None
+ * when local.status gives neither, or is not this caller's to ask.
  */
-async function waitingHere(client: Client, signal: AbortSignal): Promise<string | null> {
+async function headLines(client: Client, signal: AbortSignal): Promise<string[]> {
+  let s: { cloud?: { confirmable?: unknown }; wildcard_seats?: unknown };
   try {
-    const s = (await client.request("local.status", {}, { signal })) as {
-      cloud?: { confirmable?: unknown };
-    };
-    return waitingProposals(s.cloud?.confirmable);
+    s = (await client.request("local.status", {}, { signal })) as typeof s;
   } catch (err) {
-    if (err instanceof RequestError) return null;
+    if (err instanceof RequestError) return [];
     throw err;
   }
+  const waiting = waitingProposals(s.cloud?.confirmable);
+  const wildcards = Array.isArray(s.wildcard_seats) ? (s.wildcard_seats as WildcardStatus[]) : [];
+  return [...(waiting === null ? [] : [waiting]), ...wildcards.map(wildcardLine)];
 }
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */

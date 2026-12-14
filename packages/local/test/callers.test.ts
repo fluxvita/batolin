@@ -537,6 +537,37 @@ describe("registering seats (4.14 seat.register)", () => {
     );
   });
 
+  // Fails if a session takes a name under a wildcard seat of the local configuration (4.2, 4.8:
+  // such a name is the wildcard seat's to register), or the operator cannot, or a session cannot
+  // take a name under no prefix.
+  it("a name under a local wildcard seat: not a session's", async (t) => {
+    const { sb } = await serveWithFiles(t, {
+      "config.json": {
+        version: 1,
+        seats: [
+          {
+            name: { prefix: "dev" },
+            kind: "claude-code",
+            run: "on_message",
+            start: { argv: ["claude"], cwd: "/srv" },
+          },
+        ],
+      },
+    });
+    const op = await hello(sb);
+    t.after(() => op.conn.close());
+    const sess = await hello(sb, { session_hint: { host: "claude-code", session_id: "z" } });
+    t.after(() => sess.conn.close());
+    const refused = await call(sess.conn, "seat.register", { name: "dev009" });
+    assert.equal(errorCode(refused), "not_allowed");
+    assert.match(
+      String((refused["error"] as { message: string }).message),
+      /falls under the wildcard seat dev of the local configuration/,
+    );
+    assert.equal((await call(sess.conn, "seat.register", { name: "qa1" }))["ok"], true);
+    assert.equal((await call(op.conn, "seat.register", { name: "dev010" }))["ok"], true);
+  });
+
   // Fails if a seat or a source can register seats.
   it("only operators and unclaimed sessions register seats", async (t) => {
     const { sb } = await serve(t);

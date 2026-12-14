@@ -106,6 +106,12 @@ export interface MessagesOptions {
   cloudSubs?: Pick<CloudSubs, "isJoined" | "table" | "change">;
   /** The relay, for messages on lines on the cloud (5.3, 5.10 msg.send). */
   relay?: RelayPort;
+  /** The wildcard seats of the lines not on the cloud (4.8, LocalWildcards). */
+  wildcards?: {
+    claim(line: string, name: string): "claimed" | "not_allowed" | "limit" | null;
+    touch(line: string, name: string): void;
+    withdrawn(line: string, name: string): boolean;
+  };
   now?: () => number;
 }
 
@@ -251,7 +257,34 @@ export class Messages {
     /** A seat delivered to here: it exists here and, on a line on the cloud, is held here. */
     const ours = (seat: string) =>
       this.seatExists(line, seat) && (relay?.holds(line, seat) ?? true);
-    const here = inbox !== null && ours(inbox);
+    let here = inbox !== null && ours(inbox);
+    // A name on no seat here, under a wildcard seat of a line not on the cloud (4.8): registered
+    // now, then delivered to as the seat it is declared as; its max_names reached: refused.
+    if (inbox !== null && !here && relay === null && this.o.wildcards !== undefined) {
+      const claimed = this.o.wildcards.claim(line, inbox);
+      if (claimed === "not_allowed") {
+        throw new ProtocolError(
+          "not_allowed",
+          `the rules of line ${line} do not allow the name ${inbox} (a wildcard seat would take it)`,
+        );
+      }
+      if (claimed === "limit") {
+        throw new ProtocolError(
+          "limit_reached",
+          `${inbox} would be a new name of a wildcard seat on line ${line}, which has all the names it may have (max_names)`,
+        );
+      }
+      here = claimed === "claimed" && ours(inbox);
+    }
+    // A wildcard seat's name no longer made a seat (its wildcard seat gone, or the rules no
+    // longer allowing it): refused until it is let go, never queued for a seat nothing starts.
+    if (inbox !== null && this.o.wildcards?.withdrawn(line, inbox) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} on line ${line} is no longer a seat of a wildcard seat (the rules or config.json changed)`,
+      );
+    }
+    if (inbox !== null && here) this.o.wildcards?.touch(line, inbox);
     // Another device's seat goes to the relay; a name this device holds there but has no seat
     // for here, or a name on no device, is unknown_name (as before the relay).
     if (

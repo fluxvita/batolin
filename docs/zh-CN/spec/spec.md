@@ -964,6 +964,7 @@ flowchart LR
 | `requires_missing` | `start.requires` 里的路径不存在，标为 `failed`（4.15） | `path` |
 | `no_adapter` | 这种宿主没有适配器在线（4.14） | `kind` |
 | `limit_instances` | 到了并发实例数上限（4.8） | `max` |
+| `limit_running` | 它所属的通配席位同时在跑的实例到了 `max_running`（4.8） | `prefix`、`max` |
 | `limit_starts_per_hour` | 到了每小时启动次数上限（4.8） | `max`、`next_at` |
 | `start_changed` | `start` 改了，下次启动生效（4.8） | — |
 | `not_declared` | 席位不在本机配置里，启动器不管它 | — |
