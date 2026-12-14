@@ -277,4 +277,138 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     assert.equal(multicast.length, 0, "nothing multicast: a hub on loopback advertises nothing");
     assert.deepEqual([box.seeks(), laptop.seeks(), desk.seeks()], [0, 0, 0], "no hub looked for");
   });
+
+  // Fails if a seat declared on another computer with run: on_message (4.8) is not reachable
+  // across devices: its name not registered with the hub once that computer is connected (5.0),
+  // a message to it not starting it there (the launcher's launch, answered by its adapter) or not
+  // reaching its queue; or, sent while that computer was off, not starting it again once it is
+  // back, or not arriving there once.
+  it("(C) an on_message seat on another computer: a message starts it there", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { box, desk, dev } = await network(t, { inProcess: false });
+    // Not registered anywhere yet: refused at once by box's own local process (unknown_name, the
+    // name in no device's hands on the line), nothing sent to the hub.
+    await assert.rejects(
+      dev.send("rev", "too early"),
+      (e: { code?: string }) => e.code === "unknown_name",
+    );
+    // desk declares rev and tester on team, started on a message by its testhost adapter.
+    writeFileSync(
+      join(desk.home, "config.json"),
+      `${JSON.stringify({
+        version: 1,
+        seats: [
+          {
+            line: "team",
+            name: "rev",
+            kind: "testhost",
+            run: "on_message",
+            start: { argv: ["testhost"], cwd: desk.home },
+          },
+          {
+            line: "team",
+            name: "tester",
+            kind: "testhost",
+            run: "on_message",
+            start: { argv: ["testhost"], cwd: desk.home },
+          },
+        ],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const adapter = await launchingAdapter(t, desk);
+    // Registered with the hub (5.0): its launcher waits for a message.
+    for (const seat of ["rev", "tester"]) {
+      assert.ok(
+        await until(async () => (await launcherCode(desk, seat)) === "waiting_for_message", 60_000),
+        `${seat} on desk: ${await launcherCode(desk, seat)}`,
+      );
+    }
+    // box knows rev once the hub's change reaches it: until then it refuses the name as above
+    // (nothing made, so sent again).
+    const sent = await (async () => {
+      for (let i = 0; i < 200; i++) {
+        try {
+          return await dev.send("rev", "wake up");
+        } catch (err) {
+          if ((err as { code?: string }).code !== "unknown_name") throw err;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+      return null;
+    })();
+    assert.equal(sent?.["relayed"], true);
+    assert.ok(
+      await until(() => adapter.launches.some((l) => l["seat"] === "rev"), 30_000),
+      "rev started on desk",
+    );
+    const first = await arrives(desk, "rev", "wake up");
+    assert.ok(!first.includes("too early"), "the refused one never reached desk");
+
+    // desk off: a message to tester (never started) waits at the hub. Back on, it starts tester
+    // there, and arrives once.
+    desk.stopLocal();
+    adapter.close();
+    assert.equal((await dev.send("tester", "while desk is off"))["relayed"], true);
+    await desk.startLocal();
+    assert.ok(await desk.connected(60_000), `desk: ${desk.cloudState()}`);
+    const again = await launchingAdapter(t, desk);
+    assert.ok(
+      await until(() => again.launches.some((l) => l["seat"] === "tester"), 60_000),
+      `tester started on desk: ${await launcherCode(desk, "tester")}`,
+    );
+    const queued = await arrives(desk, "tester", "while desk is off");
+    assert.equal(queued.filter((b) => b === "while desk is off").length, 1, "once");
+    assert.deepEqual([box.seeks(), desk.seeks()], [0, 0]);
+  });
 });
+
+/** The launcher's code for `seat` on `c` (status.get on team): waiting_for_message, …. */
+async function launcherCode(c: Computer, seat: string): Promise<string | undefined> {
+  const op = await connect(c.home, {
+    client: { kind: "cli", version: "0.0.0-test" },
+    line: "team",
+  });
+  try {
+    const states = (await op.request("status.get", {})) as {
+      seat: string;
+      launcher?: { code?: string } | null;
+    }[];
+    return states.find((x) => x.seat === seat)?.launcher?.code;
+  } catch {
+    return undefined;
+  } finally {
+    op.close();
+  }
+}
+
+/**
+ * An adapter of host testhost attached to `c`'s local process, standing in for the host: each
+ * launch answered with adapter.started (a session of its own), each launch event kept.
+ */
+async function launchingAdapter(t: TestContext, c: Computer) {
+  const adapter = await connect(c.home, {
+    client: { kind: "adapter", version: "0.0.0-test" },
+    adapter: testDeclaration("testhost", {
+      default_capabilities: { push: ["now"], take: [], confirms: false },
+    }),
+  });
+  t.after(() => adapter.close());
+  const launches: Record<string, unknown>[] = [];
+  let n = 0;
+  await adapter.stream("adapter.attach", {}, (e) => {
+    if (e.event !== "launch") return;
+    launches.push(e);
+    n += 1;
+    void adapter
+      .request("adapter.started", {
+        launch: e["launch"],
+        session_id: `s-${n}`,
+        pid: 5000 + n,
+        capabilities: { push: ["now"], confirms: false },
+      })
+      .catch(() => {});
+  });
+  return { launches, close: () => adapter.close() };
+}
