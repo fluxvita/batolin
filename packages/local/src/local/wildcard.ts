@@ -3,6 +3,7 @@
 // `start`. Another device only picks the name: the command, directory, permission mode and
 // environment are the declaration's; `{seat}` in its prompt is the name, nothing else is.
 
+import { nameListed, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
 import {
   type Config,
   type DeclaredSeat,
@@ -10,6 +11,16 @@ import {
   wildcardMatches,
 } from "../protocol/config.ts";
 import type { WildcardName, WildcardNames } from "./store/wildcard-names.ts";
+
+/**
+ * Whether `rules` let a wildcard seat have `name` (4.8): the names allow it, it is no source's
+ * and not the star's hub. Not the exemption a declared seat has: judged as for a new name.
+ */
+export function rulesAllowName(rules: Rules | null, name: string): boolean {
+  if (rules === null) return false;
+  if (rules.star !== null && rules.star.hub === name) return false;
+  return !rules.sources.has(name) && nameListed(rules, name);
+}
 
 /** The wildcard seat of `line` whose prefix `name` matches, or null. */
 export function wildcardFor(
@@ -40,11 +51,18 @@ export function derivedSeat(w: WildcardSeat, name: string): DeclaredSeat {
  * The seats the recorded names are, under the wildcard seats of `config` (ConfigStore's
  * derived): a name whose wildcard seat is gone, or now under another prefix, is none.
  */
-export function derivedSeats(config: Config, names: readonly WildcardName[]): DeclaredSeat[] {
+export function derivedSeats(
+  config: Config,
+  names: readonly WildcardName[],
+  /** Whether the line's rules allow the name now (and it is not the star's hub). */
+  allowed: (line: string, name: string) => boolean = () => true,
+): DeclaredSeat[] {
   const out: DeclaredSeat[] = [];
   for (const n of names) {
     const w = wildcardFor(config, n.line, n.name);
-    if (w !== null && w.prefix === n.prefix) out.push(derivedSeat(w, n.name));
+    if (w !== null && w.prefix === n.prefix && allowed(n.line, n.name)) {
+      out.push(derivedSeat(w, n.name));
+    }
   }
   return out;
 }
@@ -60,8 +78,15 @@ export interface LocalWildcardsOptions {
   now?: () => number;
   /** Whether a seat of that name is registered here already (seat.register, a claim). */
   isRegistered(line: string, name: string): boolean;
-  /** Whether the line's rules allow the name (4.15 `names`), as for any name registered. */
+  /**
+   * Whether the line's rules allow the name now (4.15 `names`, never a source's), as for any name
+   * registered: not the exemption a declared seat has.
+   */
   nameAllowed(line: string, name: string): boolean;
+  /** Whether the name is the line's star hub (4.15 `star`): never a wildcard seat's. */
+  isHub(line: string, name: string): boolean;
+  /** A name let go here: its seat retired as seat.unregister does (Callers.retireName). */
+  retire?(line: string, name: string): void;
   /** The names changed: the configuration's view asks for its derived seats again. */
   changed(): void;
   log(line: string): void;
@@ -128,10 +153,38 @@ export class LocalWildcards {
   }
 
   /**
-   * The names that go (4.8): those whose wildcard seat is gone from the configuration (or now
-   * another prefix's), and those idle WILDCARD_IDLE_MS: no instance, nothing queued, no message
-   * since. Their seats are then no longer declared (handled as a seat removed from
-   * config.json). Nothing while the configuration is invalid. The names gone.
+   * Whether `name` is a wildcard seat's name no longer made a seat (4.8): its wildcard seat gone
+   * (or now another prefix's), or the line's rules no longer allowing it. A message to it is
+   * refused (not_allowed) until it is let go, never queued for a seat nothing starts.
+   */
+  withdrawn(line: string, name: string): boolean {
+    const config = this.o.config();
+    if (config === null || !this.o.names.has(line, name)) return false;
+    if (config.seats.some((s) => s.line === line && s.name === name && s.wildcard === undefined)) {
+      return false;
+    }
+    return !this.makes(config, line, name);
+  }
+
+  /** Whether `config` makes a seat of the recorded `name` now (derivedSeats's test). */
+  private makes(config: Config, line: string, name: string): boolean {
+    const n = this.o.names.all().find((x) => x.line === line && x.name === name);
+    const w = wildcardFor(config, line, name);
+    return (
+      n !== undefined &&
+      w !== null &&
+      w.prefix === n.prefix &&
+      this.o.nameAllowed(line, name) &&
+      !this.o.isHub(line, name)
+    );
+  }
+
+  /**
+   * The names that go (4.8), once their seat has no instance and nothing queued: those no longer
+   * made a seat (their wildcard seat gone, or the rules no longer allowing them), and those with
+   * no message for WILDCARD_IDLE_MS. Their seats are retired as seat.unregister's are, so that a
+   * later message to the name registers it afresh or is refused: never queued for nothing.
+   * Nothing while the configuration is invalid. The names gone.
    */
   sweep(): string[] {
     const config = this.o.config();
@@ -139,17 +192,15 @@ export class LocalWildcards {
     const now = this.now();
     const gone: string[] = [];
     for (const n of this.o.names.all()) {
-      const w = wildcardFor(config, n.line, n.name);
-      const orphan = w === null || w.prefix !== n.prefix;
-      const idle =
-        now - n.last_message >= WILDCARD_IDLE_MS &&
-        !this.o.running(n.line, n.name) &&
-        !this.o.queued(n.line, n.name);
-      if (!orphan && !idle) continue;
+      const withdrawn = !this.makes(config, n.line, n.name);
+      const idle = now - n.last_message >= WILDCARD_IDLE_MS;
+      if (!withdrawn && !idle) continue;
+      if (this.o.running(n.line, n.name) || this.o.queued(n.line, n.name)) continue;
       if (this.o.names.remove(n.line, n.name)) {
         gone.push(n.name);
+        this.o.retire?.(n.line, n.name);
         this.o.log(
-          `wildcard seat ${n.prefix} on line ${n.line}: ${n.name} unregistered (${orphan ? "its wildcard seat is gone" : "idle for seven days"})`,
+          `wildcard seat ${n.prefix} on line ${n.line}: ${n.name} unregistered (${withdrawn ? "no longer made a seat" : "idle for seven days"})`,
         );
       }
     }
@@ -185,7 +236,7 @@ export class LocalWildcards {
     if (this.o.isRegistered(line, name)) return null;
     const w = wildcardFor(config, line, name);
     if (w === null) return null;
-    if (!this.o.nameAllowed(line, name)) return "not_allowed";
+    if (this.o.isHub(line, name) || !this.o.nameAllowed(line, name)) return "not_allowed";
     if (this.o.names.under(line, w.prefix).length >= w.max_names) return "limit";
     if (this.o.names.add(line, name, w.prefix)) {
       this.o.log(`wildcard seat ${w.prefix} on line ${line}: ${name} registered`);

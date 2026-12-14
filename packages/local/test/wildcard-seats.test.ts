@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -82,7 +83,33 @@ async function serve(t: TestContext, config: Record<string, unknown>) {
   };
   const wildcards = async () =>
     ok(await op.request("local.status"))["wildcard_seats"] as Record<string, unknown>[];
-  return { sb, store, op, orch, adapter, launch, launcherOf, wildcards, open };
+  /**
+   * `name`'s instance (started from `launch`) exits, what was queued for it goes, and its last
+   * message is long ago: idle, as seven days would leave it.
+   */
+  const idle = async (name: string, launched: Record<string, unknown>) => {
+    const started = ok(
+      await adapter.request("adapter.started", {
+        launch: launched["launch"],
+        session_id: `s-${name}`,
+        pid: 4000 + Math.floor(Math.random() * 1000),
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    ok(
+      await adapter.request("adapter.exited", {
+        line: "default",
+        seat: name,
+        instance: started["instance"],
+      }),
+    );
+    await until(() => store.identities.seat("default", name)?.instance?.ended != null, 10_000);
+    store.messaging.forgetSeat("default", name);
+    (store as unknown as { db: DatabaseSync }).db
+      .prepare("UPDATE wildcard_names SET last_message = 0 WHERE name = ?")
+      .run(name);
+  };
+  return { sb, local, store, op, orch, adapter, launch, launcherOf, wildcards, open, idle };
 }
 
 describe("wildcard seats on a line not on the cloud (4.8)", () => {
@@ -179,5 +206,114 @@ describe("wildcard seats on a line not on the cloud (4.8)", () => {
       "not_allowed",
     );
     assert.equal(s.store.wildcardNames.has("default", "dev002"), false);
+  });
+
+  // Fails if a name let go (idle) leaves its seat behind, so that a later message to it is
+  // queued for a seat nothing starts; it must be registered afresh and started.
+  it("let go when idle: its seat retired; the next message registers it afresh", async (t) => {
+    const s = await serve(t, { version: 1, seats: [WILD] });
+    const first = s.launch();
+    ok(await s.orch.request("msg.publish", { subject: "seat.dev001", body: "one" }));
+    await s.idle("dev001", await first);
+    assert.deepEqual(s.local.wildcards?.sweep(), ["dev001"]);
+    assert.equal(s.store.identities.seat("default", "dev001"), null, "its seat retired");
+    assert.equal(s.store.wildcardNames.has("default", "dev001"), false);
+    const again = s.launch();
+    ok(await s.orch.request("msg.publish", { subject: "seat.dev001", body: "two" }));
+    assert.equal((await again)["seat"], "dev001", "registered afresh and started");
+  });
+
+  // Fails if the line's star hub is taken by a wildcard seat whose prefix it falls under (a
+  // message to it registers nothing), or a configuration whose prefix matches it is adopted once
+  // the rules say so.
+  it("never the star hub", async (t) => {
+    const s = await serve(t, { version: 1, seats: [WILD] });
+    writeFileSync(
+      join(s.sb.home, "lines/default/rules.json"),
+      JSON.stringify({ version: 1, star: { hub: "devhub" } }),
+      { mode: 0o600 },
+    );
+    // Once these rules are in effect: a message to the hub, once.
+    await until(async () => {
+      const shown = ok(await s.op.request("rules.show", {}))["rules"] as { star?: unknown };
+      return shown.star !== undefined;
+    }, 10_000);
+    assert.equal(
+      code(await s.orch.request("msg.publish", { subject: "seat.devhub", body: "x" })),
+      "not_allowed",
+    );
+    assert.equal(s.store.wildcardNames.has("default", "devhub"), false, "nothing registered");
+    // config.json written again after the rules: not adopted, the prefix matching the hub.
+    writeFileSync(
+      join(s.sb.home, "config.json"),
+      JSON.stringify({ version: 1, seats: [{ ...WILD, max_names: 3 }] }),
+      { mode: 0o600 },
+    );
+    // Judged when next asked: once.
+    const problems = ok(await s.op.request("rules.check", {}))["problems"] as { message: string }[];
+    assert.ok(
+      problems.some((x) => /star hub of line default/.test(x.message)),
+      JSON.stringify(problems),
+    );
+  });
+
+  // Fails if a name the rules no longer allow still takes messages (queued for a seat it no
+  // longer is): refused, not_allowed.
+  it("the rules narrowed: a name they no longer allow is refused", async (t) => {
+    const s = await serve(t, { version: 1, seats: [WILD] });
+    const first = s.launch();
+    ok(await s.orch.request("msg.publish", { subject: "seat.dev001", body: "one" }));
+    await first;
+    writeFileSync(
+      join(s.sb.home, "lines/default/rules.json"),
+      JSON.stringify({ version: 1, names: ["orch", { prefix: "dev9" }] }),
+      { mode: 0o600 },
+    );
+    await until(async () => {
+      const shown = ok(await s.op.request("rules.show", {}))["rules"] as { names?: unknown };
+      return shown.names !== undefined;
+    }, 10_000);
+    assert.equal(
+      code(await s.orch.request("msg.publish", { subject: "seat.dev001", body: "two" })),
+      "not_allowed",
+    );
+  });
+
+  // Fails if a wildcard seat removed from config.json leaves its idle names for the hourly look:
+  // they go as soon as the configuration is adopted.
+  it("removed from config.json: its idle names go at once", async (t) => {
+    const s = await serve(t, { version: 1, seats: [WILD] });
+    const first = s.launch();
+    ok(await s.orch.request("msg.publish", { subject: "seat.dev001", body: "one" }));
+    await s.idle("dev001", await first);
+    // Not idle by the clock: only the wildcard seat's removal lets it go.
+    (s.store as unknown as { db: DatabaseSync }).db
+      .prepare("UPDATE wildcard_names SET last_message = ? WHERE name = 'dev001'")
+      .run(Date.now());
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
+    // Adopted when next read (local.status reads it): its names looked over then, once.
+    await s.op.request("local.status");
+    await new Promise((r) => setImmediate(r));
+    assert.equal(s.store.wildcardNames.has("default", "dev001"), false);
+    assert.equal(s.store.identities.seat("default", "dev001"), null);
+  });
+
+  // Fails if an adapter's claim by naming convention takes a name under a local wildcard seat
+  // (4.2, 4.8: only the wildcard seat makes it a seat).
+  it("not claimed for a session by its name", async (t) => {
+    const s = await serve(t, { version: 1, seats: [WILD] });
+    const claimed = await s.adapter.request("adapter.claim", {
+      line: "default",
+      seat: "dev009",
+      session_id: "s-9",
+      pid: 4999,
+      host_env: {},
+      capabilities: { push: ["now"], confirms: false },
+    });
+    assert.equal(code(claimed), "not_allowed");
+    assert.match(
+      String((claimed["error"] as { message: string }).message),
+      /falls under a wildcard seat of the local configuration/,
+    );
   });
 });

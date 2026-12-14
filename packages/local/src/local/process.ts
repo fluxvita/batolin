@@ -88,7 +88,7 @@ import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
-import { derivedSeats, LocalWildcards } from "./wildcard.ts";
+import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
@@ -255,7 +255,13 @@ export class LocalProcess {
             config: () => config.view().config,
             names: store.wildcardNames,
             isRegistered: (line, name) => store.identities.seat(line, name) !== null,
-            nameAllowed: (line, name) => policy.nameAllowed(line, name),
+            // The rules file as it is, not the policy (which lets a declared seat's name be).
+            nameAllowed: (line, name) => {
+              const rules = extra.rules?.view(line).rules ?? null;
+              return rules === null ? policy.nameAllowed(line, name) : rulesAllowName(rules, name);
+            },
+            isHub: (line, name) => extra.rules?.view(line).rules?.star?.hub === name,
+            retire: (line, name) => this.callers.retireName(line, name),
             changed: () => config.derivedChanged(),
             running: (line, name) => {
               const i = store.identities.seat(line, name)?.instance ?? null;
@@ -266,6 +272,21 @@ export class LocalProcess {
             log: (line) => log.write(line),
           });
     this.wildcards = wildcards;
+    // config.json adopted (a wildcard seat removed, say): its names are looked over at once.
+    if (store !== null && wildcards !== null) {
+      store.onEvent((e) => {
+        if (e.type === "files" && e.line === undefined) {
+          queueMicrotask(() => {
+            try {
+              wildcards.sweep();
+            } catch (err) {
+              // The store closed meanwhile (stopping): the next start looks them over.
+              log.write(`wildcard seats: looking the names over failed: ${String(err)}`);
+            }
+          });
+        }
+      });
+    }
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       ...(wildcards === null
@@ -1284,16 +1305,34 @@ export function openFileStores(
   const onState = (e: FilesEvent) => {
     store.appendEvent({ ts: now().toISOString(), type: "files", ...e });
     changed();
+    // A rules file's change: which seats of wildcard seats the rules allow may have changed
+    // (4.8). After the rules store's work (it is in the middle of judging).
+    if (e.line !== undefined) {
+      queueMicrotask(() => {
+        try {
+          config.derivedChanged();
+        } catch (err) {
+          // The store closed meanwhile (stopping): nothing to judge again.
+          log(`wildcard seats: judging their seats again failed: ${String(err)}`);
+        }
+      });
+    }
   };
   const adoption = adoptionFile(home);
-  // The names wildcard seats made seats of (4.8): seats declared, in the view.
+  // The rules, once made (they are made after the configuration, which asks below at once).
+  let rulesNow: RulesStore | null = null;
+  // The names wildcard seats made seats of (4.8): seats declared, in the view, while the line's
+  // rules allow them (judged again when the rules change).
   const config = new ConfigStore({
     home,
     adoption,
     now,
     log,
     onState,
-    derived: (c) => derivedSeats(c, store.wildcardNames.all()),
+    derived: (c) =>
+      derivedSeats(c, store.wildcardNames.all(), (line, name) =>
+        rulesNow === null ? true : rulesAllowName(rulesNow.view(line).rules, name),
+      ),
   });
   const rules = new RulesStore({
     home,
@@ -1312,6 +1351,7 @@ export function openFileStores(
     ],
   });
   config.connectRules(rules);
+  rulesNow = rules;
   return { config, rules };
 }
 

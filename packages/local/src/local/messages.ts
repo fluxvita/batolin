@@ -110,6 +110,7 @@ export interface MessagesOptions {
   wildcards?: {
     claim(line: string, name: string): "claimed" | "not_allowed" | "limit" | null;
     touch(line: string, name: string): void;
+    withdrawn(line: string, name: string): boolean;
   };
   now?: () => number;
 }
@@ -274,6 +275,14 @@ export class Messages {
         );
       }
       here = claimed === "claimed" && ours(inbox);
+    }
+    // A wildcard seat's name no longer made a seat (its wildcard seat gone, or the rules no
+    // longer allowing it): refused until it is let go, never queued for a seat nothing starts.
+    if (inbox !== null && this.o.wildcards?.withdrawn(line, inbox) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} on line ${line} is no longer a seat of a wildcard seat (the rules or config.json changed)`,
+      );
     }
     if (inbox !== null && here) this.o.wildcards?.touch(line, inbox);
     // Another device's seat goes to the relay; a name this device holds there but has no seat

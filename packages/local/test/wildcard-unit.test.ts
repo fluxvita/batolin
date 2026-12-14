@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { wildcardChecks, wildcardLine } from "../src/cli/doctor-wildcard.ts";
 import type { WildcardName } from "../src/local/store/wildcard-names.ts";
 import {
   derivedSeats,
   LocalWildcards,
+  rulesAllowName,
   WILDCARD_IDLE_MS,
   type WildcardStatus,
 } from "../src/local/wildcard.ts";
@@ -34,7 +36,15 @@ const DEV: WildcardSeat = {
 const configWith = (...wildcards: WildcardSeat[]): Config => ({ ...defaultConfig(), wildcards });
 
 /** LocalWildcards over names kept in memory, `running` and `queued` as given. */
-function make(o: { config: Config; names: WildcardName[]; running?: string[]; queued?: string[] }) {
+function make(o: {
+  config: Config;
+  names: WildcardName[];
+  running?: string[];
+  queued?: string[];
+  /** Names the rules no longer allow. */
+  refused?: string[];
+}) {
+  const retired: string[] = [];
   let clock = 10 * WILDCARD_IDLE_MS;
   const names = [...o.names];
   let changed = 0;
@@ -55,14 +65,16 @@ function make(o: { config: Config; names: WildcardName[]; running?: string[]; qu
       },
     },
     isRegistered: () => false,
-    nameAllowed: () => true,
+    nameAllowed: (_l, n) => !(o.refused ?? []).includes(n),
+    isHub: () => false,
+    retire: (_l, n) => retired.push(n),
     changed: () => changed++,
     running: (_l, n) => (o.running ?? []).includes(n),
     queued: (_l, n) => (o.queued ?? []).includes(n),
     log: () => {},
     now: () => clock,
   });
-  return { w, names, changed: () => changed, at: (ms: number) => (clock = ms) };
+  return { w, names, retired, changed: () => changed, at: (ms: number) => (clock = ms) };
 }
 
 const named = (name: string, last: number, prefix = "dev"): WildcardName => ({
@@ -92,6 +104,7 @@ describe("the names that go (4.8)", () => {
       queued: ["dev004"],
     });
     assert.deepEqual(m.w.sweep().sort(), ["dev001", "dev005"]);
+    assert.deepEqual(m.retired.sort(), ["dev001", "dev005"], "their seats retired with them");
     assert.deepEqual(
       m.names.map((n) => n.name),
       ["dev002", "dev003", "dev004"],
@@ -103,6 +116,62 @@ describe("the names that go (4.8)", () => {
     // The wildcard seat removed from the configuration: every name of it goes.
     const gone = make({ config: configWith(), names: [named("dev002", now)] });
     assert.deepEqual(gone.w.sweep(), ["dev002"]);
+  });
+
+  // Fails if a name the rules no longer allow is still made a seat (withdrawn), is let go while
+  // it has an instance or something queued, or is kept once it has neither; or one whose wildcard
+  // seat is gone is let go while it still runs.
+  it("withdrawn: no longer allowed, or its wildcard seat gone; let go once idle", () => {
+    const now = 10 * WILDCARD_IDLE_MS;
+    const m = make({
+      config: configWith(DEV),
+      names: [named("dev001", now), named("dev002", now), named("dev003", now)],
+      refused: ["dev001", "dev002"],
+      running: ["dev002"],
+    });
+    assert.equal(m.w.withdrawn("default", "dev001"), true);
+    assert.equal(m.w.withdrawn("default", "dev003"), false);
+    assert.deepEqual(m.w.sweep(), ["dev001"], "dev002 still runs");
+    const orphan = make({
+      config: configWith(),
+      names: [named("dev004", now)],
+      running: ["dev004"],
+    });
+    assert.equal(orphan.w.withdrawn("default", "dev004"), true);
+    assert.deepEqual(orphan.w.sweep(), [], "still running: kept until it stops");
+  });
+
+  // Fails if the star hub is taken under a wildcard seat, by the claim or by the rules' test
+  // (each on its own), or a name the rules allow is refused.
+  it("never the star hub: the claim, and the rules' test", () => {
+    let hub = true;
+    const w = new LocalWildcards({
+      config: () => configWith(DEV),
+      names: {
+        all: () => [],
+        under: () => [],
+        has: () => false,
+        add: () => true,
+        touch: () => {},
+        remove: () => false,
+      },
+      isRegistered: () => false,
+      nameAllowed: () => true,
+      isHub: () => hub,
+      running: () => false,
+      queued: () => false,
+      log: () => {},
+      changed: () => {},
+    });
+    assert.equal(w.claim("default", "devhub"), "not_allowed");
+    hub = false;
+    assert.equal(w.claim("default", "devhub"), "claimed");
+    const rules = {
+      ...validateRules('{"version": 1, "star": {"hub": "devhub"}}', "default", "r").rules,
+    } as never;
+    assert.equal(rulesAllowName(rules, "devhub"), false);
+    assert.equal(rulesAllowName(rules, "dev001"), true);
+    assert.equal(rulesAllowName(null, "dev001"), false);
   });
 
   // Fails if the seats the names are do not carry the declaration's start with {seat} made the

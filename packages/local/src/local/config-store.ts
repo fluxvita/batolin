@@ -103,6 +103,8 @@ export class ConfigStore implements ConfigPeer {
   private declaredRevision = 0;
   private declaredSignature = "";
   private readonly derived: ((config: Config) => DeclaredSeat[]) | null;
+  /** Set while the derived seats are being made (withDerived). */
+  private deriving = false;
   /** Bumped by derivedChanged(): the derived seats are asked again. */
   private derivedVersion = 0;
   /** The view with the derived seats, for the entry and derived version it was made of. */
@@ -156,7 +158,8 @@ export class ConfigStore implements ConfigPeer {
     const of = (config: Config, mtime: bigint | null): Peek => ({
       key: fp.key,
       seats: new Set(config.seats.map((s) => seatKey(s.line, s.name))),
-      lines: [...new Set(config.seats.map((s) => s.line))].sort(),
+      // The lines of its wildcard seats too: their rules' star hub is checked against them.
+      lines: [...new Set([...config.seats, ...config.wildcards].map((s) => s.line))].sort(),
       mtime,
     });
     if (fp.key !== "missing") {
@@ -236,11 +239,21 @@ export class ConfigStore implements ConfigPeer {
   private withDerived(entry: Entry): ConfigView {
     const had = this.shown;
     if (had !== null && had.entry === entry && had.version === this.derivedVersion) return had.view;
+    // Asked again while the derived seats are being made (the rules they are judged by read the
+    // declared seats): the view as the file has it, not cached.
+    if (this.deriving) return entry;
     let view: ConfigView = entry;
     if (this.derived !== null && entry.config !== null) {
       const config = entry.config;
       const plain = new Set(config.seats.map((s) => seatKey(s.line, s.name)));
-      const extra = this.derived(config).filter((s) => !plain.has(seatKey(s.line, s.name)));
+      let made: DeclaredSeat[];
+      this.deriving = true;
+      try {
+        made = this.derived(config);
+      } finally {
+        this.deriving = false;
+      }
+      const extra = made.filter((s) => !plain.has(seatKey(s.line, s.name)));
       if (extra.length > 0)
         view = { ...entry, config: { ...config, seats: [...config.seats, ...extra] } };
     }
@@ -320,6 +333,19 @@ export class ConfigStore implements ConfigPeer {
           path: `/seats/${i}/name`,
           message: `${seat.name} is a source in the rules of line ${seat.line}; a seat cannot share its name`,
         });
+      }
+      // A wildcard seat whose prefix matches the line's star hub (4.8): never adopted, whichever
+      // file changed later (the hub's name would be the wildcard seat's to start).
+      for (const w of v.config.wildcards) {
+        const hub = this.rules.peekSources(w.line).hub ?? null;
+        if (hub !== null && hub.length > w.prefix.length && hub.startsWith(w.prefix)) {
+          conflicts.push({
+            file: FILE,
+            severity: "error",
+            path: `/seats/${w.index}/name/prefix`,
+            message: `matches ${hub}, the star hub of line ${w.line}: a wildcard seat cannot take it`,
+          });
+        }
       }
       if (conflicts.length > 0) return broken([...v.problems, ...conflicts], true);
     }

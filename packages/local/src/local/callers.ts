@@ -1125,6 +1125,24 @@ export class Callers {
     }
   }
 
+  /**
+   * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
+   * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
+   * and every connection identified as it is retired. Called with no instance and nothing queued.
+   */
+  retireName(line: string, name: string): void {
+    const identities = this.o.identities;
+    if (identities === null || identities.seat(line, name) === null) return;
+    const revoked = identities.revokeSeatCredentials(line, name);
+    const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
+    transaction(() => {
+      identities.removeSeat(line, name);
+      this.o.seatUnregistered?.(line, name);
+    });
+    this.retireCredentials(revoked);
+    this.retireSeat(line, name, "");
+  }
+
   /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */
   instanceReplaced(line: string, seat: string, current: string): void {
     this.retireSeat(line, seat, current);
