@@ -6,6 +6,8 @@
 // carries the state then. The cloud keeps states in memory only (5.10), so this is all it has.
 
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { instanceHolder, isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
@@ -264,15 +266,49 @@ export function heldElsewhere(
 }
 
 /**
+ * Why the state of a name on another device is not known (4.14 status.get): this device is not
+ * connected to the cloud or it did not answer in time; the seat has not been reported yet; its
+ * holding device is gone (5.5); a source (status.report is a seat's). Null when it is known.
+ */
+export type RemoteReason = "offline" | "not_reported" | "holder_offline" | "source";
+
+/**
  * A seat on another device as the local protocol gives it (4.14, !227): the shape of a seat's
  * state object, with only line, seat, state, since, instance, waiting_for and capabilities
- * filled in; the rest null, arrays empty. `since` is null while the cloud has had no report.
+ * filled in, and device_name (the holding device's, for the user's own devices only) and
+ * remote_reason; the rest null, arrays empty. `since` is null while the cloud has had no report.
  */
 export type RemoteSeatStatus = Omit<SeatStatus, "since" | "undelivered" | "unconfirmed"> & {
   since: string | null;
   undelivered: null;
   unconfirmed: null;
+  device_name: string | null;
+  remote_reason: RemoteReason | null;
 };
+
+/** A source on another device as status.get gives it (4.14): its name, unknown, and why. */
+export interface RemoteSourceStatus {
+  line: string;
+  seat: string;
+  state: "unknown";
+  since: null;
+  usage: null;
+  remote_reason: RemoteReason;
+}
+
+/** How long status.get waits for the cloud's status.list before listing from the cache. */
+export const STATUS_LIST_TIMEOUT_MS = 5_000;
+/** How long a status.list's answer is used again for the same line (sessions poll status). */
+export const STATUS_LIST_REUSE_MS = 1_000;
+/** The most names a status.list may give, as a multiple of the cache's (and at least 64). */
+const LIST_NAMES_FACTOR = 4;
+const LIST_NAMES_MIN = 64;
+/**
+ * The longest since (RFC 3339 to the nanosecond, with an offset) and instance (two safe
+ * integers) taken.
+ */
+const TIME_CHARS = 40;
+const INSTANCE_CHARS = 33;
 
 /** The state object of a seat on another device from the cloud's answer, or why it is not one. */
 export function remoteObject(
@@ -281,9 +317,25 @@ export function remoteObject(
   r: Record<string, unknown>,
 ): RemoteSeatStatus | string {
   const { state, since, instance, waiting_for: waitingFor, capabilities } = r;
+  const deviceName = r["device_name"];
   if (typeof state !== "string" || !SEAT_STATES.has(state)) return "state is not a seat's state";
-  if (since !== null && typeof since !== "string") return "since must be a string or null";
-  if (instance !== null && typeof instance !== "string") return "instance must be a string or null";
+  if (deviceName !== undefined && typeof deviceName !== "string") {
+    return "device_name must be a string";
+  }
+  if (
+    since !== null &&
+    (typeof since !== "string" || since.length > TIME_CHARS || !isRfc3339(since))
+  ) {
+    return "since must be an RFC 3339 time or null";
+  }
+  if (
+    instance !== null &&
+    (typeof instance !== "string" ||
+      instance.length > INSTANCE_CHARS ||
+      instanceHolder(instance) === null)
+  ) {
+    return "instance must be an instance (<holder>.<sequence>) or null";
+  }
   if (waitingFor !== null && typeof waitingFor !== "string") {
     return "waiting_for must be a string or null";
   }
@@ -313,8 +365,51 @@ export function remoteObject(
     name_mismatch: null,
     launcher: null,
     open: null,
+    device_name: typeof deviceName === "string" ? deviceName : null,
+    // The cloud's unknown (4.14 status.get): its holder gone (lost, the cloud's own mark), or
+    // never reported (no since). One its device reported is that device's state: known.
+    remote_reason:
+      state !== "unknown"
+        ? null
+        : r["lost"] === true
+          ? "holder_offline"
+          : since === null
+            ? "not_reported"
+            : null,
   };
 }
+
+/** A seat on another device whose state cannot be had now (offline): unknown, all null. */
+function offlineSeat(line: string, seat: string): RemoteSeatStatus {
+  return {
+    line,
+    seat,
+    state: "unknown",
+    since: null,
+    instance: null,
+    host: null,
+    session_id: null,
+    last_active: null,
+    capabilities: null,
+    undelivered: null,
+    unconfirmed: null,
+    usage: [],
+    waiting_for: null,
+    same_name: [],
+    name_mismatch: null,
+    launcher: null,
+    open: null,
+    device_name: null,
+    remote_reason: "offline",
+  };
+}
+
+function remoteSource(line: string, seat: string, reason: RemoteReason): RemoteSourceStatus {
+  return { line, seat, state: "unknown", since: null, usage: null, remote_reason: reason };
+}
+
+const byName = (a: { seat: string }, b: { seat: string }) =>
+  a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0;
 
 /** The control channel, as far as seats on other devices need it (CloudLink.request). */
 export interface RemoteChannel {
@@ -327,11 +422,25 @@ export interface RemoteSeatsOptions {
   lines: OwnedLines;
   deviceId(): string | null;
   channel: RemoteChannel;
+  /** Tests only: in place of STATUS_LIST_TIMEOUT_MS. */
+  listTimeoutMs?: number;
+  /** Tests only: in place of setTimeout, for the list's wait. */
+  setTimer?: (fn: () => void, ms: number) => () => void;
+  /** Tests only: in place of Date.now, for reusing a list's answer. */
+  now?: () => number;
 }
 
 /** Seats on other devices, for the local callers (status.get, seat.wait, status.follow). */
 export class RemoteSeats {
   private readonly o: RemoteSeatsOptions;
+  /**
+   * Each line's status.list asked now, or answered within STATUS_LIST_REUSE_MS: one at a time
+   * per line, its answer used again meanwhile (null: listed from the cache).
+   */
+  private readonly lists = new Map<
+    string,
+    { answer: Promise<Record<string, unknown>[] | null>; at: number | null }
+  >();
 
   constructor(o: RemoteSeatsOptions) {
     this.o = o;
@@ -345,6 +454,100 @@ export class RemoteSeats {
   /** Whether `seat` on `line` is held by another device (the cache). */
   isRemote(line: string, seat: string): boolean {
     return heldElsewhere(this.o.lines, this.o.deviceId(), line, seat);
+  }
+
+  /**
+   * Every name of other devices on `line` (4.14 status.get without a seat): the cloud's
+   * status.list in one round trip (5.10), each with its remote_reason. The cloud not reached,
+   * not answering within STATUS_LIST_TIMEOUT_MS, or answering with an error or something that is
+   * not a list: the names of the cache, unknown, `offline`. None when the line is not one taken
+   * part in. Sorted by name.
+   */
+  async list(line: string): Promise<(RemoteSeatStatus | RemoteSourceStatus)[]> {
+    const me = this.o.deviceId();
+    const cached = this.o.lines.get(line);
+    if (me === null || cached === null || !this.o.lines.joined().includes(line)) return [];
+    const offline = () =>
+      cached.names
+        .filter((n) => n.device !== me)
+        .map((n) =>
+          n.kind === "seat" ? offlineSeat(line, n.name) : remoteSource(line, n.name, "offline"),
+        )
+        .sort(byName);
+    const listed = await this.shared(line);
+    if (listed === null) return offline();
+    // More names than the line could have: not taken (a bound on what a hub may make us hold).
+    if (listed.length > Math.max(LIST_NAMES_MIN, cached.names.length * LIST_NAMES_FACTOR)) {
+      return offline();
+    }
+    const out: (RemoteSeatStatus | RemoteSourceStatus)[] = [];
+    const seen = new Set<string>();
+    for (const r of listed) {
+      const seat = r["seat"];
+      if (r["line"] !== line || !isName(seat)) return offline();
+      // A name given twice: the first one.
+      if (seen.has(seat)) continue;
+      seen.add(seat);
+      // A source's has its name and state only; a seat's has its instance (null or not).
+      if (!("instance" in r)) {
+        out.push(remoteSource(line, seat, "source"));
+        continue;
+      }
+      const object = remoteObject(line, seat, r);
+      if (typeof object === "string") return offline();
+      out.push(object);
+    }
+    return out.sort(byName);
+  }
+
+  /**
+   * `line`'s status.list as shared: the one asked now, or one answered less than
+   * STATUS_LIST_REUSE_MS ago; else a new one.
+   */
+  private shared(line: string): Promise<Record<string, unknown>[] | null> {
+    const now = this.o.now ?? Date.now;
+    const had = this.lists.get(line);
+    if (had !== undefined && (had.at === null || now() - had.at < STATUS_LIST_REUSE_MS)) {
+      return had.answer;
+    }
+    const entry = { answer: this.listed(line), at: null as number | null };
+    this.lists.set(line, entry);
+    void entry.answer.then(() => {
+      entry.at = now();
+    });
+    return entry.answer;
+  }
+
+  /** The cloud's status.list of `line`, or null when there is none in time (list). */
+  private async listed(line: string): Promise<Record<string, unknown>[] | null> {
+    const ms = this.o.listTimeoutMs ?? STATUS_LIST_TIMEOUT_MS;
+    const timer =
+      this.o.setTimer ??
+      ((fn, after) => {
+        const h = setTimeout(fn, after);
+        h.unref();
+        return () => clearTimeout(h);
+      });
+    let cancel = () => {};
+    const late = new Promise<null>((resolve) => {
+      cancel = timer(() => resolve(null), ms);
+    });
+    const asked = this.o.channel.request("status.list", { line }).then(
+      (reply) => {
+        const result = reply["result"];
+        if (reply["ok"] !== true || !Array.isArray(result)) return null;
+        return result.every((x) => typeof x === "object" && x !== null && !Array.isArray(x))
+          ? (result as Record<string, unknown>[])
+          : null;
+      },
+      // Offline, or anything else the channel throws: listed from the cache.
+      () => null,
+    );
+    try {
+      return await Promise.race([asked, late]);
+    } finally {
+      cancel();
+    }
   }
 
   /**

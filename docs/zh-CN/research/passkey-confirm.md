@@ -154,4 +154,37 @@
    - 存进 iCloud 钥匙串的会不会同步到另一台 Mac；
    - 不同端口上能不能用同一把。
 
-   这些要人按 Touch ID，要用户在真机上配合。
+   这些要人按 Touch ID，要用户在真机上配合，步骤见下面「实测步骤」。
+
+## 实测步骤
+
+用 [`passkey-probe.html`](passkey-probe.html)：一个独立的页面，依赖方标识是 `localhost`，登记、签名之后把结果显示在页面上，什么都不发出去。在一台 Mac 上，人按 Touch ID 配合。
+
+1. 在放这个文件的目录里起两个本机的静态服务，端口不同：
+
+   ```sh
+   cd docs/zh-CN/research
+   python3 -m http.server 8000 --bind 127.0.0.1
+   python3 -m http.server 8001 --bind 127.0.0.1   # 另一个终端
+   ```
+
+2. 对 Chrome、Safari、Firefox 各做一遍，每一步把页面下方的结果整段复制下来：
+   1. 打开 `http://localhost:8000/passkey-probe.html`，点「1. Register」，按系统的提示用 Touch ID（如果问存在哪里，选 iCloud 钥匙串，记下选了什么）。
+   2. 点「2. Sign with it」，再按一次 Touch ID。
+   3. 点「3. Sign without naming it」，看系统列不列出刚才那把。
+   4. 打开 `http://localhost:8001/passkey-probe.html`，把 8000 上的凭据标识粘进输入框，点「2. Sign with it」：看换了端口能不能用同一把。
+   5. 打开 `http://127.0.0.1:8000/passkey-probe.html`，点「1. Register」：预期报 `SecurityError`。
+3. 有第二台用同一个 Apple 账号的 Mac 时：在那台上用同一个浏览器打开 `http://localhost:8000/passkey-probe.html`（同样起服务），点「3. Sign without naming it」：看 iCloud 钥匙串里的那把同步过去没有。
+4. 记下 macOS 和各浏览器的版本。
+
+要回答的问题，和结果里看的字段：
+
+| 问题 | 看什么 |
+|---|---|
+| `http://localhost` 上能不能登记、能不能用 | 每一步的 `ok`、`error` |
+| 用的是不是 Touch ID、存在哪里 | `attachment`（`platform` 是本机的）、`transports`、`aaguid`（iCloud 钥匙串全为 0，Chrome 配置文件是 `adce0002-…`） |
+| 会不会同步 | `BE`、`BS`，以及第 3 步 |
+| 用户验证有没有 | `UV` |
+| 来源和依赖方标识 | `clientData.origin` 带不带端口，`rpIdHashMatches` |
+| 签名计数 | `signCount`，是不是一直为 0 |
+| Safari 的缺陷（https://bugs.webkit.org/show_bug.cgi?id=273712 ）碰不碰得到 | Safari 上点了按钮之后有没有弹框、有没有结果 |
