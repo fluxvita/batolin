@@ -67,6 +67,7 @@ import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { noticesText } from "./notices.ts";
 import { visible } from "./picker.ts";
+import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 
 export { sessionHint };
@@ -356,6 +357,14 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson("unreachable", e.message);
     else err(`batolin: unreachable: ${e.message}`);
     return EXIT.unreachable;
+  }
+  if (e instanceof LeftPending) {
+    // Not an error (4.13): the person left the proposal pending; the command said how to
+    // confirm it.
+    if (json) {
+      io.stdout.write(`${JSON.stringify({ state: "pending", proposal_id: e.proposalId })}\n`);
+    } else if (e.next !== null) err(e.next);
+    return EXIT.ok;
   }
   if (e instanceof AbortedError) {
     err("batolin: interrupted");

@@ -19,6 +19,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { askInTerminal, confirmHere, inTerminal } from "../confirming.ts";
 import {
   confirmWhere,
+  LeftPending,
   type Submitted,
   showable,
   type WaitDeps,
@@ -125,8 +126,9 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
             return "forced";
           }
-          // On a LAN hub, confirmed right here when this account confirms it (4.13).
-          await confirmHere(ctx, {
+          // On a LAN hub, confirmed right here when this account confirms it (4.13); left
+          // pending by the person: not waited for.
+          const done = await confirmHere(ctx, {
             command: "batolin device reset-key",
             submitted,
             kind: "device.revoke",
@@ -134,6 +136,12 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
               typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
             ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
           });
+          if (done === "leave") {
+            throw new LeftPending(
+              submitted.proposal_id,
+              "the old key stays in use: once it is confirmed, run this again",
+            );
+          }
           // A confirmed revocation ends this device's connection (`revoked`, 5.10), after which
           // cloud.proposal can only answer offline: local.status saying this device is revoked
           // is the confirmation then.

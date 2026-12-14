@@ -214,6 +214,7 @@ export async function confirmHere(
   const listed = (await d.control("proposal.list")) as unknown as {
     proposal_id?: unknown;
     may_confirm?: unknown;
+    expires_at?: unknown;
   }[];
   if (
     !Array.isArray(listed) ||
@@ -237,7 +238,15 @@ export async function confirmHere(
     }
   }
   if (choice === "leave") {
-    ctx.stderr.write(`Left pending: confirm it later with: ${hint}\n`);
+    const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
+    const until =
+      typeof expires === "number" && Number.isFinite(expires)
+        ? `it expires at ${new Date(expires).toTimeString().slice(0, 5)}; `
+        : "";
+    ctx.stderr.write(
+      `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
+        "confirmed)\n",
+    );
     return "leave";
   }
   let decided: Record<string, unknown> | null;
