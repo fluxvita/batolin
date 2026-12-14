@@ -296,7 +296,8 @@ export function showSeat(o: StateObject): string {
   }
   const caps = o["capabilities"] as { push: string[]; take: string[]; confirms: boolean } | null;
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
-  const sameName = (o["same_name"] as { session_id: string; pid: number; name: string }[]) ?? [];
+  const sameName =
+    (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
     `seat: ${shown(o.seat)}`,
     `line: ${o.line}`,
@@ -317,7 +318,7 @@ export function showSeat(o: StateObject): string {
     `unconfirmed: ${String(o["unconfirmed"] ?? 0)}`,
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
-    `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}, pid ${s.pid})`))}`,
+    `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,

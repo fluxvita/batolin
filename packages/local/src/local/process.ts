@@ -36,6 +36,7 @@ import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
+import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { accountHandlers } from "./accounts.ts";
@@ -199,6 +200,9 @@ export class LocalProcess {
     });
     this.declarations =
       extra.declarations ?? new AdapterDeclarations(store?.adapterDeclarations() ?? []);
+    // 4.14 `instances`: a per_batch host's instances are its conversations, known by session id.
+    const declarations = this.declarations;
+    store?.identities.usePerBatch((host) => perBatch(declarations.get(host)));
     this.states =
       extra.states ??
       (store === null ? null : new States({ store, declarations: this.declarations }));

@@ -55,6 +55,24 @@ export interface AdapterDeclaration {
    * literally, never through a shell; null when the host has no such way (4.14).
    */
   open_command: string[] | null;
+  /**
+   * How the host keeps accounts (4.14 `accounts`): one per configuration directory, chosen by
+   * `account_env` (`config_dir`, the default), or one login with no such choice (`single`).
+   * Absent means `config_dir`; kept absent when the declaration leaves it out.
+   */
+  accounts?: "config_dir" | "single";
+  /**
+   * What an instance is to the host (4.14 `instances`): a session process that keeps running
+   * (`resident`, the default), or a conversation run one batch per process (`per_batch`): it has
+   * no process between batches, so it is known by its session id alone (4.7, 4.8). Absent means
+   * `resident`; kept absent when the declaration leaves it out.
+   */
+  instances?: "resident" | "per_batch";
+}
+
+/** Whether instances of the host this declaration is for are known by their session id alone. */
+export function perBatch(declaration: AdapterDeclaration | undefined): boolean {
+  return declaration?.instances === "per_batch";
 }
 
 export interface Hello {
@@ -172,6 +190,19 @@ function openCommand(value: unknown, present: boolean): string[] | null {
   return [...value];
 }
 
+/** An optional declaration field with a fixed set of values; undefined when absent. */
+function oneOf<T extends string>(
+  value: unknown,
+  field: string,
+  values: readonly T[],
+): T | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !(values as readonly string[]).includes(value)) {
+    throw bad(`adapter.${field} must be one of ${values.join(", ")}, not ${echo(value)}`);
+  }
+  return value as T;
+}
+
 /**
  * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
  * names the first one missing or malformed); `host` non-empty; `host_process` with `exe`,
@@ -180,7 +211,8 @@ function openCommand(value: unknown, present: boolean): string[] | null {
  * `permission_modes` and `session_env` within `session_only_env`; variable names in
  * `account_env` and `session_env`, and in `session_only_env` none a base or batolin variable;
  * `open_command` null or a template with one placeholder (`{session_id}` or `{host_id}`)
- * exactly once. Also reads a declaration back from the store.
+ * exactly once; `accounts` and `instances` optional, each one of its values (absent: the
+ * first, and left absent). Also reads a declaration back from the store.
  */
 export function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");
@@ -227,6 +259,12 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const accounts = oneOf(value["accounts"], "accounts", ["config_dir", "single"] as const);
+  const instances = oneOf(value["instances"], "instances", ["resident", "per_batch"] as const);
+  // One login (4.14): no variable chooses an account, so every instance's host_env is {}.
+  if (accounts === "single" && lists.account_env.length > 0) {
+    throw bad(`adapter.account_env must be empty when adapter.accounts is single`);
+  }
   return {
     host,
     host_process: hostProcess,
@@ -236,6 +274,8 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ),
     ...lists,
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
+    ...(accounts === undefined ? {} : { accounts }),
+    ...(instances === undefined ? {} : { instances }),
   };
 }
 

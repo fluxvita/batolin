@@ -925,7 +925,8 @@ export class Callers {
       throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
     }
     let session: RecordedSession;
-    let target: number;
+    /** The session's process, when it has one now (a per_batch host's may not, 4.14). */
+    let target: number | null;
     let caps = DEFAULT_SEAT_CAPABILITIES;
     let table: ProcessTable | null;
     let assigned = false;
@@ -1041,10 +1042,11 @@ export class Callers {
     for (const [conn, identity] of this.identities) {
       if (identity.caller.kind === "adapter") continue;
       const inside =
-        identity.chain?.includes(target) === true ||
-        (table !== null &&
-          identity.pid !== undefined &&
-          ancestors(table, identity.pid).includes(target));
+        target !== null &&
+        (identity.chain?.includes(target) === true ||
+          (table !== null &&
+            identity.pid !== undefined &&
+            ancestors(table, identity.pid).includes(target)));
       if (inside) this.o.retire(conn);
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });

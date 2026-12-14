@@ -100,7 +100,8 @@ export interface LaunchRecord {
 export interface StartedReport {
   host: string;
   sessionId: string;
-  pid: number;
+  /** Null for a per_batch host's conversation with no process now (4.14). */
+  pid: number | null;
   /** The process's start time from the process table, recorded against pid reuse. */
   start?: string | null;
   capabilities?: Capabilities;
@@ -124,6 +125,29 @@ export class Identities {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private rev = 0;
+  /** Whether a host kind's instances are conversations run one batch per process (4.14). */
+  private perBatch: (host: string) => boolean = () => false;
+
+  /**
+   * Tells the store which host kinds declared `instances: per_batch` (4.14). Their instances are
+   * the host's conversations, not its processes: no host pid or start time is ever recorded for
+   * them, so a batch's process ending, or the next batch running under another pid, never tells
+   * the instance apart (4.7). They are known by their session id alone.
+   */
+  usePerBatch(perBatch: (host: string) => boolean): void {
+    this.perBatch = perBatch;
+  }
+
+  /** The host process to record for a session of `host`: none for a per_batch host. */
+  private hostProcess(
+    host: string | null,
+    hostPid: number | null,
+    hostStart: string | null,
+  ): { hostPid: number | null; hostStart: string | null } {
+    return host !== null && this.perBatch(host)
+      ? { hostPid: null, hostStart: null }
+      : { hostPid, hostStart };
+  }
   /** Settlement of launches pending in this process: held hellos wait on these. */
   private readonly waiters = new Map<
     string,
@@ -412,7 +436,7 @@ export class Identities {
     to: {
       host: string;
       sessionId: string;
-      hostPid: number;
+      hostPid: number | null;
       /** Its process's start time, when the process table has it. */
       hostStart: string | null;
       defaults: Pick<Capabilities, "push" | "confirms">;
@@ -420,6 +444,7 @@ export class Identities {
   ): InstanceRecord | null {
     const current = this.instance(seq);
     if (current === null || current.ended !== null) return null;
+    const recordedProcess = this.hostProcess(to.host, to.hostPid, to.hostStart);
     const caps: Capabilities = {
       push: current.skipsConfirmation !== null ? [] : to.defaults.push,
       take: current.capabilities.take,
@@ -433,8 +458,8 @@ export class Identities {
       .get(
         to.host,
         to.sessionId,
-        to.hostPid,
-        to.hostStart,
+        recordedProcess.hostPid,
+        recordedProcess.hostStart,
         JSON.stringify(caps),
         JSON.stringify(to.defaults),
         seq,
@@ -522,6 +547,7 @@ export class Identities {
     // 4.14 as of !234: on a line on the cloud, no instance before the name is registered there.
     const holder = this.holderOf(line, name);
     if (holder === null) throw new NoHolder(line, name);
+    const recordedProcess = this.hostProcess(session.host, session.hostPid, session.hostStart);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db
@@ -547,8 +573,8 @@ export class Identities {
             name,
             session.host,
             session.sessionId,
-            session.hostPid,
-            session.hostStart,
+            recordedProcess.hostPid,
+            recordedProcess.hostStart,
             JSON.stringify(capabilities),
             JSON.stringify({ push: capabilities.push, confirms: capabilities.confirms }),
             ts,

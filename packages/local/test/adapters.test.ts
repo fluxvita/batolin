@@ -2497,3 +2497,217 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(await mismatch(s, "dev"), "default:qa");
   });
 });
+
+describe("instances: per_batch (4.7, 4.14)", () => {
+  /** A host whose instances are conversations run one batch per process (Antigravity's shape). */
+  const PER_BATCH = testDeclaration("antigravity", {
+    accounts: "single",
+    instances: "per_batch",
+    default_capabilities: { push: ["turn"], take: ["passive"], confirms: false },
+  });
+
+  /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
+  async function claimedFe(t: TestContext, pid: number | null = null) {
+    const s = await serve(t);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const claimed = ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid,
+        host_env: {},
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const list = (sessions: { session_id: string; pid: number | null }[]) =>
+      a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: sessions.map((x) => ({
+          ...x,
+          name: "default:fe",
+          status: "CASCADE_RUN_STATUS_IDLE",
+          state: null,
+          host_env: {},
+        })),
+      });
+    const fe = () => s.store.identities.seat("default", "fe")?.instance;
+    return { ...s, a, instance: claimed["instance"], list, fe };
+  }
+
+  // Fails if Claude Code's instances stop being told apart by pid: the same session id under
+  // another pid (resumed by someone else) in two full lists in a row must end the old instance,
+  // as before per_batch existed.
+  it("resident, unchanged: the same session under another pid ends the instance", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.hostPid, 4242);
+    const relisted = () =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          {
+            session_id: "s1",
+            pid: 9191,
+            name: "default:dev",
+            status: "idle",
+            state: null,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+        ],
+      });
+    ok(await relisted());
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "one list");
+    ok(await relisted());
+    assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null);
+  });
+
+  // Fails if a resident host may leave out a session's process: null stays refused for it in
+  // adapter.sessions, adapter.claim and adapter.started.
+  it("resident: a null pid is refused", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const sessions = await a.conn.request("adapter.sessions", {
+      listed: LISTED,
+      sessions: [{ session_id: "s1", pid: null, name: "default:dev", status: "idle", state: null }],
+    });
+    assert.equal(code(sessions), "bad_request");
+    assert.match(
+      String((sessions["error"] as Record<string, unknown>)["message"]),
+      /sessions\[0\]\.pid must be a positive integer$/,
+    );
+    const claim = await a.conn.request("adapter.claim", {
+      line: "default",
+      seat: "pal",
+      session_id: "s9",
+      pid: null,
+      host_env: { [ACCOUNT]: "" },
+      capabilities: { push: ["now"], confirms: false },
+    });
+    assert.equal(code(claim), "bad_request");
+    const started = await a.conn.request("adapter.started", {
+      launch: launch["launch"],
+      session_id: "s1",
+      pid: null,
+      capabilities: { push: ["now"], confirms: false },
+    });
+    assert.equal(code(started), "bad_request");
+    assert.equal(s.store.identities.seat("default", "pal")?.instance ?? null, null);
+  });
+
+  // Fails if a conversation's instance ends, or gets another, when a batch's process comes and
+  // goes: claimed while a batch ran, then listed with no pid, with another batch's pid, with
+  // none again, it stays the one instance, with no process on record.
+  it("a batch's process coming and going does not end the instance", async (t) => {
+    const s = await claimedFe(t, 5000);
+    assert.equal(s.fe()?.hostPid, null);
+    for (const pid of [null, null, 5001, 5001, 5002, null, null]) {
+      ok(await s.list([{ session_id: "c1", pid }]));
+      assert.equal(s.fe()?.ended, null, `listed with pid ${pid}`);
+      assert.equal(s.fe()?.instance, s.instance);
+      assert.equal(s.fe()?.hostPid, null);
+    }
+    // The conversation listed under a batch's pid still names its seat to a caller in it.
+    ok(await s.list([{ session_id: "c1", pid: 5003 }]));
+    const adapters = s.local.adapters;
+    assert.ok(adapters);
+    assert.deepEqual(adapters.byPid(5003)?.claimed, {
+      line: "default",
+      seat: "fe",
+      instance: s.instance,
+    });
+    ok(await s.list([{ session_id: "c1", pid: null }]));
+    assert.equal(adapters.byPid(5003), null, "no process now: nothing to find by pid");
+    assert.equal(adapters.bySessionId("antigravity", "c1")?.claimed?.seat, "fe");
+  });
+
+  // Fails if a conversation gone from the host's index no longer ends its instance: missing
+  // from two full lists in a row, as for any host.
+  it("gone from two lists in a row: exited", async (t) => {
+    const s = await claimedFe(t);
+    ok(await s.list([]));
+    assert.equal(s.fe()?.ended, null, "one list");
+    ok(await s.list([]));
+    assert.notEqual(s.fe()?.ended, null);
+  });
+
+  // Fails if an instance of a per_batch host records a process however it is made (a seat
+  // registered from inside a batch would then end when that batch's process exits, 4.7), or if
+  // an instance of a resident host stops recording one.
+  it("no host process is recorded for a per_batch host's instance", async (t) => {
+    const s = await claimedFe(t);
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    const made = s.store.identities.newInstance("default", "be", "session", caps, {
+      host: "antigravity",
+      sessionId: "c2",
+      hostPid: 5010,
+      hostStart: "Mon Dec 14 22:00:00 2026",
+    });
+    assert.equal(made.hostPid, null);
+    assert.equal(made.hostStart, null);
+    assert.equal(made.sessionId, "c2");
+    const resident = s.store.identities.newInstance("default", "qa", "session", caps, {
+      host: "claude-code",
+      sessionId: "s3",
+      hostPid: 5011,
+      hostStart: "Mon Dec 14 22:00:00 2026",
+    });
+    assert.equal(resident.hostPid, 5011);
+    assert.equal(resident.hostStart, "Mon Dec 14 22:00:00 2026");
+    const handed = s.store.identities.handToAdapter(made.seq, {
+      host: "antigravity",
+      sessionId: "c2",
+      hostPid: 5012,
+      hostStart: "Mon Dec 14 22:01:00 2026",
+      defaults: { push: [], confirms: false },
+    });
+    assert.equal(handed?.hostPid, null);
+    assert.equal(handed?.hostStart, null);
+  });
+
+  // Fails if a per_batch host's launch cannot report its conversation before a process is known
+  // (pid null), or a reported pid is recorded against the instance.
+  it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      seats: [
+        {
+          line: "default",
+          name: "fe",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv" },
+        },
+      ],
+    });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const started = ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: 6001,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const fe = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(fe?.instance, started["instance"]);
+    assert.equal(fe?.sessionId, "c7");
+    assert.equal(fe?.hostPid, null);
+    assert.equal(fe?.hostStart, null);
+  });
+});
