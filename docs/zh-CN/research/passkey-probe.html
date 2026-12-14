@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>batolin passkey probe</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 760px; }
+  button { font: inherit; padding: 6px 12px; margin: 4px 8px 4px 0; }
+  input { font: inherit; width: 100%; box-sizing: border-box; padding: 4px; }
+  pre { background: #f3f3f3; padding: 12px; white-space: pre-wrap; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>batolin passkey probe</h1>
+<p>Tests WebAuthn with the RP ID <code>localhost</code> on this page's origin. Nothing leaves this page; results are shown below for you to copy.</p>
+<p>Origin: <code id="origin"></code></p>
+<button type="button" id="register">1. Register a passkey</button>
+<button type="button" id="sign">2. Sign with it</button>
+<button type="button" id="discover">3. Sign without naming it</button>
+<p>Credential id (filled after registering; paste one from another port to test port independence):</p>
+<input id="credid" spellcheck="false">
+<pre id="out">Results appear here.</pre>
+<script>
+const out = document.getElementById("out");
+const credInput = document.getElementById("credid");
+document.getElementById("origin").textContent = location.origin;
+try { credInput.value = localStorage.getItem("probe-cred") || ""; } catch (e) {}
+
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+function show(label, obj) {
+  out.textContent = JSON.stringify({ step: label, browser: navigator.userAgent, origin: location.origin, ...obj }, null, 2);
+}
+
+function parseAuthData(buf) {
+  const d = new Uint8Array(buf);
+  const flags = d[32];
+  const info = {
+    rpIdHash: b64u(d.slice(0, 32)),
+    UP: !!(flags & 0x01), UV: !!(flags & 0x04), BE: !!(flags & 0x08), BS: !!(flags & 0x10), AT: !!(flags & 0x40),
+    signCount: new DataView(d.buffer, d.byteOffset + 33, 4).getUint32(0),
+  };
+  if (info.AT) {
+    const hex = [...d.slice(37, 53)].map((x) => x.toString(16).padStart(2, "0")).join("");
+    info.aaguid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return info;
+}
+
+async function expectedRpIdHash() {
+  return b64u(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("localhost")));
+}
+
+document.getElementById("register").onclick = async () => {
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      rp: { id: "localhost", name: "batolin probe" },
+      user: { id: rand(16), name: "probe", displayName: "batolin probe" },
+      challenge: rand(32),
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+      attestation: "none",
+      timeout: 120000,
+    } });
+    const id = b64u(cred.rawId);
+    credInput.value = id;
+    try { localStorage.setItem("probe-cred", id); } catch (e) {}
+    const client = JSON.parse(new TextDecoder().decode(cred.response.clientDataJSON));
+    const auth = parseAuthData(cred.response.getAuthenticatorData());
+    show("register", { ok: true, credentialId: id, attachment: cred.authenticatorAttachment, transports: cred.response.getTransports?.(), clientData: client, authData: auth, rpIdHashMatches: auth.rpIdHash === await expectedRpIdHash(), publicKeyAlg: cred.response.getPublicKeyAlgorithm?.() });
+  } catch (e) { show("register", { ok: false, error: `${e.name}: ${e.message}` }); }
+};
+
+async function sign(label, named) {
+  try {
+    const challenge = rand(32);
+    const opts = { challenge, rpId: "localhost", userVerification: "required", timeout: 120000 };
+    if (named) opts.allowCredentials = [{ type: "public-key", id: fromB64u(credInput.value.trim()) }];
+    const a = await navigator.credentials.get({ publicKey: opts });
+    const client = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON));
+    const auth = parseAuthData(a.response.authenticatorData);
+    show(label, { ok: true, credentialId: b64u(a.rawId), attachment: a.authenticatorAttachment, clientData: client, challengeMatches: client.challenge === b64u(challenge), authData: auth, rpIdHashMatches: auth.rpIdHash === await expectedRpIdHash(), signatureBytes: a.response.signature.byteLength });
+  } catch (e) { show(label, { ok: false, error: `${e.name}: ${e.message}` }); }
+}
+document.getElementById("sign").onclick = () => sign("sign", true);
+document.getElementById("discover").onclick = () => sign("discover", false);
+</script>
+</body>
+</html>
