@@ -80,7 +80,7 @@ export const hookPrint: Command = {
 };
 
 /** A warning when the fixed entry the hooks run is not there yet, or null. */
-function entryNote(home: string): string | null {
+export function entryNote(home: string): string | null {
   return readHookEntry(home) === null
     ? `there is no hook entry ${hookEntryPath(home)} yet, so these hooks cannot run: run batolin start`
     : null;
@@ -242,7 +242,7 @@ function backUp(file: string, name: string): string {
  * Asks on the terminal, yes by default: true for an empty line, y or yes. Anything else, Ctrl-C,
  * or the end of input before a line ends is a no.
  */
-async function confirm(ctx: CommandContext, question: string): Promise<boolean> {
+export async function confirm(ctx: CommandContext, question: string): Promise<boolean> {
   ctx.stderr.write(`${question} [Y/n] `);
   const line = await new Promise<string | null>((done) => {
     let text = "";

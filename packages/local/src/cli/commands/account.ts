@@ -14,10 +14,14 @@ import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
+import { geminiConfigDir, pluginStep } from "./antigravity-setup.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
+
+/** The hosts with one login (4.14 `accounts: single`): add and rm turn them on and off. */
+const SINGLE_HOSTS: readonly string[] = ["antigravity"];
 
 /** The host the commands act on: --host, else claude-code. */
 function hostOf(values: Record<string, unknown>): { host: string; variable: string } {
@@ -25,6 +29,74 @@ function hostOf(values: Record<string, unknown>): { host: string; variable: stri
   const variable = DIR_VARIABLE[host];
   if (variable === undefined) throw new UsageError(`no account commands for host ${host}`);
   return { host, variable };
+}
+
+/** A host with one login named by --host, or null. */
+function singleHostOf(values: Record<string, unknown>): string | null {
+  const host = str(values["host"] as string | undefined);
+  return host !== undefined && SINGLE_HOSTS.includes(host) ? host : null;
+}
+
+/**
+ * `account add --host <host>` or `account rm --host <host>` for a host with one login (4.13):
+ * config.json's adapters.<host>.enabled set or taken out by the local process, then batolin's
+ * plugin put there or taken out. A session needs --yes, and every change is recorded first.
+ */
+async function singleHost(
+  ctx: CommandContext,
+  host: string,
+  mode: "add" | "rm",
+  values: Record<string, unknown>,
+): Promise<number> {
+  const yes = values["yes"] === true;
+  const client = await ctx.connect();
+  const session = await isSession(ctx, client);
+  if (session && !yes) throw new UsageError(`account ${mode} needs --yes when a session runs it`);
+  const recorder = new SetupRecorder(ctx, client, session, `account ${mode}`);
+  const config = join(resolveHome(ctx.env), "config.json");
+  const where = geminiConfigDir(ctx);
+  await recorder.before(
+    [config],
+    [{ host, config_dir: where, action: mode === "add" ? "add" : "remove" }],
+  );
+  let r: { changed: boolean; backup: string | null };
+  try {
+    r = (await client.request(
+      mode === "add" ? "account.add" : "account.remove",
+      { host },
+      {
+        signal: ctx.signal,
+      },
+    )) as typeof r;
+  } catch (e) {
+    await recorder.failed([config], "config.json was not changed");
+    throw e;
+  }
+  if (!ctx.json) {
+    const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
+    ctx.stdout.write(
+      mode === "add"
+        ? r.changed
+          ? `batolin looks for ${host} conversations now${backup}\n`
+          : `batolin looks for ${host} conversations already\n`
+        : r.changed
+          ? `batolin no longer looks for ${host} conversations; its seats' instances end${backup}\n`
+          : `batolin does not look for ${host} conversations\n`,
+    );
+  }
+  const plugin = await pluginStep(ctx, recorder, mode === "add" ? "install" : "remove", yes);
+  ctx.emit(
+    { host, changed: r.changed, backup: r.backup, plugin: plugin.out },
+    () => `${plugin.out.dir}: ${plugin.out.result}: ${plugin.out.message}`,
+  );
+  if (plugin.exit !== EXIT.ok) {
+    ctx.stderr.write(
+      mode === "add"
+        ? `batolin: ${host} is turned on, its plugin is not in place: fix that, then run batolin account add --host ${host} again\n`
+        : `batolin: ${host} is turned off, its plugin is still there: fix that, then run batolin account rm --host ${host} again\n`,
+    );
+  }
+  return plugin.exit;
 }
 
 /** A directory as written into scan (4.13): absolute from here, then its real path. */
@@ -165,9 +237,19 @@ export const accountLs: Command = {
 export const accountAdd: Command = {
   name: "account add",
   summary: "have batolin look for sessions in this account too, and install its hook",
-  usage: "batolin account add <config directory> [--host <host>] [--yes]",
+  usage:
+    "batolin account add <config directory> [--host <host>] [--yes] | --host antigravity [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
+    const single = singleHostOf(values);
+    if (single !== null) {
+      if (positionals.length > 0) {
+        throw new UsageError(
+          `${single} has one login: account add --host ${single} takes no directory`,
+        );
+      }
+      return singleHost(ctx, single, "add", values);
+    }
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);
@@ -227,9 +309,19 @@ export const accountAdd: Command = {
 export const accountRm: Command = {
   name: "account rm",
   summary: "stop batolin looking for sessions in this account, and take its hook out",
-  usage: "batolin account rm <config directory> [--host <host>] [--yes]",
+  usage:
+    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
+    const single = singleHostOf(values);
+    if (single !== null) {
+      if (positionals.length > 0) {
+        throw new UsageError(
+          `${single} has one login: account rm --host ${single} takes no directory`,
+        );
+      }
+      return singleHost(ctx, single, "rm", values);
+    }
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);

@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -354,5 +355,76 @@ describe("account.add and account.remove for a host with one login (4.13, 4.14)"
       );
     }
     assert.deepEqual(fileOf(s.sb.home), { version: 1 });
+  });
+});
+
+describe("batolin account --host antigravity (4.13)", () => {
+  async function cli(argv: string[], e: NodeJS.ProcessEnv) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const c = await main(argv, { env: e, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+    await new Promise((r) => setImmediate(r));
+    return { code: c, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  /** A home with Antigravity used once (~/.gemini/config there): the real one is never used. */
+  async function rig(t: TestContext, gemini = true) {
+    const s = await serve(t, { version: 1 });
+    const home = join(s.accounts, "home");
+    mkdirSync(gemini ? join(home, ".gemini", "config") : home, { recursive: true });
+    const plugin = join(realpathSync(home), ".gemini", "config", "plugins", "batolin");
+    return { ...s, plugin, e: { BATOLIN_HOME: s.sb.home, HOME: home, PATH: "/usr/bin:/bin" } };
+  }
+
+  // Fails if add does not turn the host on and put batolin's plugin in place, or rm does not
+  // turn it off and take the plugin out (leaving the host's plugins/ directory).
+  it("add turns it on and puts the plugin there; rm undoes both", async (t) => {
+    const r = await rig(t);
+    const added = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    assert.match(added.stdout, /batolin looks for antigravity conversations now/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.antigravity, { enabled: true });
+    assert.deepEqual(readdirSync(r.plugin).sort(), ["hooks.json", "plugin.json"]);
+    assert.match(readFileSync(join(r.plugin, "hooks.json"), "utf8"), /hook' 'antigravity' 'Stop'/);
+    const again = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(again.code, EXIT.ok, again.stderr);
+    assert.match(again.stdout, /already/);
+    const removed = await cli(["account", "rm", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(removed.code, EXIT.ok, removed.stderr);
+    assert.match(removed.stdout, /no longer looks for antigravity conversations/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.antigravity, {});
+    assert.equal(existsSync(r.plugin), false);
+    assert.equal(existsSync(join(r.plugin, "..")), true);
+  });
+
+  // Fails if the plugin is written without --yes when no terminal can be asked, or a directory
+  // is taken for a host that has none.
+  it("--yes needed without a terminal; no directory taken", async (t) => {
+    const r = await rig(t);
+    const noYes = await cli(["account", "add", "--host", "antigravity"], r.e);
+    assert.equal(noYes.code, EXIT.usage, noYes.stderr);
+    assert.match(noYes.stderr, /needs --yes when not run in a terminal/);
+    assert.equal(existsSync(r.plugin), false);
+    const dir = await cli(["account", "add", "/x", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(dir.code, EXIT.usage);
+    assert.match(
+      dir.stderr,
+      /antigravity has one login: account add --host antigravity takes no directory/,
+    );
+  });
+
+  // Fails if Antigravity never used here (no ~/.gemini/config) gets one made, or that is not
+  // said and returned as an error (the host is on, its plugin is not in place).
+  it("Antigravity never used: turned on, the plugin skipped and said", async (t) => {
+    const r = await rig(t, false);
+    const added = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(added.code, EXIT.error);
+    assert.match(added.stdout, /skipped: .*open Antigravity \(the app or agy\) once first/);
+    assert.match(added.stderr, /antigravity is turned on, its plugin is not in place/);
+    assert.equal(existsSync(join(r.e.HOME, ".gemini")), false);
   });
 });
