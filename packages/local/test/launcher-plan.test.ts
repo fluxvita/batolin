@@ -278,6 +278,30 @@ test("max_instances: instances no seat holds (detached by a rebind) count too", 
   assert.equal(only([...others, seat()])?.kind, "launch", "without it, room for one");
 });
 
+test("max_running: a wildcard seat's seats running at once (4.8); another's not counted", () => {
+  const group = { key: "default\u0000dev", prefix: "dev", max: 2 };
+  const other = { key: "default\u0000qa", prefix: "qa", max: 2 };
+  const busy = [0, 1].map((i) =>
+    seat({ spec: spec({ name: `dev00${i}`, group }), current: running({ instance: `1.${i}` }) }),
+  );
+  const waiting = seat({ spec: spec({ name: "dev009", group }) });
+  assert.deepEqual(only([...busy, waiting]), {
+    kind: "report",
+    line: "default",
+    seat: "dev009",
+    reason: { code: "limit_running", prefix: "dev", max: 2 },
+  });
+  // Another wildcard seat's, or a plain seat: not held by it.
+  assert.equal(
+    only([...busy, seat({ spec: spec({ name: "qa1", group: other }) })])?.kind,
+    "launch",
+  );
+  assert.equal(only([...busy, seat({ spec: spec({ name: "plain" }) })])?.kind, "launch");
+  // Two waiting with room for one: one launched, the other reported.
+  const p = run([busy[0] as SeatInput, waiting, seat({ spec: spec({ name: "dev010", group }) })]);
+  assert.deepEqual(p.actions.map((a) => a.kind).sort(), ["launch", "report"]);
+});
+
 test("max_instances: no start while that many run; reported, not counted in backoff", () => {
   const others = Array.from({ length: 8 }, (_, i) =>
     seat({ spec: spec({ name: `s${i}` }), current: running({ instance: `1.${i}` }) }),

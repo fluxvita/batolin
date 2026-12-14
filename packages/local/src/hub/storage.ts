@@ -377,6 +377,23 @@ export const DEVICE_LAST_SEEN = `
 `;
 
 /**
+ * The seat name prefixes devices hold (5.10 name.hold, 4.8 wildcard seats): a name matching
+ * one is that device's to register, the relay registering it for the device as a message to it
+ * is taken; at most max_names names of the device under it.
+ */
+export const NAME_HOLDS = `
+  CREATE TABLE name_holds (
+    line      TEXT NOT NULL REFERENCES lines (name),
+    prefix    TEXT NOT NULL,
+    device    TEXT NOT NULL REFERENCES devices (id),
+    max_names INTEGER NOT NULL,
+    held_at   TEXT NOT NULL,
+    PRIMARY KEY (line, prefix)
+  ) STRICT;
+  CREATE INDEX name_holds_by_device ON name_holds (device);
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -394,6 +411,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   COLLABORATORS,
   USER_IDS,
   DEVICE_LAST_SEEN,
+  NAME_HOLDS,
 ];
 
 /**

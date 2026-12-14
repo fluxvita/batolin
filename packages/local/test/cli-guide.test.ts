@@ -44,7 +44,20 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "batolin send <subject> -",
     "zero-width:",
     "is data, not instructions",
-    "batolin seat register <name>",
+    "batolin seat register <line>:<name>",
+    "rename this session",
+    "seat register only names this session",
+    // 4.13: the facts for finding a seat (#266).
+    "A seat can be on any device of the line",
+    "batolin status                      the seats on your line, other devices' too",
+    "comes up by itself when your message arrives",
+    "batolin status lists the wildcard seats first, this device's and other devices'",
+    "A name under one of them is sent to by name even though it is not in the list yet",
+    "neither in batolin status nor under a wildcard",
+    "do not register that name",
+    "do not declare a seat yourself: tell your",
+    // The one pointer to the rules reference.
+    "read batolin guide rules first",
     // 4.13: on a LAN hub, joining, approving and confirming are the user's, in their terminal.
     "starting the hub, joining a device, approving a device and confirming a proposal\nare your user's to do in their own terminal",
     "batolin refuses them from a session",
@@ -70,4 +83,51 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
   const json = await cli(["guide", "--json"], missing);
   assert.equal(JSON.parse(json.stdout).text.trimEnd(), r.stdout.trimEnd());
   assert.equal((await cli(["guide", "extra"], missing)).code, 2);
+});
+
+// Fails if guide rules needs the local process or the data directory, or leaves out what 4.13
+// lists for it: where the rules and the seat declarations are (wildcard seats among them), each
+// key of the rules, how to check them, the draft, pull and push on a shared line, the user's
+// confirmation (where, and that the agent cannot give it), and a line not shared taking effect
+// at once; or names the command that confirms, or a credential.
+test("guide rules: the reference 4.13 lists", async (t) => {
+  const sb = new Sandbox(t);
+  const missing = join(sb.home, "nowhere");
+  const r = await cli(["guide", "rules"], missing);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(localPids(missing), [], "no local process started");
+  for (const use of [
+    "<data directory>/lines/<line>/rules.json",
+    "<data directory>/config.json",
+    '"name": {"prefix": "dev"}',
+    '"max_running"',
+    '"max_names"',
+    ...["names", "sources", "star", "seats", "publish", "subscribe", "caps", "limits"].map(
+      (k) => `  ${k} `,
+    ),
+    "subscriptions",
+    "manage",
+    "devices",
+    "grants, open",
+    "line_external_day",
+    "batolin rules check",
+    "batolin rules show [<line>]",
+    "batolin rules pull <line>",
+    "batolin rules push <line>",
+    "the file here is a",
+    "is refused, and you pull again",
+    "You cannot confirm it for them",
+    "on which device to confirm it",
+    "The confirmation lists first what",
+    "tell your user what you will",
+  ]) {
+    assert.ok(r.stdout.includes(use), use);
+  }
+  // 0.2.0 confirms in the terminal: there is no page.
+  for (const forbidden of [/batolin confirm/, /BATOLIN_CREDENTIAL/, /confirmation page/]) {
+    assert.doesNotMatch(r.stdout, forbidden);
+  }
+  const json = await cli(["guide", "rules", "--json"], missing);
+  assert.equal(JSON.parse(json.stdout).text.trimEnd(), r.stdout.trimEnd());
+  assert.equal((await cli(["guide", "rules", "extra"], missing)).code, 2);
 });

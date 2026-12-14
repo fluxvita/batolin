@@ -13,7 +13,8 @@ seat, with a name, on a line (a group of seats; the default line is "default"). 
 other messages; batolin delivers each one into the recipient's session, and keeps a record.
 
 See the seats and their states
-  batolin status                      the seats on your line: state, instance, undelivered
+  batolin status                      the seats on your line, other devices' too: state,
+                                      instance, undelivered, and which device a seat is on
   batolin seat show <seat>            one seat in full
   States include idle (waiting for work), working, blocked (waiting for a person) and unknown.
 
@@ -23,6 +24,19 @@ Hand work to another seat
     printf '%s\\n' "Please review the change in src/parser.ts" | batolin send <seat> -
   It prints the message id. Pass the body on standard input, never as an argument, so the
   shell does not expand it.
+
+Finding the seat to hand work to
+  A seat can be on any device of the line: send to it by name, and batolin delivers it to the
+  device that holds it.
+  A seat declared to start on a message comes up by itself when your message arrives: nobody
+  has to open it first.
+  batolin status lists the wildcard seats first, this device's and other devices': each a
+  prefix (dev…) under which any new name, sent to, is registered and started where it is held.
+  A name under one of them is sent to by name even though it is not in the list yet (dev002
+  under dev…).
+  If the seat you are asked to hand work to is neither in batolin status nor under a wildcard
+  seat's prefix there, do not register that name and do not declare a seat yourself: tell your
+  user. It may need to be declared on another device.
 
 Wait for that seat to finish
   batolin wait <seat> --until idle --after <message id>
@@ -59,12 +73,16 @@ Read what is sent to you, and reply
                                       getting it (the subject the message came on)
 
 Take part as a seat
-  batolin seat register <name>        registers this session as seat <name> on your line
+  There are two ways. Ask your user to rename this session to "<line>:<name>"; or run
+  batolin seat register <line>:<name>  registers this session as seat <name> on <line>, the
+                                      name no longer following the session's name
+  seat register only names this session: it is not how another seat comes to be.
   Names are 1 to 64 characters: lowercase letters, digits, "-" and "_". Keep the credential it
   prints private: do not put it in messages.
 
 Whether a message is allowed, and how it is delivered, is decided by the rules of the line,
-which the person who set up batolin keeps. A refused send says why.
+which the person who set up batolin keeps. A refused send says why. When your user asks you to
+change the rules or the configuration, read batolin guide rules first.
 
 On a LAN hub, starting the hub, joining a device, approving a device and confirming a proposal
 are your user's to do in their own terminal, and batolin refuses them from a session: ask your
@@ -78,6 +96,83 @@ export const guide: Command = {
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     ctx.emit({ text: GUIDE }, () => GUIDE.trimEnd());
+    return EXIT.ok;
+  },
+};
+
+/** The rules reference's text (4.13 `batolin guide rules`). */
+export const GUIDE_RULES = `batolin: the rules and the configuration, for an agent changing them
+
+Your user may ask you to change a line's rules or this computer's seats. Read this first.
+
+Where they are
+  <data directory>/lines/<line>/rules.json   a line's rules: the names seats may take, what
+                                              each may publish and subscribe to, the limits
+  <data directory>/config.json               this computer's settings; its "seats" declare
+                                              the seats batolin starts itself
+  batolin local status prints the data directory.
+
+Seats declared in config.json ("seats")
+  Each is {"line", "name", "kind", "run", "restart", "start"}; "start" holds "argv", "cwd",
+  "permission_mode", "prompt", "env", "env_pass" and "requires". "run" is always (kept
+  running), on_message (started when a message arrives) or manual.
+  A wildcard seat has "name": {"prefix": "dev"}: a message to a name under the prefix that no
+  seat has yet (dev002, say) registers that name and starts it with this declaration, "{seat}"
+  in its prompt made the name. Its "run" is on_message; "max_running" (1 to 32, 2 by default)
+  and "max_names" (1 to 256, 8 by default) bound it. Any seat that may send to those names can
+  start it: give it only a command and a permission mode you would let any of them run.
+
+The keys of a line's rules
+  names        the names a session may take; not written, any; [] none. Seats declared in
+               config.json are not bound by it. Each entry is an exact name or {"prefix": ...}.
+  sources      outside sources, each with the threads ("t.") it may publish.
+  star         {"hub": "<seat>"}: seats other than the hub may send to seat.<hub> only, as far
+               as seat. subjects go.
+  seats        rules by group of seats ("match": names), all those a seat matches together:
+                 publish     allow and deny lists of subjects (default allow: seat.* and t.>)
+                 subscribe   allow and deny lists (default allow: t.> and $sys.seat.*)
+                 caps        the most a subject's messages may interrupt the seat: now, turn,
+                             passive or hold
+                 limits      seat_hour and sender_seat_hour, tightening only
+  subscriptions  static subscriptions: {"seat", "subject", "fallback"}.
+  limits       seat_hour, sender_seat_hour, line_external_day, line_day, queue_messages and
+               queue_bytes; those not written take their initial values.
+  manage       management rights: not supported by this version (a file with it is refused).
+  devices      (version 2, a shared line) which device alone may register which names.
+  grants, open (version 3, a line with collaborators) what each collaborator's names may do,
+               and which messages may cross between users.
+  Subjects are words between dots: "*" matches one word, ">" the rest. seat.<name> is a seat's
+  own inbox; threads start with t.
+
+Check what you wrote
+  batolin rules check                 the problems of every line's rules, and of config.json
+  batolin rules show [<line>]         the rules in effect
+  A file with an error is not taken: the version before it stays in effect.
+
+On a line not shared, a rules file takes effect once written: tell your user what you will
+change before you change it.
+
+On a line shared through a hub, the hub's rules are the ones in effect; the file here is a
+draft.
+  batolin rules pull <line>           the hub's rules into the draft
+  batolin rules push <line>           the draft submitted as a proposal
+  The push carries the version it was pulled from: if someone changed the rules meanwhile it
+  is refused, and you pull again and change them again.
+  A change takes effect only once your user confirms it. You cannot confirm it for them: tell
+  them on which device to confirm it (what the push says). The confirmation lists first what
+  may let more through, for them to judge.
+
+What these commands change, you could already change: the files belong to the same user. On a
+shared line a change still needs your user's confirmation.
+`;
+
+export const guideRules: Command = {
+  name: "guide rules",
+  summary: "the rules and the configuration, for an agent changing them",
+  usage: "batolin guide rules",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    ctx.emit({ text: GUIDE_RULES }, () => GUIDE_RULES.trimEnd());
     return EXIT.ok;
   },
 };

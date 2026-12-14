@@ -111,9 +111,10 @@ describe("line share and device lines on a real LAN hub (4.13, 5.10)", () => {
     const pass = ["--passphrase-file", a.passFile, "--timeout", "10"];
     assert.equal((await a.cli(["line", "share", "team", ...pass])).code, EXIT.ok);
     assert.equal((await a.cli(["device", "lines", "remove", "team", ...pass])).code, EXIT.ok);
-    // Submitted against no lines, not confirmed (no passphrase file, out of a terminal).
+    // Submitted against no lines, not confirmed (no passphrase file, out of a terminal): left
+    // pending, not waited for (4.13).
     const left = await a.cli(["device", "lines", "add", "team", "--timeout", "1"]);
-    assert.notEqual(left.code, EXIT.ok);
+    assert.equal(left.code, EXIT.ok, left.stderr);
     const id = /batolin confirm ([A-Za-z0-9_-]{22})/.exec(left.stderr)?.[1];
     assert.ok(id, left.stderr);
     // Meanwhile the device takes part in another line.

@@ -9,8 +9,10 @@ import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
   askInTerminal,
   deviceApproveCommand,
+  looksLikeCheckCode,
   userCodeOf,
 } from "../src/cli/commands/device-approve.ts";
+import { RequestError } from "../src/client.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { createConfirmKey } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
@@ -139,8 +141,14 @@ async function rig(t: TestContext) {
   /** The command, run as the command line runs it, `ask` answering for the person. */
   const run = async (
     args: string[],
-    o: { ask?: (q: string) => boolean; values?: Record<string, unknown> } = {},
+    o: {
+      ask?: (q: string) => boolean;
+      values?: Record<string, unknown>;
+      /** Chooses among the joins listed (their lines); recorded in `offered`. */
+      choose?: (options: readonly string[]) => number | null;
+    } = {},
   ) => {
+    const offered: string[][] = [];
     const results: unknown[] = [];
     const err: string[] = [];
     const questions: string[] = [];
@@ -169,8 +177,17 @@ async function rig(t: TestContext) {
     const ask = o.ask;
     // The passphrase as the person would type it in the terminal (device approve asks it there
     // only, 4.15).
+    const choose = o.choose;
     const command = deviceApproveCommand({
       passphrase: async () => PASS,
+      ...(choose === undefined
+        ? {}
+        : {
+            choose: async (_ctx: CommandContext, _title: string, options: readonly string[]) => {
+              offered.push([...options]);
+              return choose(options);
+            },
+          }),
       ...(ask === undefined
         ? {}
         : {
@@ -181,9 +198,19 @@ async function rig(t: TestContext) {
           }),
     });
     const code = await command.run(ctx, { values: (o.values ?? {}) as never, positionals: args });
-    return { code, results, err: err.join(""), questions };
+    return { code, results, err: err.join(""), questions, offered };
   };
-  return { join: join_, onHub, run };
+  /** local.status's cloud.confirmable, as the local process has it (4.13). */
+  const confirmable = async () => {
+    const c = await connect(sb.home, { client: { kind: "cli", version: "0.0.0" } });
+    try {
+      const s = (await c.request("local.status", {})) as { cloud: { confirmable: unknown } };
+      return s.cloud.confirmable;
+    } finally {
+      c.close();
+    }
+  };
+  return { join: join_, onHub, run, confirmable };
 }
 
 describe("batolin device approve (4.13, 5.11)", () => {
@@ -234,6 +261,98 @@ describe("batolin device approve (4.13, 5.11)", () => {
     assert.equal((done.results[0] as { state: string }).state, "rejected");
   });
 
+  // Fails if, without a user code, the one join waiting is not claimed and approved after its
+  // check code is compared (4.13, 5.11 #258), the person is asked to choose among one, or the
+  // proposal's page is not shown.
+  it("without a user code, one waiting: claimed by its index, approved", async (t) => {
+    const r = await rig(t);
+    const j = await r.join();
+    const done = await r.run([], { ask: () => true, choose: () => assert.fail("one: no choice") });
+    assert.equal(done.code, EXIT.ok, done.err);
+    assert.equal((done.results[0] as { state: string }).state, "confirmed");
+    assert.ok(done.questions[0]?.includes(j.checkCode), done.questions.join("\n"));
+    r.onHub((db) => assert.ok(db.prepare("SELECT 1 FROM devices WHERE id = ?").get(j.id)));
+  });
+
+  // Fails if, without a user code and several joins waiting, the person is not offered each by
+  // its index, name and address (never its user code), the one chosen is not the one claimed,
+  // or none chosen claims one anyway.
+  it("without a user code, several waiting: the one chosen; none chosen, none claimed", async (t) => {
+    const r = await rig(t);
+    const first = await r.join();
+    const second = await r.join();
+    const none = await r.run([], { ask: () => true, choose: () => null });
+    assert.equal(none.code, EXIT.ok, none.err);
+    assert.deepEqual(none.results, []);
+    assert.match(none.err, /none chosen: nothing claimed/);
+    r.onHub((db) =>
+      assert.equal(
+        (db.prepare("SELECT count(*) AS n FROM proposals").get() as { n: number }).n,
+        0,
+        "nothing claimed",
+      ),
+    );
+    const done = await r.run([], { ask: () => false, choose: () => 1 });
+    const options = done.offered[0] as string[];
+    assert.equal(options.length, 2);
+    for (const o of options) assert.match(o, /^\d+ {2}"laptop" {2}from 127\.0\.0\.1 {2}since /);
+    for (const j of [first, second]) {
+      assert.ok(!options.join("\n").includes(j.userCode.replace("-", "")), "no user code");
+      assert.ok(!options.join("\n").includes(j.userCode), "no user code");
+    }
+    // The second listed is the second joined: its check code is the one asked about.
+    assert.ok(done.questions[0]?.includes(second.checkCode), done.questions.join("\n"));
+    assert.equal((done.results[0] as { state: string }).state, "rejected");
+  });
+
+  // Fails if, without a user code and none waiting, the command does not say so and end with
+  // exit 1 (not_found), or goes on out of a terminal.
+  it("without a user code: none waiting is not_found; out of a terminal, a usage error", async (t) => {
+    const r = await rig(t);
+    await assert.rejects(r.run([], { ask: () => true }), (e: unknown) => {
+      assert.ok(e instanceof RequestError, String(e));
+      assert.equal(e.code, "not_found");
+      assert.match(e.message, /no join is waiting for approval: run batolin device join --lan/);
+      return true;
+    });
+    await r.join();
+    await assert.rejects(r.run([]), /not in a terminal/);
+  });
+
+  // Fails if the local process's count of the proposals waiting for this device (4.13
+  // cloud.confirmable) does not follow the hub's proposals.changed: none, one once a join is
+  // claimed (its approval this account's to confirm), none again once it is decided.
+  it("cloud.confirmable follows proposals.changed", async (t) => {
+    const r = await rig(t);
+    const until = async (want: unknown) => {
+      for (let i = 0; i < 200; i++) {
+        if ((await r.confirmable()) === want) return true;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      return false;
+    };
+    assert.ok(await until(0), `none waiting: ${String(await r.confirmable())}`);
+    const j = await r.join();
+    let answer: (yes: boolean) => void = () => {};
+    let asked: () => void = () => {};
+    const askedNow = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const running = r.run([j.userCode], {
+      ask: () => {
+        asked();
+        return new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }) as unknown as boolean;
+      },
+    });
+    await askedNow;
+    assert.ok(await until(1), `claimed: ${String(await r.confirmable())}`);
+    answer(false);
+    assert.equal(((await running).results[0] as { state: string }).state, "rejected");
+    assert.ok(await until(0), `decided: ${String(await r.confirmable())}`);
+  });
+
   // Fails if --list shows a user code or misses a join, or --reject does not clear it.
   it("--list and --reject", async (t) => {
     const r = await rig(t);
@@ -255,6 +374,18 @@ describe("batolin device approve (4.13, 5.11)", () => {
     const r = await rig(t);
     await assert.rejects(r.run(["ABCD-EFGH"], { ask: () => true }), UsageError, "vowels");
     await assert.rejects(r.run(["BCDF-GHJ"], { ask: () => true }), UsageError, "seven");
+    // The check code typed instead (#254's acceptance): said to be one, the user code asked for.
+    for (const check of ["HVPXC-5254M", "hvpxc5254m"]) {
+      await assert.rejects(r.run([check], { ask: () => true }), (e: Error) => {
+        assert.ok(e instanceof UsageError, String(e));
+        assert.match(e.message, /that is the check code, which is for comparing/);
+        assert.match(e.message, /type the user code the new device shows \(XXXX-XXXX/);
+        return true;
+      });
+    }
+    await assert.rejects(r.run(["BCDF-GHJ"], { ask: () => true }), (e: Error) =>
+      /a user code is 8 letters/.test(e.message),
+    );
     await assert.rejects(r.run(["BCDF-GHJK"], { ask: () => true }), (e: Error) =>
       /Wrong codes are counted/.test(e.message),
     );
@@ -271,6 +402,11 @@ describe("a user code as typed (5.10)", () => {
     assert.equal(userCodeOf("ACDF-GHJK"), null);
     assert.equal(userCodeOf("BCDF-GHJ"), null);
     assert.equal(userCodeOf("BCDF-GHJKL"), null);
+    // The check code's form: 10 of Crockford's base32 (no I, L, O, U), a hyphen at most.
+    assert.ok(looksLikeCheckCode("HVPXC5254M") && looksLikeCheckCode(" v6pec-1mka2 "));
+    for (const not of ["BCDF-GHJK", "HVPXC-5254", "HVPXC-5254MM", "HVPXI-5254M", "HV-PXC5254M"]) {
+      assert.equal(looksLikeCheckCode(not), false, not);
+    }
     // Not made into the letters by upper-casing, nor spaces or hyphens taken away inside.
     for (const odd of [
       "BCDF-GHJß",

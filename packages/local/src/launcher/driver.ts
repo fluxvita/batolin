@@ -1022,5 +1022,14 @@ function specOf(d: DeclaredSeat): SeatSpec {
     restart: d.restart,
     start: d.start === null ? null : startFingerprint(d.kind, d.start),
     requires: d.start?.requires ?? [],
+    ...(d.wildcard === undefined
+      ? {}
+      : {
+          group: {
+            key: `${d.line}\u0000${d.wildcard.prefix}`,
+            prefix: d.wildcard.prefix,
+            max: d.wildcard.max_running,
+          },
+        }),
   };
 }

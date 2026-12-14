@@ -14,7 +14,12 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { readOwnFile } from "../files.ts";
-import { type Config, defaultConfig, validateConfig } from "../protocol/config.ts";
+import {
+  type Config,
+  type DeclaredSeat,
+  defaultConfig,
+  validateConfig,
+} from "../protocol/config.ts";
 import {
   type AdoptionRecord,
   type ConfigPeer,
@@ -59,6 +64,12 @@ export interface ConfigStoreOptions {
   onState?: (event: FilesEvent) => void;
   now?: () => Date;
   log?: (line: string) => void;
+  /**
+   * The seats wildcard seats made of names (4.8), given the configuration in effect: added to
+   * its `seats` in the view, as seats declared (a name declared plainly is left out: the plain
+   * declaration wins). Asked again after derivedChanged().
+   */
+  derived?: (config: Config) => DeclaredSeat[];
 }
 
 interface Entry extends ConfigView {
@@ -91,6 +102,13 @@ export class ConfigStore implements ConfigPeer {
   private peeked: Peek | null = null;
   private declaredRevision = 0;
   private declaredSignature = "";
+  private readonly derived: ((config: Config) => DeclaredSeat[]) | null;
+  /** Set while the derived seats are being made (withDerived). */
+  private deriving = false;
+  /** Bumped by derivedChanged(): the derived seats are asked again. */
+  private derivedVersion = 0;
+  /** The view with the derived seats, for the entry and derived version it was made of. */
+  private shown: { entry: Entry; version: number; view: ConfigView } | null = null;
   /**
    * False while the file present at startup is judged, before the rules and without the cross-file
    * check.
@@ -104,6 +122,7 @@ export class ConfigStore implements ConfigPeer {
     this.onState = options.onState ?? (() => {});
     this.now = options.now ?? (() => new Date());
     this.log = options.log ?? (() => {});
+    this.derived = options.derived ?? null;
     // At startup the configuration is judged first, without the cross-file check: when both
     // files are present and conflict, the rules file is the one not adopted (4.15).
     this.view();
@@ -139,7 +158,8 @@ export class ConfigStore implements ConfigPeer {
     const of = (config: Config, mtime: bigint | null): Peek => ({
       key: fp.key,
       seats: new Set(config.seats.map((s) => seatKey(s.line, s.name))),
-      lines: [...new Set(config.seats.map((s) => s.line))].sort(),
+      // The lines of its wildcard seats too: their rules' star hub is checked against them.
+      lines: [...new Set([...config.seats, ...config.wildcards].map((s) => s.line))].sort(),
       mtime,
     });
     if (fp.key !== "missing") {
@@ -192,17 +212,54 @@ export class ConfigStore implements ConfigPeer {
     const fp = this.fingerprint();
     const stamp = this.rulesStamp();
     const cached = this.entry;
-    if (cached && cached.key === fp.key && cached.rulesStamp === stamp) return cached;
+    if (cached && cached.key === fp.key && cached.rulesStamp === stamp)
+      return this.withDerived(cached);
     const entry = this.compute(fp, stamp, cached?.lastGood ?? null);
     if (cached && cached.state !== entry.state)
       this.log(`${FILE}: ${cached.state} → ${entry.state}`);
     // Kept before the listener hears of it: it plans again at once, and that reads this view,
     // which must find the new version adopted rather than adopt (and record) it a second time.
     this.entry = entry;
-    this.updateDeclared(entry);
+    const view = this.withDerived(entry);
     const reason = filesReason(cached, entry);
     if (reason !== null) this.onState({ file: FILE, reason });
-    return entry;
+    return view;
+  }
+
+  /** The names wildcard seats made seats of changed (4.8): the view asks for them again. */
+  derivedChanged(): void {
+    this.derivedVersion++;
+    this.view();
+  }
+
+  /**
+   * `entry` with the seats wildcard seats made added to its configuration's (4.8), the declared
+   * revision moved when they change. Made once per entry and derived version.
+   */
+  private withDerived(entry: Entry): ConfigView {
+    const had = this.shown;
+    if (had !== null && had.entry === entry && had.version === this.derivedVersion) return had.view;
+    // Asked again while the derived seats are being made (the rules they are judged by read the
+    // declared seats): the view as the file has it, not cached.
+    if (this.deriving) return entry;
+    let view: ConfigView = entry;
+    if (this.derived !== null && entry.config !== null) {
+      const config = entry.config;
+      const plain = new Set(config.seats.map((s) => seatKey(s.line, s.name)));
+      let made: DeclaredSeat[];
+      this.deriving = true;
+      try {
+        made = this.derived(config);
+      } finally {
+        this.deriving = false;
+      }
+      const extra = made.filter((s) => !plain.has(seatKey(s.line, s.name)));
+      if (extra.length > 0)
+        view = { ...entry, config: { ...config, seats: [...config.seats, ...extra] } };
+    }
+    this.shown = { entry, version: this.derivedVersion, view };
+    this.updateDeclared(view);
+    return view;
   }
 
   private compute(
@@ -277,6 +334,19 @@ export class ConfigStore implements ConfigPeer {
           message: `${seat.name} is a source in the rules of line ${seat.line}; a seat cannot share its name`,
         });
       }
+      // A wildcard seat whose prefix matches the line's star hub (4.8): never adopted, whichever
+      // file changed later (the hub's name would be the wildcard seat's to start).
+      for (const w of v.config.wildcards) {
+        const hub = this.rules.peekSources(w.line).hub ?? null;
+        if (hub !== null && hub.length > w.prefix.length && hub.startsWith(w.prefix)) {
+          conflicts.push({
+            file: FILE,
+            severity: "error",
+            path: `/seats/${w.index}/name/prefix`,
+            message: `matches ${hub}, the star hub of line ${w.line}: a wildcard seat cannot take it`,
+          });
+        }
+      }
       if (conflicts.length > 0) return broken([...v.problems, ...conflicts], true);
     }
     try {
@@ -296,7 +366,7 @@ export class ConfigStore implements ConfigPeer {
     };
   }
 
-  private updateDeclared(entry: Entry): void {
+  private updateDeclared(entry: ConfigView): void {
     const signature =
       entry.config === null
         ? "invalid"

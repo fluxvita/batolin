@@ -28,12 +28,26 @@ export interface LanCloud {
   origin: string | null;
   last_connected_at?: string | null;
   user_reset_at?: number | null;
+  /** Proposals waiting for this device's confirmation (4.13); null: not known. */
+  confirmable?: number | null;
+}
+
+/**
+ * What status (its first line) and doctor (a warning) say of the proposals waiting for this
+ * device's confirmation (4.13 "等这台设备确认的提案"); null for none or not known.
+ */
+export function waitingProposals(confirmable: unknown): string | null {
+  if (typeof confirmable !== "number" || !Number.isSafeInteger(confirmable) || confirmable <= 0) {
+    return null;
+  }
+  return `${confirmable} ${confirmable === 1 ? "proposal waits" : "proposals wait"} for this device's confirmation: batolin confirm`;
 }
 
 /**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
- * and where; offline past a hub.moved's life, the rejoin said too. A user.reset notice (5.11
- * "忘了口令"; no level named: a warning) for 7 days.
+ * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
+ * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
+ * warning) for 7 days.
  */
 export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] {
   if (c === undefined || c.mode !== "lan") return [];
@@ -53,6 +67,15 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
         (long
           ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
           : ""),
+    });
+  }
+  const waiting = waitingProposals(c.confirmable);
+  if (waiting !== null) {
+    out.push({
+      level: "warning",
+      code: "proposals_waiting",
+      host: "cloud",
+      message: `${waiting} (a proposal expires: then whoever submitted it has to submit it again)`,
     });
   }
   const reset = c.user_reset_at ?? null;

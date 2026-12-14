@@ -7,6 +7,7 @@ import { type CommandContext, UsageError } from "./command.ts";
 import { askInTerminal, confirmHere, inTerminal } from "./confirming.ts";
 import {
   confirmWhere,
+  LeftPending,
   type Submitted,
   showable,
   type WaitDeps,
@@ -132,13 +133,15 @@ export async function proposeAndWait(
     ].join("\n"),
   );
   const file = o.values["passphrase-file"];
-  await confirmHere(ctx, {
+  // Left pending (by the person, or nothing to confirm it with here): not waited for (4.13).
+  const done = await confirmHere(ctx, {
     command: o.command,
     submitted,
     kind: o.kind,
     passphraseFile: typeof file === "string" ? file : undefined,
     ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
   });
+  if (done === "leave" || done === "left") throw new LeftPending(submitted);
   await waitForProposal(
     ctx,
     client,

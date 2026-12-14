@@ -402,6 +402,20 @@ describe("the pending text (4.13)", () => {
     });
     assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
   });
+
+  // Fails if the two codes are not each on a line of their own saying what it is for: the user
+  // code typed on the other device, the check code compared there and not typed.
+  it("says which code is typed and which compared", () => {
+    const text = lanPendingText({
+      user_code: "VQBC-WKMG",
+      check_code: "V6PEC-1MKA2",
+      verification_uri: null,
+      verification_uri_complete: null,
+      expires_in: 300,
+    });
+    assert.match(text, /^ {2}user code \(type it on your other device\): +VQBC-WKMG$/m);
+    assert.match(text, /^ {2}check code \(compare it there, do not type it\): +V6PEC-1MKA2$/m);
+  });
 });
 
 describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
@@ -559,7 +573,8 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(marked(r.members.spare.device.id), true);
     assert.match(ok.stderr, /mark device "spare" of lan:julian/);
     const theirs = await cli(
-      ["device", "rejoin", "--id", r.members.other.device.id, "--passphrase-file", j.passFile],
+      // --id=<id>: a device id is base64url and may start with "-" (as the usage writes it).
+      ["device", "rejoin", `--id=${r.members.other.device.id}`, "--passphrase-file", j.passFile],
       j.env,
     );
     assert.equal(theirs.code, EXIT.ok, theirs.stderr);
@@ -616,7 +631,10 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     ]) {
       const done = await cli(args, j.env);
       assert.equal(done.code, EXIT.ok, `${args.join(" ")}: ${done.stderr}`);
-      assert.match(done.stderr, /submitted, not confirmed\. Confirm it with: batolin confirm /);
+      assert.match(
+        done.stderr,
+        /submitted, not confirmed\. To be confirmed by .*: batolin confirm /,
+      );
     }
     assert.equal(count("SELECT count(*) AS n FROM proposals WHERE state = 'pending'"), before + 2);
     assert.equal(count("SELECT count(*) AS n FROM lan_handovers"), 0, "nothing confirmed");

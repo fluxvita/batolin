@@ -59,6 +59,12 @@ export interface CommandContext {
   stderr: Writable;
   /** Aborted on SIGINT, SIGTERM or SIGHUP. */
   signal: AbortSignal;
+  /**
+   * Aborted on a second interruption, after `signal`: what a command that goes on once
+   * interrupted (a joining device withdrawing itself, 5.11) stops on. Absent in tests that give
+   * none.
+   */
+  again?: AbortSignal;
   /** The global `--json`: output the 4.14 results as they are. */
   json: boolean;
   /**

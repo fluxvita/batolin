@@ -493,6 +493,8 @@ export class Proposals {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly listeners = new Set<DecidedListener>();
+  /** Told of each proposal entering or leaving pending, or changing who confirms it (5.11). */
+  private readonly pendingListeners = new Set<(proposalId: string) => void>();
   private readonly stopRevoked: () => void;
 
   constructor(options: ProposalsOptions) {
@@ -627,6 +629,31 @@ export class Proposals {
     return decision(r.state, r.reason);
   }
 
+  /**
+   * Called with each proposal that entered pending, left it (confirmed, rejected, cancelled,
+   * voided, failed) or whose confirmer changed (5.11 proposals.changed); not with one expired
+   * (devices drop those by expires_at). After the current work (a microtask): once what changed
+   * it is committed.
+   */
+  onPendingChanged(listener: (proposalId: string) => void): () => void {
+    this.pendingListeners.add(listener);
+    return () => this.pendingListeners.delete(listener);
+  }
+
+  /** Tells onPendingChanged's listeners of `proposalId`, after the current work. */
+  notifyPendingChanged(proposalId: string): void {
+    if (this.pendingListeners.size === 0) return;
+    queueMicrotask(() => {
+      for (const l of [...this.pendingListeners]) {
+        try {
+          l(proposalId);
+        } catch (err) {
+          this.log(`a proposals.changed listener failed: ${String(err)}`);
+        }
+      }
+    });
+  }
+
   /** Called with each decided proposal a device submitted (proposal.decided goes to it alone). */
   onDecided(listener: DecidedListener): () => void {
     this.listeners.add(listener);
@@ -741,6 +768,8 @@ export class Proposals {
       if (err instanceof NotPending) return { ok: false, state: "not_pending" };
       throw err;
     }
+    this.notifyPendingChanged(proposalId);
+    for (const v of voided) this.notifyPendingChanged(v);
     const failed = failure as ControlError | null;
     if (failed !== null) {
       if (initiator !== null) {
@@ -765,6 +794,7 @@ export class Proposals {
       )
       .get(this.now(), proposalId, userId) as { initiator_device: string | null } | undefined;
     if (r === undefined) return false;
+    this.notifyPendingChanged(proposalId);
     if (r.initiator_device !== null) {
       this.decided(r.initiator_device, proposalId, { state: "rejected" });
     }
@@ -794,6 +824,7 @@ export class Proposals {
     );
     for (const r of rows) {
       if (Number(claim.run(r.id).changes) === 1) {
+        this.notifyPendingChanged(r.id);
         this.decided(r.initiator_device, r.id, decision(r.state, r.reason));
       }
     }
@@ -935,6 +966,7 @@ export class Proposals {
       if (own && db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
+    this.notifyPendingChanged(p.id);
     const made: Submitted = { proposal_id: p.id, confirm_url: this.confirmUrl(p.id) };
     // A LAN hub says who confirms it (5.11), for the command that submitted it to say.
     if (this.o.origin.startsWith("lan:")) {
@@ -1108,14 +1140,14 @@ export class Proposals {
    * announceDecided once it is committed (announced left 0).
    */
   cancelPending(reason: string, except: string, now: number = this.now()): number {
-    return Number(
-      this.o.db
-        .prepare(
-          `UPDATE proposals SET state = 'cancelled', reason = ?, announced = 0, decided = ?
-           WHERE state = 'pending' AND id != ?`,
-        )
-        .run(reason, now, except).changes,
-    );
+    const ids = this.o.db
+      .prepare(
+        `UPDATE proposals SET state = 'cancelled', reason = ?, announced = 0, decided = ?
+         WHERE state = 'pending' AND id != ? RETURNING id`,
+      )
+      .all(reason, now, except) as { id: string }[];
+    for (const r of ids) this.notifyPendingChanged(r.id);
+    return ids.length;
   }
 
   /**
@@ -1123,7 +1155,7 @@ export class Proposals {
    * cleared), in the caller's transaction if there is one. Whether it was pending.
    */
   cancel(proposalId: string, reason: string): boolean {
-    return (
+    const done =
       Number(
         this.o.db
           .prepare(
@@ -1131,8 +1163,9 @@ export class Proposals {
              WHERE id = ? AND state = 'pending'`,
           )
           .run(reason, this.now(), proposalId).changes,
-      ) === 1
-    );
+      ) === 1;
+    if (done) this.notifyPendingChanged(proposalId);
+    return done;
   }
 
   /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */
@@ -1149,7 +1182,10 @@ export class Proposals {
 
   /** A revocation committed elsewhere: its device's pending proposals are recorded as void. */
   private voidFor(device: string): void {
-    for (const id of this.voidPending(device, this.now())) this.announceVoided(id);
+    for (const id of this.voidPending(device, this.now())) {
+      this.notifyPendingChanged(id);
+      this.announceVoided(id);
+    }
   }
 
   private announceVoided(proposalId: string): void {

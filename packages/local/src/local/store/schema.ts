@@ -395,6 +395,35 @@ const LOCAL_SETTINGS = `
   ) STRICT;
 `;
 
+// The names a wildcard seat of config.json made seats of (4.8, decision 0031): which prefix each
+// came under, and when it was registered and last had a message, for the seven idle days after
+// which it is unregistered.
+const WILDCARD_NAMES = `
+  CREATE TABLE wildcard_names (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    prefix        TEXT NOT NULL,
+    registered_at INTEGER NOT NULL,
+    last_message  INTEGER NOT NULL,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+`;
+
+// The prefixes held on a cloud line, as last pulled (5.10 sync.pull `holds`).
+const CLOUD_LINES_HOLDS = `
+  ALTER TABLE cloud_lines ADD COLUMN holds TEXT NOT NULL DEFAULT '[]';
+`;
+
+// The prefixes this device holds on the cloud for its wildcard seats (5.10 name.hold): only these
+// are let go once the wildcard seat is gone from config.json, or its line left.
+const CLOUD_HOLDS = `
+  CREATE TABLE cloud_holds (
+    line   TEXT NOT NULL,
+    prefix TEXT NOT NULL,
+    PRIMARY KEY (line, prefix)
+  ) STRICT;
+`;
+
 // The names this device registered on the cloud as seats declared in config.json (5.10 "重连之后
 // 的顺序" step 3): only these are unregistered once the declaration is gone, never a seat
 // registered for the moment, which the cache alone cannot tell apart.
@@ -659,6 +688,9 @@ export const MIGRATIONS: readonly string[] = [
   INSTANCE_CLAIMED_NAME,
   CLOUD_LINES_PARTIES,
   EVENTS_SETUP,
+  WILDCARD_NAMES,
+  CLOUD_HOLDS,
+  CLOUD_LINES_HOLDS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

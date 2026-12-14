@@ -15,7 +15,7 @@ import { RequestError } from "../../client.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { type Terminal, typeLine, visible } from "../picker.ts";
+import { chooseOne, type Terminal, typeLine, visible } from "../picker.ts";
 
 /** A user code's letters (5.10): consonants only. */
 const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -26,6 +26,15 @@ export interface ApproveDeps {
   ask?: (ctx: CommandContext, question: string) => Promise<boolean>;
   /** Tests only: the passphrase, in place of asking it in the terminal. */
   passphrase?: () => Promise<string | null>;
+  /**
+   * Chooses one of the joins listed (their lines), or none (null); the terminal's picker by
+   * default.
+   */
+  choose?: (
+    ctx: CommandContext,
+    title: string,
+    options: readonly string[],
+  ) => Promise<number | null>;
 }
 
 const tty = (ctx: CommandContext) =>
@@ -53,12 +62,20 @@ export function userCodeOf(typed: string): string | null {
   return LETTERS.test(letters) ? `${letters.slice(0, 4)}-${letters.slice(4)}` : null;
 }
 
+/**
+ * Whether `typed` has the check code's form (10 characters of Crockford's base32, a hyphen in
+ * the middle at most, any case): what the new device shows to compare, typed here instead.
+ */
+export function looksLikeCheckCode(typed: string): boolean {
+  return /^[0-9A-HJKMNP-TV-Z]{5}-?[0-9A-HJKMNP-TV-Z]{5}$/i.test(typed.trim());
+}
+
 export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
   return {
     name: "device approve",
     summary: "approve a new device of yours on a LAN hub, or list or clear the joins waiting",
     usage:
-      "batolin device approve <user code>\n" +
+      "batolin device approve [<user code>]   (without one: the join waiting, or one chosen)\n" +
       "       batolin device approve --list\n" +
       "       batolin device approve --reject <index>",
     options: {
@@ -82,19 +99,49 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         ctx.emit({ index, state: "cleared" }, () => `the join ${index} is cleared`);
         return EXIT.ok;
       }
-      if (positionals.length !== 1) {
-        throw new UsageError("takes the user code the new device shows");
-      }
-      const code = userCodeOf(positionals[0] as string);
-      if (code === null) {
-        throw new UsageError(
-          "a user code is 8 letters (BCDFGHJKLMNPQRSTVWXZ), as the new device shows it: XXXX-XXXX",
-        );
+      if (positionals.length > 1) {
+        throw new UsageError("takes the user code the new device shows, or nothing");
       }
       const ask = deps.ask ?? (tty(ctx) ? askInTerminal : null);
       if (ask === null) {
         throw new UsageError(
           "not in a terminal: approving a device is comparing its check code, which a person does",
+        );
+      }
+      // Without a user code (5.11): the join waiting, or one the person chooses, by its index.
+      // What ties the approval to the device at hand is the check code compared next.
+      if (positionals.length === 0) {
+        const d = await lanDevice(ctx, "batolin device approve");
+        const index = await pickJoin(ctx, d.control, deps);
+        if (index === null) {
+          ctx.stderr.write("batolin: none chosen: nothing claimed\n");
+          return EXIT.ok;
+        }
+        let id: string;
+        try {
+          id = String((await d.control("join.claim", { index }))["proposal_id"]);
+        } catch (e) {
+          if (e instanceof RequestError && e.code === "not_found") {
+            throw new RequestError({
+              code: "not_found",
+              message:
+                "that join is no longer waiting (claimed, cleared or expired meanwhile): run this again",
+            });
+          }
+          throw e;
+        }
+        return decideApproval(ctx, d, id, ask, deps);
+      }
+      const code = userCodeOf(positionals[0] as string);
+      if (code === null && looksLikeCheckCode(positionals[0] as string)) {
+        throw new UsageError(
+          "that is the check code, which is for comparing: type the user code the new device " +
+            "shows (XXXX-XXXX, 8 letters); this command then shows the check code to compare",
+        );
+      }
+      if (code === null) {
+        throw new UsageError(
+          "a user code is 8 letters (BCDFGHJKLMNPQRSTVWXZ), as the new device shows it: XXXX-XXXX",
         );
       }
       const d = await lanDevice(ctx, "batolin device approve");
@@ -111,45 +158,132 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         }
         throw e;
       }
-      // What is shown and asked about is the proposal's content: what is signed.
-      const content = await pendingContent(d.control, id, "approve", "device.approve");
-      ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
-      const params = (content["params"] ?? {}) as Record<string, unknown>;
-      let yes = false;
-      try {
-        yes = await ask(
-          ctx,
-          `Is "${visible(String(params["device_name"]))}" at hand, and does it show the check code ${visible(String(params["check_code"]))}?`,
-        );
-      } catch {
-        // Interrupted while asked: not approved.
-        yes = false;
-      }
-      // No: rejected with the confirm key, not left pending.
-      const decided = await decide(ctx, d, {
-        id,
-        content,
-        kind: yes ? "confirm" : "reject",
-        // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
-        passphraseFile: undefined,
-        ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
-      });
-      if (decided === null) {
-        ctx.stderr.write("batolin: nothing sent; the approval stays pending until it expires\n");
-        return EXIT.ok;
-      }
-      const state = String(decided["state"]);
-      const reason = decided["reason"];
-      ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
-        state === "confirmed"
-          ? `approved: "${visible(String(params["device_name"]))}" joins your account`
-          : state === "rejected"
-            ? "refused: the device was not approved; it can join again"
-            : `proposal ${id}: ${visible(state)}${reason === undefined ? "" : ` (${visible(String(reason))})`}`,
-      );
-      return state === "confirmed" || state === "rejected" ? EXIT.ok : EXIT.error;
+      return decideApproval(ctx, d, id, ask, deps);
     },
   };
+}
+
+/**
+ * The approval `id` claimed: its page shown, the person asked whether the device is at hand and
+ * shows the check code, then confirmed (yes) or rejected (no) with the confirm key.
+ */
+async function decideApproval(
+  ctx: CommandContext,
+  d: Awaited<ReturnType<typeof lanDevice>>,
+  id: string,
+  ask: (ctx: CommandContext, question: string) => Promise<boolean>,
+  deps: ApproveDeps,
+): Promise<number> {
+  // What is shown and asked about is the proposal's content: what is signed.
+  const content = await pendingContent(d.control, id, "approve", "device.approve");
+  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  const params = (content["params"] ?? {}) as Record<string, unknown>;
+  let yes = false;
+  try {
+    yes = await ask(
+      ctx,
+      `Is "${visible(String(params["device_name"]))}" at hand, and does it show the check code ${visible(String(params["check_code"]))}?`,
+    );
+  } catch {
+    // Interrupted while asked: not approved.
+    yes = false;
+  }
+  // No: rejected with the confirm key, not left pending.
+  const decided = await decide(ctx, d, {
+    id,
+    content,
+    kind: yes ? "confirm" : "reject",
+    // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
+    passphraseFile: undefined,
+    ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
+  });
+  if (decided === null) {
+    ctx.stderr.write("batolin: nothing sent; the approval stays pending until it expires\n");
+    return EXIT.ok;
+  }
+  const state = String(decided["state"]);
+  const reason = decided["reason"];
+  ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
+    state === "confirmed"
+      ? `approved: "${visible(String(params["device_name"]))}" joins your account`
+      : state === "rejected"
+        ? "refused: the device was not approved; it can join again"
+        : `proposal ${id}: ${visible(state)}${reason === undefined ? "" : ` (${visible(String(reason))})`}`,
+  );
+  return state === "confirmed" || state === "rejected" ? EXIT.ok : EXIT.error;
+}
+
+/** A join listed by join.list, as this command reads it (5.11). */
+interface Join {
+  index: number;
+  device_name: string;
+  address: string;
+  created: string;
+  rejoin: boolean;
+}
+
+/** join.list's joins, the fields 5.11 lists only. */
+async function joinsWaiting(
+  control: (op: string) => Promise<Record<string, unknown>>,
+): Promise<Join[]> {
+  const listed = (await control("join.list")) as unknown as Record<string, unknown>[];
+  return (Array.isArray(listed) ? listed : []).map((r) => ({
+    index: r["index"] as number,
+    device_name: String(r["device_name"]),
+    address: String(r["address"]),
+    created: String(r["created"]),
+    rejoin: r["rejoin"] === true,
+  }));
+}
+
+/** A join on a line: its index, name, address, since when, as --list shows it. */
+const joinLine = (r: Join) =>
+  `${visible(String(r.index))}  "${visible(r.device_name)}"  from ${visible(r.address)}  since ${visible(r.created)}${r.rejoin ? "  (rejoining)" : ""}`;
+
+/**
+ * The join to claim without a user code (5.11): the one waiting, or one the person chooses;
+ * none waiting is not_found (exit 1). Null: none chosen.
+ */
+async function pickJoin(
+  ctx: CommandContext,
+  control: (op: string) => Promise<Record<string, unknown>>,
+  deps: ApproveDeps,
+): Promise<number | null> {
+  const joins = await joinsWaiting(control);
+  if (joins.length === 0) {
+    throw new RequestError({
+      code: "not_found",
+      message:
+        "no join is waiting for approval: run batolin device join --lan <hub address> on the new device first",
+    });
+  }
+  const pick = (j: Join | undefined): number => {
+    if (j === undefined || !Number.isSafeInteger(j.index)) {
+      throw new RequestError({
+        code: "internal",
+        message: "the hub listed a join that is not one",
+      });
+    }
+    return j.index;
+  };
+  if (joins.length === 1) return pick(joins[0]);
+  const choose =
+    deps.choose ??
+    (async (c: CommandContext, title: string, options: readonly string[]) => {
+      const term: Terminal = {
+        input: c.stdin as Terminal["input"],
+        output: c.stdout,
+        signal: c.signal,
+      };
+      const picked = await chooseOne(term, title, options);
+      return typeof picked === "number" ? picked : null;
+    });
+  const picked = await choose(
+    ctx,
+    "Join to approve (its check code is compared next):",
+    joins.map(joinLine),
+  );
+  return picked === null ? null : pick(joins[picked]);
 }
 
 export const deviceApprove: Command = deviceApproveCommand();
@@ -159,24 +293,8 @@ async function listJoins(
   ctx: CommandContext,
   control: (op: string) => Promise<Record<string, unknown>>,
 ): Promise<number> {
-  const listed = (await control("join.list")) as unknown as Record<string, unknown>[];
   // The fields 5.11 lists, nothing else the hub may have added.
-  const rows = (Array.isArray(listed) ? listed : []).map((r) => ({
-    index: r["index"],
-    device_name: r["device_name"],
-    address: r["address"],
-    created: r["created"],
-    rejoin: r["rejoin"] === true,
-  }));
-  ctx.emit(rows, () =>
-    rows.length === 0
-      ? "no join is waiting"
-      : rows
-          .map(
-            (r) =>
-              `${visible(String(r.index))}  "${visible(String(r.device_name))}"  from ${visible(String(r.address))}  since ${visible(String(r.created))}${r.rejoin ? "  (rejoining)" : ""}`,
-          )
-          .join("\n"),
-  );
+  const rows = await joinsWaiting(control);
+  ctx.emit(rows, () => (rows.length === 0 ? "no join is waiting" : rows.map(joinLine).join("\n")));
   return EXIT.ok;
 }

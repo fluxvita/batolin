@@ -26,6 +26,7 @@ import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { RunEvent } from "./store/store.ts";
+import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
 export interface LocalStatus {
@@ -63,7 +64,16 @@ export interface LocalStatus {
     remote_follow_dropped: { line: string; seat: string }[];
     /** The lines on the cloud this device takes part in, by name (hello's lines, 4.14). */
     lines: string[];
+    /**
+     * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
+     * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).
+     */
+    confirmable: number | null;
   };
+  /** The wildcard seats of the configuration in effect (4.8, 4.14). */
+  wildcard_seats: WildcardStatus[];
+  /** The prefixes other devices hold on the lines on the cloud (5.10 holds, 4.8). */
+  remote_wildcard_seats: { line: string; prefix: string }[];
 }
 
 export interface AdminOptions {
