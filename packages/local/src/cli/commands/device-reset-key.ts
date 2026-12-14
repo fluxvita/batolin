@@ -127,7 +127,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             return "forced";
           }
           // On a LAN hub, confirmed right here when this account confirms it (4.13); left
-          // pending by the person: not waited for.
+          // pending (by the person, or nothing to confirm it with here): not waited for.
           const done = await confirmHere(ctx, {
             command: "batolin device reset-key",
             submitted,
@@ -136,9 +136,9 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
               typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
             ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
           });
-          if (done === "leave") {
+          if (done === "leave" || done === "left") {
             throw new LeftPending(
-              submitted.proposal_id,
+              submitted,
               "the old key stays in use: once it is confirmed, run this again",
             );
           }

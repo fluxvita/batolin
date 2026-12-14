@@ -268,7 +268,7 @@ describe("rules push on a LAN hub (4.13)", () => {
     await f.push({ "passphrase-file": f.passFile });
     assert.ok(f.ops.includes("proposal.confirm"), f.ops.join());
     const n = fake(t);
-    await n.push({});
+    await assert.rejects(n.push({}), LeftPending);
     assert.deepEqual(n.ops, []);
     assert.match(n.err(), new RegExp(`batolin confirm ${ID}`));
   });
@@ -293,6 +293,42 @@ describe("left pending by the person: not waited for (4.13)", () => {
     assert.match(g.err(), /\(nothing changes until it is confirmed\)/);
   });
 
+  // Fails if, out of a terminal with no passphrase file (a session's command, most often), it is
+  // not said at once who confirms it, on which device, and until about when; or it is waited for.
+  it("no terminal, no passphrase file: who confirms it and until when, not waited for", async (t) => {
+    const n = fake(t);
+    const before = Date.now();
+    await assert.rejects(n.push({}), (e: unknown) => {
+      assert.ok(e instanceof LeftPending, String(e));
+      return true;
+    });
+    assert.equal(n.polls(), 0, "not waited for");
+    const at = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+    const ends = [at(before + 900_000), at(Date.now() + 900_000)];
+    const said = n.err();
+    assert.match(said, /submitted, not confirmed/);
+    assert.match(
+      said,
+      new RegExp(
+        `To be confirmed by the account that confirms it now, which runs: batolin confirm ${ID}`,
+      ),
+    );
+    assert.ok(
+      ends.some((e) =>
+        said.includes(`(it expires at about ${e}; nothing changes until it is confirmed)`),
+      ),
+      said,
+    );
+    // Who, when the hub says.
+    const by = fake(t);
+    const where = { account: "lan:maria", device_name: "desk" };
+    assert.equal(await by.here({ file: false, by: where }), "left");
+    assert.match(
+      by.err(),
+      /To be confirmed by lan:maria on the device "desk", who runs: batolin confirm/,
+    );
+  });
+
   // Fails if rules push, a proposal of cloud-lines (line share, device lines) or device reset-key
   // goes on waiting for the proposal the person left pending: it ends (LeftPending), the
   // proposal never asked after, nothing signed.
@@ -314,15 +350,22 @@ describe("left pending by the person: not waited for (4.13)", () => {
     }
   });
 
-  // Fails if a command ending so is not exit 0, with {state: "pending", proposal_id} for --json
-  // and what is left to do said otherwise.
+  // Fails if a command ending so is not exit 0, with {state: "pending", proposal_id, confirm_by}
+  // for --json and what is left to do said otherwise.
   it("exit 0; --json: state pending", async () => {
     const left: Command = {
       name: "left",
       summary: "leaves a proposal pending",
       usage: "batolin left",
       run: async () => {
-        throw new LeftPending(ID, "the old key stays in use: once it is confirmed, run this again");
+        throw new LeftPending(
+          {
+            proposal_id: ID,
+            confirm_url: null,
+            confirm_by: { account: "lan:maria", device_name: null },
+          },
+          "the old key stays in use: once it is confirmed, run this again",
+        );
       },
     };
     const run = async (argv: string[]) => {
@@ -341,7 +384,11 @@ describe("left pending by the person: not waited for (4.13)", () => {
     };
     const json = await run(["left", "--json"]);
     assert.equal(json.code, EXIT.ok);
-    assert.deepEqual(JSON.parse(json.out), { state: "pending", proposal_id: ID });
+    assert.deepEqual(JSON.parse(json.out), {
+      state: "pending",
+      proposal_id: ID,
+      confirm_by: { account: "lan:maria", device_name: null },
+    });
     const text = await run(["left"]);
     assert.equal(text.code, EXIT.ok);
     assert.match(text.err, /once it is confirmed, run this again/);

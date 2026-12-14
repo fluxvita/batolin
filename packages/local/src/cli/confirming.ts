@@ -9,6 +9,7 @@ import { createHash, type KeyObject } from "node:crypto";
 import { RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
+import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import {
   ConfirmKeyError,
   type ConfirmKind,
@@ -205,8 +206,14 @@ export async function confirmHere(
   const id = o.submitted.proposal_id;
   const hint = `batolin confirm ${id.startsWith("-") ? `-- ${id}` : id}`;
   if (o.ask === null && o.passphraseFile === undefined) {
+    // Most often a session's command: told at once who confirms it, so that it can go and say
+    // so. Its expiry as reckoned here: submitted just now, valid for SUBMISSION_MAX_S at most
+    // (proposal.list is for operators, which a session is not).
+    const about = clock(Date.now() + SUBMISSION_MAX_S * 1000);
     ctx.stderr.write(
-      `Not in a terminal and no --passphrase-file: submitted, not confirmed. Confirm it with: ${hint}\n`,
+      "Not in a terminal and no --passphrase-file: submitted, not confirmed. " +
+        `${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint} (it expires at about ${about}; ` +
+        "nothing changes until it is confirmed)\n",
     );
     return "left";
   }
@@ -241,7 +248,7 @@ export async function confirmHere(
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
     const until =
       typeof expires === "number" && Number.isFinite(expires)
-        ? `it expires at ${new Date(expires).toTimeString().slice(0, 5)}; `
+        ? `it expires at ${clock(expires)}; `
         : "";
     ctx.stderr.write(
       `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
@@ -283,6 +290,11 @@ export async function confirmHere(
 }
 
 /** Who still confirms a proposal this account may not confirm now (5.11 confirm_by). */
+/** A time as the person's clock shows it: HH:MM. */
+function clock(ms: number): string {
+  return new Date(ms).toTimeString().slice(0, 5);
+}
+
 export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
   if (by === null) return "To be confirmed by the account that confirms it now, which runs";
   const where =

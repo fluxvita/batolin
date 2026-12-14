@@ -149,8 +149,8 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
           "Waiting for the confirmation… (the rules in effect stay until then)",
         ].join("\n"),
       );
-      // On a LAN hub, confirmed right here when this account confirms it (4.13); left pending by
-      // the person: not waited for.
+      // On a LAN hub, confirmed right here when this account confirms it (4.13); left pending (by
+      // the person, or nothing to confirm it with here): not waited for.
       const done = await confirmHere(ctx, {
         command: "batolin rules push",
         submitted,
@@ -159,7 +159,7 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
           typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
       });
-      if (done === "leave") throw new LeftPending(submitted.proposal_id);
+      if (done === "leave" || done === "left") throw new LeftPending(submitted);
       await waitForProposal(
         ctx,
         client,

@@ -362,7 +362,8 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     // Not an error (4.13): the person left the proposal pending; the command said how to
     // confirm it.
     if (json) {
-      io.stdout.write(`${JSON.stringify({ state: "pending", proposal_id: e.proposalId })}\n`);
+      const pending = { state: "pending", proposal_id: e.proposalId, confirm_by: e.confirmBy };
+      io.stdout.write(`${JSON.stringify(pending)}\n`);
     } else if (e.next !== null) err(e.next);
     return EXIT.ok;
   }

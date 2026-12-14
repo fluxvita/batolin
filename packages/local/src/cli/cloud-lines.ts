@@ -133,7 +133,7 @@ export async function proposeAndWait(
     ].join("\n"),
   );
   const file = o.values["passphrase-file"];
-  // Left pending by the person: not waited for (4.13).
+  // Left pending (by the person, or nothing to confirm it with here): not waited for (4.13).
   const done = await confirmHere(ctx, {
     command: o.command,
     submitted,
@@ -141,7 +141,7 @@ export async function proposeAndWait(
     passphraseFile: typeof file === "string" ? file : undefined,
     ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
   });
-  if (done === "leave") throw new LeftPending(submitted.proposal_id);
+  if (done === "leave" || done === "left") throw new LeftPending(submitted);
   await waitForProposal(
     ctx,
     client,
