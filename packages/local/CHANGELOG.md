@@ -1,5 +1,23 @@
 # @fluxvita/batolin
 
+## 0.2.0-rc.1
+
+### Patch Changes
+
+- db57937: Approving a new device no longer needs its user code copied: `batolin device approve` with one join waiting takes that one, with several lets you choose (the check code compared next is what ties the approval to the device in front of you); `device approve <user code>` still works, and given the check code instead it says so. `device join --lan` says which code is which: the user code to type on your other device, the check code to compare there and not type. While proposals wait for this device's confirmation, `batolin status` says so on its first line and `batolin doctor` warns (`local.status`'s `cloud.confirmable`; the hub tells your devices when it changes).
+- e0873a8: A device id may start with `-` (it is base64url), which the command line took for an option: `batolin device revoke`, `device rejoin` and `hub handover` now write it `--id=<device id>` in their usage, and `--id -abc` says to write `--id=-abc` instead of an unclear error.
+- 9537a95: `batolin guide` says more of what an agent needs to hand work on: a seat can be on any device of the line (send by name; `status` lists other devices' seats), a seat declared to start on a message comes up by itself, and a seat missing from `status` is the user's to declare, never one to register or declare yourself; `seat register` only names your own session. The new `batolin guide rules` is a reference for an agent changing rules or configuration: where they are, what each key means, how to check them, and how a change on a shared line is pulled, pushed and confirmed by the user.
+- 19075a6: A command that submits a proposal on a LAN hub and offers to confirm it right there (`rules push`, `line share`, `device lines add`, `device reset-key`, …) no longer goes on waiting when the proposal is left pending: when you choose to leave it, or when there is no terminal and no `--passphrase-file` to confirm it with (a session's command, most often). It says who confirms it, on which device, and until when, then exits 0 (`--json`: `{"state": "pending", "proposal_id": …, "confirm_by": …}`).
+- 4a92fff: `batolin status` (and `status.get` without a seat) lists the seats of other devices on a shared line too, fetched from the hub in one round trip: each says which of your devices it is on, and why its state is unknown when it is (not connected to the hub, not reported yet, its device offline, or a source on another device). Before, only `--follow` showed them.
+- db57937: Wildcard seats: another device starts a seat on this one by naming it. A seat's `name` in `config.json` may be `{"prefix": "dev"}`. A message to a name under it that no seat has yet (`dev002`) registers that name and starts it as an `on_message` seat with that declaration's command, directory and permission mode, `{seat}` in its prompt made the name: the sender only picks the name. It works on a line of this computer and across devices on a shared line, where the device holds its prefix on the hub and the hub registers the name for it as the message arrives.
+  
+  - `max_running` (1–32, 2 by default) and `max_names` (1–256, 8 by default) bound each wildcard seat, and a line takes at most 32 of them. A name idle for seven days is unregistered.
+  - Sessions cannot take a name under a wildcard seat, by registering it or by a rename, and a wildcard seat never takes the line's star hub.
+  - `batolin status` lists the wildcard seats first, this device's and the prefixes other devices hold; `batolin doctor` reports each, with a warning when its prefix is refused on the hub or its permission mode skips confirmation; `local.status` gives them as `wildcard_seats` and `remote_wildcard_seats`.
+  - The prefixes reach other devices in a new `holds` field of `sync.pull`, which devices of an earlier version ignore: they answer `unknown_name` for such names, as before.
+- 0fb6b6a: A new device that withdraws itself during `batolin device join --lan` (its account not recognized, say) no longer gives up at once when the hub is handing over: it tries again, waiting up to a minute between tries, for up to 30 minutes, and says what it waits for. When the hand-over completes, it checks the old hub's `hub.moved` against the certificate it saw and withdraws itself on the new hub. Nothing is written meanwhile; if it still cannot withdraw, it says the device stays valid on the hub and to revoke it from another device.
+- @fluxvita/batolin-protocol@0.2.0-rc.1
+
 ## 0.2.0-rc.0
 
 ### Minor Changes
