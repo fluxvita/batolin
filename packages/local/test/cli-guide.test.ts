@@ -51,8 +51,11 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "A seat can be on any device of the line",
     "batolin status                      the seats on your line, other devices' too",
     "comes up by itself when your message arrives",
+    "batolin status lists the wildcard seats first, this device's and other devices'",
+    "A name under one of them is sent to by name even though it is not in the list yet",
+    "neither in batolin status nor under a wildcard",
     "do not register that name",
-    "do not declare a seat yourself: tell your user",
+    "do not declare a seat yourself: tell your",
     // The one pointer to the rules reference.
     "read batolin guide rules first",
     // 4.13: on a LAN hub, joining, approving and confirming are the user's, in their terminal.
@@ -115,12 +118,13 @@ test("guide rules: the reference 4.13 lists", async (t) => {
     "is refused, and you pull again",
     "You cannot confirm it for them",
     "on which device to confirm it",
-    "what may let more through",
-    "takes effect once written: tell your user what you changed",
+    "The confirmation lists first what",
+    "tell your user what you will",
   ]) {
     assert.ok(r.stdout.includes(use), use);
   }
-  for (const forbidden of [/batolin confirm/, /BATOLIN_CREDENTIAL/]) {
+  // 0.2.0 confirms in the terminal: there is no page.
+  for (const forbidden of [/batolin confirm/, /BATOLIN_CREDENTIAL/, /confirmation page/]) {
     assert.doesNotMatch(r.stdout, forbidden);
   }
   const json = await cli(["guide", "rules", "--json"], missing);

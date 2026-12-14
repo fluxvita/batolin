@@ -30,9 +30,13 @@ Finding the seat to hand work to
   device that holds it.
   A seat declared to start on a message comes up by itself when your message arrives: nobody
   has to open it first.
-  If the seat you are asked to hand work to is not in batolin status, do not register that name
-  and do not declare a seat yourself: tell your user. It may need to be declared on another
-  device.
+  batolin status lists the wildcard seats first, this device's and other devices': each a
+  prefix (dev…) under which any new name, sent to, is registered and started where it is held.
+  A name under one of them is sent to by name even though it is not in the list yet (dev002
+  under dev…).
+  If the seat you are asked to hand work to is neither in batolin status nor under a wildcard
+  seat's prefix there, do not register that name and do not declare a seat yourself: tell your
+  user. It may need to be declared on another device.
 
 Wait for that seat to finish
   batolin wait <seat> --until idle --after <message id>
@@ -145,8 +149,8 @@ Check what you wrote
   batolin rules show [<line>]         the rules in effect
   A file with an error is not taken: the version before it stays in effect.
 
-On a line not shared, a rules file takes effect once written: tell your user what you changed
-before you change it.
+On a line not shared, a rules file takes effect once written: tell your user what you will
+change before you change it.
 
 On a line shared through a hub, the hub's rules are the ones in effect; the file here is a
 draft.
@@ -155,8 +159,8 @@ draft.
   The push carries the version it was pulled from: if someone changed the rules meanwhile it
   is refused, and you pull again and change them again.
   A change takes effect only once your user confirms it. You cannot confirm it for them: tell
-  them on which device to confirm it (what the push says). The confirmation page lists first
-  what may let more through, for them to judge.
+  them on which device to confirm it (what the push says). The confirmation lists first what
+  may let more through, for them to judge.
 
 What these commands change, you could already change: the files belong to the same user. On a
 shared line a change still needs your user's confirmation.
