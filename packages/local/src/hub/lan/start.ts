@@ -354,6 +354,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         state: async (device, id) => proposals.proposalState(device, id),
         onDecided: (listener) => proposals.onDecided(listener),
       },
+      // proposals.changed (5.11): to the accounts that may decide the proposal, before and after
+      // the change: its confirmer's, and a hand-over's target's (who confirms second).
+      onProposalsChanged: (listener) =>
+        proposals.onPendingChanged((id) => listener(proposalAccounts(db, proposals, id))),
       control: controlPlane,
       channel: controlPlane,
       lanOps: lanOpsOf(confirming, joining, {
@@ -776,4 +780,26 @@ function lanOpsOf(...parts: LanOps[]): LanOps {
       for (const p of parts) p.closed?.(c);
     },
   };
+}
+
+/**
+ * The accounts that may confirm or reject proposal `id` at some point (5.11 proposals.changed):
+ * its confirmer's (user_id: who confirms it, the initiator for a hand-over), and for a
+ * hub.handover the target device's account, which confirms second.
+ */
+function proposalAccounts(db: DatabaseSync, proposals: Proposals, id: string): string[] {
+  const p = proposals.get(id);
+  if (p === null) return [];
+  const users = [p.userId];
+  if (p.content.kind === "hub.handover") {
+    const target = (p.content.params as { device?: unknown }).device;
+    const row =
+      typeof target === "string"
+        ? (db.prepare("SELECT user FROM devices WHERE id = ?").get(target) as
+            | { user: string }
+            | undefined)
+        : undefined;
+    if (row !== undefined) users.push(row.user);
+  }
+  return users;
 }

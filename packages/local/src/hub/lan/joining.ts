@@ -488,31 +488,50 @@ export class Joining implements LanOps {
     );
   }
 
+  /**
+   * join.claim (5.11): by the user code the new device shows, or by join.list's index. A wrong
+   * user code counts towards the lock (5 a quarter of an hour, per account and device); an index
+   * does not and is not locked (it is no secret: nothing to guess), not_found all the same.
+   */
   private claim(c: DeviceConnection, params: Record<string, unknown>): { proposal_id: string } {
     const now = this.now();
     const db = this.o.db;
+    const typed = params["user_code"];
+    const index = params["index"];
+    if ((typed === undefined) === (index === undefined)) {
+      throw new ProtocolError("bad_request", "give either user_code or index");
+    }
+    const byIndex = index !== undefined;
+    if (byIndex && (typeof index !== "number" || !Number.isSafeInteger(index))) {
+      throw new ProtocolError("bad_request", "index must be an index from join.list");
+    }
     const keys: [string, string][] = [["lan_join_claim", `${c.user}\n${c.device}`]];
-    if (lockedUntil(db, keys, now) > now) {
+    if (!byIndex && lockedUntil(db, keys, now) > now) {
       throw new ProtocolError(
         "limit_reached",
         "too many wrong user codes from this device: wait a quarter of an hour",
       );
     }
-    const typed = params["user_code"];
+    const missing = byIndex
+      ? "no join is waiting with this index"
+      : "no join is pending with this user code";
+    /** Not found: a user code's counted towards the lock, an index's not. */
+    const miss = (): never => {
+      if (!byIndex) countFailure(db, keys, now);
+      throw new ProtocolError("not_found", missing);
+    };
     const code = typeof typed === "string" ? readUserCode(typed) : null;
     // Unclaimed, unexpired, not done, of a join not voided: any other is as a wrong code.
+    const pending = `FROM device_authorizations a JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
+               WHERE a.expires > ? AND a.consumed IS NULL AND a.user_id IS NULL AND j.voided IS NULL`;
+    const columns = `SELECT a.user_code, a.device, a.device_name, a.source, a.created, a.expires,
+                 j.confirm_key, j.check_code, j.rejoin`;
     const row =
-      code === null
+      !byIndex && code === null
         ? undefined
-        : (db
-            .prepare(
-              `SELECT a.user_code, a.device, a.device_name, a.source, a.created, a.expires,
-                 j.confirm_key, j.check_code, j.rejoin
-               FROM device_authorizations a JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
-               WHERE a.user_code = ? AND a.expires > ? AND a.consumed IS NULL
-                 AND a.user_id IS NULL AND j.voided IS NULL`,
-            )
-            .get(code, now) as
+        : ((byIndex
+            ? db.prepare(`${columns} ${pending} AND j.id = ?`).get(now, index as number)
+            : db.prepare(`${columns} ${pending} AND a.user_code = ?`).get(now, code as string)) as
             | {
                 user_code: string;
                 device: string;
@@ -540,10 +559,7 @@ export class Joining implements LanOps {
       row !== undefined &&
       (row.rejoin !== 1 ||
         (owner !== null && account !== null && (owner === c.user || this.isAdmin(c.user))));
-    if (row === undefined || !claimable) {
-      countFailure(db, keys, now);
-      throw new ProtocolError("not_found", "no join is pending with this user code");
-    }
+    if (row === undefined || !claimable) return miss();
     let made: { proposal_id: string } | null = null;
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -589,8 +605,7 @@ export class Joining implements LanOps {
     }
     if (made === null) {
       // Claimed meanwhile by another: as wrong.
-      countFailure(db, keys, now);
-      throw new ProtocolError("not_found", "no join is pending with this user code");
+      return miss();
     }
     return { proposal_id: made.proposal_id };
   }

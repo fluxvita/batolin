@@ -255,6 +255,8 @@ export class Handover {
          VALUES (?, ?, ?, 'staged', ?) ON CONFLICT (proposal_id) DO NOTHING`,
       )
       .run(proposalId, params.device, target.user, this.now());
+    // Who confirms it changed (the target's account now): their devices are told (5.11).
+    this.o.proposals.notifyPendingChanged(proposalId);
   }
 
   /**

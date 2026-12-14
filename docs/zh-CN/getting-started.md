@@ -175,10 +175,10 @@ If it shows another check code, refuse there. Waiting for the approval…
 ### 7.3 批准它（在 box 上）
 
 ```sh
-btl device approve VQBC-WKMG
+btl device approve
 ```
 
-它显示你要批准的是什么，然后问：
+只有一条加入在等时，它直接认领那一条；有几条时，列出来（序号、设备名、地址、从什么时候起）让你选。`btl device approve VQBC-WKMG` 带上新设备显示的用户码，认领的就是那一条。不论哪种，确保批准的正是眼前这台设备的，是接下来比对的核对码。它显示你要批准的是什么，然后问：
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
@@ -197,6 +197,12 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 ```
 
 `device approve` 只在终端里能用。`btl device approve --list` 列出等着批准的加入，`--reject <序号>` 清掉一个。
+
+有提案在等这台设备确认时（这次批准、共享一条 line、改规则），`btl status` 在第一行说出来，`btl doctor` 给一条警告，说的是同一句：
+
+```
+1 proposal waits for this device's confirmation: batolin confirm
+```
 
 你在自己每台设备上执行的下一条命令，会显示你的账号发生了什么：
 

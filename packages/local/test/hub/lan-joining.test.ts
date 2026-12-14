@@ -87,8 +87,12 @@ const commitForm = (j: Joiner, name = "laptop") => ({
 });
 
 /** Commit and reveal: the reveal's reply, and n_h. */
-async function commitAndReveal(r: Rig, j: Joiner) {
-  const c = await r.post("/lan/join/commit", commitForm(j), j.device);
+async function commitAndReveal(r: Rig, j: Joiner, name?: string) {
+  const c = await r.post(
+    "/lan/join/commit",
+    name === undefined ? commitForm(j) : commitForm(j, name),
+    j.device,
+  );
   assert.equal(c.status, 200, JSON.stringify(c.json));
   const v = await r.post(
     "/lan/join/reveal",
@@ -289,6 +293,51 @@ describe("a device joining a LAN hub (5.11)", () => {
     );
     const denied = await poll(r, j, reveal["device_code"] as string);
     assert.equal(denied.json["error"], "access_denied");
+  });
+
+  // Fails if join.claim by join.list's index does not make the same approval as by user code, an
+  // index claimed already, never given or not a number is taken, a miss by index counts towards
+  // the user code lock or is refused by it, or both or neither of user_code and index is taken.
+  it("join.claim by index: once, not counted, not locked; one of the two", async (t) => {
+    const r = await rig(t);
+    const ch = await r.connect(r.members.admin);
+    const j = await joiner();
+    const { reveal } = await commitAndReveal(r, j);
+    const [one] = result(await ch.ask("join.list")) as unknown as [{ index: number }];
+    for (const params of [{}, { user_code: reveal["user_code"], index: one.index }]) {
+      assert.equal(code(await ch.ask("join.claim", params)), "bad_request", JSON.stringify(params));
+    }
+    for (const index of ["1", 1.5, -1]) {
+      const got = code(await ch.ask("join.claim", { index }));
+      assert.ok(got === "bad_request" || got === "not_found", `${String(index)}: ${got}`);
+    }
+    // Misses by index, more than the lock's 5: not counted.
+    for (let i = 0; i < 6; i++) {
+      assert.equal(code(await ch.ask("join.claim", { index: one.index + 1000 })), "not_found");
+    }
+    const { proposal_id: id } = result(await ch.ask("join.claim", { index: one.index })) as {
+      proposal_id: string;
+    };
+    const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
+    const params = (shown["content"] as { kind: string; params: Record<string, unknown> }).params;
+    assert.equal((shown["content"] as { kind: string }).kind, "device.approve");
+    assert.equal(params["check_code"], reveal["check_code"]);
+    assert.equal(code(await ch.ask("join.claim", { index: one.index })), "not_found", "claimed");
+    // The user code lock still counts user codes, and an index is claimed while it is locked.
+    for (let i = 0; i < 5; i++) {
+      assert.equal(code(await ch.ask("join.claim", { user_code: "BCDF-GHJK" })), "not_found");
+    }
+    assert.equal(code(await ch.ask("join.claim", { user_code: "BCDF-GHJK" })), "limit_reached");
+    const k = await joiner();
+    await commitAndReveal(r, k, "desk");
+    const waiting = result(await ch.ask("join.list")) as unknown as {
+      index: number;
+      device_name: string;
+    }[];
+    const desk = waiting.find((w) => w.device_name === "desk") as { index: number };
+    assert.ok(
+      typeof result(await ch.ask("join.claim", { index: desk.index }))["proposal_id"] === "string",
+    );
   });
 
   // Fails if pending joins are not limited per source address.

@@ -4,9 +4,10 @@
 // state, since and usage, and is shown so.
 
 import type { Client } from "../../client.ts";
-import { AbortedError } from "../../client.ts";
+import { AbortedError, RequestError } from "../../client.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { waitingProposals } from "../doctor-lan.ts";
 import { duration, onLine, str } from "../text.ts";
 import { shown } from "./doctor.ts";
 
@@ -143,15 +144,37 @@ export const status: Command = {
         signal: ctx.signal,
       },
     )) as StateObject[];
+    // Proposals waiting for this device's confirmation, first (4.13; text only): the local
+    // process's count, nothing asked of the hub for it. local.status is an operator's.
+    const waiting = ctx.json ? null : await waitingHere(client, ctx.signal);
     ctx.emit(objects, () =>
-      onLine(
-        client,
-        objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
-      ),
+      [
+        ...(waiting === null ? [] : [waiting]),
+        onLine(
+          client,
+          objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
+        ),
+      ].join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/**
+ * The line saying how many proposals wait for this device's confirmation (local.status's
+ * cloud.confirmable, 4.13), or null: none, not known, or local.status not this caller's to ask.
+ */
+async function waitingHere(client: Client, signal: AbortSignal): Promise<string | null> {
+  try {
+    const s = (await client.request("local.status", {}, { signal })) as {
+      cloud?: { confirmable?: unknown };
+    };
+    return waitingProposals(s.cloud?.confirmable);
+  } catch (err) {
+    if (err instanceof RequestError) return null;
+    throw err;
+  }
+}
 
 /** The `reason`s of a `gone` this command knows (4.14); any other is shown as unknown. */
 const GONE_REASONS: ReadonlySet<string> = new Set(["released", "not_joined"]);

@@ -12,6 +12,7 @@ import { EXIT } from "../src/cli/command.ts";
 import {
   followPrinter,
   showSeat,
+  status,
   row as statusRow,
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
@@ -467,5 +468,47 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     }
     assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
     assert.match(showSeat(evil), /where: on laptop/);
+  });
+});
+
+describe("batolin status: proposals waiting for this device (4.13 #258)", () => {
+  /** status run against a stand-in local process: status.get none, local.status `cloud`. */
+  const run = async (cloud: unknown, json: boolean) => {
+    const out: unknown[] = [];
+    const asked: string[] = [];
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async (op: string) => {
+        asked.push(op);
+        if (op === "status.get") return [];
+        if (op === "local.status") return { cloud };
+        throw new Error(op);
+      },
+      close: () => {},
+    };
+    const ctx = {
+      json,
+      signal: new AbortController().signal,
+      connect: async () => client,
+      emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
+    } as never;
+    assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+    return { out, asked };
+  };
+
+  // Fails if the line is not first when proposals wait for this device, is printed when none
+  // do or the count is not known, or --json's result (status.get's) gets it or asks for it.
+  it("first, in the text only", async () => {
+    const two = await run({ confirmable: 2 }, false);
+    assert.equal(
+      two.out[0],
+      "2 proposals wait for this device's confirmation: batolin confirm\nline team\nno seats or sources",
+    );
+    for (const cloud of [{ confirmable: 0 }, { confirmable: null }, {}]) {
+      assert.equal((await run(cloud, false)).out[0], "line team\nno seats or sources");
+    }
+    const json = await run({ confirmable: 2 }, true);
+    assert.deepEqual(json.out, [[]]);
+    assert.deepEqual(json.asked, ["status.get"], "not asked for --json");
   });
 });
