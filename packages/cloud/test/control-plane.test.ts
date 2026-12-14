@@ -1456,3 +1456,127 @@ describe("rules version 3 before the control plane keeps collaborators (4.15, 5.
     }
   });
 });
+
+describe("name.hold: seat name prefixes held by a device (5.10, 4.8 wildcard seats)", () => {
+  const hold = (prefix: string, max_names = 8) => ({ line: "team", prefix, max_names });
+  const error = (f: () => unknown): ControlError => {
+    try {
+      f();
+    } catch (err) {
+      assert.ok(err instanceof ControlError, String(err));
+      return err;
+    }
+    assert.fail("no error");
+  };
+
+  // Fails if an overlapping prefix (either way) of another device is taken, a prefix over another
+  // device's registered name is taken, the same device holding it again is refused (rather than
+  // max_names updated), or bad parameters pass.
+  it("first come: overlaps and names of other devices are name_taken", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "qa1" });
+    r.cp.nameHold(A1, hold("dev"));
+    for (const p of ["devx", "de"]) {
+      const e = error(() => r.cp.nameHold(A2, hold(p)));
+      assert.equal(e.code, "name_taken", p);
+      assert.deepEqual(e.extra, { device: "laptop" }, "the same user's: which device");
+    }
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("qa"))),
+      "name_taken",
+      "a2's qa1 under it",
+    );
+    r.cp.nameHold(A1, hold("dev", 4));
+    assert.equal(
+      (
+        r.db().prepare("SELECT max_names FROM name_holds WHERE prefix = 'dev'").get() as {
+          max_names: number;
+        }
+      ).max_names,
+      4,
+    );
+    for (const bad of [
+      hold("d"),
+      hold("Dev"),
+      hold("dev", 0),
+      hold("dev", 257),
+      hold("dev", 1.5),
+    ]) {
+      assert.equal(
+        code(() => r.cp.nameHold(A1, bad)),
+        "bad_request",
+        JSON.stringify(bad),
+      );
+    }
+    assert.equal(
+      code(() => r.cp.nameHold(A1, { ...hold("ops"), line: "nowhere" })),
+      "not_joined",
+    );
+  });
+
+  // Fails if another device registers a seat under a held prefix, the holder cannot, or a source
+  // name is held back by it.
+  it("held: another device's name.register under it is name_taken", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameHold(A1, hold("dev"));
+    assert.equal(
+      code(() => r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev001" })),
+      "name_taken",
+    );
+    assert.equal(r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev001" }).holder, 1);
+    // The prefix alone is no name under it.
+    assert.equal(r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" }).holder, 1);
+  });
+
+  // Fails if a prefix the rules' names do not wholly cover, one matching the star's hub, or one
+  // outside the caller's range (the owner's over a collaborator's prefix, a collaborator's
+  // outside theirs) is held.
+  it("the rules and the ranges: not_allowed", (t) => {
+    const r = rig(t);
+    team(r, { version: 1, names: ["dev001", { prefix: "qa" }] });
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("dev"))),
+      "not_allowed",
+      "dev001 alone",
+    );
+    r.cp.nameHold(A1, hold("qa1"));
+    bobJoins(r);
+    assert.equal(
+      code(() => r.cp.nameHold(A1, hold("bo"))),
+      "not_allowed",
+      "over bob's bobs",
+    );
+    assert.equal(
+      code(() => r.cp.nameHold(B1, hold("qa2"))),
+      "not_allowed",
+      "outside bob's",
+    );
+  });
+
+  // Fails if a name sent to under a held prefix is not registered for the holder, one past its
+  // max_names is, a name under no prefix or registered already is touched, or the holds stay
+  // once the device leaves the line; or name.unhold does not let it go.
+  it("registerHeld; max_names; gone with the device's names; name.unhold", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.nameHold(A1, hold("dev", 1));
+    assert.deepEqual(r.cp.registerHeld("team", "dev001"), { holder: 1 });
+    const row = r.db().prepare("SELECT device FROM names WHERE name = 'dev001'").get() as {
+      device: string;
+    };
+    assert.equal(row.device, "a1");
+    const full = r.cp.registerHeld("team", "dev002");
+    assert.ok(full !== null && "refused" in full && full.refused === "limit_reached");
+    assert.equal(r.db().prepare("SELECT 1 FROM names WHERE name = 'dev002'").get(), undefined);
+    assert.equal(r.cp.registerHeld("team", "zzz1"), null, "under no prefix");
+    assert.equal(r.cp.registerHeld("team", "dev001"), null, "registered already");
+    r.cp.nameUnhold(A1, { line: "team", prefix: "dev" });
+    assert.equal(r.cp.registerHeld("team", "dev003"), null, "let go");
+    assert.ok(r.db().prepare("SELECT 1 FROM names WHERE name = 'dev001'").get(), "its names stay");
+    r.cp.nameHold(A1, hold("dev"));
+    r.cp.setDeviceLines("a1", []);
+    assert.equal(r.db().prepare("SELECT count(*) AS n FROM name_holds").get()?.["n"], 0);
+  });
+});
