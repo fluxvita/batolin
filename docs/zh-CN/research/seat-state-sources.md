@@ -67,7 +67,7 @@
 - `claude -p` 不跑 status line（`--settings` 里设了也不跑）。
 - `claude --bg --name … --settings <文件>`（batolin 拉起席位的方式）跑：设了 `refreshInterval` 2 秒时一轮里跑了 9 次，输入里有 `context_window`（`used_percentage`、`remaining_percentage`、`context_window_size`、`current_usage`、`total_input_tokens`、`total_output_tokens`）和 `rate_limits`（`five_hour`、`seven_day`）。
 - 所以「只对拉起的实例注入」能覆盖 batolin 拉起的席位；「包一层」才能覆盖人自己开的会话。
-- 顺带看到的一件事：后台服务没在跑时，第一个 `claude --bg` 会把它拉起，之后所有后台会话都用拉起它的那条命令的环境（入门文档第 3 节也这样说）。batolin 拉起实例时要注意它带进去的环境会影响用户之后的后台会话。
+- 顺带：后台服务没在跑时，第一个 `claude --bg` 会把它拉起，之后所有后台会话都用拉起它的那条命令的环境（[`claude-code-probes.md`](claude-code-probes.md) §12.3）。batolin 的启动器已经避开了这一点：命令只带基础变量和 `CLAUDE_CONFIG_DIR`（`launch.ts` 的 `commandEnv`），实例的凭据和席位变量只经 `--settings` 的 `env` 给那一个会话。本次实测是手工直接执行的 `claude --bg`，带着测试自己的环境；它拉起的服务在测试会话停掉后已退出，没有留下。
 
 ## 2. Antigravity
 
