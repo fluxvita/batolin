@@ -9,7 +9,7 @@
 - **有 hook，形状和 Claude Code 的接近**（[官方文档](https://antigravity.google/docs/hooks.md)）：事件 `SessionStart`、`PreToolUse`、`PostToolUse`、`PreInvocation`、`PostInvocation`、`Stop`，stdin 进 JSON、stdout 出 JSON。`SessionStart`、`PreInvocation`、`PostInvocation` 能往对话里注入系统消息或用户消息（`injectSteps`），`Stop` 能让 agent 在同一轮里接着做（`decision: "continue"`）。实测：命令行 `-p` 下这些 hook 都触发，hook 进程的环境里有 `ANTIGRAVITY_CONVERSATION_ID`。
 - **无头和续接只有命令行有。** `agy -p` 跑一轮就退出，`--output-format json` 给出对话 ID、状态和回复；`--conversation <ID>` 续接同一个对话；`--input-format stream-json` 在一个进程里跑多轮，每轮的开始和结束都有事件。
 - **batolin 自己的插件目录会被加载**：`~/.gemini/config/plugins/<名字>/hooks.json`，放进去就生效，不需要安装步骤（§4）。
-- **对话标题可读**：`conversation_summaries.db` 的 `title` 列，应用和命令行的对话都在里面（§3）。
+- **对话标题可读**：`conversation_summaries.db` 的 `title` 列。应用和命令行各有一份，要两份都读（§3）。
 - **桌面应用里，`PreToolUse` hook 回 `{}` 会把工具调用拦下**，和文档说的「不写 `decision` 就是 allow」不一致（§6）。
 - **给运行中的对话送消息**：应用自带 `agentapi`（`language_server agentapi`），有 `new-conversation`、`send-message`、`get-conversation-metadata`。它要 `ANTIGRAVITY_LS_ADDRESS` 和 `ANTIGRAVITY_CSRF_TOKEN`：在对话里跑的命令环境里有；从外部用，就要读中枢记在 `~/.gemini/antigravity/daemon/hub_<pid>.json` 里的令牌。对话在运行时收到的消息，作为这一轮里的一步「Message from self」出现，不另开一轮（§6）。
 - **同一个对话可以由两个进程接着写**：交互的 `agy --conversation <ID>` 开着时，另一个 `agy -p --conversation <ID>` 照样跑完一轮，记录按先后排成一条；开着的那个界面不会实时显示另一边的这一轮（§5）。
@@ -35,7 +35,7 @@
 
 - **桌面应用**（`~/.gemini/antigravity`）：每个对话一组按 UUID 命名的文件：`conversations/<ID>.db`、`brain/<ID>/`、`annotations/<ID>.pbtxt`、`presence/<ID>.lock`；另有 `conversation_summaries.db`。中枢进程记在 `daemon/hub_<pid>.json`（字段 `pid`、`httpsPort`、`httpPort`、`lsVersion`、`csrfToken`；本次看到的那份写的 pid 已不是正在跑的中枢，可能是上一次运行留下的）。
 - **命令行**（`~/.gemini/antigravity-cli`）：`brain/<ID>/`、`conversations/<ID>.db`、`presence/<ID>.lock`、`conversation_summaries.db`、`cli.log` 等。`presence/<ID>.lock` 在进程跑完后仍在、为空，「正在用」要看锁有没有被持有，不能只看文件在不在（未实测）。会话记录在 `brain/<ID>/.system_generated/logs/transcript.jsonl`（官方文档），每行一步，字段 `type`（`USER_INPUT`、`PLANNER_RESPONSE` 等）、`step_index`、`status`、`source`、`created_at`、`content`。
-- **对话摘要表**：命令行的 `conversation_summaries.db` 里的 `conversation_summaries` 表也索引了桌面应用的对话（`app_data_dir` 列区分 `antigravity`、`antigravity-cli`）。列有 `conversation_id`、`title`、`preview`、`step_count`、`last_modified_time`、`workspace_uris`、`status`（`CASCADE_RUN_STATUS_IDLE`、`RUNNING`、`BUSY`、`CANCELING`）、`not_fully_idle`、`killed`、`parent_conversation_id`、`nesting_depth`、`last_user_input_time` 等。宿主在写时要以只读方式打开（本次用 SQLite 的 `immutable=1`）。表里有用户的对话内容（`preview`），读的一方只该取要用的列。`title` 可以由人设成 `<line>:<seat>`：本机就有一个应用对话标题是这种形式。
+- **对话摘要表**：应用和命令行的数据目录里各有一份 `conversation_summaries.db`，表 `conversation_summaries` 的列相同，`app_data_dir` 列写明对话属于哪个程序（`antigravity`、`antigravity-cli`）。命令行那份里也有应用的对话，但不全：在应用里新开的对话只出现在应用那份里，所以要两份都读、按对话 ID 合并。列有 `conversation_id`、`title`、`preview`、`step_count`、`last_modified_time`、`workspace_uris`、`status`（`CASCADE_RUN_STATUS_IDLE`、`RUNNING`、`BUSY`、`CANCELING`）、`not_fully_idle`、`killed`、`parent_conversation_id`、`nesting_depth`、`last_user_input_time` 等。库是 WAL 模式，宿主一直开着它；读的一方以只读方式打开，不能用 `immutable=1`：那样会忽略 WAL 里宿主还没合并进主文件的内容，读到旧的。只读打开时 `-shm`、`-wal` 不在的话 SQLite 会建出来，宿主自己打开时也是这两个文件。表里有用户的对话内容（`preview`），读的一方只该取要用的列。`title` 可以由人设成 `<line>:<seat>`：本机就有一个应用对话标题是这种形式。
 - **共用**（`~/.gemini/config`）：`config.json`、`mcp_config.json`、`plugins/`、`skills/`、`projects/<ID>.json`、全局 hook `hooks.json`（官方文档；本机没有这个文件）。
 - **账号**：一个登录（Google OAuth），存在系统钥匙串里，应用和命令行共用。没有像 Claude Code 的 `CLAUDE_CONFIG_DIR` 那样按目录分账号的做法；`agy` 有 `--settings`（只对这一次运行生效、不存盘）。
 
