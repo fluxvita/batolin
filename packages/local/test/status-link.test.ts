@@ -486,6 +486,31 @@ describe("seats on other devices", () => {
         capabilities: null,
         device_name: 7,
       },
+      // Shown on this device's terminal: since a time, instance an instance, both bounded.
+      { state: "idle", since: "yesterday", instance: null, waiting_for: null, capabilities: null },
+      {
+        state: "idle",
+        since: "2026-12-07T10:00:00Z\u001b[2J",
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+      },
+      {
+        state: "idle",
+        since: `2026-12-07T10:00:00.${"1".repeat(40)}Z`,
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+      },
+      { state: "idle", since: null, instance: "x.1", waiting_for: null, capabilities: null },
+      { state: "idle", since: null, instance: "1.1\u001b", waiting_for: null, capabilities: null },
+      {
+        state: "idle",
+        since: null,
+        instance: `1.${"9".repeat(40)}`,
+        waiting_for: null,
+        capabilities: null,
+      },
     ]) {
       assert.equal(typeof remoteObject("ops", "w-2", bad), "string", JSON.stringify(bad));
     }

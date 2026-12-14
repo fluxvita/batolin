@@ -847,6 +847,8 @@ describe("seat status (5.10 status.report, status.get, status.follow; 5.5)", () 
       { instance: "0.1" },
       { waiting_for: "w".repeat(257) },
       { waiting_for: "é".repeat(129) },
+      { waiting_for: "approval\u001b[2J" },
+      { waiting_for: "a\u0085b" },
       { since: "2026-12-05T10:00:00.0000Z" },
       { since: `2026-12-05T10:00:00.${"1".repeat(4_000)}Z` },
       { since: "2026-12-05T10:00:00+08:00" },

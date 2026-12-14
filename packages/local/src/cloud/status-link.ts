@@ -6,6 +6,8 @@
 // carries the state then. The cloud keeps states in memory only (5.10), so this is all it has.
 
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { instanceHolder, isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
@@ -296,6 +298,17 @@ export interface RemoteSourceStatus {
 
 /** How long status.get waits for the cloud's status.list before listing from the cache. */
 export const STATUS_LIST_TIMEOUT_MS = 5_000;
+/** How long a status.list's answer is used again for the same line (sessions poll status). */
+export const STATUS_LIST_REUSE_MS = 1_000;
+/** The most names a status.list may give, as a multiple of the cache's (and at least 64). */
+const LIST_NAMES_FACTOR = 4;
+const LIST_NAMES_MIN = 64;
+/**
+ * The longest since (RFC 3339 to the nanosecond, with an offset) and instance (two safe
+ * integers) taken.
+ */
+const TIME_CHARS = 40;
+const INSTANCE_CHARS = 33;
 
 /** The state object of a seat on another device from the cloud's answer, or why it is not one. */
 export function remoteObject(
@@ -309,8 +322,20 @@ export function remoteObject(
   if (deviceName !== undefined && typeof deviceName !== "string") {
     return "device_name must be a string";
   }
-  if (since !== null && typeof since !== "string") return "since must be a string or null";
-  if (instance !== null && typeof instance !== "string") return "instance must be a string or null";
+  if (
+    since !== null &&
+    (typeof since !== "string" || since.length > TIME_CHARS || !isRfc3339(since))
+  ) {
+    return "since must be an RFC 3339 time or null";
+  }
+  if (
+    instance !== null &&
+    (typeof instance !== "string" ||
+      instance.length > INSTANCE_CHARS ||
+      instanceHolder(instance) === null)
+  ) {
+    return "instance must be an instance (<holder>.<sequence>) or null";
+  }
   if (waitingFor !== null && typeof waitingFor !== "string") {
     return "waiting_for must be a string or null";
   }
@@ -401,11 +426,21 @@ export interface RemoteSeatsOptions {
   listTimeoutMs?: number;
   /** Tests only: in place of setTimeout, for the list's wait. */
   setTimer?: (fn: () => void, ms: number) => () => void;
+  /** Tests only: in place of Date.now, for reusing a list's answer. */
+  now?: () => number;
 }
 
 /** Seats on other devices, for the local callers (status.get, seat.wait, status.follow). */
 export class RemoteSeats {
   private readonly o: RemoteSeatsOptions;
+  /**
+   * Each line's status.list asked now, or answered within STATUS_LIST_REUSE_MS: one at a time
+   * per line, its answer used again meanwhile (null: listed from the cache).
+   */
+  private readonly lists = new Map<
+    string,
+    { answer: Promise<Record<string, unknown>[] | null>; at: number | null }
+  >();
 
   constructor(o: RemoteSeatsOptions) {
     this.o = o;
@@ -439,12 +474,20 @@ export class RemoteSeats {
           n.kind === "seat" ? offlineSeat(line, n.name) : remoteSource(line, n.name, "offline"),
         )
         .sort(byName);
-    const listed = await this.listed(line);
+    const listed = await this.shared(line);
     if (listed === null) return offline();
+    // More names than the line could have: not taken (a bound on what a hub may make us hold).
+    if (listed.length > Math.max(LIST_NAMES_MIN, cached.names.length * LIST_NAMES_FACTOR)) {
+      return offline();
+    }
     const out: (RemoteSeatStatus | RemoteSourceStatus)[] = [];
+    const seen = new Set<string>();
     for (const r of listed) {
       const seat = r["seat"];
-      if (r["line"] !== line || typeof seat !== "string") return offline();
+      if (r["line"] !== line || !isName(seat)) return offline();
+      // A name given twice: the first one.
+      if (seen.has(seat)) continue;
+      seen.add(seat);
       // A source's has its name and state only; a seat's has its instance (null or not).
       if (!("instance" in r)) {
         out.push(remoteSource(line, seat, "source"));
@@ -455,6 +498,24 @@ export class RemoteSeats {
       out.push(object);
     }
     return out.sort(byName);
+  }
+
+  /**
+   * `line`'s status.list as shared: the one asked now, or one answered less than
+   * STATUS_LIST_REUSE_MS ago; else a new one.
+   */
+  private shared(line: string): Promise<Record<string, unknown>[] | null> {
+    const now = this.o.now ?? Date.now;
+    const had = this.lists.get(line);
+    if (had !== undefined && (had.at === null || now() - had.at < STATUS_LIST_REUSE_MS)) {
+      return had.answer;
+    }
+    const entry = { answer: this.listed(line), at: null as number | null };
+    this.lists.set(line, entry);
+    void entry.answer.then(() => {
+      entry.at = now();
+    });
+    return entry.answer;
   }
 
   /** The cloud's status.list of `line`, or null when there is none in time (list). */

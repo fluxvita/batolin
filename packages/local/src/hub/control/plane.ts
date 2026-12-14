@@ -1950,6 +1950,10 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     if (typeof waiting_for !== "string" || Buffer.byteLength(waiting_for) > WAITING_FOR_BYTES) {
       throw bad(`waiting_for must be a string of at most ${WAITING_FOR_BYTES} bytes, or null`);
     }
+    // Shown on other devices' terminals: no control characters (in depth: they show it as data).
+    if (/\p{Cc}/u.test(waiting_for)) {
+      throw bad("waiting_for must have no control characters");
+    }
   }
   let caps: Capabilities | null = null;
   if (capabilities !== undefined && capabilities !== null) {

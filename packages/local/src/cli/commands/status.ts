@@ -63,7 +63,8 @@ function launcherText(view: unknown): string | null {
 function note(o: StateObject): string {
   if (isSource(o)) return remoteNote(o).join("; ");
   const parts: string[] = remoteNote(o);
-  if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${o["waiting_for"]}`);
+  // Another device's text (a collaborator's too, through status.list): shown as data.
+  if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${shown(o["waiting_for"])}`);
   // 4.2: the session was renamed and did not follow (or does not follow renames at all).
   if (typeof o["name_mismatch"] === "string") {
     parts.push(`its session is named ${shown(o["name_mismatch"])}`);
@@ -92,11 +93,11 @@ function sameCell(o: StateObject): string {
 export function row(o: StateObject): string[] {
   const seat = !isSource(o);
   return [
-    o.seat,
+    shown(o.seat),
     seat ? "seat" : "source",
-    o.state,
-    o.since ?? "-",
-    seat ? String(o["instance"] ?? "-") : "-",
+    shown(o.state),
+    o.since === null ? "-" : shown(o.since),
+    seat ? shown(String(o["instance"] ?? "-")) : "-",
     // A seat on another device: what is queued for it is that device's to count (null).
     seat && !isRemote(o) ? String(o["undelivered"] ?? 0) : "-",
     usageCell(o),
@@ -241,12 +242,17 @@ async function follow(ctx: CommandContext, client: Client, line: string): Promis
 /** A list in words, or `none`. */
 const list = (items: string[]) => (items.length === 0 ? "none" : items.join("; "));
 
-function showSeat(o: StateObject): string {
+/** What `seat show` prints of a state object (exported for tests). */
+export function showSeat(o: StateObject): string {
+  // On another device: where, and why its state is not known (4.14).
+  const where = remoteNote(o);
+  const since = o.since === null ? "-" : shown(o.since);
   if (isSource(o)) {
     return [
-      `source: ${o.seat}`,
+      `source: ${shown(o.seat)}`,
       `line: ${o.line}`,
-      `state: ${o.state} (since ${o.since})`,
+      `state: ${shown(o.state)} (since ${since})`,
+      ...(where.length === 0 ? [] : [`where: ${where.join("; ")}`]),
       `usage: ${list(usageText(o["usage"]))}`,
     ].join("\n");
   }
@@ -254,10 +260,11 @@ function showSeat(o: StateObject): string {
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
   const sameName = (o["same_name"] as { session_id: string; pid: number; name: string }[]) ?? [];
   return [
-    `seat: ${o.seat}`,
+    `seat: ${shown(o.seat)}`,
     `line: ${o.line}`,
-    `state: ${o.state} (since ${o.since})`,
-    `instance: ${String(o["instance"] ?? "-")}`,
+    `state: ${shown(o.state)} (since ${since})`,
+    ...(where.length === 0 ? [] : [`where: ${where.join("; ")}`]),
+    `instance: ${shown(String(o["instance"] ?? "-"))}`,
     `host: ${String(o["host"] ?? "-")}`,
     `session: ${String(o["session_id"] ?? "-")}`,
     `last active: ${String(o["last_active"] ?? "-")}`,
@@ -271,7 +278,7 @@ function showSeat(o: StateObject): string {
     `undelivered: ${String(o["undelivered"] ?? 0)}`,
     `unconfirmed: ${String(o["unconfirmed"] ?? 0)}`,
     `usage: ${list(usageText(o["usage"]))}`,
-    `waiting for: ${String(o["waiting_for"] ?? "-")}`,
+    `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${s.name} (session ${s.session_id}, pid ${s.pid})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,

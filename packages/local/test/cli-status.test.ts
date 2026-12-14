@@ -9,7 +9,12 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
-import { followPrinter, row as statusRow, WAIT_DEFAULT_MS } from "../src/cli/commands/status.ts";
+import {
+  followPrinter,
+  showSeat,
+  row as statusRow,
+  WAIT_DEFAULT_MS,
+} from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -439,5 +444,28 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
       [source[1], source[8]],
       ["source", "on another device; state unknown: a source on another device"],
     );
+  });
+
+  // Fails if text another device reported (a collaborator's, through status.list) reaches the
+  // terminal with its control characters, in status's table or in seat show.
+  it("another device's text shown as data", () => {
+    const evil = remote({
+      seat: "ops",
+      since: "\u001b]0;x\u0007",
+      instance: "\u001b[2J",
+      waiting_for: "\u001b[31mred\u009b",
+      state: "blocked",
+    });
+    const texts = [...statusRow(evil), showSeat(evil)];
+    // No C0 or C1 control character but the newlines seat show puts between its lines.
+    const control = (c: string) => {
+      const n = c.codePointAt(0) as number;
+      return c !== "\n" && (n < 0x20 || (n >= 0x7f && n <= 0x9f));
+    };
+    for (const text of texts) {
+      assert.ok(![...text].some(control), JSON.stringify(text));
+    }
+    assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
+    assert.match(showSeat(evil), /where: on laptop/);
   });
 });
