@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import type { CommandContext } from "../src/cli/command.ts";
+import { proposeAndWait } from "../src/cli/cloud-lines.ts";
+import { type Command, type CommandContext, EXIT } from "../src/cli/command.ts";
 import { deviceResetKeyCommand } from "../src/cli/commands/device-reset-key.ts";
 import { rulesPushCommand } from "../src/cli/commands/rules.ts";
 import { type Choice, confirmHere } from "../src/cli/confirming.ts";
+import { main } from "../src/cli/main.ts";
+import { LeftPending } from "../src/cli/proposal-wait.ts";
 import type { Client } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { createConfirmKey, publicKeyOf } from "../src/confirm-key.ts";
@@ -66,6 +69,8 @@ function fake(
   };
   const ops: string[] = [];
   let connected = 0;
+  /** How often the command asked how the proposal stands (waitForProposal). */
+  let polls = 0;
   let decided: string | null = null;
   const client = {
     caller: { kind: "operator" },
@@ -82,7 +87,10 @@ function fake(
           },
         };
       }
-      if (name === "cloud.proposal") return { state: decided ?? "confirmed" };
+      if (name === "cloud.proposal") {
+        polls++;
+        return { state: decided ?? "confirmed" };
+      }
       const op = frame["operation"] as string;
       const params = (frame["params"] ?? {}) as Record<string, unknown>;
       ops.push(op);
@@ -141,8 +149,8 @@ function fake(
       passphraseFile: h.file === false ? undefined : passFile,
       ask: h.ask ?? null,
     });
-  const push = (values: Record<string, unknown>) =>
-    rulesPushCommand({ sleep: async () => {} }).run(ctx, {
+  const push = (values: Record<string, unknown>, ask?: () => Promise<Choice>) =>
+    rulesPushCommand({ sleep: async () => {}, ...(ask === undefined ? {} : { ask }) }).run(ctx, {
       values: values as never,
       positionals: ["team"],
     });
@@ -151,10 +159,27 @@ function fake(
       values: { "passphrase-file": passFile } as never,
       positionals: [],
     });
+  const propose = (ask: () => Promise<Choice>) =>
+    proposeAndWait(
+      ctx,
+      client,
+      {
+        command: "batolin line share",
+        kind: o.kind ?? "line.rules",
+        params: { line: "team" },
+        doing: "put team on the hub",
+        what: "putting team on the hub",
+        unchanged: "team stays this device's own",
+        values: {},
+      },
+      { sleep: async () => {}, ask },
+    );
   return {
     here,
     push,
     resetKey,
+    propose,
+    polls: () => polls,
     passFile,
     ops,
     err: () => err.join(""),
@@ -243,9 +268,131 @@ describe("rules push on a LAN hub (4.13)", () => {
     await f.push({ "passphrase-file": f.passFile });
     assert.ok(f.ops.includes("proposal.confirm"), f.ops.join());
     const n = fake(t);
-    await n.push({});
+    await assert.rejects(n.push({}), LeftPending);
     assert.deepEqual(n.ops, []);
     assert.match(n.err(), new RegExp(`batolin confirm ${ID}`));
+  });
+});
+
+describe("left pending by the person: not waited for (4.13)", () => {
+  // Fails if leaving it pending does not say until when it can be confirmed and that nothing
+  // changes until then (its expiry only when the hub lists one).
+  it("said: how to confirm it later, until when, nothing changing", async (t) => {
+    const expires = new Date(2026, 11, 14, 16, 5).getTime();
+    const f = fake(t, { listed: [{ proposal_id: ID, may_confirm: true, expires_at: expires }] });
+    assert.equal(await f.here({ ask: async () => "leave" }), "leave");
+    assert.match(
+      f.err(),
+      new RegExp(
+        `Left pending: confirm it later with: batolin confirm ${ID} \\(it expires at 16:05; ` +
+          "nothing changes until it is confirmed\\)",
+      ),
+    );
+    const g = fake(t);
+    assert.equal(await g.here({ ask: async () => "leave" }), "leave");
+    assert.match(g.err(), /\(nothing changes until it is confirmed\)/);
+  });
+
+  // Fails if, out of a terminal with no passphrase file (a session's command, most often), it is
+  // not said at once who confirms it, on which device, and until about when; or it is waited for.
+  it("no terminal, no passphrase file: who confirms it and until when, not waited for", async (t) => {
+    const n = fake(t);
+    const before = Date.now();
+    await assert.rejects(n.push({}), (e: unknown) => {
+      assert.ok(e instanceof LeftPending, String(e));
+      return true;
+    });
+    assert.equal(n.polls(), 0, "not waited for");
+    const at = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+    const ends = [at(before + 900_000), at(Date.now() + 900_000)];
+    const said = n.err();
+    assert.match(said, /submitted, not confirmed/);
+    assert.match(
+      said,
+      new RegExp(
+        `To be confirmed by the account that confirms it now, which runs: batolin confirm ${ID}`,
+      ),
+    );
+    assert.ok(
+      ends.some((e) =>
+        said.includes(`(it expires at about ${e}; nothing changes until it is confirmed)`),
+      ),
+      said,
+    );
+    // Who, when the hub says.
+    const by = fake(t);
+    const where = { account: "lan:maria", device_name: "desk" };
+    assert.equal(await by.here({ file: false, by: where }), "left");
+    assert.match(
+      by.err(),
+      /To be confirmed by lan:maria on the device "desk", who runs: batolin confirm/,
+    );
+  });
+
+  // Fails if rules push, a proposal of cloud-lines (line share, device lines) or device reset-key
+  // goes on waiting for the proposal the person left pending: it ends (LeftPending), the
+  // proposal never asked after, nothing signed.
+  it("rules push, line share and the like, device reset-key: they end", async (t) => {
+    const runs: [string, (f: ReturnType<typeof fake>) => Promise<unknown>][] = [
+      ["rules push", (f) => f.push({ "passphrase-file": f.passFile }, async () => "leave")],
+      ["line share", (f) => f.propose(async () => "leave")],
+      ["device reset-key", (f) => f.resetKey(async () => "leave")],
+    ];
+    for (const [name, run] of runs) {
+      const f = fake(t, name === "device reset-key" ? { kind: "device.revoke" } : {});
+      await assert.rejects(run(f), (e: unknown) => {
+        assert.ok(e instanceof LeftPending, `${name}: ${String(e)}`);
+        assert.equal(e.proposalId, ID);
+        return true;
+      });
+      assert.equal(f.polls(), 0, `${name}: not waited for`);
+      assert.ok(!f.ops.includes("proposal.challenge"), `${name}: nothing signed`);
+    }
+  });
+
+  // Fails if a command ending so is not exit 0, with {state: "pending", proposal_id, confirm_by}
+  // for --json and what is left to do said otherwise.
+  it("exit 0; --json: state pending", async () => {
+    const left: Command = {
+      name: "left",
+      summary: "leaves a proposal pending",
+      usage: "batolin left",
+      run: async () => {
+        throw new LeftPending(
+          {
+            proposal_id: ID,
+            confirm_url: null,
+            confirm_by: { account: "lan:maria", device_name: null },
+          },
+          "the old key stays in use: once it is confirmed, run this again",
+        );
+      },
+    };
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      stdout.on("data", (d: Buffer) => out.push(d.toString()));
+      stderr.on("data", (d: Buffer) => err.push(d.toString()));
+      const code = await main(
+        argv,
+        { env: { PATH: "/usr/bin:/bin" }, stdin: Readable.from([]), stdout, stderr },
+        [left],
+      );
+      return { code, out: out.join(""), err: err.join("") };
+    };
+    const json = await run(["left", "--json"]);
+    assert.equal(json.code, EXIT.ok);
+    assert.deepEqual(JSON.parse(json.out), {
+      state: "pending",
+      proposal_id: ID,
+      confirm_by: { account: "lan:maria", device_name: null },
+    });
+    const text = await run(["left"]);
+    assert.equal(text.code, EXIT.ok);
+    assert.match(text.err, /once it is confirmed, run this again/);
+    assert.doesNotMatch(text.err, /internal|error/);
   });
 });
 

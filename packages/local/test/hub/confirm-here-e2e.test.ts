@@ -17,7 +17,7 @@ const RULES = { version: 1, seats: [{ match: ["alice"], publish: { deny: ["t.e2e
 describe("confirmed on the spot on a real LAN hub (4.13)", () => {
   // Fails if the hub's confirm_by is not passed on to cloud.propose's caller, rules push with a
   // passphrase file does not confirm its proposal there (the rules in effect then), or without
-  // one it confirms anyway or does not say batolin confirm <id>.
+  // one it confirms anyway, does not say who confirms it with batolin confirm <id>, or waits.
   it("rules push: confirmed here; no file, only said", { timeout: 180_000 }, async (t) => {
     const a = await computer(t, "box");
     const started = await a.cli([
@@ -58,11 +58,20 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
     assert.equal((await a.cli(["rules", "pull", "team"])).code, EXIT.ok);
     assert.deepEqual(JSON.parse(readFileSync(draft, "utf8")), RULES);
 
-    // Without a passphrase file, out of a terminal: submitted, only said how to confirm it.
+    // Without a passphrase file, out of a terminal: submitted, said who confirms it and how, not
+    // waited for (4.13): exit 0, pending.
     writeFileSync(draft, `${JSON.stringify({ version: 1 }, null, 2)}\n`);
-    const left = await a.cli(["rules", "push", "team", "--timeout", "1"]);
-    assert.notEqual(left.code, EXIT.ok);
-    assert.match(left.stderr, /batolin confirm [A-Za-z0-9_-]{22}/);
+    const left = await a.cli(["rules", "push", "team", "--json"]);
+    assert.equal(left.code, EXIT.ok, left.stderr);
+    assert.match(
+      left.stderr,
+      /To be confirmed by lan:julian on one of its devices, who runs: batolin confirm [A-Za-z0-9_-]{22}/,
+    );
+    assert.deepEqual(JSON.parse(left.stdout.trim().split("\n").at(-1) as string), {
+      state: "pending",
+      proposal_id: (/batolin confirm ([A-Za-z0-9_-]{22})/.exec(left.stderr) as RegExpExecArray)[1],
+      confirm_by: { account: "lan:julian", device_name: null },
+    });
   });
 
   // Fails if device reset-key, confirming on the spot the revocation of this very device, takes

@@ -630,7 +630,10 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     ]) {
       const done = await cli(args, j.env);
       assert.equal(done.code, EXIT.ok, `${args.join(" ")}: ${done.stderr}`);
-      assert.match(done.stderr, /submitted, not confirmed\. Confirm it with: batolin confirm /);
+      assert.match(
+        done.stderr,
+        /submitted, not confirmed\. To be confirmed by .*: batolin confirm /,
+      );
     }
     assert.equal(count("SELECT count(*) AS n FROM proposals WHERE state = 'pending'"), before + 2);
     assert.equal(count("SELECT count(*) AS n FROM lan_handovers"), 0, "nothing confirmed");
