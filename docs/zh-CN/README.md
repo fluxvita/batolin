@@ -2,6 +2,7 @@
 
 | 目录或文件 | 内容 |
 |---|---|
+| `getting-started.md` | 上手：一台电脑上走一遍，再经局域网中枢连几台。和英文版 `../getting-started.md` 一一对应 |
 | `spec/spec.md` | 规格，§1–§8：定位、概念、组成、本机层、联网层、多人层、外部系统、安全。**行为以它为准。** |
 | `process/v1-scope.md` | 第一版做什么、不做什么、按什么顺序做、分几个版本发布 |
 | `process/decisions/` | 决定记录：为什么这样设计。`0001-initial-design.md` 是 §9；`0002-implementation-baseline.md` 是实现的起点与工具链 |
