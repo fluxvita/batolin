@@ -204,7 +204,7 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
       capabilities: { push: ["now"], confirms: false },
     })) as { instance: string };
     assert.match(claimed.instance, /^\d+\./, "claimed, the hub's holder in its instance");
-    assert.equal((await dev.send("rev", "to the session"))["relayed"], true);
+    assert.equal((await sendWhenKnown(dev, "rev", "to the session"))["relayed"], true);
     await arrives(laptop, "rev", "to the session");
     // The session's own connection (its marker; no process walk here): the seat rev.
     const rev = await connect(laptop.home, {
@@ -325,20 +325,7 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
         `${seat} on desk: ${await launcherCode(desk, seat)}`,
       );
     }
-    // box knows rev once the hub's change reaches it: until then it refuses the name as above
-    // (nothing made, so sent again).
-    const sent = await (async () => {
-      for (let i = 0; i < 200; i++) {
-        try {
-          return await dev.send("rev", "wake up");
-        } catch (err) {
-          if ((err as { code?: string }).code !== "unknown_name") throw err;
-          await new Promise((r) => setTimeout(r, 100));
-        }
-      }
-      return null;
-    })();
-    assert.equal(sent?.["relayed"], true);
+    assert.equal((await sendWhenKnown(dev, "rev", "wake up"))["relayed"], true);
     assert.ok(
       await until(() => adapter.launches.some((l) => l["seat"] === "rev"), 30_000),
       "rev started on desk",
@@ -363,6 +350,26 @@ describe("#188's acceptance: one account, three computers (5.11)", () => {
     assert.deepEqual([box.seeks(), desk.seeks()], [0, 0]);
   });
 });
+
+/**
+ * `from` sends `body` to `seat` on another device once its own local process knows the name: a
+ * name just registered on the hub reaches the sender's names a moment later (7.5), refused
+ * meanwhile with unknown_name and nothing made, so sent again (for up to 20 s).
+ */
+async function sendWhenKnown(
+  from: { send(to: string, body: string): Promise<Record<string, unknown>> },
+  seat: string,
+  body: string,
+): Promise<Record<string, unknown>> {
+  for (let i = 0; ; i++) {
+    try {
+      return await from.send(seat, body);
+    } catch (err) {
+      if ((err as { code?: string }).code !== "unknown_name" || i >= 200) throw err;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
 
 /** The launcher's code for `seat` on `c` (status.get on team): waiting_for_message, …. */
 async function launcherCode(c: Computer, seat: string): Promise<string | undefined> {

@@ -39,6 +39,12 @@ export { LOCAL_MAIN };
 // imports these helpers runs with HOME pointing at a throwaway directory (the default location
 // then lies inside it, for this process and every child it starts), and fails if the real
 // ~/.batolin changed during the run.
+//
+// The user may run batolin for real meanwhile (an acceptance on this computer), its local process
+// writing in ~/.batolin. That one holds the directory's lock (local.pid) and is no process these
+// tests started: while such a process holds it, before the run or after it, a change is taken
+// for its own and not failed. A guardrail, not a boundary: a test that wrote there while the
+// user's local process ran would go unnoticed then.
 
 const REAL_HOME = homedir();
 const REAL_DATA_DIR = join(REAL_HOME, ".batolin");
@@ -50,6 +56,32 @@ function snapshotOf(path: string): string {
   } catch {
     return "absent";
   }
+}
+
+/**
+ * The pid in the real data directory's lock when it is a live process that is neither this
+ * process nor one it started (the user's own local process), else null.
+ */
+function foreignHolder(): number | null {
+  let pid: number;
+  try {
+    const lock = join(REAL_DATA_DIR, "local.pid");
+    if (!lstatSync(lock).isFile()) return null;
+    pid = Number.parseInt(readFileSync(lock, "utf8").trim(), 10);
+  } catch {
+    return null;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || !alive(pid)) return null;
+  const parents = new Map<number, number>();
+  for (const l of ps(["-A", "-o", "pid=,ppid="]).split("\n")) {
+    const [a, b] = l.trim().split(/\s+/).map(Number);
+    if (a !== undefined && b !== undefined && Number.isInteger(a)) parents.set(a, b);
+  }
+  for (let p: number | undefined = pid, n = 0; p !== undefined && p > 1 && n < 64; n++) {
+    if (p === process.pid) return null;
+    p = parents.get(p);
+  }
+  return pid;
 }
 
 const realDataDirBefore = snapshotOf(REAL_DATA_DIR);
@@ -90,8 +122,12 @@ after(() => {
   }
   removeTree(TEST_HOME);
   if (snapshotOf(REAL_DATA_DIR) !== realDataDirBefore) {
+    const holder = holderBefore ?? foreignHolder();
+    if (holder !== null) return;
     throw new Error(
-      `a test changed the real data directory ${REAL_DATA_DIR}; tests must never touch it`,
+      `a test changed the real data directory ${REAL_DATA_DIR}; tests must never touch it ` +
+        "(no batolin of the user's held it: one started and stopped during the run would " +
+        "look like this too)",
     );
   }
 });
@@ -619,3 +655,6 @@ export const LAN_PIN = (() => {
     epoch: 1,
   };
 })();
+
+// After ps's constants: the user's local process holding the real data directory, at the start.
+const holderBefore = foreignHolder();
