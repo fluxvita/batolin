@@ -14,6 +14,7 @@ import {
   type Capabilities,
   type Hello,
   parseCapabilities,
+  perBatch,
 } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -925,7 +926,8 @@ export class Callers {
       throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
     }
     let session: RecordedSession;
-    let target: number;
+    /** The session's process, when it has one now (a per_batch host's may not, 4.14). */
+    let target: number | null;
     let caps = DEFAULT_SEAT_CAPABILITIES;
     let table: ProcessTable | null;
     let assigned = false;
@@ -984,6 +986,15 @@ export class Callers {
         throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
       }
       const listed = this.o.hostSessions.byPid(pid);
+      // A per_batch host's instance is its conversation, known by its id alone (4.14): a process
+      // is taken only while its adapter lists it with that id. Otherwise the instance would have
+      // neither, and nothing could tell it apart or see it end.
+      if (perBatch(this.o.declarations?.all().find((d) => d.host === host)) && !listed?.sessionId) {
+        throw new ProtocolError(
+          "bad_request",
+          `process ${pid} is not listed as a ${host} conversation now: rebind a ${host} seat by its session id`,
+        );
+      }
       session = {
         host,
         sessionId: listed?.sessionId ?? null,
@@ -1041,10 +1052,11 @@ export class Callers {
     for (const [conn, identity] of this.identities) {
       if (identity.caller.kind === "adapter") continue;
       const inside =
-        identity.chain?.includes(target) === true ||
-        (table !== null &&
-          identity.pid !== undefined &&
-          ancestors(table, identity.pid).includes(target));
+        target !== null &&
+        (identity.chain?.includes(target) === true ||
+          (table !== null &&
+            identity.pid !== undefined &&
+            ancestors(table, identity.pid).includes(target)));
       if (inside) this.o.retire(conn);
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });

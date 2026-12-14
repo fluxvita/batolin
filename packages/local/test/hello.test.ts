@@ -221,3 +221,42 @@ describe("an adapter's open_command (4.14)", () => {
     );
   });
 });
+
+describe("an adapter's accounts and instances (4.14)", () => {
+  // Fails if a declaration without them gains them on the way (Claude Code's would change in
+  // local.status), or the declared values are lost.
+  it("absent stays absent; each declared value is kept", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "accounts"), false);
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "instances"), false);
+    for (const accounts of ["config_dir", "single"]) {
+      const d = { ...FULL, accounts, account_env: [] };
+      assert.equal(hello(d).adapter?.accounts, accounts);
+    }
+    for (const instances of ["resident", "per_batch"]) {
+      assert.equal(hello({ ...FULL, instances }).adapter?.instances, instances);
+    }
+  });
+
+  // Fails if a value outside each set, or one of another type, is accepted.
+  it("another value is refused", () => {
+    refused(
+      { ...FULL, accounts: "per_dir" },
+      /adapter\.accounts must be one of config_dir, single/,
+    );
+    refused({ ...FULL, accounts: null }, /adapter\.accounts must be one of/);
+    refused(
+      { ...FULL, instances: "batch" },
+      /adapter\.instances must be one of resident, per_batch/,
+    );
+    refused({ ...FULL, instances: 1 }, /adapter\.instances must be one of/);
+  });
+
+  // Fails if a host with one login may still name variables that choose an account: host_env
+  // is {} for it (4.14), and such a declaration contradicts itself.
+  it("single with account variables is refused", () => {
+    refused(
+      { ...FULL, accounts: "single" },
+      /adapter\.account_env must be empty when adapter\.accounts is single/,
+    );
+  });
+});

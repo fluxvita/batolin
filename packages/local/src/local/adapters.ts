@@ -16,7 +16,7 @@ import type { Upstream } from "../cloud/deployment.ts";
 import type { CloudNames } from "../cloud/names.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import { type Config, wildcardMatches } from "../protocol/config.ts";
-import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
+import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
@@ -32,7 +32,8 @@ export type HostEnv = Record<string, string>;
 /** One entry of adapter.sessions (4.14). */
 export interface ListedSession {
   session_id: string;
-  pid: number;
+  /** Null only from a per_batch host: a conversation with no process of its own now (4.14). */
+  pid: number | null;
   name: string | null;
   status: string | null;
   state: string | null;
@@ -43,7 +44,7 @@ export interface ListedSession {
 /** An unclaimed session with a seat's name, while the seat has a live instance (4.2). */
 export interface SameName {
   session_id: string;
-  pid: number;
+  pid: number | null;
   name: string | null;
 }
 
@@ -353,7 +354,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private hostSession(host: string, s: ListedSession): HostSession {
     const owner = this.o.store.identities
       .liveInstancesOf(host)
-      .find(({ instance }) => listedAs(instance, s));
+      .find(({ instance }) => listedAs(instance, s, this.perBatch(host)));
     return {
       host,
       sessionId: s.session_id,
@@ -426,7 +427,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     let changed = false;
     for (const { line, seat, instance } of identities.liveInstancesOf(host)) {
       if (instance.claimedName === null || instance.sessionId === null) continue;
-      const s = list.find((x) => listedAs(instance, x));
+      const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
       if (s === undefined || s.name === null || s.name === instance.claimedName) continue;
       const colon = s.name.indexOf(":");
       if (colon < 0) {
@@ -521,7 +522,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   sessionName(line: string, seat: string): string | null {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
     if (instance === null || instance.ended !== null || instance.host === null) return null;
-    return this.listed.get(instance.host)?.find((x) => listedAs(instance, x))?.name ?? null;
+    const host = instance.host;
+    return (
+      this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)))?.name ?? null
+    );
   }
 
   /**
@@ -531,7 +535,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   nameMismatch(line: string, seat: string): string | null {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
     if (instance === null || instance.ended !== null || instance.host === null) return null;
-    const s = this.listed.get(instance.host)?.find((x) => listedAs(instance, x));
+    const host = instance.host;
+    const s = this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)));
     if (s === undefined || s.name === null || s.name === `${line}:${seat}`) return null;
     return s.name;
   }
@@ -577,7 +582,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    */
   private sessions(ctx: RequestContext): unknown {
     const host = adapterHost(ctx.caller);
-    const list = parseSessions(ctx.request.frame["sessions"]);
+    const list = parseSessions(ctx.request.frame["sessions"], this.perBatch(host));
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const listedEnvs = new Set(
       parseListed(ctx.request.frame["listed"]).map((e) => canonical(accountOnly(e, account))),
@@ -618,7 +623,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       // read: neither missing nor present this time.
       if (instance.hostEnv === null) continue;
       if (!listedEnvs.has(canonical(accountOnly(instance.hostEnv, account)))) continue;
-      const here = list.some((s) => listedAs(instance, s));
+      const here = list.some((s) => listedAs(instance, s, this.perBatch(host)));
       if (here) {
         this.missing.delete(instance.seq);
         continue;
@@ -672,7 +677,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const seat = p["seat"];
     if (!isName(line) || !isName(seat)) throw bad("line and seat must be names");
     const sessionId = text(p["session_id"], "session_id");
-    const pid = positive(p["pid"], "pid");
+    const pid = hostPid(p["pid"], "pid", this.perBatch(host));
     const hostEnv = parseHostEnv(p["host_env"]);
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;
@@ -839,7 +844,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     seat: string,
     s: {
       sessionId: string;
-      pid: number;
+      pid: number | null;
       hostEnv: HostEnv;
       caps: { push: Capabilities["push"]; confirms: boolean };
     },
@@ -881,7 +886,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const p = ctx.request.frame;
     const launch = text(p["launch"], "launch");
     const sessionId = text(p["session_id"], "session_id");
-    const pid = positive(p["pid"], "pid");
+    const pid = hostPid(p["pid"], "pid", this.perBatch(host));
     const caps = this.pushCaps(p["capabilities"]);
     const hostId = p["host_id"] === undefined ? null : text(p["host_id"], "host_id");
     return this.bindStarted(
@@ -899,7 +904,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     host: string,
     launch: string,
     sessionId: string,
-    pid: number,
+    pid: number | null,
     caps: { push: Capabilities["push"]; confirms: boolean },
     hostEnv: HostEnv | null,
     hostId: string | null,
@@ -1015,6 +1020,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   // ---- helpers ----
 
+  /** Whether `host` declared per_batch: its sessions may be listed and claimed with no pid. */
+  private perBatch(host: string): boolean {
+    return perBatch(this.o.declarations.get(host));
+  }
+
   /** A launch is its host kind's adapter's to report (a guardrail): not_allowed otherwise. */
   private checkKind(launch: string, host: string): void {
     const kind = this.o.store.launcher.launch(launch)?.kind;
@@ -1063,9 +1073,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
 /**
  * Whether a listed session is this instance: by what is known of it, its session id and pid,
- * either one when only one is (registered by a hint, or rebound by a pid before any list).
+ * either one when only one is (registered by a hint, or rebound by a pid before any list). For a
+ * per_batch host by its session id alone (4.14): a pid recorded before the host declared so is
+ * not compared.
  */
-function listedAs(instance: InstanceRecord, s: ListedSession): boolean {
+function listedAs(instance: InstanceRecord, s: ListedSession, perBatchHost = false): boolean {
+  if (perBatchHost) return instance.sessionId !== null && instance.sessionId === s.session_id;
   if (instance.sessionId !== null && instance.sessionId !== s.session_id) return false;
   if (instance.hostPid !== null && instance.hostPid !== s.pid) return false;
   return instance.sessionId !== null || instance.hostPid !== null;
@@ -1095,7 +1108,7 @@ function canonical(env: HostEnv): string {
   );
 }
 
-function parseSessions(value: unknown): ListedSession[] {
+function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
   if (!Array.isArray(value)) throw bad("sessions must be an array");
   return value.map((v, i) => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) {
@@ -1104,7 +1117,7 @@ function parseSessions(value: unknown): ListedSession[] {
     const o = v as Record<string, unknown>;
     return {
       session_id: text(o["session_id"], `sessions[${i}].session_id`),
-      pid: positive(o["pid"], `sessions[${i}].pid`),
+      pid: hostPid(o["pid"], `sessions[${i}].pid`, perBatchHost),
       name: nullableText(o["name"], `sessions[${i}].name`),
       status: nullableText(o["status"], `sessions[${i}].status`),
       state: nullableText(o["state"], `sessions[${i}].state`),
@@ -1143,9 +1156,18 @@ function nullableText(value: unknown, field: string): string | null {
   return value;
 }
 
-function positive(value: unknown, field: string): number {
+/**
+ * A session's pid (4.14): a positive integer; also null from a per_batch host, whose conversation
+ * may have no process now. Any other host must give one.
+ */
+function hostPid(value: unknown, field: string, perBatchHost: boolean): number | null {
+  if (value === null && perBatchHost) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-    throw bad(`${field} must be a positive integer`);
+    throw bad(
+      perBatchHost
+        ? `${field} must be a positive integer, or null`
+        : `${field} must be a positive integer`,
+    );
   }
   return value;
 }

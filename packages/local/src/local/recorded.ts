@@ -160,7 +160,7 @@ export class RecordedSessions {
       sessionId: s.sessionId as string,
       hostPid: s.pid,
       // Its process as the table has it now: a reused pid is told apart later (4.2).
-      hostStart: table?.get(s.pid)?.start ?? null,
+      hostStart: s.pid === null ? null : (table?.get(s.pid)?.start ?? null),
       defaults: { push: defaults?.push ?? [], confirms: defaults?.confirms ?? false },
     });
     if (handed === null) return;

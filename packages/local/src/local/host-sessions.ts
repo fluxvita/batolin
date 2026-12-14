@@ -9,7 +9,8 @@ export interface HostSession {
   host: string;
   /** The host's session id, if it has one. */
   sessionId: string | null;
-  pid: number;
+  /** Null for a per_batch host's conversation with no process of its own now (4.14). */
+  pid: number | null;
   /** The instance it is claimed as, or null if no seat claimed it. */
   claimed: { line: string; seat: string; instance: string } | null;
 }
