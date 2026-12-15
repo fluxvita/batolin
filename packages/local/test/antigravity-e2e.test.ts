@@ -219,4 +219,28 @@ describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
     assert.deepEqual(again.injectSteps, [], "taken once");
     assert.deepEqual(await hook("Stop", { fullyIdle: true }), { decision: "stop" });
   });
+
+  // Fails if the seat's state does not follow its conversation (4.7, 4.11): working while the
+  // host runs it or work remains in the background, idle once neither does.
+  it("the seat's state follows its conversation", async (t) => {
+    const r = await rig(t);
+    const op = await r.sb.raw();
+    t.after(() => op.close());
+    assert.equal((await op.helloReply())["ok"], true);
+    const state = async () => {
+      const got = await op.request("status.get", { seat: "fe" });
+      return (got["result"] as Record<string, unknown>[])[0]?.["state"];
+    };
+    const at = async (extra: Partial<Conversation>, want: string) => {
+      r.set({ listed: true, conversations: [conv(C1, "default:fe", extra)] });
+      await until(async () => {
+        await r.adapter.scanOnce();
+        return (await state()) === want;
+      }, 5_000);
+    };
+    await at({}, "idle");
+    await at({ status: "CASCADE_RUN_STATUS_RUNNING" }, "working");
+    await at({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }, "working");
+    await at({ status: "CASCADE_RUN_STATUS_IDLE" }, "idle");
+  });
 });
