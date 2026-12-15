@@ -67,7 +67,7 @@ export interface AdapterDeclaration {
   accounts?: "config_dir" | "single";
   /** 4.14 `instances`: left out for resident session processes (Claude Code). */
   instances?: "resident" | "per_batch";
-  /** 4.14 `session_start_hint`: left out when the hook brings the hint in at start (Claude Code). */
+  /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
   session_start_hint?: boolean;
 }
 

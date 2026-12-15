@@ -347,7 +347,7 @@ export class AntigravityAdapter {
   }
 }
 
-/** The host's run statuses (conversation_summaries.db `status`) that mean it runs the conversation. */
+/** The host's run statuses (the index's `status`) that mean it runs the conversation. */
 const RUNNING = new Set([
   "CASCADE_RUN_STATUS_RUNNING",
   "CASCADE_RUN_STATUS_BUSY",
