@@ -10,7 +10,7 @@ import { batchArgs, runBatch } from "../src/adapters/antigravity/batch.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 
-/** A fake agy: records argv and stdin into `record`, then `init`, then (after `delayMs`) `result`. */
+/** A fake agy: records argv and stdin, then `init`, then (after `delayMs`) `result`. */
 function fake(t: TestContext, o: { delayMs?: number; conversation?: string } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyfake-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

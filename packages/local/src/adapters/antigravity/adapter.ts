@@ -280,7 +280,10 @@ export class AntigravityAdapter {
   private async launch(event: LaunchEvent): Promise<void> {
     const exe = event.start.argv[0];
     if (exe === undefined || exe === "") {
-      await this.tryRequest("adapter.failed", { launch: event.launch, reason: "start.argv is empty" });
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: "start.argv is empty",
+      });
       return;
     }
     const info: RunInfo = {
@@ -308,7 +311,8 @@ export class AntigravityAdapter {
     await reported;
     if (named === null) {
       const why =
-        result.error ?? `agy ended (${result.signal ?? `exit ${result.exit}`}) before naming a conversation`;
+        result.error ??
+        `agy ended (${result.signal ?? `exit ${result.exit}`}) before naming a conversation`;
       await this.tryRequest("adapter.failed", { launch: event.launch, reason: why });
       return;
     }
@@ -324,7 +328,12 @@ export class AntigravityAdapter {
       host_id: id,
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
-      this.owned.set(id, { line: event.line, seat: event.seat, instance: r.instance, session_id: id });
+      this.owned.set(id, {
+        line: event.line,
+        seat: event.seat,
+        instance: r.instance,
+        session_id: id,
+      });
     }
   }
 
@@ -346,7 +355,10 @@ export class AntigravityAdapter {
     const row = this.rows.get(event.session_id);
     const cli = this.launched.has(event.session_id) || row?.appDataDir === CLI_DIR;
     if (event.mode !== "turn" || !cli) {
-      await this.ack(event, event.mode !== "turn" ? "mode_not_supported" : "not_a_cli_conversation");
+      await this.ack(
+        event,
+        event.mode !== "turn" ? "mode_not_supported" : "not_a_cli_conversation",
+      );
       return;
     }
     const queue = this.pending.get(event.session_id) ?? [];
