@@ -34,8 +34,14 @@ function nonEmpty(value: string | undefined): string | null {
   return value === undefined || value === "" ? null : value;
 }
 
-/** Who the hook speaks for, from its environment (the session's, inherited by the hook). */
-export function hookIdentity(env: Readonly<Record<string, string | undefined>>): HookIdentity {
+/**
+ * Who the hook speaks for, from its environment (the session's, inherited by the hook).
+ * `sessionEnv`: the host's session marker variables (Claude Code's unless given).
+ */
+export function hookIdentity(
+  env: Readonly<Record<string, string | undefined>>,
+  sessionEnv: readonly string[] = SESSION_ENV,
+): HookIdentity {
   if (env["BATOLIN"] === "1") {
     return { kind: "instance", credential: nonEmpty(env["BATOLIN_CREDENTIAL"]) };
   }
@@ -47,7 +53,7 @@ export function hookIdentity(env: Readonly<Record<string, string | undefined>>):
       return { kind: "declared", line, seat };
     }
   }
-  const inSession = SESSION_ENV.some((name) => nonEmpty(env[name]) !== null);
+  const inSession = sessionEnv.some((name) => nonEmpty(env[name]) !== null);
   return inSession ? { kind: "session" } : { kind: "none" };
 }
 
@@ -66,7 +72,7 @@ export type HookRequest =
       op: "seat.report";
       seq: number;
       observed: { turn: "start" | "end"; permission_mode?: string; background_tasks?: number };
-      capabilities?: { take: ["passive"] };
+      capabilities?: { take: ("passive" | "turn")[] };
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
   | { op: "seat.register"; name: string };

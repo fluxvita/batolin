@@ -139,6 +139,9 @@ describe("adapter.attach (4.14)", () => {
         host_process: DECLARATION.host_process,
         default_capabilities: DECLARATION.default_capabilities,
         account_env: [ACCOUNT],
+        // Not declared: reported as the values in effect (4.14).
+        accounts: "config_dir",
+        instances: "resident",
         permission_modes: [],
         skip_permission_modes: [],
         session_env: [],
@@ -2500,6 +2503,8 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
 
 describe("instances: per_batch (4.7, 4.14)", () => {
   /** A host whose instances are conversations run one batch per process (Antigravity's shape). */
+  /** Antigravity enabled: a host with one login turned off ends its instances (4.13). */
+  const ENABLED = { version: 1, adapters: { antigravity: { enabled: true } } };
   const PER_BATCH = testDeclaration("antigravity", {
     accounts: "single",
     instances: "per_batch",
@@ -2508,7 +2513,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
 
   /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
   async function claimedFe(t: TestContext, pid: number | null = null) {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     const a = await s.adapter(PER_BATCH);
     await a.event("instances");
     const claimed = ok(
@@ -2683,7 +2688,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // to end, and the process's hint-less callers would be taken for the operator (4.14: per_batch
   // is rebound by session id). Listed with an id, the rebind is the conversation's, no pid kept.
   it("rebind by pid: refused unless listed with its conversation id", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     // The test process stands in for an agy process: its executable is node.
     const decl = {
       ...PER_BATCH,
@@ -2745,7 +2750,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // Fails if an instance recorded with a pid while its host was declared resident is ended once
   // the host declares per_batch and lists the conversation with no pid, or another batch's pid.
   it("declared per_batch after a resident claim: the old instance is matched by id", async (t) => {
-    const s = await serve(t);
+    const s = await serve(t, ENABLED);
     const first = await s.adapter(testDeclaration("antigravity"));
     await first.event("instances");
     ok(
@@ -2776,11 +2781,125 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     assert.equal(s.store.identities.seat("default", "fe")?.instance?.instance, instance?.instance);
   });
 
+  // Fails if local.status leaves out what a host declared about its accounts and instances
+  // (account ls, doctor and the ui read them there, 4.14), or reports another value.
+  it("local.status shows the declared accounts and instances", async (t) => {
+    const s = await serve(t, ENABLED);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const op = await s.open();
+    const status = ok(await op.request("local.status"));
+    const entry = (status["adapters"] as Record<string, unknown>[]).find(
+      (x) => x["host"] === "antigravity",
+    );
+    assert.equal(entry?.["accounts"], "single");
+    assert.equal(entry?.["instances"], "per_batch");
+  });
+
+  // Fails if turning a host with one login off (enabled no longer true in the adopted
+  // config.json) leaves its instances claimed, so the seat stays taken (4.13); if the seat loses
+  // its name or queue then; if a resident host's instance ends with it; or if an invalid
+  // config.json, which is not adopted, ends anything.
+  it("turned off: its instances end; the seat stays; others and invalid files do nothing", async (t) => {
+    const enabled = (on: boolean) => ({
+      version: 1,
+      adapters: { antigravity: on ? { enabled: true } : {} },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, enabled(true));
+    const ag = await s.adapter(PER_BATCH);
+    await ag.event("instances");
+    const cc = await s.adapter();
+    await cc.event("instances");
+    const claim = (a: typeof ag, seat: string, session: string, pid: number | null, env = {}) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: env,
+        capabilities: { push: [], confirms: false },
+      });
+    ok(await claim(ag, "fe", "c1", null));
+    ok(await claim(cc, "dev", "s1", 4242, { [ACCOUNT]: "" }));
+    const fe = () => s.store.identities.seat("default", "fe");
+    const write = (doc: unknown) =>
+      writeFileSync(
+        join(s.sb.home, "config.json"),
+        typeof doc === "string" ? doc : JSON.stringify(doc),
+        {
+          mode: 0o600,
+        },
+      );
+    write("{ not json");
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    assert.equal(fe()?.instance?.ended, null, "an invalid config.json ends nothing");
+    // A message waiting for fe: it stays queued through the instance's end (4.13).
+    const sender = await s.open();
+    ok(await sender.request("seat.register", { name: "orch" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.fe", body: "waiting" }));
+    const queued = s.store.messaging.counts("default", "fe").undelivered;
+    assert.ok(queued >= 1);
+    write(enabled(false));
+    await until(() => fe()?.instance?.ended !== null, 10_000);
+    assert.equal(s.store.messaging.counts("default", "fe").undelivered, queued, "the queue stays");
+    assert.notEqual(fe(), null, "the seat keeps its name");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "claude-code");
+    // Off: no conversation of it becomes a seat (4.13), by a claim, by registering itself, or
+    // by an operator's rebind; and one of them is a session still, never an operator (4.2).
+    assert.equal(code(await claim(ag, "fe", "c2", null)), "not_allowed");
+    ok(
+      await ag.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [{ session_id: "c2", pid: null, name: "default:fe", status: null, state: null }],
+      }),
+    );
+    const inConversation = await s.sb.raw();
+    t.after(() => inConversation.close());
+    const hello = await inConversation.hello({
+      session_hint: { host: "antigravity", session_id: "c3" },
+    });
+    assert.equal((hello["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+    assert.equal(
+      code(await inConversation.request("seat.register", { name: "qa" })),
+      "not_allowed",
+    );
+    assert.equal(s.store.identities.seat("default", "qa"), null);
+    const op = await s.open();
+    assert.equal(
+      code(await op.request("seat.rebind", { seat: "fe", session_id: "c2" })),
+      "not_allowed",
+    );
+    // On again: claimed as before.
+    write(enabled(true));
+    await until(async () => (await claim(ag, "fe", "c2", null))["ok"] === true, 10_000);
+    assert.equal(fe()?.instance?.sessionId, "c2");
+  });
+
+  // Fails if instances end when no configuration was ever adopted (config.json invalid since the
+  // local process started): nothing is turned off then, only nothing is known.
+  it("no configuration adopted: nothing is turned off", async (t) => {
+    const s = await serve(t, { version: 2 });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    const fe = s.store.identities.newInstance("default", "fe", "session", caps, {
+      host: "antigravity",
+      sessionId: "c1",
+      hostPid: null,
+      hostStart: null,
+    });
+    s.local.adapters?.endTurnedOff();
+    assert.equal(s.store.identities.instance(fe.seq)?.ended, null);
+  });
+
   // Fails if a per_batch host's launch cannot report its conversation before a process is known
   // (pid null), or a reported pid is recorded against the instance.
   it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
     const s = await serve(t, {
-      version: 1,
+      ...ENABLED,
       seats: [
         {
           line: "default",

@@ -72,6 +72,8 @@ export interface AdaptersOptions {
   policy: NamePolicy;
   /** Whether the local configuration is invalid: claims are refused then (4.15). */
   configInvalid?: () => boolean;
+  /** Whether `host` has one login and is not enabled (4.13): its sessions are not claimed. */
+  hostOff?: (host: string) => boolean;
 
   /** The local process's environment, for declared seats' env_pass (4.11). */
   env?: Readonly<Record<string, string | undefined>>;
@@ -252,6 +254,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // An adapter of this kind is online: the launcher may start what was waiting for it.
     this.launcher?.poke();
     return null;
+  }
+
+  /**
+   * A host with one login (4.14 `accounts: single`) that the adopted local configuration does not
+   * enable: its live instances end as any instance exits (4.1, 4.13 "拿掉一个账号或关掉一种宿主"):
+   * the claim is let go, so a session by the same name is claimed again later; the seat keeps its
+   * name, queue and subscriptions. Nothing in the host is stopped. With no configuration adopted
+   * nothing is judged: an invalid config.json must not end instances.
+   */
+  endTurnedOff(): void {
+    const config = this.o.config();
+    if (config === null) return;
+    for (const d of this.o.declarations.all()) {
+      if (d.accounts !== "single" || config.adapters.get(d.host)?.enabled === true) continue;
+      for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(d.host)) {
+        this.o.log?.(`${line}:${seat}: ${d.host} is not enabled; its instance ends`);
+        this.exit(line, seat, instance);
+      }
+    }
   }
 
   /** The configuration or the instances changed: a new scan set goes to each adapter. */
@@ -679,6 +700,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const sessionId = text(p["session_id"], "session_id");
     const pid = hostPid(p["pid"], "pid", this.perBatch(host));
     const hostEnv = parseHostEnv(p["host_env"]);
+    // A host with one login turned off (4.13): none of its conversations becomes a seat.
+    if (this.o.hostOff?.(host) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${host} is not enabled: its sessions are not claimed`,
+      );
+    }
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;
     /**

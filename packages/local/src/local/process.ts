@@ -305,6 +305,7 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+      hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
       ...(wildcards === null
         ? {}
         : { wildcardPrefix: (line: string, name: string) => wildcards.prefixOf(line, name) }),
@@ -609,6 +610,8 @@ export class LocalProcess {
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
+      // A host with one login turned off: its instances end (4.13 `account rm --host`).
+      this.adapters?.endTurnedOff();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -788,6 +791,9 @@ export class LocalProcess {
                   host_process: d?.host_process ?? null,
                   default_capabilities: d?.default_capabilities ?? null,
                   account_env: d?.account_env ?? [],
+                  // 4.14: always both, a field the adapter left out as the value in effect.
+                  accounts: d?.accounts ?? "config_dir",
+                  instances: d?.instances ?? "resident",
                   permission_modes: d?.permission_modes ?? [],
                   skip_permission_modes: d?.skip_permission_modes ?? [],
                   session_env: d?.session_env ?? [],
@@ -855,7 +861,8 @@ export class LocalProcess {
                 append: (e) => store.appendEvent(e),
                 sessionOf: (conn) => this.callers.sessionIdOf(conn),
               })),
-          // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
+          // account.add and account.remove (4.14, 0021): config.json's scan (or a host with one
+          // login's enabled), nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
             : accountHandlers({
@@ -863,6 +870,7 @@ export class LocalProcess {
                 config: extra.config,
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
+                accounts: (host) => this.declarations.get(host)?.accounts,
               })),
           // line.init and rules.show (4.14, 0020).
           ...lineRequestHandlers({
@@ -1610,6 +1618,7 @@ export function localParts(
     config: () => stores.config.view().config,
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
+    hostOff: hostOffWith(() => stores.config.view().config, declarations),
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
@@ -1962,6 +1971,22 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
   void startHubAlong(paths.home, { log: (l) => log.write(l) });
   return local;
+}
+
+/**
+ * Whether `host` has one login (4.14 `accounts: single`: declared so, or batolin's own
+ * Antigravity before its adapter said hello) and is not enabled by the adopted local
+ * configuration (4.13; none adopted: not enabled). Its sessions stay sessions, never operators
+ * (4.2), but register, are claimed and are rebound as no seat.
+ */
+export function hostOffWith(
+  config: () => Config | null,
+  declarations: Pick<AdapterDeclarations, "get">,
+): (host: string) => boolean {
+  return (host) => {
+    const accounts = declarations.get(host)?.accounts ?? (host === "antigravity" ? "single" : null);
+    return accounts === "single" && config()?.adapters.get(host)?.enabled !== true;
+  };
 }
 
 /**

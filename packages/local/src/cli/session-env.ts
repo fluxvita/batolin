@@ -6,6 +6,11 @@
 // serves is identified by its process tree alone, and not at all without a local process.
 
 import {
+  HOST as ANTIGRAVITY,
+  HOST_PROCESS as ANTIGRAVITY_HOST_PROCESS,
+  SESSION_ENV as ANTIGRAVITY_SESSION_ENV,
+} from "../adapters/antigravity/declaration.ts";
+import {
   HOST as CLAUDE_CODE,
   HOST_PROCESS as CLAUDE_CODE_HOST_PROCESS,
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
@@ -15,6 +20,8 @@ import { ancestors, looksLikeHostProcess, ProcessSnapshots } from "../local/proc
 /** Every built-in adapter's host kind and its session variables. */
 export const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string[] }[] = [
   { host: CLAUDE_CODE, env: CLAUDE_CODE_SESSION_ENV },
+  // A command an Antigravity conversation runs (4.11): a session, never an operator (4.2).
+  { host: ANTIGRAVITY, env: ANTIGRAVITY_SESSION_ENV },
 ];
 
 /** The session hint from the built-in adapters' session variables: the first one set. */
@@ -39,7 +46,10 @@ export function sessionVarsInEnv(env: NodeJS.ProcessEnv): string[] {
 export const BUILT_IN_HOST_PROCESS: readonly {
   host: string;
   hostProcess: { exe: readonly string[]; exclude_args: readonly string[] };
-}[] = [{ host: CLAUDE_CODE, hostProcess: CLAUDE_CODE_HOST_PROCESS }];
+}[] = [
+  { host: CLAUDE_CODE, hostProcess: CLAUDE_CODE_HOST_PROCESS },
+  { host: ANTIGRAVITY, hostProcess: ANTIGRAVITY_HOST_PROCESS },
+];
 
 /**
  * Whether this process runs inside a built-in host's session by its process tree (4.2): an

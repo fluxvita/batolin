@@ -165,6 +165,11 @@ export interface CallersOptions {
     /** Another adapter's connection for a host is gone: the builtin one may start now. */
     reconcile(): void;
   };
+  /**
+   * Whether `host` is one with one login (4.14 `accounts: single`) that the local configuration
+   * does not enable (4.13): its sessions register no seat, and none is rebound to one.
+   */
+  hostOff?: (host: string) => boolean;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -791,6 +796,14 @@ export class Callers {
         throw new ProtocolError("taken", `seat ${name} is taken`);
       }
       session = this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
+      // A host with one login turned off (4.13): its conversations stay sessions, but none of
+      // them becomes a seat until it is turned on again.
+      if (session.host !== null && this.o.hostOff?.(session.host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${session.host} is not enabled: its conversations do not take seats (batolin account add --host ${session.host})`,
+        );
+      }
       if (session.hostPid === null && session.sessionId === null) {
         // Nothing would identify this session again, and any other session could take the
         // seat over: refused.
@@ -945,6 +958,12 @@ export class Callers {
           `no host session ${sessionId} is listed by an adapter`,
         );
       }
+      if (this.o.hostOff?.(listed.host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${listed.host} is not enabled: its conversations do not take seats (batolin account add --host ${listed.host})`,
+        );
+      }
       const c = listed.claimed;
       if (c !== null && (c.line !== line || c.seat !== name)) {
         throw new ProtocolError("taken", `session ${sessionId} is ${c.seat}'s instance`);
@@ -974,6 +993,12 @@ export class Callers {
             null);
       if (entry === undefined || host === null) {
         throw new ProtocolError("bad_request", `process ${pid} is not a host session process`);
+      }
+      if (this.o.hostOff?.(host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${host} is not enabled: its conversations do not take seats (batolin account add --host ${host})`,
+        );
       }
       // A session that is already another seat's current instance stays so (4.14): taken.
       const other =

@@ -26,13 +26,16 @@ import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import { UNSEEN } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
+import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
+import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
+import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import {
   duplicateHubChecks,
@@ -44,6 +47,7 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
@@ -379,6 +383,70 @@ export interface DoctorJson {
   device_key: ReturnType<typeof deviceKeyJson>;
 }
 
+/**
+ * doctor's finding on batolin's Antigravity plugin (4.13), given whether config.json enables
+ * Antigravity and the plugin's state (null: ~/.gemini/config is not there); null when fine.
+ */
+export function pluginCheck(
+  dir: string,
+  enabled: boolean,
+  state: PluginState | null,
+): Finding | null {
+  const host = "antigravity";
+  const own = join(dir, "plugins", "batolin");
+  if (state === "occupied") {
+    return {
+      level: "warning",
+      code: "plugin_occupied",
+      host,
+      message: `${own} is not this batolin's (another data directory's, or something else): batolin leaves it alone`,
+    };
+  }
+  if (state === "linked") {
+    return {
+      level: "warning",
+      code: "plugin_linked",
+      host,
+      message: `${dir}, its parent ~/.gemini, plugins/ or ${own} is a symbolic link (often into a repository that is committed): batolin does not put its plugin there`,
+    };
+  }
+  if (!enabled) {
+    return state === "current" || state === "older"
+      ? {
+          level: "info",
+          code: "plugin_unused",
+          host,
+          message: `batolin's plugin is in ${own}, but Antigravity is not enabled: batolin account add --host antigravity turns it on, batolin account rm --host antigravity takes the plugin out`,
+        }
+      : null;
+  }
+  if (state === null) {
+    return {
+      level: "info",
+      code: "plugin_no_config",
+      host,
+      message: `Antigravity is enabled, but ${dir} is not there: open Antigravity once, then run batolin account add --host antigravity`,
+    };
+  }
+  if (state === "absent") {
+    return {
+      level: "warning",
+      code: "plugin_missing",
+      host,
+      message: `Antigravity is enabled, but batolin's plugin is not in ${own}: messages are not brought into its conversations; run batolin account add --host antigravity`,
+    };
+  }
+  if (state === "older") {
+    return {
+      level: "info",
+      code: "plugin_older",
+      host,
+      message: `batolin's plugin in ${own} is of an older version: batolin account add --host antigravity updates it`,
+    };
+  }
+  return null;
+}
+
 /** doctor's finding on batolin's skill in an account directory (4.13), or null when fine. */
 export function skillCheck(dir: string, state: SkillState | null): Finding | null {
   const file = join(dir, "skills", "batolin", "SKILL.md");
@@ -532,6 +600,21 @@ export async function doctorReport(
     }
     const skill = skillCheck(dir, skillState(dir, "claude-code", VERSION, dataId));
     if (skill !== null) checks.push(skill);
+  }
+  // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
+  // from config.json as it is now.
+  {
+    let enabled = false;
+    try {
+      const text = readOwnFile(join(own.home, "config.json"));
+      enabled =
+        text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+    } catch {
+      // Not readable: the rules checks say why.
+    }
+    const gemini = geminiConfigDir(ctx);
+    const plugin = pluginCheck(gemini, enabled, pluginState(gemini, VERSION, dataId));
+    if (plugin !== null) checks.push(plugin);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.

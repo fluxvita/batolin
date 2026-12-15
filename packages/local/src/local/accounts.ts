@@ -1,8 +1,9 @@
 // account.add and account.remove (4.14, 4.13 "batolin account"; decision record 0021): the local
-// process edits the accounts batolin looks for sessions in, `adapters.<host>.scan` in config.json,
-// and nothing else. The one place the command line has config.json changed for a person: the
-// list of accounts on this machine is not policy, and writing absolute paths into JSON by hand
-// was where getting started went wrong.
+// process edits the accounts batolin looks for sessions in, `adapters.<host>.scan` in config.json
+// (or, for a host with one login, 4.14 `accounts: single`, whether it is looked at at all:
+// `adapters.<host>.enabled`), and nothing else. The one place the command line has config.json
+// changed for a person: the list of accounts on this machine is not policy, and writing absolute
+// paths into JSON by hand was where getting started went wrong.
 //
 // - config.json valid: read, only adapters.<host>.scan changed, written back as 2-space JSON
 //   (layout and key order may change; $comment keys stay), the original copied to
@@ -31,7 +32,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/declaration.ts";
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
-import { validateConfig } from "../protocol/config.ts";
+import { type AdapterSettings, validateConfig } from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
@@ -43,7 +44,11 @@ const BACKUP = "config.json.bak";
 /** The account variables of the adapters that come with batolin, before any has declared itself. */
 const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
+  antigravity: [],
 };
+
+/** batolin's own adapters for a host with one login, before any has declared itself. */
+const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
 
 /** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */
 function setupCallerOnly(caller: Caller, op: string): void {
@@ -59,6 +64,8 @@ export interface AccountsOptions {
   adoption: AdoptionRecord;
   /** The account variables an adapter of `host` declared (4.14 `account_env`), if one did. */
   accountEnv: (host: string) => readonly string[] | undefined;
+  /** How an adapter of `host` declared its accounts (4.14 `accounts`), if one did. */
+  accounts?: (host: string) => "config_dir" | "single" | undefined;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
 }
@@ -163,10 +170,25 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     }
   };
 
+  /** Whether `host` has one login (4.14 `accounts: single`): declared so, or batolin's own. */
+  const single = (host: string): boolean =>
+    (o.accounts?.(host) ?? (BUILTIN_SINGLE.includes(host) ? "single" : "config_dir")) === "single";
+
   /** The request's host and env, checked (4.14). */
   const params = (ctx: RequestContext): { host: string; env: Env } => {
     const { host, env } = ctx.request.frame;
     if (typeof host !== "string" || host === "") throw bad("host must be a host kind");
+    // One login: nothing names an account; the request turns the host on or off.
+    if (single(host)) {
+      const none =
+        env === undefined ||
+        (env !== null &&
+          typeof env === "object" &&
+          !Array.isArray(env) &&
+          Object.keys(env).length === 0);
+      if (!none) throw bad(`${host} has one login: no env names an account`);
+      return { host, env: {} };
+    }
     if (env === null || typeof env !== "object" || Array.isArray(env)) {
       throw bad("env must be an object of account variables");
     }
@@ -198,18 +220,21 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   };
 
   /**
-   * Changes config.json's adapters.<host>.scan with `change` (given the current list; null for
-   * no change), as 4.13 says; {changed, backup}.
+   * Changes config.json's adapters.<host> with `change`: given that host's settings as the file
+   * has them now, the change to make to its object in the file (null for none), as 4.13 says;
+   * {changed, backup}. `onMissing`: the host's object for a new file (null: none written).
    */
   const edit = (
     host: string,
-    change: (scan: Env[], defaultEnv: Env) => Env[] | null,
-    onMissing: () => Env[] | null,
+    change: (
+      settings: AdapterSettings | undefined,
+    ) => ((mine: Record<string, unknown>) => void) | null,
+    onMissing: () => Record<string, unknown> | null,
   ): { changed: boolean; backup: string | null } => {
     if (!present() && !o.adoption.wasAdopted(FILE)) {
-      const scan = onMissing();
-      if (scan === null) return { changed: false, backup: null };
-      const text = `${JSON.stringify({ version: 1, adapters: { [host]: { scan } } }, null, 2)}\n`;
+      const mine = onMissing();
+      if (mine === null) return { changed: false, backup: null };
+      const text = `${JSON.stringify({ version: 1, adapters: { [host]: mine } }, null, 2)}\n`;
       createNew(o.home, FILE, text);
       o.config.view();
       return { changed: true, backup: null };
@@ -228,14 +253,12 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (read === null) {
       throw bad(`${FILE} is not valid as it is now (batolin rules check says why): fix it first`);
     }
-    const settings = read.adapters.get(host);
-    const next = change(settings?.scan ?? [], settings?.env ?? {});
-    if (next === null) return { changed: false, backup: null };
+    const apply = change(read.adapters.get(host));
+    if (apply === null) return { changed: false, backup: null };
     const doc = JSON.parse(before) as Record<string, unknown>;
     const adapters = (doc["adapters"] ?? {}) as Record<string, Record<string, unknown>>;
     const mine = { ...(adapters[host] ?? {}) };
-    if (next.length > 0) mine["scan"] = next;
-    else delete mine["scan"];
+    apply(mine);
     doc["adapters"] = { ...adapters, [host]: mine };
     const text = `${JSON.stringify(doc, null, 2)}\n`;
     const checked = validateConfig(text, FILE);
@@ -252,15 +275,50 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     return { changed: true, backup: join(o.home, BACKUP) };
   };
 
+  /** A change of adapters.<host>.scan to `next` (given the current list; null for none). */
+  const editScan = (
+    host: string,
+    next: (scan: Env[], defaultEnv: Env) => Env[] | null,
+    onMissing: () => Env[] | null,
+  ) =>
+    edit(
+      host,
+      (settings) => {
+        const scan = next(settings?.scan ?? [], settings?.env ?? {});
+        if (scan === null) return null;
+        return (mine) => {
+          if (scan.length > 0) mine["scan"] = scan;
+          else delete mine["scan"];
+        };
+      },
+      () => {
+        const scan = onMissing();
+        return scan === null ? null : { scan };
+      },
+    );
+
   return [
     [
       "account.add",
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.add");
         const { host, env } = params(ctx);
+        // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
+        if (single(host)) {
+          return edit(
+            host,
+            (settings) =>
+              settings?.enabled === true
+                ? null
+                : (mine) => {
+                    mine["enabled"] = true;
+                  },
+            () => ({ enabled: true }),
+          );
+        }
         checkSessionDir(ctx.caller, env);
         const want = key(host, env);
-        return edit(
+        return editScan(
           host,
           (scan, defaultEnv) =>
             key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
@@ -275,6 +333,19 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.remove");
         const { host, env } = params(ctx);
+        // One login: turned off, the key taken out (not written false: off is the default).
+        if (single(host)) {
+          return edit(
+            host,
+            (settings) =>
+              settings?.enabled === undefined
+                ? null
+                : (mine) => {
+                    delete mine["enabled"];
+                  },
+            () => null,
+          );
+        }
         const want = key(host, env);
         const refuseDefault = (defaultEnv: Env) => {
           if (key(host, defaultEnv) === want) {
@@ -283,7 +354,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
             );
           }
         };
-        return edit(
+        return editScan(
           host,
           (scan, defaultEnv) => {
             refuseDefault(defaultEnv);
