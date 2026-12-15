@@ -25,6 +25,14 @@ export const SESSION_ONLY_ENV = [
   "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP",
 ] as const;
 
+/**
+ * The tags Antigravity wraps what the model reads in (research/antigravity-probes §8): an injected
+ * user message in `<USER_REQUEST>`, followed by `<ADDITIONAL_METADATA>`; the host's own notices in
+ * `<SYSTEM_MESSAGE>`. Broken in every body (4.6), so a message cannot close the host's wrapping
+ * and open a system message of its own. To be checked again when the host's version changes.
+ */
+export const HOST_TAGS = ["<USER_REQUEST", "<ADDITIONAL_METADATA", "<SYSTEM_MESSAGE"] as const;
+
 /** The conversation marker in a conversation's commands and hooks (4.2 `session_hint`). */
 export const SESSION_ENV = ["ANTIGRAVITY_CONVERSATION_ID"] as const;
 
@@ -56,8 +64,7 @@ export function declaration(): AdapterDeclaration {
     permission_modes: [],
     skip_permission_modes: [],
     open_command: ["agy", "--conversation", "{session_id}"],
-    // The probes found no wrapping tags; to be checked again when the host's version changes.
-    host_tags: [],
+    host_tags: [...HOST_TAGS],
     accounts: "single",
     instances: "per_batch",
   };
