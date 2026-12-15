@@ -79,6 +79,11 @@ export interface Current {
   start: string | null;
   /** Its synthesized state is idle (4.7): not in the middle of a turn. */
   idle: boolean;
+  /**
+   * Its host runs a conversation one batch per process (4.14 `instances: per_batch`): between
+   * batches nothing of it runs, so it does not count towards max_instances while idle (4.8).
+   */
+  perBatch?: boolean;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -324,7 +329,10 @@ export function plan(input: PlanInput): Plan {
   const report = (seat: SeatInput, reason: Reason) =>
     actions.push({ kind: "report", line: seat.line, seat: seat.name, reason });
 
-  let active = input.seats.filter((s) => s.current !== null).length + (input.others ?? 0);
+  // A per_batch instance counts only while a batch runs (4.8): not once it is idle.
+  const counts = (c: Current) => !(c.perBatch === true && c.phase === "running" && c.idle);
+  let active =
+    input.seats.filter((s) => s.current !== null && counts(s.current)).length + (input.others ?? 0);
   /** Per wildcard seat (4.8): its seats with an instance now. */
   const running = new Map<string, number>();
   for (const s of input.seats) {

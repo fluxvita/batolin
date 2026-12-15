@@ -163,6 +163,8 @@ export interface Usage {
 /** An instance on a declared seat that batolin did not start (a claimed session). */
 export interface ClaimedInstances {
   current(line: string, seat: string): string | null;
+  /** The host kind of that instance, when known (for per_batch, 4.8). */
+  host?(line: string, seat: string): string | null;
 }
 
 export interface Timers {
@@ -215,6 +217,8 @@ export interface LauncherOptions {
   wake?: WakeSource;
   usage?: Usage;
   claimed?: ClaimedInstances;
+  /** Whether a host kind declared `instances: per_batch` (4.14); default never. */
+  perBatch?: (kind: string) => boolean;
   exists?: (path: string) => boolean;
   /**
    * Whether a host's settings in config.json fail the checks against what its adapter declared
@@ -724,16 +728,19 @@ export class Launcher implements AdapterListener {
         phase: l.result === "pending" ? "starting" : "running",
         start: l.start,
         idle: l.result === "started" && this.o.idle.isIdle(line, seat),
+        ...(this.o.perBatch?.(l.kind) === true ? { perBatch: true } : {}),
       };
     }
     const other = this.o.claimed.current(line, seat);
     if (other === null) return null;
+    const host = this.o.claimed.host?.(line, seat) ?? null;
     return {
       instance: other,
       ours: false,
       phase: "running",
       start: null,
       idle: this.o.idle.isIdle(line, seat),
+      ...(host !== null && this.o.perBatch?.(host) === true ? { perBatch: true } : {}),
     };
   }
 

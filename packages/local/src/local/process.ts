@@ -1524,7 +1524,10 @@ export function openLauncher(
           ? i.instance
           : null;
       },
+      host: (line, seat) => store.identities.seat(line, seat)?.instance?.host ?? null,
     },
+    // 4.8: a per_batch host's instance counts towards max_instances only while a batch runs.
+    perBatch: (kind) => perBatch(shared.declarations.get(kind)),
     onPlanned: () => {
       // The settings files of sessions that will not be resumed go (4.11), after each plan.
       try {

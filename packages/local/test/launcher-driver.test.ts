@@ -381,6 +381,31 @@ test("the window limit survives a restart of the local process; failed persists;
   assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
 });
 
+// Fails if the driver does not tell the plan which instances are per_batch (4.8): an idle
+// per_batch instance, between batches, must leave room under max_instances for another seat;
+// the same instance of a resident host must not.
+test("per_batch: an idle instance leaves room under max_instances", (t) => {
+  for (const perBatch of [true, false]) {
+    const w = world(t, {
+      version: 1,
+      seats: [seat("a"), seat("b")],
+      launcher: { max_instances: 1 },
+    });
+    const l = w.launcher({ perBatch: () => perBatch, idle: { isIdle: () => true } });
+    assert.equal(w.adapters.launches.length, 1);
+    const held = w.adapters.last().seat === "a" ? "b" : "a";
+    startLast(w, l);
+    w.clock.advance(60_000);
+    if (perBatch) {
+      assert.equal(w.adapters.launches.length, 2, "the other seat started");
+      assert.equal(w.adapters.last().seat, held);
+    } else {
+      assert.equal(w.adapters.launches.length, 1);
+      assert.equal(l.reason("default", held)?.code, "limit_instances");
+    }
+  }
+});
+
 // Fails if a limit is exceeded, the degraded event carries a line or repeats while the limit
 // still holds, or a held-back seat is never started once a slot frees.
 test("the shared limits: launches held back, degraded once without a line, started later", (t) => {
