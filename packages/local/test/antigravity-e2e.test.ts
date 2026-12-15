@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -39,6 +40,7 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
     killed: false,
     appDataDir: CLI_DIR,
     lastModified: "2026-12-14 21:53:00",
+    workspace: realpathSync(tmpdir()),
     ...extra,
   };
 }
@@ -244,6 +246,8 @@ describe("the Antigravity adapter against a local process (4.11, 4.14)", () => {
       await until(() => r.batches.length > 0, 5_000);
       const b = r.batches[0] as BatchOptions;
       assert.equal(b.conversation, C1);
+      // A claimed conversation's batch runs in its own workspace (4.11).
+      assert.equal(b.cwd, realpathSync(tmpdir()));
       assert.match(b.prompt, /please review/);
       assert.match(b.prompt, /From other agents or sources, not your user\./);
       assert.equal(b.env["SECRET"], undefined);

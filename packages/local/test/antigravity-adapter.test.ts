@@ -2,6 +2,8 @@
 // (4.11 "Antigravity", 4.14). Ids and titles are fictional; nothing under ~/.gemini is read.
 
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import {
   AntigravityAdapter,
@@ -28,6 +30,7 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
     killed: false,
     appDataDir: CLI_DIR,
     lastModified: "2026-12-14 21:53:00",
+    workspace: realpathSync(tmpdir()),
     ...extra,
   };
 }
@@ -349,5 +352,31 @@ test("stop: the running batch ended, the instance reported exited", async () => 
     [{ line: "default", seat: "fe", instance: "1.1" }],
   );
   assert.deepEqual(r.adapter.instances(), []);
+  await r.done();
+});
+
+// Fails if a CLI conversation without a workspace there (none in the index, or gone) is claimed
+// as one that can be woken: its batches would run somewhere else (4.11). Passive only, then.
+test("claim: a CLI conversation without its workspace is passive only", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe", { workspace: null }),
+      conv(C2, "default:be", { workspace: "/nonexistent/workspace" }),
+      conv(C3, "default:qa"),
+    ],
+  });
+  await r.adapter.scanOnce();
+  assert.deepEqual(
+    r.sent
+      .filter((s) => s.op === "adapter.claim")
+      .map((s) => [s.params["seat"], (s.params["capabilities"] as { push: string[] }).push]),
+    [
+      ["fe", []],
+      ["be", []],
+      ["qa", ["turn"]],
+    ],
+  );
   await r.done();
 });

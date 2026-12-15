@@ -24,7 +24,7 @@
 // Passive messages are the hook's, at a turn's start. The app's conversations cannot be woken:
 // passive only.
 
-import { homedir } from "node:os";
+import { statSync } from "node:fs";
 import { BASE_VARIABLES } from "../../env.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
@@ -353,13 +353,20 @@ export class AntigravityAdapter {
    */
   private async deliver(event: DeliverEvent): Promise<void> {
     const row = this.rows.get(event.session_id);
-    const cli = this.launched.has(event.session_id) || row?.appDataDir === CLI_DIR;
-    if (event.mode !== "turn" || !cli) {
-      await this.ack(
-        event,
-        event.mode !== "turn" ? "mode_not_supported" : "not_a_cli_conversation",
-      );
+    if (event.mode !== "turn") {
+      await this.ack(event, "mode_not_supported");
       return;
+    }
+    if (!this.launched.has(event.session_id)) {
+      if (row?.appDataDir !== CLI_DIR) {
+        await this.ack(event, "not_a_cli_conversation");
+        return;
+      }
+      // A claimed conversation runs in its own workspace, never elsewhere (4.11).
+      if (!isDirectory(row.workspace)) {
+        await this.ack(event, "no_workspace");
+        return;
+      }
     }
     const queue = this.pending.get(event.session_id) ?? [];
     queue.push(event);
@@ -398,12 +405,25 @@ export class AntigravityAdapter {
   }
 
   private async sendBatch(id: string, event: DeliverEvent, controller: AbortController) {
-    const info = this.launched.get(id) ?? {
-      exe: "agy",
-      extraArgs: [],
-      cwd: homedir(),
-      env: this.baseEnv(),
-    };
+    const workspace = this.rows.get(id)?.workspace ?? null;
+    const info =
+      this.launched.get(id) ??
+      (isDirectory(workspace)
+        ? { exe: "agy", extraArgs: [], cwd: workspace as string, env: this.baseEnv() }
+        : null);
+    if (info === null) {
+      // Its workspace gone since it was queued: not run anywhere else.
+      await this.ack(event, "no_workspace");
+      this.batchDone(id, {
+        conversationId: null,
+        status: null,
+        exit: null,
+        signal: null,
+        timedOut: false,
+        error: null,
+      });
+      return;
+    }
     let read = false;
     const result = await this.o.runBatch({
       ...info,
@@ -556,8 +576,12 @@ export class AntigravityAdapter {
         session_id: sessionId,
         pid: null,
         host_env: {},
-        // A CLI conversation can be woken for a turn (4.11); the app's cannot: passive only.
-        capabilities: { push: row?.appDataDir === CLI_DIR ? ["turn"] : [], confirms: false },
+        // A CLI conversation with a workspace can be woken for a turn, run there (4.11); the
+        // app's, or one without its workspace, cannot: passive only.
+        capabilities: {
+          push: row?.appDataDir === CLI_DIR && isDirectory(row.workspace) ? ["turn"] : [],
+          confirms: false,
+        },
       })) as { instance: string };
       this.refusals.delete(sessionId);
       this.owned.set(sessionId, { line, seat, instance: result.instance, session_id: sessionId });
@@ -592,4 +616,14 @@ export function observedOf(
   return c.notFullyIdle
     ? { host_status: "busy", host_state: "working" }
     : { host_status: "idle", host_state: "idle" };
+}
+
+/** Whether `path` is a directory there now. */
+function isDirectory(path: string | null | undefined): boolean {
+  if (path === null || path === undefined) return false;
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }

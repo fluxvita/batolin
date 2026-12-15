@@ -12,7 +12,9 @@
 // adapter writes nothing else there.
 
 import { existsSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 /** One row of the host's conversation index, as the adapter uses it. */
 export interface Conversation {
@@ -29,6 +31,11 @@ export interface Conversation {
   appDataDir: string;
   /** When the host last changed the conversation, as written. */
   lastModified: string;
+  /**
+   * The conversation's workspace: the first local `file:` path in `workspace_uris`, absolute, or
+   * null. A batch of a claimed CLI conversation runs there (4.11); never reported outward.
+   */
+  workspace: string | null;
 }
 
 /**
@@ -39,7 +46,29 @@ export interface Conversation {
 export const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const COLUMNS =
-  "conversation_id, title, status, not_fully_idle, killed, app_data_dir, last_modified_time";
+  "conversation_id, title, status, not_fully_idle, killed, app_data_dir, last_modified_time, workspace_uris";
+
+/** The first local `file:` URI of a `workspace_uris` value (a JSON array) as a path, or null. */
+export function workspaceOf(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  let uris: unknown;
+  try {
+    uris = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(uris)) return null;
+  for (const uri of uris) {
+    if (typeof uri !== "string" || !uri.startsWith("file://")) continue;
+    try {
+      const path = fileURLToPath(uri);
+      if (isAbsolute(path)) return path;
+    } catch {
+      // Not a local file URL (another host's, malformed): the next one.
+    }
+  }
+  return null;
+}
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -71,6 +100,7 @@ export function readConversations(path: string): Conversation[] | null {
         killed: flag(row["killed"]),
         appDataDir: text(row["app_data_dir"]),
         lastModified: text(row["last_modified_time"]),
+        workspace: workspaceOf(row["workspace_uris"]),
       });
     }
     return out;

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { readConversations } from "../src/adapters/antigravity/summaries.ts";
+import { readConversations, workspaceOf } from "../src/adapters/antigravity/summaries.ts";
 
 const TABLE = `CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
   preview text NOT NULL DEFAULT "", step_count integer NOT NULL DEFAULT 0,
@@ -93,6 +93,7 @@ test("readConversations: the used columns only, flags as booleans, ids not UUIDs
         killed: false,
         appDataDir: "antigravity-cli",
         lastModified: "2026-12-14 21:53:00",
+        workspace: null,
       },
       {
         id: B,
@@ -102,6 +103,7 @@ test("readConversations: the used columns only, flags as booleans, ids not UUIDs
         killed: true,
         appDataDir: "antigravity",
         lastModified: "2026-12-14 21:53:00",
+        workspace: null,
       },
     ]);
     assert.ok(!JSON.stringify(got).includes("private words"));
@@ -167,5 +169,26 @@ test("readConversations: the host's main file and WAL are left as they were", ()
     host.close();
     rmSync(dir, { recursive: true, force: true });
     rmSync(copyDir, { recursive: true, force: true });
+  }
+});
+
+// Fails if a conversation's workspace is not the first local file: path of workspace_uris, or a
+// URI that is not a local absolute path (another scheme, a relative one, a broken value) is taken.
+test("workspaceOf: the first local file: path, or null", () => {
+  assert.equal(workspaceOf(JSON.stringify(["file:///srv/app", "file:///srv/other"])), "/srv/app");
+  assert.equal(
+    workspaceOf(JSON.stringify(["https://example.com/x", "file:///srv/app"])),
+    "/srv/app",
+  );
+  assert.equal(workspaceOf(JSON.stringify(["file:///srv/with%20space"])), "/srv/with space");
+  for (const v of [
+    "[]",
+    "not json",
+    JSON.stringify("file:///srv/app"),
+    JSON.stringify(["file:relative"]),
+    null,
+    3,
+  ]) {
+    assert.equal(workspaceOf(v), null, String(v));
   }
 });
