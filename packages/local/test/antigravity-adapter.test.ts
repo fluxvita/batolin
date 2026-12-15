@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AntigravityAdapter } from "../src/adapters/antigravity/adapter.ts";
+import { AntigravityAdapter, observedOf } from "../src/adapters/antigravity/adapter.ts";
 import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
 import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
 import { type AdapterLink, RequestError } from "../src/adapters/claude-code/link.ts";
@@ -28,7 +28,10 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
 }
 
 /** An adapter on a fake link that records requests; `answer` decides each reply. */
-async function rig(answer: (op: string, params: Record<string, unknown>) => unknown) {
+async function rig(
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+  now: () => number = Date.now,
+) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let closed: () => void = () => {};
   const link: AdapterLink = {
@@ -53,6 +56,7 @@ async function rig(answer: (op: string, params: Record<string, unknown>) => unkn
     version: "0.0.0",
     pid: 1,
     scanIntervalMs: 3_600_000,
+    now,
     log: (l) => logs.push(l),
   });
   const running = adapter.run();
@@ -250,5 +254,54 @@ test("a refused claim: tried again each scan, logged once", async () => {
   assert.equal(r.sent.filter((s) => s.op === "adapter.claim").length, 3);
   assert.equal(r.logs.filter((l) => l.includes(`claim ${C1}`)).length, 1);
   assert.deepEqual(r.adapter.instances(), []);
+  await r.done();
+});
+
+// Fails if a conversation's row is not mapped as 4.11 says: running, busy or canceling working;
+// idle with work left in the background (not_fully_idle) working too; idle with none idle; and a
+// status batolin does not know not reported at all (no guess).
+test("observedOf: the host's run status to the observed one", () => {
+  const busy = { host_status: "busy", host_state: "working" };
+  for (const status of [
+    "CASCADE_RUN_STATUS_RUNNING",
+    "CASCADE_RUN_STATUS_BUSY",
+    "CASCADE_RUN_STATUS_CANCELING",
+  ]) {
+    assert.deepEqual(observedOf({ status, notFullyIdle: false }), busy, status);
+  }
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), busy);
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: false }), {
+    host_status: "idle",
+    host_state: "idle",
+  });
+  for (const status of ["", "CASCADE_RUN_STATUS_UNSPECIFIED", "idle"]) {
+    assert.equal(observedOf({ status, notFullyIdle: false }), null, status);
+  }
+});
+
+// Fails if an instance's state is reported at every scan instead of when it changes (and again
+// once the full report is due), or a refused report (the instance ended) keeps being sent.
+test("seat.report: on change, and when a full report is due", async () => {
+  let now = 1_765_000_000_000;
+  const r = await rig(
+    (op) => (op === "adapter.claim" ? { instance: "1.1" } : null),
+    () => now,
+  );
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  const reports = () =>
+    r.sent.filter((s) => s.op === "seat.report").map((s) => s.params["observed"]);
+  await r.adapter.scanOnce(); // claims
+  await r.adapter.scanOnce(); // reports idle
+  await r.adapter.scanOnce(); // unchanged: nothing
+  assert.deepEqual(reports(), [{ host_status: "idle", host_state: "idle" }]);
+  r.set({
+    listed: true,
+    conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+  });
+  await r.adapter.scanOnce();
+  assert.equal(reports().length, 2);
+  now += 61_000;
+  await r.adapter.scanOnce();
+  assert.equal(reports().length, 3, "again once due");
   await r.done();
 });

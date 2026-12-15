@@ -30,6 +30,7 @@ import {
   listConversations,
   reconcileConversations,
 } from "./discover.ts";
+import type { Conversation } from "./summaries.ts";
 
 export interface AntigravityOptions {
   connect: Connect;
@@ -43,6 +44,8 @@ export interface AntigravityOptions {
   builtin?: boolean;
   log: (line: string) => void;
   scanIntervalMs?: number;
+  /** How often an unchanged state is reported again (a full report, as the Claude Code adapter). */
+  fullReportMs?: number;
   backoffMinMs?: number;
   backoffMaxMs?: number;
   now?: () => number;
@@ -70,12 +73,15 @@ export class AntigravityAdapter {
   private readonly owned = new Map<string, ConversationInstance>();
   /** What was last logged about a refused claim, by session id: logged again only on change. */
   private readonly refusals = new Map<string, string>();
+  /** The state last reported for each instance, and when: reported again on change or due. */
+  private readonly reported = new Map<string, { state: string; at: number }>();
 
   constructor(options: AntigravityOptions) {
     this.o = {
       list: listConversations,
       builtin: false,
       scanIntervalMs: 5_000,
+      fullReportMs: 60_000,
       backoffMinMs: 1_000,
       backoffMaxMs: 30_000,
       now: Date.now,
@@ -236,6 +242,8 @@ export class AntigravityAdapter {
   }
 
   private async scan(link: AdapterLink): Promise<void> {
+    // The reports' seq is when the host was observed (4.14): before the indexes are read.
+    const seq = this.o.now();
     try {
       const listing = this.o.list(this.o.geminiDir);
       if (!listing.listed && listing.error !== this.unread) {
@@ -260,12 +268,58 @@ export class AntigravityAdapter {
         listed: listing.listed ? [{}] : [],
       });
       if (!listing.listed) return;
-      const { exited, candidates } = reconcileConversations(this.instances(), conversations);
+      const { alive, exited, candidates } = reconcileConversations(this.instances(), conversations);
       // The local process ends these itself once two lists miss them; forgotten here.
-      for (const i of exited) this.owned.delete(i.session_id);
+      for (const i of exited) {
+        this.owned.delete(i.session_id);
+        this.reported.delete(i.session_id);
+      }
+      const byId = new Map(conversations.map((c) => [c.id, c]));
+      for (const i of alive) {
+        const c = byId.get(i.session_id);
+        if (c !== undefined) await this.reportState(link, i, c, seq);
+      }
       for (const c of candidates) await this.claim(link, c.line, c.seat, c.session_id);
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * An instance's state from its conversation's row (4.11 "Antigravity"), as `seat.report`'s
+   * observed host status the local process synthesizes (4.7, 4.11): working while the host runs
+   * the conversation or work remains in the background (`not_fully_idle`), idle once neither
+   * does; a status it does not know is not reported. Reported when it changes, and again every
+   * fullReportMs. The host has no waiting on a person: never blocked.
+   */
+  private async reportState(
+    link: AdapterLink,
+    i: ConversationInstance,
+    c: Conversation,
+    seq: number,
+  ): Promise<void> {
+    const observed = observedOf(c);
+    if (observed === null) return;
+    const state = JSON.stringify(observed);
+    const last = this.reported.get(i.session_id);
+    if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    try {
+      await link.request("seat.report", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        seq,
+        observed,
+      });
+      this.reported.set(i.session_id, { state, at: seq });
+    } catch (error) {
+      // Ended meanwhile (another instance took the seat): forgotten; else tried next scan.
+      if (error instanceof RequestError && error.code === "not_found") {
+        this.owned.delete(i.session_id);
+        this.reported.delete(i.session_id);
+        return;
+      }
+      this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
     }
   }
 
@@ -291,4 +345,26 @@ export class AntigravityAdapter {
       }
     }
   }
+}
+
+/** The host's run statuses (the index's `status`) that mean it runs the conversation. */
+const RUNNING = new Set([
+  "CASCADE_RUN_STATUS_RUNNING",
+  "CASCADE_RUN_STATUS_BUSY",
+  "CASCADE_RUN_STATUS_CANCELING",
+]);
+
+/**
+ * A conversation's row as `seat.report`'s observed (4.11 "Antigravity"): busy while running or
+ * not fully idle, idle (and its state idle, so it is taken at once: the host's own index says
+ * no work remains) when neither; null for a status batolin does not know.
+ */
+export function observedOf(
+  c: Pick<Conversation, "status" | "notFullyIdle">,
+): { host_status: "busy" | "idle"; host_state: "working" | "idle" } | null {
+  if (RUNNING.has(c.status)) return { host_status: "busy", host_state: "working" };
+  if (c.status !== "CASCADE_RUN_STATUS_IDLE") return null;
+  return c.notFullyIdle
+    ? { host_status: "busy", host_state: "working" }
+    : { host_status: "idle", host_state: "idle" };
 }

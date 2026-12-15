@@ -142,6 +142,7 @@ describe("adapter.attach (4.14)", () => {
         // Not declared: reported as the values in effect (4.14).
         accounts: "config_dir",
         instances: "resident",
+        session_start_hint: true,
         permission_modes: [],
         skip_permission_modes: [],
         session_env: [],
@@ -2794,6 +2795,8 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     );
     assert.equal(entry?.["accounts"], "single");
     assert.equal(entry?.["instances"], "per_batch");
+    // Not declared by this test's declaration: the value in effect (4.14).
+    assert.equal(entry?.["session_start_hint"], true);
   });
 
   // Fails if turning a host with one login off (enabled no longer true in the adopted
@@ -2893,6 +2896,61 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     });
     s.local.adapters?.endTurnedOff();
     assert.equal(s.store.identities.instance(fe.seq)?.ended, null);
+  });
+
+  // Fails if an instance batolin starts for a host whose hook cannot hint at a session's start
+  // is not sent a claimed notice (4.6, 4.14 session_start_hint false), or is sent one again when
+  // its adapter reports started once more; or if a host that can hint gets one.
+  it("started, session_start_hint false: one claimed notice", async (t) => {
+    for (const hint of [false, true]) {
+      const s = await serve(t, {
+        ...ENABLED,
+        seats: [
+          {
+            line: "default",
+            name: "fe",
+            kind: "antigravity",
+            run: "always",
+            start: { argv: ["agy"], cwd: "/srv" },
+          },
+        ],
+      });
+      const a = await s.adapter({ ...PER_BATCH, session_start_hint: hint });
+      await a.event("instances");
+      const launch = await a.event("launch");
+      const report = {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      };
+      ok(await a.conn.request("adapter.started", report));
+      ok(await a.conn.request("adapter.started", report));
+      assert.equal(
+        s.store.messaging.counts("default", "fe").undelivered,
+        hint ? 0 : 1,
+        `hint ${hint}`,
+      );
+    }
+  });
+
+  // Fails if a session of a host whose hook cannot hint at its start registers itself without
+  // being sent a claimed notice (4.6, 4.14), or a session of a host that can (Claude Code) is
+  // sent one now (nothing changes for it).
+  it("registered, session_start_hint false: a claimed notice; Claude Code: none", async (t) => {
+    const s = await serve(t, ENABLED);
+    const a = await s.adapter({ ...PER_BATCH, session_start_hint: false });
+    await a.event("instances");
+    for (const [host, seat, want] of [
+      ["antigravity", "fe", 1],
+      ["claude-code", "dev", 0],
+    ] as const) {
+      const conn = await s.sb.raw();
+      t.after(() => conn.close());
+      await conn.hello({ session_hint: { host, session_id: `sess-${seat}` } });
+      ok(await conn.request("seat.register", { name: seat }));
+      assert.equal(s.store.messaging.counts("default", seat).undelivered, want, host);
+    }
   });
 
   // Fails if a per_batch host's launch cannot report its conversation before a process is known

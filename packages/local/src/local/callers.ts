@@ -170,6 +170,11 @@ export interface CallersOptions {
    * does not enable (4.13): its sessions register no seat, and none is rebound to one.
    */
   hostOff?: (host: string) => boolean;
+  /**
+   * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
+   * `session_start_hint: false`): each new instance of it is sent a claimed notice instead (4.6).
+   */
+  hintless?: (host: string) => boolean;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -180,6 +185,9 @@ const EMPTY_SESSION: RecordedSession = {
 };
 
 export class Callers {
+  /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
+  claimedNotice: ((line: string, seat: string) => void) | null = null;
+
   private readonly o: CallersOptions;
   private readonly identities = new Map<Conn, Identity>();
   /** host kind → the adapter connection for it (one at a time, 4.14). */
@@ -881,6 +889,15 @@ export class Callers {
     identities.setRegisteredCaps(line, name, capabilities);
     const issued = identities.issueCredential("seat", line, name);
     this.retireCredentials(issued.revoked);
+    // A session of a host whose hook cannot hint at its start: told which seat it is now, once,
+    // with this new instance (4.6, 4.14 `session_start_hint`).
+    if (caller.kind === "unclaimed" && session.host !== null && this.o.hintless?.(session.host)) {
+      try {
+        this.claimedNotice?.(line, name);
+      } catch {
+        // A notice that cannot be sent does not undo the registration.
+      }
+    }
     // The instance was replaced: connections identified as the seat's earlier instance (by
     // credential, pid or hint) get caller_changed (4.14).
     this.retireSeat(line, name, instance.instance);

@@ -260,3 +260,22 @@ describe("an adapter's accounts and instances (4.14)", () => {
     );
   });
 });
+
+describe("an adapter's session_start_hint (4.14)", () => {
+  // Fails if a declaration without it gains it (Claude Code's would change), a declared value is
+  // lost, or a value that is not a boolean is accepted.
+  it("absent stays absent; true and false kept; another value refused", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "session_start_hint"), false);
+    for (const v of [true, false]) {
+      assert.equal(hello({ ...FULL, session_start_hint: v }).adapter?.session_start_hint, v);
+    }
+    refused(
+      { ...FULL, session_start_hint: "no" },
+      /adapter\.session_start_hint must be true or false/,
+    );
+    refused(
+      { ...FULL, session_start_hint: null },
+      /adapter\.session_start_hint must be true or false/,
+    );
+  });
+});
