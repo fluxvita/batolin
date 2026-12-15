@@ -63,7 +63,7 @@ export function declaration(): AdapterDeclaration {
     account_env: [],
     permission_modes: [],
     skip_permission_modes: [],
-    open_command: ["agy", "--conversation", "{session_id}"],
+    open_command: ["agy", "--conversation={session_id}"],
     host_tags: [...HOST_TAGS],
     accounts: "single",
     instances: "per_batch",
