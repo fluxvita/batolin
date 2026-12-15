@@ -217,6 +217,23 @@ describe("connecting as the caller of the environment (4.13, 4.14)", () => {
     });
     assert.equal(sessionHint({ CLAUDE_CODE_SESSION_ID: "" }), null);
     assert.equal(sessionHint({}), null);
+    assert.deepEqual(sessionHint({ ANTIGRAVITY_CONVERSATION_ID: "c1" }), {
+      host: "antigravity",
+      session_id: "c1",
+    });
+  });
+
+  // Fails if a command an Antigravity conversation runs is taken for an operator: it would skip
+  // every check 4.13 makes of a session, while the conversation reads other seats' text (4.11).
+  it("a command in an Antigravity conversation is a session, not an operator", async (t) => {
+    const { env } = await local(t);
+    const r = await run(
+      ["whoami", "--json"],
+      { ...env, ANTIGRAVITY_CONVERSATION_ID: "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c" },
+      TEST_COMMANDS,
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).kind, "unclaimed");
   });
 });
 
