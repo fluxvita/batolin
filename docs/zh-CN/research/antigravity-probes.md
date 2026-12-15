@@ -87,10 +87,24 @@
 - **hook 装在哪**：batolin 自己的插件目录 `~/.gemini/config/plugins/batolin/` 可以用（§4），不用改用户的 `~/.gemini/config/hooks.json`。不要挂 `PreToolUse`；要挂的话必须明写 `decision`，否则桌面应用会把每个工具调用都拦下（§6）。
 - **进入一个会话**：`agy --conversation <ID>` 在终端里交互地接上，历史照常显示（§5）。
 
-## 8. 没有测的
+## 8. batolin 的插件（真机实测）
 
-- 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写、注入（`injectSteps`）是否真的生效（只记了字段名，没返回内容）。
+用户同意后，在用户机器上装了 batolin 自己的插件（`account add --host antigravity`，写进 `~/.gemini/config/plugins/batolin/`），hook 指向一个临时数据目录里的开发构建，Claude Code 的自带适配器关掉，测完用 `account rm --host antigravity` 拿掉。插件装着时，用户别的对话也会跑这些 hook，指向的临时数据目录里没有它们的席位，只会「什么都不做」。
+
+- **经 shell 执行**：`hooks.json` 里的命令每个参数都用单引号包，只有经 shell 执行才跑得起来。实测里 SessionStart 的 hook 把对话登记成了席位，所以 Antigravity 是经 shell 执行这些命令的。
+- **登记**：`agy -p` 时进程环境里带 `BATOLIN_SEAT=fe`，hook 继承这个环境，在 SessionStart 时把这个对话登记成席位 `fe`，`host` 为 `antigravity`，会话 ID 是对话 ID（`agy` 输出里的 `conversation_id`）。
+- **注入与读到**：另一个席位给 `fe` 发了一条带代码词的消息，下一轮 `agy -p --conversation <对话 ID>` 问代码词，模型答对了。消息是 PreInvocation（`invocationNum` 为 0）的 `injectSteps` 以 `userMessage` 带入的，外面是 4.6 的批次框。之后 `fe` 的队列为空。
+- **注入算作一次用户输入**：这一轮之后 `agy` 报的 `num_turns` 是 3，前两轮是 1 和 2。注入的 `userMessage` 被宿主当成一次用户输入计数，和规格 8.2 记的护栏局限一致：宿主把它当成用户说的。
+- **宿主包装注入的消息**：会话记录里，注入的那一步是 `USER_INPUT`，`source` 为 `SYSTEM_SDK`。内容被包在 `<USER_REQUEST>…</USER_REQUEST>` 里，后面接一段 `<ADDITIONAL_METADATA>…</ADDITIONAL_METADATA>`（时间等）。宿主自己的通知用 `<SYSTEM_MESSAGE>…</SYSTEM_MESSAGE>` 包，这次记录里就有一条，前面一句说明它不是用户发的。所以模型看到的正文外面有宿主的标签。规格 4.11 原来据 §4、§6 写「实测里没有包装标签」，不成立：那时只看了 hook 的输入，没看注入后的形态。
+- **SessionStart 的注入没有进对话**：SessionStart 的 hook 确实跑了，它把对话登记成了席位，但这个对话第一轮的记录里只有用户输入和模型的回答，没有 hook 注入的提示。官方文档说 SessionStart 能注入，这里至少在 `agy -p` 下没生效。
+- **桌面应用没测成**：用户在应用里开了一个新对话，记录里没有任何注入的步骤。应用是在插件放进去之前启动的，很可能只在启动时读插件目录，没有实测。而且即使加载了，按上一条，对话开头也不会有提示。界面上注入的消息怎么显示，没有测。
+- 测完用 `account rm --host antigravity` 拿掉插件，读回 `~/.gemini/config/plugins/` 为空。
+
+## 9. 没有测的
+
+- 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
 - `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
 - 交互界面开着时，界面里那一轮的模型上下文里有没有另一边写进去的那一轮（记录是一条，界面没有显示）。
 - 全局、插件级 hook 与工作区 hook 怎么合并。
+- 桌面应用是否只在启动时加载插件；应用界面上注入的 `userMessage` 怎么显示；交互的 `agy` 里 SessionStart 能不能注入。
 - Linux。
