@@ -306,6 +306,7 @@ export class LocalProcess {
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
         : { wildcardPrefix: (line: string, name: string) => wildcards.prefixOf(line, name) }),
@@ -390,6 +391,10 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+    }
+    // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
+    if (messages !== null) {
+      this.callers.claimedNotice = (line, seat) => messages.claimedNotice(line, seat);
     }
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
@@ -792,6 +797,7 @@ export class LocalProcess {
                   // 4.14: always both, a field the adapter left out as the value in effect.
                   accounts: d?.accounts ?? "config_dir",
                   instances: d?.instances ?? "resident",
+                  session_start_hint: d?.session_start_hint ?? true,
                   permission_modes: d?.permission_modes ?? [],
                   skip_permission_modes: d?.skip_permission_modes ?? [],
                   session_env: d?.session_env ?? [],
@@ -1617,6 +1623,7 @@ export function localParts(
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
     hostOff: hostOffWith(() => stores.config.view().config, declarations),
+    hintless: hintlessWith(declarations),
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
@@ -1982,6 +1989,20 @@ export function ownSessionOnly(store: { sessionOnlyEnv(): readonly string[] }): 
   sessionOnlyEnv(): readonly string[];
 } {
   return { sessionOnlyEnv: () => [...new Set([...SESSION_VARIABLES, ...store.sessionOnlyEnv()])] };
+}
+
+/**
+ * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
+ * `session_start_hint: false`: declared so, or batolin's own Antigravity before its adapter said
+ * hello): each new instance of it is sent a claimed notice instead (4.6).
+ */
+export function hintlessWith(
+  declarations: Pick<AdapterDeclarations, "get">,
+): (host: string) => boolean {
+  return (host) => {
+    const d = declarations.get(host);
+    return d === undefined ? host === "antigravity" : d.session_start_hint === false;
+  };
 }
 
 /**

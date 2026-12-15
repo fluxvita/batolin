@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { genericHint, runAntigravityHook, STOP_OUTPUT } from "../src/adapters/antigravity/hook.ts";
+import { runAntigravityHook, STOP_OUTPUT } from "../src/adapters/antigravity/hook.ts";
 import type { HookPlan } from "../src/adapters/claude-code/hook/plan.ts";
 import type { Reply } from "../src/adapters/claude-code/hook/run.ts";
 
@@ -40,36 +40,31 @@ const inject = (text: string | null) => ({
   terminationBehavior: "",
 });
 
-// Fails if a conversation start is not told the hint, as a user message (never a system one), or
-// the local process is reached for a conversation that is not a declared seat or an instance.
-test("SessionStart: the hint as a user message, without connecting", async () => {
+// Fails if a conversation start brings anything in (this host's SessionStart injections do not
+// reach the conversation: the hint comes as the claimed notice instead, 4.6, 4.11), or says so
+// other than explicitly, or connects for a conversation that is not a declared seat.
+test("SessionStart: nothing brought in; only a declared seat connects", async () => {
   for (const env of [{}, IN_CONVERSATION]) {
     const r = await run("SessionStart", { conversationId: C1 }, env);
-    assert.deepEqual(r.out, inject(`${genericHint("batolin")}\n`));
+    assert.deepEqual(r.out, inject(null));
     assert.equal(r.plans.length, 0);
     assert.ok(!r.raw.includes("systemMessage"));
   }
 });
 
 // Fails if a conversation declared through BATOLIN_SEAT does not register itself, with its
-// conversation as the session hint, or is not told its seat once registered.
-test("SessionStart: a declared seat registers and is told its seat", async () => {
+// conversation as the session hint and its line, or brings anything in when it does.
+test("SessionStart: a declared seat registers, and nothing is brought in", async () => {
   const r = await run(
     "SessionStart",
     { conversationId: C1 },
     { ...IN_CONVERSATION, BATOLIN_SEAT: "fe", BATOLIN_LINE: "ops" },
-    () =>
-      Object.assign([{ ok: true, result: {} } as Reply], {
-        caller: { kind: "unclaimed", line: "ops" },
-      }),
+    () => [{ ok: true, result: {} } as Reply],
   );
   assert.deepEqual(r.plans[0]?.requests, [{ op: "seat.register", name: "fe" }]);
   assert.deepEqual(r.plans[0]?.hello.session_hint, { host: "antigravity", session_id: C1 });
   assert.equal(r.plans[0]?.hello.line, "ops");
-  assert.match(
-    String((r.out["injectSteps"] as { userMessage: string }[])[0]?.userMessage),
-    /this conversation is seat fe on line ops/,
-  );
+  assert.deepEqual(r.out, inject(null));
 });
 
 // Fails if the first model call of a turn does not report the turn's start (with take for
@@ -158,7 +153,7 @@ test("failures and strangers: the explicit nothing, never a throw", async () => 
   assert.deepEqual((await run("Stop", {}, IN_CONVERSATION, fail)).out, { decision: "stop" });
   assert.deepEqual(
     (await run("SessionStart", {}, { ...IN_CONVERSATION, BATOLIN_SEAT: "fe" }, fail)).out,
-    inject(`${genericHint("batolin")}\n`),
+    inject(null),
   );
   const outside = await run("PreInvocation", { invocationNum: 0 }, {});
   assert.deepEqual(outside.out, inject(null));

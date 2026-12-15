@@ -68,6 +68,12 @@ export interface AdapterDeclaration {
    * `resident`; kept absent when the declaration leaves it out.
    */
   instances?: "resident" | "per_batch";
+  /**
+   * 4.14 `session_start_hint`: whether the hook can bring the hint into a session as it starts.
+   * Absent means true; false (Antigravity) has the local process send each new instance a
+   * claimed notice instead (4.6). Kept absent when the declaration leaves it out.
+   */
+  session_start_hint?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -261,6 +267,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   within("skip_permission_modes", "permission_modes");
   const accounts = oneOf(value["accounts"], "accounts", ["config_dir", "single"] as const);
   const instances = oneOf(value["instances"], "instances", ["resident", "per_batch"] as const);
+  const hint = value["session_start_hint"];
+  if (hint !== undefined && typeof hint !== "boolean") {
+    throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
+  }
   // One login (4.14): no variable chooses an account, so every instance's host_env is {}.
   if (accounts === "single" && lists.account_env.length > 0) {
     throw bad(`adapter.account_env must be empty when adapter.accounts is single`);
@@ -276,6 +286,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...(accounts === undefined ? {} : { accounts }),
     ...(instances === undefined ? {} : { instances }),
+    ...(hint === undefined ? {} : { session_start_hint: hint }),
   };
 }
 

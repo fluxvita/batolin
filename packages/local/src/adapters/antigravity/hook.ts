@@ -3,8 +3,10 @@
 // PreInvocation and Stop. The connection to the local process is passed in (the same exchange
 // the Claude Code hook uses).
 //
-// - SessionStart: the hint pointing at `batolin guide` (4.13 "会话怎么知道 batolin"); a
-//   conversation declared through BATOLIN_SEAT registers itself first and is told its seat.
+// - SessionStart: a conversation declared through BATOLIN_SEAT registers itself. Nothing is
+//   brought in: this host's SessionStart injections do not reach the conversation (research
+//   §8), so the hint comes as the claimed notice the local process sends each new instance
+//   (4.6, 4.14 `session_start_hint: false`), with the first turn's batch.
 // - PreInvocation: the host runs it before every model call; only the first of a turn
 //   (`invocationNum` 0) is a turn start (4.11): reported, and what is waiting taken and brought
 //   in. Later ones bring nothing.
@@ -30,9 +32,6 @@ export type AntigravityHookEvent = (typeof HOOK_EVENTS)[number];
 
 /** As the Claude Code hook: well under the plugin's 10 s timeout, from process start. */
 export const HOOK_BUDGET_MS = 1500;
-
-/** The names a hint may carry: fixed syntax only (4.13, as 4.6). */
-const NAME = /^[a-z0-9_-]{1,64}$/;
 
 /** The fields of the host's hook input the hook uses (Antigravity's hooks reference). */
 export interface AntigravityInput {
@@ -70,29 +69,6 @@ export function nothingFor(event: string): string {
   return event === "Stop" ? STOP_OUTPUT : renderInject(null);
 }
 
-/** The hint for a conversation the hook cannot name a seat for (4.13, the title being its name). */
-export function genericHint(command = "batolin"): string {
-  return (
-    "batolin: if this conversation's title has the form <line>:<seat>, it is that seat on that " +
-    `line (check with: ${command} status); otherwise it can register as one with: ` +
-    `${command} seat register <name>. For how to use batolin, run: ${command} guide`
-  );
-}
-
-/** The hint for a conversation that is a seat, as the hello identified it. */
-export function seatHint(caller: unknown, command = "batolin"): string {
-  const c = (typeof caller === "object" && caller !== null ? caller : {}) as Record<
-    string,
-    unknown
-  >;
-  const line = typeof c["line"] === "string" && NAME.test(c["line"]) ? c["line"] : null;
-  const name = typeof c["name"] === "string" && NAME.test(c["name"]) ? c["name"] : null;
-  if (c["kind"] === "seat" && line !== null && name !== null) {
-    return `batolin: this conversation is seat ${name} on line ${line}. For how to use batolin, run: ${command} guide`;
-  }
-  return genericHint(command);
-}
-
 export interface AntigravityHookDeps {
   event: string;
   stdin: InputStream;
@@ -102,7 +78,7 @@ export interface AntigravityHookDeps {
   startedAt: number;
   elapsedMs: () => number;
   exchange: Exchange;
-  /** The batolin command to name in hints. */
+  /** Unused by this host's hook (no hint at a session's start); kept for one shape of deps. */
   command?: string;
 }
 
@@ -113,17 +89,9 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
   try {
     const identity = hookIdentity(deps.env, SESSION_ENV);
     const left = (): number => HOOK_BUDGET_MS - deps.elapsedMs();
-    if (identity.kind === "none") {
-      return event === "SessionStart"
-        ? renderInject(`${genericHint(deps.command)}\n`)
-        : nothingFor(event);
-    }
+    if (identity.kind === "none") return nothingFor(event);
     const input = parseInput(await readHookInput(deps.stdin, left()));
-    if (input === null) {
-      return event === "SessionStart"
-        ? renderInject(`${genericHint(deps.command)}\n`)
-        : nothingFor(event);
-    }
+    if (input === null) return nothingFor(event);
     const sessionId =
       input.conversationId ??
       SESSION_ENV.map((n) => deps.env[n]).find((v) => v !== undefined && v !== "") ??
@@ -142,26 +110,14 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
     const seq = Math.floor(deps.startedAt);
 
     if (event === "SessionStart") {
-      // A conversation that is not a declared seat or an instance is told the generic hint
-      // without connecting, as the Claude Code hook does (a title may change later).
-      if (identity.kind === "session") return renderInject(`${genericHint(deps.command)}\n`);
-      try {
-        if (left() <= 0) throw new Error("no time left");
-        const requests =
-          identity.kind === "declared"
-            ? [{ op: "seat.register" as const, name: identity.seat }]
-            : [];
-        const replies = await deps.exchange({ hello, requests }, left());
-        const registered = requests.length > 0 && replies[0]?.ok === true;
-        const caller = replies.caller as { line?: unknown } | undefined;
-        const seat =
-          registered && identity.kind === "declared"
-            ? { kind: "seat", line: caller?.line, name: identity.seat }
-            : replies.caller;
-        return renderInject(`${seatHint(seat, deps.command)}\n`);
-      } catch {
-        return renderInject(`${genericHint(deps.command)}\n`);
+      // Only a declared seat registers (4.2); it is told its seat by the claimed notice (4.6).
+      if (identity.kind === "declared" && left() > 0) {
+        await deps.exchange(
+          { hello, requests: [{ op: "seat.register", name: identity.seat }] },
+          left(),
+        );
       }
+      return nothingFor(event);
     }
 
     if (event === "PreInvocation") {
@@ -198,8 +154,6 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
     }
     return STOP_OUTPUT;
   } catch {
-    return event === "SessionStart"
-      ? renderInject(`${genericHint(deps.command)}\n`)
-      : nothingFor(event);
+    return nothingFor(event);
   }
 }

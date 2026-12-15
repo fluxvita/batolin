@@ -67,5 +67,8 @@ export function declaration(): AdapterDeclaration {
     host_tags: [...HOST_TAGS],
     accounts: "single",
     instances: "per_batch",
+    // SessionStart's injectSteps do not reach the conversation (research §8): the local process
+    // sends each new instance a claimed notice instead (4.6).
+    session_start_hint: false,
   };
 }

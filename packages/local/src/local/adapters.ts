@@ -74,6 +74,11 @@ export interface AdaptersOptions {
   configInvalid?: () => boolean;
   /** Whether `host` has one login and is not enabled (4.13): its sessions are not claimed. */
   hostOff?: (host: string) => boolean;
+  /**
+   * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
+   * `session_start_hint: false`): an instance batolin starts is sent a claimed notice (4.6).
+   */
+  hintless?: (host: string) => boolean;
 
   /** The local process's environment, for declared seats' env_pass (4.11). */
   env?: Readonly<Record<string, string | undefined>>;
@@ -979,6 +984,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.instanceReplaced(record.line, record.seat, instance.instance);
       // 4.7: starting until its adapter reports a state.
       this.o.states?.starting(record.line, record.seat);
+      // 4.6, 4.14: a host whose hook cannot hint at a session's start: the new instance is told
+      // its seat by a claimed notice, once (not again when an adapter retries started).
+      if (fresh && this.o.hintless?.(host) === true) {
+        try {
+          this.onClaimed?.(record.line, record.seat);
+        } catch (error) {
+          this.o.log?.(
+            `claimed notice for ${record.seat} on ${record.line}: ${(error as Error).message}`,
+          );
+        }
+      }
     }
     this.launchEnv.delete(launch);
     this.rescan();
