@@ -305,6 +305,7 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+      hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
       ...(wildcards === null
         ? {}
         : { wildcardPrefix: (line: string, name: string) => wildcards.prefixOf(line, name) }),
@@ -1617,6 +1618,7 @@ export function localParts(
     config: () => stores.config.view().config,
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
+    hostOff: hostOffWith(() => stores.config.view().config, declarations),
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
@@ -1969,6 +1971,22 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
   void startHubAlong(paths.home, { log: (l) => log.write(l) });
   return local;
+}
+
+/**
+ * Whether `host` has one login (4.14 `accounts: single`: declared so, or batolin's own
+ * Antigravity before its adapter said hello) and is not enabled by the adopted local
+ * configuration (4.13; none adopted: not enabled). Its sessions stay sessions, never operators
+ * (4.2), but register, are claimed and are rebound as no seat.
+ */
+export function hostOffWith(
+  config: () => Config | null,
+  declarations: Pick<AdapterDeclarations, "get">,
+): (host: string) => boolean {
+  return (host) => {
+    const accounts = declarations.get(host)?.accounts ?? (host === "antigravity" ? "single" : null);
+    return accounts === "single" && config()?.adapters.get(host)?.enabled !== true;
+  };
 }
 
 /**

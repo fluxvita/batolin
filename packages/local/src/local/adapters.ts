@@ -72,6 +72,8 @@ export interface AdaptersOptions {
   policy: NamePolicy;
   /** Whether the local configuration is invalid: claims are refused then (4.15). */
   configInvalid?: () => boolean;
+  /** Whether `host` has one login and is not enabled (4.13): its sessions are not claimed. */
+  hostOff?: (host: string) => boolean;
 
   /** The local process's environment, for declared seats' env_pass (4.11). */
   env?: Readonly<Record<string, string | undefined>>;
@@ -698,6 +700,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const sessionId = text(p["session_id"], "session_id");
     const pid = hostPid(p["pid"], "pid", this.perBatch(host));
     const hostEnv = parseHostEnv(p["host_env"]);
+    // A host with one login turned off (4.13): none of its conversations becomes a seat.
+    if (this.o.hostOff?.(host) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${host} is not enabled: its sessions are not claimed`,
+      );
+    }
     const caps = this.pushCaps(p["capabilities"]);
     const identities = this.o.store.identities;
     /**

@@ -2838,8 +2838,34 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     await until(() => fe()?.instance?.ended !== null, 10_000);
     assert.notEqual(fe(), null, "the seat keeps its name");
     assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "claude-code");
-    // The claim was let go: a session by the same name is claimed, not answered taken.
-    assert.notEqual(ok(await claim(ag, "fe", "c2", null))["instance"], undefined);
+    // Off: no conversation of it becomes a seat (4.13), by a claim, by registering itself, or
+    // by an operator's rebind; and one of them is a session still, never an operator (4.2).
+    assert.equal(code(await claim(ag, "fe", "c2", null)), "not_allowed");
+    ok(
+      await ag.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [{ session_id: "c2", pid: null, name: "default:fe", status: null, state: null }],
+      }),
+    );
+    const inConversation = await s.sb.raw();
+    t.after(() => inConversation.close());
+    const hello = await inConversation.hello({
+      session_hint: { host: "antigravity", session_id: "c3" },
+    });
+    assert.equal((hello["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+    assert.equal(
+      code(await inConversation.request("seat.register", { name: "qa" })),
+      "not_allowed",
+    );
+    assert.equal(s.store.identities.seat("default", "qa"), null);
+    const op = await s.open();
+    assert.equal(
+      code(await op.request("seat.rebind", { seat: "fe", session_id: "c2" })),
+      "not_allowed",
+    );
+    // On again: claimed as before.
+    write(enabled(true));
+    await until(async () => (await claim(ag, "fe", "c2", null))["ok"] === true, 10_000);
     assert.equal(fe()?.instance?.sessionId, "c2");
   });
 
