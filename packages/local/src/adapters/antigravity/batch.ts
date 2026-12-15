@@ -29,6 +29,8 @@ export interface BatchOptions {
   /** Past this the process is ended: SIGTERM, then SIGKILL after killGraceMs. */
   timeoutMs: number;
   killGraceMs?: number;
+  /** Ends the batch when aborted (a stop): SIGTERM, then SIGKILL after killGraceMs. */
+  signal?: AbortSignal;
 }
 
 export interface BatchResult {
@@ -86,18 +88,27 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     }
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    const end = () => {
+      child.kill("SIGTERM");
+      if (killTimer === null) {
+        killTimer = setTimeout(() => child.kill("SIGKILL"), o.killGraceMs ?? 5_000);
+        killTimer.unref();
+      }
+    };
     const timer = setTimeout(() => {
       result.timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), o.killGraceMs ?? 5_000);
-      killTimer.unref();
+      end();
     }, o.timeoutMs);
     timer.unref();
+    const onAbort = () => end();
+    if (o.signal?.aborted) end();
+    else o.signal?.addEventListener("abort", onAbort, { once: true });
     const finish = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killTimer !== null) clearTimeout(killTimer);
+      o.signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
     child.on("error", (error) => {

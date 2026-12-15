@@ -68,7 +68,7 @@ test("SessionStart: a declared seat registers, and nothing is brought in", async
 });
 
 // Fails if the first model call of a turn does not report the turn's start (with take for
-// passive and turn) and take what waits, or brings it in as anything but the batches' own text
+// passive) and take what waits, or brings it in as anything but the batches' own text
 // in user messages; or if a later call of the same turn does anything.
 test("PreInvocation: the turn's first call takes and brings in; later ones nothing", async () => {
   const batch = "batolin 01J from orch\nreply: batolin reply 01J\n\nplease review\n";
@@ -87,7 +87,7 @@ test("PreInvocation: the turn's first call takes and brings in; later ones nothi
       op: "seat.report",
       seq: 1_765_000_000_000,
       observed: { turn: "start" },
-      capabilities: { take: ["passive", "turn"] },
+      capabilities: { take: ["passive"] },
     },
     { op: "inbox.take", at: "turn_start", max_bytes: 9_500 },
   ]);

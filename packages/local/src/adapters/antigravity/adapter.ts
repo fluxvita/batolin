@@ -15,13 +15,22 @@
 // its content), stays in this process: the report stays bounded however many conversations the
 // host keeps, and `agy -p` makes one per batch.
 //
-// Not here yet: delivery (the hook and its plugin directory), states, and starting a
-// conversation, which is answered adapter.failed.
+// Starting a seat and turn delivery (4.11 "Antigravity · 送达, 启动") run on Antigravity's CLI,
+// one `agy -p` per batch (batch.ts): a launch's first batch gets the seat's start.prompt on
+// stdin and reports started as soon as the conversation is named; a `deliver` (turn, CLI
+// conversations only) gets its batch's text, as the local process framed it, on stdin of the next
+// batch, once the conversation is idle. Writing it counts as handed; a batch that is not started,
+// or ends before the host read its input, is acked failed. Nothing from outside goes into argv.
+// Passive messages are the hook's, at a turn's start. The app's conversations cannot be woken:
+// passive only.
 
+import { homedir } from "node:os";
+import { BASE_VARIABLES } from "../../env.ts";
 import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
-import type { InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
 import { declaration } from "./declaration.ts";
 import {
   CLI_DIR,
@@ -49,11 +58,31 @@ export interface AntigravityOptions {
   backoffMinMs?: number;
   backoffMaxMs?: number;
   now?: () => number;
+  /** The adapter's own environment: a claimed conversation's batches get its base variables. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Runs one batch (batch.ts runBatch); replaced in tests. */
+  runBatch?: (o: BatchOptions) => Promise<BatchResult>;
+  /** The longest one batch may run before it is ended. */
+  batchTimeoutMs?: number;
 }
 
-/** Why a launch fails until starting a conversation is supported (4.8: adapter.failed). */
-export const LAUNCH_UNSUPPORTED =
-  "this version of batolin does not start Antigravity conversations yet";
+/** A launch's first stdin line when the seat declares no start.prompt: a turn needs one. */
+export const DEFAULT_START_PROMPT = "You are a batolin seat. Run batolin guide.";
+
+/** How a batch of an instance is run: what its launch said, or a claimed one's defaults. */
+interface RunInfo {
+  exe: string;
+  extraArgs: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+/** The host's run statuses (the index's `status`) that mean a turn of it is running now. */
+const BUSY = new Set([
+  "CASCADE_RUN_STATUS_RUNNING",
+  "CASCADE_RUN_STATUS_BUSY",
+  "CASCADE_RUN_STATUS_CANCELING",
+]);
 
 export class AntigravityAdapter {
   private readonly o: Required<Omit<AntigravityOptions, "builtin">> & { builtin: boolean };
@@ -75,10 +104,21 @@ export class AntigravityAdapter {
   private readonly refusals = new Map<string, string>();
   /** The state last reported for each instance, and when: reported again on change or due. */
   private readonly reported = new Map<string, { state: string; at: number }>();
+  /** Every live conversation of the last full listing, by id (which program, its status). */
+  private rows = new Map<string, Conversation>();
+  /** The batch running for a conversation, by its id: one at a time. */
+  private readonly batches = new Map<string, AbortController>();
+  /** Turn batches waiting for their conversation to be idle, by its id, in order. */
+  private readonly pending = new Map<string, DeliverEvent[]>();
+  /** How batolin's own instances run their batches (from their launch), by conversation id. */
+  private readonly launched = new Map<string, RunInfo>();
 
   constructor(options: AntigravityOptions) {
     this.o = {
       list: listConversations,
+      runBatch,
+      env: process.env,
+      batchTimeoutMs: 2 * 60 * 60 * 1000,
       builtin: false,
       scanIntervalMs: 5_000,
       fullReportMs: 60_000,
@@ -190,15 +230,11 @@ export class AntigravityAdapter {
         this.own(event);
         return Promise.resolve();
       case "launch":
-        return this.refuseLaunch(event);
+        return this.launch(event);
       case "stop":
-        // Nothing of batolin's runs between batches, and this version starts none (4.8).
-        this.o.log(`stop ${event.seat} on ${event.line}: no batch of it is running`);
-        return Promise.resolve();
+        return this.stopInstance(event);
       case "deliver":
-        // Nothing is declared pushable yet (declaration.ts), so none should come.
-        this.o.log(`deliver to ${event.seat} on ${event.line}: not supported yet`);
-        return Promise.resolve();
+        return this.deliver(event);
       case "end":
         this.link?.close();
         return Promise.resolve();
@@ -216,15 +252,179 @@ export class AntigravityAdapter {
     });
   }
 
-  private async refuseLaunch(event: LaunchEvent): Promise<void> {
+  /** A request whose failure is logged and does not stop what the caller is doing. */
+  private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
     try {
-      await this.link?.request("adapter.failed", {
-        launch: event.launch,
-        reason: LAUNCH_UNSUPPORTED,
-      });
+      return await this.link?.request(op, params);
     } catch (error) {
-      this.o.log(`adapter.failed: ${(error as Error).message}`);
+      this.o.log(`${op}: ${(error as Error).message}`);
+      return undefined;
     }
+  }
+
+  /** The base variables of the adapter's own environment (4.11), for a claimed conversation. */
+  private baseEnv(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(this.o.env)) {
+      if (v === undefined) continue;
+      if (BASE_VARIABLES.includes(k) || k.startsWith("LC_")) out[k] = v;
+    }
+    return out;
+  }
+
+  /**
+   * A launch (4.8, 4.11 "启动"): the first batch, start.prompt on stdin, the conversation given
+   * when resuming. Reported started as soon as the host names the conversation (`init`), not
+   * when the batch ends; failed when it never does.
+   */
+  private async launch(event: LaunchEvent): Promise<void> {
+    const exe = event.start.argv[0];
+    if (exe === undefined || exe === "") {
+      await this.tryRequest("adapter.failed", { launch: event.launch, reason: "start.argv is empty" });
+      return;
+    }
+    const info: RunInfo = {
+      exe,
+      extraArgs: event.start.argv.slice(1),
+      cwd: event.start.cwd,
+      env: { ...event.start.env },
+    };
+    const controller = new AbortController();
+    let named: string | null = null;
+    let reported: Promise<unknown> = Promise.resolve();
+    const result = await this.o.runBatch({
+      ...info,
+      conversation: event.resume,
+      prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+      timeoutMs: this.o.batchTimeoutMs,
+      signal: controller.signal,
+      onInit: (id) => {
+        named = id;
+        this.batches.set(id, controller);
+        this.launched.set(id, info);
+        reported = this.reportStarted(event, id);
+      },
+    });
+    await reported;
+    if (named === null) {
+      const why =
+        result.error ?? `agy ended (${result.signal ?? `exit ${result.exit}`}) before naming a conversation`;
+      await this.tryRequest("adapter.failed", { launch: event.launch, reason: why });
+      return;
+    }
+    this.batchDone(named, result);
+  }
+
+  private async reportStarted(event: LaunchEvent, id: string): Promise<void> {
+    const r = (await this.tryRequest("adapter.started", {
+      launch: event.launch,
+      session_id: id,
+      pid: null,
+      capabilities: { push: ["turn"], confirms: false },
+      host_id: id,
+    })) as { instance?: string } | undefined;
+    if (typeof r?.instance === "string") {
+      this.owned.set(id, { line: event.line, seat: event.seat, instance: r.instance, session_id: id });
+    }
+  }
+
+  /** A batch ended: its conversation is free for the next one. */
+  private batchDone(id: string, result: BatchResult): void {
+    this.batches.delete(id);
+    if (result.status !== "SUCCESS" && !result.timedOut) {
+      this.o.log(`batch of ${id}: ${result.error ?? result.signal ?? `exit ${result.exit}`}`);
+    }
+    this.pump(id);
+  }
+
+  /**
+   * A turn batch for an instance (4.11 "送达"): queued for its conversation, sent in a batch of
+   * its own once the conversation is idle. Only CLI conversations can be woken; anything else is
+   * acked failed at once (the app's take passive only, and nothing else is declared).
+   */
+  private async deliver(event: DeliverEvent): Promise<void> {
+    const row = this.rows.get(event.session_id);
+    const cli = this.launched.has(event.session_id) || row?.appDataDir === CLI_DIR;
+    if (event.mode !== "turn" || !cli) {
+      await this.ack(event, event.mode !== "turn" ? "mode_not_supported" : "not_a_cli_conversation");
+      return;
+    }
+    const queue = this.pending.get(event.session_id) ?? [];
+    queue.push(event);
+    this.pending.set(event.session_id, queue);
+    this.pump(event.session_id);
+  }
+
+  private async ack(event: DeliverEvent, reason: string): Promise<void> {
+    this.o.log(`deliver ${event.line}:${event.seat} ${event.instance}: failed (${reason})`);
+    await this.tryRequest("inbox.ack", {
+      line: event.line,
+      seat: event.seat,
+      instance: event.instance,
+      ids: event.ids,
+      stage: "failed",
+      reason,
+    });
+  }
+
+  /**
+   * Sends a conversation's next waiting batch when it is idle: no batch of ours running, and the
+   * host not running a turn of it (a person in a terminal, say). Tried again when a batch ends
+   * and at every scan.
+   */
+  private pump(id: string): void {
+    if (this.batches.has(id)) return;
+    const status = this.rows.get(id)?.status ?? "";
+    if (BUSY.has(status)) return;
+    const queue = this.pending.get(id);
+    const event = queue?.shift();
+    if (event === undefined) return;
+    if (queue?.length === 0) this.pending.delete(id);
+    const controller = new AbortController();
+    this.batches.set(id, controller);
+    void this.sendBatch(id, event, controller);
+  }
+
+  private async sendBatch(id: string, event: DeliverEvent, controller: AbortController) {
+    const info = this.launched.get(id) ?? {
+      exe: "agy",
+      extraArgs: [],
+      cwd: homedir(),
+      env: this.baseEnv(),
+    };
+    let read = false;
+    const result = await this.o.runBatch({
+      ...info,
+      conversation: id,
+      prompt: event.text,
+      timeoutMs: this.o.batchTimeoutMs,
+      signal: controller.signal,
+      onInit: () => {
+        read = true;
+      },
+    });
+    // Not started, or ended before the host took its input: not handed (4.14).
+    if (!read) {
+      await this.ack(event, result.error !== null ? "not_started" : "ended_before_reading");
+    }
+    this.batchDone(id, result);
+  }
+
+  /**
+   * stop (4.8): the batch running for the instance is ended, what waits for it dropped (the
+   * local process makes it unconfirmed), and the instance reported exited: nothing of it runs
+   * between batches.
+   */
+  private async stopInstance(ref: InstanceRef): Promise<void> {
+    this.batches.get(ref.session_id)?.abort();
+    this.pending.delete(ref.session_id);
+    this.owned.delete(ref.session_id);
+    this.launched.delete(ref.session_id);
+    await this.tryRequest("adapter.exited", {
+      line: ref.line,
+      seat: ref.seat,
+      instance: ref.instance,
+    });
   }
 
   /**
@@ -279,7 +479,13 @@ export class AntigravityAdapter {
         const c = byId.get(i.session_id);
         if (c !== undefined) await this.reportState(link, i, c, seq);
       }
-      for (const c of candidates) await this.claim(link, c.line, c.seat, c.session_id);
+      // Which program each conversation is, and whether a turn of it runs: for the batches
+      // waiting to go (only from a full listing).
+      this.rows = new Map(conversations.filter((c) => !c.killed).map((c) => [c.id, c]));
+      for (const id of [...this.pending.keys()]) this.pump(id);
+      for (const c of candidates) {
+        await this.claim(link, c.line, c.seat, c.session_id, this.rows.get(c.session_id));
+      }
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
     }
@@ -324,7 +530,13 @@ export class AntigravityAdapter {
   }
 
   /** adapter.claim (4.2); a refusal is tried again at the next scan, and logged once. */
-  private async claim(link: AdapterLink, line: string, seat: string, sessionId: string) {
+  private async claim(
+    link: AdapterLink,
+    line: string,
+    seat: string,
+    sessionId: string,
+    row: Conversation | undefined,
+  ) {
     try {
       const result = (await link.request("adapter.claim", {
         line,
@@ -332,7 +544,8 @@ export class AntigravityAdapter {
         session_id: sessionId,
         pid: null,
         host_env: {},
-        capabilities: { push: [], confirms: false },
+        // A CLI conversation can be woken for a turn (4.11); the app's cannot: passive only.
+        capabilities: { push: row?.appDataDir === CLI_DIR ? ["turn"] : [], confirms: false },
       })) as { instance: string };
       this.refusals.delete(sessionId);
       this.owned.set(sessionId, { line, seat, instance: result.instance, session_id: sessionId });

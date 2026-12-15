@@ -3,7 +3,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AntigravityAdapter, observedOf } from "../src/adapters/antigravity/adapter.ts";
+import {
+  AntigravityAdapter,
+  type AntigravityOptions,
+  observedOf,
+} from "../src/adapters/antigravity/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/antigravity/batch.ts";
 import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
 import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
 import { type AdapterLink, RequestError } from "../src/adapters/claude-code/link.ts";
@@ -31,6 +36,7 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
 async function rig(
   answer: (op: string, params: Record<string, unknown>) => unknown,
   now: () => number = Date.now,
+  over: Partial<AntigravityOptions> = {},
 ) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let closed: () => void = () => {};
@@ -58,6 +64,7 @@ async function rig(
     scanIntervalMs: 3_600_000,
     now,
     log: (l) => logs.push(l),
+    ...over,
   });
   const running = adapter.run();
   // The first scan runs as soon as it attached; wait for it, then start from a clean record.
@@ -128,7 +135,8 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
       session_id: id,
       pid: null,
       host_env: {},
-      capabilities: { push: [], confirms: false },
+      // C1 is the CLI's (it can be woken for a turn); C2 the app's (passive only, 4.11).
+      capabilities: { push: i === 0 ? ["turn"] : [], confirms: false },
     })),
   );
   await r.done();
@@ -303,5 +311,43 @@ test("seat.report: on change, and when a full report is due", async () => {
   now += 61_000;
   await r.adapter.scanOnce();
   assert.equal(reports().length, 3, "again once due");
+  await r.done();
+});
+
+// Fails if a stop leaves the instance's running batch going, or does not report the instance
+// exited (4.8): nothing of a per_batch instance runs between batches, so a stopped one is gone.
+test("stop: the running batch ended, the instance reported exited", async () => {
+  let aborted = false;
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      o.onInit?.(C1, null);
+      o.signal?.addEventListener("abort", () => {
+        aborted = true;
+        resolve({
+          conversationId: C1,
+          status: null,
+          exit: null,
+          signal: "SIGTERM",
+          timedOut: false,
+          error: null,
+        });
+      });
+    });
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "x" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await r.adapter.onEvent({ event: "stop", ...ref });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(aborted, true, "the batch was ended");
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "adapter.exited").map((s) => s.params),
+    [{ line: "default", seat: "fe", instance: "1.1" }],
+  );
+  assert.deepEqual(r.adapter.instances(), []);
   await r.done();
 });
