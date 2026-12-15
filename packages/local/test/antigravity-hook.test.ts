@@ -98,6 +98,12 @@ test("PreInvocation: the turn's first call takes and brings in; later ones nothi
   ]);
   assert.deepEqual(r.out, inject(batch));
   assert.ok(!r.raw.includes("systemMessage"));
+  // No invocationNum (another version, a broken input): not known to start a turn, nothing taken.
+  for (const input of [{ conversationId: C1 }, { conversationId: C1, invocationNum: "0" }]) {
+    const unknown = await run("PreInvocation", input, IN_CONVERSATION);
+    assert.deepEqual(unknown.out, inject(null), JSON.stringify(input));
+    assert.equal(unknown.plans.length, 0, JSON.stringify(input));
+  }
   const later = await run(
     "PreInvocation",
     { conversationId: C1, invocationNum: 1 },

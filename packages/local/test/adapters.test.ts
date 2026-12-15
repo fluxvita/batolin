@@ -2834,8 +2834,17 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     write("{ not json");
     await new Promise((resolve) => setTimeout(resolve, 2_500));
     assert.equal(fe()?.instance?.ended, null, "an invalid config.json ends nothing");
+    // A message waiting for fe: it stays queued through the instance's end (4.13).
+    const sender = await s.open();
+    ok(await sender.request("seat.register", { name: "orch" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.fe", body: "waiting" }));
+    const queued = s.store.messaging.counts("default", "fe").undelivered;
+    assert.ok(queued >= 1);
     write(enabled(false));
     await until(() => fe()?.instance?.ended !== null, 10_000);
+    assert.equal(s.store.messaging.counts("default", "fe").undelivered, queued, "the queue stays");
     assert.notEqual(fe(), null, "the seat keeps its name");
     assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "claude-code");
     // Off: no conversation of it becomes a seat (4.13), by a claim, by registering itself, or
