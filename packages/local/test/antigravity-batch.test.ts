@@ -1,0 +1,129 @@
+// One batch on Antigravity's CLI (adapters/antigravity/batch.ts), against a fake `agy`: a Node
+// script that records its argv and stdin and answers in stream-json. Real Antigravity is never run.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { batchArgs, runBatch } from "../src/adapters/antigravity/batch.ts";
+
+const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+
+/** A fake agy: records argv and stdin into `record`, then `init`, then (after `delayMs`) `result`. */
+function fake(t: TestContext, o: { delayMs?: number; conversation?: string } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyfake-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const record = join(dir, "record.json");
+  const script = join(dir, "agy.mjs");
+  writeFileSync(
+    script,
+    `
+import { writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+let input = "";
+process.stdin.on("data", (d) => { input += d; });
+process.stdin.on("end", () => {
+  writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args, input, env: process.env.MARK ?? null }));
+  const given = args.find((a) => a.startsWith("--conversation="));
+  const id = given ? given.slice("--conversation=".length) : ${JSON.stringify(o.conversation ?? C1)};
+  process.stdout.write(JSON.stringify({ event: "init", conversation_id: id, init: { cwd: process.cwd() } }) + "\\n");
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ event: "result", conversation_id: id, status: "SUCCESS" }) + "\\n");
+    process.exit(0);
+  }, ${o.delayMs ?? 0});
+});
+`,
+  );
+  const read = () =>
+    JSON.parse(readFileSync(record, "utf8")) as {
+      args: string[];
+      input: string;
+      env: string | null;
+    };
+  return { dir, script, read };
+}
+
+// Fails if the argv carries anything but options and the conversation as one word, or a new
+// conversation's argv names one.
+test("batchArgs: options only; --conversation=<id> as one word", () => {
+  assert.deepEqual(batchArgs(null), [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+  ]);
+  assert.deepEqual(batchArgs(C1).at(-1), `--conversation=${C1}`);
+  assert.ok(!batchArgs(C1).includes(C1), "never the id as a word of its own");
+});
+
+// Fails if the prompt goes anywhere but stdin (a prompt shaped like an option must not reach
+// argv), the environment is not the one given, or the conversation is not named from init
+// before the batch ends.
+test("runBatch: the prompt on stdin only; the conversation named at init", async (t) => {
+  const f = fake(t, { delayMs: 200 });
+  const prompt = "--settings=/x please do the thing";
+  let named: { id: string; at: number } | null = null;
+  const started = Date.now();
+  const r = await runBatch({
+    exe: process.execPath,
+    extraArgs: [f.script],
+    cwd: f.dir,
+    env: { PATH: process.env["PATH"] ?? "", MARK: "given" },
+    conversation: null,
+    prompt,
+    timeoutMs: 10_000,
+    onInit: (id) => {
+      named = { id, at: Date.now() - started };
+    },
+  });
+  const seen = f.read();
+  assert.ok(!seen.args.some((a) => a.includes("settings")), JSON.stringify(seen.args));
+  assert.deepEqual(JSON.parse(seen.input.trim()), { event: "user", message: { content: prompt } });
+  assert.equal(seen.env, "given");
+  assert.deepEqual(r, {
+    conversationId: C1,
+    status: "SUCCESS",
+    exit: 0,
+    signal: null,
+    timedOut: false,
+    error: null,
+  });
+  assert.equal((named as { id: string } | null)?.id, C1);
+});
+
+// Fails if a batch that goes on with a conversation does not name it, or one that outlives its
+// time is not ended.
+test("runBatch: --conversation=<id>; ended past its time", async (t) => {
+  const f = fake(t, { delayMs: 5_000 });
+  const r = await runBatch({
+    exe: process.execPath,
+    extraArgs: [f.script],
+    cwd: f.dir,
+    env: { PATH: process.env["PATH"] ?? "" },
+    conversation: C1,
+    prompt: "batolin: messages are waiting for this seat.",
+    timeoutMs: 300,
+    killGraceMs: 200,
+  });
+  assert.ok(f.read().args.includes(`--conversation=${C1}`));
+  assert.equal(r.timedOut, true);
+  assert.equal(r.status, null);
+  assert.equal(r.conversationId, C1, "init came before the time ran out");
+});
+
+// Fails if an executable that cannot be started makes runBatch throw instead of saying why.
+test("runBatch: a missing executable is an error, not a throw", async (t) => {
+  const f = fake(t);
+  const r = await runBatch({
+    exe: join(f.dir, "no-such-agy"),
+    cwd: f.dir,
+    env: {},
+    conversation: null,
+    prompt: "x",
+    timeoutMs: 5_000,
+  });
+  assert.notEqual(r.error, null);
+  assert.equal(r.conversationId, null);
+});
