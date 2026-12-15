@@ -96,6 +96,8 @@ type Launcher = AdapterListener & {
   detached(kind: string): InstanceRef[];
   /** A session is a seat's instance again: a launch detached from it is let go. */
   release(sessionId: string): void;
+  /** A per_batch instance of ours: its latest launch, rebuilt without a credential (4.14). */
+  perBatchLaunch?(line: string, seat: string, instance: string): LaunchEvent | null;
 };
 
 interface Attached {
@@ -430,10 +432,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const i = this.instanceOf(r.line, r.seat, r.instance);
       return i === null ? [] : [this.ref(r.line, r.seat, i)];
     });
+    // A per_batch host's instance batolin started: its latest launch with it, so a restarted
+    // adapter goes on starting its batches as launched (4.14 `instances`).
+    const perBatchHost = this.perBatch(host);
     return [
-      ...this.o.store.identities
-        .liveInstancesOf(host)
-        .map(({ line, seat, instance }) => this.ref(line, seat, instance)),
+      ...this.o.store.identities.liveInstancesOf(host).map(({ line, seat, instance }) => {
+        const ref = this.ref(line, seat, instance);
+        const launch = perBatchHost
+          ? (this.launcher?.perBatchLaunch?.(line, seat, instance.instance) ?? null)
+          : null;
+        return launch === null ? ref : { ...ref, launch };
+      }),
       ...detached,
     ];
   }

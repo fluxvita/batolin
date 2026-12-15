@@ -380,3 +380,54 @@ test("claim: a CLI conversation without its workspace is passive only", async ()
   );
   await r.done();
 });
+
+// Fails if a restarted adapter, given an instance's launch in the instances event (4.14), runs its
+// batches any other way than as launched: its executable, options, directory and environment.
+test("instances with a launch: batches run as launched", async () => {
+  const seen: BatchOptions[] = [];
+  const runBatch = async (o: BatchOptions): Promise<BatchResult> => {
+    seen.push(o);
+    o.onInit?.(C1, null);
+    return {
+      conversationId: C1,
+      status: "SUCCESS",
+      exit: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+    };
+  };
+  const r = await rig(() => null, Date.now, { runBatch });
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          launch: "L1",
+          line: "default",
+          seat: "fe",
+          start: {
+            argv: ["/opt/agy", "--x"],
+            cwd: "/srv/launched",
+            env: { PLAIN: "p", BATOLIN: "1" },
+            prompt: "p",
+            permission_mode: null,
+          },
+          resume: null,
+          first_launch: "L1",
+        },
+      },
+    ],
+  });
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hello" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const b = seen[0] as BatchOptions;
+  assert.deepEqual(
+    [b.exe, b.extraArgs, b.cwd, b.conversation],
+    ["/opt/agy", ["--x"], "/srv/launched", C1],
+  );
+  assert.deepEqual(b.env, { PLAIN: "p", BATOLIN: "1" });
+  await r.done();
+});

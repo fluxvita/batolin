@@ -224,7 +224,22 @@ export class AntigravityAdapter {
     switch (event.event) {
       case "instances":
         this.owned.clear();
-        for (const ref of event.instances) this.own(ref);
+        for (const ref of event.instances) {
+          this.own(ref);
+          // An instance batolin started: its batches go on as it was launched (4.14), also
+          // after this adapter restarted. Its credential is not given again: the hook is known
+          // by its conversation's marker (4.2).
+          const start = ref.launch?.start;
+          const exe = start?.argv[0];
+          if (start !== undefined && exe !== undefined && exe !== "") {
+            this.launched.set(ref.session_id, {
+              exe,
+              extraArgs: start.argv.slice(1),
+              cwd: start.cwd,
+              env: { ...start.env },
+            });
+          }
+        }
         return Promise.resolve();
       case "assigned":
         this.own(event);

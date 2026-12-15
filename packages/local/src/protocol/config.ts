@@ -697,7 +697,8 @@ export interface Integration {
   line: string;
   seat: string;
   socket: string;
-  credential: string;
+  /** Absent for a per_batch instance's later batches: a credential is not issued again (4.14). */
+  credential?: string;
 }
 
 /**
@@ -731,7 +732,7 @@ export function instanceEnv(
   out["BATOLIN_LINE"] = integration.line;
   out["BATOLIN_SEAT"] = integration.seat;
   out["BATOLIN_SOCKET"] = integration.socket;
-  out["BATOLIN_CREDENTIAL"] = integration.credential;
+  if (integration.credential !== undefined) out["BATOLIN_CREDENTIAL"] = integration.credential;
   return out;
 }
 

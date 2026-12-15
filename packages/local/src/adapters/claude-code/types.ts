@@ -80,6 +80,11 @@ export interface InstanceRef {
   pid: number;
   /** Absent from a local process that predates `host_env`. */
   host_env?: HostEnv;
+  /**
+   * In the `instances` event, for a per_batch host's instance batolin started: its latest
+   * launch, without a credential (4.14), so its batches go on as launched.
+   */
+  launch?: LaunchEvent;
 }
 
 /** The `start` object of a `launch` event. `env` is complete and used as given. */

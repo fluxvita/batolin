@@ -2953,6 +2953,89 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     }
   });
 
+  // Fails if what a per_batch instance was launched with is not kept for its later batches, or is
+  // kept with a secret in it: a value env_pass took from the environment, or the credential, in
+  // the store (4.14); or if a restarted adapter is given the configuration as changed since
+  // instead of what the instance was launched with.
+  it("a restarted adapter gets the launch: as launched, nothing secret stored", async (t) => {
+    const before = process.env["EXAMPLE_TOKEN"];
+    process.env["EXAMPLE_TOKEN"] = "secret-value-1";
+    t.after(() => {
+      if (before === undefined) delete process.env["EXAMPLE_TOKEN"];
+      else process.env["EXAMPLE_TOKEN"] = before;
+    });
+    const seatOf = (cwd: string) => ({
+      line: "default",
+      name: "fe",
+      kind: "antigravity",
+      run: "always",
+      start: { argv: ["agy", "--x"], cwd, env: { PLAIN: "p" }, env_pass: ["EXAMPLE_TOKEN"] },
+    });
+    const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
+    const s = await serve(t, config("/srv/launched"));
+    const first = await s.adapter(PER_BATCH);
+    await first.event("instances");
+    const launch = await first.event("launch");
+    const env = (launch["start"] as { env: Record<string, string> }).env;
+    assert.equal(env["EXAMPLE_TOKEN"], "secret-value-1", "the launch itself has it");
+    const credential = env["BATOLIN_CREDENTIAL"] as string;
+    ok(
+      await first.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    // Nothing secret in the store.
+    const stored = JSON.stringify(raw(s.store).prepare("SELECT * FROM launcher_launches").all());
+    assert.ok(stored.includes("EXAMPLE_TOKEN"), "env_pass by name");
+    assert.ok(!stored.includes("secret-value-1"), "never its value");
+    assert.ok(!stored.includes(credential), "never the credential");
+    // The configuration changes; the adapter restarts.
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config("/srv/changed")), {
+      mode: 0o600,
+    });
+    process.env["EXAMPLE_TOKEN"] = "secret-value-2";
+    first.conn.close();
+    await until(() => s.local.adapters?.online("antigravity") === false);
+    const again = await s.adapter(PER_BATCH);
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    const fe = instances.find((i) => i["seat"] === "fe");
+    const relaunch = fe?.["launch"] as {
+      start: { argv: string[]; cwd: string; env: Record<string, string> };
+    };
+    assert.deepEqual(relaunch.start.argv, ["agy", "--x"]);
+    assert.equal(relaunch.start.cwd, "/srv/launched", "as launched, not as changed");
+    assert.equal(relaunch.start.env["PLAIN"], "p");
+    assert.equal(relaunch.start.env["EXAMPLE_TOKEN"], "secret-value-2", "env_pass taken now");
+    assert.equal(relaunch.start.env["BATOLIN_CREDENTIAL"], undefined, "no credential again");
+    assert.equal(relaunch.start.env["BATOLIN_SEAT"], "fe");
+  });
+
+  // Fails if a resident host's instances carry a launch in the instances event (only per_batch
+  // instances run batches from it).
+  it("a resident host's instances carry no launch", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const again = await s.adapter();
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    assert.equal(instances.length, 1);
+    assert.equal(Object.hasOwn(instances[0] ?? {}, "launch"), false);
+  });
+
   // Fails if a per_batch host's launch cannot report its conversation before a process is known
   // (pid null), or a reported pid is recorded against the instance.
   it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
