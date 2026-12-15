@@ -407,7 +407,7 @@ export function pluginCheck(
       level: "warning",
       code: "plugin_linked",
       host,
-      message: `${own} (or plugins/) is a symbolic link: batolin does not write through it`,
+      message: `${dir}, its parent ~/.gemini, plugins/ or ${own} is a symbolic link (often into a repository that is committed): batolin does not put its plugin there`,
     };
   }
   if (!enabled) {

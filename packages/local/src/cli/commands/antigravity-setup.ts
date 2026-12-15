@@ -22,14 +22,20 @@ import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { SetupRecorder } from "../setup-run.ts";
 import { confirm, entryNote, hookOwner } from "./hook-setup.ts";
 
-/** Antigravity's shared configuration directory for this command: by its real path when there. */
+/**
+ * Antigravity's shared configuration directory for this command: under the home directory's
+ * real path, `.gemini/config` as it is: a link there is not followed (the plugin module refuses
+ * to write through one, 4.13).
+ */
 export function geminiConfigDir(ctx: CommandContext): string {
-  const dir = join(ctx.env["HOME"] || homedir(), ".gemini", "config");
+  const home = ctx.env["HOME"] || homedir();
+  let real = home;
   try {
-    return realpathSync(dir);
+    real = realpathSync(home);
   } catch {
-    return dir;
+    // Not there: as given.
   }
+  return join(real, ".gemini", "config");
 }
 
 /** What the plugin step did, as account add and account rm report it. */

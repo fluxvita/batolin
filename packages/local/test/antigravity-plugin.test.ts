@@ -229,3 +229,33 @@ test("pluginState: absent, current, older, occupied, linked", (t) => {
   symlinkSync(dir, join(linked, "plugins"));
   assert.equal(pluginState(linked, "0.2.1", ID), "linked");
 });
+
+// Fails if the plugin is written when ~/.gemini or ~/.gemini/config is a symbolic link (into a
+// dotfiles repository, say): hooks.json carries this machine's data directory and would be
+// committed there (4.13). Nothing may be written where the link points, removing must leave it,
+// and the state is linked.
+test("~/.gemini or its config a symbolic link: skipped, nothing written there", (t) => {
+  for (const at of [".gemini", "config"] as const) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-gem-")));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "bl-dot-")));
+    t.after(() => {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    });
+    if (at === ".gemini") {
+      mkdirSync(join(repo, "config"));
+      symlinkSync(repo, join(root, ".gemini"));
+    } else {
+      mkdirSync(join(root, ".gemini"));
+      symlinkSync(repo, join(root, ".gemini", "config"));
+    }
+    const dir = join(root, ".gemini", "config");
+    const plan = install(dir);
+    assert.equal(plan.result, "skipped", at);
+    assert.match(plan.message, /is a symbolic link .*batolin does not put its plugin there/, at);
+    assert.deepEqual(readdirSync(repo), at === ".gemini" ? ["config"] : [], at);
+    if (at === ".gemini") assert.deepEqual(readdirSync(join(repo, "config")), []);
+    assert.equal(planPluginRemove(dir, ID).result, "kept", at);
+    assert.equal(pluginState(dir, "0.2.1", ID), "linked", at);
+  }
+});

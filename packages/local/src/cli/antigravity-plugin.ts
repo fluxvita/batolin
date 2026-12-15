@@ -35,7 +35,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { singleQuote } from "../hook-entry.ts";
 import { compareVersions } from "../semver.ts";
 
@@ -154,6 +154,18 @@ function readIf(path: string): string | null {
   return entry(path) === null ? null : readRegular(path);
 }
 
+/**
+ * `~/.gemini` or `~/.gemini/config` when it is a symbolic link (often into a dotfiles
+ * repository), else null: batolin's plugin, with this machine's data directory in its hooks,
+ * must not end up committed there (4.13).
+ */
+function linkedAbove(geminiConfig: string): string | null {
+  for (const path of [dirname(geminiConfig), geminiConfig]) {
+    if (entry(path)?.isSymbolicLink()) return path;
+  }
+  return null;
+}
+
 /** What is in the way at the plugin's place: a link (skipped), another user's, another kind. */
 function obstacle(place: ReturnType<typeof pluginPlace>): {
   result: "skipped" | "failed" | "occupied";
@@ -209,6 +221,13 @@ export function planPluginInstall(
   };
   const end = (result: PluginInstall, message: string) => Object.assign(plan, { result, message });
   try {
+    const linked = linkedAbove(geminiConfig);
+    if (linked !== null) {
+      return end(
+        "skipped",
+        `${linked} is a symbolic link (often into a repository that is committed): batolin does not put its plugin there`,
+      );
+    }
     const config = entry(geminiConfig);
     if (config === null || !statSync(geminiConfig).isDirectory()) {
       return end(
@@ -275,6 +294,9 @@ export function planPluginRemove(
   };
   const end = (result: PluginRemove, message: string) => Object.assign(plan, { result, message });
   try {
+    const linked = linkedAbove(geminiConfig);
+    if (linked !== null)
+      return end("kept", `${linked} is a symbolic link: batolin does not touch it`);
     const blocked = obstacle(place);
     if (blocked !== null) {
       return blocked.result === "failed"
@@ -439,6 +461,7 @@ export function pluginState(
   version: string,
   dataId: string | null,
 ): PluginState | null {
+  if (linkedAbove(geminiConfig) !== null) return "linked";
   try {
     if (!statSync(geminiConfig).isDirectory()) return null;
   } catch {
