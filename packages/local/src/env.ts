@@ -4,6 +4,11 @@
 // example a configuration directory) are kept, or instances would start under the wrong
 // account.
 
+import {
+  HOST as ANTIGRAVITY,
+  SESSION_ONLY_ENV as ANTIGRAVITY_SESSION_ONLY_ENV,
+} from "./adapters/antigravity/declaration.ts";
+
 /**
  * Claude Code: the variables that belong to one session, following the probe record
  * (research/claude-code-probes). Named one by one, never by prefix: variables the user set
@@ -25,11 +30,24 @@ const INHERITED_SESSION_VARIABLES = [
   "AI_AGENT",
 ] as const;
 
-/** The variables that belong to one Claude Code session (4.11; `session_only_env`, 4.14). */
-export const SESSION_VARIABLES: readonly string[] = INHERITED_SESSION_VARIABLES;
+/** The variables that belong to one Claude Code session (4.11; its `session_only_env`, 4.14). */
+export const CLAUDE_CODE_SESSION_VARIABLES: readonly string[] = INHERITED_SESSION_VARIABLES;
 
-/** The host kind the built-in list is for (local.status `session_only_env`, 4.14). */
-export const SESSION_VARIABLES_HOST = "claude-code";
+/**
+ * The session variables of every host whose adapter comes with batolin, by host (local.status
+ * `session_only_env`, 4.14): known before any adapter has said hello, so a local process started
+ * from inside such a session clears them at once (4.11). Antigravity's are its declaration's
+ * (the app's local interface credential among them).
+ */
+export const BUILTIN_SESSION_VARIABLES: readonly { host: string; names: readonly string[] }[] = [
+  { host: "claude-code", names: CLAUDE_CODE_SESSION_VARIABLES },
+  { host: ANTIGRAVITY, names: ANTIGRAVITY_SESSION_ONLY_ENV },
+];
+
+/** Every built-in host's session variables (4.11), each once. */
+export const SESSION_VARIABLES: readonly string[] = [
+  ...new Set(BUILTIN_SESSION_VARIABLES.flatMap((h) => h.names)),
+];
 
 /**
  * batolin's own integration-convention variables (specification 4.14). A local process
@@ -95,7 +113,7 @@ export function clearSessionOnly(
  */
 export function withoutSessionVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
-  for (const name of INHERITED_SESSION_VARIABLES) delete out[name];
+  for (const name of SESSION_VARIABLES) delete out[name];
   for (const name of INTEGRATION_VARIABLES) delete out[name];
   return out;
 }

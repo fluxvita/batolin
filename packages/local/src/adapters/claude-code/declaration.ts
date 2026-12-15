@@ -1,6 +1,6 @@
 // What the Claude Code adapter declares in `hello` (specification 4.14, "版本与握手").
 
-import { SESSION_VARIABLES } from "../../env.ts";
+import { CLAUDE_CODE_SESSION_VARIABLES } from "../../env.ts";
 import type { AdapterDeclaration } from "./types.ts";
 import { capabilitiesFor } from "./version.ts";
 
@@ -49,7 +49,7 @@ export const ACCOUNT_ENV = ["CLAUDE_CONFIG_DIR"] as const;
  * when the local process is started, refused in a seat's `env` and `env_pass`, never put into an
  * instance's environment. `SESSION_ENV` is a subset.
  */
-export const SESSION_ONLY_ENV: readonly string[] = SESSION_VARIABLES;
+export const SESSION_ONLY_ENV: readonly string[] = CLAUDE_CODE_SESSION_VARIABLES;
 
 /**
  * Every permission mode Claude Code knows (4.14 `permission_modes`): the choices of
