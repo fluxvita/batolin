@@ -18,7 +18,7 @@ import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remo
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
-import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
+import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
@@ -729,11 +729,9 @@ export class LocalProcess {
               ].sort(),
               configured_accounts: configuredAccounts(extra.config?.view().config ?? null),
               session_only_env: [
-                ...SESSION_VARIABLES.map((name) => ({
-                  host: SESSION_VARIABLES_HOST,
-                  name,
-                  builtin: true,
-                })),
+                ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+                  names.map((name) => ({ host, name, builtin: true })),
+                ),
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
               resident_processes: await this.residentProcesses(),
@@ -1947,9 +1945,10 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  // 4.11: the session-only variables adapters declared in earlier runs leave this process's own
-  // environment too (the command line that started it cleared only the built-in list).
-  clearSessionOnly(store, process.env);
+  // 4.11: the session-only variables leave this process's own environment: the built-in hosts'
+  // (a local process not started by the command line has not had them cleared) and those
+  // adapters declared in earlier runs.
+  clearSessionOnly(ownSessionOnly(store), process.env);
   const parts = localParts(paths, store, (l) => log.write(l));
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
@@ -1971,6 +1970,18 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
   void startHubAlong(paths.home, { log: (l) => log.write(l) });
   return local;
+}
+
+/**
+ * The session-only variables a local process clears from its own environment at start (4.11):
+ * every built-in host's (known before any adapter said hello: one started from inside an
+ * Antigravity conversation carries its local interface's credential, which its builtin adapters
+ * would inherit), then those adapters declared in earlier runs.
+ */
+export function ownSessionOnly(store: { sessionOnlyEnv(): readonly string[] }): {
+  sessionOnlyEnv(): readonly string[];
+} {
+  return { sessionOnlyEnv: () => [...new Set([...SESSION_VARIABLES, ...store.sessionOnlyEnv()])] };
 }
 
 /**

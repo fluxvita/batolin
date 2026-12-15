@@ -8,7 +8,7 @@ import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { CloudLink, type Link } from "../src/cloud/cloud-link.ts";
-import { SESSION_VARIABLES } from "../src/env.ts";
+import { BUILTIN_SESSION_VARIABLES } from "../src/env.ts";
 import { testHooks, UnsafeHomeError } from "../src/home.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
 import { accountDir } from "../src/local/accounts.ts";
@@ -109,11 +109,10 @@ describe("local.status (4.14)", () => {
         configured_accounts: [
           { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
         ],
-        session_only_env: SESSION_VARIABLES.map((name) => ({
-          host: "claude-code",
-          name,
-          builtin: true,
-        })),
+        // Every built-in host's, by host (4.11, 4.14).
+        session_only_env: BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+          names.map((name) => ({ host, name, builtin: true })),
+        ),
         // No adapter is online: no resident process is read.
         resident_processes: [],
         // No wildcard seat in the configuration (4.8).
