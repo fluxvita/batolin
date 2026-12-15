@@ -109,6 +109,8 @@ test("runBatch: --conversation=<id>; ended past its time", async (t) => {
   });
   assert.ok(f.read().args.includes(`--conversation=${C1}`));
   assert.equal(r.timedOut, true);
+  // Asked to end first (SIGTERM); SIGKILL only if it will not.
+  assert.equal(r.signal, "SIGTERM");
   assert.equal(r.status, null);
   assert.equal(r.conversationId, C1, "init came before the time ran out");
 });
