@@ -1,0 +1,925 @@
+// A local preview of batolin ui with made-up data: no local process, no Claude Code, no
+// accounts. It serves the real page through the real UiServer (same token, CSP, forwarded list),
+// with a stand-in backend that plays four lines, people and agents working together:
+//
+//   default      one person, one device, no orchestrator (the missing layer, shown empty)
+//   solo-desk    one person, one device, several agents, with an orchestrator
+//   my-fleet     one person, three devices, agents on each, an orchestrator on one of them
+//   team-line    three people, four devices, one orchestrator for the team
+//
+// What the person writes in the page goes in as a message (`msg.publish` from a person, draft
+// decision 0033): the orchestrator answers, splits it, hands the parts out with `refs`, the agents
+// work, ask, report back, and the orchestrator sums up. Answering a question unblocks the agent.
+//
+// Run (repo root):  pnpm install   then   node packages/local/demo/ui-demo.ts
+// Open http://127.0.0.1:4700/ . Every visit there starts a fresh UiServer and redirects to its
+// one-time link, so the page can be opened any number of times.
+
+import { createServer } from "node:http";
+import { uiAssets } from "../src/ui/assets.ts";
+import { type UiBackend, UiServer } from "../src/ui/server.ts";
+
+type Obj = Record<string, unknown>;
+type Listener = { kind: "status" | "log"; params: Obj; onEvent: (e: Obj) => void };
+type From = { kind: "seat" | "source" | "person"; name: string };
+interface Msg {
+  id: string;
+  line: string;
+  ts: string;
+  subject: string;
+  from: From;
+  origin: string;
+  reply_to: string | null;
+  refs: string[];
+  body: string;
+}
+
+const ME = "zyr";
+const LOCAL = "zyr-thinkpad";
+const PORT = Number(process.env["PORT"] ?? 4700);
+
+function seat(name: string, o: Obj = {}): Obj {
+  return {
+    seat: name,
+    state: "idle",
+    host: "claude-code",
+    account: "zyr@work",
+    session_name: name,
+    instance: { pid: 1000 + Math.floor(Math.random() * 8000) },
+    waiting_for: null,
+    attention: null,
+    usage: [{ limit: "seat_hour", left: 40 }],
+    undelivered: 0,
+    unconfirmed: 0,
+    launcher: null,
+    signals: { context: { used: Math.round(10 + Math.random() * 40) / 100 } },
+    ...o,
+  };
+}
+
+function source(name: string, state = "connected"): Obj {
+  return { seat: name, state, usage: [] };
+}
+
+interface Line {
+  name: string;
+  rules: Obj;
+  objects: Map<string, Obj>;
+  log: Obj[];
+  queues: Map<string, Obj[]>;
+  messages: Map<string, Msg>;
+}
+
+const lines: Line[] = [];
+function line(name: string, rules: Obj, objs: Obj[]): Line {
+  const l: Line = {
+    name,
+    rules,
+    objects: new Map(objs.map((o) => [String(o["seat"]), o])),
+    log: [],
+    queues: new Map(),
+    messages: new Map(),
+  };
+  lines.push(l);
+  return l;
+}
+
+const def = line("default", { version: 1 }, [
+  seat("alpha"),
+  seat("beta", { host: "antigravity", account: "zyr@personal" }),
+  seat("gamma", { host: "codex", state: "stopped", instance: null, signals: {} }),
+]);
+const solo = line(
+  "solo-desk",
+  { version: 1, star: { hub: "lead" }, manage: [{ seat: "lead", start_stop: ["tests", "docs"] }] },
+  [
+    seat("lead", { signals: { context: { used: 0.62 } } }),
+    seat("frontend", { host: "antigravity" }),
+    seat("backend"),
+    seat("tests", { host: "codex", account: "zyr@personal" }),
+    seat("docs", { state: "stopped", instance: null, signals: {} }),
+    seat("review"),
+    source("github"),
+  ],
+);
+const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
+  seat("ui", { host: "antigravity" }),
+  seat("copy"),
+  seat("orch", { device_name: "mac-studio", signals: { context: { used: 0.41 } } }),
+  seat("ios", { device_name: "mac-studio" }),
+  seat("api", { device_name: "mac-studio", host: "codex" }),
+  seat("build", { device_name: "linux-box", host: "codex" }),
+  seat("bench", { device_name: "linux-box" }),
+  seat("crawler", {
+    device_name: "linux-box",
+    state: "unknown",
+    remote_reason: "设备休眠中",
+    signals: {},
+  }),
+  source("feishu"),
+  source("cron", "disconnected"),
+]);
+const team = line(
+  "team-line",
+  { version: 3, star: { hub: "pm" }, manage: [{ seat: "pm", start_stop: [] }] },
+  [
+    seat("design", { user: ME, host: "antigravity" }),
+    seat("spec", { user: ME }),
+    seat("pm", { user: ME, device_name: "mac-studio", signals: { context: { used: 0.78 } } }),
+    seat("api", { user: ME, device_name: "mac-studio", host: "codex" }),
+    seat("julian-core", { user: "julian", device_name: "julian-mbp", account: "julian@fluxvita" }),
+    seat("julian-review", {
+      user: "julian",
+      device_name: "julian-mbp",
+      account: "julian@fluxvita",
+    }),
+    seat("mia-web", {
+      user: "mia",
+      device_name: "mia-desktop",
+      host: "antigravity",
+      account: "mia@fluxvita",
+    }),
+    seat("mia-qa", {
+      user: "mia",
+      device_name: "mia-desktop",
+      host: "codex",
+      account: "mia@fluxvita",
+    }),
+    seat("mia-docs", {
+      user: "mia",
+      device_name: "mia-desktop",
+      account: "mia@fluxvita",
+      state: "starting",
+      instance: null,
+      signals: {},
+    }),
+    source("github"),
+    source("feishu"),
+  ],
+);
+const current = "my-fleet";
+
+// --- the stand-in backend ------------------------------------------------------------------
+
+const listeners = new Map<string, Set<Listener>>();
+for (const l of lines) listeners.set(l.name, new Set());
+
+function lineOf(name: string | null): Line {
+  return lines.find((l) => l.name === (name ?? current)) ?? (lines[0] as Line);
+}
+
+function matches(params: Obj, record: Obj): boolean {
+  if (typeof params["seat"] === "string" && params["seat"] !== "") {
+    const from = record["from"] as { name?: string } | undefined;
+    if (record["seat"] !== params["seat"] && from?.name !== params["seat"]) return false;
+  }
+  if (typeof params["subject"] === "string" && params["subject"] !== "") {
+    if (!String(record["subject"] ?? "").includes(params["subject"])) return false;
+  }
+  return true;
+}
+
+function setState(l: Line, name: string, patch: Obj) {
+  const o = l.objects.get(name);
+  if (o === undefined) return;
+  Object.assign(o, patch);
+  for (const li of listeners.get(l.name) ?? []) {
+    if (li.kind === "status") li.onEvent({ event: "state", status: { ...o } });
+  }
+  record(l, { type: "state", seat: name, action: String(o["state"]) });
+}
+
+function record(l: Line, r: Obj, ts = new Date().toISOString()) {
+  const full = { ts, line: l.name, ...r };
+  l.log.push(full);
+  if (l.log.length > 600) l.log.shift();
+  for (const li of listeners.get(l.name) ?? []) {
+    if (li.kind === "log" && matches(li.params, full)) li.onEvent({ event: "log", record: full });
+  }
+}
+
+// ULID-ish ids that sort by time.
+let seq = 0;
+const mid = () => `01JF${Date.now().toString(36).toUpperCase()}${String(seq++).padStart(4, "0")}`;
+
+/** Sends a message; `ago` (minutes) back-dates it for the history. */
+function send(
+  l: Line,
+  from: From,
+  to: string,
+  body: string,
+  o: { reply_to?: string | null; refs?: string[]; ago?: number } = {},
+): Msg {
+  const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
+  const m: Msg = {
+    id: mid(),
+    line: l.name,
+    ts,
+    subject: to,
+    from,
+    origin: from.kind === "source" ? "external" : from.kind === "person" ? "person" : "session",
+    reply_to: o.reply_to ?? null,
+    refs: o.refs ?? [],
+    body,
+  };
+  l.messages.set(m.id, m);
+  const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
+  if (seatName !== undefined) {
+    const q = l.queues.get(seatName) ?? [];
+    q.push({ message: { id: m.id, subject: to }, stage: "handed", mode: "turn" });
+    l.queues.set(seatName, q.slice(-5));
+  }
+  record(
+    l,
+    { type: "accepted", seat: seatName, subject: to, from, message_id: m.id, mode: "turn" },
+    ts,
+  );
+  return m;
+}
+
+const S = (name: string): From => ({ kind: "seat", name });
+const P: From = { kind: "person", name: ME };
+const later = (ms: number, fn: () => void) => setTimeout(fn, ms);
+
+// --- the play ------------------------------------------------------------------------------
+
+function hubOf(l: Line): string | null {
+  return (l.rules["star"] as { hub?: string } | undefined)?.hub ?? null;
+}
+
+/** A seat works on `task` (a message to it) for a while, posts progress, then reports back. */
+function work(
+  l: Line,
+  name: string,
+  task: Msg,
+  report: string,
+  o: { ms?: number; progress?: string } = {},
+) {
+  const ms = o.ms ?? 9000 + Math.random() * 7000;
+  setState(l, name, { state: "working" });
+  if (o.progress !== undefined) {
+    later(ms * 0.45, () =>
+      send(
+        l,
+        S(name),
+        task.from.kind === "person" ? `person.${task.from.name}` : `seat.${task.from.name}`,
+        o.progress as string,
+        { reply_to: task.id },
+      ),
+    );
+  }
+  later(ms, () => {
+    const back =
+      task.from.kind === "person" ? `person.${task.from.name}` : `seat.${task.from.name}`;
+    send(l, S(name), back, report, { reply_to: task.id });
+    setState(l, name, { state: "idle" });
+    const hub = hubOf(l);
+    if (hub !== null && task.from.name === hub) checkDone(l, task);
+  });
+}
+
+/** Parent tasks the orchestrator split: when every part is reported, it sums up to the person. */
+const splits = new Map<
+  string,
+  { line: Line; root: Msg; parts: string[]; done: Set<string>; summary: string }
+>();
+function checkDone(l: Line, part: Msg) {
+  for (const s of splits.values()) {
+    if (s.line !== l || !s.parts.includes(part.id)) continue;
+    s.done.add(part.id);
+    if (s.done.size === s.parts.length) {
+      const hub = hubOf(l) as string;
+      later(2500, () => {
+        setState(l, hub, { state: "working" });
+        later(2000, () => {
+          send(l, S(hub), `person.${ME}`, s.summary, { reply_to: s.root.id });
+          setState(l, hub, { state: "idle" });
+        });
+      });
+    }
+  }
+}
+
+/** The orchestrator splits a task into parts and hands them out. */
+function split(
+  l: Line,
+  root: Msg,
+  ack: string,
+  parts: {
+    seat: string;
+    body: string;
+    report: string;
+    progress?: string;
+    ask?: string;
+    ms?: number;
+  }[],
+  summary: string,
+) {
+  const hub = hubOf(l) as string;
+  setState(l, hub, { state: "working" });
+  later(1800, () => {
+    send(
+      l,
+      S(hub),
+      root.from.kind === "person" ? `person.${root.from.name}` : `seat.${root.from.name}`,
+      ack,
+      { reply_to: root.id },
+    );
+    const ids: string[] = [];
+    parts.forEach((p, i) => {
+      later(700 + i * 600, () => {
+        const m = send(l, S(hub), `seat.${p.seat}`, p.body, { refs: [root.id] });
+        ids.push(m.id);
+        if (p.ask !== undefined) {
+          later(3000, () => {
+            setState(l, p.seat, { state: "working" });
+            later(3500, () => askPerson(l, p.seat, m, p.ask as string, p.report));
+          });
+        } else work(l, p.seat, m, p.report, { progress: p.progress, ms: p.ms });
+        if (ids.length === parts.length) {
+          splits.set(root.id, { line: l, root, parts: ids, done: new Set(), summary });
+          setState(l, hub, { state: "idle" });
+        }
+      });
+    });
+  });
+}
+
+/** A seat stops to ask the person; the answer (a reply in the page) unblocks it. */
+const waiting = new Map<
+  string,
+  { line: Line; seat: string; task: Msg; report: string; question: Msg }
+>();
+function askPerson(l: Line, name: string, task: Msg, question: string, report: string) {
+  const q = send(l, S(name), `person.${ME}`, question, { reply_to: task.id });
+  setState(l, name, {
+    state: "blocked",
+    attention: { kind: "question" },
+    waiting_for: `问你：${question.split("\n")[0]}`,
+  });
+  waiting.set(`${l.name}/${name}`, { line: l, seat: name, task, report, question: q });
+}
+
+/** A seat needs a command approved in its host. */
+function needPermission(l: Line, name: string, what: string) {
+  setState(l, name, { state: "blocked", attention: { kind: "permission" }, waiting_for: what });
+}
+
+// --- the history: what each line was doing before the page opened -----------------------------
+
+function seedFleet() {
+  const l = fleet;
+  const t1 = send(
+    l,
+    P,
+    "seat.orch",
+    "发布 0.2.0：打 release 包、跑一轮基准、出 iOS beta\n今晚之前给我一个能发的版本。",
+    { ago: 38 },
+  );
+  send(
+    l,
+    S("orch"),
+    `person.${ME}`,
+    "收到，拆成四件：build 打包，bench 跑基准，ios 出 TestFlight，ui 顺手把发布说明页对齐新样式。做完我汇总给你。",
+    { reply_to: t1.id, ago: 37 },
+  );
+  const b = send(
+    l,
+    S("orch"),
+    "seat.build",
+    "打 0.2.0 release 包\n从 main 打，产物放 dist/，顺便算校验和。",
+    { refs: [t1.id], ago: 37 },
+  );
+  const be = send(
+    l,
+    S("orch"),
+    "seat.bench",
+    "跑基准，对比 0.1.0\n重点看 wait 的延迟和 30 个席位时的吞吐。",
+    { refs: [t1.id], ago: 36 },
+  );
+  send(
+    l,
+    S("bench"),
+    "seat.orch",
+    "做完了：wait 的 p50 从 41ms 降到 28ms，p99 持平；30 个席位吞吐 +18%。报告在 bench/0.2.0.md。",
+    { reply_to: be.id, ago: 12 },
+  );
+  const io = send(
+    l,
+    S("orch"),
+    "seat.ios",
+    "出 iOS TestFlight beta\n用 0.2.0 的 tag，build 号接着上次的 213。",
+    { refs: [t1.id], ago: 36 },
+  );
+  const notes = send(
+    l,
+    S("orch"),
+    "seat.ui",
+    "发布说明页对齐 SaveSlot 的新样式\n纸色底、琥珀强调、工程线。等你手上的事做完再弄。",
+    { refs: [t1.id], ago: 35 },
+  );
+  void notes;
+  send(
+    l,
+    S("build"),
+    "seat.orch",
+    "进展：依赖装完了，正在编译 local 和 cloud 两个包，大约还要 6 分钟。",
+    { reply_to: b.id, ago: 4 },
+  );
+  setState(l, "build", { state: "working" });
+
+  const t2 = send(
+    l,
+    { kind: "source", name: "feishu" },
+    "seat.orch",
+    "飞书反馈：登录页在 Safari 上白屏\n3 位用户反馈，都是 macOS Safari 17。",
+    { ago: 20 },
+  );
+  const fix = send(
+    l,
+    S("orch"),
+    "seat.ui",
+    "排查登录页 Safari 白屏\n飞书来的反馈，优先级高于发布说明页。",
+    { refs: [t2.id], ago: 19 },
+  );
+  send(
+    l,
+    S("ui"),
+    "seat.orch",
+    "定位到了：用了 Safari 17 还不支持的 structuredClone 选项，正在改成兼容写法。",
+    { reply_to: fix.id, ago: 3 },
+  );
+  setState(l, "ui", { state: "working" });
+
+  const t3 = send(l, P, "seat.copy", "改落地页首屏文案，突出「多台设备上的 Agent 互相派活」", {
+    ago: 30,
+  });
+  send(
+    l,
+    S("copy"),
+    `person.${ME}`,
+    "初稿：\n「你的 Agent，不止在一台电脑上。」\n副标题：让不同设备、不同账号的 Agent 按名字互相派活、互相等结果。\n已放进 site/hero.md。",
+    { reply_to: t3.id, ago: 26 },
+  );
+
+  // ios needs an answer; the rest of the release moves on its own.
+  setState(l, "ios", { state: "working" });
+  askPerson(
+    l,
+    "ios",
+    io,
+    "TestFlight 用哪个 bundle id？\n现在有 ai.fluxvita.batolin 和 ai.fluxvita.batolin.beta 两个。",
+    "已用你说的 bundle id 上传 TestFlight，build 214 正在处理，大约 15 分钟后可以装。",
+  );
+  splits.set(t1.id, {
+    line: l,
+    root: t1,
+    parts: [b.id, be.id, io.id, notes.id],
+    done: new Set([be.id]),
+    summary:
+      "0.2.0 可以发了：\n· release 包：dist/batolin-0.2.0.tgz\n· 基准：wait p50 41ms → 28ms\n· iOS：TestFlight build 214\n· 发布说明页已换新样式\n要我现在打 tag 吗？",
+  });
+
+  later(14000, () => {
+    send(
+      l,
+      S("build"),
+      "seat.orch",
+      "打好了：dist/batolin-0.2.0.tgz（2.1 MB），校验和写进 dist/SHA256SUMS。",
+      { reply_to: b.id },
+    );
+    setState(l, "build", { state: "idle" });
+    checkDone(l, b);
+  });
+  later(22000, () => {
+    send(l, S("ui"), "seat.orch", "修好了：换成了 JSON 往返，Safari 17 / 16 都验证过，登录正常。", {
+      reply_to: fix.id,
+    });
+    later(1500, () =>
+      send(
+        l,
+        S("orch"),
+        `person.${ME}`,
+        "飞书那个 Safari 白屏修好了，ui 已验证。我回复了反馈群。",
+        { reply_to: t2.id },
+      ),
+    );
+    // Then ui takes the release-notes page it was holding.
+    later(4000, () =>
+      work(l, "ui", notes, "发布说明页换好了：纸色底、琥珀强调、工程线，截图在 site/notes.png。", {
+        progress: "开始改发布说明页的样式。",
+        ms: 16000,
+      }),
+    );
+  });
+}
+
+function seedSolo() {
+  const l = solo;
+  const t = send(
+    l,
+    P,
+    "seat.lead",
+    "给 attach 命令（#288）做完并补测试\n我想今天能在本机直接进入一个席位的会话。",
+    { ago: 25 },
+  );
+  send(
+    l,
+    S("lead"),
+    `person.${ME}`,
+    "收到，拆成三件：backend 实现 attach，tests 补测试，review 最后过一遍再发预发布包。",
+    { reply_to: t.id, ago: 24 },
+  );
+  const a = send(
+    l,
+    S("lead"),
+    "seat.backend",
+    "实现 batolin attach <席位>\n按 #288：本机席位直接打开终端接入。",
+    { refs: [t.id], ago: 24 },
+  );
+  const b = send(
+    l,
+    S("lead"),
+    "seat.tests",
+    "给 attach 补测试\n覆盖本机、别的设备、席位不在三种。",
+    { refs: [t.id], ago: 23 },
+  );
+  const c = send(l, S("lead"), "seat.review", "review attach 的改动，没问题就发 next 预发布包", {
+    refs: [t.id],
+    ago: 23,
+  });
+  send(
+    l,
+    S("backend"),
+    "seat.lead",
+    "进展：本机这条路通了，正在处理别的设备上的席位（打印接入命令）。",
+    { reply_to: a.id, ago: 2 },
+  );
+  setState(l, "backend", { state: "working" });
+  send(l, S("tests"), "seat.lead", "测试写完了：12 个，全部通过。", { reply_to: b.id, ago: 6 });
+  needPermission(l, "review", "批准命令：pnpm publish --tag next");
+  splits.set(t.id, {
+    line: l,
+    root: t,
+    parts: [a.id, b.id, c.id],
+    done: new Set([b.id]),
+    summary: "attach 做完了：实现、12 个测试、review 都过了，next 预发布包已发布。",
+  });
+  later(18000, () => {
+    send(l, S("backend"), "seat.lead", "做完了：别的设备上的席位会打印在哪台、用什么命令进入。", {
+      reply_to: a.id,
+    });
+    setState(l, "backend", { state: "idle" });
+    checkDone(l, a);
+  });
+  reviewMsg = c;
+}
+let reviewMsg: Msg | null = null;
+
+function seedTeam() {
+  const l = team;
+  const t = send(
+    l,
+    P,
+    "seat.pm",
+    "第 12 周冲刺：控制台 0.2.1 的协作视图\njulian 负责核心，mia 负责前端和测试，我来定交互。",
+    { ago: 50 },
+  );
+  send(
+    l,
+    S("pm"),
+    `person.${ME}`,
+    "好，排成三件：julian-core 加「人」发件方的协议，mia-web 做协作视图，julian-review 审协议改动。",
+    { reply_to: t.id, ago: 49 },
+  );
+  const a = send(
+    l,
+    S("pm"),
+    "seat.julian-core",
+    "协议加「人」这种发件方\nmsg.publish 允许操作者以人的身份发，信封 from.kind = person。",
+    { refs: [t.id], ago: 48 },
+  );
+  const b = send(l, S("pm"), "seat.mia-web", "做协作视图：任务线程 + 关联图", {
+    refs: [t.id],
+    ago: 48,
+  });
+  const c = send(l, S("pm"), "seat.julian-review", "审 julian-core 的协议改动", {
+    refs: [t.id],
+    ago: 47,
+  });
+  send(l, S("julian-core"), "seat.pm", "进展：信封和校验改完了，在补中继那边的核对。", {
+    reply_to: a.id,
+    ago: 5,
+  });
+  setState(l, "julian-core", { state: "working" });
+  send(l, S("mia-web"), "seat.pm", "任务列表和线程视图做完了，关联图在等协议定下来再接。", {
+    reply_to: b.id,
+    ago: 9,
+  });
+  setState(l, "julian-review", { state: "working" });
+  askPerson(
+    l,
+    "julian-review",
+    c,
+    "规则格式要不要因为「人」升到 v4？\n还是先在 v3 里加一个可选键？",
+    "按你说的定了，review 通过。",
+  );
+  splits.set(t.id, {
+    line: l,
+    root: t,
+    parts: [a.id, b.id, c.id],
+    done: new Set([b.id]),
+    summary: "第 12 周的协作视图三件都完成了：协议、界面、review。",
+  });
+  const gh = send(
+    l,
+    { kind: "source", name: "github" },
+    "seat.pm",
+    "GitHub：PR #307 有新评论（席位信号规格）",
+    { ago: 7 },
+  );
+  const g2 = send(l, S("pm"), "seat.julian-core", "看一下 #307 的新评论，跟你手上的协议改动有关", {
+    refs: [gh.id],
+    ago: 6,
+  });
+  void g2;
+  later(20000, () => {
+    send(
+      l,
+      S("julian-core"),
+      "seat.pm",
+      "做完了：msg.publish 支持人发件，中继和收件设备都核对 from.kind。",
+      { reply_to: a.id },
+    );
+    setState(l, "julian-core", { state: "idle" });
+    checkDone(l, a);
+  });
+}
+
+function seedDefault() {
+  const l = def;
+  const t = send(l, P, "seat.alpha", "把 README 里的安装步骤改成先 btl start 再开会话", {
+    ago: 15,
+  });
+  send(l, S("alpha"), `person.${ME}`, "改好了，顺便补了 Windows 不支持的说明。", {
+    reply_to: t.id,
+    ago: 11,
+  });
+  const t2 = send(l, S("alpha"), "seat.beta", "帮我看一下这段 README 的英文是否通顺", { ago: 10 });
+  send(l, S("beta"), "seat.alpha", "通顺，两处小改动已标出。", { reply_to: t2.id, ago: 9 });
+}
+
+seedFleet();
+seedSolo();
+seedTeam();
+seedDefault();
+
+// --- what the person sends ------------------------------------------------------------------
+
+function onPersonMessage(l: Line, m: Msg) {
+  const to = m.subject.slice(5);
+  const key = `${l.name}/${to}`;
+  const w = waiting.get(key);
+  // An answer to a question: the seat goes on.
+  if (
+    w !== undefined &&
+    (m.reply_to === w.question.id || m.reply_to === w.task.id || m.reply_to !== null)
+  ) {
+    waiting.delete(key);
+    setState(l, to, { state: "working", attention: null, waiting_for: null });
+    later(1500, () =>
+      send(l, S(to), `person.${ME}`, `好，按「${m.body.split("\n")[0].slice(0, 40)}」来。`, {
+        reply_to: m.id,
+      }),
+    );
+    work(l, to, w.task, w.report, { ms: 9000 });
+    return;
+  }
+  const hub = hubOf(l);
+  // A new task to the orchestrator: it splits it.
+  if (to === hub && m.reply_to === null) {
+    const free = [...l.objects.values()]
+      .filter(
+        (o) =>
+          "instance" in o && o["instance"] !== null && o["state"] === "idle" && o["seat"] !== hub,
+      )
+      .map((o) => String(o["seat"]));
+    const pick = free.slice(0, 2);
+    const title = m.body.split("\n")[0].slice(0, 24);
+    if (pick.length === 0) {
+      later(1500, () =>
+        send(l, S(hub), `person.${ME}`, "现在所有 Agent 都在忙，我先排着，有人空出来就派。", {
+          reply_to: m.id,
+        }),
+      );
+      return;
+    }
+    split(
+      l,
+      m,
+      `收到，拆成 ${pick.length} 件：${pick.map((p, i) => `${p} ${i === 0 ? "实现" : "自测和补文档"}`).join("，")}。`,
+      pick.map((p, i) => ({
+        seat: p,
+        body: `${title} · ${i === 0 ? "实现" : "自测和补文档"}`,
+        progress: i === 0 ? "进展：看完相关代码了，开始改。" : undefined,
+        report:
+          i === 0
+            ? `「${title}」实现完了，改动在一个提交里。`
+            : `「${title}」自测通过，文档补好了。`,
+        ms: 12000 + i * 5000,
+      })),
+      `「${title}」做完了：实现和自测都过了。要合进 main 吗？`,
+    );
+    return;
+  }
+  // Anything else: the seat it went to takes it and answers.
+  const task = m;
+  work(l, to, task, `做完了：${m.body.split("\n")[0].slice(0, 30)}。`, {
+    progress: "收到，在弄。",
+    ms: 10000,
+  });
+}
+
+const backend: UiBackend = {
+  async request(op, params, lineName) {
+    const l = lineOf(lineName);
+    switch (op) {
+      case "local.status":
+        return { current_line: current, device_name: LOCAL, user: ME, version: "0.2.1-demo" };
+      case "line.list":
+        return lines.map((x) => {
+          const all = [...x.objects.values()];
+          const seats = all.filter((o) => "instance" in o).length;
+          return { line: x.name, seats, sources: all.length - seats, rules: { state: "ok" } };
+        });
+      case "rules.show": {
+        const target = lineOf(typeof params["line"] === "string" ? params["line"] : lineName);
+        return {
+          line: target.name,
+          source: `~/.batolin/lines/${target.name}/rules.json`,
+          rules: { limits: { seat_hour: 60 }, ...target.rules },
+          defaulted: [{ path: "/limits/seat_hour", written: false }],
+        };
+      }
+      case "rules.check":
+        return { ok: true };
+      case "status.get":
+        return [...l.objects.values()];
+      case "queue.list":
+        return l.queues.get(String(params["seat"])) ?? [];
+      case "msg.get": {
+        const m = l.messages.get(String(params["message_id"]));
+        if (m === undefined)
+          throw Object.assign(new Error("no such message"), { code: "not_found" });
+        return m;
+      }
+      case "log.query":
+        return l.log.filter((r) => matches(params, r)).slice(-100);
+      case "msg.publish": {
+        const subject = String(params["subject"] ?? "");
+        if (!subject.startsWith("seat.") || !l.objects.has(subject.slice(5))) {
+          throw Object.assign(new Error(`no seat ${subject}`), { code: "bad_request" });
+        }
+        const m = send(l, P, subject, String(params["body"] ?? ""), {
+          reply_to: typeof params["reply_to"] === "string" ? params["reply_to"] : null,
+          refs: Array.isArray(params["refs"]) ? (params["refs"] as string[]) : [],
+        });
+        later(300, () => onPersonMessage(l, m));
+        return {
+          id: m.id,
+          duplicate: false,
+          deliveries: [{ seat: subject.slice(5), mode: "turn", limited_by: null }],
+        };
+      }
+      case "seat.clear": {
+        const name = String(params["seat"]);
+        const o = l.objects.get(name);
+        if (o === undefined)
+          throw Object.assign(new Error(`no seat ${name}`), { code: "not_found" });
+        waiting.delete(`${l.name}/${name}`);
+        setState(l, name, { state: "working", attention: null, waiting_for: null });
+        if (l === solo && name === "review" && reviewMsg !== null) {
+          const c = reviewMsg;
+          reviewMsg = null;
+          work(
+            l,
+            "review",
+            c,
+            "review 通过，next 预发布包已发布：@fluxvita/batolin@0.2.1-next.3。",
+            { ms: 6000 },
+          );
+        } else later(5000, () => setState(l, name, { state: "idle" }));
+        return { cleared: true };
+      }
+      case "account.list":
+        return [
+          {
+            host: "claude-code",
+            config_dir: "~/.claude",
+            default: true,
+            hook: "installed",
+            sessions: "3 open",
+          },
+          {
+            host: "claude-code",
+            config_dir: "~/.claude-work",
+            default: false,
+            hook: "installed",
+            sessions: "1 open",
+          },
+          {
+            host: "antigravity",
+            config_dir: "~/.gemini/antigravity",
+            default: true,
+            hook: "installed",
+            sessions: "2 open",
+          },
+          {
+            host: "codex",
+            config_dir: "~/.codex",
+            default: true,
+            hook: "not installed",
+            sessions: "none",
+          },
+        ];
+      case "doctor":
+        return [
+          {
+            level: "warning",
+            code: "codex_hook_missing",
+            message: "the codex account ~/.codex has no batolin hook (batolin start)",
+          },
+          {
+            level: "info",
+            code: "demo",
+            message: "this page runs on made-up data (packages/local/demo/ui-demo.ts)",
+          },
+          { level: "info", code: "local_ok", message: "the local process answers; 4 lines" },
+        ];
+      default:
+        throw Object.assign(new Error(`${op} is not in the demo`), { code: "not_supported" });
+    }
+  },
+  async follow(op, params, lineName, onEvent) {
+    const l = lineOf(lineName);
+    const li: Listener = { kind: op === "status.follow" ? "status" : "log", params, onEvent };
+    listeners.get(l.name)?.add(li);
+    let endIt: (v: { reason: string }) => void = () => {};
+    const ended = new Promise<{ reason: string }>((resolve) => {
+      endIt = resolve;
+    });
+    setTimeout(() => {
+      if (li.kind === "status") {
+        for (const o of l.objects.values()) onEvent({ event: "state", status: { ...o } });
+      } else {
+        const backlog = l.log
+          .filter((x) => matches(params, x))
+          .sort((a, b) => String(a["ts"]).localeCompare(String(b["ts"])));
+        for (const r of backlog.slice(-200)) onEvent({ event: "log", record: r });
+      }
+    }, 10);
+    return {
+      result: {},
+      ended,
+      close() {
+        listeners.get(l.name)?.delete(li);
+        endIt({ reason: "closed" });
+      },
+    };
+  },
+  state: () => "connected",
+  onState: () => () => {},
+};
+
+// --- the launcher: a fresh UiServer (and one-time link) per visit ---------------------------
+
+const servers: UiServer[] = [];
+const assets = uiAssets();
+
+const launcher = createServer(async (req, res) => {
+  if (req.url !== "/" && req.url !== "") {
+    res.writeHead(404).end("not found\n");
+    return;
+  }
+  const ui = new UiServer({
+    port: 0,
+    backend,
+    assets,
+    say: (s) => console.log(s),
+    limits: { tokenTtlMs: 10 * 60_000 },
+  });
+  await ui.listen();
+  servers.push(ui);
+  res.writeHead(302, { Location: ui.url, "Cache-Control": "no-store" }).end();
+});
+
+launcher.listen(PORT, "127.0.0.1", () => {
+  console.log(
+    `batolin ui demo: open http://127.0.0.1:${PORT}/  (lines: ${lines.map((l) => l.name).join(", ")})`,
+  );
+});
+
+process.on("SIGINT", async () => {
+  for (const s of servers) await s.stop();
+  process.exit(0);
+});
