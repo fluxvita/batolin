@@ -118,7 +118,8 @@ export function buildThreads(messages, states) {
 }
 
 /**
- * The thread each seat is on now: the one of the last message addressed to it.
+ * The thread each seat is on now: the one of the last message it was sent or sent itself (a seat
+ * that asks a person about a task is still on that task).
  * @param {Envelope[]} sorted @param {Map<string, string>} threadOf
  */
 export function currentWork(sorted, threadOf) {
@@ -126,7 +127,9 @@ export function currentWork(sorted, threadOf) {
   const current = new Map();
   for (const m of sorted) {
     const to = recipient(m.subject);
-    if (to?.kind === "seat") current.set(to.name, /** @type {string} */ (threadOf.get(m.id)));
+    const th = /** @type {string} */ (threadOf.get(m.id));
+    if (to?.kind === "seat") current.set(to.name, th);
+    if (m.from?.kind === "seat" && typeof m.from.name === "string") current.set(m.from.name, th);
   }
   return current;
 }
@@ -142,7 +145,7 @@ function statusOf(t, states, current, threads) {
   const last = t.messages[t.messages.length - 1];
   const lastTo = last === undefined ? null : recipient(last.subject);
   // A question to a person that nobody has answered yet.
-  if (lastTo?.kind === "person" && /[？?]\s*$/.test(last?.body.trim() ?? "")) return "needs_you";
+  if (lastTo?.kind === "person" && /[？?]\s*$/m.test(last?.body.trim() ?? "")) return "needs_you";
   const mine = t.assignees.filter((s) => current.get(s) === t.id);
   if (mine.some((s) => states.get(s)?.["state"] === "blocked")) return "needs_you";
   if (
@@ -201,8 +204,83 @@ export const STATUS_TEXT = {
   done: "已完成",
 };
 
-/** A time as `HH:MM`. @param {string} ts */
+/** The top of the tree a thread is in (following `parent`). @param {Map<string, Thread>} threads @param {string} id */
+export function rootOf(threads, id) {
+  let cur = threads.get(id);
+  const seen = new Set();
+  while (cur !== undefined && cur.parent !== null && threads.has(cur.parent) && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = threads.get(cur.parent);
+  }
+  return cur?.id ?? id;
+}
+
+/**
+ * Every thread under `id`, depth first, with its depth (1: a direct part).
+ * @param {Map<string, Thread>} threads @param {string} id
+ * @returns {{ thread: Thread, depth: number }[]}
+ */
+export function descendants(threads, id) {
+  /** @type {{ thread: Thread, depth: number }[]} */
+  const out = [];
+  const seen = new Set([id]);
+  /** @param {string} at @param {number} depth */
+  const walk = (at, depth) => {
+    const t = threads.get(at);
+    if (t === undefined) return;
+    const kids = t.children
+      .map((c) => threads.get(c))
+      .filter((c) => c !== undefined)
+      .sort((a, b) => String(a.messages[0]?.ts).localeCompare(String(b.messages[0]?.ts)));
+    for (const k of kids) {
+      if (seen.has(k.id)) continue;
+      seen.add(k.id);
+      out.push({ thread: k, depth });
+      walk(k.id, depth + 1);
+    }
+  };
+  walk(id, 1);
+  return out;
+}
+
+/**
+ * The big pieces of work on the line: the threads at the top of a tree, each with what is under
+ * it counted by status, the seats on it and who it waits for. Open ones first.
+ * @param {Map<string, Thread>} threads
+ * @param {Map<string, string>} current seat -> the thread it is on
+ */
+export function campaigns(threads, current) {
+  const rows = [];
+  for (const t of threads.values()) {
+    if (t.parent !== null && threads.has(t.parent)) continue;
+    const parts = descendants(threads, t.id);
+    const all = [t, ...parts.map((p) => p.thread)];
+    const ids = new Set(all.map((x) => x.id));
+    const count = { needs_you: 0, active: 0, waiting: 0, done: 0 };
+    for (const p of parts) count[p.thread.status]++;
+    const seats = [...new Set(all.flatMap((x) => x.assignees))];
+    const busy = seats.filter((s) => ids.has(current.get(s) ?? ""));
+    const waitingOn = all.filter((x) => x.status === "needs_you");
+    // The latest timestamp in the tree (ISO strings compare in time order).
+    let updated = t.updated;
+    for (const x of all) if (x.updated.localeCompare(updated) > 0) updated = x.updated;
+    rows.push({ thread: t, parts, count, seats, busy, waitingOn, updated });
+  }
+  const rank = { needs_you: 0, active: 1, waiting: 2, done: 3 };
+  return rows.sort(
+    (a, b) => rank[a.thread.status] - rank[b.thread.status] || b.updated.localeCompare(a.updated),
+  );
+}
+
+/** Minutes since `ts` at `now`. @param {string} ts @param {number} now */
+export function minutesSince(ts, now) {
+  const t = Date.parse(ts);
+  return Number.isNaN(t) ? 0 : Math.max(0, Math.floor((now - t) / 60_000));
+}
+
+/** A time as `HH:MM`, in this browser's time zone. @param {string} ts */
 export function clock(ts) {
-  const m = /T(\d\d:\d\d)/.exec(ts);
-  return m?.[1] ?? ts;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }

@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildThreads,
+  campaigns,
+  descendants,
   recipient,
   relations,
+  rootOf,
   threadOrder,
   titleOf,
 } from "../src/ui/page/threads.js";
@@ -135,6 +138,61 @@ describe("batolin ui: threads", () => {
     assert.equal(rel.shared.length, 1);
     assert.equal(rel.shared[0]?.thread.id, "one");
     assert.deepEqual(rel.shared[0]?.seats, ["ui"]);
+  });
+
+  it("a big task counts the parts under it, at every depth", () => {
+    const states = new Map([["api", { seat: "api", state: "working", instance: {} }]]);
+    const threads = buildThreads(
+      [
+        msg({
+          id: "r",
+          ts: "2026-01-01T10:00:00Z",
+          subject: "seat.orch",
+          from: person("zyr"),
+          body: "release",
+        }),
+        msg({
+          id: "a",
+          ts: "2026-01-01T10:01:00Z",
+          subject: "seat.ios",
+          from: seat("orch"),
+          refs: ["r"],
+          body: "ios",
+        }),
+        msg({
+          id: "b",
+          ts: "2026-01-01T10:02:00Z",
+          subject: "seat.api",
+          from: seat("ios"),
+          refs: ["a"],
+          body: "account",
+        }),
+        msg({
+          id: "x",
+          ts: "2026-01-01T10:03:00Z",
+          subject: "seat.copy",
+          from: person("zyr"),
+          body: "copy",
+        }),
+      ],
+      states,
+    );
+    assert.deepEqual(
+      descendants(threads, "r").map((d) => [d.thread.id, d.depth]),
+      [
+        ["a", 1],
+        ["b", 2],
+      ],
+    );
+    assert.equal(rootOf(threads, "b"), "r");
+    const rows = campaigns(threads, new Map([["api", "b"]]));
+    assert.deepEqual(
+      rows.map((r) => r.thread.id),
+      ["r", "x"],
+    );
+    assert.equal(rows[0]?.parts.length, 2);
+    assert.equal(rows[0]?.updated, "2026-01-01T10:02:00Z", "the latest time in the tree, as text");
+    assert.deepEqual(rows[0]?.busy, ["api"]);
   });
 
   it("small helpers", () => {
