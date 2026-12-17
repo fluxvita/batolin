@@ -20,6 +20,7 @@ import {
   type UiBackend,
   UiServer,
   type UpstreamState,
+  WRITES,
 } from "../src/ui/server.ts";
 
 interface Call {
@@ -386,7 +387,18 @@ describe("batolin ui: the prefix", () => {
   // headers, or with a CORS header.
   it("the shell and its files without a credential, every response with the headers", async (t) => {
     const s = await start(t);
-    for (const name of ["", "app.js", "boot.js", "model.js", "text.js", "app.css", "icon.svg"]) {
+    for (const name of [
+      "",
+      "app.js",
+      "boot.js",
+      "collab.js",
+      "graph.js",
+      "model.js",
+      "text.js",
+      "threads.js",
+      "app.css",
+      "icon.svg",
+    ]) {
       const r = await http(s.port, { path: `${s.base}${name}`, headers: { host: s.host } });
       assert.equal(r.status, 200, name);
       assertSecurityHeaders(r, s.port, name || "shell");
@@ -575,9 +587,10 @@ describe("batolin ui: the credential and the list", () => {
     assert.equal(s.fake.calls.length, 0);
   });
 
-  // Fails if a request off the read-only list is forwarded (a write, an admin request, a
-  // stream as a request), or one on it is not.
-  it("only the read-only list is forwarded", async (t) => {
+  // Fails if a request off the forwarded lists is forwarded (an unlisted write, an admin
+  // request, a stream as a request), or one on them is not. The writes are the collaboration
+  // room's (WRITES, draft decision 0033).
+  it("only the read-only list and the collaboration writes are forwarded", async (t) => {
     const s = await start(t);
     const credential = await session(s);
     const auth = { authorization: `Bearer ${credential}` };
@@ -589,7 +602,6 @@ describe("batolin ui: the credential and the list", () => {
       "account.remove",
       "seat.start",
       "seat.stop",
-      "seat.clear",
       "local.stop",
       "send",
       "status.follow",
@@ -612,6 +624,14 @@ describe("batolin ui: the credential and the list", () => {
       [...READ_ONLY],
     );
     assert.deepEqual(s.fake.calls[0], { op: "local.status", params: { seat: "dev" }, line: "ops" });
+    for (const op of WRITES) {
+      const r = await post(s, "api", { op, params: { seat: "dev" }, line: "ops" }, auth);
+      assert.equal(r.status, 200, op);
+    }
+    assert.deepEqual(
+      s.fake.calls.slice(READ_ONLY.size).map((c) => c.op),
+      [...WRITES],
+    );
   });
 
   // Fails if requests are forwarded while the local process is not connected (disconnected,
