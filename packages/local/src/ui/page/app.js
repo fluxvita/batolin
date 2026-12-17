@@ -38,8 +38,9 @@ import {
   seatRow,
   statusView,
 } from "./model.js";
+import { renderOverview } from "./overview.js";
 import { textElement, visible } from "./text.js";
-import { buildThreads, currentWork, recipient } from "./threads.js";
+import { buildThreads, campaigns, currentWork, recipient } from "./threads.js";
 
 /** The run log rows kept on the page. */
 const MAX_LOG_ROWS = 500;
@@ -106,7 +107,11 @@ const page = {
   thread: null,
   /** Whether the person picked a thread (else the first one needing them is shown). */
   picked: false,
-  view: "collab",
+  view: "overview",
+  /** The big task opened into its task map in the overview. */
+  /** @type {string | null} */
+  expanded: null,
+  expandPicked: false,
   /** The person at this page (local.status's user; `you` when it has none). */
   me: "you",
   demo: false,
@@ -190,6 +195,8 @@ function selectLine(line) {
   page.threads = new Map();
   page.thread = null;
   page.picked = false;
+  page.expanded = null;
+  page.expandPicked = false;
   el("line-name").textContent = visible(line);
   el("queue").replaceChildren();
   el("queue-name").textContent = "";
@@ -383,7 +390,39 @@ function renderCollab() {
   const threadOf = new Map();
   for (const th of page.threads.values()) for (const m of th.messages) threadOf.set(m.id, th.id);
   renderTasks(el("tasks"), v);
-  renderRoster(el("roster"), v, currentWork(sorted, threadOf));
+  const current = currentWork(sorted, threadOf);
+  renderRoster(el("roster"), v, current);
+  if (page.view === "overview") {
+    renderOverview(
+      {
+        head: el("ov-stats"),
+        lanes: el("ov-lanes"),
+        needs: el("ov-needs"),
+        hive: el("ov-hive"),
+        legend: el("ov-legend"),
+      },
+      {
+        threads: page.threads,
+        states: page.status.objects,
+        rules: page.rules,
+        localDevice: page.localDevice,
+        current,
+        expanded: page.expandPicked
+          ? page.expanded
+          : (campaigns(page.threads, current).find((r) => r.parts.length > 0)?.thread.id ?? null),
+        now: Date.now(),
+        onOpen: (id) => {
+          showView("collab");
+          selectThread(id, true);
+        },
+        onExpand: (id) => {
+          page.expanded = id;
+          page.expandPicked = true;
+          draw();
+        },
+      },
+    );
+  }
   const body = el("thread-body");
   const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
   const keep = body.scrollTop;
@@ -504,6 +543,7 @@ function showView(view) {
   for (const b of document.querySelectorAll(".views button")) {
     b.classList.toggle("selected", /** @type {HTMLElement} */ (b).dataset["view"] === view);
   }
+  el("view-overview").hidden = view !== "overview";
   el("view-collab").hidden = view !== "collab";
   el("view-topo").hidden = view !== "topo";
   el("view-dev").hidden = view !== "dev";
@@ -1076,6 +1116,8 @@ function wire() {
     () => void loadQueue(),
   );
   let resize = 0;
+  // Ages and stalls in the overview move with the clock.
+  setInterval(() => page.view === "overview" && draw(), 30_000);
   window.addEventListener("resize", () => {
     clearTimeout(resize);
     resize = window.setTimeout(draw, 120);

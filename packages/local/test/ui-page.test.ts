@@ -205,6 +205,7 @@ describe("the page's scripts", () => {
       "collab.js",
       "graph.js",
       "model.js",
+      "overview.js",
       "text.js",
       "threads.js",
     ]);

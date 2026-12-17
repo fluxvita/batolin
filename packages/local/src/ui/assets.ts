@@ -17,6 +17,7 @@ const SCRIPTS = [
   "collab.js",
   "graph.js",
   "model.js",
+  "overview.js",
   "text.js",
   "threads.js",
 ] as const;
@@ -35,12 +36,22 @@ const SHELL = `<!doctype html>
 <header class="top">
 <div class="brand"><img src="icon.svg" alt="" width="26" height="26"><div><h1>batolin</h1><p class="kicker">work room</p></div></div>
 <nav aria-label="Lines" class="lines"><ul id="lines"></ul></nav>
-<nav aria-label="Views" class="views"><button type="button" data-view="collab" class="selected">协作</button><button type="button" data-view="topo">拓扑</button><button type="button" data-view="dev">开发者</button></nav>
+<nav aria-label="Views" class="views"><button type="button" data-view="overview" class="selected">总览</button><button type="button" data-view="collab">协作</button><button type="button" data-view="topo">拓扑</button><button type="button" data-view="dev">开发者</button></nav>
 <button type="button" id="needs-pill" class="needs" hidden></button>
 <p id="status" role="status" class="conn">Opening a session…</p>
 </header>
 <main>
-<div id="view-collab" class="collab">
+<div id="view-overview" class="overview">
+<section class="ov-main">
+<div class="ov-head"><div><p class="eyebrow">总览</p><h2>这条 line 上的工作</h2></div><div id="ov-stats" class="ov-stats"></div></div>
+<ul id="ov-lanes" class="lanes"></ul>
+</section>
+<aside class="ov-side">
+<section class="card"><h2>等你处理</h2><ul id="ov-needs" class="needs-list"></ul></section>
+<section class="card"><h2>Agent 在忙什么</h2><p class="hint">一格一个 Agent，按设备分组；颜色是它正在做的那件大事。</p><div id="ov-hive" class="hive-wrap"></div><ul id="ov-legend" class="legend-list"></ul></section>
+</aside>
+</div>
+<div id="view-collab" class="collab" hidden>
 <aside class="rail">
 <section class="rail-sec"><div class="rail-head"><h3>任务</h3><button type="button" id="new-task" class="btn-ink sm">＋ 新任务</button></div><ul id="tasks" class="tasks"></ul></section>
 <section class="rail-sec"><div class="rail-head"><h3>成员</h3></div><div id="roster" class="roster"></div></section>
@@ -413,6 +424,89 @@ input { font: inherit; }
 .people { display: grid; gap: 8px; }
 .who { display: flex; align-items: center; gap: 10px; }
 .who .av { width: 26px; height: 26px; font-size: 11px; }
+
+/* the overview: big tasks as lanes | what waits for you, the agents' hive */
+.overview { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; padding: 18px 28px 40px; max-width: 1680px; margin: 0 auto; align-items: start; }
+@media (max-width: 1150px) { .overview { grid-template-columns: 1fr; } }
+.ov-main { position: relative; border-radius: var(--r-panel); padding: 20px 22px 22px; border: 1px solid rgba(96, 126, 162, .20);
+  background: radial-gradient(circle at 92% 0%, rgba(246, 200, 95, .18), transparent 42%), radial-gradient(circle at 0% 100%, rgba(124, 196, 248, .14), transparent 48%), linear-gradient(155deg, #fcfbf8 0%, #f3f5f8 100%); }
+.ov-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.ov-head h2 { font-size: 28px; letter-spacing: -.03em; }
+.ov-stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.stat { padding: 4px 12px; border-radius: 999px; background: rgba(255, 255, 255, .8); box-shadow: 0 0 0 1px var(--line-2); font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.stat.hot { background: var(--bad-bg); color: var(--bad); box-shadow: none; }
+.lanes { display: grid; gap: 12px; }
+.lanes .empty { color: var(--ink-3); padding: 20px 4px; }
+.lane { position: relative; background: #fff; border-radius: var(--r-card); box-shadow: 0 0 0 1px var(--line-2); padding: 14px 16px 12px 20px; overflow: hidden; }
+.lane::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--lane); }
+.lane.open { box-shadow: 0 0 0 1.5px var(--lane), 0 8px 24px rgba(60, 40, 20, .07); }
+.lane-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.lane-title { border: 0; background: none; padding: 0; text-align: left; font: 500 19px/1.3 var(--display); letter-spacing: -.01em; color: var(--ink); }
+.lane-title:hover { text-decoration: underline; text-decoration-color: var(--lane); text-underline-offset: 4px; }
+.lane-right { display: flex; align-items: center; gap: 10px; flex: none; }
+.ago { font: 11.5px var(--mono); color: var(--ink-3); }
+.stall { font-size: 11.5px; font-weight: 600; color: var(--amber-ink); background: var(--amber-soft); padding: 0 8px; border-radius: 999px; line-height: 19px; }
+.lane-bar { display: flex; gap: 3px; margin: 12px 0 8px; height: 10px; }
+.seg { flex: 1; min-width: 14px; border: 0; padding: 0; border-radius: 3px; background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.seg.st-done { background: var(--lane); box-shadow: none; opacity: .9; }
+.seg.st-active { background: repeating-linear-gradient(135deg, var(--lane) 0 6px, rgba(255, 255, 255, .55) 6px 10px); box-shadow: none; background-size: 200% 100%; animation: sweep 1.6s linear infinite; }
+@keyframes sweep { to { background-position: -28px 0; } }
+.seg.st-needs_you { background: #e0473b; box-shadow: none; }
+.seg.st-waiting { background: #fff; box-shadow: inset 0 0 0 1.5px var(--lane); }
+.seg:hover { transform: scaleY(1.4); }
+.lane-meta { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.crew { display: flex; flex-wrap: wrap; gap: 4px; }
+.crew-tag { padding: 0 8px; border-radius: 999px; font: 600 11px/20px var(--mono); background: var(--surface); color: var(--ink-3); box-shadow: inset 0 0 0 1px var(--line-1); }
+.crew-tag.busy { color: var(--ink); background: #fff; box-shadow: inset 0 0 0 1.5px var(--lane); }
+.lane-call { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; margin-top: 10px; padding: 8px 12px; border-radius: var(--r-small); border: 0; background: var(--bad-bg); color: var(--bad); text-align: left; font-size: 13px; }
+.lane-call b { flex: none; font-weight: 600; }
+.lane-call:hover { box-shadow: 0 0 0 1px rgba(179, 40, 29, .35); }
+.lane-foot { display: flex; gap: 8px; margin-top: 10px; }
+.tmap-wrap { margin-top: 12px; padding: 8px 8px 4px; border-radius: 12px; background: linear-gradient(var(--eng-wash) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, var(--eng-wash) 1px, transparent 1px) 0 0 / 24px 24px, var(--surface); box-shadow: inset 0 0 0 1px var(--line-1); }
+.tmap { display: block; width: 100%; height: auto; }
+.tmap .tick { stroke: var(--eng-3); stroke-width: 1; }
+.tmap .now { stroke: var(--amber); stroke-width: 1.2; stroke-dasharray: 3 3; }
+.tmap .tlabel { font: 10px var(--mono); fill: var(--ink-3); }
+.tmap .tedge { fill: none; stroke: var(--eng-1); stroke-width: 1.1; }
+.tmap .tshare { fill: none; stroke: rgba(242, 179, 61, .95); stroke-width: 1.3; stroke-dasharray: 4 3; }
+.tmap .trow { cursor: pointer; }
+.tmap .tband { fill: transparent; }
+.tmap .trow:hover .tband { fill: rgba(255, 255, 255, .85); }
+.tmap .tdot { fill: #b8bac2; }
+.tmap .st-active .tdot { fill: var(--lane); } .tmap .st-needs_you .tdot { fill: #e0473b; } .tmap .st-done .tdot { fill: #2fb36a; } .tmap .st-waiting .tdot { fill: #fff; stroke: var(--lane); stroke-width: 1.5; }
+.tmap .ttitle { font: 600 13px var(--sans); fill: var(--ink); }
+.tmap .root .ttitle { font: 500 15px var(--display); }
+.tmap .st-done .ttitle { fill: var(--ink-3); font-weight: 500; }
+.tmap .tsub { font: 11px var(--sans); fill: var(--ink-3); }
+.tmap .telse { font: 600 10.5px var(--sans); fill: var(--amber-ink); }
+.tmap .tspan { fill: var(--lane); opacity: .35; }
+.tmap .st-active .tspan { opacity: .85; } .tmap .st-needs_you .tspan { fill: #e0473b; opacity: .8; } .tmap .st-waiting .tspan { fill: #fff; stroke: var(--lane); stroke-width: 1.5; opacity: 1; }
+.tmap .thead { fill: #fff; stroke: var(--ink); stroke-width: 1.2; }
+.ov-side { display: grid; gap: 14px; }
+.ov-side h2 { font-size: 17px; margin-bottom: 6px; }
+.needs-list { display: grid; gap: 6px; margin-top: 6px; }
+.needs-list .empty { color: var(--ink-3); font-size: 13px; }
+.need-row { position: relative; width: 100%; display: grid; gap: 2px; text-align: left; padding: 9px 12px 9px 16px; border-radius: var(--r-small); border: 1px solid var(--line-2); background: #fff; overflow: hidden; }
+.need-row:hover { border-color: var(--line-3); }
+.need-row .stripe { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
+.need-row b { font-size: 12.5px; font-weight: 600; color: var(--bad); }
+.need-row span { font-size: 13.5px; }
+.need-row small { font-size: 11.5px; color: var(--ink-3); }
+.hive-wrap svg { display: block; width: 100%; height: auto; margin-top: 8px; }
+.hive .hlabel { font: 600 10px var(--mono); letter-spacing: .1em; fill: var(--ink-3); text-transform: uppercase; }
+.hive .hcell { cursor: pointer; }
+.hive .hpoly { fill: #fff; stroke: var(--line-3); stroke-width: 1; transition: transform .2s; }
+.hive .st-working .hpoly { stroke: rgba(22, 26, 43, .25); }
+.hive .st-blocked .hpoly { stroke: #e0473b; stroke-width: 2; }
+.hive .st-stopped .hpoly, .hive .st-starting .hpoly { fill: var(--bg-2); }
+.hive .st-unknown .hpoly { stroke-dasharray: 3 3; fill: var(--surface); }
+.hive .hub .hpoly { stroke: var(--amber); stroke-width: 2; }
+.hive .hname { font: 700 10.5px var(--sans); fill: var(--ink); pointer-events: none; }
+.hive .st-stopped .hname, .hive .st-unknown .hname { fill: var(--ink-3); }
+.hive .hq { fill: #e0473b; } .hive .hqt { font: 700 9px var(--sans); fill: #fff; pointer-events: none; }
+.legend-list { display: grid; gap: 4px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.legend-list li { display: flex; align-items: center; gap: 8px; }
+.ldot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 
 `;
 

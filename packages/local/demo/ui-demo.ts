@@ -464,6 +464,59 @@ function seedFleet() {
 
   // ios needs an answer; the rest of the release moves on its own.
   setState(l, "ios", { state: "working" });
+  // ios split off a part of its own: a test account from api (a grandchild of the release).
+  const acct = send(
+    l,
+    S("ios"),
+    "seat.api",
+    "给 TestFlight 审核准备一个测试账号\n审核要能登录，账号放进审核备注。",
+    { refs: [io.id], ago: 30 },
+  );
+  send(
+    l,
+    S("api"),
+    "seat.ios",
+    "建好了：review@fluxvita.ai，密码在 1Password 的「App Review」里。",
+    { reply_to: acct.id, ago: 22 },
+  );
+  // A long-running effort with parts waiting on each other.
+  const lan = send(
+    l,
+    P,
+    "seat.orch",
+    "把局域网中枢从 mac-studio 移到 linux-box\n不停机，各设备不用重新配对。",
+    { ago: 95 },
+  );
+  send(
+    l,
+    S("orch"),
+    `person.${ME}`,
+    "收到，分三步：api 先导出规则和账号，bench 在 linux-box 上起新中枢并压测，最后我来发起移交。",
+    { reply_to: lan.id, ago: 94 },
+  );
+  const ex = send(l, S("orch"), "seat.api", "导出局域网中枢的规则和账号\n按 #244 的格式。", {
+    refs: [lan.id],
+    ago: 93,
+  });
+  send(l, S("api"), "seat.orch", "导出好了：4 条 line 的规则、3 个账号，文件在 hub-export.json。", {
+    reply_to: ex.id,
+    ago: 70,
+  });
+  const up = send(l, S("orch"), "seat.bench", "在 linux-box 上起新中枢并压测 30 个席位", {
+    refs: [lan.id],
+    ago: 68,
+  });
+  send(
+    l,
+    S("bench"),
+    "seat.orch",
+    "新中枢起来了，压测跑了一半：目前没有丢消息，等基准任务占用的机器空出来再跑另一半。",
+    { reply_to: up.id, ago: 41 },
+  );
+  send(l, S("orch"), "seat.crawler", "移交前通知 linux-box 上的常驻任务暂停", {
+    refs: [lan.id],
+    ago: 40,
+  });
   askPerson(
     l,
     "ios",
