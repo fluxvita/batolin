@@ -394,6 +394,7 @@ describe("batolin ui: the prefix", () => {
       "collab.js",
       "graph.js",
       "model.js",
+      "overview.js",
       "text.js",
       "threads.js",
       "app.css",
