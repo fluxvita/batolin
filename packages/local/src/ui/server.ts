@@ -63,6 +63,14 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
 /** The streams a WebSocket may follow. */
 export const FOLLOWS: ReadonlySet<string> = new Set(["status.follow", "log.follow"]);
 
+/**
+ * The writes forwarded for the collaboration room (draft decision 0033): a person's message to a
+ * seat (`msg.publish`, which the local process takes from an operator only once the protocol has
+ * a person sender; until then it answers `not_allowed` and the page says so), and clearing a
+ * seat's attention after the person dealt with it in the host (`seat.clear`, 4.13).
+ */
+export const WRITES: ReadonlySet<string> = new Set(["msg.publish", "seat.clear"]);
+
 export type UpstreamState = "connected" | "disconnected" | "disabled";
 
 /** What the server forwards to: the local process, as an operator (the command's). */
@@ -373,7 +381,9 @@ export class UiServer {
     const op = value["op"];
     const params = value["params"] ?? {};
     const line = value["line"] ?? null;
-    if (typeof op !== "string" || !READ_ONLY.has(op)) return this.refuse(res, 403, "not_listed");
+    if (typeof op !== "string" || !(READ_ONLY.has(op) || WRITES.has(op))) {
+      return this.refuse(res, 403, "not_listed");
+    }
     if (!isObject(params) || (line !== null && typeof line !== "string")) {
       return this.refuse(res, 400, "bad_request");
     }
