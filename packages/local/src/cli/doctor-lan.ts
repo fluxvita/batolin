@@ -113,7 +113,7 @@ export async function hubMachineChecks(
         code: "hub_unchecked",
         host: "hub",
         message:
-          "this machine has a LAN hub: it is checked when batolin doctor runs in a terminal not started from a session",
+          "this machine has a LAN hub: it is checked when batolin doctor runs in your own terminal",
       },
     ];
   }

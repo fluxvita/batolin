@@ -66,6 +66,9 @@ describe("batolin uninstall", () => {
     const session = await cli(["uninstall", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
     assert.equal(session.code, EXIT.error);
     assert.match(session.stderr, /for operators, not sessions/);
+    // Said to the person; nothing an agent could follow around the guardrail (clearing them).
+    assert.match(session.stderr, /run it in your own terminal/);
+    assert.doesNotMatch(session.stderr, /\b(clear|unset|env -u)\b/i);
   });
 
   // Fails if the hook start installed is not taken out, the disabled mark not written, the local

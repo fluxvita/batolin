@@ -120,7 +120,7 @@ export function refuseSession(ctx: CommandContext, what: string): void {
   if (vars.length > 0) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
+      message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}), as a terminal started from a session (tmux, say) has too: run it in your own terminal`,
     });
   }
 }
