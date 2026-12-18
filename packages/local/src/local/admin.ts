@@ -11,6 +11,7 @@ import {
   partyOf,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import type { RemoteAccount } from "../cloud/account-link.ts";
 import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
@@ -51,6 +52,11 @@ export interface LocalStatus {
    * `config_dir` only for operators (null for anyone else).
    */
   accounts: AccountStatus[];
+  /**
+   * The accounts this user's other devices reported (5.10 account.list, 0033), each with its
+   * device's name; empty when not connected, or the cloud does not keep them.
+   */
+  remote_accounts: RemoteAccount[];
   /**
    * Every session-only variable the local process keeps (4.11): from its built-in list
    * (`builtin`), or declared by an adapter of `host`, online or not.

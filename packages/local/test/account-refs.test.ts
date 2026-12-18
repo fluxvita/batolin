@@ -121,6 +121,7 @@ it("labelProblem", () => {
   assert.match(labelProblem("") ?? "", /empty/);
   assert.match(labelProblem("é".repeat(33)) ?? "", /64 bytes/);
   assert.match(labelProblem("a\u001b[2Jb") ?? "", /not seen/);
+  assert.match(labelProblem("a\ud800b") ?? "", /not seen/, "a lone surrogate (the hub refuses it)");
 });
 
 // Fails if local.status's accounts give anyone but an operator the directory, list an account
