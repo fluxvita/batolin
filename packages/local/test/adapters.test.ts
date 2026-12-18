@@ -883,6 +883,10 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       env: { [ACCOUNT]: "/acct" },
     });
     assert.equal(object?.["open"], null, "open is for batolin's own only");
+    // What this device reports to its other devices (5.10 status.report) is the operator's
+    // object: attach with it, so attach_argv goes out (the status reporter takes its argv).
+    const reported = await s.local.status?.reportedSeat("default", "pal");
+    assert.deepEqual(reported?.attach?.argv, ["claude", "attach", "ab12cd34"]);
     ok(await (await s.open()).request("seat.register", { name: "orch" }));
     const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
     const orch = await s.open({ credential });
