@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
-import type { CommandContext } from "../src/cli/command.ts";
+import { type CommandContext, UsageError } from "../src/cli/command.ts";
 import { reply } from "../src/cli/commands/reply.ts";
+import { send } from "../src/cli/commands/send.ts";
 import { RequestError } from "../src/client.ts";
 
 // batolin reply <id> (4.6, 4.13) against a stand-in local process: to the sending seat with
@@ -99,5 +100,36 @@ describe("batolin reply", () => {
       run(denied.ctx),
       refused("not_allowed", new RegExp(`batolin send <seat> --reply-to ${ID} -`)),
     );
+  });
+});
+
+describe("an empty body (4.6)", () => {
+  // Fails if send or reply sends a message whose body on standard input is empty (no bytes, or
+  // white space only: a command that went wrong in the shell), instead of a usage error that says
+  // so; or refuses a body with anything in it.
+  it("send and reply: a usage error, nothing published", async () => {
+    for (const empty of ["", "   ", "\n", "\t\r\n  \n"]) {
+      const r = rig({
+        "msg.get": { id: ID, subject: "seat.dev", from: { kind: "seat", name: "orch" } },
+      });
+      (r.ctx as { readStdin: () => Promise<string> }).readStdin = async () => empty;
+      for (const go of [
+        () => run(r.ctx),
+        () => send.run(r.ctx, { values: {}, positionals: ["orch", "-"] }) as Promise<unknown>,
+      ]) {
+        await assert.rejects(
+          go(),
+          (e: unknown) =>
+            e instanceof UsageError &&
+            /the message body on standard input is empty/.test(e.message),
+          JSON.stringify(empty),
+        );
+      }
+      assert.ok(!r.asked.some((a) => a.op === "msg.publish"), "nothing published");
+    }
+    const ok = rig({ "msg.publish": { id: ID, duplicate: false, deliveries: [] } });
+    (ok.ctx as { readStdin: () => Promise<string> }).readStdin = async () => " x ";
+    await send.run(ok.ctx, { values: {}, positionals: ["orch", "-"] });
+    assert.equal(ok.asked.at(-1)?.params["body"], " x ", "sent as it is");
   });
 });

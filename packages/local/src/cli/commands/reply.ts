@@ -9,6 +9,7 @@
 
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
+import { bodyOrRefused } from "./send.ts";
 
 interface Delivery {
   seat: string;
@@ -44,7 +45,7 @@ export const reply: Command = {
         message: `message ${id} is from ${who}, which cannot receive messages`,
       });
     }
-    const body = await ctx.readStdin();
+    const body = bodyOrRefused(await ctx.readStdin());
     let result: { id: string; duplicate: boolean; deliveries: Delivery[] };
     try {
       result = (await client.request(

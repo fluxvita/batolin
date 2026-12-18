@@ -11,6 +11,16 @@ interface Delivery {
   mode: string | null;
 }
 
+/**
+ * The message body from standard input, refused when there is nothing in it (4.6): no bytes, or
+ * white space only, is most often a command that went wrong before batolin (a shell's quoting),
+ * and a message saying nothing is of no use to whoever gets it. Nothing is sent.
+ */
+export function bodyOrRefused(body: string): string {
+  if (body.trim() === "") throw new UsageError("the message body on standard input is empty");
+  return body;
+}
+
 export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
@@ -29,7 +39,7 @@ export const send: Command = {
       throw new UsageError("--deliver is one of now, turn, passive, hold");
     }
     const replyTo = values["reply-to"];
-    const body = await ctx.readStdin();
+    const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
     const result = (await client.request(
       "msg.publish",
