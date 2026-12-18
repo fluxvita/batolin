@@ -72,6 +72,21 @@ export interface AdapterDeclaration {
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
+/**
+ * The failure classes of `adapter.failed`'s `code` (4.14), one list for every host: the same name
+ * means the same on each. host_untrusted marks the seat failed; the others are ordinary failed
+ * starts, given to the person as start_failed's reason (4.7).
+ */
+export type LaunchFailureCode =
+  | "host_untrusted"
+  | "bad_start"
+  | "not_started"
+  | "no_session"
+  | "still_running"
+  | "resume_copy"
+  | "bad_resume"
+  | "settings_unwritable";
+
 export interface InstanceRef {
   line: string;
   seat: string;

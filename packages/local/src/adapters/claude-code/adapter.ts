@@ -54,7 +54,14 @@ import {
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
 import { statusLineCommand } from "./statusline.ts";
-import type { Capabilities, DeliverEvent, HostEnv, InstanceRef, LaunchEvent } from "./types.ts";
+import type {
+  Capabilities,
+  DeliverEvent,
+  HostEnv,
+  InstanceRef,
+  LaunchEvent,
+  LaunchFailureCode,
+} from "./types.ts";
 import { capabilitiesFor, supportsTurn } from "./version.ts";
 
 export interface AdapterOptions {
@@ -774,8 +781,9 @@ export class ClaudeCodeAdapter {
         await this.tryRequest("adapter.failed", {
           launch: event.launch,
           reason: outcome.reason,
-          // 4.14 (as of !265): the local process marks the seat failed, host_untrusted.
-          ...(outcome.untrusted ? { code: "host_untrusted" } : {}),
+          // 4.14: the failure's class, shared by every host's adapter (host_untrusted: the
+          // local process marks the seat failed; any other: start_failed's reason).
+          code: outcome.code,
         });
         return;
       }
@@ -814,16 +822,16 @@ export class ClaudeCodeAdapter {
     event: LaunchEvent,
   ): Promise<
     | { ok: true; session: HostSession; hostId: string }
-    | { ok: false; reason: string; untrusted?: true }
+    | { ok: false; reason: string; code: LaunchFailureCode }
   > {
     const deadline = this.o.now() + this.o.launchBudgetMs;
     const exe = event.start.argv[0];
-    if (!exe) return { ok: false, reason: "start.argv is empty" };
+    if (!exe) return { ok: false, reason: "start.argv is empty", code: "bad_start" };
     let path: string;
     try {
       path = launchSettingsPath(this.o.home, event.first_launch);
     } catch (error) {
-      return { ok: false, reason: (error as Error).message };
+      return { ok: false, reason: (error as Error).message, code: "bad_start" };
     }
     if (event.resume !== null) {
       // Resuming a session that is still running starts a copy (§8.4); refuse instead, before
@@ -832,10 +840,18 @@ export class ClaudeCodeAdapter {
       try {
         current = await this.o.host.list(commandEnv(event.start.env));
       } catch (error) {
-        return { ok: false, reason: `session list: ${(error as Error).message}` };
+        return {
+          ok: false,
+          reason: `session list: ${(error as Error).message}`,
+          code: "not_started",
+        };
       }
       if (stillRunning(current, event.resume)) {
-        return { ok: false, reason: "the session to resume is still running" };
+        return {
+          ok: false,
+          reason: "the session to resume is still running",
+          code: "still_running",
+        };
       }
     }
     // The session's own settings, from this launch (4.11): its hooks, and its environment with
@@ -857,6 +873,7 @@ export class ClaudeCodeAdapter {
       return {
         ok: false,
         reason: `cannot write the session settings: ${(error as Error).message}`,
+        code: "settings_unwritable",
       };
     }
 
@@ -876,6 +893,7 @@ export class ClaudeCodeAdapter {
       return {
         ok: false,
         reason: `${message}; a session named ${name} may have been left running`,
+        code: "not_started",
       };
     }
     if (hostUntrusted(output)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
@@ -892,6 +910,7 @@ export class ClaudeCodeAdapter {
       return {
         ok: false,
         reason: `no session id in the host's output; a session named ${name} may have been left running`,
+        code: "no_session",
       };
     }
 
@@ -930,9 +949,13 @@ export class ClaudeCodeAdapter {
           }
         } else if (outcome === "copy") {
           await this.stopCopy(sessions, short, event);
-          return { ok: false, reason: "resuming started a copy under a new session id" };
+          return {
+            ok: false,
+            reason: "resuming started a copy under a new session id",
+            code: "resume_copy",
+          };
         } else if (outcome !== "not_listed") {
-          return { ok: false, reason: `resume outcome: ${outcome}` };
+          return { ok: false, reason: `resume outcome: ${outcome}`, code: "no_session" };
         }
       }
       if (this.o.now() >= deadline) {
@@ -956,6 +979,7 @@ export class ClaudeCodeAdapter {
         return {
           ok: false,
           reason: `the started session did not appear in the session list; ${removed}`,
+          code: "no_session",
         };
       }
       await sleep(this.o.pollIntervalMs);
@@ -1172,11 +1196,11 @@ function untrustedOutcome(
   tag: string,
   cwd: string,
   log: (line: string) => void,
-): { ok: false; reason: string; untrusted: true } {
+): { ok: false; reason: string; code: "host_untrusted" } {
   log(`${tag}: the host has not been trusted in ${cwd}; no session was started`);
   return {
     ok: false,
     reason: `the host has not been trusted in ${cwd}: open it there once and accept the trust prompt`,
-    untrusted: true,
+    code: "host_untrusted",
   };
 }

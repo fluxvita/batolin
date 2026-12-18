@@ -299,7 +299,15 @@ interface SeatObject {
   host?: string | null;
   open?: unknown;
   capabilities?: { take?: string[] } | null;
-  launcher?: { code?: string; last_error?: string | null; cwd?: string } | null;
+  launcher?: {
+    code?: string;
+    last_error?: string | null;
+    cwd?: string;
+    at?: string;
+    reason?: string | null;
+    retry?: string;
+    message?: string;
+  } | null;
   name_mismatch?: string | null;
 }
 
@@ -332,6 +340,20 @@ export function seatChecks(
         code: "name_mismatch",
         host: o.host ?? o.line,
         message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: the new name cannot be taken now (another instance has it, or the rules or ${upstream} do not allow it), or is not a valid <line>:<seat>, or this instance does not follow renames (batolin started it, it became the seat by seat register or seat rebind, or it was claimed before an upgrade to a batolin that follows renames); to move it, use batolin seat rebind or batolin seat unregister`,
+      });
+    }
+    // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
+    if (o.launcher?.code === "start_failed") {
+      const l = o.launcher;
+      const why = `${shown(l.reason ?? "no code")}${l.message ? `: ${shown(l.message)}` : ""}`;
+      found.push({
+        level: "warning",
+        code: "start_failed",
+        host: o.line,
+        message:
+          l.retry === "on_message"
+            ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
+            : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
     if (o.launcher?.code === "host_untrusted") {

@@ -6,7 +6,7 @@
 // one. Times are Unix milliseconds.
 
 import type { DatabaseSync } from "node:sqlite";
-import { BACKOFF, HOUR_MS, type Reason } from "../../launcher/plan.ts";
+import { BACKOFF, HOUR_MS, type Reason, type StartFailure } from "../../launcher/plan.ts";
 
 /** A seat's persisted state; the defaults when the launcher never recorded anything for it. */
 export interface LauncherSeat {
@@ -24,6 +24,8 @@ export interface LauncherSeat {
   resumeFailed: string | null;
   /** The last exit (or failed launch) not followed by a launch yet. */
   lastExit: { at: number; abnormal: boolean } | null;
+  /** The last launch failed (4.14 launcher start_failed), until one starts or seat clear. */
+  startFailed: StartFailure | null;
 }
 
 const DEFAULT_SEAT: LauncherSeat = {
@@ -34,6 +36,7 @@ const DEFAULT_SEAT: LauncherSeat = {
   lastLaunchStart: null,
   resumeFailed: null,
   lastExit: null,
+  startFailed: null,
 };
 
 export type LaunchResult = "pending" | "started" | "failed" | "timeout" | "adapter_gone";
@@ -128,6 +131,10 @@ export class LauncherRecords {
         r["last_exit_at"] === null
           ? null
           : { at: r["last_exit_at"] as number, abnormal: r["last_exit_abnormal"] === 1 },
+      startFailed:
+        r["start_failed_json"] == null
+          ? null
+          : (JSON.parse(r["start_failed_json"] as string) as StartFailure),
     };
   }
 
@@ -138,15 +145,16 @@ export class LauncherRecords {
       .prepare(
         `INSERT INTO launcher_seats (line, name, paused, failed_json, failed_at, last_session_id,
            last_start, last_launch_start, resume_failed, last_exit_at, last_exit_abnormal,
-           last_session_first_launch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           last_session_first_launch, start_failed_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (line, name) DO UPDATE SET paused = excluded.paused,
            failed_json = excluded.failed_json, failed_at = excluded.failed_at,
            last_session_id = excluded.last_session_id, last_start = excluded.last_start,
            last_launch_start = excluded.last_launch_start,
            resume_failed = excluded.resume_failed, last_exit_at = excluded.last_exit_at,
            last_exit_abnormal = excluded.last_exit_abnormal,
-           last_session_first_launch = excluded.last_session_first_launch`,
+           last_session_first_launch = excluded.last_session_first_launch,
+           start_failed_json = excluded.start_failed_json`,
       )
       .run(
         line,
@@ -161,6 +169,7 @@ export class LauncherRecords {
         s.lastExit?.at ?? null,
         s.lastExit === null ? null : s.lastExit.abnormal ? 1 : 0,
         s.lastSession?.first_launch ?? null,
+        s.startFailed === null ? null : JSON.stringify(s.startFailed),
       );
   }
 

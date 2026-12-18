@@ -20,6 +20,7 @@ import {
   type AdapterLink,
   RequestError,
 } from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -690,4 +691,44 @@ test("while our batch runs, working, whatever the index says", async () => {
   await r.adapter.scanOnce();
   assert.equal(reports().at(-1), "idle");
   await r.done();
+});
+
+// Fails if a failed launch is reported without its class (4.14 adapter.failed `code`, the list
+// shared with Claude Code) or with another one's: an empty start, a resume id not the host's,
+// agy not started (its cwd gone included), a conversation named by an id not shaped as its own.
+test("launch: each failure with its code", async () => {
+  type Launch = LaunchEvent & { event: "launch" };
+  const launchOf = (over: Partial<LaunchEvent> = {}): Launch => ({
+    event: "launch",
+    launch: "L9",
+    line: "default",
+    seat: "fe",
+    start: { argv: ["agy"], cwd: "/srv/nowhere", env: {}, prompt: "", permission_mode: null },
+    resume: null,
+    first_launch: "L9",
+    ...over,
+  });
+  const failed = (result: Partial<BatchResult>) => async (): Promise<BatchResult> => ({
+    conversationId: null,
+    status: null,
+    exit: null,
+    signal: null,
+    timedOut: false,
+    error: null,
+    ...result,
+  });
+  const cases: [string, Launch, () => Promise<BatchResult>, string][] = [
+    ["empty argv", launchOf({ start: { ...launchOf().start, argv: [] } }), failed({}), "bad_start"],
+    ["resume not an id", launchOf({ resume: "--settings=/x" }), failed({}), "bad_resume"],
+    ["not started", launchOf(), failed({ error: "spawn agy ENOENT" }), "not_started"],
+    ["ended before init", launchOf(), failed({ exit: 1 }), "not_started"],
+    ["an id not the host's", launchOf(), failed({ exit: 0, invalidId: true }), "no_session"],
+  ];
+  for (const [what, event, runBatch, code] of cases) {
+    const r = await rig(() => null, Date.now, { runBatch });
+    await r.adapter.onEvent(event);
+    const params = r.sent.filter((s) => s.op === "adapter.failed").at(-1)?.params;
+    assert.equal(params?.["code"], code, what);
+    await r.done();
+  }
 });

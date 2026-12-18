@@ -214,7 +214,7 @@ describe("batolin seat start / stop / clear", () => {
     const start = await cli(["seat", "start", "dev", "--json"], env);
     assert.deepEqual([start.exit, JSON.parse(start.stdout)], [EXIT.ok, {}]);
     const clear = await cli(["seat", "clear", "dev"], env);
-    assert.match(clear.stdout, /^cleared dev: failed and its restart history/);
+    assert.match(clear.stdout, /^cleared dev: failed, its failed start and its restart history/);
     w.store.identities.newInstance(
       "default",
       "orch",

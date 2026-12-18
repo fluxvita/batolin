@@ -30,8 +30,7 @@ export const devicePassphrase: Command = {
     if (await isSession(ctx, null)) {
       throw new RequestError({
         code: "not_allowed",
-        message:
-          "batolin device passphrase is for operators: run it in a terminal not started from a session",
+        message: "batolin device passphrase is for operators: run it in your own terminal",
       });
     }
     const home = prepareHome(resolveHome(ctx.env)).path;
