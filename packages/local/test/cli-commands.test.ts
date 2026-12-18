@@ -138,7 +138,10 @@ describe("batolin msg get (4.6, 4.13)", () => {
     for (const id of ids) {
       const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "q" }));
       db.prepare("UPDATE messages SET id = ? WHERE id = ?").run(id, m["id"] as string);
-      db.prepare("UPDATE deliveries SET message_id = ? WHERE message_id = ?").run(id, m["id"] as string);
+      db.prepare("UPDATE deliveries SET message_id = ? WHERE message_id = ?").run(
+        id,
+        m["id"] as string,
+      );
     }
     const r = await cli(["msg", "get", "abcd"], env);
     assert.equal(r.code, 2, r.stderr);

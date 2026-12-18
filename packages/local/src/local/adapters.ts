@@ -936,8 +936,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
-    // 4.3: never a seat by the name system or source (0037).
-    if (isReservedSeatName(seat)) throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
+    // 4.3: never a seat by the name system or source (0037). A seat named source from before
+    // (its record still here) goes on working until it is released or unregistered.
+    const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
+    if (isReservedSeatName(seat) && !kept) {
+      throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
+    }
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);

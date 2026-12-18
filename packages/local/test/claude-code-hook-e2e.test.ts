@@ -103,8 +103,11 @@ describe("the hook against a real local process", () => {
     const out = await hook("UserPromptSubmit", env, w.sb.home);
     assert.notEqual(out, "", "the hook brought something in");
     const context = JSON.parse(out).hookSpecificOutput.additionalContext as string;
-    assert.match(context, new RegExp(`batolin ${String(one["id"])} from `));
-    assert.match(context, new RegExp(`batolin ${String(two["id"])} from `));
+    // Each block's head line with its short id (0037).
+    for (const m of [one, two]) {
+      const short = w.store.shortId("default", String(m["id"]));
+      assert.ok(context.includes(`From orch · reply: batolin reply ${short}\n`), context);
+    }
     assert.match(context, /first task/);
     assert.match(context, /second task/);
     assert.equal(await hook("UserPromptSubmit", env, w.sb.home), "", "nothing left to take");
