@@ -154,7 +154,8 @@ describe("the publish checks, in 4.15's order", () => {
       [orch, { subject: "$sys.notice.dev", body: "x" }],
       [orch, { subject: "seat.dev", body: 1 }],
       [orch, { subject: "seat.dev", body: "x", deliver: "soon" }],
-      [orch, { subject: "seat.dev", body: "x", reply_to: "01jdz3f0r8p2c6x1z9y3k7m5qb" }],
+      // Not a ULID (its first character past 7); one in lower case is taken (0037).
+      [orch, { subject: "seat.dev", body: "x", reply_to: "81JDZ3F0R8P2C6X1Z9Y3K7M5QB" }],
       [orch, { subject: "seat.dev", body: "x", refs: Array.from({ length: 33 }, () => "r") }],
       [orch, { subject: "seat.dev", body: "x", refs: ["y".repeat(1025)] }],
       [orch, { subject: "seat.dev", body: "x", dedup_key: "k" }],

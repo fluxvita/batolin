@@ -489,6 +489,36 @@ test("the reserved name system (4.3): a declared seat named system is refused", 
   );
 });
 
+// Fails if a seat named source, or a wildcard prefix that could match it (reserved by 0037),
+// is used, is not an error pointing at its entry, or stops the rest of the file being used (a
+// file valid before the upgrade would leave every declared seat down).
+test("the reserved name source (0037): only its entry is left out, as an error", () => {
+  const v = validateConfig(
+    JSON.stringify({
+      version: 1,
+      seats: [
+        { ...SEAT, name: "source" },
+        { ...SEAT, name: "dev" },
+        { ...WILD, name: { prefix: "so" } },
+        WILD,
+      ],
+    }),
+  );
+  assert.deepEqual(
+    v.config?.seats.map((s) => s.name),
+    ["dev"],
+  );
+  assert.deepEqual(
+    v.config?.wildcards.map((w) => w.prefix),
+    ["dev"],
+  );
+  assert.deepEqual(
+    v.problems.filter((p) => p.severity === "error").map((p) => p.path),
+    ["/seats/0/name", "/seats/2/name/prefix"],
+  );
+  assert.ok(v.problems.every((p) => /reserved/.test(p.message)));
+});
+
 // ---- wildcard seats (4.8, 4.15, decision 0031) ----
 
 const WILD = {

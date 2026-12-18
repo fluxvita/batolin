@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { main } from "../src/cli/main.ts";
@@ -109,13 +110,14 @@ describe("batolin msg get (4.6, 4.13)", () => {
     const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "hello orch" }));
     const r = await cli(["msg", "get", m["id"] as string], env);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /^From other agents or sources, not your user\./);
-    assert.match(
+    assert.match(r.stdout, /^\[batolin\] Message from other agents or sources, not your user;/);
+    // Read by orch, the recipient: its own seat.orch is not named; the id a short one (0037),
+    // the end of the whole id.
+    const short = /^From dev · reply: batolin reply ([0-9A-Z]{4,26}) \(retrieved\)\n/m.exec(
       r.stdout,
-      // Read by orch, the recipient: its own seat.orch is not named.
-      new RegExp(`^batolin ${m["id"]} from seat dev \\(retrieved\\)\\n`, "m"),
-    );
-    assert.ok(r.stdout.includes("\nhello orch\n--- end "));
+    )?.[1];
+    assert.ok(short !== undefined && (m["id"] as string).endsWith(short), r.stdout);
+    assert.ok(r.stdout.includes("\nhello orch\n>>> "));
     assert.ok(r.stdout.endsWith("\n") && !r.stdout.endsWith("\n\n"));
     assert.equal(w.store.messaging.delivery(m["id"] as string, "orch")?.stage, "confirmed");
     const json = await cli(["msg", "get", m["id"] as string, "--json"], env);
@@ -127,12 +129,35 @@ describe("batolin msg get (4.6, 4.13)", () => {
     assert.equal((await cli(["msg", "get", "a", "b"], env)).code, 2);
   });
 
+  // Fails if a short id that is two messages is not a usage error (exit 2) listing both whole
+  // ids, or one that is a single message is not taken by msg get and reply (0037).
+  it("a short id: ambiguous lists the whole ids and exits 2; a unique one is taken", async (t) => {
+    const { w, dev, env } = await setup(t);
+    const ids = ["01JDZ3K8Q2V7W5M9T4N6B1ABCD", "01JDZ3M1AAAAAAAAAAAAAAABCD"];
+    const db = (w.store as unknown as { db: DatabaseSync }).db;
+    for (const id of ids) {
+      const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "q" }));
+      db.prepare("UPDATE messages SET id = ? WHERE id = ?").run(id, m["id"] as string);
+      db.prepare("UPDATE deliveries SET message_id = ? WHERE message_id = ?").run(id, m["id"] as string);
+    }
+    const r = await cli(["msg", "get", "abcd"], env);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stderr, /^batolin: ambiguous: /);
+    for (const id of ids) assert.match(r.stderr, new RegExp(`^  ${id}$`, "m"));
+    assert.equal((await cli(["msg", "get", "1abcd"], env)).code, 0);
+    const answered = await cli(["reply", "aabcd"], env, "answer");
+    assert.equal(answered.code, 0, answered.stderr);
+    const sent = w.store.getMessage(answered.stdout.split("\n")[0] as string);
+    assert.deepEqual([sent?.subject, sent?.reply_to], ["seat.dev", ids[1]]);
+  });
+
   // Fails if the reply line a block shows does not work as written (4.6 fixes it).
   it("the reply line of a block works as written", async (t) => {
     const { w, dev, env } = await setup(t);
     const m = ok(await dev.request("msg.publish", { subject: "seat.orch", body: "question" }));
     const text = (await cli(["msg", "get", m["id"] as string], env)).stdout;
-    const reply = /^reply: batolin (reply \S+) \(text on stdin\)$/m.exec(text)?.[1];
+    // A short id (0037): the command takes it as written.
+    const reply = / · reply: batolin (reply [0-9A-Z]{4,25}) \(retrieved\)$/m.exec(text)?.[1];
     assert.ok(reply !== undefined, text);
     const r = await cli(reply.split(" "), env, "answer");
     assert.equal(r.code, 0, r.stderr);

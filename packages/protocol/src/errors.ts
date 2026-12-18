@@ -35,6 +35,9 @@ export const ERROR_CODES = [
   "transfer_failed",
   // 4.14 rules.write: the rules file changed since it was read (base_hash does not match).
   "file_changed",
+  // 4.6 "短 id" (decision record 0037): a prefix or suffix of a message id that is more than one
+  // of the caller's messages; `candidates` lists whole ids.
+  "ambiguous",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

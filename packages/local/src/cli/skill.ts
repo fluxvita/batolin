@@ -41,7 +41,7 @@ export const SKILL_PLACES: Readonly<Record<string, readonly string[]>> = {
 export function skillText(version: string, dataId: string): string {
   return `---
 name: batolin
-description: How to work with other agent sessions through batolin. Read it when the user wants to hand work to another session or seat, to wait for another session to finish, or when a message from batolin (a block starting with "batolin <id> from") arrives in this session. Not needed otherwise.
+description: How to work with other agent sessions through batolin. Read it when the user wants to hand work to another session or seat, to wait for another session to finish, or when messages from batolin (a batch starting with "[batolin]") arrive in this session. Not needed otherwise.
 batolin: ${version} ${dataId}
 ---
 

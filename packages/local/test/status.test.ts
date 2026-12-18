@@ -776,6 +776,15 @@ describe("seat.wait (4.14)", () => {
     assert.equal(again["state"], "idle");
     assert.equal(again["since"], met["since"]);
     assert.equal(again["seat"], "bot");
+    // A short id (0037): the end of the id, any case, is the same message.
+    const short = ok(
+      await op.request("seat.wait", {
+        seat: "bot",
+        until: ["idle"],
+        after: id.slice(-6).toLowerCase(),
+      }),
+    );
+    assert.equal(short["since"], met["since"]);
   });
 
   // Fails if a push is not waited for along 4.14's turn boundaries: now into a running turn

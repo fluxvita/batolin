@@ -42,11 +42,10 @@ import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { type Notice, notice } from "./format.ts";
+import { resolveMessageId } from "./message-ids.ts";
 import type { NamePolicy } from "./policy.ts";
 import type { SeatState } from "./states.ts";
-
 import type { SubChange } from "./store/cloud-lines.ts";
-
 import type { NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
@@ -203,6 +202,19 @@ export class Messages {
     if (caller.kind !== "seat" && caller.kind !== "source") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
+    const frame = { ...ctx.request.frame };
+    // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
+    if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
+      frame["reply_to"] = resolveMessageId(
+        frame["reply_to"],
+        (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
+        (id) => {
+          if (this.o.store.messaging.delivery(id, caller.name) !== null) return true;
+          const from = this.o.store.getMessage(id)?.from;
+          return from?.kind === "seat" && from.name === caller.name;
+        },
+      );
+    }
     const {
       subject,
       body,
@@ -211,7 +223,7 @@ export class Messages {
       refs,
       dedup_key: dedupKey,
       author,
-    } = messageFields(ctx.request.frame, caller.kind);
+    } = messageFields(frame, caller.kind);
     const size = bytes(body);
 
     const line = caller.line;
