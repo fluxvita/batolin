@@ -1,12 +1,16 @@
-// line.init and rules.show (4.14, 4.13, 4.15; decision record 0020).
+// line.init, rules.show, rules.read and rules.write (4.14, 4.13, 4.15; decision record 0020).
 //
 // line.init writes a line's default rules file before any seat is on it, so a person can set the
 // rules before opening sessions; the line exists from then on (its directory). rules.show gives
 // the rules a line goes by now: every key with a value, the limits not written filled in with
 // their initial values, and the defaults only leaving a key out can say listed with what they
 // mean; for a broken file, the last valid version; for a line on the cloud, the control plane's.
+// rules.read and rules.write are the rules file itself, for an editor (batolin ui, 4.13): read
+// with its hash; written only when valid and still the file that was read (base_hash), to a
+// temporary file then renamed, and adopted at once. On a line on the cloud that file is a draft.
 
-import { lstatSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -15,11 +19,14 @@ import {
   type LimitName,
   type Lists,
   type NameEntry,
+  type Problem,
   type Rules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
+import { checkOwnDir, replaceOwnFile, UnsafeFileError } from "../files.ts";
+import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../rules-text.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
-import { type DefaultRules, rulesFileOf } from "./line-files.ts";
+import { type DefaultRules, LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { RulesView } from "./rules-store.ts";
 
 /** One default rules.show reports: filled into `rules` (written), or only meant by absence. */
@@ -158,10 +165,124 @@ export interface LineRequestsOptions {
   isJoined: (line: string) => boolean;
   /** Whether a line exists here (4.15): declared or registered seats, sources, its directory. */
   lineExists: (line: string) => boolean;
+  /** How a text would be judged as a line's rules file now (RulesStore.judgeText). */
+  judge?: (line: string, text: string) => Problem[];
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The rules file's text, opened as the owner's (4.2): bad_request when it cannot be. */
+function readRules(path: string): string | null {
+  try {
+    return readRulesFile(path);
+  } catch (err) {
+    if (err instanceof RulesTooLarge) {
+      throw new ProtocolError(
+        "bad_request",
+        `${path} is over ${RULES_TEXT_MAX_BYTES} bytes: edit it outside batolin`,
+      );
+    }
+    if (err instanceof UnsafeFileError) throw new ProtocolError("bad_request", err.message);
+    throw err;
+  }
+}
+
+/** lines/ and lines/<line>/, made if missing, checked as the owner's (4.2). */
+function rulesDir(home: string, line: string): string {
+  for (const dir of [join(home, LINES_DIR), join(home, LINES_DIR, line)]) {
+    let ok: boolean;
+    try {
+      ok = checkOwnDir(dir);
+    } catch (err) {
+      throw new ProtocolError("bad_request", (err as Error).message);
+    }
+    if (!ok) mkdirSync(dir, { mode: 0o700 });
+  }
+  return join(home, LINES_DIR, line);
 }
 
 export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHandler][] {
+  const operatorLine = ({ caller, request }: RequestContext, op: string): string => {
+    if (caller.kind !== "operator")
+      throw new ProtocolError("not_allowed", `${op} is for operators`);
+    const line = request.frame["line"];
+    if (!isName(line)) {
+      throw new ProtocolError(
+        "bad_request",
+        "line must be a line name: [a-z0-9_-]+, at most 64 bytes",
+      );
+    }
+    return line;
+  };
+  const judge = (line: string, text: string): Problem[] => {
+    if (o.judge === undefined) throw new ProtocolError("internal", "no rules loaded");
+    return o.judge(line, text);
+  };
   return [
+    [
+      "rules.read",
+      (ctx: RequestContext) => {
+        const line = operatorLine(ctx, "rules.read");
+        if (!o.isJoined(line) && !o.lineExists(line)) {
+          throw new ProtocolError("unknown_name", `there is no line ${line}`);
+        }
+        const path = join(o.home, rulesFileOf(line));
+        const text = readRules(path);
+        if (text === null) return { path, text: null, hash: null, state: "absent" };
+        const valid = !judge(line, text).some((p) => p.severity === "error");
+        return { path, text, hash: sha256(text), state: valid ? "valid" : "invalid" };
+      },
+    ],
+    [
+      "rules.write",
+      (ctx: RequestContext) => {
+        const line = operatorLine(ctx, "rules.write");
+        const { text, base_hash: base } = ctx.request.frame;
+        if (typeof text !== "string" || Buffer.byteLength(text) > RULES_TEXT_MAX_BYTES) {
+          throw new ProtocolError(
+            "bad_request",
+            `text must be a string of at most ${RULES_TEXT_MAX_BYTES} bytes`,
+          );
+        }
+        if (base !== null && (typeof base !== "string" || !/^[0-9a-f]{64}$/.test(base))) {
+          throw new ProtocolError(
+            "bad_request",
+            "base_hash must be the file's SHA-256 (64 hex digits), or null when there is none",
+          );
+        }
+        // Checked first: nothing is written for rules that would not be taken (4.15).
+        const problems = judge(line, text);
+        const errors = problems.filter((p) => p.severity === "error");
+        if (errors.length > 0) {
+          throw new ProtocolError("bad_request", `the rules of line ${line} are not valid`, {
+            problems,
+          });
+        }
+        // A line not here yet: made as line init makes it (its directory), from no file only.
+        if (!o.isJoined(line) && !o.lineExists(line) && base !== null) {
+          throw new ProtocolError("unknown_name", `there is no line ${line}`);
+        }
+        const dir = rulesDir(o.home, line);
+        const path = join(dir, "rules.json");
+        const now = readRules(path);
+        // Best effort: between this look and the rename below, an editor may still write.
+        if ((now === null ? null : sha256(now)) !== base) {
+          throw new ProtocolError(
+            "file_changed",
+            `${path} changed since it was read: read it again, then change it`,
+          );
+        }
+        try {
+          replaceOwnFile(dir, "rules.json", text);
+        } catch (err) {
+          if (err instanceof UnsafeFileError) throw new ProtocolError("bad_request", err.message);
+          throw err;
+        }
+        // Adopted at once (4.15 "改了立即生效"): the next look at the rules reads the new file.
+        o.view?.(line);
+        return { hash: sha256(text), problems };
+      },
+    ],
     [
       "line.init",
       ({ caller, request }: RequestContext) => {

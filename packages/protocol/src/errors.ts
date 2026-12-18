@@ -33,6 +33,8 @@ export const ERROR_CODES = [
   // target's).
   "hub_moving",
   "transfer_failed",
+  // 4.14 rules.write: the rules file changed since it was read (base_hash does not match).
+  "file_changed",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
