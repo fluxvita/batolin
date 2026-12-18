@@ -296,6 +296,8 @@ export function showSeat(o: StateObject): string {
   }
   const caps = o["capabilities"] as { push: string[]; take: string[]; confirms: boolean } | null;
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
+  // Operators only (4.14 `attach`): absent to anyone else, and then not shown.
+  const attach = o["attach"] as { argv: string[]; env: Record<string, string> } | null | undefined;
   const sameName =
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
@@ -322,6 +324,7 @@ export function showSeat(o: StateObject): string {
     `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
     `launcher: ${launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
+    ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
   ].join("\n");
 }
 

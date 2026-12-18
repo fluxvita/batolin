@@ -65,6 +65,9 @@ export function declaration(): AdapterDeclaration {
     permission_modes: [],
     skip_permission_modes: [],
     open_command: ["agy", "--conversation={session_id}"],
+    // A CLI conversation is entered by its id, its host_id (4.11 "进入"); the app's have none,
+    // and are opened in the app.
+    attach_command: ["agy", "--conversation={host_id}"],
     host_tags: [...HOST_TAGS],
     accounts: "single",
     instances: "per_batch",

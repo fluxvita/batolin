@@ -26,6 +26,9 @@ import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
 
+/** A host id that can go into a command line as one word (4.14 `attach`). */
+const HOST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 /** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
 export const STATUS_HISTORY_MAX = 64;
 /** seat.wait's history: at most this long (4.14, initial value). */
@@ -84,6 +87,11 @@ export interface SeatStatus {
    */
   session_name?: string | null;
   account?: string | null;
+  /**
+   * Operators only, as session_name: how to enter the running session the host's own way (4.14
+   * `attach`), for any instance here with a host id its adapter's attach_command can take.
+   */
+  attach?: { argv: string[]; env: Record<string, string> } | null;
   /**
    * The opaque identifier of the account the instance runs in, and its display name (4.13,
    * accounts.json), null when it is in none taken in (or on another device). Added as the
@@ -147,6 +155,8 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
   openCommand?: (host: string) => readonly string[] | null;
+  /** The `attach_command` its adapter declared for a host kind (4.14), or null. */
+  attachCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
   /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
@@ -592,6 +602,23 @@ export class Status {
     return { argv, env: { ...(instance.hostEnv ?? {}) } };
   }
 
+  /**
+   * 4.14 `attach`: the adapter's attach_command with this instance's host id put in, and its
+   * account environment; for any instance here, whoever started it. Null without a host id, or
+   * one not shaped as a single word ([A-Za-z0-9_-]{1,64}: it goes into a command line, and must
+   * never become another option there), or without an attach_command.
+   */
+  private attachOf(instance: InstanceRecord): NonNullable<SeatStatus["attach"]> | null {
+    const { host, hostId } = instance;
+    if (host === null || hostId === null || !HOST_ID.test(hostId)) return null;
+    const template = this.o.attachCommand?.(host) ?? null;
+    if (template === null) return null;
+    return {
+      argv: template.map((a) => a.replaceAll("{host_id}", hostId)),
+      env: { ...(instance.hostEnv ?? {}) },
+    };
+  }
+
   private sourceObject(k: Known): SourceStatus | null {
     if (!this.o.store.identities.sourceExists(k.line, k.name)) return null;
     const before = k.own?.state ?? "disconnected";
@@ -771,6 +798,7 @@ export class Status {
         const {
           session_name: _n,
           account: _a,
+          attach: _e,
           account_ref: _r,
           account_label: _l,
           ...rest
@@ -784,10 +812,13 @@ export class Status {
       const instance = instanceOf(o);
       const a = accountOf(o);
       const ref = { account_ref: a?.account_ref ?? null, account_label: a?.label ?? null };
-      if (instance === null) return { ...o, session_name: null, account: null, ...ref };
+      if (instance === null) {
+        return { ...o, session_name: null, account: null, attach: null, ...ref };
+      }
       return {
         ...o,
         session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
+        attach: this.attachOf(instance),
         account:
           instance.host === null || instance.hostEnv === null
             ? null

@@ -59,6 +59,11 @@ export interface AdapterDeclaration {
    */
   open_command: string[] | null;
   /**
+   * How to enter a running session (4.14 `attach_command`): an argv template with `{host_id}`
+   * exactly once; absent when the host has none.
+   */
+  attach_command?: string[] | null;
+  /**
    * The opening tags the host wraps messages in. The local process breaks them in every body so a
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */

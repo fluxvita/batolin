@@ -149,6 +149,8 @@ describe("adapter.attach (4.14)", () => {
         session_only_env: [],
         host_tags: [],
         open_command: DECLARATION.open_command,
+        // Not declared by this adapter: listed as none.
+        attach_command: null,
         scan: [{ [ACCOUNT]: "" }],
         unlisted: [],
       },
@@ -829,6 +831,64 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       ok(await op.request("status.get", { seat: "dev" })) as unknown as Record<string, unknown>[]
     )[0];
     assert.equal(object?.["open"], null);
+  });
+
+  // Fails if a session claimed by its name (not batolin's) is given no attach once its adapter
+  // lists its host id (4.14: any instance here with one), if attach is given to anyone but an
+  // operator, or a host id not shaped as one word is put into the command line.
+  it("attach: any instance with a host id; operators only; a host id as one word", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter({
+      ...DECLARATION,
+      attach_command: ["claude", "attach", "{host_id}"],
+    });
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "pal",
+        session_id: "s9",
+        pid: 4242,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const list = (hostId: string) =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          {
+            session_id: "s9",
+            pid: 4242,
+            name: "default:pal",
+            status: "idle",
+            state: null,
+            host_id: hostId,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+        ],
+      });
+    ok(await list("ab12cd34"));
+    const op = await s.open();
+    const seen = async (conn: typeof op) =>
+      (
+        ok(await conn.request("status.get", { seat: "pal" })) as unknown as Record<
+          string,
+          unknown
+        >[]
+      )[0];
+    const object = await seen(op);
+    assert.deepEqual(object?.["attach"], {
+      argv: ["claude", "attach", "ab12cd34"],
+      env: { [ACCOUNT]: "/acct" },
+    });
+    assert.equal(object?.["open"], null, "open is for batolin's own only");
+    ok(await (await s.open()).request("seat.register", { name: "orch" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    assert.equal(Object.hasOwn((await seen(orch)) ?? {}, "attach"), false, "a seat sees none");
+    ok(await list("--settings=/x"));
+    assert.equal((await seen(op))?.["attach"], null, "not one word: none");
   });
 
   // Fails if the sessions an adapter lists do not identify callers: a hello from a listed

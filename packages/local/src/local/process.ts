@@ -523,6 +523,7 @@ export class LocalProcess {
             accountOf: (host, hostEnv) =>
               accountRefOf(extra.config?.view().config ?? null, this.accountRefs, host, hostEnv),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
+            attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
     const status = this.status;
     // The status reporter's state objects are this process's (5.10 status.report).
@@ -821,6 +822,7 @@ export class LocalProcess {
                     session_only_env: d?.session_only_env ?? [],
                     host_tags: d?.host_tags ?? [],
                     open_command: d?.open_command ?? null,
+                    attach_command: d?.attach_command ?? null,
                     scan: a.scan,
                     unlisted: a.unlisted,
                   };
