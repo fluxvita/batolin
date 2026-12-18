@@ -64,7 +64,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
 export const FOLLOWS: ReadonlySet<string> = new Set(["status.follow", "log.follow"]);
 
 /**
- * The writes forwarded for the collaboration room (draft decision 0033): a person's message to a
+ * The writes forwarded for the collaboration room (draft decision 0034): a person's message to a
  * seat (`msg.publish`, which the local process takes from an operator only once the protocol has
  * a person sender; until then it answers `not_allowed` and the page says so), and clearing a
  * seat's attention after the person dealt with it in the host (`seat.clear`, 4.13).

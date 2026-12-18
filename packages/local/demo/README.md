@@ -37,7 +37,7 @@ node packages/local/demo/ui-demo.ts
 
 ## 和真实 batolin 的差别
 
-- 人发消息（`msg.publish` 由操作者以「人」的身份发）是草稿 [0033](../../../docs/zh-CN/process/decisions/0033-collab-room.md) 提出的协议改动，本机进程还不支持：对着真实的 batolin，界面能打开、能看，发送会显示 `not_allowed`。
+- 人发消息（`msg.publish` 由操作者以「人」的身份发）是草稿 [0034](../../../docs/zh-CN/process/decisions/0034-collab-room.md) 提出的协议改动，本机进程还不支持：对着真实的 batolin，界面能打开、能看，发送会显示 `not_allowed`。
 - 席位的 `user`（团队里这个席位属于谁）和 `signals.context.used`（上下文用量，#279）也是先定下的字段，协议里还没有。
 
 ## 对着真实的 batolin 看（Mac）
