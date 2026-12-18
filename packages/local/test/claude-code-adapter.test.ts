@@ -1148,6 +1148,11 @@ test("launch: first start writes the settings, runs the command, reports started
       /^\[ -e \/home\/alice\/\.batolin\/question-pending \] \|\| exit 0; exec /,
     );
     assert.equal(written.hooks.PreToolUse[0].matcher, "AskUserQuestion");
+    // batolin's status line (4.11 "status line"): this session's only, by the same CLI.
+    assert.deepEqual(written.statusLine, {
+      type: "command",
+      command: "/usr/bin/node /opt/batolin/cli.js statusline run",
+    });
     assert.equal(written.env.CLAUDE_CONFIG_DIR, WORK);
     assert.equal(written.env.CLAUDECODE, "");
     assert.equal(written.env.CLAUDE_CODE_CHILD_SESSION, "");

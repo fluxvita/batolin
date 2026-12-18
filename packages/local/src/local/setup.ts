@@ -31,6 +31,8 @@ export const SETUP_COMMANDS: readonly string[] = [
   "account rm",
   "hook install",
   "hook uninstall",
+  "statusline install",
+  "statusline uninstall",
   "line use",
 ];
 

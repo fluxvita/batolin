@@ -136,13 +136,17 @@ export function sessionSettings(
   env: Readonly<Record<string, string>> = {},
   cleared: readonly string[] = [],
   timeoutSeconds = HOOK_TIMEOUT_SECONDS,
+  statusLine: string | null = null,
   marker: string | null = null,
 ): string {
   const hooks = hookSettings(hookCommand, timeoutSeconds, {}, marker);
   const sessionEnv: Record<string, string> = Object.create(null);
   for (const name of cleared) sessionEnv[name] = "";
   for (const [name, value] of Object.entries(env)) sessionEnv[name] = value;
-  return `${JSON.stringify({ hooks, env: { ...sessionEnv } }, null, 2)}\n`;
+  // batolin's status line (4.11 "status line"): it runs the person's own and reports the
+  // context window and rate limits; only this session's, the person's settings untouched.
+  const line = statusLine === null ? {} : { statusLine: { type: "command", command: statusLine } };
+  return `${JSON.stringify({ hooks, ...line, env: { ...sessionEnv } }, null, 2)}\n`;
 }
 
 /**

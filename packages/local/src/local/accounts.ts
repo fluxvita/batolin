@@ -34,6 +34,7 @@ import { ACCOUNT_ENV as CLAUDE_CODE_ACCOUNT_ENV } from "../adapters/claude-code/
 import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { type AdapterSettings, validateConfig } from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
+import { labelProblem } from "./account-refs.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -68,6 +69,15 @@ export interface AccountsOptions {
   accounts?: (host: string) => "config_dir" | "single" | undefined;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
+  /**
+   * The accounts' identifiers and display names (accounts.json, 4.13): brought in step with the
+   * configuration once it changed (an account taken out loses its identifier), and a display name
+   * given with account.add set. Absent: not kept.
+   */
+  refs?: {
+    sync(): void;
+    setLabel(host: string, configDir: string | null, label: string): boolean;
+  };
 }
 
 type Env = Record<string, string>;
@@ -303,70 +313,97 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.add");
         const { host, env } = params(ctx);
-        // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
-        if (single(host)) {
-          return edit(
-            host,
-            (settings) =>
-              settings?.enabled === true
-                ? null
-                : (mine) => {
-                    mine["enabled"] = true;
-                  },
-            () => ({ enabled: true }),
-          );
-        }
-        checkSessionDir(ctx.caller, env);
-        const want = key(host, env);
-        return editScan(
-          host,
-          (scan, defaultEnv) =>
-            key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
-              ? null
-              : [...scan, env],
-          () => (key(host, {}) === want ? null : [env]),
-        );
+        const label = labelOf(ctx);
+        const result = addAccount(ctx, host, env);
+        // Its identifier made (or kept), then the display name it was given, if any.
+        o.refs?.sync();
+        if (label !== null)
+          o.refs?.setLabel(host, single(host) ? null : accountDir(host, env), label);
+        return result;
       },
     ],
     [
       "account.remove",
       (ctx: RequestContext) => {
         setupCallerOnly(ctx.caller, "account.remove");
-        const { host, env } = params(ctx);
-        // One login: turned off, the key taken out (not written false: off is the default).
-        if (single(host)) {
-          return edit(
-            host,
-            (settings) =>
-              settings?.enabled === undefined
-                ? null
-                : (mine) => {
-                    delete mine["enabled"];
-                  },
-            () => null,
-          );
-        }
-        const want = key(host, env);
-        const refuseDefault = (defaultEnv: Env) => {
-          if (key(host, defaultEnv) === want) {
-            throw bad(
-              `that is the default ${host} account (adapters.${host}.env): change config.json to change it`,
-            );
-          }
-        };
-        return editScan(
-          host,
-          (scan, defaultEnv) => {
-            refuseDefault(defaultEnv);
-            const kept = scan.filter((e) => key(host, e) !== want);
-            return kept.length === scan.length ? null : kept;
-          },
-          () => {
-            refuseDefault({});
-            return null;
-          },
-        );
+        const result = removeAccount(ctx);
+        // Taken out: its identifier goes with it, and taking it in again gives a new one.
+        o.refs?.sync();
+        return result;
       },
     ],
   ];
+
+  function addAccount(ctx: RequestContext, host: string, env: Env) {
+    // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
+    if (single(host)) {
+      return edit(
+        host,
+        (settings) =>
+          settings?.enabled === true
+            ? null
+            : (mine) => {
+                mine["enabled"] = true;
+              },
+        () => ({ enabled: true }),
+      );
+    }
+    checkSessionDir(ctx.caller, env);
+    const want = key(host, env);
+    return editScan(
+      host,
+      (scan, defaultEnv) =>
+        key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
+          ? null
+          : [...scan, env],
+      () => (key(host, {}) === want ? null : [env]),
+    );
+  }
+
+  function removeAccount(ctx: RequestContext) {
+    const { host, env } = params(ctx);
+    // One login: turned off, the key taken out (not written false: off is the default).
+    if (single(host)) {
+      return edit(
+        host,
+        (settings) =>
+          settings?.enabled === undefined
+            ? null
+            : (mine) => {
+                delete mine["enabled"];
+              },
+        () => null,
+      );
+    }
+    const want = key(host, env);
+    const refuseDefault = (defaultEnv: Env) => {
+      if (key(host, defaultEnv) === want) {
+        throw bad(
+          `that is the default ${host} account (adapters.${host}.env): change config.json to change it`,
+        );
+      }
+    };
+    return editScan(
+      host,
+      (scan, defaultEnv) => {
+        refuseDefault(defaultEnv);
+        const kept = scan.filter((e) => key(host, e) !== want);
+        return kept.length === scan.length ? null : kept;
+      },
+      () => {
+        refuseDefault({});
+        return null;
+      },
+    );
+  }
+}
+
+/** account.add's display name (4.13 `--label`), or null when it gives none. */
+function labelOf(ctx: RequestContext): string | null {
+  const label = ctx.request.frame["label"];
+  if (label === undefined || label === null) return null;
+  if (typeof label !== "string") throw bad("label must be a string");
+  const problem = labelProblem(label);
+  if (problem !== null) throw bad(problem);
+  return label;
 }

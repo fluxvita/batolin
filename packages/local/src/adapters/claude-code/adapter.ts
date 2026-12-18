@@ -55,6 +55,7 @@ import {
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
+import { statusLineCommand } from "./statusline.ts";
 import type {
   Capabilities,
   DeliverEvent,
@@ -867,6 +868,7 @@ export class ClaudeCodeAdapter {
           event.start.env,
           SESSION_ONLY_ENV,
           HOOK_TIMEOUT_SECONDS,
+          statusLineCommand(this.o.batolinArgv),
           // The question marker of this data directory (4.11 PostToolUse).
           join(this.o.home, QUESTION_MARKER),
         ),
