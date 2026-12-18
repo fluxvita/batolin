@@ -85,7 +85,7 @@ If you register this session:
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](docs/getting-started.md#7-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
