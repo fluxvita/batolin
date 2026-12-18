@@ -87,6 +87,7 @@ import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { setupHandlers } from "./setup.ts";
+import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
@@ -130,6 +131,8 @@ export class LocalProcess {
   readonly declarations: AdapterDeclarations;
   /** The accounts' identifiers and display names (accounts.json, 4.13); null without a store. */
   readonly accountRefs: AccountRefs | null;
+  /** The seats' signals and the accounts' quotas (4.7, 0033); null when not wired (tests). */
+  readonly signals: Signals | null;
   private readonly snapshots: ProcessSnapshots;
   private readonly envReader: EnvReader;
   /** The seats' synthesized states (4.7, 4.11); null without a store. */
@@ -172,7 +175,9 @@ export class LocalProcess {
     this.log = log;
     this.store = store;
     this.accountRefs =
-      store === null ? null : new AccountRefs(paths.home, { log: (l) => log.write(l) });
+      extra.accountRefs ??
+      (store === null ? null : new AccountRefs(paths.home, { log: (l) => log.write(l) }));
+    this.signals = extra.signals ?? null;
     this.rules = extra.rules ?? null;
     this.extraConfig = extra.config ?? null;
     const rulesStore = this.rules;
@@ -520,6 +525,13 @@ export class LocalProcess {
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
+            signalsOf: (instance, accountRef) =>
+              this.signals?.view(instance, accountRef) ?? {
+                question: null,
+                context: { state: "unknown", reason: "not_read" },
+                background: { state: "unknown", reason: "not_read" },
+                quota_level: "unknown",
+              },
             accountOf: (host, hostEnv) =>
               accountRefOf(extra.config?.view().config ?? null, this.accountRefs, host, hostEnv),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
@@ -748,7 +760,11 @@ export class LocalProcess {
                   ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
                 ].sort(),
                 configured_accounts: configured,
-                accounts: accountStatuses(configured, caller.kind === "operator"),
+                accounts: accountStatuses(
+                  configured,
+                  caller.kind === "operator",
+                  (ref) => this.signals?.quota(ref) ?? null,
+                ),
                 session_only_env: [
                   ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
                     names.map((name) => ({ host, name, builtin: true })),
@@ -1302,6 +1318,10 @@ export interface Registry {
   adapters: Adapters;
   /** The seats' synthesized states (shared with the launcher's IdleSource). */
   states: States;
+  /** The accounts' identifiers and display names (accounts.json, 4.13). */
+  accountRefs: AccountRefs;
+  /** The seats' signals and the accounts' quotas (4.7, 0033). */
+  signals: Signals;
   /** config.json's retention (4.15). */
   retention: () => Retention;
   /** The rules, for the requests that consult them. */
@@ -1636,16 +1656,24 @@ export function localParts(
   // One record of adapter declarations and one source of usage limits, for the launcher's
   // WakeSource and for delivery alike.
   const declarations = new AdapterDeclarations(store.adapterDeclarations());
+  // The accounts' identifiers (4.13) and the seats' signals with the accounts' quotas (4.7).
+  const accountRefs = new AccountRefs(paths.home, { log });
+  const signals = new Signals({ home: paths.home, log });
+  store.identities.onInstanceEnded((seq) => signals.ended(seq));
+  const refOf = (host: string, hostEnv: Record<string, string>) =>
+    accountRefOf(stores.config.view().config, accountRefs, host, hostEnv)?.account_ref ?? null;
   const states = new States({
     store,
     declarations,
     declaredPermissionMode: (line, seat) =>
       stores.config.view().config?.seats.find((d) => d.line === line && d.name === seat)?.start
         ?.permission_mode ?? null,
+    signals,
+    accountRefOf: refOf,
   });
   // 4.10: the usage limits, counted, by the rules of each line.
   const usage = new CountedUsage({ store, rules: stores.rules });
-  const shared = { declarations, usage, states, planned: new Signal() };
+  const shared = { declarations, usage, states, accountRefs, signals, planned: new Signal() };
   const adapters = new Adapters({
     upstream: () => upstreamIn(paths.home),
     store,
@@ -1657,6 +1685,12 @@ export function localParts(
     hostOff: hostOffWith(() => stores.config.view().config, declarations),
     launchedOnly: (host) => stores.config.view().config?.adapters.get(host)?.claim === "launched",
     hintless: hintlessWith(declarations),
+    // 4.14 adapter.quota: kept under the account of that environment, if it is one taken in.
+    quota: (host, hostEnv, quota) => {
+      const ref = refOf(host, hostEnv);
+      if (ref !== null) signals.adapterQuota(ref, quota);
+      return ref !== null;
+    },
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
