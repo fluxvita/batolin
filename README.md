@@ -85,6 +85,8 @@ If you register this session:
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
+Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`, not on the current line your user chose.
+
 **Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
@@ -97,7 +99,7 @@ Then run `btl guide` to learn how to send work to other seats and wait for them.
 
 - run `btl uninstall` (batolin refuses it from a session);
 - run `btl local stop` to restart batolin: from a session it is refused (a session may only replace the local process with a newer version, which `btl start` does by itself);
-- edit `~/.batolin` or Claude Code's `settings.json` by hand;
+- edit `~/.batolin` or Claude Code's `settings.json` by hand while installing (later, declaring a seat in `~/.batolin/config.json` is fine when your user asks for it: read `batolin guide rules` first);
 - change your own permission settings to make a batolin command run.
 
 ## What batolin is
