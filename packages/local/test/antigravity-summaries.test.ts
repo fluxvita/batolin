@@ -192,3 +192,28 @@ test("workspaceOf: the first local file: path, or null", () => {
     assert.equal(workspaceOf(v), null, String(v));
   }
 });
+
+// Fails if an index without workspace_uris (another version of the host) lists nothing instead of
+// listing its conversations with no workspace.
+test("readConversations: no workspace_uris column, no workspace, the rest listed", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agy-")));
+  try {
+    const path = join(dir, "conversation_summaries.db");
+    const host = new DatabaseSync(path);
+    host.exec(TABLE.replace("workspace_uris text NOT NULL,", ""));
+    host
+      .prepare(
+        `INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, status,
+          app_data_dir) VALUES (?, 'default:fe', '2026-12-14 21:53:00', 'CASCADE_RUN_STATUS_IDLE',
+          'antigravity-cli')`,
+      )
+      .run(A);
+    host.close();
+    const rows = readConversations(path);
+    assert.equal(rows?.length, 1);
+    assert.equal(rows?.[0]?.workspace, null);
+    assert.equal(rows?.[0]?.title, "default:fe");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

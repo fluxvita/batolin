@@ -46,7 +46,7 @@ export interface Conversation {
 export const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const COLUMNS =
-  "conversation_id, title, status, not_fully_idle, killed, app_data_dir, last_modified_time, workspace_uris";
+  "conversation_id, title, status, not_fully_idle, killed, app_data_dir, last_modified_time";
 
 /** The first local `file:` URI of a `workspace_uris` value (a JSON array) as a path, or null. */
 export function workspaceOf(value: unknown): string | null {
@@ -87,7 +87,15 @@ export function readConversations(path: string): Conversation[] | null {
   if (!existsSync(path)) return null;
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    const rows = db.prepare(`SELECT ${COLUMNS} FROM conversation_summaries`).all();
+    // workspace_uris only where the index has it: without it a conversation has no workspace
+    // (passive only, 4.11), and the rest is listed as before.
+    const columns = db.prepare("PRAGMA table_info(conversation_summaries)").all();
+    const hasWorkspace = columns.some((c) => c["name"] === "workspace_uris");
+    const rows = db
+      .prepare(
+        `SELECT ${COLUMNS}${hasWorkspace ? ", workspace_uris" : ""} FROM conversation_summaries`,
+      )
+      .all();
     const out: Conversation[] = [];
     for (const row of rows) {
       const id = text(row["conversation_id"]);

@@ -11,6 +11,7 @@
 // once (the launch's started, 4.8), without waiting for the turn.
 
 import { spawn } from "node:child_process";
+import { CONVERSATION_ID } from "./summaries.ts";
 
 export interface BatchOptions {
   /** The executable (the seat's start.argv[0], `agy`). */
@@ -45,8 +46,14 @@ export interface BatchResult {
   error: string | null;
 }
 
-/** The argv after the executable for a batch. */
+/**
+ * The argv after the executable for a batch. A conversation that is not an id as the host makes
+ * them (a UUID) is refused: it would go into argv.
+ */
 export function batchArgs(conversation: string | null, extra: readonly string[] = []): string[] {
+  if (conversation !== null && !CONVERSATION_ID.test(conversation)) {
+    throw new Error("not a conversation id");
+  }
   return [
     ...extra,
     "-p",
@@ -76,10 +83,12 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     };
     let child: ReturnType<typeof spawn>;
     try {
+      // A process group of its own: ending the batch ends what agy started too.
       child = spawn(o.exe, batchArgs(o.conversation, o.extraArgs), {
         cwd: o.cwd,
         env: { ...o.env },
         stdio: ["pipe", "pipe", "ignore"],
+        detached: true,
       });
     } catch (error) {
       result.error = (error as Error).message;
@@ -88,10 +97,24 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     }
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
+    // To the whole group; to agy alone when there is no group (it could not be made, or is gone).
+    const signal = (s: NodeJS.Signals) => {
+      try {
+        if (child.pid === undefined) return;
+        process.kill(-child.pid, s);
+      } catch {
+        try {
+          child.kill(s);
+        } catch {
+          // Gone already.
+        }
+      }
+    };
     const end = () => {
-      child.kill("SIGTERM");
+      signal("SIGTERM");
       if (killTimer === null) {
-        killTimer = setTimeout(() => child.kill("SIGKILL"), o.killGraceMs ?? 5_000);
+        // Not cleared when agy exits: what it started and ignores SIGTERM is killed all the same.
+        killTimer = setTimeout(() => signal("SIGKILL"), o.killGraceMs ?? 5_000);
         killTimer.unref();
       }
     };
@@ -107,7 +130,6 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer !== null) clearTimeout(killTimer);
       o.signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
@@ -131,14 +153,19 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         }
         const id = event["conversation_id"];
         if (event["event"] === "init" || event["type"] === "init") {
-          if (typeof id === "string" && id !== "" && !named) {
+          // An id not shaped as the host makes them is taken as none: it is never put in argv.
+          if (typeof id === "string" && CONVERSATION_ID.test(id) && !named) {
             named = true;
             result.conversationId = id;
             o.onInit?.(id, child.pid ?? null);
           }
         } else if (event["event"] === "result" || event["type"] === "result") {
           if (typeof event["status"] === "string") result.status = event["status"];
-          if (result.conversationId === null && typeof id === "string" && id !== "") {
+          if (
+            result.conversationId === null &&
+            typeof id === "string" &&
+            CONVERSATION_ID.test(id)
+          ) {
             result.conversationId = id;
           }
         }
