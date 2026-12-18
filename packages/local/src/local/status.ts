@@ -21,6 +21,7 @@ import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { RulesState } from "./rules-store.ts";
+import type { SeatSignals } from "./signals.ts";
 import type { SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
@@ -91,7 +92,21 @@ export interface SeatStatus {
    */
   account_ref?: string | null;
   account_label?: string | null;
+  /**
+   * What a manager decides on whether to switch or hand over a session (4.7, 0033): its live
+   * instance's question, context and background, and its account's quota level; each unknown
+   * when not read. Added as the object goes to its caller.
+   */
+  signals?: SeatSignals;
 }
+
+/** Every signal unknown (4.7): nothing read here (no live instance, or not wired). */
+const UNREAD_SIGNALS: SeatSignals = {
+  question: null,
+  context: { state: "unknown", reason: "not_read" },
+  background: { state: "unknown", reason: "not_read" },
+  quota_level: "unknown",
+};
 
 /** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
 export interface SourceStatus {
@@ -138,6 +153,8 @@ export interface StatusOptions {
   ) => { session_id: string; pid: number | null; name: string | null }[];
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
+  /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
+  signalsOf?: (instance: number | null, accountRef: string | null) => SeatSignals;
   /** The identifier and display name of the account of `host` with `hostEnv` (accounts.json). */
   accountOf?: (
     host: string,
@@ -761,6 +778,8 @@ export class Status {
       if (instance === null || instance.host === null || instance.hostEnv === null) return null;
       return this.o.accountOf?.(instance.host, instance.hostEnv) ?? null;
     };
+    const signalsOf = (o: SeatStatus, accountRef: string | null): SeatSignals =>
+      this.o.signalsOf?.(instanceOf(o)?.seq ?? null, accountRef) ?? UNREAD_SIGNALS;
     // Not an operator: never session_name and account, also from an object that came with them
     // (a remote seat's, from a peer of another version or one that should not have sent them).
     // The account's identifier and display name, as to an operator: a caller here is this user's
@@ -776,14 +795,23 @@ export class Status {
           ...rest
         } = o as SeatStatus;
         const a = accountOf(o);
-        return { ...rest, account_ref: a?.account_ref ?? null, account_label: a?.label ?? null };
+        return {
+          ...rest,
+          account_ref: a?.account_ref ?? null,
+          account_label: a?.label ?? null,
+          signals: signalsOf(o, a?.account_ref ?? null),
+        };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
       const instance = instanceOf(o);
       const a = accountOf(o);
-      const ref = { account_ref: a?.account_ref ?? null, account_label: a?.label ?? null };
+      const ref = {
+        account_ref: a?.account_ref ?? null,
+        account_label: a?.label ?? null,
+        signals: signalsOf(o, a?.account_ref ?? null),
+      };
       if (instance === null) return { ...o, session_name: null, account: null, ...ref };
       return {
         ...o,

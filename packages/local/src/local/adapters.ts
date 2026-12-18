@@ -62,6 +62,11 @@ export interface OnlineAdapter {
 }
 
 export interface AdaptersOptions {
+  /**
+   * 4.14 adapter.quota: an account's quota from an adapter (the account of `hostEnv`, or the host
+   * itself for one login); whether it is an account taken in. Absent: refused.
+   */
+  quota?: (host: string, hostEnv: Record<string, string>, quota: unknown) => boolean;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
@@ -173,6 +178,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ["adapter.started", (ctx) => this.started(ctx)],
       ["adapter.failed", (ctx) => this.failed(ctx)],
       ["adapter.exited", (ctx) => this.exited(ctx)],
+      ["adapter.quota", (ctx) => this.quota(ctx)],
     ];
   }
 
@@ -1087,6 +1093,34 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /** adapter.failed (4.8, 4.14). */
+  /**
+   * 4.14 adapter.quota: an account's quota, as the adapter read it (Antigravity's `agy usage`,
+   * 4.11); kept under the account of `host_env`, checked where it is kept (one that does not
+   * pass is unknown). An environment that is no account taken in is refused (not_found).
+   */
+  private quota(ctx: RequestContext): unknown {
+    const host = adapterHost(ctx.caller);
+    const p = ctx.request.frame;
+    const hostEnv = p["host_env"];
+    if (typeof hostEnv !== "object" || hostEnv === null || Array.isArray(hostEnv)) {
+      throw new ProtocolError("bad_request", "host_env must be an object");
+    }
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(hostEnv as Record<string, unknown>)) {
+      if (typeof v !== "string")
+        throw new ProtocolError("bad_request", `host_env.${k} must be a string`);
+      env[k] = v;
+    }
+    if (p["quota"] === undefined) throw new ProtocolError("bad_request", "quota is required");
+    if (this.o.quota === undefined) {
+      throw new ProtocolError("not_allowed", "quotas are not kept by this local process");
+    }
+    if (!this.o.quota(host, env, p["quota"])) {
+      throw new ProtocolError("not_found", `no ${host} account taken in has that environment`);
+    }
+    return null;
+  }
+
   private failed(ctx: RequestContext): unknown {
     adapterHost(ctx.caller);
     const p = ctx.request.frame;

@@ -297,6 +297,27 @@ describe("account identifiers and display names (4.13, 0033)", () => {
   });
 });
 
+describe("an account's quota in local.status (4.14, 0033)", () => {
+  // Fails if local.status's accounts do not give the quota kept for the account (here, from an
+  // adapter), its level made here.
+  it("the quota kept for the account", async (t) => {
+    const s = await serve(t, { version: 1, adapters: { "claude-code": {} } });
+    const st = result(await s.op.request("local.status", {})) as {
+      accounts: { account_ref: string; quota: Record<string, unknown> }[];
+    };
+    const ref = st.accounts[0]?.account_ref as string;
+    assert.deepEqual(st.accounts[0]?.quota, { state: "unknown", reason: "not_read" });
+    assert.ok(s.local.signals !== null);
+    s.local.signals.adapterQuota(ref, {
+      state: "known",
+      windows: [{ group: null, name: "five_hour", used_percent: 100, resets_at: null }],
+      source: "test",
+    });
+    const after = result(await s.op.request("local.status", {})) as typeof st;
+    assert.equal(after.accounts[0]?.quota["level"], "at");
+  });
+});
+
 describe("batolin account: what goes wrong", () => {
   async function cli(argv: string[], e: NodeJS.ProcessEnv) {
     const out: string[] = [];

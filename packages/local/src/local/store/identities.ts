@@ -250,6 +250,14 @@ export class Identities {
     return () => this.sourceListeners.delete(listener);
   }
 
+  private readonly endedListeners = new Set<(seq: number) => void>();
+
+  /** Called when an instance ends (endInstance), with its seq. Returns what removes it. */
+  onInstanceEnded(listener: (seq: number) => void): () => void {
+    this.endedListeners.add(listener);
+    return () => this.endedListeners.delete(listener);
+  }
+
   private changed(line: string, seat: string): void {
     for (const l of [...this.listeners]) {
       try {
@@ -401,6 +409,13 @@ export class Identities {
     if (r === undefined) return;
     this.rev++;
     this.changed(r.line, r.seat);
+    for (const l of [...this.endedListeners]) {
+      try {
+        l(seq);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
   }
 
   /** What the seat was registered with (seat.register, 4.14). */

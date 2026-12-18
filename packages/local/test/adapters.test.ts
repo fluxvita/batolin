@@ -3223,3 +3223,51 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     assert.equal(fe?.hostStart, null);
   });
 });
+
+describe("adapter.quota (4.14, 0033)", () => {
+  // Fails if an adapter's quota is not passed on under its host and environment, a caller that
+  // is not an adapter may send one, host_env that is not an object of strings or a missing quota
+  // is taken, or an environment that is no account taken in is anything but not_found.
+  it("passed on by host and environment; refused otherwise", async (t) => {
+    const s = await serve(t);
+    const got: unknown[] = [];
+    const adapters = new Adapters({
+      store: s.store,
+      declarations: new AdapterDeclarations(),
+      states: null,
+      config: () => null,
+      policy: DEFAULT_POLICY,
+      configInvalid: () => false,
+      quota: (host, hostEnv, quota) => {
+        got.push([host, hostEnv, quota]);
+        return Object.keys(hostEnv).length === 0;
+      },
+    });
+    const handler = adapters.handlers().find(([op]) => op === "adapter.quota")?.[1];
+    assert.ok(handler);
+    const send = (caller: Record<string, unknown>, frame: Record<string, unknown>) => {
+      try {
+        handler({
+          conn: {} as Conn,
+          caller,
+          request: { id: "q", op: "adapter.quota", frame },
+        } as unknown as RequestContext);
+        return "ok";
+      } catch (e) {
+        return (e as { code?: string }).code;
+      }
+    };
+    const agy = { kind: "adapter", host: "antigravity" };
+    const quota = { state: "unknown", reason: "agy usage failed" };
+    assert.equal(send(agy, { host_env: {}, quota }), "ok");
+    assert.deepEqual(got, [["antigravity", {}, quota]]);
+    assert.equal(
+      send({ kind: "seat", line: "default", name: "a" }, { host_env: {}, quota }),
+      "not_allowed",
+    );
+    assert.equal(send(agy, { host_env: [], quota }), "bad_request");
+    assert.equal(send(agy, { host_env: { A: 1 }, quota }), "bad_request");
+    assert.equal(send(agy, { host_env: {} }), "bad_request");
+    assert.equal(send(agy, { host_env: { HOME: "/elsewhere" }, quota }), "not_found");
+  });
+});
