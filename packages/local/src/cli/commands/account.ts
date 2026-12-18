@@ -162,7 +162,10 @@ function isDirectory(path: string): boolean {
 }
 
 /** Whether batolin's hooks are in a configuration directory's settings.json. */
-function hookState(ctx: CommandContext, dir: string): "installed" | "not installed" | "not there" {
+export function hookState(
+  ctx: CommandContext,
+  dir: string,
+): "installed" | "not installed" | "not there" {
   try {
     if (!statSync(dir).isDirectory()) return "not there";
   } catch {
