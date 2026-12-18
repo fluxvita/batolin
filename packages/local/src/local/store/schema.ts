@@ -421,6 +421,12 @@ const LAUNCH_RUN_SPEC = `
   ALTER TABLE launcher_launches ADD COLUMN run_spec TEXT;
 `;
 
+// A seat's last launch failed (4.14 launcher start_failed): JSON {at, reason, message}, until a
+// launch of it starts or seat clear.
+const LAUNCHER_START_FAILED = `
+  ALTER TABLE launcher_seats ADD COLUMN start_failed_json TEXT;
+`;
+
 // The prefixes this device holds on the cloud for its wildcard seats (5.10 name.hold): only these
 // are let go once the wildcard seat is gone from config.json, or its line left.
 const CLOUD_HOLDS = `
@@ -699,6 +705,7 @@ export const MIGRATIONS: readonly string[] = [
   CLOUD_HOLDS,
   CLOUD_LINES_HOLDS,
   LAUNCH_RUN_SPEC,
+  LAUNCHER_START_FAILED,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

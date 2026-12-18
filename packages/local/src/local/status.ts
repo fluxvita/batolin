@@ -516,7 +516,11 @@ export class Status {
     const view = instance === null ? null : this.o.states.view(line, seat);
     let state: SeatState;
     let since: number;
-    if (launcher !== null && FAILED_CODES.has(launcher.code)) {
+    if (
+      launcher !== null &&
+      (FAILED_CODES.has(launcher.code) ||
+        (launcher.code === "start_failed" && launcher.retry === "none"))
+    ) {
       ({ state, since } = this.ownState(k, "failed", reading));
     } else if (instance === null || view === null) {
       ({ state, since } = this.ownState(k, "stopped", reading));

@@ -75,3 +75,22 @@ test("a notice carries the code, numbers, times and kind, never path", () => {
   );
   assert.equal(launcherNoticeFields(null), null);
 });
+
+// Fails if a notice carries start_failed's message (the adapter's account, for the operator
+// only, 4.14), or leaves out its code, time and retry.
+test("start_failed in a notice: code, time, reason, retry; never message", () => {
+  const view = launcherView({
+    code: "start_failed",
+    at: T,
+    reason: "spawn_failed",
+    retry: "none",
+    message: "claude: not found in /home/alice/bin",
+  });
+  assert.equal((view as { message?: string }).message, "claude: not found in /home/alice/bin");
+  assert.deepEqual(launcherNoticeFields(view), {
+    code: "start_failed",
+    at: "2026-12-02T10:00:00.000Z",
+    reason: "spawn_failed",
+    retry: "none",
+  });
+});
