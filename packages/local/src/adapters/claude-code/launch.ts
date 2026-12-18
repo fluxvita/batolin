@@ -25,10 +25,41 @@ export function sessionName(line: string, seat: string): string {
  * The hook events the adapter installs: `UserPromptSubmit` for turn start and `passive` (it fires
  * on prompts from people, socket wake-ups and task notifications alike, §8.2), `Stop` for turn end
  * and the background task list (§8.2, §10.2), `StopFailure` for a turn an API error ended (it
- * fires instead of `Stop`, §12.1), `SessionStart` for registration. `PostToolUse` is left out:
- * bringing messages in after a tool call is `now` behavior (4.11).
+ * fires instead of `Stop`, §12.1), `SessionStart` for registration. For the question a seat waits
+ * on (4.7 `signals.question`): `PermissionRequest` and `PreToolUse` of `AskUserQuestion` report
+ * it, `PostToolUse` and `PostToolUseFailure` clear it. They never bring messages in (that after a
+ * tool call is `now` behavior, 4.11) and decide nothing.
  */
-export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "Stop", "StopFailure"] as const;
+export const HOOK_EVENTS = [
+  "SessionStart",
+  "UserPromptSubmit",
+  "Stop",
+  "StopFailure",
+  "PermissionRequest",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+] as const;
+
+/** The tool a hook group is for, where not every tool's: `AskUserQuestion` only (4.7). */
+export const HOOK_MATCHERS: Readonly<Partial<Record<string, string>>> = {
+  PreToolUse: "AskUserQuestion",
+};
+
+/**
+ * The events that fire on every tool call (4.11): their command first looks for the marker the
+ * local process keeps while a question is waiting, and without it ends at once, without starting
+ * node (a hook process costs some 120-160 ms, the check about 2 ms). A sieve, not a boundary.
+ */
+export const MARKED_EVENTS: readonly string[] = ["PostToolUse", "PostToolUseFailure"];
+
+/** The marker's name in the data directory (4.11 `PostToolUse`). */
+export const QUESTION_MARKER = "question-pending";
+
+/** The shell words that end a marked event's command unless `marker` is there. */
+export function markerGuard(marker: string): string {
+  return `[ -e ${shellQuote(marker)} ] || exit 0; exec `;
+}
 
 /** Quotes one argument for a POSIX shell: the host runs hook commands through one. */
 export function shellQuote(arg: string): string {
@@ -38,6 +69,7 @@ export function shellQuote(arg: string): string {
 
 /** One hook entry of a settings file: a group with the one command, as the host takes it. */
 export interface HookGroup {
+  matcher?: string;
   hooks: { type: "command"; command: string; timeout: number }[];
 }
 
@@ -49,10 +81,12 @@ export function hookEventCommand(
   hookCommand: readonly string[],
   event: string,
   env: Readonly<Record<string, string>> = {},
+  marker: string | null = null,
 ): string {
   if (hookCommand.length === 0) throw new Error("the hook command is empty");
   const assignments = Object.entries(env).map(([name, value]) => `${name}=${shellQuote(value)} `);
-  return `${assignments.join("")}${hookCommand.map(shellQuote).join(" ")} ${event}`;
+  const guard = marker !== null && MARKED_EVENTS.includes(event) ? markerGuard(marker) : "";
+  return `${guard}${assignments.join("")}${hookCommand.map(shellQuote).join(" ")} ${event}`;
 }
 
 /** How long the host lets a hook run, in seconds. */
@@ -67,15 +101,18 @@ export function hookSettings(
   hookCommand: readonly string[],
   timeoutSeconds = HOOK_TIMEOUT_SECONDS,
   env: Readonly<Record<string, string>> = {},
+  marker: string | null = null,
 ): Record<string, HookGroup[]> {
   const hooks: Record<string, HookGroup[]> = {};
   for (const event of HOOK_EVENTS) {
+    const matcher = HOOK_MATCHERS[event];
     hooks[event] = [
       {
+        ...(matcher === undefined ? {} : { matcher }),
         hooks: [
           {
             type: "command",
-            command: hookEventCommand(hookCommand, event, env),
+            command: hookEventCommand(hookCommand, event, env, marker),
             timeout: timeoutSeconds,
           },
         ],
@@ -100,8 +137,9 @@ export function sessionSettings(
   cleared: readonly string[] = [],
   timeoutSeconds = HOOK_TIMEOUT_SECONDS,
   statusLine: string | null = null,
+  marker: string | null = null,
 ): string {
-  const hooks = hookSettings(hookCommand, timeoutSeconds);
+  const hooks = hookSettings(hookCommand, timeoutSeconds, {}, marker);
   const sessionEnv: Record<string, string> = Object.create(null);
   for (const name of cleared) sessionEnv[name] = "";
   for (const [name, value] of Object.entries(env)) sessionEnv[name] = value;

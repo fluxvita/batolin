@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { HOOK_EVENTS } from "../src/adapters/claude-code/launch.ts";
 import {
   entryHookSettings,
   type HookOwner,
@@ -130,12 +131,7 @@ describe("whose hook an entry is", () => {
     const found = installedHooks(JSON.stringify({ hooks }), OWN);
     assert.deepEqual(
       found.map((h) => [h.event, h.form]),
-      [
-        ["SessionStart", "older"],
-        ["UserPromptSubmit", "entry"],
-        ["Stop", "entry"],
-        ["StopFailure", "entry"],
-      ],
+      [["SessionStart", "older"], ...HOOK_EVENTS.slice(1).map((e) => [e, "entry"])],
     );
     assert.deepEqual(installedHooks("{ nope", OWN), []);
   });
@@ -156,7 +152,9 @@ describe("hookChecks", () => {
     );
     assert.match(
       none[0]?.message ?? "",
-      /hook for SessionStart, UserPromptSubmit, Stop, StopFailure is not in .*settings\.json.*; run batolin start$/,
+      new RegExp(
+        `hook for ${HOOK_EVENTS.join(", ")} is not in .*settings\\.json.*; run batolin start$`,
+      ),
     );
     settings(file, OTHER);
     assert.deepEqual(
@@ -283,7 +281,7 @@ it("doctor: every account config.json lists, each once; the older form", async (
     [
       [
         "hook_missing",
-        `batolin's hook for SessionStart, UserPromptSubmit, Stop, StopFailure is not in ${join(work, "settings.json")}`,
+        `batolin's hook for ${HOOK_EVENTS.join(", ")} is not in ${join(work, "settings.json")}`,
       ],
       [
         "hook_older",

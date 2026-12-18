@@ -10,10 +10,17 @@
 // with BATOLIN_HOME this data directory, or without BATOLIN_HOME when this data directory is the
 // default one. Another data directory's hooks are never touched.
 
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { hookEntryPath, singleQuote } from "../../hook-entry.ts";
 import { HOOK_SUBCOMMAND } from "./hook/command.ts";
-import { HOOK_EVENTS, HOOK_TIMEOUT_SECONDS, type HookGroup } from "./launch.ts";
+import {
+  HOOK_EVENTS,
+  HOOK_MATCHERS,
+  HOOK_TIMEOUT_SECONDS,
+  type HookGroup,
+  MARKED_EVENTS,
+  QUESTION_MARKER,
+} from "./launch.ts";
 
 /** The file cannot be changed safely: not JSON, or not shaped as the host's settings are. */
 export class SettingsShapeError extends Error {}
@@ -94,9 +101,23 @@ export function isBatolinHook(command: unknown, event: string): boolean {
   );
 }
 
+/**
+ * The command after a marker guard (`[ -e '<marker>' ] || exit 0; exec …`, launch.ts markerGuard)
+ * and the marker it names; the command itself, and null, when it has none.
+ */
+export function unguarded(command: string): { command: string; marker: string | null } {
+  const m = /^\[ -e '((?:[^']|'\\'')*)' \] \|\| exit 0; exec (.*)$/s.exec(command);
+  if (m === null) return { command, marker: null };
+  return { command: m[2] as string, marker: (m[1] as string).replaceAll(`'\\''`, "'") };
+}
+
 /** How `command` is this data directory's hook for `event`: the fixed entry, an older form. */
 export function ownHook(command: unknown, event: string, own: HookOwner): "entry" | "older" | null {
   if (!isBatolinHook(command, event)) return null;
+  // A marked event's guard is judged apart: the command it runs is what tells whose hook it is.
+  const guarded = unguarded(command as string);
+  if (guarded.marker !== null && !MARKED_EVENTS.includes(event)) return null;
+  command = guarded.command;
   const split = splitCommand(command as string);
   if (split === null) return null;
   const program = split.argv[0];
@@ -139,17 +160,24 @@ function fixedEntryForm(
   );
 }
 
-/** The hook command for `event`: this data directory's fixed entry, in single quotes (4.13). */
+/**
+ * The hook command for `event`: this data directory's fixed entry, in single quotes (4.13); for
+ * an event on every tool call, behind the guard of this data directory's question marker (4.11).
+ */
 export function entryHookCommand(home: string, event: string): string {
-  return `${singleQuote(hookEntryPath(home))} ${[...HOOK_SUBCOMMAND, event].join(" ")}`;
+  const command = `${singleQuote(hookEntryPath(home))} ${[...HOOK_SUBCOMMAND, event].join(" ")}`;
+  if (!MARKED_EVENTS.includes(event)) return command;
+  return `[ -e ${singleQuote(join(home, QUESTION_MARKER))} ] || exit 0; exec ${command}`;
 }
 
 /** The `hooks` a person's settings get for data directory `home` (and `hook print` shows). */
 export function entryHookSettings(home: string): Record<string, HookGroup[]> {
   const hooks: Record<string, HookGroup[]> = {};
   for (const event of HOOK_EVENTS) {
+    const matcher = HOOK_MATCHERS[event];
     hooks[event] = [
       {
+        ...(matcher === undefined ? {} : { matcher }),
         hooks: [
           {
             type: "command",
@@ -221,7 +249,8 @@ export function planHookInstall(original: string | null, own: HookOwner): HookPl
       }
     }
     if (!found) {
-      groups.push({ hooks: [{ ...want }] });
+      const matcher = HOOK_MATCHERS[event];
+      groups.push({ ...(matcher === undefined ? {} : { matcher }), hooks: [{ ...want }] });
       changes.push(`add ${event}: ${want.command}`);
     }
   }

@@ -6,15 +6,36 @@
 // category, §12.1).
 
 /** The hook events the adapter installs (launch.ts HOOK_EVENTS). */
-export type HookEvent = "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure";
+export type HookEvent =
+  | "SessionStart"
+  | "UserPromptSubmit"
+  | "Stop"
+  | "StopFailure"
+  | "PermissionRequest"
+  | "PreToolUse"
+  | "PostToolUse"
+  | "PostToolUseFailure";
+
+const EVENTS: readonly string[] = [
+  "SessionStart",
+  "UserPromptSubmit",
+  "Stop",
+  "StopFailure",
+  "PermissionRequest",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+];
 
 export function isHookEvent(value: string): value is HookEvent {
-  return (
-    value === "SessionStart" ||
-    value === "UserPromptSubmit" ||
-    value === "Stop" ||
-    value === "StopFailure"
-  );
+  return EVENTS.includes(value);
+}
+
+/** Background tasks still running at a turn's end, by type (4.7 `background.by_type`). */
+export interface BackgroundByType {
+  shell: number;
+  subagent: number;
+  other: number;
 }
 
 export interface HookInput {
@@ -29,6 +50,15 @@ export interface HookInput {
   source: string | null;
   /** StopFailure only: the host's error category as given, e.g. `server_error` (§12.1). */
   error: string | null;
+  /** Stop and StopFailure: the running background tasks by type; null with no list. */
+  background: BackgroundByType | null;
+  /**
+   * The tool events: the tool's name, its input as given, the call's id (none on
+   * PermissionRequest).
+   */
+  toolName: string | null;
+  toolInput: unknown;
+  toolUseId: string | null;
 }
 
 /**
@@ -94,6 +124,22 @@ function runningTasks(value: unknown): number | null {
   return running;
 }
 
+/** The running background tasks by type, as runningTasks counts them; null with no list. */
+function tasksByType(value: unknown): BackgroundByType | null {
+  if (!Array.isArray(value)) return null;
+  const out: BackgroundByType = { shell: 0, subagent: 0, other: 0 };
+  for (const task of value) {
+    const t = typeof task === "object" && task !== null ? (task as Record<string, unknown>) : {};
+    const status = t["status"];
+    if (typeof status === "string" && FINISHED.has(status)) continue;
+    const type = t["type"];
+    if (type === "shell") out.shell++;
+    else if (type === "subagent") out.subagent++;
+    else out.other++;
+  }
+  return out;
+}
+
 /** The fields the adapter uses, or null when the input is not a JSON object. */
 export function parseHookInput(raw: unknown): HookInput | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
@@ -104,6 +150,10 @@ export function parseHookInput(raw: unknown): HookInput | null {
     backgroundTasks: runningTasks(r["background_tasks"]),
     source: stringOrNull(r["source"]),
     error: stringOrNull(r["error"]),
+    background: tasksByType(r["background_tasks"]),
+    toolName: stringOrNull(r["tool_name"]),
+    toolInput: r["tool_input"],
+    toolUseId: stringOrNull(r["tool_use_id"]),
   };
 }
 

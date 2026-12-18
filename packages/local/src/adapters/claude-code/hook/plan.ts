@@ -15,6 +15,7 @@
 
 import { HOST, SESSION_ENV } from "../declaration.ts";
 import {
+  type BackgroundByType,
   classifyHostError,
   type HookEvent,
   type HookInput,
@@ -71,7 +72,14 @@ export type HookRequest =
   | {
       op: "seat.report";
       seq: number;
-      observed: { turn: "start" | "end"; permission_mode?: string; background_tasks?: number };
+      observed: {
+        turn?: "start" | "end";
+        permission_mode?: string;
+        background_tasks?: number;
+        background?: BackgroundByType;
+        question?: Question;
+        tool_done?: string;
+      };
       capabilities?: { take: ("passive" | "turn")[] };
     }
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
@@ -96,6 +104,71 @@ export interface PlanContext {
   version: string;
 }
 
+/** The most of one string of a question sent; the local process cuts it to 200 (4.7). */
+export const QUESTION_TEXT_MAX = 1024;
+
+/** A question a seat waits on, as the hook reports it (4.14 `observed.question`). */
+export interface Question {
+  kind: "permission" | "question";
+  tool: string;
+  tool_use_id: string | null;
+  text: string | null;
+  options: string[] | null;
+}
+
+const bounded = (s: unknown): string | null =>
+  typeof s === "string" && s !== "" ? s.slice(0, QUESTION_TEXT_MAX) : null;
+
+/**
+ * The question this event shows, or null (4.7 `signals.question`): a permission the host asks
+ * a person for (PermissionRequest; what is asked for: the command, the file, the address), or
+ * a question to a person (PreToolUse of AskUserQuestion: its questions' text, the first one's
+ * option labels). Anything else shows none.
+ */
+export function questionOf(event: string, input: HookInput): Question | null {
+  const tool = input.toolName;
+  if (tool === null) return null;
+  const given =
+    typeof input.toolInput === "object" && input.toolInput !== null
+      ? (input.toolInput as Record<string, unknown>)
+      : {};
+  if (event === "PermissionRequest") {
+    const text = ["command", "file_path", "url", "pattern", "description"]
+      .map((k) => bounded(given[k]))
+      .find((v) => v !== null);
+    return {
+      kind: "permission",
+      tool,
+      tool_use_id: input.toolUseId,
+      text: text ?? null,
+      options: null,
+    };
+  }
+  if (event !== "PreToolUse" || tool !== "AskUserQuestion") return null;
+  const questions = Array.isArray(given["questions"]) ? (given["questions"] as unknown[]) : [];
+  const asked = questions.map((q) =>
+    typeof q === "object" && q !== null ? (q as Record<string, unknown>) : {},
+  );
+  const text = bounded(
+    asked
+      .map((q) => q["question"])
+      .filter((s) => typeof s === "string" && s !== "")
+      .join("\n"),
+  );
+  const first = Array.isArray(asked[0]?.["options"]) ? (asked[0]?.["options"] as unknown[]) : null;
+  const options =
+    first === null
+      ? null
+      : first
+          .map((o) =>
+            bounded(
+              typeof o === "object" && o !== null ? (o as Record<string, unknown>)["label"] : o,
+            ),
+          )
+          .filter((s): s is string => s !== null);
+  return { kind: "question", tool, tool_use_id: input.toolUseId, text, options };
+}
+
 /** The hello and requests for one hook event, or null when the hook should do nothing. */
 export function planHook(ctx: PlanContext): HookPlan | null {
   const { identity, input } = ctx;
@@ -117,6 +190,22 @@ export function planHook(ctx: PlanContext): HookPlan | null {
 
   const seq = Math.floor(ctx.observedAt);
   switch (ctx.event) {
+    case "PermissionRequest":
+    case "PreToolUse": {
+      // A question waiting on a person (4.7): reported, nothing decided (no output).
+      const question = questionOf(ctx.event, input);
+      if (question === null) return null;
+      return { hello, requests: [{ op: "seat.report", seq, observed: { question } }] };
+    }
+    case "PostToolUse":
+    case "PostToolUseFailure":
+      // The call is over (4.14 `tool_done`): the local process clears a question of that call,
+      // or one without a call id (a permission request), and nothing else.
+      if (input.toolUseId === null) return null;
+      return {
+        hello,
+        requests: [{ op: "seat.report", seq, observed: { tool_done: input.toolUseId } }],
+      };
     case "SessionStart":
       // Only a session declared through environment variables registers itself. An instance
       // batolin started is identified by its credential; a session claimed by name, by the
@@ -159,7 +248,21 @@ export function planHook(ctx: PlanContext): HookPlan | null {
         const hostError = hostErrorOf(input.error);
         if (hostError !== null) observed.host_error = hostError;
       }
-      return { hello, requests: [{ op: "seat.report", seq, observed }] };
+      // By type, for 4.7 `background.by_type`; only at a turn's end. A report of its own,
+      // after the turn's end: a local process that does not know the field yet refuses it
+      // alone, and the turn's end stands.
+      const byType =
+        input.background ??
+        (ctx.event === "StopFailure" ? { shell: 0, subagent: 0, other: 0 } : null);
+      return {
+        hello,
+        requests: [
+          { op: "seat.report", seq, observed },
+          ...(byType === null
+            ? []
+            : [{ op: "seat.report" as const, seq, observed: { background: byType } }]),
+        ],
+      };
     }
   }
 }
