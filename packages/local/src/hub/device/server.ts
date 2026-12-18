@@ -79,6 +79,7 @@ export type ControlChannel = Pick<
   | "statusGet"
   | "statusList"
   | "accountReport"
+  | "deviceLinesLeave"
   | "accountsReady"
   | "accountList"
   | "statusFollow"
@@ -1084,6 +1085,9 @@ export class DeviceServer {
         return ch().statusGet(caller, p);
       case "status.list":
         return ch().statusList(caller, p);
+      case "device.lines.leave":
+        ch().deviceLinesLeave(caller, p);
+        return {};
       case "account.report":
         ch().accountReport(caller, f);
         return {};

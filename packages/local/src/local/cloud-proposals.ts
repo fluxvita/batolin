@@ -140,6 +140,8 @@ export interface ProposalOptions {
   lines?: Pick<CloudLines, "get" | "selfUser">;
   /** Whether the control channel is connected (collaborator.list's `stale`). */
   connected?: () => boolean;
+  /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
+  leaving?: (line: string) => boolean;
 }
 
 export function operatorOnly(caller: Caller, op: string): void {
@@ -322,6 +324,20 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         }
         if (params === null || typeof params !== "object" || Array.isArray(params)) {
           throw new ProtocolError("bad_request", "params must be an object");
+        }
+        // Taking part again in a line being left (0035): only once the hub has the leave.
+        if (kind === "device.lines" && o.leaving !== undefined) {
+          const p = params as Record<string, unknown>;
+          const base = Array.isArray(p["base"]) ? p["base"] : [];
+          const back = (Array.isArray(p["lines"]) ? p["lines"] : []).find(
+            (l) => typeof l === "string" && !base.includes(l) && o.leaving?.(l) === true,
+          );
+          if (back !== undefined) {
+            throw new ProtocolError(
+              "bad_request",
+              `this device is leaving ${String(back)}, and the hub does not have it yet: add it again once connected to the hub`,
+            );
+          }
         }
         const { file, key } = joined(o.home);
         return submitProposal(

@@ -1,11 +1,12 @@
 // `batolin device lines`, `device lines add <line>`, `device lines remove <line>` (4.13, 5.10
-// device.lines): the lines on the cloud this device takes part in, listed, or one added or taken
-// away, confirmed by the person the device belongs to.
+// device.lines, device.lines.leave): the lines on the cloud this device takes part in, listed;
+// one added, confirmed by the person the device belongs to; or one left, here at once and without
+// a passphrase, the hub told when it is reached (decision record 0035).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
-import { cloudLines, linesBecome, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
+import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -28,14 +29,11 @@ export const deviceLines: Command = {
   },
 };
 
-/** `device lines add` or `remove`, its waits replaceable by tests. */
-export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDeps = {}): Command {
+/** `device lines add`, its waits replaceable by tests (5.10 device.lines, confirmed). */
+export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Command {
   return {
     name: `device lines ${change}`,
-    summary:
-      change === "add"
-        ? "have this device take part in a line on the cloud or LAN hub"
-        : "have this device stop taking part in a line on the cloud or LAN hub",
+    summary: "have this device take part in a line on the cloud or LAN hub",
     usage: `batolin device lines ${change} <line> [--timeout <seconds>] [--passphrase-file <path>]`,
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
     async run(ctx, { values, positionals }) {
@@ -45,18 +43,14 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
       timeoutOf(values);
       const client = await operator(ctx, `batolin device lines ${change}`);
       const { device, lines } = await cloudLines(ctx, client);
-      const has = lines.includes(line);
-      if (change === "add" ? has : !has) {
+      if (lines.includes(line)) {
         throw new RequestError({
           code: "bad_request",
-          message:
-            change === "add"
-              ? `this device takes part in ${line} already`
-              : `this device does not take part in ${line}`,
+          message: `this device takes part in ${line} already`,
         });
       }
-      // The whole list, with this line added or taken away (5.10 device.lines).
-      const wanted = change === "add" ? [...lines, line].sort() : lines.filter((l) => l !== line);
+      // The whole list, with this line added (5.10 device.lines).
+      const wanted = [...lines, line].sort();
       let id: string;
       try {
         id = await proposeAndWait(
@@ -68,11 +62,8 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
             // base: the lines as they are now (cloud.lines, 0029): changed before it is confirmed,
             // it fails (lines_changed) and is run again.
             params: { device, lines: wanted, base: lines },
-            doing:
-              change === "add"
-                ? `have this device take part in ${line}`
-                : `take this device out of ${line}`,
-            what: change === "add" ? `taking part in ${line}` : `leaving ${line}`,
+            doing: `have this device take part in ${line}`,
+            what: `taking part in ${line}`,
             unchanged: "this device's lines stay as they are",
             values,
           },
@@ -90,16 +81,11 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
         }
         throw err;
       }
-      // Added: once its rules are pulled here (what is in effect on it then is the cloud's);
-      // removed: once it is gone from this device's lines.
-      const seen =
-        change === "add"
-          ? await pulledHere(ctx, client, line, deps)
-          : await linesBecome(ctx, client, (now) => !now.includes(line), deps);
-      ctx.emit({ state: "confirmed", proposal_id: id, lines: wanted, seen }, () =>
-        change === "add"
-          ? `this device takes part in ${line} (confirmed)`
-          : `this device no longer takes part in ${line} (confirmed); its names there are released`,
+      // Added: once its rules are pulled here (what is in effect on it then is the cloud's).
+      const seen = await pulledHere(ctx, client, line, deps);
+      ctx.emit(
+        { state: "confirmed", proposal_id: id, lines: wanted, seen },
+        () => `this device takes part in ${line} (confirmed)`,
       );
       return EXIT.ok;
     },
@@ -107,4 +93,30 @@ export function deviceLinesChangeCommand(change: "add" | "remove", deps: WaitDep
 }
 
 export const deviceLinesAdd: Command = deviceLinesChangeCommand("add");
-export const deviceLinesRemove: Command = deviceLinesChangeCommand("remove");
+/**
+ * `device lines remove <line>` (4.13, decision record 0035): left here at once, with no proposal
+ * and no passphrase, the hub there or not; the hub is told now, or when it is reached.
+ */
+export const deviceLinesRemove: Command = {
+  name: "device lines remove",
+  summary: "have this device stop taking part in a line on the cloud or LAN hub, at once",
+  usage: "batolin device lines remove <line>",
+  // Taken and not used: what scripts written before 0035 pass (no passphrase is asked now, and
+  // nothing is waited for).
+  options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+  async run(ctx, { positionals }) {
+    if (positionals.length !== 1) throw new UsageError("takes one line");
+    const line = positionals[0] as string;
+    if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
+    const client = await operator(ctx, "batolin device lines remove");
+    const r = (await client.request("cloud.leave", { line }, { signal: ctx.signal })) as {
+      told: boolean;
+    };
+    ctx.emit({ line, state: "left", told: r.told }, () =>
+      r.told
+        ? `this device no longer takes part in ${line}; its names there are released`
+        : `this device no longer takes part in ${line} here; ${upstreamForEnv(ctx.env)} is told when it is reached, and releases its names there then`,
+    );
+    return EXIT.ok;
+  },
+};

@@ -74,6 +74,11 @@ const REAL_TIMERS: SyncTimers = {
 
 export interface SyncOptions {
   lines: CloudLines;
+  /**
+   * The lines this device is leaving (decision record 0035, LeavingLines): never taken part in
+   * again whatever the hub says until it has the leave, sent at each hello before anything else.
+   */
+  leaving?: { lines(): string[]; send(port: SyncPort): Promise<void> };
   log(line: string): void;
   /** After the pulls at each hello (5.10 steps 3 and 4; MR4 adds what comes after). */
   afterPull?: () => Promise<void>;
@@ -156,6 +161,13 @@ export class CloudSync {
     }
     const lines = this.lineNames(hello["lines"], "hello");
     if (lines === null) return;
+    // The leaves this device made while the hub was away, told first (0035).
+    try {
+      await this.o.leaving?.send(port);
+    } catch (err) {
+      this.o.log(`cloud: sending the leaves: ${(err as Error).message}`);
+    }
+    if (this.epoch !== epoch) return;
     this.helloSteps = true;
     try {
       await this.helloPulls(epoch, lines);
@@ -356,8 +368,26 @@ export class CloudSync {
     this.retries.clear();
   }
 
-  /** Sets the lines taken part in; the ones new to it (joined now) are returned. */
-  private join(lines: string[]): string[] {
+  /**
+   * `line` is left here at once (4.13 `device lines remove`, 0035; it is recorded as being left
+   * already): its cache and what hangs on it go, as when the hub takes the device off it, and the
+   * hub is told now if it is there. Whether the hub has it.
+   */
+  async leave(line: string): Promise<boolean> {
+    this.join(this.o.lines.joined());
+    const port = this.port;
+    if (port === null || this.o.leaving === undefined) return false;
+    await this.o.leaving.send(port);
+    return !this.o.leaving.lines().includes(line);
+  }
+
+  /**
+   * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
+   * now) are returned.
+   */
+  private join(given: string[]): string[] {
+    const leaving = new Set(this.o.leaving?.lines() ?? []);
+    const lines = given.filter((l) => !leaving.has(l));
     const { added, removed } = this.o.lines.setJoined(lines);
     for (const line of removed) {
       this.changed.delete(line);
