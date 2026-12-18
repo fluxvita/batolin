@@ -12,7 +12,7 @@
 // Whether a name may be claimed at all (rules, names with management rights, a seat that already
 // has a live instance) is decided by the local process when it answers `adapter.claim`.
 
-import { isReservedName } from "@fluxvita/batolin-protocol/names.ts";
+import { isReservedSeatName } from "@fluxvita/batolin-protocol/names.ts";
 import type { HostSession } from "./sessions.ts";
 import type { InstanceRef } from "./types.ts";
 
@@ -30,7 +30,7 @@ export function parseSeatName(name: string | null): { line: string; seat: string
   if (parts.length !== 2) return null;
   const [line, seat] = parts as [string, string];
   // A seat named system is not the convention (4.3: reserved), whatever the line.
-  if (!validName(line) || !validName(seat) || isReservedName(seat)) return null;
+  if (!validName(line) || !validName(seat) || isReservedSeatName(seat)) return null;
   return { line, seat };
 }
 

@@ -340,6 +340,18 @@ export function seatChecks(
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
+    // A seat named source from before the name was reserved (4.3, 0037): a seat's object has
+    // `instance` (null or not); a source's has none, and a source may be named source.
+    if (o.seat === "source" && "instance" in o) {
+      found.push({
+        level: "warning",
+        code: "reserved_seat_name",
+        host: o.host ?? o.line,
+        message:
+          `${where}: source is reserved (\`From source <name>\` names a source); the seat goes on ` +
+          "working until it is released or unregistered, and cannot be taken again: give it another name",
+      });
+    }
     const take = o.capabilities?.take ?? [];
     if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
       // Its account has the hook: a session just taken has not had a turn yet, nothing to fix.

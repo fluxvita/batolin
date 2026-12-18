@@ -20,6 +20,7 @@ import type { LauncherView } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
+import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { SeatState, States } from "./states.ts";
@@ -1206,10 +1207,16 @@ export class Status {
     ) {
       throw bad("timeout_ms must be a non-negative integer");
     }
-    const after = p["after"];
+    let after = p["after"];
     if (after !== undefined) {
       if (typeof after !== "string") throw bad("after must be a message id");
       if (k.kind === "source") throw bad("a source is handed nothing: after applies to seats");
+      // A short id (4.6, 0037): among the messages handed to this seat.
+      after = resolveMessageId(
+        after,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (id) => this.o.store.messaging.delivery(id, k.name) !== null,
+      );
     }
     const wanted = new Set(until as string[]);
     // Without `after`, from the state the seat is in now.

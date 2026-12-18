@@ -359,6 +359,14 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
     else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
+    if (e.code === "ambiguous") {
+      const candidates = e.details["candidates"];
+      if (!json && Array.isArray(candidates)) {
+        for (const c of candidates) if (typeof c === "string") err(`  ${visible(c)}`);
+      }
+      return EXIT.usage;
+    }
     return e.code === "timeout" ? EXIT.timeout : EXIT.error;
   }
   if (e instanceof DisabledError) {

@@ -38,6 +38,9 @@ export const ERROR_CODES = [
   // 4.14 cloud.leave (decision record 0035): this device does not take part in that line on the
   // cloud (5.10's code for the same).
   "not_joined",
+  // 4.6 "短 id" (decision record 0037): a prefix or suffix of a message id that is more than one
+  // of the caller's messages; `candidates` lists whole ids.
+  "ambiguous",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

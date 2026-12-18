@@ -10,6 +10,7 @@ import {
   DEFAULT_LINE,
   isName,
   isReservedName,
+  isReservedSeatName,
   RESERVED_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
@@ -72,7 +73,9 @@ export const WILDCARD_PREFIX_MIN = 2;
 
 /** Whether `name` is one of the wildcard seat's: its prefix and at least one character more. */
 export function wildcardMatches(w: Pick<WildcardSeat, "prefix">, name: string): boolean {
-  return name.length > w.prefix.length && name.startsWith(w.prefix);
+  // A reserved name is never one of its names (4.8, 0037): a prefix such as "so" still makes
+  // solo and sort, never source.
+  return name.length > w.prefix.length && name.startsWith(w.prefix) && !isReservedSeatName(name);
 }
 
 export interface AdapterSettings {
@@ -149,6 +152,8 @@ type Path = (string | number)[];
 
 class Checker {
   readonly problems: Problem[] = [];
+  /** Errors that leave out only their own entry (dropEntry): the rest is still used. */
+  private readonly dropped = new Set<Problem>();
   private readonly file: string;
   constructor(file: string) {
     this.file = file;
@@ -162,8 +167,19 @@ class Checker {
     this.problems.push({ file: this.file, severity: "warning", path: pointerOf(path), message });
   }
 
+  /**
+   * An error that leaves out only the entry it is in, the caller skipping that entry: the rest
+   * of the file is still used. For a name a later version reserves, so a file valid before does
+   * not stop every declared seat once upgraded (a `seats` entry named source, 0037).
+   */
+  dropEntry(path: Path, message: string): void {
+    const p: Problem = { file: this.file, severity: "error", path: pointerOf(path), message };
+    this.problems.push(p);
+    this.dropped.add(p);
+  }
+
   get failed(): boolean {
-    return this.problems.some((p) => p.severity === "error");
+    return this.problems.some((p) => p.severity === "error" && !this.dropped.has(p));
   }
 
   /** Members minus `$comment…` (strings); unknown keys and missing required keys are errors. */
@@ -422,6 +438,14 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
       for (const k of ["max_running", "max_names"]) {
         if (o[k] !== undefined)
           c.error([...path, k], 'only a wildcard seat ({"prefix": …}) has it');
+      }
+      // source (reserved by 0037): this entry is not used, the others are.
+      if (o["name"] === "source") {
+        c.dropEntry(
+          [...path, "name"],
+          `must not be a reserved name, so not used: ${SOURCE_REASON}`,
+        );
+        continue;
       }
       let name = o["name"] === undefined ? null : c.name(o["name"], [...path, "name"]);
       if (name !== null && isReservedName(name)) {
@@ -691,8 +715,14 @@ function wildcard(
   return { line, prefix, kind, start: s, max_running: maxRunning, max_names: maxNames, index };
 }
 
-/** The names a wildcard prefix may not match (4.8, 4.3): the reserved ones. */
+/**
+ * The names a wildcard prefix may not match (4.8, 4.3): system, the whole file refused. A prefix
+ * that could make source (reserved later, 0037) is used as written: wildcardMatches never makes
+ * source, and doctor says so.
+ */
 const RESERVED_FOR_WILDCARDS: readonly string[] = ["system"];
+
+const SOURCE_REASON = "source is reserved: `From source <name>` in a session's text names a source";
 
 function reservedPrefix(c: Checker, path: Path): null {
   c.error([...path, "name", "prefix"], `must not match a reserved name: ${RESERVED_REASON}`);

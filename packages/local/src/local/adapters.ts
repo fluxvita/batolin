@@ -10,7 +10,11 @@
 // the seat (4.14 "未确认"), and the launcher is told.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { isName, isReservedName, RESERVED_REASON } from "@fluxvita/batolin-protocol/names.ts";
+import {
+  isName,
+  isReservedSeatName,
+  RESERVED_SEAT_REASON,
+} from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { CloudNames } from "../cloud/names.ts";
@@ -932,8 +936,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** Names a session may not take by its name (4.2), or config.json invalid: not_allowed. */
   private mayTake(line: string, seat: string): void {
-    // 4.3: never a seat by the name system (batolin's own notices are from system).
-    if (isReservedName(seat)) throw new ProtocolError("not_allowed", RESERVED_REASON);
+    // 4.3: never a seat by the name system or source (0037). A seat named source from before
+    // (its record still here) goes on working until it is released or unregistered.
+    const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
+    if (isReservedSeatName(seat) && !kept) {
+      throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
+    }
     const policy = this.o.policy;
     if (policy.hasAdmin(line, seat)) {
       throw new ProtocolError("not_allowed", `${seat} has management rights: it is not claimed`);

@@ -268,6 +268,13 @@ describe("what doctor and status say of them (4.8)", () => {
       "the online adapter's declaration",
     );
     assert.deepEqual(codes(status({ permission_mode: "auto" })), [["info", "wildcard_seat"]]);
+    // A prefix that could make source (0037): an info that it never does; source itself as the
+    // prefix makes longer names only, nothing to say.
+    assert.deepEqual(codes(status({ prefix: "so" })), [
+      ["info", "wildcard_seat"],
+      ["info", "wildcard_reserved_name"],
+    ]);
+    assert.deepEqual(codes(status({ prefix: "source" })), [["info", "wildcard_seat"]]);
     assert.match(
       wildcardChecks([status({ hold: "refused", hold_problem: "name_taken" })], [])[1]?.message ??
         "",
