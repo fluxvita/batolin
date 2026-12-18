@@ -131,9 +131,10 @@ describe("the state object (4.14)", () => {
         name_mismatch: null,
         launcher: null,
         open: null,
-        // An operator's only (4.14): no host session here, so neither is known.
+        // An operator's only (4.14): no host session here, so none is known.
         session_name: null,
         account: null,
+        attach: null,
         // No account taken in that the instance runs in (4.13).
         account_ref: null,
         account_label: null,

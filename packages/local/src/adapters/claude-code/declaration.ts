@@ -82,6 +82,9 @@ export const SKIP_PERMISSION_MODES = ["bypassPermissions"] as const;
  */
 export const OPEN_COMMAND: readonly string[] | null = ["claude", "attach", "{host_id}"];
 
+/** How to enter a running session (4.14 `attach_command`): the same, for any instance. */
+export const ATTACH_COMMAND: readonly string[] = ["claude", "attach", "{host_id}"];
+
 /** The `adapter` field of `hello` for this host version. */
 export function declaration(
   version: string | null,
@@ -102,5 +105,7 @@ export function declaration(
     permission_modes: [...PERMISSION_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
     open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],
+    // Entering a running session is attaching to it, by the same short id (4.14).
+    attach_command: [...ATTACH_COMMAND],
   };
 }

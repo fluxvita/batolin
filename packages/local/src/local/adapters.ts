@@ -722,6 +722,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         reason: "host_list_failed",
       });
     }
+    // The host's own id for each instance, as its session is listed (4.14 `host_id`): also for
+    // a session claimed by its name, which a person may want to enter (4.14 `attach`).
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
+      if (s?.host_id != null && s.host_id !== instance.hostId) {
+        this.o.store.identities.setHost(instance.seq, { hostId: s.host_id });
+      }
+    }
     // Every instance's environment is in the scan set; one just added may not have reached the
     // adapter before this list was read, which the second list in a row covers.
     for (const { line, seat, instance } of this.o.store.identities.liveInstancesOf(host)) {

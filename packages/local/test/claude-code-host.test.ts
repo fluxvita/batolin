@@ -130,6 +130,7 @@ test("the hello declaration", () => {
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
     open_command: ["claude", "attach", "{host_id}"],
+    attach_command: ["claude", "attach", "{host_id}"],
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
@@ -168,11 +169,13 @@ test("the open_command check rejects what 4.14 rules out", () => {
   assert.notEqual(openCommandProblem("claude attach {session_id}"), null, "not an array");
 });
 
-// Fails if the declaration leaves out a field 4.14 lists for hello.adapter (all are required:
-// the local process refuses a hello missing one), or carries one it does not list.
-test("the hello declaration has exactly the ten fields 4.14 lists", () => {
+// Fails if the declaration leaves out a field 4.14 lists for hello.adapter (the ten required:
+// the local process refuses a hello missing one; and attach_command, optional, which this host
+// has), or carries one it does not list.
+test("the hello declaration has the ten required fields 4.14 lists, and attach_command", () => {
   assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
     "account_env",
+    "attach_command",
     "default_capabilities",
     "host",
     "host_process",

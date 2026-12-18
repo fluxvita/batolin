@@ -192,6 +192,7 @@ describe("batolin seat show", () => {
         "session name",
         "launcher",
         "open",
+        "attach",
       ],
     );
     assert.equal(lines[0], "seat: bot");
@@ -200,7 +201,8 @@ describe("batolin seat show", () => {
       lines[7] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
     );
-    assert.equal(lines.at(-1), "open: -");
+    assert.equal(lines.at(-2), "open: -");
+    assert.equal(lines.at(-1), "attach: -", "an operator's: no instance here, none");
     const source = await cli(["seat", "show", "gh"], env);
     assert.deepEqual(
       source.stdout
