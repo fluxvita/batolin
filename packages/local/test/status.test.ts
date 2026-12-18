@@ -1088,10 +1088,10 @@ describe("start_failed (4.14 launcher)", () => {
 });
 
 describe("the account of a seat's instance (4.7, 4.13; 0033)", () => {
-  // Fails if the state object does not give the identifier of the account its instance runs in,
-  // gives its display name to anyone but an operator, or gives either for an instance in no
-  // account taken in.
-  it("account_ref to everyone; account_label to operators only", async (t) => {
+  // Fails if the state object does not give the identifier and display name of the account its
+  // instance runs in to every caller here (all this user's, 0033), gives a seat the account's
+  // path, or gives either for an instance in no account taken in.
+  it("account_ref and account_label to every caller here; the path to operators only", async (t) => {
     const w = await world(t);
     await w.seat("bot");
     const dir = "/home/alice/.claude-accounts/work";
@@ -1128,10 +1128,12 @@ describe("the account of a seat's instance (4.7, 4.13; 0033)", () => {
     const op = await ask({ kind: "operator", line: "default" });
     assert.deepEqual([op["account_ref"], op["account_label"]], ["Rk9vQmFyQmF6UXV4UXV1eA", "work"]);
     const seat = await ask({ kind: "seat", line: "default", name: "orch" });
+    // A seat here is this user's: the display name too (0033), never the path.
     assert.deepEqual(
       [seat["account_ref"], seat["account_label"]],
-      ["Rk9vQmFyQmF6UXV4UXV1eA", null],
+      ["Rk9vQmFyQmF6UXV4UXV1eA", "work"],
     );
+    assert.equal("account" in seat, false);
     setEnv({ CLAUDE_CONFIG_DIR: "/somewhere/else" });
     const none = await ask({ kind: "operator", line: "default" });
     assert.deepEqual([none["account_ref"], none["account_label"]], [null, null]);

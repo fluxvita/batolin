@@ -995,7 +995,7 @@ flowchart LR
   - `quota_level`：席位所在账号的额度等级（`ok`、`near`、`at`，或 `unknown`），抄自账号（`local.status` 的 `accounts`）；额度本身挂在账号上，不在席位上。
   - 空闲了多久不另设字段：`state` 为 `idle` 时就是 `since` 到现在。
   - `observed_at` 是读到这个值的时刻；别的设备上的席位照样带，看的一方据此判断有多旧。
-- `account_ref`、`account_label` 是席位所在账号的不透明标识和显示名（4.13「`batolin account`」），实例不属于任何已接入的账号时为 `null`；`account_label` 只给操作者和同一个用户的设备。
+- `account_ref`、`account_label` 是席位所在账号的不透明标识和显示名（4.13「`batolin account`」），实例不属于任何已接入的账号时为 `null`；`account_label` 只给同一个用户：本机的调用方（操作者、席位、会话，都是这个用户的）和同一个用户的设备，协作者看不到；账号的路径照旧只给操作者（`account`）。
 - `session_name`、`account` 只给操作者：`session_name` 是宿主报的这个实例当前的会话名（宿主不给会话名、没有实例时为 `null`）；`account` 是这个实例所用账号的配置目录，口径同 `local.status` 的 `configured_accounts[].config_dir`（真实路径；默认账号也写出它的真实路径，按本机进程自己的主目录算，不写成 `null`），batolin 不认识这种宿主的目录变量、没有实例时为 `null`。席位和来源调用 `status.get`、`status.follow` 时，对象里没有这两个键：账号的路径只给操作者（同 4.2），会话名也是人起的、不属于席位之间要看的东西。别的设备上的席位这两项为 `null`。
 - 别的设备上的席位（联网的 line，5.10），状态对象里只有云端给的几项有值：`line`、`seat`、`state`、`since`、`instance`、`waiting_for`、`capabilities`，以及只给同一个用户的设备的 `device_name`（持有它的设备的名字）和 `attach_argv`（那台设备上接入它的命令，只有 `argv`，不带 `env`），和本机进程加上的 `remote_reason`（见 `status.get`）；其余字段照样出现，都是 `null`（数组字段为空数组），客户端按同一个形状解析。
 - `unconfirmed` 只数标为「未确认」的消息（见下面「收件的各步」）。

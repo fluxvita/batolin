@@ -86,8 +86,8 @@ export interface SeatStatus {
   account?: string | null;
   /**
    * The opaque identifier of the account the instance runs in, and its display name (4.13,
-   * accounts.json), null when it is in none taken in (or on another device); the display name
-   * for operators only (null for anyone else). Added as the object goes to its caller.
+   * accounts.json), null when it is in none taken in (or on another device). Added as the
+   * object goes to its caller; to every caller here (this user's), never its path.
    */
   account_ref?: string | null;
   account_label?: string | null;
@@ -762,8 +762,9 @@ export class Status {
       return this.o.accountOf?.(instance.host, instance.hostEnv) ?? null;
     };
     // Not an operator: never session_name and account, also from an object that came with them
-    // (a remote seat's, from a peer of another version or one that should not have sent them);
-    // the account's identifier, not its display name.
+    // (a remote seat's, from a peer of another version or one that should not have sent them).
+    // The account's identifier and display name, as to an operator: a caller here is this user's
+    // (0033: the display name is for the same user's devices; its path for operators only).
     if (caller.kind !== "operator") {
       return (o) => {
         if (!("instance" in o)) return o;
@@ -774,7 +775,8 @@ export class Status {
           account_label: _l,
           ...rest
         } = o as SeatStatus;
-        return { ...rest, account_ref: accountOf(o)?.account_ref ?? null, account_label: null };
+        const a = accountOf(o);
+        return { ...rest, account_ref: a?.account_ref ?? null, account_label: a?.label ?? null };
       };
     }
     return (o) => {
