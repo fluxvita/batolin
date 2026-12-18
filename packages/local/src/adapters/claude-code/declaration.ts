@@ -107,5 +107,7 @@ export function declaration(
     open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],
     // Entering a running session is attaching to it, by the same short id (4.14).
     attach_command: [...ATTACH_COMMAND],
+    // The session's own record, read-only (4.11 "会话记录", decision 0036).
+    transcript: true,
   };
 }
