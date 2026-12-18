@@ -938,6 +938,12 @@ export class LocalProcess {
             defaults: this.defaultRules,
             isJoined: (line) => store?.cloudLines.isJoined(line) ?? false,
             lineExists: (line) => this.lineExists(line),
+            ...(this.rules === null
+              ? {}
+              : {
+                  judge: (line: string, text: string) =>
+                    (this.rules as RulesStore).judgeText(line, text),
+                }),
           }),
           // rules.pull and rules.push (4.14): the rules draft of a line on the cloud.
           ...(store === null

@@ -750,6 +750,39 @@ export class RulesStore {
    * `rules.check` (4.14): every problem of every rules file, plus the state of lines whose rules
    * are not adopted as written. `ok` is false when any problem is an error.
    */
+  /**
+   * How `text` would be judged as `line`'s rules file if written now (4.14 rules.write): its
+   * problems as view() would find them. A source named as a declared seat is an error, as the
+   * file would then be the later one (4.15).
+   */
+  judgeText(line: string, text: string): Problem[] {
+    const file = rulesFileOf(line);
+    const draft = this.cloud?.isJoined(line) ?? false;
+    const peer = this.config?.peek() ?? null;
+    const directory = this.directory();
+    const v = validateRules(
+      text,
+      line,
+      file,
+      peer === null ? directory : { ...directory, isDeclared: () => false },
+      { localOnly: !draft },
+    );
+    if (v.rules === null || peer === null) return v.problems;
+    const conflicts = [...v.rules.sources.keys()].filter((s) => peer.isDeclared(line, s));
+    return [
+      ...v.problems,
+      ...conflicts.map(
+        (s): Problem => ({
+          file,
+          severity: "error",
+          path: `/sources/${s}`,
+          message:
+            "a source name must not be the name of a seat declared in the local configuration",
+        }),
+      ),
+    ];
+  }
+
   check(): { ok: boolean; problems: Problem[] } {
     const problems: Problem[] = [];
     if (this.adoption.problem !== null) {
