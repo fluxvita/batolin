@@ -3,6 +3,7 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
@@ -539,7 +540,12 @@ export class LocalProcess {
     const status = this.status;
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
-      extra.statusReporter?.useStatus((line, seat) => status.currentSeat(line, seat));
+      // As an operator is given it: with the signals and the account (0033, 5.10 status.report).
+      extra.statusReporter?.useStatus((line, seat) => status.reportedSeat(line, seat));
+      // A seat's signals changing is reported too, a question at once (status.report).
+      this.signals?.onChange((line, seat, urgent) =>
+        extra.statusReporter?.signalsChanged(line, seat, urgent),
+      );
     }
     // A pull landing, or the lines taken part in changing: the names of other devices a
     // whole-line status.follow gives may have changed (4.14).
@@ -760,6 +766,7 @@ export class LocalProcess {
                   ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
                 ].sort(),
                 configured_accounts: configured,
+                remote_accounts: (await extra.accountLink?.remote()) ?? [],
                 accounts: accountStatuses(
                   configured,
                   caller.kind === "operator",
@@ -1347,6 +1354,8 @@ export interface Registry {
   cloudSubs: CloudSubs;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
+  /** The accounts' quotas across this user's devices (account.report, account.list). */
+  accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
   /**
@@ -1644,6 +1653,7 @@ export function localParts(
   | "cloudSubs"
   | "remote"
   | "statusReporter"
+  | "accountLink"
   | "cloudSync"
   | "confirmable"
   | "declaredHolds"
@@ -1778,6 +1788,19 @@ export function localParts(
     send: (report) => cloud.request("status.report", { ...report }),
     log,
   });
+  // The accounts' quotas (5.10 account.report, 0033): each once per connection, and on change;
+  // the other devices' for local.status's remote_accounts (account.list).
+  const accountLink = new AccountLink({
+    accounts: () =>
+      accountStatuses(configuredAccounts(stores.config.view().config, accountRefs), false, (ref) =>
+        signals.quota(ref),
+      ),
+    request: (op, params) => cloud.request(op, params),
+    log,
+  });
+  signals.onQuota(() => {
+    accountLink.changed().catch((err: Error) => log(`cloud: account.report: ${err.message}`));
+  });
   // A pull landing: seats it shows held here for the first time are reported then.
   store.cloudLines.onLineChanged((line) => {
     statusReporter.lineChanged(line).catch((err: Error) => {
@@ -1808,6 +1831,7 @@ export function localParts(
   });
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  sync.onReady(() => accountLink.ready());
   // How many proposals wait for this device's confirmation (4.13): asked at each connection
   // and on each proposals.changed (5.11).
   // The wildcard seats' prefixes held on the cloud (5.10 name.hold, 4.8).
@@ -1839,6 +1863,7 @@ export function localParts(
       sync,
       notices,
       { state: (s) => statusReporter.state(s) },
+      { state: (s) => accountLink.state(s) },
       { state: (s) => outbox.state(s) },
       { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
       inbox,
@@ -1930,6 +1955,7 @@ export function localParts(
     declaredSeats: ds,
     cloudSubs: subs,
     statusReporter,
+    accountLink,
     cloudSync: sync,
     remote,
     confirmable,
