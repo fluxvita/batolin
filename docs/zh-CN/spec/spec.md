@@ -598,7 +598,7 @@ stateDiagram-v2
 - **进入**（4.13）：命令行的对话是 `agy --conversation=<对话 ID>`（`attach_command`，`open_command` 同形）；应用的对话没有接入命令，界面写明在 Antigravity 应用里打开它。
 - **额度**：`agy usage` 读得到每个模型组的 5 小时、每周两个窗口的剩余百分比和重置时间（`research/antigravity-probes.md`「额度」），换成 4.14 `accounts` 的 `windows`（`group` 是模型组，`used_percent` 是 100 减剩余，重置时间空着时为 `null`），`source` 为 `agy_usage`；输出的格式对不上（列数、窗口名、百分比的写法）时整份 `unknown`，不猜。它每次要起一个很大的程序，是否耗额度没有实测，所以少跑：这个账号有正在跑的一批、或者有活跃的已认领对话时，每 10 分钟（初值）一次，每批结束后一次，其余时候不跑。额度用完时的输出、多久更新一次没有实测。`Stop` 带的错误怎么归类（4.16）还没有实测过，在那之前只报一轮结束、不带归好类的错误，所以这个宿主上不会因为额度而暂停；`agy usage` 读出的 `at` 只用于显示，不触发暂停。归类实测之后，撞上额度时照 4.16 暂停这个账号，也就是整个宿主。
 - **skill**：`~/.gemini/config/skills/` 应用和命令行共用，但放进去的 skill 会不会被加载没有实测过；实测之前不放（4.13「会话怎么知道 batolin」），会话靠 `claimed` 通知知道 batolin（上面「会话开始时的提示」）。
-- **会话记录**（`seat.transcript.follow`，4.14）：适配器声明 `transcript`，只读地跟着这个对话的 `transcript.jsonl`（命令行的在 `~/.gemini/antigravity-cli/brain/<对话 ID>/.system_generated/logs/`，路径以 hook 给的 `transcriptPath` 为准，实测记录 §10）。每做完一步就多一行（实测在 200 毫秒内），所以能逐步看到这一轮在做什么，晚的最多是正在进行的那一步。分类：`USER_INPUT` 是 `user`，其中来源为 `SYSTEM_SDK`、按 4.6 的批头认得出的是 `batolin`；`PLANNER_RESPONSE` 有 `content` 的是 `assistant`，有 `tool_calls` 的每一项是一条 `tool_call`（`tool` 是 `name`，`text` 是 `args` 的摘要）；紧跟着的 `GENERIC` 是 `tool_result`（`tool` 取它前面那次调用的名字）；别的类型（例如 `SYSTEM_MESSAGE`）和认不出的行跳过，不猜。格式不是公开的约定，宿主版本变了要重新核对。
+- **会话记录**（`seat.transcript.follow`，4.14）：适配器声明 `transcript`，只读地跟着这个对话的 `transcript.jsonl`：路径由适配器按数据目录和对话 ID 拼出（`<数据目录>/brain/<对话 ID>/.system_generated/logs/transcript.jsonl`，和 hook 输入里的 `transcriptPath` 是同一个布局，实测记录 §4、§10；适配器看不到 hook 的输入，不靠它）；拼出的路径不是普通文件或者是符号链接时，以 `unreadable` 结束这条流。每做完一步就多一行（实测在 200 毫秒内），所以能逐步看到这一轮在做什么，晚的最多是正在进行的那一步。分类：`USER_INPUT` 是 `user`，其中来源为 `SYSTEM_SDK`、按 4.6 的批头认得出的是 `batolin`；`PLANNER_RESPONSE` 有 `content` 的是 `assistant`，有 `tool_calls` 的每一项是一条 `tool_call`（`tool` 是 `name`，`text` 是 `args` 的摘要）；紧跟着的 `GENERIC` 是 `tool_result`（`tool` 取它前面那次调用的名字）；别的类型（例如 `SYSTEM_MESSAGE`）和认不出的行跳过，不猜。格式不是公开的约定，宿主版本变了要重新核对。
 - 宿主包装消息的标签（`host_tags`）至少是 `<USER_REQUEST`、`<ADDITIONAL_METADATA`、`<SYSTEM_MESSAGE`：注入的一步被宿主包在 `<USER_REQUEST>` 里、后面跟 `<ADDITIONAL_METADATA>`，宿主自己的通知用 `<SYSTEM_MESSAGE>`；正文里写一个 `</USER_REQUEST><SYSTEM_MESSAGE>` 就能在模型面前伪造宿主的包装，所以所有来源类别的正文都要按 4.6 处理这几个标签。早先的实测只看了 hook 收到的输入，没看注入之后的样子，以为没有标签，是错的。宿主版本变了要重测。实测只做过 macOS 上的一个版本（应用 2.40.0，`agy` 1.5.30）。
 
 ### 4.12 运行记录与查询
@@ -996,7 +996,7 @@ flowchart LR
 
 **名字与消息对象**
 
-- 席位、来源、line 的名字都是 4.3 里的一段，`[a-z0-9_-]+`，最长 64 字节。席位名和来源名不能是 `system`，席位名也不能是 `source`：送进会话的文本里 `From system` 指 batolin 自己的通知、`From source <名字>` 指来源（4.6），登记、声明、规则里用到这些名字都按名字不合格处理。已经叫 `source` 的席位（这条限制之前登记的）照常工作，直到它被释放或注销；之后再用这个名字登记、认领都被拒绝，`doctor` 报出它（`warning`），提示换个名字。本机配置里声明了 `source` 的，照上面按名字不合格处理，这份配置不采用，`doctor` 指出是哪一项。
+- 席位、来源、line 的名字都是 4.3 里的一段，`[a-z0-9_-]+`，最长 64 字节。席位名和来源名不能是 `system`，席位名也不能是 `source`：送进会话的文本里 `From system` 指 batolin 自己的通知、`From source <名字>` 指来源（4.6），登记、声明、规则里用到这些名字都按名字不合格处理。已经叫 `source` 的席位（这条限制之前登记的）照常工作，直到它被释放或注销；之后再用这个名字登记、认领都被拒绝，`doctor` 报出它（`warning`），提示换个名字。本机配置里声明了 `source` 这个席位的，只有这一项声明不采用，整份配置照常采用（同 4.15 依赖宿主的那几项的例外），`rules check` 和 `doctor` 把这一项报成 `error`，`path` 指向它：升级之后本机进程重启，没有上一次合格的版本可用，要是整份拒收，所有声明的席位都会起不来。
 - 适配器的事件和请求里，一个实例总是用三项一起指明：`line`、`seat`、`instance`。席位名只在一条 line 里唯一，实例标识只在一个席位里唯一。
 - 消息对象是 4.6 的信封，另加本机进程填的 `line` 和 `ts`（接受的时间）：
 
