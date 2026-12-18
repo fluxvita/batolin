@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { branchOf, changesetProblems } from "./release-check.ts";
 
 export const VERSION_FILE = "packages/local/src/version.ts";
 const VERSION_LINE = /^export const VERSION = "[^"]*";$/m;
@@ -29,6 +30,13 @@ export function syncVersion(root: string): string {
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL("..", import.meta.url));
+  // A release branch versions fixes only (RELEASING.md): refused before anything is written.
+  const problems = changesetProblems(root, branchOf(root));
+  if (problems.length > 0) {
+    for (const p of problems) process.stderr.write(`${p}\n`);
+    process.stderr.write("nothing versioned\n");
+    process.exit(1);
+  }
   const r = spawnSync("pnpm", ["exec", "changeset", "version"], { cwd: root, stdio: "inherit" });
   if (r.status !== 0) {
     process.exitCode = r.status ?? 1;
