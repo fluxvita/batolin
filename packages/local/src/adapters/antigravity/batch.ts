@@ -1,5 +1,8 @@
 // One batch of a conversation on Antigravity's CLI (4.11 "Antigravity"; research/antigravity-probes
-// §5): `agy -p` in stream-json, one turn, then the process exits.
+// §5): `agy --print=` in stream-json, one turn, then the process exits.
+//
+// Print mode is `--print=`, one word with an empty value: `-p` takes a value, and given alone it
+// would take the next option for its prompt (agy exits 2).
 //
 // Nothing from outside goes into argv: the argv holds options and the conversation as
 // `--conversation=<id>` (one word: an id cannot be read as an option, as in #283), and the
@@ -56,7 +59,7 @@ export function batchArgs(conversation: string | null, extra: readonly string[] 
   }
   return [
     ...extra,
-    "-p",
+    "--print=",
     "--input-format",
     "stream-json",
     "--output-format",

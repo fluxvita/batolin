@@ -25,6 +25,13 @@ function fake(
 import { writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 const args = process.argv.slice(2);
+// As agy: -p and --print take a value, so given alone they take the next word for the prompt.
+const alone = args.findIndex((a) => a === "-p" || a === "--print" || a === "--prompt");
+if (alone >= 0) {
+  process.stderr.write("Error: -p took " + JSON.stringify(args[alone + 1] ?? "") + " as its prompt\\n");
+  process.exit(2);
+}
+if (!args.includes("--print=")) process.exit(3);
 let input = "";
 process.stdin.on("data", (d) => { input += d; });
 process.stdin.on("end", () => {
@@ -55,11 +62,11 @@ process.stdin.on("end", () => {
   return { dir, script, read };
 }
 
-// Fails if the argv carries anything but options and the conversation as one word, or a new
-// conversation's argv names one.
+// Fails if the argv carries anything but options and the conversation as one word, a new
+// conversation's argv names one, or print mode is a bare -p (agy would take the next word).
 test("batchArgs: options only; --conversation=<id> as one word", () => {
   assert.deepEqual(batchArgs(null), [
-    "-p",
+    "--print=",
     "--input-format",
     "stream-json",
     "--output-format",
@@ -67,6 +74,11 @@ test("batchArgs: options only; --conversation=<id> as one word", () => {
   ]);
   assert.deepEqual(batchArgs(C1).at(-1), `--conversation=${C1}`);
   assert.ok(!batchArgs(C1).includes(C1), "never the id as a word of its own");
+  // agy's -p takes a value: alone, it would take the next option for its prompt and exit 2.
+  for (const args of [batchArgs(null), batchArgs(C1, ["--x"])]) {
+    assert.ok(!args.some((a) => ["-p", "--print", "--prompt"].includes(a)), args.join(" "));
+    assert.ok(args.includes("--print="));
+  }
 });
 
 // Fails if the prompt goes anywhere but stdin (a prompt shaped like an option must not reach

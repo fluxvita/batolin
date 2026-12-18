@@ -13,10 +13,10 @@
 // the adapter's instances (a claimed conversation renamed is still reported, so the local process
 // sees the rename, 4.2). Every other conversation, and its title (a summary the model writes of
 // its content), stays in this process: the report stays bounded however many conversations the
-// host keeps, and `agy -p` makes one per batch.
+// host keeps, and `agy --print=` makes one per batch.
 //
 // Starting a seat and turn delivery (4.11 "Antigravity · 送达, 启动") run on Antigravity's CLI,
-// one `agy -p` per batch (batch.ts): a launch's first batch gets the seat's start.prompt on
+// one `agy --print=` per batch (batch.ts): a launch's first batch gets the seat's start.prompt on
 // stdin and reports started as soon as the conversation is named; a `deliver` (turn, CLI
 // conversations only) gets its batch's text, as the local process framed it, on stdin of the next
 // batch, once the conversation is idle. Writing it counts as handed; a batch that is not started,
