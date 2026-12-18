@@ -8,6 +8,7 @@
 // local configuration or the rules, an adapter coming online, a wakeable message). It is never
 // re-entered: a trigger while planning plans once more afterwards.
 
+import { UNSEEN } from "../cloud/join.ts";
 import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
 import type { RunEvent } from "../local/store/store.ts";
 import type { Config, DeclaredSeat } from "../protocol/config.ts";
@@ -20,6 +21,7 @@ import {
   type Reason,
   type SeatInput,
   type SeatSpec,
+  type StartFailure,
   startFingerprint,
 } from "./plan.ts";
 import { type LauncherView, launcherView } from "./view.ts";
@@ -235,6 +237,15 @@ export interface LauncherOptions {
 
 const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
 
+/** The longest `message` of a start_failed (4.14), in characters. */
+export const START_FAILED_MESSAGE_MAX = 256;
+
+/** A launch's failure as the state object keeps it (4.14 launcher `start_failed`). */
+function startFailure(at: number, reason: string | null, message: string): StartFailure {
+  const clean = [...message.replace(new RegExp(`[${UNSEEN}]`, "gu"), "")];
+  return { at, reason, message: clean.slice(0, START_FAILED_MESSAGE_MAX).join("") };
+}
+
 /** The working directory in a launch's start fingerprint (startFingerprint: its third item). */
 function cwdOf(fingerprint: string): string {
   try {
@@ -258,6 +269,10 @@ export function describeReason(r: Reason): string {
       return `no ${r.kind} adapter online`;
     case "host_settings_invalid":
       return `the ${r.kind} settings in config.json fail the checks against its adapter (see batolin rules check)`;
+    case "start_failed":
+      return `its launch failed (${r.reason ?? "no code"}): ${r.message}; ${
+        r.retry === "none" ? "not tried again until seat clear" : "tried again on a message"
+      }`;
     default:
       return r.code;
   }
@@ -470,7 +485,12 @@ export class Launcher implements AdapterListener {
    * is one a person asked for, so not a restart either.
    */
   clearSeat(line: string, seat: string): void {
-    this.o.records.updateSeat(line, seat, { failed: null, failedAt: null, lastExit: null });
+    this.o.records.updateSeat(line, seat, {
+      failed: null,
+      failedAt: null,
+      lastExit: null,
+      startFailed: null,
+    });
     this.o.records.clearRestarts(line, seat);
     this.poke();
   }
@@ -508,6 +528,7 @@ export class Launcher implements AdapterListener {
       },
       resumeFailed: null,
       lastExit: null,
+      startFailed: null,
     });
     this.o.record({
       ts: new Date(now).toISOString(),
@@ -543,7 +564,13 @@ export class Launcher implements AdapterListener {
       this.poke();
       return;
     }
-    this.settleFailure(l, "failed", now, `launch failed: ${report.reason}`);
+    this.settleFailure(
+      l,
+      "failed",
+      now,
+      `launch failed: ${report.reason}`,
+      startFailure(now, report.code ?? null, report.reason),
+    );
     this.poke();
   }
 
@@ -661,6 +688,7 @@ export class Launcher implements AdapterListener {
           lastLaunchStart: rec.lastLaunchStart,
           resumeFailed: rec.resumeFailed,
           lastExit: rec.lastExit,
+          startFailed: rec.startFailed,
           restarts: this.o.records.restarts(line, name, now),
         },
         wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
@@ -998,7 +1026,14 @@ export class Launcher implements AdapterListener {
     this.launchTimers.delete(launch);
     const l = this.o.records.launch(launch);
     if (l === null || l.result !== "pending") return;
-    this.settleFailure(l, "timeout", this.o.now(), "launch timed out");
+    const now = this.o.now();
+    this.settleFailure(
+      l,
+      "timeout",
+      now,
+      "launch timed out",
+      startFailure(now, "launch_timeout", "the launch timed out"),
+    );
     this.poke();
   }
 
@@ -1011,6 +1046,8 @@ export class Launcher implements AdapterListener {
     result: "failed" | "timeout" | "adapter_gone",
     now: number,
     why: string,
+    /** The launch failed (4.14 start_failed); none when it was cut short (adapter_gone). */
+    failure?: StartFailure,
   ): void {
     this.clearLaunchTimer(l.launch);
     this.o.credentials.failLaunch(l.launch, result);
@@ -1023,6 +1060,7 @@ export class Launcher implements AdapterListener {
     this.o.records.updateSeat(l.line, l.seat, {
       lastExit: { at: now, abnormal: !l.stoppedByUs },
       ...(resumeFailed ? { resumeFailed: l.resumeSession } : {}),
+      ...(failure !== undefined ? { startFailed: failure } : {}),
     });
     this.o.record({
       ts: new Date(now).toISOString(),

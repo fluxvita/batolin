@@ -448,14 +448,36 @@ describe("batolin account --host antigravity (4.13)", () => {
     );
   });
 
-  // Fails if Antigravity never used here (no ~/.gemini/config) gets one made, or that is not
-  // said and returned as an error (the host is on, its plugin is not in place).
-  it("Antigravity never used: turned on, the plugin skipped and said", async (t) => {
+  // Fails if Antigravity never used here (no ~/.gemini/config) gets one made, or the host is
+  // turned on although its plugin cannot be put there (on, with nothing to bring messages in),
+  // or that is not said and returned as an error. Nothing at all is changed.
+  it("Antigravity never used: not turned on, nothing written, said", async (t) => {
     const r = await rig(t, false);
+    const before = readFileSync(join(r.sb.home, "config.json"), "utf8");
     const added = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
     assert.equal(added.code, EXIT.error);
     assert.match(added.stdout, /skipped: .*open Antigravity \(the app or agy\) once first/);
-    assert.match(added.stderr, /antigravity is turned on, its plugin is not in place/);
+    assert.match(added.stderr, /antigravity was not turned on: .*open Antigravity/);
+    assert.equal(readFileSync(join(r.sb.home, "config.json"), "utf8"), before, "config.json");
     assert.equal(existsSync(join(r.e.HOME, ".gemini")), false);
+    // Once Antigravity was opened, the same command turns it on with its plugin.
+    mkdirSync(join(r.e.HOME, ".gemini", "config"), { recursive: true });
+    const again = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(again.code, EXIT.ok, again.stderr);
+    assert.deepEqual(fileOf(r.sb.home).adapters.antigravity, { enabled: true });
+    assert.deepEqual(readdirSync(r.plugin).sort(), ["hooks.json", "plugin.json"]);
+  });
+
+  // Fails if a plugin directory that holds something else lets the host be turned on.
+  it("the plugin's place taken: not turned on", async (t) => {
+    const r = await rig(t);
+    mkdirSync(r.plugin, { recursive: true });
+    writeFileSync(join(r.plugin, "notes.txt"), "someone else's\n");
+    const before = readFileSync(join(r.sb.home, "config.json"), "utf8");
+    const added = await cli(["account", "add", "--host", "antigravity", "--yes"], r.e);
+    assert.equal(added.code, EXIT.error);
+    assert.match(added.stderr, /antigravity was not turned on: .*holds something else/);
+    assert.equal(readFileSync(join(r.sb.home, "config.json"), "utf8"), before);
+    assert.deepEqual(readdirSync(r.plugin), ["notes.txt"]);
   });
 });

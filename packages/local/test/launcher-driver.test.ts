@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { describe, it, type TestContext, test } from "node:test";
 import {
   type AdapterPort,
   type InstanceRef,
@@ -1202,4 +1202,98 @@ test("disabled: nothing started; started once the mark is gone", (t) => {
   disabled = false;
   l.poke();
   assert.equal(w.adapters.launches.length, 1);
+});
+
+describe("a launch that failed: start_failed (4.14 launcher)", () => {
+  const TEMPORARY = { version: 1, seats: [seat("dev", { restart: "temporary" })] };
+
+  // Fails if a temporary seat whose launch failed is not failed with start_failed (the adapter's
+  // code, the time, retry none, its account cleaned and cut to 256 characters), is tried again by
+  // itself, or seat clear does not clear it and start it again.
+  it("restart temporary: failed, retry none; not tried again; seat clear", (t) => {
+    const w = world(t, TEMPORARY);
+    const l = w.launcher();
+    const ev = w.adapters.last();
+    const at = w.clock.now;
+    l.failed({
+      launch: ev.launch,
+      reason: `no such binary\u001b[31m${"x".repeat(400)}`,
+      code: "spawn_failed",
+    });
+    l.poke();
+    const view = l.view("default", "dev");
+    assert.deepEqual(view, {
+      code: "start_failed",
+      at: new Date(at).toISOString(),
+      reason: "spawn_failed",
+      retry: "none",
+      message: `no such binary[31m${"x".repeat(400)}`.slice(0, 256),
+    });
+    assert.equal(w.store.launcher.seat("default", "dev").failed?.code, "start_failed");
+    const launched = w.adapters.launches.length;
+    w.clock.advance(60 * 60_000);
+    l.poke();
+    assert.equal(w.adapters.launches.length, launched, "not tried again by itself");
+    l.clearSeat("default", "dev");
+    assert.equal(w.adapters.launches.length, launched + 1, "started again after seat clear");
+    assert.equal(w.store.launcher.seat("default", "dev").startFailed, null);
+    assert.equal(l.view("default", "dev"), null);
+  });
+
+  // Fails if an on_message seat whose launch failed, with no message to wake it now, says
+  // waiting_for_message (read as "not woken yet") instead of start_failed with retry on_message,
+  // is marked failed, or keeps saying so once a launch of it starts.
+  it("run on_message: stopped with start_failed, retry on_message; cleared once one starts", (t) => {
+    const w = world(t, { version: 1, seats: [seat("dev", { run: "on_message" })] });
+    let wake = true;
+    const l = w.launcher({ wake: { canWake: () => wake } });
+    l.failed({ launch: w.adapters.last().launch, reason: "the host refused", code: "refused" });
+    wake = false;
+    l.poke();
+    assert.equal(w.store.launcher.seat("default", "dev").failed, null, "not failed");
+    const v = l.view("default", "dev") as { code: string; retry?: string; reason?: string };
+    assert.equal(v.code, "start_failed");
+    assert.equal(v.retry, "on_message");
+    assert.equal(v.reason, "refused");
+    wake = true;
+    w.clock.advance(BACKOFF.maxMs);
+    l.poke();
+    assert.ok(w.adapters.launches.length >= 2, "tried again on a message");
+    startLast(w, l);
+    assert.equal(w.store.launcher.seat("default", "dev").startFailed, null);
+    assert.notEqual(l.view("default", "dev")?.code, "start_failed");
+  });
+
+  // Fails if a launch that timed out is not a start failure with the launcher's own code
+  // launch_timeout (an agent goes by the code; null would say nothing).
+  it("timed out: launch_timeout", (t) => {
+    const w = world(t, { ...TEMPORARY, launcher: { launch_timeout_seconds: 5 } });
+    const l = w.launcher();
+    w.clock.advance(5_000);
+    l.poke();
+    const v = l.view("default", "dev") as { code: string; reason?: string; message?: string };
+    assert.equal(v.code, "start_failed");
+    assert.equal(v.reason, "launch_timeout");
+    assert.equal(v.message, "the launch timed out");
+  });
+
+  // Fails if a launch cut short by its adapter going away counts as a start failure: it is tried
+  // again once an adapter is back.
+  it("the adapter gone: no start failure", (t) => {
+    const w = world(t, TEMPORARY);
+    const l = w.launcher();
+    l.adapterGone("claude-code");
+    assert.equal(w.store.launcher.seat("default", "dev").startFailed, null);
+    assert.notEqual(l.view("default", "dev")?.code, "start_failed");
+  });
+
+  // Fails if an always seat that restarts after a failure (permanent) shows start_failed
+  // instead of its backoff: the launcher does try it again.
+  it("restart permanent: in backoff, as before", (t) => {
+    const w = world(t, ONE);
+    const l = w.launcher();
+    l.failed({ launch: w.adapters.last().launch, reason: "x", code: "spawn_failed" });
+    assert.equal(l.view("default", "dev")?.code, "backoff");
+    assert.equal(w.store.launcher.seat("default", "dev").failed, null);
+  });
 });

@@ -38,6 +38,30 @@ export function geminiConfigDir(ctx: CommandContext): string {
   return join(real, ".gemini", "config");
 }
 
+/**
+ * Why batolin's plugin cannot be put there now (Antigravity never used here, a link on the way,
+ * the directory holding something else, unreadable), as the plugin step would report it; null
+ * when it can. Looked at before the host is turned on, so a host is never left on without its
+ * plugin (4.13 `account add --host`): nothing is written.
+ */
+export function pluginBlocker(ctx: CommandContext): PluginResult | null {
+  const config = geminiConfigDir(ctx);
+  let plan: PluginPlan<PluginInstall>;
+  try {
+    const own = hookOwner(ctx);
+    plan = planPluginInstall(config, VERSION, dataDirId(own.home), hookEntryPath(own.home));
+  } catch (e) {
+    return {
+      dir: config,
+      result: "failed",
+      message: `this data directory's identifier: ${(e as Error).message}`,
+    };
+  }
+  return plan.result === "added" || plan.result === "updated" || plan.result === "unchanged"
+    ? null
+    : { dir: plan.dir, result: plan.result, message: plan.message };
+}
+
 /** What the plugin step did, as account add and account rm report it. */
 export interface PluginResult {
   dir: string;

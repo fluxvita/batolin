@@ -115,7 +115,13 @@ describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
     ] as const) {
       await assert.rejects(
         command.run(r.ctx, { values: {} as never, positionals: [...positionals] }),
-        code("not_allowed"),
+        (e: Error) => {
+          assert.ok(code("not_allowed")(e), command.name);
+          // Said to the person; nothing an agent could follow around the guardrail.
+          assert.match(e.message, /run it in your own terminal/, command.name);
+          assert.doesNotMatch(e.message, /\b(clear|unset|env -u)\b/i, command.name);
+          return true;
+        },
         command.name,
       );
     }

@@ -214,7 +214,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (vars.length > 0) {
         throw new RequestError({
           code: "not_allowed",
-          message: `batolin uninstall is for operators, not sessions (this environment has ${vars.join(", ")}): run it in a terminal not started from a session, or clear those variables`,
+          message: `batolin uninstall is for operators, not sessions (this environment has ${vars.join(", ")}, as a terminal started from a session, tmux say, has too): run it in your own terminal`,
         });
       }
       const purge = values["purge"] === true;
