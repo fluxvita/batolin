@@ -310,6 +310,7 @@ export class AntigravityAdapter {
       });
       return;
     }
+    // A second guard: batchArgs refuses such an id too, and the launch fails the same way.
     if (event.resume !== null && !CONVERSATION_ID.test(event.resume)) {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
@@ -386,6 +387,8 @@ export class AntigravityAdapter {
 
   /** A batch ended: its conversation is free for the next one (only if it was this batch). */
   private batchDone(id: string, result: BatchResult, controller: AbortController): void {
+    // A second guard: resumes wait for the conversation to be idle (pump), so another batch holds
+    // it here only if the host named an existing conversation for a new one.
     if (this.batches.get(id) === controller) this.batches.delete(id);
     if (result.status !== "SUCCESS" && !result.timedOut) {
       this.o.log(`batch of ${id}: ${result.error ?? result.signal ?? `exit ${result.exit}`}`);
@@ -399,7 +402,6 @@ export class AntigravityAdapter {
    * acked failed at once (the app's take passive only, and nothing else is declared).
    */
   private async deliver(event: DeliverEvent): Promise<void> {
-    const row = this.rows.get(event.session_id);
     if (event.mode !== "turn") {
       await this.ack(event, "mode_not_supported");
       return;
@@ -461,7 +463,8 @@ export class AntigravityAdapter {
     const queue = this.pending.get(id);
     for (let event = queue?.shift(); event !== undefined; event = queue?.shift()) {
       if (queue?.length === 0) this.pending.delete(id);
-      // Judged again when it goes: the conversation, or its workspace, may be gone since.
+      // Judged again when it goes: the conversation, or its workspace, may be gone since. A
+      // second guard: sendBatch also acks no_workspace when the workspace is gone.
       const refused = this.refusal(id);
       if (refused !== null) {
         void this.ack(event, refused);
