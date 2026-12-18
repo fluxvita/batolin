@@ -263,6 +263,29 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.equal(s.store.identities.seat("default", "system"), null);
   });
 
+  // Fails if a claim may take source as a new seat's name (0037), or one for a seat named source
+  // from before (its record here) is refused: it goes on working until released (4.3).
+  it("a claim for seat source: refused new, taken while its seat is still here", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    await a.event("instances");
+    const claim = {
+      line: "default",
+      seat: "source",
+      session_id: "s7",
+      pid: 4747,
+      host_env: { [ACCOUNT]: "/acct" },
+      capabilities: { push: ["now"], confirms: false },
+    };
+    assert.equal(code(await a.conn.request("adapter.claim", claim)), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "source"), null);
+    // A seat named source from before the upgrade: its record, as its first instance left it.
+    (s.store as unknown as { db: DatabaseSync }).db
+      .prepare("INSERT INTO seats (line, name, registered_by, created) VALUES (?, ?, ?, ?)")
+      .run("default", "source", "declared", new Date(0).toISOString());
+    assert.match(String(ok(await a.conn.request("adapter.claim", claim))["instance"]), /^1\./);
+  });
+
   // Fails if an adapter's claim makes an instance for a name not registered on the cloud yet:
   // the session stays unclaimed (claimed at a later scan, once it is).
   it("a claim for a name not registered on the cloud: not_registered, unclaimed", async (t) => {

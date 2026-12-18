@@ -125,6 +125,9 @@ export const storeFaults: {
   midMigration: ((version: number) => void) | null;
 } = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null };
 
+/** The shortest short id (4.6). */
+export const SHORT_ID_MIN = 4;
+
 export class Store {
   /** Seats, instances, sources and credentials. */
   readonly identities: Identities;
@@ -431,6 +434,38 @@ export class Store {
   getMessage(id: string): StoredMessage | null {
     const row = this.stmt["messageById"]?.get(id) as Row | undefined;
     return row === undefined ? null : toMessage(row);
+  }
+
+  /**
+   * A message id as the text delivered into a session gives it (4.6 "短 id", decision record
+   * 0037): the shortest suffix of at least 4 characters that no other message of `line` kept here
+   * ends with. Unique on the line, so among the recipient's messages too; the whole id if no
+   * shorter one is.
+   */
+  shortId(line: string, id: string): string {
+    const other = this.db.prepare(
+      "SELECT 1 FROM messages WHERE line = ? AND id != ? AND substr(id, -?) = ? LIMIT 1",
+    );
+    for (let k = SHORT_ID_MIN; k < id.length; k++) {
+      const suffix = id.slice(-k);
+      if (other.get(line, id, k, suffix) === undefined) return suffix;
+    }
+    return id;
+  }
+
+  /**
+   * The ids of messages kept here that start or end with `part` (already upper case, Crockford
+   * base32), on `line` when given; at most `limit`, newest first.
+   */
+  messageIdsMatching(line: string | null, part: string, limit: number): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM messages WHERE (? IS NULL OR line = ?)
+           AND (substr(id, 1, ?) = ? OR substr(id, -?) = ?)
+         ORDER BY id DESC LIMIT ?`,
+      )
+      .all(line, line, part.length, part, part.length, part, limit) as { id: string }[];
+    return rows.map((r) => r.id);
   }
 
   /**

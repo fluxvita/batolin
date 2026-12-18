@@ -157,3 +157,15 @@ test("seatChecks: a session named otherwise than its seat", () => {
     [],
   );
 });
+
+// Fails if a seat named source (from before 0037 reserved it) is not a warning telling to rename
+// it, or a source named source (allowed) is warned about.
+test("seatChecks: a seat named source is warned about; a source so named is not", () => {
+  const found = seatChecks([seat({ seat: "source", instance: null, state: "offline" })]);
+  assert.deepEqual(
+    found.map((f) => [f.level, f.code]),
+    [["warning", "reserved_seat_name"]],
+  );
+  assert.match(String(found[0]?.message), /give it another name/);
+  assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
+});

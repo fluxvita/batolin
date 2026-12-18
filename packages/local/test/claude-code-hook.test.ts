@@ -366,12 +366,12 @@ test("the session hint falls back to the environment", () => {
 const BATCH_A = {
   ids: ["01JDZ3K8Q2V7W5M9T4N6B1C0XA"],
   mode: "passive",
-  text: `batolin: 1 message for dev on line default. ${NOTE}\n\nA\n`,
+  text: `[batolin] 1 message ${NOTE}\n\nA\n`,
 };
 const BATCH_B = {
   ids: ["01JDZ3M1Q2V7W5M9T4N6B1C0XB"],
   mode: "passive",
-  text: `batolin: 1 message for dev on line default. ${NOTE}\n\nB\n`,
+  text: `[batolin] 1 message ${NOTE}\n\nB\n`,
 };
 
 test("batches are joined with one empty line and nothing else", () => {
@@ -386,7 +386,7 @@ test("batches are joined with one empty line and nothing else", () => {
   });
   assert.equal(renderPromptContext([]), "");
   // Each batch keeps its own head (4.6: one head per batch, a blank line between batches).
-  assert.equal(joinBatches([BATCH_A, BATCH_B]).split("batolin: 1 message for dev").length, 3);
+  assert.equal(joinBatches([BATCH_A, BATCH_B]).split("[batolin] 1 message").length, 3);
 });
 
 test("batchesOf drops malformed batches", () => {

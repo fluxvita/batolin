@@ -5,7 +5,13 @@
 // src/local/rules-store.ts.
 
 import { type JsonValue, parseJson, pointerOf } from "./json-strict.ts";
-import { isName, isReservedName, RESERVED_REASON } from "./names.ts";
+import {
+  isName,
+  isReservedName,
+  isReservedSeatName,
+  RESERVED_REASON,
+  RESERVED_SEAT_REASON,
+} from "./names.ts";
 import {
   type Actor,
   contains,
@@ -311,14 +317,14 @@ class Checker {
     return value;
   }
 
-  /** A seat or source name written out (a prefix is not one): `system` is reserved (4.3). */
+  /** A seat name written out (a prefix is not one): `system` and `source` are reserved (4.3). */
   name(value: JsonValue | undefined, path: Path): string | null {
     if (typeof value !== "string" || !isName(value)) {
       this.error(path, "must be a name: [a-z0-9_-]+, at most 64 bytes");
       return null;
     }
-    if (isReservedName(value)) {
-      this.error(path, `must not be a reserved name: ${RESERVED_REASON}`);
+    if (isReservedSeatName(value)) {
+      this.error(path, `must not be a reserved name: ${RESERVED_SEAT_REASON}`);
       return null;
     }
     return value;
