@@ -64,6 +64,8 @@ export interface LocalStatus {
     remote_follow_dropped: { line: string; seat: string }[];
     /** The lines on the cloud this device takes part in, by name (hello's lines, 4.14). */
     lines: string[];
+    /** Why leaving.json cannot be read (0035): no line is newly taken part in meanwhile. */
+    leaving_problem: string | null;
     /**
      * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
      * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).

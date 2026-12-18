@@ -476,6 +476,26 @@ export class ControlPlane implements ControlView {
   }
 
   /**
+   * `device.lines.leave` (5.10, decision record 0035): the caller's device stops taking part in
+   * `line`, on its connection alone, with no proposal: it can only narrow (a stolen device key
+   * makes the device leave, no more). As setDeviceLines confirmed: its names, prefixes and
+   * subscriptions there go, lines.changed is told, and a device.lines proposal waiting on the
+   * list before fails on lines_changed. Not taking part in it is no error (a retry).
+   */
+  deviceLinesLeave(c: Caller, p: Record<string, unknown>): void {
+    const line = p["line"];
+    if (!isName(line)) throw new ControlError("bad_request", "line must be a line name");
+    this.inTransaction((ops) => {
+      const now = this.linesOf(c.device);
+      if (!now.includes(line)) return;
+      ops.setDeviceLines(
+        c.device,
+        now.filter((l) => l !== line),
+      );
+    });
+  }
+
+  /**
    * `device.revoke`, confirmed (5.10 "设备被吊销之后"): the device's names on every line are
    * unregistered and free for others (the holder number counts on), and it takes part in no
    * line. Refusing it afterwards (renewal, a new registration) is authentication's.

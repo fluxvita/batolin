@@ -353,3 +353,15 @@ describe("who the caller is (5.10)", () => {
     assert.equal(codeOf(reply), "not_owner");
   });
 });
+
+describe("device.lines.leave through the control channel (5.10, 0035)", () => {
+  // Fails if device.lines.leave is not served on the control channel (no proposal, no
+  // confirmation), or the device is still on the line after it.
+  it("served: the device is off the line", async (t) => {
+    const r = await rig(t);
+    const a1 = await connect(r, "a1");
+    assert.deepEqual((await a1.ask("device.lines.leave", { line: "team" }))["result"], {});
+    const pulled = await a1.ask("sync.pull", { lines: ["team"] });
+    assert.equal((pulled["error"] as Record<string, unknown>)?.["code"], "not_joined");
+  });
+});

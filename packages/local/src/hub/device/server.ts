@@ -78,6 +78,7 @@ export type ControlChannel = Pick<
   | "statusReport"
   | "statusGet"
   | "statusList"
+  | "deviceLinesLeave"
   | "statusFollow"
 >;
 
@@ -200,6 +201,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "join.claim",
   "join.reject",
   "device.withdraw",
+  // A leave changes the device's lines (0035): the new hub's snapshot must have it.
+  "device.lines.leave",
   "name.register",
   "name.unregister",
   "name.hold",
@@ -1079,6 +1082,9 @@ export class DeviceServer {
         return ch().statusGet(caller, p);
       case "status.list":
         return ch().statusList(caller, p);
+      case "device.lines.leave":
+        ch().deviceLinesLeave(caller, p);
+        return {};
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {

@@ -123,6 +123,7 @@ describe("batolin local status", () => {
           user_reset_at: null,
           remote_follow_dropped: [],
           lines: [],
+          leaving_problem: null,
           confirmable: null,
         },
       },

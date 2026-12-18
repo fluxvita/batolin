@@ -1862,3 +1862,36 @@ describe("every path that releases names lets holds go (5.10; #277's second revi
     assert.doesNotThrow(() => r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "wk002" }));
   });
 });
+
+describe("device.lines.leave (5.10, 0035)", () => {
+  // Fails if a device's leave, on its connection alone, does not take it off the line as a
+  // confirmed device.lines does (its names released, lines.changed told), touches its other
+  // lines or another device, refuses a line it is not on (a retry) instead of answering, or
+  // takes a line that is not a name.
+  it("off the line, names released, lines.changed; a retry answered", (t) => {
+    const r = rig(t);
+    team(r);
+    r.cp.createLine("alice", { name: "ops", rules: JSON.stringify({ version: 1 }) });
+    r.cp.setDeviceLines("a1", ["ops", "team"]);
+    r.cp.setDeviceLines("a2", ["ops", "team"]);
+    r.cp.nameRegister(A1, { line: "team", kind: "seat", name: "dev" });
+    r.events.length = 0;
+    r.cp.deviceLinesLeave(A1, { line: "team" });
+    assert.deepEqual(r.cp.linesOf("a1"), ["ops"]);
+    assert.deepEqual(r.cp.linesOf("a2"), ["ops", "team"], "another device untouched");
+    assert.deepEqual(
+      r.events.filter(([d]) => d === "a1"),
+      [["a1", { event: "lines.changed", lines: ["ops"] }]],
+    );
+    // dev is free: another device registers it.
+    r.cp.nameRegister(A2, { line: "team", kind: "seat", name: "dev" });
+    r.events.length = 0;
+    assert.doesNotThrow(() => r.cp.deviceLinesLeave(A1, { line: "team" }));
+    assert.doesNotThrow(() => r.cp.deviceLinesLeave(A1, { line: "nowhere" }));
+    assert.deepEqual(r.events, [], "nothing to do: nothing told");
+    assert.equal(
+      code(() => r.cp.deviceLinesLeave(A1, { line: "Not A Line" })),
+      "bad_request",
+    );
+  });
+});

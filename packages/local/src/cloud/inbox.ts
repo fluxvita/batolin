@@ -55,6 +55,8 @@ type Refused = { seat: string; reason: string };
 
 export interface CloudInboxOptions {
   lines: Pick<CloudLines, "cursor" | "setCursor" | "noteRelayNotice" | "isJoined">;
+  /** Whether this device is leaving a line on the cloud (LeavingLines, 0035). */
+  leaving?: (line: string) => boolean;
   /** This device's id on the cloud, or null when not joined. */
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
@@ -274,7 +276,12 @@ export class CloudInbox {
     if (!parsed.ok || !this.o.lines.isJoined(parsed.message.line)) {
       // The relay's check is the boundary; this one, a guardrail (5.10): what is malformed, or
       // for a line not taken part in, is refused (the sender hears of it), never stored.
-      const reason = parsed.ok ? "not_allowed" : parsed.reason;
+      // A line this device is leaving (0035): not_joined, whatever line of that name is here.
+      const reason = parsed.ok
+        ? this.o.leaving?.(parsed.message.line) === true
+          ? "not_joined"
+          : "not_allowed"
+        : parsed.reason;
       const id = parsed.ok ? parsed.message.id : parsed.id;
       this.o.log(
         `cloud: a msg.deliver refused here: ${parsed.ok ? "not taken part in" : parsed.why}`,

@@ -129,6 +129,7 @@ describe("local.status (4.14)", () => {
           user_reset_at: null,
           remote_follow_dropped: [],
           lines: [],
+          leaving_problem: null,
           confirmable: null,
         },
       },
@@ -202,6 +203,7 @@ describe("device.connect (4.14)", () => {
       user_reset_at: null,
       remote_follow_dropped: [],
       lines: [],
+      leaving_problem: null,
       confirmable: null,
     });
     assert.equal((await jop.request("device.connect"))["ok"], true);
@@ -236,6 +238,7 @@ describe("device.connect (4.14)", () => {
       user_reset_at: null,
       remote_follow_dropped: [],
       lines: [],
+      leaving_problem: null,
       confirmable: null,
     });
   });

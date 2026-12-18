@@ -302,23 +302,30 @@ export class CloudLines {
   }
 
   /**
-   * Sets the lines taken part in (hello's `lines`, lines.changed): the others' rows go, new ones
-   * get an empty row. Returns the lines added and removed.
+   * Sets the lines taken part in (hello's `lines`, lines.changed, a leave): the others' rows go,
+   * new ones get an empty row. The outbox's messages of a line no longer taken part in go
+   * unsent, their senders told (onOutboxDropped). Returns the lines added and removed.
    */
   setJoined(lines: readonly string[]): { added: string[]; removed: string[] } {
     const before = new Set(this.joined());
     const after = new Set(lines);
     const added = [...after].filter((l) => !before.has(l)).sort();
     const removed = [...before].filter((l) => !after.has(l)).sort();
+    const gone = new Set(removed);
+    const dropped = this.outbox()
+      .filter((i) => gone.has(i.line))
+      .map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
       const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
       const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?");
+      const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE line = ?");
       for (const l of removed) {
         del.run(l);
         undeclare.run(l);
         unqueue.run(l);
+        unsend.run(l);
         this.landed.delete(l);
       }
       const ins = this.db.prepare("INSERT INTO cloud_lines (line) VALUES (?)");
@@ -330,6 +337,7 @@ export class CloudLines {
       this.db.exec("ROLLBACK");
       throw err;
     }
+    this.dropped(dropped);
     return { added, removed };
   }
 
