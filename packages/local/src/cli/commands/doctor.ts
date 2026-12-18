@@ -47,6 +47,7 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import { hookChecks } from "../hook-check.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
+import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
@@ -321,6 +322,8 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  /** The instance's account, its configuration directory (an operator's object, 4.14). */
+  account?: string | null;
 }
 
 /**
@@ -331,12 +334,24 @@ interface SeatObject {
 export function seatChecks(
   objects: readonly SeatObject[],
   upstream: Upstream = "the cloud",
+  /** Whether batolin's hook is in the account at this configuration directory (account ls). */
+  hookInstalled: (configDir: string) => boolean = () => false,
 ): Finding[] {
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
     const take = o.capabilities?.take ?? [];
     if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+      // Its account has the hook: a session just taken has not had a turn yet, nothing to fix.
+      if (typeof o.account === "string" && hookInstalled(o.account)) {
+        found.push({
+          level: "info",
+          code: "not_reported_yet",
+          host: o.host,
+          message: `${where} has not reported yet: it reports at its next turn`,
+        });
+        continue;
+      }
       found.push({
         level: "warning",
         code: "no_hook",
@@ -663,7 +678,9 @@ export async function doctorReport(
   for (const { line } of lines.filter((l) => (l.seats ?? 1) > 0)) {
     const there = await ctx.connect({ line });
     const objects = (await there.request("status.get")) as SeatObject[];
-    checks.push(...seatChecks(objects, upstreamOf(cloud?.mode)));
+    checks.push(
+      ...seatChecks(objects, upstreamOf(cloud?.mode), (dir) => hookState(ctx, dir) === "installed"),
+    );
     if (cloud === undefined || cloud.state === "none") continue;
     for (const o of objects) {
       const l = o.launcher;

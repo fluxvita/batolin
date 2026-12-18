@@ -62,6 +62,12 @@ jobs:
         run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      # On a release branch: the changesets waiting there are fixes only (RELEASING.md).
+      - name: Release branch changesets
+        if: github.event_name == 'push' && startsWith(github.ref_name, 'release/')
+        env:
+          RELEASE_BRANCH: ${{ github.ref_name }}
+        run: node scripts/release-check.ts
 
   test:
     runs-on: ubuntu-24.04

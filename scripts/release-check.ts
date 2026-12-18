@@ -2,7 +2,12 @@
 // `releaseProblems`): the published packages and what each says about itself, so that a release
 // does not find out on npm. Its test runs in `pnpm check`; `node scripts/release-check.ts` prints
 // the problems (exit 1) or nothing (exit 0).
+//
+// On a release branch it also checks the changesets waiting there (changesetProblems): a release
+// branch takes fixes only (RELEASING.md), so a patch, save a minor for its line's first release.
+// The branch is RELEASE_BRANCH, as release-due.ts reads it, or the one checked out.
 
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -419,9 +424,70 @@ export function releaseProblems(root: string): string[] {
   return problems;
 }
 
+/** A release branch's name: release/0.<minor>. */
+const RELEASE_BRANCH = /^release\/0\.(0|[1-9]\d*)$/;
+
+/** The bumps a changeset asks for, by package (its front matter); null when it has none. */
+export function changesetBumps(text: string): Record<string, string> | null {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (m === null) return null;
+  const out: Record<string, string> = {};
+  for (const line of (m[1] as string).split(/\r?\n/)) {
+    const b = /^\s*["']?([^"':]+)["']?\s*:\s*([a-z]+)\s*$/.exec(line);
+    if (b !== null) out[b[1] as string] = b[2] as string;
+  }
+  return out;
+}
+
+/**
+ * The changesets waiting on release branch `branch` (`.changeset/*.md`; those a prerelease
+ * already used are in `.changeset/pre/`) that would take it off its line (RELEASING.md): anything
+ * but a patch once its line has a release (the version is 0.<minor>.x already), and a major
+ * ever. Nothing on any other branch: main takes the next minor's changes too.
+ */
+export function changesetProblems(root: string, branch: string): string[] {
+  const m = RELEASE_BRANCH.exec(branch);
+  if (m === null) return [];
+  const minor = Number(m[1]);
+  const version = (
+    JSON.parse(readFileSync(join(root, "packages/local/package.json"), "utf8")) as {
+      version: string;
+    }
+  ).version;
+  const current = /^0\.(\d+)\./.exec(version);
+  const lineStarted = current !== null && Number(current[1]) === minor;
+  const allowed = lineStarted ? ["patch"] : ["patch", "minor"];
+  const dir = join(root, ".changeset");
+  const problems: string[] = [];
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith(".md") || name === "README.md") continue;
+    const bumps = changesetBumps(readFileSync(join(dir, name), "utf8"));
+    if (bumps === null) {
+      problems.push(`.changeset/${name}: no front matter of bumps`);
+      continue;
+    }
+    for (const [pkg, bump] of Object.entries(bumps)) {
+      if (!allowed.includes(bump)) {
+        problems.push(
+          `.changeset/${name}: ${pkg} ${bump} on ${branch}, which takes ${allowed.join(" or ")} only (it releases 0.${minor}.x; a ${bump} would leave that line)`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/** The branch to check the changesets for: RELEASE_BRANCH, or the one checked out ("" if none). */
+export function branchOf(root: string): string {
+  const given = process.env["RELEASE_BRANCH"];
+  if (given !== undefined && given !== "") return given;
+  const r = spawnSync("git", ["branch", "--show-current"], { cwd: root, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : "";
+}
+
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const problems = releaseProblems(root);
+  const problems = [...releaseProblems(root), ...changesetProblems(root, branchOf(root))];
   for (const p of problems) process.stdout.write(`${p}\n`);
   process.exitCode = problems.length === 0 ? 0 : 1;
 }

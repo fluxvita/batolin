@@ -131,6 +131,7 @@ test("the hello declaration", () => {
     skip_permission_modes: ["bypassPermissions"],
     open_command: ["claude", "attach", "{host_id}"],
     attach_command: ["claude", "attach", "{host_id}"],
+    transcript: true,
   });
   // Each tag is an opening: it starts with "<", has a name and no closing ">".
   for (const tag of declaration(null).host_tags) assert.match(tag, /^<[a-z][a-z0-9_-]*$/);
@@ -171,8 +172,8 @@ test("the open_command check rejects what 4.14 rules out", () => {
 
 // Fails if the declaration leaves out a field 4.14 lists for hello.adapter (the ten required:
 // the local process refuses a hello missing one; and attach_command, optional, which this host
-// has), or carries one it does not list.
-test("the hello declaration has the ten required fields 4.14 lists, and attach_command", () => {
+// has; transcript, optional, which this adapter reads), or carries one it does not list.
+test("the hello declaration has the ten required fields 4.14 lists, attach_command, transcript", () => {
   assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
     "account_env",
     "attach_command",
@@ -185,6 +186,7 @@ test("the hello declaration has the ten required fields 4.14 lists, and attach_c
     "session_env",
     "session_only_env",
     "skip_permission_modes",
+    "transcript",
   ]);
   // Every mode that skips confirmation is one of the modes the host knows.
   const d = declaration(null);

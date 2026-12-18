@@ -315,6 +315,19 @@ describe("an adapter's accounts and instances (4.14)", () => {
   });
 });
 
+describe("an adapter's transcript (4.14)", () => {
+  // Fails if a declaration without it gains it, a declared value is lost, or a value that is not
+  // a boolean is accepted.
+  it("absent stays absent; true and false kept; another value refused", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "transcript"), false);
+    for (const v of [true, false]) {
+      assert.equal(hello({ ...FULL, transcript: v }).adapter?.transcript, v);
+    }
+    refused({ ...FULL, transcript: "yes" }, /adapter\.transcript must be true or false/);
+    refused({ ...FULL, transcript: null }, /adapter\.transcript must be true or false/);
+  });
+});
+
 describe("an adapter's session_start_hint (4.14)", () => {
   // Fails if a declaration without it gains it (Claude Code's would change), a declared value is
   // lost, or a value that is not a boolean is accepted.
