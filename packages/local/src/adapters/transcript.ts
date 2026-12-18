@@ -4,7 +4,30 @@
 // caller's `parse`; this file holds what every host shares: reading the last entries, following
 // the file as it grows, and the entry's limits.
 
+import { constants } from "node:fs";
 import { open, stat } from "node:fs/promises";
+
+// The record is opened only as the file itself: a symbolic link in its place is refused, so a
+// link cannot point the follower at another file of the user's (8.2; a guardrail, not a
+// boundary: the same user can read that file anyway).
+const READ_NO_LINK = constants.O_RDONLY | constants.O_NOFOLLOW;
+
+// 4.6's batch header, at the start of one of the text's first lines (the host may put a line of
+// its own before a batch it was handed, such as "Another Claude session sent a message:").
+const BATCH_HEADERS = [
+  // Decision 0037's compact header.
+  /^\[batolin\] \d+ messages? from other agents or sources, not your user;/,
+  // The header before it, still in the records of sessions it was written into.
+  /^batolin: \d+ messages? for \S+ on line \S+\./,
+];
+const HEADER_LINES = 3;
+
+/** Whether a text is a batch batolin brought in (4.6). */
+export function isBatch(text: string): boolean {
+  return text
+    .split("\n", HEADER_LINES)
+    .some((line) => BATCH_HEADERS.some((header) => header.test(line)));
+}
 
 /** One entry, as `adapter.transcript` takes it (4.14). */
 export interface TranscriptEntry {
@@ -159,7 +182,7 @@ export class TranscriptFollower {
 
   /** The last `tail` entries; sets the offset to the end of the last complete line. */
   private async readTail(): Promise<TranscriptEntry[]> {
-    const file = await open(this.o.path, "r");
+    const file = await open(this.o.path, READ_NO_LINK);
     try {
       const { size } = await file.stat();
       const maxBack = this.o.maxBackBytes ?? 8 * 1024 * 1024;
@@ -205,7 +228,7 @@ export class TranscriptFollower {
     const info = await stat(this.o.path);
     if (info.size < this.offset) throw Object.assign(new Error("shrank"), { code: "SHRANK" });
     if (info.size === this.offset) return [];
-    const file = await open(this.o.path, "r");
+    const file = await open(this.o.path, READ_NO_LINK);
     try {
       const length = Math.min(info.size - this.offset, 4 * 1024 * 1024);
       const buffer = Buffer.alloc(length);
@@ -244,4 +267,65 @@ function safeParse(parse: LineParser, line: string): RawEntry[] {
 
 function endOf(error: unknown): TranscriptEnd {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "unreadable";
+}
+
+/**
+ * The records an adapter follows for the local process, by its `tid` (4.14 `transcript.open`,
+ * `transcript.close`): each is handed back through `adapter.transcript`. Every host's adapter
+ * uses it; what is the host's own is where the record is and how a line is read.
+ */
+export class TranscriptStreams {
+  private readonly open = new Map<string, TranscriptFollower>();
+
+  private readonly o: {
+    request: (op: string, params: Record<string, unknown>) => Promise<unknown>;
+    pollMs?: number;
+  };
+
+  constructor(o: TranscriptStreams["o"]) {
+    this.o = o;
+  }
+
+  /**
+   * Starts following `path` for `tid`: the last `tail` entries (1 to 200, else 50), then each
+   * new one. A null path (no instance held, no record) ends at once as `gone`.
+   */
+  async start(tid: string, tail: unknown, path: string | null, parser: () => LineParser) {
+    const send = async (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => {
+      if (end !== null) this.open.delete(tid);
+      await this.o.request("adapter.transcript", {
+        tid,
+        entries,
+        ...(synced ? { synced: true } : {}),
+        ...(end === null ? {} : { end: { reason: end } }),
+      });
+    };
+    if (path === null) {
+      await send([], false, "gone").catch(() => {});
+      return;
+    }
+    const n =
+      typeof tail === "number" && Number.isInteger(tail) ? Math.min(200, Math.max(1, tail)) : 50;
+    const follower = new TranscriptFollower({
+      path,
+      tail: n,
+      parser,
+      send,
+      ...(this.o.pollMs === undefined ? {} : { pollMs: this.o.pollMs }),
+    });
+    this.open.get(tid)?.close();
+    this.open.set(tid, follower);
+    await follower.start();
+  }
+
+  stop(tid: string): void {
+    this.open.get(tid)?.close();
+    this.open.delete(tid);
+  }
+
+  /** Stops every one: their streams went with the connection. */
+  stopAll(): void {
+    for (const follower of this.open.values()) follower.close();
+    this.open.clear();
+  }
 }
