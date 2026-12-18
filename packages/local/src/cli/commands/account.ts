@@ -19,7 +19,7 @@ import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
-import { geminiConfigDir, pluginStep } from "./antigravity-setup.ts";
+import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
@@ -57,6 +57,17 @@ async function singleHost(
   const client = await ctx.connect();
   const session = await isSession(ctx, client);
   if (session && !yes) throw new UsageError(`account ${mode} needs --yes when a session runs it`);
+  // Turned on only with its plugin in place: one that cannot be put there leaves everything as
+  // it was, config.json included (never on without the plugin that brings messages in).
+  const blocked = mode === "add" ? pluginBlocker(ctx) : null;
+  if (blocked !== null) {
+    ctx.emit(
+      { host, changed: false, backup: null, plugin: blocked },
+      () => `${blocked.dir}: ${blocked.result}: ${blocked.message}`,
+    );
+    ctx.stderr.write(`batolin: ${host} was not turned on: ${blocked.message}\n`);
+    return EXIT.error;
+  }
   const recorder = new SetupRecorder(ctx, client, session, `account ${mode}`);
   const config = join(resolveHome(ctx.env), "config.json");
   const where = geminiConfigDir(ctx);
