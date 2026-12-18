@@ -9,13 +9,18 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { runStatusLine, userStatusLine } from "../../adapters/claude-code/statusline.ts";
+import {
+  DEPTH_VARIABLE,
+  runStatusLine,
+  userStatusLine,
+} from "../../adapters/claude-code/statusline.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
 import { checkHome, isDisabled, resolveEndpoint } from "../../home.ts";
+import { hookEntryPath } from "../../hook-entry.ts";
 import type { Command } from "../command.ts";
 
 /** The most of the person's command's output passed on. */
-const OUTPUT_MAX_BYTES = 64 * 1024;
+export const OUTPUT_MAX_BYTES = 64 * 1024;
 
 /**
  * Runs `command` through the shell with `input` on its stdin, in a process group of its own, and
@@ -29,23 +34,30 @@ export function runShell(
 ): Promise<string> {
   return new Promise((resolve) => {
     let out = "";
+    let full = false;
     let settled = false;
-    let child: ReturnType<typeof spawn>;
+    let child: ReturnType<typeof spawn> | undefined;
     const done = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        if (child?.pid !== undefined) process.kill(-child.pid, "SIGKILL");
       } catch {
         // Gone already.
       }
+      // Nothing of it keeps this process up: a process it started in a session of its own (out
+      // of the group) may still hold the pipe.
+      child?.stdout?.destroy();
+      child?.stdin?.destroy();
+      child?.unref();
       resolve(out);
     };
     const timer = setTimeout(done, Math.max(0, limitMs));
     try {
       child = spawn("/bin/sh", ["-c", command], {
-        env: { ...env },
+        // A batolin status line inside the person's command does nothing (DEPTH_VARIABLE).
+        env: { ...env, [DEPTH_VARIABLE]: "1" },
         stdio: ["pipe", "pipe", "ignore"],
         detached: true,
       });
@@ -54,8 +66,11 @@ export function runShell(
       return;
     }
     child.stdout?.setEncoding("utf8");
+    // Its output up to the bound, in order: nothing after the first chunk that does not fit.
     child.stdout?.on("data", (chunk: string) => {
-      if (Buffer.byteLength(out) + Buffer.byteLength(chunk) <= OUTPUT_MAX_BYTES) out += chunk;
+      if (full) return;
+      if (Buffer.byteLength(out) + Buffer.byteLength(chunk) > OUTPUT_MAX_BYTES) full = true;
+      else out += chunk;
     });
     child.on("error", done);
     child.on("close", done);
@@ -72,6 +87,8 @@ export const statuslineRun: Command = {
   async run(ctx) {
     ctx.stdout.on("error", () => {});
     ctx.stderr.on("error", () => {});
+    // Run inside a person's status line command that runs batolin's again: nothing (no loop).
+    if (ctx.env[DEPTH_VARIABLE] !== undefined && ctx.env[DEPTH_VARIABLE] !== "") return 0;
     const configDir = ctx.env["CLAUDE_CONFIG_DIR"] || join(ctx.env["HOME"] || homedir(), ".claude");
     let settings: string | null = null;
     try {
@@ -79,7 +96,15 @@ export const statuslineRun: Command = {
     } catch {
       // None: no command of the person's to run.
     }
-    const userCommand = userStatusLine(settings, null);
+    // batolin's own programs: this data directory's fixed entry, and the CLI running now.
+    let programs: string[] = [process.argv[1] ?? ""];
+    try {
+      const home = resolveEndpoint(ctx.env).home;
+      if (home !== null) programs = [hookEntryPath(home), ...programs];
+    } catch {
+      // No data directory: the CLI alone.
+    }
+    const userCommand = userStatusLine(settings, null, programs);
     // 4.13 uninstall: with the disabled mark, only the person's own status line.
     let disabled = false;
     try {

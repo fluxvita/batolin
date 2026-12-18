@@ -24,6 +24,13 @@ export const STATUSLINE_BUDGET_MS = 2000;
 /** The most of one reported object, as JSON; a larger one is not reported. */
 export const OBSERVED_MAX_BYTES = 8 * 1024;
 
+/**
+ * Set in the environment of the person's command: a `statusline run` that finds it does nothing.
+ * The person's own command may itself run batolin's (wrapped by hand, `… 2>/dev/null`), which
+ * would run theirs again: each level a process group of its own, a chain without end.
+ */
+export const DEPTH_VARIABLE = "BATOLIN_STATUSLINE_DEPTH";
+
 /** The most of the input read; a larger one is neither passed on nor reported. */
 export const INPUT_MAX_BYTES = 1024 * 1024;
 
@@ -35,9 +42,16 @@ export function statusLineCommand(batolin: readonly string[]): string {
   return [...batolin, ...STATUSLINE_SUBCOMMAND].map(shellQuote).join(" ");
 }
 
-/** Whether a `statusLine` command is batolin's own (this one ends in `statusline run`). */
-export function isBatolinStatusLine(command: unknown): boolean {
-  return typeof command === "string" && /(^|\s)'?statusline'? '?run'?\s*$/.test(command);
+/**
+ * Whether a `statusLine` command runs this batolin's own: it names one of `programs` (the data
+ * directory's fixed entry, the CLI running now) and `statusline run`, wherever in the command (a
+ * person may have wrapped it). Another program's `statusline run` is not batolin's.
+ */
+export function isBatolinStatusLine(command: unknown, programs: readonly string[]): boolean {
+  if (typeof command !== "string" || !/(^|[\s'"])statusline'?\s+'?run($|[\s'"])/.test(command)) {
+    return false;
+  }
+  return programs.some((p) => p !== "" && command.includes(p));
 }
 
 /**
@@ -48,6 +62,7 @@ export function isBatolinStatusLine(command: unknown): boolean {
 export function userStatusLine(
   settingsText: string | null,
   recorded: string | null,
+  programs: readonly string[],
 ): string | null {
   if (settingsText === null) return recorded;
   let settings: unknown;
@@ -63,7 +78,7 @@ export function userStatusLine(
   if (typeof line !== "object" || line === null) return recorded;
   const { type, command } = line as Record<string, unknown>;
   if (type !== "command" || typeof command !== "string" || command.trim() === "") return recorded;
-  return isBatolinStatusLine(command) ? recorded : command;
+  return isBatolinStatusLine(command, programs) ? recorded : command;
 }
 
 /** The status line input's `context_window` and `rate_limits` as reported: objects, bounded. */
@@ -138,7 +153,16 @@ export async function runStatusLine(deps: StatusLineDeps): Promise<string> {
     const reported = report(deps, parsed, left).catch(() => {});
     // The report never holds up the output: it gets what is left after the output, no more.
     const out = await shown.catch(() => "");
-    await Promise.race([reported, new Promise((r) => setTimeout(r, Math.max(0, left())))]);
+    // The timer is cleared once the report is done: left pending, it would keep the process up
+    // to the full limit on every refresh.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      reported,
+      new Promise((r) => {
+        timer = setTimeout(r, Math.max(0, left()));
+      }),
+    ]);
+    clearTimeout(timer);
     return out;
   } catch {
     return "";

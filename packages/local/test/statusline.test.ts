@@ -5,7 +5,14 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,6 +27,7 @@ import {
   statusLineCommand,
   userStatusLine,
 } from "../src/adapters/claude-code/statusline.ts";
+import { OUTPUT_MAX_BYTES } from "../src/cli/commands/statusline.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
 const INPUT = {
@@ -35,35 +43,41 @@ const stdinOf = (text: string) => {
   return s;
 };
 
-// Fails if batolin's own command is not told apart from the person's (it would run itself), or
-// a quoted CLI path breaks the command.
-test("statusLineCommand: batolin's own, told apart from the person's", () => {
+// Fails if batolin's own command is not told apart from the person's (it would run itself),
+// wherever in the command it is (wrapped by hand), or another program's `statusline run` is.
+test("isBatolinStatusLine: this batolin's programs, anywhere in the command", () => {
+  const entry = "/home/u/.batolin/bin/batolin";
   const mine = statusLineCommand(["/opt/my batolin/node", "/opt/batolin/cli.js"]);
   assert.equal(mine, "'/opt/my batolin/node' /opt/batolin/cli.js statusline run");
-  assert.equal(isBatolinStatusLine(mine), true);
-  assert.equal(isBatolinStatusLine("/home/u/.batolin/bin/batolin statusline run"), true);
-  assert.equal(isBatolinStatusLine("~/bin/my-statusline.sh"), false);
-  assert.equal(isBatolinStatusLine("echo statusline run now"), false);
+  assert.equal(isBatolinStatusLine(mine, ["/opt/batolin/cli.js"]), true);
+  assert.equal(isBatolinStatusLine(`'${entry}' statusline run`, [entry]), true);
+  assert.equal(isBatolinStatusLine(`'${entry}' statusline run 2>/dev/null`, [entry]), true);
+  assert.equal(isBatolinStatusLine(`'${entry}' statusline run | cat`, [entry]), true);
+  assert.equal(isBatolinStatusLine("mytool statusline run", [entry]), false);
+  assert.equal(isBatolinStatusLine("~/bin/my-statusline.sh", [entry]), false);
+  assert.equal(isBatolinStatusLine(`'${entry}' doctor`, [entry]), false);
   assert.throws(() => statusLineCommand([]));
 });
 
 // Fails if the person's command is not found in their settings, batolin's own is taken for it,
 // or anything but a command is.
 test("userStatusLine: the person's command, never batolin's", () => {
+  const entry = "/home/u/.batolin/bin/batolin";
+  const ours = `'${entry}' statusline run`;
   const settings = (line: unknown) => JSON.stringify({ statusLine: line });
-  assert.equal(userStatusLine(settings({ type: "command", command: "~/sl.sh" }), null), "~/sl.sh");
+  const user = (text: string | null, recorded: string | null) =>
+    userStatusLine(text, recorded, [entry]);
+  assert.equal(user(settings({ type: "command", command: "~/sl.sh" }), null), "~/sl.sh");
+  assert.equal(user(settings({ type: "command", command: ours }), null), null);
+  assert.equal(user(settings({ type: "command", command: ours }), "~/was.sh"), "~/was.sh");
   assert.equal(
-    userStatusLine(settings({ type: "command", command: "x statusline run" }), null),
-    null,
+    user(settings({ type: "command", command: "mytool statusline run" }), null),
+    "mytool statusline run",
   );
-  assert.equal(
-    userStatusLine(settings({ type: "command", command: "x statusline run" }), "~/was.sh"),
-    "~/was.sh",
-  );
-  assert.equal(userStatusLine(settings({ type: "static", command: "x" }), null), null);
-  assert.equal(userStatusLine("{ broken", null), null);
-  assert.equal(userStatusLine(null, null), null);
-  assert.equal(userStatusLine(JSON.stringify({}), null), null);
+  assert.equal(user(settings({ type: "static", command: "x" }), null), null);
+  assert.equal(user("{ broken", null), null);
+  assert.equal(user(null, null), null);
+  assert.equal(user(JSON.stringify({}), null), null);
 });
 
 // Fails if anything but the two objects is reported, or one larger than the bound is.
@@ -201,6 +215,8 @@ test("statusline run: the account's own status line, as it came", async (t) => {
   const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, input);
   assert.equal(r.code, 0);
   assert.equal(r.out.trim(), `mine:${Buffer.byteLength(input)}`);
+  // Done when the person's command is: never held to the limit on every refresh.
+  assert.ok(r.ms < STATUSLINE_BUDGET_MS - 500, `${r.ms} ms`);
 });
 
 // Fails if a person's command that does not end holds the status line up past the limit, its
@@ -233,4 +249,64 @@ test("statusline run: a slow command is cut at the limit, its output so far show
   }
   if (alive) process.kill(pid, "SIGKILL");
   assert.equal(alive, false, "the command's process group was ended");
+});
+
+// Fails if a person's command that runs batolin's status line again (through a path batolin does
+// not know as its own) starts a chain of status lines (each a process group of its own) instead
+// of the inner one doing nothing.
+test("statusline run: run again inside the person's command, nothing (no chain)", async (t) => {
+  const dir = account(t, null);
+  const link = join(dir, "other-cli.ts");
+  symlinkSync(CLI, link);
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      statusLine: {
+        type: "command",
+        command: `'${process.execPath}' '${link}' statusline run; printf end`,
+      },
+    }),
+  );
+  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  assert.equal(r.out, "end");
+  assert.ok(r.ms < STATUSLINE_BUDGET_MS, `${r.ms} ms`);
+});
+
+// Fails if a process the person's command started in a session of its own (out of its process
+// group, still holding the pipe) keeps the status line from ending at its limit.
+test("statusline run: a process left in its own session does not hold it up", async (t) => {
+  const dir = account(t, null);
+  const pidFile = join(dir, "escaped.pid");
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({
+      statusLine: {
+        type: "command",
+        command: `printf x; perl -MPOSIX -e 'POSIX::setsid(); sleep 30' & echo $! > '${pidFile}'`,
+      },
+    }),
+  );
+  t.after(() => {
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL");
+    } catch {
+      // Gone.
+    }
+  });
+  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  assert.equal(r.out, "x");
+  assert.ok(r.ms < STATUSLINE_BUDGET_MS + 1500, `${r.ms} ms`);
+});
+
+// Fails if output past the bound loses a chunk in the middle and then goes on with later ones
+// (what is shown must be a beginning of what the command printed).
+test("statusline run: output past the bound is cut, never spliced", async (t) => {
+  // 60000 bytes, then a chunk that does not fit, then a small one that would.
+  const dir = account(
+    t,
+    `head -c 60000 /dev/zero | tr '\\0' a; sleep 0.2; head -c 10000 /dev/zero | tr '\\0' b; sleep 0.2; printf TAIL`,
+  );
+  const r = await cli({ PATH: process.env["PATH"] ?? "", CLAUDE_CONFIG_DIR: dir }, "{}");
+  assert.ok(Buffer.byteLength(r.out) <= OUTPUT_MAX_BYTES, `${Buffer.byteLength(r.out)}`);
+  assert.equal(r.out, "a".repeat(60000), "a beginning of what it printed, nothing spliced");
 });
