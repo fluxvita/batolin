@@ -33,6 +33,7 @@ import {
   commandEnv,
   findByShortId,
   findStarted,
+  HOOK_TIMEOUT_SECONDS,
   parseBackgroundOutput,
   planStop,
   resumeOutcome,
@@ -52,6 +53,7 @@ import {
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
+import { statusLineCommand } from "./statusline.ts";
 import type {
   Capabilities,
   DeliverEvent,
@@ -859,7 +861,13 @@ export class ClaudeCodeAdapter {
     try {
       await this.o.writeSettings(
         path,
-        sessionSettings(hookCommand(this.o.batolinArgv), event.start.env, SESSION_ONLY_ENV),
+        sessionSettings(
+          hookCommand(this.o.batolinArgv),
+          event.start.env,
+          SESSION_ONLY_ENV,
+          HOOK_TIMEOUT_SECONDS,
+          statusLineCommand(this.o.batolinArgv),
+        ),
       );
     } catch (error) {
       return {
