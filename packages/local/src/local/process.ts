@@ -615,8 +615,10 @@ export class LocalProcess {
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
-      // A host with one login turned off: its instances end (4.13 `account rm --host`).
+      // A host with one login turned off: its instances end (4.13 `account rm --host`); so do
+      // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
       this.adapters?.endTurnedOff();
+      this.adapters?.endRemovedAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });

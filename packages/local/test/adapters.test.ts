@@ -691,6 +691,75 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "started");
   });
 
+  /**
+   * account rm <配置目录> (4.13): config.json with these scan accounts, an adapter online, the
+   * accounts recorded, and three sessions claimed: in /work, in /acct, and in /hooked (an account
+   * never in the list: its hook installed by hook install).
+   */
+  async function threeAccounts(t: TestContext) {
+    const config = (scan: string[]) => ({
+      version: 1,
+      adapters: { "claude-code": { scan: scan.map((d) => ({ [ACCOUNT]: d })) } },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, config(["/work", "/acct"]));
+    const a = await s.adapter();
+    await a.event("instances");
+    await until(() => s.store.adoptedAccounts()?.["claude-code"] !== undefined, 10_000);
+    const claim = (seat: string, session: string, pid: number, dir: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: { [ACCOUNT]: dir },
+        capabilities: { push: [], confirms: false },
+      });
+    ok(await claim("w1", "s1", 4101, "/work"));
+    ok(await claim("a1", "s2", 4102, "/acct"));
+    ok(await claim("h1", "s3", 4103, "/hooked"));
+    const write = (scan: string[]) =>
+      writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config(scan)), { mode: 0o600 });
+    return { s, a, write };
+  }
+
+  /** When the seat's instance ended: null while it is alive, "none" when it has none. */
+  const ended = (store: Store, seat: string) => {
+    const instance = store.identities.seat("default", seat)?.instance;
+    return instance === null || instance === undefined ? "none" : instance.ended;
+  };
+
+  // Fails if taking an account out of config.json (account rm) leaves its sessions claimed (the
+  // seat stuck `taken` for the next session by that name), or ends any other: one of an account
+  // still listed, or of one never listed (registered with its hook installed by hook install).
+  it("account rm: the account's sessions end; others, and never-listed ones, do not", async (t) => {
+    const { s, write } = await threeAccounts(t);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.equal(ended(s.store, "w1"), null, "nothing ends while nothing is taken out");
+    assert.equal(ended(s.store, "h1"), null, "never listed: not ended for that");
+    write(["/acct"]);
+    await until(() => ended(s.store, "w1") !== null, 10_000);
+    assert.equal(ended(s.store, "a1"), null, "still listed");
+    assert.equal(ended(s.store, "h1"), null, "never listed");
+    assert.notEqual(s.store.identities.seat("default", "w1"), null, "the seat keeps its name");
+  });
+
+  // Fails if an account taken out while the local process was not running is not found when it
+  // starts again (the accounts adopted before must be kept in the store), or that start ends
+  // sessions of other accounts.
+  it("account rm while stopped: found at the next start", async (t) => {
+    const { s, a, write } = await threeAccounts(t);
+    a.conn.close();
+    s.local.stop();
+    write(["/acct"]);
+    const again = inProcessWithStore(t, s.sb, (store) => localParts(s.sb.paths, store, () => {}));
+    await again.start(identity(s.sb.home));
+    const store = again.store as Store;
+    await until(() => ended(store, "w1") !== null, 10_000);
+    assert.equal(ended(store, "a1"), null);
+    assert.equal(ended(store, "h1"), null);
+  });
+
   // Fails if the environments adapters.<host>.scan lists are not in the scan set (deduplicated
   // with the default one and the declared seats'), or a change of them does not reach the adapter
   // as a scan event (4.14 as of !260).
