@@ -14,7 +14,7 @@ import {
   uninstallCommand,
 } from "../src/cli/commands/uninstall.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { AbortedError, LocalUnavailable } from "../src/client.ts";
+import { AbortedError, LocalUnavailable, RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
@@ -113,9 +113,10 @@ describe("batolin uninstall", () => {
     }
   });
 
-  // Fails if --purge does not delete the data directory, or, with cloud.json and a revocation
-  // that cannot be submitted (and no --force), deletes it anyway or does not end with 1.
-  it("--purge: deleted; not revoked: kept", async (t) => {
+  // Fails if --purge does not delete the data directory; or, with cloud.json and its cloud not
+  // reachable (here a name that does not resolve: the link goes offline), keeps it, or deletes it
+  // without saying the device stays registered there and how to revoke it (0035).
+  it("--purge: deleted; the cloud not reached: deleted, the way to revoke said", async (t) => {
     const s = await serve(t);
     assert.equal((await cli(["uninstall", "--yes", "--purge"], s.env)).code, EXIT.ok);
     assert.equal(existsSync(s.sb.home), false);
@@ -126,10 +127,12 @@ describe("batolin uninstall", () => {
       device_name: "box",
     });
     const r = await cli(["uninstall", "--yes", "--purge"], joined.env);
-    assert.equal(r.code, EXIT.error, r.stdout);
-    assert.match(r.stdout, /the data directory is kept: the device is not revoked/);
-    assert.ok(existsSync(join(joined.sb.home, "cloud.json")));
-    assert.ok(existsSync(join(joined.sb.home, "disabled")));
+    assert.equal(r.code, EXIT.ok, r.stdout + r.stderr);
+    assert.match(
+      r.stderr,
+      /this device is not revoked\. It stays registered on https:\/\/cloud\.example\.test.*batolin device revoke box/s,
+    );
+    assert.equal(existsSync(joined.sb.home), false);
   });
 });
 
@@ -154,7 +157,10 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
    * A ctx whose local process answers as given: two seats with live instances on default (one
    * batolin started, one a person opened), stopping when asked unless `sticks`.
    */
-  function fake(t: TestContext, o: { sticks?: boolean; propose?: () => never } = {}) {
+  function fake(
+    t: TestContext,
+    o: { sticks?: boolean; propose?: () => never; cloud?: string } = {},
+  ) {
     const sb = new Sandbox(t);
     const asked: { op: string; params: unknown }[] = [];
     let stopped = false;
@@ -175,6 +181,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
           if (!o.sticks) stopped = true;
           return { stopping: [{ line: "default", seat: "bot", instance: "1.2" }] };
         }
+        if (op === "local.status") return { cloud: { state: o.cloud ?? "connected" } };
         if (op === "cloud.propose" && o.propose !== undefined) o.propose();
         return {};
       },
@@ -256,6 +263,83 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     );
   });
 
+  // A fake joined to a cloud. Its hooks step fails in the sandbox (no account), so the exit code
+  // is 1 whatever step 2 does: the tests read the result instead.
+  const joinedFake = (t: TestContext, o: Parameters<typeof fake>[1]) => {
+    const f = fake(t, o);
+    writeCloudFile(f.sb.home, {
+      origin: "https://cloud.example.test",
+      device_id: deviceKey(f.sb.home).thumbprint,
+      device_name: "box",
+    });
+    return f;
+  };
+
+  // Fails if, the cloud reached, the revocation is not submitted first, or its refusal (no
+  // --force) does not keep the data directory and end with 1 (4.13 as before 0035).
+  it("the cloud reached: revoked first; refused: the data directory kept", async (t) => {
+    const f = joinedFake(t, {
+      propose: () => {
+        throw new RequestError({ code: "not_allowed", message: "no" });
+      },
+    });
+    const code = await uninstallCommand({ stopWaitMs: 1000 }).run(f.ctx, {
+      values: { yes: true, purge: true },
+      positionals: [],
+    });
+    assert.equal(code, EXIT.error);
+    assert.ok(
+      f.asked.some((a) => a.op === "cloud.propose"),
+      "submitted",
+    );
+    assert.equal(f.result().revoke, "failed");
+    assert.equal(f.result().data_dir.deleted, false);
+    assert.ok(existsSync(join(f.sb.home, "cloud.json")));
+  });
+
+  // Fails if a cloud still not connected after the wait is waited for longer, the revocation is
+  // still submitted, or the data directory is kept; or the result does not say unreachable.
+  it("the cloud not connected in time: not submitted, deleted, unreachable", async (t) => {
+    const f = joinedFake(t, { cloud: "connecting" });
+    await uninstallCommand({ stopWaitMs: 1000, reachMs: 200, pollMs: 20 }).run(f.ctx, {
+      values: { yes: true, purge: true },
+      positionals: [],
+    });
+    assert.ok(!f.asked.some((a) => a.op === "cloud.propose"), "not submitted");
+    assert.equal(f.result().revoke, "unreachable");
+    assert.equal(f.result().data_dir.deleted, true);
+    assert.match(f.stderr.join(""), /batolin device revoke box/);
+    assert.equal(existsSync(f.sb.home), false);
+  });
+
+  // Fails if the cloud going offline as the revocation is submitted (not sent) is taken for a
+  // refusal that keeps the data directory.
+  it("offline as it is submitted: unreachable, deleted", async (t) => {
+    const f = joinedFake(t, {
+      propose: () => {
+        throw new RequestError({ code: "offline", message: "not connected" });
+      },
+    });
+    await uninstallCommand({ stopWaitMs: 1000 }).run(f.ctx, {
+      values: { yes: true, purge: true },
+      positionals: [],
+    });
+    assert.equal(f.result().revoke, "unreachable");
+    assert.equal(existsSync(f.sb.home), false);
+  });
+
+  // Fails if --force with the cloud reached does not warn loudly that the device is not revoked.
+  it("--force, the cloud reached: the loud warning, deleted", async (t) => {
+    const f = joinedFake(t, {});
+    await uninstallCommand({ stopWaitMs: 1000 }).run(f.ctx, {
+      values: { yes: true, purge: true, force: true },
+      positionals: [],
+    });
+    assert.equal(f.result().revoke, "forced");
+    assert.match(f.stderr.join(""), /WARNING: this device is not revoked/);
+    assert.equal(existsSync(f.sb.home), false);
+  });
+
   // Fails if the instances recorded as not stopped (since the stop) are not read back.
   it("notStopped: read from the store", (t) => {
     const sb = new Sandbox(t);
@@ -291,9 +375,11 @@ describe("batolin uninstall: what it says", () => {
       device_id: deviceKey(joined.sb.home).thumbprint,
       device_name: "box",
     });
+    // Its cloud not reachable: deleted with or without --force (--force's warning is for a cloud
+    // reached: "--force, the cloud reached" above).
     const forced = await cli(["uninstall", "--yes", "--purge", "--force"], joined.env);
     assert.equal(forced.code, EXIT.ok, forced.stdout);
-    assert.match(forced.stderr, /WARNING: this device is not revoked/);
+    assert.match(forced.stderr, /this device is not revoked/);
     assert.equal(existsSync(joined.sb.home), false);
 
     const asked = await serve(t);
