@@ -38,7 +38,7 @@ Read the specification sections relevant to the task before implementing. Check 
 
 ## Checks
 
-Run `pnpm check` (typecheck, lint, tests) before pushing; GitHub Actions runs the same scripts on a pull request. Layout and tools: `docs/zh-CN/process/decisions/0002-implementation-baseline.md`.
+Run `pnpm check` (typecheck, lint, tests) before pushing; GitHub Actions runs the same scripts on a pull request. A real-machine test that runs its own batolin against a host's real data sets `adapters.<host>.claim` to `"launched"` so it never claims the user's sessions (see CONTRIBUTING). Layout and tools: `docs/zh-CN/process/decisions/0002-implementation-baseline.md`.
 
 ## Commits
 
