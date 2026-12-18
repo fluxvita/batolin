@@ -12,7 +12,7 @@
 | 等人：问问题 | `PreToolUse`（`tool_name: AskUserQuestion`），`tool_input.questions[]` 有 `question`、`header`、`options[].label/description`、`multiSelect` | `PreToolUse`（工具 `ask_question`），参数里有问题（字段名待实测） |
 | 等人：被回答或取消 | 待实测（`AskUserQuestion` 只在交互会话里有，§1.5）；权限询问被拒时没有 `PostToolUse`，`-p` 的结果里有 `permission_denials` | 待实测 |
 | 上下文用量 | status line 输入的 `context_window`：`used_percentage`、`remaining_percentage`、`context_window_size`、`total_input_tokens` 等，有分母；会话记录里每条回复的 `usage`（只有分子） | 命令行 `-p` 的 JSON 输出里的 `usage`（各类 token 数，只有分子）；程序内部有 `ContextWindowUsage`，没有公开出口 |
-| 额度 | status line 输入的 `rate_limits`：5 小时、7 天两个窗口的 `used_percentage` 和 `resets_at`（只对 Pro、Max、Ultra 订阅，或设了花费上限的网关；第一次 API 响应之后才有） | 命令行的 `agy usage`：按模型组分开的 5 小时、每周两个窗口的剩余百分比和重置时间（§2，实测）。撞上时的报错待实测 |
+| 额度 | status line 输入的 `rate_limits`：5 小时、7 天两个窗口的 `used_percentage` 和 `resets_at`（只对 Pro、Max、Ultra 订阅，或设了花费上限的网关；第一次 API 响应之后才有） | 命令行的 `agy usage`：按模型组分开的 5 小时、每周两个窗口的剩余百分比和重置时间（实测，见 [`antigravity-probes.md`](antigravity-probes.md) §9）。撞上时的报错待实测 |
 | 后台任务 | `Stop` hook 的 `background_tasks`（每项 `id`、`type`：`shell`、`subagent`、`monitor` 等，`status`）；`SubagentStart`、`SubagentStop` 事件 | `Stop` hook 的 `fullyIdle`；对话摘要表的 `not_fully_idle`；没有任务清单 |
 
 ## 1. Claude Code
@@ -76,11 +76,7 @@
   - hook 没有权限询问的事件。`PreToolUse` 的返回能决定 `ask` 或 `force_ask`，但询问出现、被回答都没有通知。命令行无头时，批不了的工具调用被软拒，不会停下来等人。
   - 问问题是工具 `ask_question`，`PreToolUse` 能看到它的调用，参数字段名**待实测**。
 - **上下文**：命令行 `-p` 的 JSON 输出有 `usage`（`input_tokens`、`output_tokens`、`thinking_tokens`、`cache_read_tokens`、`total_tokens`），只有分子，每轮结束时给。hook 的输入不带 token 数。程序内部有 `ContextWindowUsage`、`ContextWindowMetadata`，没有公开出口。
-- **额度**：命令行有 `agy usage` 子命令（`--help`：「Show account quota usage」）。用户同意后跑了一次（`agy` 1.5.30，只记形状，用户的数值没有记）：
-  - 退出码 0，标准输出 4 行，标准错误为空，很快返回；不是 JSON，帮助里也没有 JSON 一类的选项。
-  - 每行用制表符分成 4 列：模型组（`Gemini Models`、`Claude and GPT models`）、窗口（`Weekly Limit Remaining`、`Five Hour Limit Remaining`）、剩余百分比（整数加 `%`）、重置时间（ISO 8601 的 UTC 时间）。剩余 100% 的那一组重置时间为空，看起来是还没开始计时。
-  - 和 Claude Code status line 的 `rate_limits` 是同一类信息，但按模型组分开，报的是剩余，不是已用。
-  - 程序里另有 `QuotaInfo`、`RemainingQuota`，以及 `QUOTA_EXHAUSTED`、`CAPACITY_EXHAUSTED` 等错误类别。撞上时 `-p` 的输出长什么样、`agy usage` 在用完时输出什么、多久更新一次、换账号时怎样，以及跑它本身花不花额度，都**待实测**。
+- **额度**：命令行的 `agy usage` 读得到：按模型组分开的 5 小时、每周两个窗口的剩余百分比和重置时间，制表符分隔的文本（实测，见 [`antigravity-probes.md`](antigravity-probes.md) §9）。报的是剩余，不是已用。程序里另有 `QuotaInfo`、`RemainingQuota`，以及 `QUOTA_EXHAUSTED`、`CAPACITY_EXHAUSTED` 等错误类别；撞上时 `-p` 的输出长什么样**待实测**。
 - **后台任务**：`Stop` 的 `fullyIdle`（是否还有在跑的东西）、对话摘要表的 `not_fully_idle`。没有任务清单或计数。子代理是工具 `invoke_subagent`，`PreToolUse`、`PostToolUse` 看得到；摘要表里子对话有 `parent_conversation_id`、`nesting_depth`。
 
 ## 3. 待实测（耗额度，先问用户）

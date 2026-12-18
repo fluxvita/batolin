@@ -100,7 +100,21 @@
 - **桌面应用没测成**：用户在应用里开了一个新对话，记录里没有任何注入的步骤。应用是在插件放进去之前启动的，很可能只在启动时读插件目录，没有实测。而且即使加载了，按上一条，对话开头也不会有提示。界面上注入的消息怎么显示，没有测。
 - 测完用 `account rm --host antigravity` 拿掉插件，读回 `~/.gemini/config/plugins/` 为空。
 
-## 9. 没有测的
+## 9. 额度：`agy usage`
+
+命令行有 `agy usage` 子命令（`--help`：「Show account quota usage」）。用户当面同意后跑了一次（`agy` 1.5.30）。下面只记形状和字段名，账号和用量的具体数值都没有记，含数值的输出当场删了。
+
+- 退出码 0，标准输出 4 行，标准错误为空，很快返回。
+- 不是 JSON，`--help` 里也没有 `--json` 一类的选项。
+- 每行用制表符分成 4 列：
+  1. 模型组：`Gemini Models` 或 `Claude and GPT models`；
+  2. 窗口：`Weekly Limit Remaining` 或 `Five Hour Limit Remaining`；
+  3. 剩余百分比：整数加 `%`；
+  4. 重置时间：ISO 8601 的 UTC 时间（例如 `2026-12-15T12:00:00Z`），剩余为 100% 的那一组这一列为空，看起来是还没开始计时。
+- 跑之前之后，对话和额度都没有观察到变化，但不能证明它一点额度都不花。
+- 没有测：额度用完时输出什么、多久更新一次、换账号时怎样。
+
+## 10. 没有测的
 
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
 - `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
