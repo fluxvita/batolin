@@ -10,6 +10,7 @@ import {
   DEFAULT_LINE,
   isName,
   isReservedName,
+  isReservedSeatName,
   RESERVED_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
@@ -72,7 +73,9 @@ export const WILDCARD_PREFIX_MIN = 2;
 
 /** Whether `name` is one of the wildcard seat's: its prefix and at least one character more. */
 export function wildcardMatches(w: Pick<WildcardSeat, "prefix">, name: string): boolean {
-  return name.length > w.prefix.length && name.startsWith(w.prefix);
+  // A reserved name is never one of its names (4.8, 0037): a prefix such as "so" still makes
+  // solo and sort, never source.
+  return name.length > w.prefix.length && name.startsWith(w.prefix) && !isReservedSeatName(name);
 }
 
 export interface AdapterSettings {
@@ -674,13 +677,6 @@ function wildcard(
   }
   if (prefix !== null && RESERVED_FOR_WILDCARDS.some((r) => r.startsWith(prefix as string))) {
     prefix = reservedPrefix(c, path);
-  } else if (prefix !== null && "source".startsWith(prefix)) {
-    // source (reserved by 0037): this entry is not used, the others are.
-    c.dropEntry(
-      [...path, "name", "prefix"],
-      `must not match a reserved name, so not used: ${SOURCE_REASON}`,
-    );
-    return null;
   }
   const kind = o["kind"] === undefined ? null : c.name(o["kind"], [...path, "kind"]);
   if (o["run"] !== "on_message") {
@@ -720,8 +716,9 @@ function wildcard(
 }
 
 /**
- * The names a wildcard prefix may not match (4.8, 4.3): system, the whole file refused. source,
- * reserved later (0037), leaves out only its entry (dropEntry).
+ * The names a wildcard prefix may not match (4.8, 4.3): system, the whole file refused. A prefix
+ * that could make source (reserved later, 0037) is used as written: wildcardMatches never makes
+ * source, and doctor says so.
  */
 const RESERVED_FOR_WILDCARDS: readonly string[] = ["system"];
 
