@@ -84,6 +84,13 @@ export interface SeatStatus {
    */
   session_name?: string | null;
   account?: string | null;
+  /**
+   * The opaque identifier of the account the instance runs in, and its display name (4.13,
+   * accounts.json), null when it is in none taken in (or on another device); the display name
+   * for operators only (null for anyone else). Added as the object goes to its caller.
+   */
+  account_ref?: string | null;
+  account_label?: string | null;
 }
 
 /** A source's state object (4.14 "状态对象"): `seat` is the source's name. */
@@ -131,6 +138,11 @@ export interface StatusOptions {
   ) => { session_id: string; pid: number | null; name: string | null }[];
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
+  /** The identifier and display name of the account of `host` with `hostEnv` (accounts.json). */
+  accountOf?: (
+    host: string,
+    hostEnv: Record<string, string>,
+  ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -739,21 +751,38 @@ export class Status {
    * device or without a live instance here; to others as they are.
    */
   private shownTo(caller: Caller): (o: StatusObject) => StatusObject {
-    // Not an operator: never the two, also from an object that came with them (a remote seat's,
-    // from a peer of another version or one that should not have sent them).
+    const instanceOf = (o: SeatStatus) => {
+      const record = this.o.store.identities.seat(o.line, o.seat);
+      return record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
+    };
+    // The account the live instance here runs in (4.13), null for none or another device's seat.
+    const accountOf = (o: SeatStatus) => {
+      const instance = instanceOf(o);
+      if (instance === null || instance.host === null || instance.hostEnv === null) return null;
+      return this.o.accountOf?.(instance.host, instance.hostEnv) ?? null;
+    };
+    // Not an operator: never session_name and account, also from an object that came with them
+    // (a remote seat's, from a peer of another version or one that should not have sent them);
+    // the account's identifier, not its display name.
     if (caller.kind !== "operator") {
       return (o) => {
-        if (!("session_name" in o) && !("account" in o)) return o;
-        const { session_name: _n, account: _a, ...rest } = o as SeatStatus;
-        return rest;
+        if (!("instance" in o)) return o;
+        const {
+          session_name: _n,
+          account: _a,
+          account_ref: _r,
+          account_label: _l,
+          ...rest
+        } = o as SeatStatus;
+        return { ...rest, account_ref: accountOf(o)?.account_ref ?? null, account_label: null };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
-      const record = this.o.store.identities.seat(o.line, o.seat);
-      const instance =
-        record?.instance !== null && record?.instance?.ended === null ? record.instance : null;
-      if (instance === null) return { ...o, session_name: null, account: null };
+      const instance = instanceOf(o);
+      const a = accountOf(o);
+      const ref = { account_ref: a?.account_ref ?? null, account_label: a?.label ?? null };
+      if (instance === null) return { ...o, session_name: null, account: null, ...ref };
       return {
         ...o,
         session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
@@ -761,6 +790,7 @@ export class Status {
           instance.host === null || instance.hostEnv === null
             ? null
             : accountDir(instance.host, instance.hostEnv),
+        ...ref,
       };
     };
   }
