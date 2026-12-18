@@ -192,11 +192,13 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
             now(),
           );
         } catch (err) {
-          // The cloud's not_joined: not a code of 4.14.
+          // The cloud's not_joined: not_found, as when this device finds it does not take part
+          // (4.14 rules.push), passed on as it is or, from a hub of an earlier version, in
+          // cloud_code.
           if (
             err instanceof ProtocolError &&
-            err.code === "internal" &&
-            err.extra["cloud_code"] === "not_joined"
+            (err.code === "not_joined" ||
+              (err.code === "internal" && err.extra["cloud_code"] === "not_joined"))
           ) {
             throw new ProtocolError("not_found", `this device does not take part in line ${line}`);
           }

@@ -573,9 +573,8 @@ describe("seats on other devices", () => {
     answers.push(refused("not_joined"));
     await assert.rejects(
       remote.get("ops", "w-2"),
-      (e: unknown) =>
-        (e as ProtocolError).code === "internal" &&
-        (e as ProtocolError).extra["cloud_code"] === "not_joined",
+      // A code of 4.14 since 0035: passed on as it is.
+      (e: unknown) => (e as ProtocolError).code === "not_joined",
     );
     answers.push(new ProtocolError("offline", "cannot be reached now", { sent: false }));
     await assert.rejects(

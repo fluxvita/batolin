@@ -10,6 +10,7 @@ import { DeclaredSeats } from "../cloud/declared.ts";
 import { DeclaredHolds } from "../cloud/declared-holds.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
+import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
@@ -57,6 +58,7 @@ import {
 } from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
+import { cloudLeaveHandlers } from "./cloud-leave.ts";
 import { proposalHandlers } from "./cloud-proposals.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -802,6 +804,8 @@ export class LocalProcess {
                   remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
                   // The lines on the cloud this device takes part in (hello's lines, 4.14).
                   lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+                  // Why leaving.json cannot be read (0035), or null: for doctor.
+                  leaving_problem: extra.leaving?.problem() ?? null,
                   // Proposals waiting for this device's confirmation (4.13); null: not known.
                   confirmable: extra.confirmable?.count() ?? null,
                 },
@@ -874,6 +878,15 @@ export class LocalProcess {
           }),
           // cloud.propose and cloud.proposal (4.14): on this process's own control channel;
           // without a cloud link, not_found. collaborator.list from the cache.
+          // cloud.leave (0035): the device leaves a line on the cloud without the hub.
+          ...(extra.leaving === undefined || extra.cloudSync === undefined || store === null
+            ? []
+            : cloudLeaveHandlers({
+                leaving: extra.leaving,
+                isJoined: (line) => store.cloudLines.isJoined(line),
+                leave: (line) => extra.cloudSync?.leave?.(line) ?? Promise.resolve(false),
+                log: (l) => this.log.write(l),
+              })),
           ...proposalHandlers({
             home: this.paths.home,
             channel:
@@ -885,6 +898,9 @@ export class LocalProcess {
                     upstream: () => cloud.upstream(),
                   },
             ...(store === null ? {} : { lines: store.cloudLines }),
+            ...(extra.leaving === undefined
+              ? {}
+              : { leaving: (line: string) => (extra.leaving as LeavingLines).has(line) }),
             connected: () => cloud?.status().state === "connected",
           }),
           // hub.accept (5.11): the target's half of a LAN hub's hand-over, on this process's own
@@ -1366,6 +1382,8 @@ export interface Registry {
   accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
+  /** The lines this device is leaving without the hub (0035). */
+  leaving: LeavingLines;
   /**
    * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
@@ -1384,6 +1402,8 @@ export interface Registry {
 /** What rules.pull needs of the cloud's sync (CloudSync). */
 export interface CloudSyncPort {
   pull(line: string): Promise<void>;
+  /** Leaves `line` here and tells the hub if it is there (0035); absent in some tests. */
+  leave?(line: string): Promise<boolean>;
 }
 
 /** Something that happened, for whoever listens. */
@@ -1663,6 +1683,7 @@ export function localParts(
   | "statusReporter"
   | "accountLink"
   | "cloudSync"
+  | "leaving"
   | "confirmable"
   | "declaredHolds"
   | "outbox"
@@ -1732,8 +1753,13 @@ export function localParts(
       log(`cloud: ${what}: ${String(err)}`);
     }
   };
+  // The lines this device is leaving without the hub (0035): left here, told when it can be.
+  // Bound to this device (cloud.json's id), known once the link below is made.
+  let deviceId: () => string | null = () => null;
+  const leaving = new LeavingLines(paths.home, log, () => deviceId());
   const sync = new CloudSync({
     lines: store.cloudLines,
+    leaving,
     log,
     // The rules file there, for the draft's base on a line newly taken part in (5.0).
     draftText: (line) => {
@@ -1822,6 +1848,7 @@ export function localParts(
   // acknowledged. Messages is the local process's (set there).
   const inbox = new CloudInbox({
     lines: store.cloudLines,
+    leaving: (line) => leaving.has(line),
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
     ensureVersion: (line, version) => sync.ensureVersion(line, version),
@@ -1860,7 +1887,7 @@ export function localParts(
     lan: () => cloud.status().mode === "lan",
     log,
   });
-  const cloud = new CloudLink({
+  const cloud: CloudLink = new CloudLink({
     home: paths.home,
     version: VERSION,
     log,
@@ -1871,6 +1898,8 @@ export function localParts(
       sync,
       notices,
       { state: (s) => statusReporter.state(s) },
+      // Revoked: nothing is left to tell the hub of the lines it was leaving (0035).
+      { state: (s) => (s === "revoked" ? leaving.clear() : undefined) },
       { state: (s) => accountLink.state(s) },
       { state: (s) => outbox.state(s) },
       { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
@@ -1895,6 +1924,7 @@ export function localParts(
     ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),
     ...(findHub === undefined ? {} : { findHub }),
   });
+  deviceId = () => cloud.deviceId();
   const cloudNames = new CloudNames({
     upstream: () => cloud.upstream(),
     lines: store.cloudLines,
@@ -1965,6 +1995,7 @@ export function localParts(
     statusReporter,
     accountLink,
     cloudSync: sync,
+    leaving,
     remote,
     confirmable,
     declaredHolds,

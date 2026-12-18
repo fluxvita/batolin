@@ -84,6 +84,8 @@ interface CloudStatus {
   mode?: string | null;
   /** Remote seats whose $sys.seat is not followed for the cap (5.10, !237). */
   remote_follow_dropped?: { line: string; seat: string }[];
+  /** Why leaving.json cannot be read (0035); absent from an older local process. */
+  leaving_problem?: string | null;
 }
 
 /** A resident process as local.status gives it (4.11), with the fields doctor reads. */
@@ -239,6 +241,16 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       code: "cloud_unusable",
       host,
       message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
+    });
+  }
+  if (typeof c.leaving_problem === "string") {
+    out.push({
+      level: "error",
+      code: "cloud_leaving_unreadable",
+      host,
+      message:
+        `leaving.json cannot be read: ${shown(c.leaving_problem)}; no line on ${at} is newly ` +
+        "taken part in until it is fixed or removed (removing it gives up the leaves not yet told)",
     });
   }
   if (c.state === "revoked") {
