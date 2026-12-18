@@ -40,7 +40,17 @@ export type AdapterEvent =
   | ({ event: "deliver" } & DeliverEvent)
   | ({ event: "launch" } & LaunchEvent)
   | ({ event: "stop" } & InstanceRef)
+  | ({ event: "transcript.open" } & TranscriptOpen)
+  | { event: "transcript.close"; tid: string }
   | { event: "end"; reason?: string };
+
+/** 4.14 `transcript.open`: read this instance's record, the last `tail` entries, then follow. */
+export interface TranscriptOpen {
+  tid: string;
+  instance: string;
+  session_id: string;
+  tail: number;
+}
 
 /** One connection to the local process, after a successful `hello`. */
 export interface AdapterLink {

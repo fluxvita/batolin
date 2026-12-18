@@ -3,6 +3,9 @@
 // session list per configuration directory. No real Claude Code runs here.
 
 import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   type AdapterOptions,
@@ -1834,4 +1837,147 @@ test("Limiter runs at most N at once and hands slots over in order", async () =>
     }),
   );
   assert.equal(limiter.running, 0, "a failing task frees its slot");
+});
+
+// --- the session's record (4.14 transcript.open, decision 0036) ------------------------------------
+
+test("hello declares transcript", async () => {
+  const r = await rig();
+  try {
+    assert.equal(r.hellos[0]?.adapter.transcript, true);
+  } finally {
+    await r.done();
+  }
+});
+
+const line = (text: string) =>
+  JSON.stringify({ type: "user", timestamp: "2026-12-18T10:00:00Z", message: { content: text } });
+
+test("transcript.open gives the last entries, follows, and stops on transcript.close", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-cc-transcript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, `${S1}.jsonl`);
+  writeFileSync(path, `${line("one")}\n${line("two")}\n`);
+  const asked: [string, string][] = [];
+  const r = await rig({
+    transcriptPollMs: 5,
+    findTranscript: async (configDir, sessionId) => {
+      asked.push([configDir, sessionId]);
+      return path;
+    },
+  });
+  try {
+    await r.link.emit({
+      event: "instances",
+      instances: [{ ...DEV, host_env: { CLAUDE_CONFIG_DIR: WORK } }],
+      scan: [{}],
+    });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "t1",
+      instance: "1.1",
+      session_id: S1,
+      tail: 1,
+    });
+    assert.deepEqual(asked, [[WORK, S1]], "looked under the instance's account");
+    assert.deepEqual(r.link.ops("adapter.transcript")[0]?.params, {
+      tid: "t1",
+      entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "two" }],
+      synced: true,
+    });
+    appendFileSync(path, `${line("three")}\n`);
+    await until(() => r.link.ops("adapter.transcript").length === 2);
+    assert.deepEqual(r.link.ops("adapter.transcript")[1]?.params, {
+      tid: "t1",
+      entries: [{ at: "2026-12-18T10:00:00Z", kind: "user", text: "three" }],
+    });
+    await r.link.emit({ event: "transcript.close", tid: "t1" });
+    appendFileSync(path, `${line("four")}\n`);
+    await sleep(40);
+    assert.equal(r.link.ops("adapter.transcript").length, 2, "nothing after the close");
+  } finally {
+    await r.done();
+  }
+});
+
+test("transcript.open ends gone for an instance not held or a session without a record", async () => {
+  const r = await rig({ findTranscript: async () => null });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "9.9",
+      session_id: S1,
+      tail: 5,
+    });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "b",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(
+      r.link.ops("adapter.transcript").map((x) => x.params),
+      [
+        { tid: "a", entries: [], end: { reason: "gone" } },
+        { tid: "b", entries: [], end: { reason: "gone" } },
+      ],
+    );
+  } finally {
+    await r.done();
+  }
+});
+
+test("the default account's record is under the adapter's own configuration directory", async () => {
+  const asked: string[] = [];
+  const r = await rig({
+    env: { ...BASE_ENV, HOME: "/home/alice" },
+    findTranscript: async (configDir) => {
+      asked.push(configDir);
+      return null;
+    },
+  });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(asked, ["/home/alice/.claude"]);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a record followed for a connection stops when the connection goes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-cc-transcript-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, `${S1}.jsonl`);
+  writeFileSync(path, `${line("one")}\n`);
+  const r = await rig({ transcriptPollMs: 5, findTranscript: async () => path });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "t1",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    r.link.close();
+    await until(() => r.links.length === 2);
+    const next = r.links[1];
+    assert.ok(next);
+    await next.attached;
+    appendFileSync(path, `${line("two")}\n`);
+    await sleep(40);
+    assert.deepEqual(next.ops("adapter.transcript"), [], "the new connection never opened it");
+  } finally {
+    await r.done();
+  }
 });

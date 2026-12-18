@@ -80,6 +80,11 @@ export interface AdapterDeclaration {
    * claimed notice instead (4.6). Kept absent when the declaration leaves it out.
    */
   session_start_hint?: boolean;
+  /**
+   * 4.14 `transcript`: whether the adapter reads its sessions' records (`seat.transcript.follow`,
+   * decision 0036). Absent means false; kept absent when the declaration leaves it out.
+   */
+  transcript?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -297,6 +302,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (hint !== undefined && typeof hint !== "boolean") {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
   }
+  const transcript = value["transcript"];
+  if (transcript !== undefined && typeof transcript !== "boolean") {
+    throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
+  }
   // One login (4.14): no variable chooses an account, so every instance's host_env is {}.
   if (accounts === "single" && lists.account_env.length > 0) {
     throw bad(`adapter.account_env must be empty when adapter.accounts is single`);
@@ -314,6 +323,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(accounts === undefined ? {} : { accounts }),
     ...(instances === undefined ? {} : { instances }),
     ...(hint === undefined ? {} : { session_start_hint: hint }),
+    ...(transcript === undefined ? {} : { transcript }),
   };
 }
 

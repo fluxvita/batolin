@@ -30,6 +30,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import { TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
 import { declaration } from "./declaration.ts";
 import {
@@ -40,6 +41,7 @@ import {
   reconcileConversations,
 } from "./discover.ts";
 import { CONVERSATION_ID, type Conversation } from "./summaries.ts";
+import { antigravityParser, findRecord } from "./transcript.ts";
 import { parseUsage, runUsage } from "./usage.ts";
 
 export interface AntigravityOptions {
@@ -71,6 +73,14 @@ export interface AntigravityOptions {
   usageIntervalMs?: number;
   /** The least time between two readings: a batch ending right after one does not run another. */
   usageGapMs?: number;
+  /** Finds a conversation's record (transcript.ts findRecord); replaced in tests. */
+  findRecord?: (
+    geminiDir: string,
+    conversationId: string,
+    appDataDir: string | null,
+  ) => Promise<string | null>;
+  /** How often a followed record is looked at for new lines. */
+  transcriptPollMs?: number;
 }
 
 /** A launch's first stdin line when the seat declares no start.prompt: a turn needs one. */
@@ -125,6 +135,8 @@ export class AntigravityAdapter {
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** A launch resuming a conversation, waiting for it to be idle (it goes before turn batches). */
   private readonly pendingLaunch = new Map<string, LaunchEvent>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
   /** How batolin's own instances run their batches (from their launch), by conversation id. */
   private readonly launched = new Map<string, RunInfo>();
 
@@ -137,6 +149,8 @@ export class AntigravityAdapter {
       runUsage,
       usageIntervalMs: 10 * 60 * 1000,
       usageGapMs: 60_000,
+      findRecord,
+      transcriptPollMs: 500,
       builtin: false,
       scanIntervalMs: 5_000,
       fullReportMs: 60_000,
@@ -145,6 +159,14 @@ export class AntigravityAdapter {
       now: Date.now,
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: async (op, params) => {
+        const link = this.link;
+        if (!link) throw new Error("not connected");
+        return link.request(op, params);
+      },
+      pollMs: this.o.transcriptPollMs,
+    });
   }
 
   /** The instances the adapter is responsible for right now. */
@@ -241,6 +263,8 @@ export class AntigravityAdapter {
       this.usageTimer = null;
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      this.transcripts.stopAll();
       link.close();
     }
   }
@@ -276,6 +300,23 @@ export class AntigravityAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "transcript.open": {
+        const held = this.owned.get(event.session_id);
+        const path =
+          held?.instance === event.instance
+            ? this.o.findRecord(
+                this.o.geminiDir,
+                event.session_id,
+                this.rows.get(event.session_id)?.appDataDir ?? null,
+              )
+            : Promise.resolve(null);
+        return path
+          .then((p) => this.transcripts.start(event.tid, event.tail, p, antigravityParser))
+          .catch((e) => this.o.log(`transcript.open: ${(e as Error).message}`));
+      }
+      case "transcript.close":
+        this.transcripts.stop(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();

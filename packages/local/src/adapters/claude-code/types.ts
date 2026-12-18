@@ -74,6 +74,8 @@ export interface AdapterDeclaration {
   instances?: "resident" | "per_batch";
   /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
   session_start_hint?: boolean;
+  /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
+  transcript?: boolean;
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
