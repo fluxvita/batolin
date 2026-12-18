@@ -9,6 +9,12 @@ import { hookEntryPath, singleQuote } from "../../hook-entry.ts";
 import { isBatolinStatusLine, STATUSLINE_SUBCOMMAND } from "./statusline.ts";
 import { SettingsShapeError } from "./user-settings.ts";
 
+/**
+ * A batolin's fixed entry running `statusline run`, any data directory's (`'…/bin/batolin'
+ * statusline run`, as statusline install writes it): another data directory's is not replaced.
+ */
+const ANY_ENTRY = /\/bin\/batolin'?\s+statusline\s+run($|[\s'"])/;
+
 /** The record's file in the data directory. */
 export const STATUSLINE_RECORD = "statusline.json";
 
@@ -35,7 +41,8 @@ function parse(original: string | null): JsonObject {
 }
 
 export type StatusLinePlan =
-  | { kind: "write"; text: string; change: string; previous: unknown | null }
+  /** `previous`: the person's own to record; `keep`: theirs is recorded already, kept. */
+  | { kind: "write"; text: string; change: string; previous: unknown | null | "keep" }
   | { kind: "unchanged"; message: string }
   | { kind: "occupied"; message: string };
 
@@ -51,10 +58,13 @@ export function planStatusLineInstall(original: string | null, home: string): St
   const current = settings["statusLine"];
   const command = isObject(current) ? current["command"] : undefined;
   if (command === want) return { kind: "unchanged", message: "batolin's status line is there" };
-  if (isBatolinStatusLine(command)) {
+  // This data directory's, wrapped by hand: replaced by the plain one, and never recorded as the
+  // person's own (it would run itself); what was recorded before stays.
+  const wrapped = isBatolinStatusLine(command, [hookEntryPath(home)]);
+  if (!wrapped && typeof command === "string" && ANY_ENTRY.test(command)) {
     return {
       kind: "occupied",
-      message: `another batolin's status line is there (${String(command)}): left alone`,
+      message: `another batolin's status line is there (${command}): left alone`,
     };
   }
   const padding = isObject(current) ? current["padding"] : undefined;
@@ -70,7 +80,7 @@ export function planStatusLineInstall(original: string | null, home: string): St
       current === undefined
         ? `add statusLine: ${want}`
         : `replace statusLine: ${typeof command === "string" ? command : JSON.stringify(current)}`,
-    previous: current === undefined ? null : current,
+    previous: wrapped ? "keep" : current === undefined ? null : current,
   };
 }
 
@@ -143,12 +153,40 @@ export function renderRecord(record: StatusLineRecord): string {
   return `${JSON.stringify({ version: 1, accounts }, null, 2)}\n`;
 }
 
-/** The recorded command of an account, for `statusline run`: a command, or null. */
-export function recordedCommand(record: StatusLineRecord, configDir: string): string | null {
+/**
+ * The recorded command of an account, for `statusline run`: a command, or null. Never one that
+ * runs a batolin's status line (`programs` are this batolin's, ANY_ENTRY any data directory's):
+ * it would run itself.
+ */
+export function recordedCommand(
+  record: StatusLineRecord,
+  configDir: string,
+  programs: readonly string[],
+): string | null {
   const line = record.get(configDir);
   if (!isObject(line) || line["type"] !== "command") return null;
   const command = line["command"];
-  return typeof command === "string" && command.trim() !== "" && !isBatolinStatusLine(command)
-    ? command
-    : null;
+  if (typeof command !== "string" || command.trim() === "") return null;
+  return isBatolinStatusLine(command, programs) || ANY_ENTRY.test(command) ? null : command;
+}
+
+/** statusline.json as read: none there, read, or there and not readable (refused, never redone). */
+export type RecordRead =
+  | { state: "none"; record: StatusLineRecord }
+  | { state: "read"; record: StatusLineRecord }
+  | { state: "unreadable"; why: string };
+
+/** The record from the file's text: `text` null when there is no file. */
+export function readRecord(text: string | null): RecordRead {
+  if (text === null) return { state: "none", record: new Map() };
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch (e) {
+    return { state: "unreadable", why: `it is not JSON: ${(e as Error).message}` };
+  }
+  if (!isObject(doc) || doc["version"] !== 1 || !Array.isArray(doc["accounts"])) {
+    return { state: "unreadable", why: "it is not a version 1 record" };
+  }
+  return { state: "read", record: parseRecord(text) };
 }

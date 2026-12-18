@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -209,5 +210,126 @@ describe("batolin statusline install and uninstall", () => {
     assert.equal(no.code, EXIT.ok, no.stderr);
     assert.equal(existsSync(s.file), false);
     assert.equal(existsSync(join(s.sb.home, "statusline.json")), false);
+  });
+});
+
+/** `statusline run` as its own process, as the host runs it. */
+function runLine(env: NodeJS.ProcessEnv, input = "{}") {
+  return new Promise<{ out: string; ms: number }>((resolve) => {
+    const t0 = performance.now();
+    const child = spawn(process.execPath, [CLI_ENTRY, "statusline", "run"], {
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (c: string) => {
+      out += c;
+    });
+    child.on("close", () => resolve({ out, ms: performance.now() - t0 }));
+    child.stdin.end(input);
+  });
+}
+
+describe("batolin statusline: what is batolin's, and the record", () => {
+  // Fails if a session can point install at a directory that is no account (M1): a session
+  // must not write settings where it likes.
+  it("a session: a directory that is no account is refused", async (t) => {
+    const s = await serve(t);
+    const reg = await run(["seat", "register", "dev", "--json"], s.env);
+    const env = { ...s.env, BATOLIN_CREDENTIAL: JSON.parse(reg.stdout).credential as string };
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "bl-notaccount-")));
+    t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+    const r = await run(["statusline", "install", "--yes", "--config-dir", elsewhere], env);
+    assert.notEqual(r.code, EXIT.ok);
+    assert.match(r.stderr, /does not look like a Claude Code account directory/);
+    assert.equal(existsSync(join(elsewhere, "settings.json")), false);
+  });
+
+  // Fails if this batolin's status line, wrapped by hand, is recorded as the person's own (run
+  // would run itself), or another program's `statusline run` is taken for a batolin's.
+  it("this batolin's, wrapped: replaced, never recorded; another program's: the person's", async (t) => {
+    const s = await serve(t);
+    const wrapped = { type: "command", command: `${s.ours} 2>/dev/null` };
+    writeFileSync(s.file, `${JSON.stringify({ statusLine: wrapped })}\n`);
+    const r = await run(["statusline", "install", "--yes", "--json"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.deepEqual(settingsOf(s.file).statusLine, { type: "command", command: s.ours });
+    assert.equal(existsSync(join(s.sb.home, "statusline.json")), false, "nothing recorded");
+    const mytool = { type: "command", command: "mytool statusline run" };
+    writeFileSync(s.file, `${JSON.stringify({ statusLine: mytool })}\n`);
+    assert.equal((await run(["statusline", "install", "--yes"], s.env)).code, EXIT.ok);
+    assert.deepEqual(s.record().accounts, [{ config_dir: s.dir, status_line: mytool }]);
+  });
+
+  // Fails if a record that holds a batolin status line (written by hand, or by an older batolin)
+  // is run (M3): it would run itself.
+  it("a batolin status line in the record is never run", async (t) => {
+    const s = await serve(t);
+    writeFileSync(
+      s.file,
+      `${JSON.stringify({ statusLine: { type: "command", command: s.ours } })}\n`,
+    );
+    writeFileSync(
+      join(s.sb.home, "statusline.json"),
+      `${JSON.stringify({
+        version: 1,
+        accounts: [
+          {
+            config_dir: s.dir,
+            status_line: { type: "command", command: `${s.ours} | cat; printf LOOP` },
+          },
+        ],
+      })}\n`,
+      { mode: 0o600 },
+    );
+    const r = await runLine(s.env);
+    assert.equal(r.out, "");
+    assert.ok(r.ms < 1500, `${r.ms} ms`);
+  });
+
+  // Fails if the record is not found when CLAUDE_CONFIG_DIR names the account through a link or
+  // in another case (M6): the person's own status line would be gone.
+  it("the account through a link, or in another case: its record found", async (t) => {
+    const s = await serve(t);
+    writeFileSync(
+      s.file,
+      `${JSON.stringify({ statusLine: { type: "command", command: "printf mine" } })}\n`,
+    );
+    assert.equal((await run(["statusline", "install", "--yes"], s.env)).code, EXIT.ok);
+    const link = join(s.home, "claude-link");
+    symlinkSync(s.dir, link);
+    assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: link })).out, "mine");
+    const upper = s.dir.replace(/\.claude$/, ".CLAUDE");
+    if (existsSync(upper)) {
+      // A file system that ignores case (macOS by default).
+      assert.equal((await runLine({ ...s.env, CLAUDE_CONFIG_DIR: upper })).out, "mine");
+      // Installed through another case: recorded as the file system spells it, found again.
+      assert.equal((await run(["statusline", "uninstall", "--yes"], s.env)).code, EXIT.ok);
+      const r = await run(["statusline", "install", "--yes", "--config-dir", upper], s.env);
+      assert.equal(r.code, EXIT.ok, r.stderr);
+      assert.deepEqual(
+        s.record().accounts.map((a) => a.config_dir),
+        [s.dir],
+      );
+    }
+  });
+
+  // Fails if a record that cannot be read is taken for none: install would write over the other
+  // accounts' status lines, uninstall would find nothing to put back.
+  it("a record that cannot be read: install and uninstall refuse, nothing written", async (t) => {
+    const s = await serve(t);
+    const mine = { type: "command", command: "~/sl.sh" };
+    writeFileSync(s.file, `${JSON.stringify({ statusLine: mine })}\n`);
+    writeFileSync(join(s.sb.home, "statusline.json"), "{ broken", { mode: 0o600 });
+    const before = readFileSync(s.file, "utf8");
+    const r = await run(["statusline", "install", "--yes"], s.env);
+    assert.equal(r.code, EXIT.usage);
+    assert.match(r.stderr, /statusline\.json cannot be read/);
+    assert.equal(readFileSync(s.file, "utf8"), before);
+    assert.equal(readFileSync(join(s.sb.home, "statusline.json"), "utf8"), "{ broken");
+    const off = await run(["statusline", "uninstall", "--yes"], s.env);
+    assert.equal(off.code, EXIT.usage);
+    assert.equal(readFileSync(s.file, "utf8"), before);
   });
 });

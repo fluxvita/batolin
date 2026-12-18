@@ -122,11 +122,15 @@ export const statuslineRun: Command = {
         // The person's own, recorded when statusline install put batolin's in their settings.
         let account = configDir;
         try {
-          account = realpathSync(configDir);
+          account = realpathSync.native(configDir);
         } catch {
           // Not there: as given.
         }
-        recorded = recordedCommand(parseRecord(readOwnFile(join(dir, STATUSLINE_RECORD))), account);
+        recorded = recordedCommand(
+          parseRecord(readOwnFile(join(dir, STATUSLINE_RECORD))),
+          account,
+          programs,
+        );
       }
     } catch {
       // Not a data directory that passes the checks: as without the mark, nothing recorded.

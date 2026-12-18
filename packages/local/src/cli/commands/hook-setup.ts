@@ -197,7 +197,9 @@ export function distinct(dirs: string[]): string[] {
   for (const dir of dirs) {
     let key = dir;
     try {
-      key = realpathSync(dir);
+      // The real path as the file system spells it: on macOS a path may be given in another
+      // case and still name the same directory.
+      key = realpathSync.native(dir);
     } catch {
       // Not there: compared as given.
     }
@@ -410,7 +412,7 @@ export function writeDir(plan: DirPlan, backup: string | null): void {
     // session's checks were on this real path, 4.13).
     let real: string | null = null;
     try {
-      real = realpathSync(out.config_dir);
+      real = realpathSync.native(out.config_dir);
     } catch {
       // Gone.
     }
@@ -447,7 +449,7 @@ export function isDirectory(dir: string): boolean {
 /** `dir`'s real path, or `dir` itself when it has none (not there). */
 export function realOrSame(dir: string): string {
   try {
-    return realpathSync(dir);
+    return realpathSync.native(dir);
   } catch {
     return dir;
   }

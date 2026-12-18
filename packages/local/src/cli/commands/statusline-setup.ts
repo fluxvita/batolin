@@ -14,9 +14,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  parseRecord,
   planStatusLineInstall,
   planStatusLineUninstall,
+  readRecord,
   renderRecord,
   STATUSLINE_RECORD,
   type StatusLineRecord,
@@ -47,8 +47,8 @@ const BY_HAND = "Set the status line yourself";
 
 /** One directory's plan, with what the record gets once its file is written. */
 interface Planned extends DirPlan {
-  /** install: the person's statusLine to record (null: none was there). */
-  previous: unknown | null;
+  /** install: the person's statusLine to record (null: none was there; keep: recorded already). */
+  previous: unknown | null | "keep";
 }
 
 function planDir(dir: string, mode: Mode, home: string, record: StatusLineRecord): Planned {
@@ -168,7 +168,18 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
   }
 
   const recordFile = join(home, STATUSLINE_RECORD);
-  const record = parseRecord(readOwnFile(recordFile));
+  // A record that is there and cannot be read is never taken for none: writing over it would
+  // lose the status lines of the other accounts, and uninstall would find nothing to put back.
+  const read = (): StatusLineRecord => {
+    const r = readRecord(readOwnFile(recordFile));
+    if (r.state === "unreadable") {
+      throw new UsageError(
+        `${recordFile} cannot be read (${r.why}): fix it, or move it away if no status line was recorded`,
+      );
+    }
+    return r.record;
+  };
+  const record = read();
   const plans = distinct(dirs.map(realOrSame)).map((d) => planDir(d, mode, home, record));
 
   const out = (text: string) => {
@@ -211,10 +222,12 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
     const dir = p.out.config_dir;
     // install: the person's own recorded before batolin's replaces it, so `statusline run` finds
     // it from the first refresh; and kept if the settings could not be written (harmless).
-    if (mode === "install") {
+    // Read again just before it is written: another install may have recorded since.
+    if (mode === "install" && p.previous !== "keep") {
       await recorder.before([recordFile]);
-      record.set(dir, p.previous);
-      replaceOwnFile(home, STATUSLINE_RECORD, renderRecord(record));
+      const now = read();
+      now.set(dir, p.previous);
+      replaceOwnFile(home, STATUSLINE_RECORD, renderRecord(now));
       recorder.changed(recordFile);
     }
     const backup = p.write.original === null ? null : backupName(p.out.settings, new Date());
@@ -228,8 +241,9 @@ async function run(ctx: CommandContext, mode: Mode, values: Record<string, unkno
     // uninstall: put back, so the record of this account goes.
     if (mode === "uninstall" && record.has(dir)) {
       await recorder.before([recordFile]);
-      record.delete(dir);
-      replaceOwnFile(home, STATUSLINE_RECORD, renderRecord(record));
+      const now = read();
+      now.delete(dir);
+      replaceOwnFile(home, STATUSLINE_RECORD, renderRecord(now));
       recorder.changed(recordFile);
     }
   }
