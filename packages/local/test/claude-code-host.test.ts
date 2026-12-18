@@ -21,6 +21,7 @@ import {
   commandEnv,
   findByShortId,
   findStarted,
+  HOOK_EVENTS,
   parseBackgroundOutput,
   planStop,
   resumeOutcome,
@@ -800,12 +801,7 @@ test("a session's settings: its path, hooks, environment, and cleared session va
       ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION"],
     ),
   );
-  assert.deepEqual(Object.keys(settings.hooks), [
-    "SessionStart",
-    "UserPromptSubmit",
-    "Stop",
-    "StopFailure",
-  ]);
+  assert.deepEqual(Object.keys(settings.hooks), [...HOOK_EVENTS]);
   assert.deepEqual(settings.hooks.Stop, [
     {
       hooks: [
