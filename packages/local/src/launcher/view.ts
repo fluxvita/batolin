@@ -16,6 +16,13 @@ export type LauncherView =
   | { code: "limit_running"; prefix: string; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: string }
   | {
+      code: "start_failed";
+      at: string;
+      reason: string | null;
+      retry: "on_message" | "none";
+      message: string;
+    }
+  | {
       code:
         | "config_invalid"
         | "rules_invalid"
@@ -38,6 +45,14 @@ export function launcherView(reason: Reason | null): LauncherView | null {
       return { code: "backoff", until: iso(reason.until), restarts: reason.restarts };
     case "limit_starts_per_hour":
       return { code: "limit_starts_per_hour", max: reason.max, next_at: iso(reason.next_at) };
+    case "start_failed":
+      return {
+        code: "start_failed",
+        at: iso(reason.at),
+        reason: reason.reason,
+        retry: reason.retry,
+        message: reason.message,
+      };
     case "too_many_restarts":
     case "requires_missing":
     case "host_untrusted":
@@ -52,8 +67,11 @@ export function launcherView(reason: Reason | null): LauncherView | null {
   }
 }
 
-/** Fields that are free text from the local configuration: never in a notice (4.6). */
-const FREE_TEXT = new Set(["path", "cwd"]);
+/**
+ * Fields never in a notice (4.6, 4.14): free text from the local configuration, and the adapter's
+ * account of a failed start (for the operator only).
+ */
+const FREE_TEXT = new Set(["path", "cwd", "message"]);
 
 /**
  * The fields a `$sys.seat` notice may carry (4.6, 4.14): the code and its numbers, times and host
