@@ -67,6 +67,7 @@ test("seat state: defaults, round trip, partial updates", (t) => {
     lastLaunchStart: null,
     resumeFailed: null,
     lastExit: null,
+    startFailed: null,
   });
   r.updateSeat("default", "dev", {
     failed: { code: "requires_missing", path: "/x" },
@@ -75,6 +76,7 @@ test("seat state: defaults, round trip, partial updates", (t) => {
     lastLaunchStart: "fp2",
     resumeFailed: "s-0",
     lastExit: { at: T, abnormal: false },
+    startFailed: { at: T, reason: "spawn_failed", message: "claude: not found" },
   });
   r.updateSeat("default", "dev", { paused: true });
   assert.deepEqual(r.seat("default", "dev"), {
@@ -85,6 +87,7 @@ test("seat state: defaults, round trip, partial updates", (t) => {
     lastLaunchStart: "fp2",
     resumeFailed: "s-0",
     lastExit: { at: T, abnormal: false },
+    startFailed: { at: T, reason: "spawn_failed", message: "claude: not found" },
   });
   assert.equal(r.seat("default", "other").paused, false, "per seat");
 });

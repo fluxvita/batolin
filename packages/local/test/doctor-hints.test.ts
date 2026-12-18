@@ -50,6 +50,33 @@ test("seatChecks: a seat failed because the host was not trusted", () => {
   assert.deepEqual(seatChecks([seat({ launcher: { code: "requires_missing" } })]), []);
 });
 
+// Fails if a seat whose launch failed is not warned of with the time, the adapter's code and
+// account (shown as data) and what to do: seat clear once the cause is dealt with (retry none), or
+// that a message tries it again (retry on_message).
+test("seatChecks: a seat whose launch failed (start_failed)", () => {
+  const failed = (retry: string, message: string) =>
+    seat({
+      seat: "tester",
+      launcher: {
+        code: "start_failed",
+        at: "2026-12-18T10:00:00.000Z",
+        reason: "spawn_failed",
+        retry,
+        message,
+      },
+    });
+  const [none] = seatChecks([failed("none", "claude: not found")]);
+  assert.equal(none?.code, "start_failed");
+  assert.equal(none?.level, "warning");
+  assert.match(
+    none?.message ?? "",
+    /tester on line default failed: .*2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
+  );
+  const [onMessage] = seatChecks([failed("on_message", "x\u001b[2J")]);
+  assert.match(onMessage?.message ?? "", /tried again when a message can wake it/);
+  assert.equal((onMessage?.message ?? "").includes("\u001b"), false);
+});
+
 // Fails if an adapter without turn in its default capabilities is not told to probe, as info
 // that says first what it means for the person (it works as usual) and what the probe costs; or
 // one with turn, or an older local process giving no capabilities, is.
