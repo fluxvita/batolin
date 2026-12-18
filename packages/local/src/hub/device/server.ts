@@ -78,6 +78,9 @@ export type ControlChannel = Pick<
   | "statusReport"
   | "statusGet"
   | "statusList"
+  | "accountReport"
+  | "accountsReady"
+  | "accountList"
   | "statusFollow"
 >;
 
@@ -1032,6 +1035,8 @@ export class DeviceServer {
       case "sync.ready":
         // What the relay holds for the device is pushed from here on (5.10).
         if (c.link !== null) this.o.relay?.ready(c.link);
+        // Its accounts are reported again from here (account.report): the old ones go.
+        ch().accountsReady(caller);
         return {};
       case "msg.send":
       case "msg.ack":
@@ -1079,6 +1084,11 @@ export class DeviceServer {
         return ch().statusGet(caller, p);
       case "status.list":
         return ch().statusList(caller, p);
+      case "account.report":
+        ch().accountReport(caller, f);
+        return {};
+      case "account.list":
+        return ch().accountList(caller);
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {

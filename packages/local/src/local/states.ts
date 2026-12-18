@@ -164,7 +164,13 @@ export interface StatesOptions {
    * whether the report ended a turn and the instance's account (account_ref, or null).
    */
   signals?: {
-    report(instance: number, raw: RawSignals, turnEnd: boolean, accountRef: string | null): void;
+    report(
+      instance: number,
+      raw: RawSignals,
+      turnEnd: boolean,
+      accountRef: string | null,
+      seat?: { line: string; seat: string },
+    ): void;
   };
   /** The account_ref of the account of `host` with `hostEnv`, or null (accounts.json, 4.13). */
   accountRefOf?: (host: string, hostEnv: Record<string, string>) => string | null;
@@ -427,7 +433,10 @@ export class States {
           instance.host === null || instance.hostEnv === null
             ? null
             : (this.o.accountRefOf?.(instance.host, instance.hostEnv) ?? null);
-        this.o.signals?.report(instance.seq, own.signals, own.turn === "end", accountRef);
+        this.o.signals?.report(instance.seq, own.signals, own.turn === "end", accountRef, {
+          line,
+          seat,
+        });
       }
     }
     if (sessionId !== null && !hasSession)

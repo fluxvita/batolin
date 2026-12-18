@@ -40,6 +40,13 @@ describe("parsing the raw observations (4.14)", () => {
     assert.ok(p !== null && p !== "invalid");
     assert.equal(p.toolUseId, null);
     assert.equal(p.question.options, null);
+    // What the hub refuses (5.10) goes before it is reported: a lone surrogate, a bidi override.
+    const odd = parseQuestion({ kind: "question", text: "a\ud800b\u202ec", options: ["x\u200by"] });
+    assert.ok(odd !== null && odd !== "invalid");
+    assert.equal(
+      /[\p{Cs}\p{Cf}]/u.test(`${odd.question.text}${odd.question.options?.join("")}`),
+      false,
+    );
     assert.equal(parseQuestion(null), null);
     for (const bad of [{ kind: "other" }, "a question", [], { kind: "question", options: "a" }]) {
       assert.equal(parseQuestion(bad), "invalid", JSON.stringify(bad));

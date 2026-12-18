@@ -111,6 +111,8 @@ describe("batolin local status", () => {
             account_label: "default",
           },
         ],
+        // No cloud: no other device's account (5.10 account.list).
+        remote_accounts: [],
         // The accounts taken in (4.14, 0033): the default one, its quota not read yet.
         accounts: [
           {
