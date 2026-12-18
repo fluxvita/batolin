@@ -39,10 +39,11 @@ import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/c
 import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
+import { AccountRefs } from "./account-refs.ts";
 import { accountHandlers } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
-import { adminHandlers, configuredAccounts } from "./admin.ts";
+import { accountRefOf, accountStatuses, adminHandlers, configuredAccounts } from "./admin.ts";
 import {
   BUILTIN_BACKOFF,
   BUILTIN_HOSTS,
@@ -127,6 +128,8 @@ export class LocalProcess {
   readonly wildcards: LocalWildcards | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
+  /** The accounts' identifiers and display names (accounts.json, 4.13); null without a store. */
+  readonly accountRefs: AccountRefs | null;
   private readonly snapshots: ProcessSnapshots;
   private readonly envReader: EnvReader;
   /** The seats' synthesized states (4.7, 4.11); null without a store. */
@@ -168,6 +171,8 @@ export class LocalProcess {
     this.paths = paths;
     this.log = log;
     this.store = store;
+    this.accountRefs =
+      store === null ? null : new AccountRefs(paths.home, { log: (l) => log.write(l) });
     this.rules = extra.rules ?? null;
     this.extraConfig = extra.config ?? null;
     const rulesStore = this.rules;
@@ -515,6 +520,8 @@ export class LocalProcess {
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
+            accountOf: (host, hostEnv) =>
+              accountRefOf(extra.config?.view().config ?? null, this.accountRefs, host, hostEnv),
             openCommand: (host) => this.declarations.get(host)?.open_command ?? null,
           });
     const status = this.status;
@@ -723,94 +730,103 @@ export class LocalProcess {
             config: extra.config ?? null,
             declarations: this.declarations,
             sessionOnlyEnv: () => store?.sessionOnlyEnv() ?? [],
-            status: async () => ({
-              pid: process.pid,
-              version: VERSION,
-              protocols: [...SUPPORTED_VERSIONS],
-              data_dir: this.paths.home,
-              started_at: this.startedAt ?? new Date().toISOString(),
-              // Null until set (4.13: start asks for it only then); commands use default meanwhile.
-              current_line: store?.currentLine() ?? null,
-              declared_hosts: [
-                ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
-              ].sort(),
-              configured_accounts: configuredAccounts(extra.config?.view().config ?? null),
-              session_only_env: [
-                ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
-                  names.map((name) => ({ host, name, builtin: true })),
-                ),
-                ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
-              ],
-              resident_processes: await this.residentProcesses(),
-              cloud: {
-                ...(this.cloud?.status() ?? {
-                  state: "none",
-                  origin: null,
-                  device_id: null,
-                  problem: null,
-                  skew_ms: null,
-                  mode: null,
-                  last_connected_at: null,
-                }),
-                // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds, null.
-                user_reset_at: (() => {
-                  const id = this.cloud?.deviceId() ?? null;
-                  return id === null
-                    ? null
-                    : (store?.cloudNotices.latest(id, "user.reset") ?? null);
+            status: async (caller) => {
+              const configured = configuredAccounts(
+                extra.config?.view().config ?? null,
+                this.accountRefs,
+              );
+              return {
+                pid: process.pid,
+                version: VERSION,
+                protocols: [...SUPPORTED_VERSIONS],
+                data_dir: this.paths.home,
+                started_at: this.startedAt ?? new Date().toISOString(),
+                // Null until set (4.13: start asks for it only then); commands use default
+                // meanwhile.
+                current_line: store?.currentLine() ?? null,
+                declared_hosts: [
+                  ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
+                ].sort(),
+                configured_accounts: configured,
+                accounts: accountStatuses(configured, caller.kind === "operator"),
+                session_only_env: [
+                  ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+                    names.map((name) => ({ host, name, builtin: true })),
+                  ),
+                  ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
+                ],
+                resident_processes: await this.residentProcesses(),
+                cloud: {
+                  ...(this.cloud?.status() ?? {
+                    state: "none",
+                    origin: null,
+                    device_id: null,
+                    problem: null,
+                    skew_ms: null,
+                    mode: null,
+                    last_connected_at: null,
+                  }),
+                  // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds,
+                  // null.
+                  user_reset_at: (() => {
+                    const id = this.cloud?.deviceId() ?? null;
+                    return id === null
+                      ? null
+                      : (store?.cloudNotices.latest(id, "user.reset") ?? null);
+                  })(),
+                  // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
+                  remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
+                  // The lines on the cloud this device takes part in (hello's lines, 4.14).
+                  lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+                  // Proposals waiting for this device's confirmation (4.13); null: not known.
+                  confirmable: extra.confirmable?.count() ?? null,
+                },
+                // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
+                // under one, sent to, is registered and started there (4.8).
+                remote_wildcard_seats: (() => {
+                  const me = this.cloud?.deviceId() ?? null;
+                  if (store === null || me === null) return [];
+                  return store.cloudLines
+                    .joined()
+                    .flatMap((line) =>
+                      (store.cloudLines.get(line)?.holds ?? [])
+                        .filter((h) => h.device !== me)
+                        .map((h) => ({ line, prefix: h.prefix })),
+                    );
                 })(),
-                // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
-                remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
-                // The lines on the cloud this device takes part in (hello's lines, 4.14).
-                lines: [...(store?.cloudLines.joined() ?? [])].sort(),
-                // Proposals waiting for this device's confirmation (4.13); null: not known.
-                confirmable: extra.confirmable?.count() ?? null,
-              },
-              // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
-              // under one, sent to, is registered and started there (4.8).
-              remote_wildcard_seats: (() => {
-                const me = this.cloud?.deviceId() ?? null;
-                if (store === null || me === null) return [];
-                return store.cloudLines
-                  .joined()
-                  .flatMap((line) =>
-                    (store.cloudLines.get(line)?.holds ?? [])
-                      .filter((h) => h.device !== me)
-                      .map((h) => ({ line, prefix: h.prefix })),
-                  );
-              })(),
-              // The wildcard seats of the configuration in effect (4.8).
-              wildcard_seats:
-                this.wildcards?.status(
-                  (line) => store?.cloudLines.isJoined(line) === true,
-                  (line, prefix) => extra.declaredHolds?.state(line, prefix) ?? null,
-                ) ?? [],
-              builtin_adapters: this.builtin?.states() ?? [],
-              adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
-                const d = this.declarations.get(a.host);
-                return {
-                  host: a.host,
-                  version: a.version,
-                  builtin: this.callers.isBuiltinAdapter(a.host),
-                  online_since: a.online_since,
-                  host_process: d?.host_process ?? null,
-                  default_capabilities: d?.default_capabilities ?? null,
-                  account_env: d?.account_env ?? [],
-                  // 4.14: always both, a field the adapter left out as the value in effect.
-                  accounts: d?.accounts ?? "config_dir",
-                  instances: d?.instances ?? "resident",
-                  session_start_hint: d?.session_start_hint ?? true,
-                  permission_modes: d?.permission_modes ?? [],
-                  skip_permission_modes: d?.skip_permission_modes ?? [],
-                  session_env: d?.session_env ?? [],
-                  session_only_env: d?.session_only_env ?? [],
-                  host_tags: d?.host_tags ?? [],
-                  open_command: d?.open_command ?? null,
-                  scan: a.scan,
-                  unlisted: a.unlisted,
-                };
-              }),
-            }),
+                // The wildcard seats of the configuration in effect (4.8).
+                wildcard_seats:
+                  this.wildcards?.status(
+                    (line) => store?.cloudLines.isJoined(line) === true,
+                    (line, prefix) => extra.declaredHolds?.state(line, prefix) ?? null,
+                  ) ?? [],
+                builtin_adapters: this.builtin?.states() ?? [],
+                adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
+                  const d = this.declarations.get(a.host);
+                  return {
+                    host: a.host,
+                    version: a.version,
+                    builtin: this.callers.isBuiltinAdapter(a.host),
+                    online_since: a.online_since,
+                    host_process: d?.host_process ?? null,
+                    default_capabilities: d?.default_capabilities ?? null,
+                    account_env: d?.account_env ?? [],
+                    // 4.14: always both, a field the adapter left out as the value in effect.
+                    accounts: d?.accounts ?? "config_dir",
+                    instances: d?.instances ?? "resident",
+                    session_start_hint: d?.session_start_hint ?? true,
+                    permission_modes: d?.permission_modes ?? [],
+                    skip_permission_modes: d?.skip_permission_modes ?? [],
+                    session_env: d?.session_env ?? [],
+                    session_only_env: d?.session_only_env ?? [],
+                    host_tags: d?.host_tags ?? [],
+                    open_command: d?.open_command ?? null,
+                    scan: a.scan,
+                    unlisted: a.unlisted,
+                  };
+                }),
+              };
+            },
             stop: () => void this.shutdown(),
             version: VERSION,
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
@@ -877,6 +893,17 @@ export class LocalProcess {
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
                 accounts: (host) => this.declarations.get(host)?.accounts,
+                ...(this.accountRefs === null
+                  ? {}
+                  : {
+                      refs: {
+                        sync: () => {
+                          configuredAccounts(extra.config?.view().config ?? null, this.accountRefs);
+                        },
+                        setLabel: (host, dir, label) =>
+                          (this.accountRefs as AccountRefs).setLabel(host, dir, label),
+                      },
+                    }),
               })),
           // line.init and rules.show (4.14, 0020).
           ...lineRequestHandlers({

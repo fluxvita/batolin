@@ -1142,6 +1142,12 @@ test("launch: first start writes the settings, runs the command, reports started
       "/usr/bin/node /opt/batolin/cli.js hook claude-code UserPromptSubmit",
     );
     assert.equal(written.env.BATOLIN_CREDENTIAL, "c");
+    // The tool-call hooks look for this data directory's question marker first (4.11).
+    assert.match(
+      written.hooks.PostToolUse[0].hooks[0].command,
+      /^\[ -e \/home\/alice\/\.batolin\/question-pending \] \|\| exit 0; exec /,
+    );
+    assert.equal(written.hooks.PreToolUse[0].matcher, "AskUserQuestion");
     // batolin's status line (4.11 "status line"): this session's only, by the same CLI.
     assert.deepEqual(written.statusLine, {
       type: "command",

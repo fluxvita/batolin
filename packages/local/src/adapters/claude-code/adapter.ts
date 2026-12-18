@@ -23,6 +23,7 @@
 // and was listed successfully; until it is known (it is learned once the session shows up in a
 // list) the instance is neither reported exited nor stopped, and a log line says so.
 
+import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
@@ -36,6 +37,7 @@ import {
   HOOK_TIMEOUT_SECONDS,
   parseBackgroundOutput,
   planStop,
+  QUESTION_MARKER,
   resumeOutcome,
   sessionName,
   sessionSettings,
@@ -867,6 +869,8 @@ export class ClaudeCodeAdapter {
           SESSION_ONLY_ENV,
           HOOK_TIMEOUT_SECONDS,
           statusLineCommand(this.o.batolinArgv),
+          // The question marker of this data directory (4.11 PostToolUse).
+          join(this.o.home, QUESTION_MARKER),
         ),
       );
     } catch (error) {

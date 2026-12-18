@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { hookCommand } from "../src/adapters/claude-code/hook/command.ts";
 import {
   classifyHostError,
+  type HookEvent,
   hostErrorOf,
   isHookEvent,
   parseHookInput,
@@ -21,7 +22,12 @@ import {
 } from "../src/adapters/claude-code/hook/output.ts";
 import { hookIdentity, planHook } from "../src/adapters/claude-code/hook/plan.ts";
 import { type HookDeps, type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
-import { sessionSettings } from "../src/adapters/claude-code/launch.ts";
+import {
+  hookSettings,
+  MARKED_EVENTS,
+  markerGuard,
+  sessionSettings,
+} from "../src/adapters/claude-code/launch.ts";
 import { NOTE } from "../src/local/format.ts";
 import { VERSION } from "../src/version.ts";
 
@@ -59,22 +65,34 @@ const SESSION_START = {
   source: "startup",
 };
 
+/** The fields of a parsed input these tests were written for (the tool events' apart). */
+const oldFields = (input: ReturnType<typeof parseHookInput>) =>
+  input === null
+    ? null
+    : {
+        sessionId: input.sessionId,
+        permissionMode: input.permissionMode,
+        backgroundTasks: input.backgroundTasks,
+        source: input.source,
+        error: input.error,
+      };
+
 test("parseHookInput: UserPromptSubmit, Stop, SessionStart", () => {
-  assert.deepEqual(parseHookInput(USER_PROMPT_SUBMIT), {
+  assert.deepEqual(oldFields(parseHookInput(USER_PROMPT_SUBMIT)), {
     sessionId: SESSION,
     permissionMode: "auto",
     backgroundTasks: null,
     source: null,
     error: null,
   });
-  assert.deepEqual(parseHookInput(STOP), {
+  assert.deepEqual(oldFields(parseHookInput(STOP)), {
     sessionId: SESSION,
     permissionMode: "auto",
     backgroundTasks: 2,
     source: null,
     error: null,
   });
-  assert.deepEqual(parseHookInput(SESSION_START), {
+  assert.deepEqual(oldFields(parseHookInput(SESSION_START)), {
     sessionId: SESSION,
     permissionMode: null,
     backgroundTasks: null,
@@ -150,11 +168,7 @@ test("hookIdentity", () => {
   assert.deepEqual(hookIdentity({}), { kind: "none" });
 });
 
-function plan(
-  event: "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure",
-  raw: unknown,
-  env: Record<string, string>,
-) {
+function plan(event: HookEvent, raw: unknown, env: Record<string, string>) {
   const input = parseHookInput(raw);
   assert.ok(input);
   return planHook({
@@ -201,7 +215,16 @@ test("Stop: report the turn end with the background tasks still running", () => 
     {
       op: "seat.report",
       seq: 1796186303123,
-      observed: { turn: "end", background_tasks: 2, permission_mode: "auto" },
+      observed: {
+        turn: "end",
+        background_tasks: 2,
+        permission_mode: "auto",
+      },
+    },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 1, subagent: 1, other: 0 } },
     },
   ]);
   // No BATOLIN_*: no credential, no line; the local process identifies the caller by pid and hint.
@@ -239,6 +262,11 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
         host_error: "server_error",
       },
     },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 0, subagent: 0, other: 0 } },
+    },
   ]);
   const withTasks = plan(
     "StopFailure",
@@ -261,6 +289,11 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
         host_error: "server_error",
       },
     },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 1, subagent: 0, other: 0 } },
+    },
   ]);
   // No error given, or one not in the host's form: unknown, without host_error.
   for (const error of [undefined, "Rate Limit!"]) {
@@ -269,14 +302,30 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
       {
         op: "seat.report",
         seq: 1796186303123,
-        observed: { turn: "end", background_tasks: 0, error: "unknown" },
+        observed: {
+          turn: "end",
+          background_tasks: 0,
+          error: "unknown",
+        },
+      },
+      {
+        op: "seat.report",
+        seq: 1796186303123,
+        observed: { background: { shell: 0, subagent: 0, other: 0 } },
       },
     ]);
   }
   // A plain Stop carries no error.
   const stop = plan("Stop", { ...failure, hook_event_name: "Stop", background_tasks: [] }, env);
+  // The turn's end is a report of its own, background by type another after it: a local process
+  // that does not know `background` yet refuses that one alone (4.14 compatibility).
   assert.deepEqual(stop?.requests, [
     { op: "seat.report", seq: 1796186303123, observed: { turn: "end", background_tasks: 0 } },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 0, subagent: 0, other: 0 } },
+    },
   ]);
   assert.equal(isHookEvent("StopFailure"), true);
 });
@@ -651,12 +700,200 @@ test("sessionSettings: the same bytes as before hookSettings was shared", () => 
     "}",
     "",
   ].join("\n");
-  assert.equal(
+  // The four events it had then are as they were, byte for byte; the events added since (for
+  // the question a seat waits on, 4.7) come after them and are tested on their own.
+  const now = JSON.parse(
     sessionSettings(
       ["/opt/node v26/bin/node", "/srv/it's/batolin/cli/main.ts", "hook", "claude-code"],
       { BATOLIN_CREDENTIAL: "bt1.x", CLAUDE_CONFIG_DIR: "/c" },
       ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
     ),
-    before,
   );
+  const then = JSON.parse(before);
+  for (const event of Object.keys(then.hooks)) {
+    assert.equal(JSON.stringify(now.hooks[event]), JSON.stringify(then.hooks[event]), event);
+  }
+  assert.deepEqual(Object.keys(now.hooks).slice(0, 4), Object.keys(then.hooks));
+  assert.deepEqual(now.env, then.env);
+});
+
+// ---- the question a seat waits on, and background by type (4.7 signals) ----
+
+const PERMISSION = {
+  session_id: SESSION,
+  hook_event_name: "PermissionRequest",
+  tool_name: "Bash",
+  tool_input: { command: "rm -rf build", description: "Remove the build directory" },
+  permission_mode: "default",
+  permission_suggestions: [{ type: "addRules" }],
+};
+
+const ASK = {
+  session_id: SESSION,
+  hook_event_name: "PreToolUse",
+  tool_name: "AskUserQuestion",
+  tool_use_id: "toolu_01ask",
+  tool_input: {
+    questions: [
+      {
+        question: "Which database?",
+        header: "DB",
+        multiSelect: false,
+        options: [{ label: "Postgres", description: "…" }, { label: "SQLite" }],
+      },
+      { question: "Keep the old data?", options: [{ label: "Yes" }, { label: "No" }] },
+    ],
+  },
+};
+
+const DONE = {
+  session_id: SESSION,
+  hook_event_name: "PostToolUse",
+  tool_name: "AskUserQuestion",
+  tool_use_id: "toolu_01ask",
+  tool_response: { answers: {} },
+};
+
+const INSTANCE = { BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" };
+
+// Fails if a tool event's name, input or call id is not read, or the running background tasks
+// are not counted by type (shell, subagent, anything else), finished ones left out.
+test("parseHookInput: the tool event fields; background tasks by type", () => {
+  const ask = parseHookInput(ASK);
+  assert.equal(ask?.toolName, "AskUserQuestion");
+  assert.equal(ask?.toolUseId, "toolu_01ask");
+  assert.deepEqual(ask?.toolInput, ASK.tool_input);
+  assert.equal(parseHookInput(PERMISSION)?.toolUseId, null);
+  assert.deepEqual(parseHookInput(STOP)?.background, { shell: 1, subagent: 1, other: 0 });
+  const odd = [{ type: "monitor", status: "running" }, { status: "pending" }, 7];
+  assert.deepEqual(parseHookInput({ ...STOP, background_tasks: odd })?.background, {
+    shell: 0,
+    subagent: 0,
+    other: 3,
+  });
+  assert.equal(parseHookInput({ ...STOP, background_tasks: "?" })?.background, null);
+});
+
+// Fails if a permission request is not reported as a question with what it asks for (and no call
+// id, as the host gives none), AskUserQuestion as one with its text and the first one's options,
+// or anything else (another tool's PreToolUse) connects at all.
+test("PermissionRequest and AskUserQuestion: the question reported; other tools: nothing", () => {
+  assert.deepEqual(plan("PermissionRequest", PERMISSION, INSTANCE)?.requests, [
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: {
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          tool_use_id: null,
+          text: "rm -rf build",
+          options: null,
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(plan("PreToolUse", ASK, INSTANCE)?.requests, [
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: {
+        question: {
+          kind: "question",
+          tool: "AskUserQuestion",
+          tool_use_id: "toolu_01ask",
+          text: "Which database?\nKeep the old data?",
+          options: ["Postgres", "SQLite"],
+        },
+      },
+    },
+  ]);
+  assert.equal(plan("PreToolUse", { ...ASK, tool_name: "Bash" }, INSTANCE), null);
+  const long = plan(
+    "PermissionRequest",
+    { ...PERMISSION, tool_input: { command: "x".repeat(5000) } },
+    INSTANCE,
+  );
+  assert.ok(long);
+  const sent = (long.requests[0] as { observed: { question: { text: string } } }).observed;
+  assert.equal(sent.question.text.length, 1024, "bounded before it is sent");
+});
+
+// Fails if the end of a tool call is not reported as tool_done with its call id (4.14), or a
+// call without an id connects.
+test("PostToolUse and PostToolUseFailure: tool_done with the call's id", () => {
+  for (const event of ["PostToolUse", "PostToolUseFailure"] as const) {
+    assert.deepEqual(plan(event, { ...DONE, hook_event_name: event }, INSTANCE)?.requests, [
+      { op: "seat.report", seq: 1796186303123, observed: { tool_done: "toolu_01ask" } },
+    ]);
+    assert.equal(plan(event, { session_id: SESSION, tool_name: "Bash" }, INSTANCE), null);
+  }
+});
+
+// Fails if a hook of these events prints anything: the host would take it as the hook's decision
+// (allow, deny, an answer), and batolin decides nothing there (4.7).
+test("runHook: the question and tool events print nothing", async () => {
+  const cases: [HookEvent, unknown][] = [
+    ["PermissionRequest", PERMISSION],
+    ["PreToolUse", ASK],
+    ["PostToolUse", DONE],
+    ["PostToolUseFailure", DONE],
+  ];
+  for (const [event, input] of cases) {
+    let sent = false;
+    const out = await runHook(
+      deps({
+        event,
+        input,
+        exchange: async () => {
+          sent = true;
+          return [{ ok: true, result: null }];
+        },
+      }),
+    );
+    assert.equal(out, "", event);
+    assert.equal(sent, true, `${event} reported`);
+  }
+});
+
+// Fails if PreToolUse is set for any tool but AskUserQuestion (every tool call would start a
+// hook), the tool-call events are not behind the marker's guard (4.11), or the guard is on any
+// other event.
+test("hookSettings: AskUserQuestion's matcher; the tool-call events behind the marker", () => {
+  const hooks = hookSettings(["/opt/batolin"], 10, {}, "/home/a/.batolin/question-pending");
+  assert.equal(hooks["PreToolUse"]?.[0]?.matcher, "AskUserQuestion");
+  for (const [event, groups] of Object.entries(hooks)) {
+    const command = groups[0]?.hooks[0]?.command ?? "";
+    if (event !== "PreToolUse") assert.equal(groups[0]?.matcher, undefined, event);
+    if (MARKED_EVENTS.includes(event)) {
+      assert.equal(
+        command,
+        `${markerGuard("/home/a/.batolin/question-pending")}/opt/batolin ${event}`,
+      );
+    } else {
+      assert.ok(!command.includes("question-pending"), event);
+    }
+  }
+});
+
+// Fails if the guard does not end the hook without running it while there is no marker, or does
+// not run it once the marker is there (as the host runs a hook command: through sh).
+test("the marker's guard: without the marker nothing runs; with it, the hook does", async (t) => {
+  const { mkdtempSync, rmSync, writeFileSync, existsSync, realpathSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-guard-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const marker = join(dir, "it's question-pending");
+  const ran = join(dir, "ran");
+  const program = join(dir, "hook");
+  writeFileSync(program, `#!/bin/sh\necho "$1" > '${ran}'\n`, { mode: 0o755 });
+  const hooks = hookSettings([program], 10, {}, marker);
+  const command = hooks["PostToolUse"]?.[0]?.hooks[0]?.command ?? "";
+  execFileSync("/bin/sh", ["-c", command]);
+  assert.equal(existsSync(ran), false, "no marker: nothing run");
+  writeFileSync(marker, "");
+  execFileSync("/bin/sh", ["-c", command]);
+  assert.equal(existsSync(ran), true, "the marker there: the hook ran");
 });
