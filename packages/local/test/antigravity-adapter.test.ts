@@ -732,3 +732,96 @@ test("launch: each failure with its code", async () => {
     await r.done();
   }
 });
+
+// ---- the quota (4.11 "额度", 4.14 adapter.quota) ----
+
+const USAGE = "Gemini Models\tWeekly Limit Remaining\t87%\t2026-12-21T00:00:00Z\n";
+
+/** A runUsage that records its calls and answers `out`. */
+function usage(out: string | null = USAGE) {
+  const calls: { exe: string; env: Readonly<Record<string, string>> }[] = [];
+  return {
+    calls,
+    runUsage: async (exe: string, env: Readonly<Record<string, string>>) => {
+      calls.push({ exe, env });
+      return out;
+    },
+  };
+}
+
+// Fails if the quota is not read after a batch ends and reported as adapter.quota (the account's
+// environment empty: one login), or `agy usage` gets anything of an instance's environment, or a
+// second batch ending right after reads it again.
+test("quota: read after a batch, reported; not twice in a row; the adapter's base only", async () => {
+  const p = played();
+  const u = usage();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    runUsage: u.runUsage,
+    env: { HOME: "/home/a", PATH: "/usr/bin", SECRET: "s", BATOLIN_CREDENTIAL: "bt1.x" },
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  p.release();
+  await tick();
+  await r.adapter.onEvent(turn("m2"));
+  await tick();
+  p.release();
+  await tick();
+  assert.equal(u.calls.length, 1, "once within the gap");
+  assert.equal(u.calls[0]?.exe, "agy");
+  assert.deepEqual(u.calls[0]?.env, { HOME: "/home/a", PATH: "/usr/bin" });
+  const sent = r.sent.filter((s) => s.op === "adapter.quota").map((s) => s.params);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0]?.["host_env"], {});
+  const quota = sent[0]?.["quota"] as { state: string; source: string; windows: unknown[] };
+  assert.equal(quota.state, "known");
+  assert.equal(quota.source, "agy_usage");
+  assert.equal(quota.windows.length, 1);
+  await r.done();
+});
+
+// Fails if the timer reads the quota while the account is not in use (agy usage is a large
+// program, maybe not free), or does not while a claimed conversation's turn runs.
+test("quota: the timer reads only while the account is in use", async () => {
+  const u = usage();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runUsage: u.runUsage,
+    usageIntervalMs: 30,
+    usageGapMs: 0,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick(120);
+  assert.equal(u.calls.length, 0, "idle: none");
+  r.set({
+    listed: true,
+    conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+  });
+  await r.adapter.scanOnce();
+  await tick(120);
+  assert.ok(u.calls.length >= 1, "a turn running: read");
+  await r.done();
+});
+
+// Fails if agy usage failing is not reported as unknown, or a local process older than
+// adapter.quota is logged at every reading.
+test("quota: a failure is unknown; an older local process said once", async () => {
+  const u = usage(null);
+  const r = await rig(
+    (op) => {
+      if (op === "adapter.quota") throw new Error("unknown op adapter.quota");
+      return null;
+    },
+    Date.now,
+    { runUsage: u.runUsage, usageGapMs: 0 },
+  );
+  await r.adapter.readQuota();
+  await r.adapter.readQuota();
+  const sent = r.sent.filter((s) => s.op === "adapter.quota").map((s) => s.params["quota"]);
+  assert.deepEqual(sent[0], { state: "unknown", reason: "agy usage did not run, or failed" });
+  assert.equal(r.logs.filter((l) => l.startsWith("adapter.quota")).length, 1);
+  await r.done();
+});

@@ -138,6 +138,13 @@ describe("the state object (4.14)", () => {
         // No account taken in that the instance runs in (4.13).
         account_ref: null,
         account_label: null,
+        // Nothing read yet (4.7): each unknown, never 0.
+        signals: {
+          question: null,
+          context: { state: "unknown", reason: "not_read" },
+          background: { state: "unknown", reason: "not_read" },
+          quota_level: "unknown",
+        },
       },
     );
     ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
