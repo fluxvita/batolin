@@ -5,7 +5,7 @@
 // from this process's start.
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -14,7 +14,13 @@ import {
   runStatusLine,
   userStatusLine,
 } from "../../adapters/claude-code/statusline.ts";
+import {
+  parseRecord,
+  recordedCommand,
+  STATUSLINE_RECORD,
+} from "../../adapters/claude-code/statusline-settings.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
+import { readOwnFile } from "../../files.ts";
 import { checkHome, isDisabled, resolveEndpoint } from "../../home.ts";
 import { hookEntryPath } from "../../hook-entry.ts";
 import type { Command } from "../command.ts";
@@ -104,15 +110,32 @@ export const statuslineRun: Command = {
     } catch {
       // No data directory: the CLI alone.
     }
-    const userCommand = userStatusLine(settings, null, programs);
-    // 4.13 uninstall: with the disabled mark, only the person's own status line.
+    // 4.13 uninstall: with the disabled mark, only the person's own status line. The data
+    // directory is looked into only once it passes the checks of 4.2.
     let disabled = false;
+    let recorded: string | null = null;
     try {
       const home = resolveEndpoint(ctx.env).home;
-      disabled = home !== null && isDisabled(checkHome(home).path);
+      if (home !== null) {
+        const dir = checkHome(home).path;
+        disabled = isDisabled(dir);
+        // The person's own, recorded when statusline install put batolin's in their settings.
+        let account = configDir;
+        try {
+          account = realpathSync.native(configDir);
+        } catch {
+          // Not there: as given.
+        }
+        recorded = recordedCommand(
+          parseRecord(readOwnFile(join(dir, STATUSLINE_RECORD))),
+          account,
+          programs,
+        );
+      }
     } catch {
-      // Not a data directory that passes the checks: as without the mark.
+      // Not a data directory that passes the checks: as without the mark, nothing recorded.
     }
+    const userCommand = userStatusLine(settings, recorded, programs);
     const out = await runStatusLine({
       stdin: ctx.stdin,
       env: disabled ? {} : ctx.env,
