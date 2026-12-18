@@ -664,3 +664,30 @@ test("the adapter's stop ends a first batch before init", async () => {
   await tick();
   assert.equal(aborted, true);
 });
+
+// Fails if a scan reports a conversation idle, from an index that has not caught up, while a batch
+// of ours runs in it (found on a real machine: the turn's end and a take expiry before the hook
+// said the turn started); or if it is not reported idle once the batch ended.
+test("while our batch runs, working, whatever the index says", async () => {
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    fullReportMs: 0,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  await r.adapter.scanOnce();
+  const reports = () =>
+    r.sent
+      .filter((s) => s.op === "seat.report")
+      .map((s) => (s.params["observed"] as { host_state: string }).host_state);
+  assert.equal(reports().at(-1), "working", "the index's idle is not taken while the batch runs");
+  assert.ok(!reports().slice(reports().indexOf("working")).includes("idle"));
+  p.release();
+  await tick();
+  await r.adapter.scanOnce();
+  assert.equal(reports().at(-1), "idle");
+  await r.done();
+});

@@ -641,7 +641,12 @@ export class AntigravityAdapter {
     c: Conversation,
     seq: number,
   ): Promise<void> {
-    const observed = observedOf(c);
+    // A batch of ours runs in it: working, whatever the index says yet. The index lags the
+    // batch: an idle read from it would end a turn that has only begun, and, with no turn start
+    // from the hook between, take its take away (4.14 take expiry).
+    const observed = this.batches.has(i.session_id)
+      ? { host_status: "busy" as const, host_state: "working" as const }
+      : observedOf(c);
     if (observed === null) return;
     const state = JSON.stringify(observed);
     const last = this.reported.get(i.session_id);
