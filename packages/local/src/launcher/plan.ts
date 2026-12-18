@@ -79,6 +79,11 @@ export interface Current {
   start: string | null;
   /** Its synthesized state is idle (4.7): not in the middle of a turn. */
   idle: boolean;
+  /**
+   * Its host runs a conversation one batch per process (4.14 `instances: per_batch`): between
+   * batches nothing of it runs, so it does not count towards max_instances while idle (4.8).
+   */
+  perBatch?: boolean;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -96,6 +101,11 @@ export interface History {
   resumeFailed: string | null;
   /** The last exit of our instance not followed by a launch yet. */
   lastExit: { at: number; abnormal: boolean } | null;
+  /**
+   * The last launch (fresh or resumed) failed (4.14 launcher `start_failed`); cleared by the next
+   * one that starts and by `batolin seat clear`. Absent: none.
+   */
+  startFailed?: StartFailure | null;
   /**
    * When each restart (a launch after an abnormal exit) happened. Persisted by the driver,
    * like failed, so a local process that keeps crashing cannot reset the window.
@@ -219,7 +229,22 @@ export type Reason =
   /** No longer declared, waiting for it to be idle before stopping it. */
   | { code: "stop_when_idle" }
   /** No longer declared, but not started by batolin: never stopped (4.8). */
-  | { code: "not_ours" };
+  | { code: "not_ours" }
+  /**
+   * Its last launch failed and the launcher does not try again by itself (4.14): `none`, failed
+   * until `batolin seat clear` (run always, restart temporary); `on_message`, stopped until a
+   * message can wake it.
+   */
+  | ({ code: "start_failed"; retry: "on_message" | "none" } & StartFailure);
+
+/** A launch that failed (4.14 launcher `start_failed`). */
+export interface StartFailure {
+  at: number;
+  /** The adapter's code (4.14 adapter.failed), `launch_timeout`, or null when it gave none. */
+  reason: string | null;
+  /** The adapter's account for a person (at most 256 characters, no control characters). */
+  message: string;
+}
 
 export type LaunchMode =
   /** Resume the session: the adapter passes only the fixed startup prompt (4.8). */
@@ -287,19 +312,36 @@ function recentRestarts(history: History, now: number): number[] {
 }
 
 /** Whether a seat with no instance should have one now, and whether it would be a restart. */
-function wanted(seat: SeatInput): { want: boolean; restart: boolean; waiting?: Reason } {
+function wanted(seat: SeatInput): {
+  want: boolean;
+  restart: boolean;
+  waiting?: Reason;
+  fail?: Reason;
+} {
   const spec = seat.spec as SeatSpec;
   const exit = seat.history.lastExit;
+  const startFailed = seat.history.startFailed ?? null;
+  // A failed launch the launcher will not try again by itself is failed until seat clear.
+  const failed =
+    startFailed === null
+      ? undefined
+      : ({ code: "start_failed", retry: "none", ...startFailed } as const);
   const abnormal = exit?.abnormal === true;
   // Whether starting again now is a restart (see RESTART_AFTER_NORMAL_EXIT_COUNTS).
   const lastStart = seat.history.lastLaunchStart ?? seat.history.lastSession?.start ?? null;
   const startChanged = lastStart !== null && lastStart !== spec.start;
   const restart = exit !== null && !startChanged && (abnormal || RESTART_AFTER_NORMAL_EXIT_COUNTS);
+  // Never started by batolin (4.8), so no launch of it fails.
   if (spec.run === "manual") return { want: false, restart: false };
   if (spec.run === "on_message") {
-    // It waits for a message, after an exit as well (4.8).
-    if (!seat.wake)
-      return { want: false, restart: false, waiting: { code: "waiting_for_message" } };
+    // It waits for a message, after an exit as well (4.8); after a failed launch, saying so.
+    if (!seat.wake) {
+      const waiting: Reason =
+        startFailed === null
+          ? { code: "waiting_for_message" }
+          : { code: "start_failed", retry: "on_message", ...startFailed };
+      return { want: false, restart: false, waiting };
+    }
     if (exit !== null && spec.restart === "temporary" && !WAKE_STARTS_TEMPORARY)
       return { want: false, restart: false };
     return {
@@ -309,7 +351,11 @@ function wanted(seat: SeatInput): { want: boolean; restart: boolean; waiting?: R
   }
   // always
   if (exit === null) return { want: true, restart: false };
-  if (spec.restart === "temporary") return { want: false, restart: false };
+  if (spec.restart === "temporary") {
+    return failed === undefined
+      ? { want: false, restart: false }
+      : { want: false, restart: false, fail: failed };
+  }
   if (spec.restart === "transient" && !abnormal) return { want: false, restart: false };
   return { want: true, restart };
 }
@@ -324,7 +370,10 @@ export function plan(input: PlanInput): Plan {
   const report = (seat: SeatInput, reason: Reason) =>
     actions.push({ kind: "report", line: seat.line, seat: seat.name, reason });
 
-  let active = input.seats.filter((s) => s.current !== null).length + (input.others ?? 0);
+  // A per_batch instance counts only while a batch runs (4.8): not once it is idle.
+  const counts = (c: Current) => !(c.perBatch === true && c.phase === "running" && c.idle);
+  let active =
+    input.seats.filter((s) => s.current !== null && counts(s.current)).length + (input.others ?? 0);
   /** Per wildcard seat (4.8): its seats with an instance now. */
   const running = new Map<string, number>();
   for (const s of input.seats) {
@@ -399,6 +448,10 @@ export function plan(input: PlanInput): Plan {
       continue;
     }
     const w = wanted(seat);
+    if (w.fail !== undefined) {
+      actions.push({ kind: "mark_failed", line: seat.line, seat: seat.name, reason: w.fail });
+      continue;
+    }
     if (!w.want) {
       if (w.waiting) report(seat, w.waiting);
       continue;

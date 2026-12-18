@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { applyPlugin, planPluginInstall } from "../src/cli/antigravity-plugin.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import {
@@ -15,6 +16,7 @@ import {
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { AbortedError, LocalUnavailable } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -64,6 +66,9 @@ describe("batolin uninstall", () => {
     const session = await cli(["uninstall", "--yes"], { ...s.env, CLAUDE_CODE_SESSION_ID: "x" });
     assert.equal(session.code, EXIT.error);
     assert.match(session.stderr, /for operators, not sessions/);
+    // Said to the person; nothing an agent could follow around the guardrail (clearing them).
+    assert.match(session.stderr, /run it in your own terminal/);
+    assert.doesNotMatch(session.stderr, /\b(clear|unset|env -u)\b/i);
   });
 
   // Fails if the hook start installed is not taken out, the disabled mark not written, the local
@@ -85,6 +90,27 @@ describe("batolin uninstall", () => {
     assert.match(r.stdout, /npm uninstall --global @fluxvita\/batolin/);
     const again = await cli(["status"], s.env);
     assert.equal(again.code, EXIT.unreachable, "nothing starts it now");
+  });
+
+  // Fails if batolin's Antigravity plugin, this data directory's, is not taken out with the hooks
+  // (whether Antigravity is enabled or not), or another data directory's is (4.13).
+  it("--yes: this data directory's Antigravity plugin out, another's kept", async (t) => {
+    for (const mine of [true, false]) {
+      const s = await serve(t);
+      const gemini = join(s.home, ".gemini", "config");
+      mkdirSync(gemini, { recursive: true });
+      const id = mine ? dataDirId(s.sb.home) : "fedcba9876543210";
+      const plan = planPluginInstall(realpathSync(gemini), "0.2.1", id, "/x/bin/batolin");
+      applyPlugin(plan, realpathSync(gemini));
+      assert.equal(plan.result, "added");
+      const r = await cli(["uninstall", "--yes", "--json"], s.env);
+      assert.equal(r.code, EXIT.ok, r.stderr);
+      const own = join(realpathSync(gemini), "plugins", "batolin");
+      assert.equal(existsSync(join(own, "plugin.json")), !mine, mine ? "taken out" : "kept");
+      const result = JSON.parse(r.stdout) as UninstallResult;
+      assert.equal(result.hooks.plugin?.result, mine ? "removed" : "kept");
+      await s.local.stopped;
+    }
   });
 
   // Fails if --purge does not delete the data directory, or, with cloud.json and a revocation

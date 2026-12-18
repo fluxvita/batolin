@@ -27,7 +27,8 @@ export type HostEnv = Record<string, string>;
  */
 export interface AdapterSession {
   session_id: string;
-  pid: number;
+  /** Null from a per_batch host for a conversation with no process now (4.14). */
+  pid: number | null;
   name: string | null;
   status: string | null;
   state: string | null;
@@ -62,9 +63,30 @@ export interface AdapterDeclaration {
    * body cannot forge the host's wrapping (specification 4.6, 4.14).
    */
   host_tags: string[];
+  /** 4.14 `accounts`: left out for one account per configuration directory (Claude Code). */
+  accounts?: "config_dir" | "single";
+  /** 4.14 `instances`: left out for resident session processes (Claude Code). */
+  instances?: "resident" | "per_batch";
+  /** 4.14 `session_start_hint`: left out when the hook hints at a start (Claude Code). */
+  session_start_hint?: boolean;
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */
+/**
+ * The failure classes of `adapter.failed`'s `code` (4.14), one list for every host: the same name
+ * means the same on each. host_untrusted marks the seat failed; the others are ordinary failed
+ * starts, given to the person as start_failed's reason (4.7).
+ */
+export type LaunchFailureCode =
+  | "host_untrusted"
+  | "bad_start"
+  | "not_started"
+  | "no_session"
+  | "still_running"
+  | "resume_copy"
+  | "bad_resume"
+  | "settings_unwritable";
+
 export interface InstanceRef {
   line: string;
   seat: string;
@@ -73,6 +95,11 @@ export interface InstanceRef {
   pid: number;
   /** Absent from a local process that predates `host_env`. */
   host_env?: HostEnv;
+  /**
+   * In the `instances` event, for a per_batch host's instance batolin started: its latest
+   * launch, without a credential (4.14), so its batches go on as launched.
+   */
+  launch?: LaunchEvent;
 }
 
 /** The `start` object of a `launch` event. `env` is complete and used as given. */

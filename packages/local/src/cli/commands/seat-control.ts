@@ -39,6 +39,7 @@ export const seatStop = control(
 
 export const seatClear = control(
   "clear",
-  "clear a declared seat's failed state and restart history, so the launcher tries again",
-  (seat) => `cleared ${seat}: failed and its restart history; the launcher tries again`,
+  "clear a declared seat's failed state, failed start and restart history, so the launcher tries again",
+  (seat) =>
+    `cleared ${seat}: failed, its failed start and its restart history; the launcher tries again`,
 );

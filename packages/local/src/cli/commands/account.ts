@@ -7,17 +7,26 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { type Client, RequestError } from "../../client.ts";
+import { existingDataDirId } from "../../data-id.ts";
+import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
+import { VERSION } from "../../version.ts";
+import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
+import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
+
+/** The hosts with one login (4.14 `accounts: single`): add and rm turn them on and off. */
+const SINGLE_HOSTS: readonly string[] = ["antigravity"];
 
 /** The host the commands act on: --host, else claude-code. */
 function hostOf(values: Record<string, unknown>): { host: string; variable: string } {
@@ -25,6 +34,85 @@ function hostOf(values: Record<string, unknown>): { host: string; variable: stri
   const variable = DIR_VARIABLE[host];
   if (variable === undefined) throw new UsageError(`no account commands for host ${host}`);
   return { host, variable };
+}
+
+/** A host with one login named by --host, or null. */
+function singleHostOf(values: Record<string, unknown>): string | null {
+  const host = str(values["host"] as string | undefined);
+  return host !== undefined && SINGLE_HOSTS.includes(host) ? host : null;
+}
+
+/**
+ * `account add --host <host>` or `account rm --host <host>` for a host with one login (4.13):
+ * config.json's adapters.<host>.enabled set or taken out by the local process, then batolin's
+ * plugin put there or taken out. A session needs --yes, and every change is recorded first.
+ */
+async function singleHost(
+  ctx: CommandContext,
+  host: string,
+  mode: "add" | "rm",
+  values: Record<string, unknown>,
+): Promise<number> {
+  const yes = values["yes"] === true;
+  const client = await ctx.connect();
+  const session = await isSession(ctx, client);
+  if (session && !yes) throw new UsageError(`account ${mode} needs --yes when a session runs it`);
+  // Turned on only with its plugin in place: one that cannot be put there leaves everything as
+  // it was, config.json included (never on without the plugin that brings messages in).
+  const blocked = mode === "add" ? pluginBlocker(ctx) : null;
+  if (blocked !== null) {
+    ctx.emit(
+      { host, changed: false, backup: null, plugin: blocked },
+      () => `${blocked.dir}: ${blocked.result}: ${blocked.message}`,
+    );
+    ctx.stderr.write(`batolin: ${host} was not turned on: ${blocked.message}\n`);
+    return EXIT.error;
+  }
+  const recorder = new SetupRecorder(ctx, client, session, `account ${mode}`);
+  const config = join(resolveHome(ctx.env), "config.json");
+  const where = geminiConfigDir(ctx);
+  await recorder.before(
+    [config],
+    [{ host, config_dir: where, action: mode === "add" ? "add" : "remove" }],
+  );
+  let r: { changed: boolean; backup: string | null };
+  try {
+    r = (await client.request(
+      mode === "add" ? "account.add" : "account.remove",
+      { host },
+      {
+        signal: ctx.signal,
+      },
+    )) as typeof r;
+  } catch (e) {
+    await recorder.failed([config], "config.json was not changed");
+    throw e;
+  }
+  if (!ctx.json) {
+    const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
+    ctx.stdout.write(
+      mode === "add"
+        ? r.changed
+          ? `batolin looks for ${host} conversations now${backup}\n`
+          : `batolin looks for ${host} conversations already\n`
+        : r.changed
+          ? `batolin no longer looks for ${host} conversations; its seats' instances end${backup}\n`
+          : `batolin does not look for ${host} conversations\n`,
+    );
+  }
+  const plugin = await pluginStep(ctx, recorder, mode === "add" ? "install" : "remove", yes);
+  ctx.emit(
+    { host, changed: r.changed, backup: r.backup, plugin: plugin.out },
+    () => `${plugin.out.dir}: ${plugin.out.result}: ${plugin.out.message}`,
+  );
+  if (plugin.exit !== EXIT.ok) {
+    ctx.stderr.write(
+      mode === "add"
+        ? `batolin: ${host} is turned on, its plugin is not in place: fix that, then run batolin account add --host ${host} again\n`
+        : `batolin: ${host} is turned off, its plugin is still there: fix that, then run batolin account rm --host ${host} again\n`,
+    );
+  }
+  return plugin.exit;
 }
 
 /** A directory as written into scan (4.13): absolute from here, then its real path. */
@@ -43,7 +131,7 @@ export function refuseSession(ctx: CommandContext, what: string): void {
   if (vars.length > 0) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}); a terminal started from a session (tmux, a new terminal window) inherits them: run it in one that was not, or clear them first`,
+      message: `${what} is for operators: this environment has a session's variables (${vars.join(", ")}), as a terminal started from a session (tmux, say) has too: run it in your own terminal`,
     });
   }
 }
@@ -141,6 +229,58 @@ export async function accountRows(
   return rows;
 }
 
+/** A host with one login as account ls lists it (4.13): one row. */
+export interface SingleHostRow {
+  host: string;
+  /** adapters.<host>.enabled of config.json as it is now. */
+  enabled: boolean;
+  /** The host's data directories, from batolin's own list (not from the adapter). */
+  data_dirs: string[];
+  /** batolin's plugin in the host's configuration (cli/antigravity-plugin.ts pluginState). */
+  plugin: "current" | "older" | "absent" | "occupied" | "linked" | "not there";
+  sessions: "listed" | "cannot list" | "adapter offline";
+}
+
+/** The data directories of Antigravity's two programs (4.11 "Antigravity"). */
+const ANTIGRAVITY_DIRS = ["antigravity", "antigravity-cli"];
+
+async function singleHostRow(
+  ctx: CommandContext,
+  client: Client,
+  host: string,
+): Promise<SingleHostRow> {
+  const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+    adapters?: { host: string; unlisted?: Record<string, string>[] }[];
+  };
+  const online = (local.adapters ?? []).find((a) => a.host === host);
+  let enabled = false;
+  try {
+    const text = readOwnFile(join(resolveHome(ctx.env), "config.json"));
+    enabled = text !== null && validateConfig(text).config?.adapters.get(host)?.enabled === true;
+  } catch {
+    // Not readable: not shown as enabled.
+  }
+  const gemini = geminiConfigDir(ctx);
+  let dataId: string | null = null;
+  try {
+    dataId = existingDataDirId(resolveHome(ctx.env));
+  } catch {
+    // Unknown: a plugin there is shown as not this data directory's.
+  }
+  return {
+    host,
+    enabled,
+    data_dirs: ANTIGRAVITY_DIRS.map((d) => join(gemini, "..", d)),
+    plugin: pluginState(gemini, VERSION, dataId) ?? "not there",
+    sessions:
+      online === undefined
+        ? "adapter offline"
+        : (online.unlisted ?? []).length > 0
+          ? "cannot list"
+          : "listed",
+  };
+}
+
 export const accountLs: Command = {
   name: "account ls",
   summary: "list the accounts batolin looks for sessions in, with their hooks",
@@ -148,6 +288,26 @@ export const accountLs: Command = {
   options: { host: { type: "string" } },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const single = singleHostOf(values);
+    if (single !== null) {
+      const client = await ctx.connect();
+      const row = await singleHostRow(ctx, client, single);
+      ctx.emit([row], () =>
+        table(
+          ["HOST", "ENABLED", "DATA DIRS", "PLUGIN", "SESSIONS"],
+          [
+            [
+              row.host,
+              row.enabled ? "yes" : "no",
+              row.data_dirs.join(", "),
+              row.plugin,
+              row.sessions,
+            ],
+          ],
+        ),
+      );
+      return EXIT.ok;
+    }
     const { host } = hostOf(values);
     // A setup command (4.13 "接入命令"): sessions too.
     const client = await ctx.connect();
@@ -165,9 +325,19 @@ export const accountLs: Command = {
 export const accountAdd: Command = {
   name: "account add",
   summary: "have batolin look for sessions in this account too, and install its hook",
-  usage: "batolin account add <config directory> [--host <host>] [--yes]",
+  usage:
+    "batolin account add <config directory> [--host <host>] [--yes] | --host antigravity [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
+    const single = singleHostOf(values);
+    if (single !== null) {
+      if (positionals.length > 0) {
+        throw new UsageError(
+          `${single} has one login: account add --host ${single} takes no directory`,
+        );
+      }
+      return singleHost(ctx, single, "add", values);
+    }
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);
@@ -227,9 +397,19 @@ export const accountAdd: Command = {
 export const accountRm: Command = {
   name: "account rm",
   summary: "stop batolin looking for sessions in this account, and take its hook out",
-  usage: "batolin account rm <config directory> [--host <host>] [--yes]",
+  usage:
+    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
+    const single = singleHostOf(values);
+    if (single !== null) {
+      if (positionals.length > 0) {
+        throw new UsageError(
+          `${single} has one login: account rm --host ${single} takes no directory`,
+        );
+      }
+      return singleHost(ctx, single, "rm", values);
+    }
     if (positionals.length !== 1) throw new UsageError("takes one configuration directory");
     const { host, variable } = hostOf(values);
     const dir = realDir(positionals[0] as string);

@@ -18,7 +18,7 @@ import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remo
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
-import { clearSessionOnly, SESSION_VARIABLES, SESSION_VARIABLES_HOST } from "../env.ts";
+import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
   type CheckedHome,
@@ -35,7 +35,8 @@ import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
-import { CONFIG_DEFAULTS, checkAgainstAdapter } from "../protocol/config.ts";
+import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
+import { perBatch } from "../protocol/hello.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { accountHandlers } from "./accounts.ts";
@@ -199,6 +200,9 @@ export class LocalProcess {
     });
     this.declarations =
       extra.declarations ?? new AdapterDeclarations(store?.adapterDeclarations() ?? []);
+    // 4.14 `instances`: a per_batch host's instances are its conversations, known by session id.
+    const declarations = this.declarations;
+    store?.identities.usePerBatch((host) => perBatch(declarations.get(host)));
     this.states =
       extra.states ??
       (store === null ? null : new States({ store, declarations: this.declarations }));
@@ -301,6 +305,8 @@ export class LocalProcess {
     }
     this.callers = new Callers({
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+      hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
         : { wildcardPrefix: (line: string, name: string) => wildcards.prefixOf(line, name) }),
@@ -385,6 +391,10 @@ export class LocalProcess {
     // A session taken for a seat by its name is told which seat it now is (4.13 as of !270).
     if (this.adapters !== null && messages !== null) {
       this.adapters.onClaimed = (line, seat) => messages.claimedNotice(line, seat);
+    }
+    // A session of a host that cannot hint at its start, registering itself (4.6, 4.14).
+    if (messages !== null) {
+      this.callers.claimedNotice = (line, seat) => messages.claimedNotice(line, seat);
     }
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
@@ -605,6 +615,10 @@ export class LocalProcess {
     }
     extra.planned?.on(() => {
       status?.launcherPlanned();
+      // A host with one login turned off: its instances end (4.13 `account rm --host`); so do
+      // the sessions of an account taken out of the configuration (`account rm <配置目录>`).
+      this.adapters?.endTurnedOff();
+      this.adapters?.endRemovedAccounts();
       // The configuration may have changed: the adapters' scan sets with it (4.14).
       this.adapters?.rescan();
     });
@@ -722,11 +736,9 @@ export class LocalProcess {
               ].sort(),
               configured_accounts: configuredAccounts(extra.config?.view().config ?? null),
               session_only_env: [
-                ...SESSION_VARIABLES.map((name) => ({
-                  host: SESSION_VARIABLES_HOST,
-                  name,
-                  builtin: true,
-                })),
+                ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+                  names.map((name) => ({ host, name, builtin: true })),
+                ),
                 ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
               ],
               resident_processes: await this.residentProcesses(),
@@ -784,6 +796,10 @@ export class LocalProcess {
                   host_process: d?.host_process ?? null,
                   default_capabilities: d?.default_capabilities ?? null,
                   account_env: d?.account_env ?? [],
+                  // 4.14: always both, a field the adapter left out as the value in effect.
+                  accounts: d?.accounts ?? "config_dir",
+                  instances: d?.instances ?? "resident",
+                  session_start_hint: d?.session_start_hint ?? true,
                   permission_modes: d?.permission_modes ?? [],
                   skip_permission_modes: d?.skip_permission_modes ?? [],
                   session_env: d?.session_env ?? [],
@@ -851,7 +867,8 @@ export class LocalProcess {
                 append: (e) => store.appendEvent(e),
                 sessionOf: (conn) => this.callers.sessionIdOf(conn),
               })),
-          // account.add and account.remove (4.14, 0021): config.json's scan, nothing else.
+          // account.add and account.remove (4.14, 0021): config.json's scan (or a host with one
+          // login's enabled), nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
             : accountHandlers({
@@ -859,6 +876,7 @@ export class LocalProcess {
                 config: extra.config,
                 adoption: this.rules.adoption,
                 accountEnv: (host) => this.declarations.get(host)?.account_env,
+                accounts: (host) => this.declarations.get(host)?.accounts,
               })),
           // line.init and rules.show (4.14, 0020).
           ...lineRequestHandlers({
@@ -1508,7 +1526,10 @@ export function openLauncher(
           ? i.instance
           : null;
       },
+      host: (line, seat) => store.identities.seat(line, seat)?.instance?.host ?? null,
     },
+    // 4.8: a per_batch host's instance counts towards max_instances only while a batch runs.
+    perBatch: (kind) => perBatch(shared.declarations.get(kind)),
     onPlanned: () => {
       // The settings files of sessions that will not be resumed go (4.11), after each plan.
       try {
@@ -1606,6 +1627,9 @@ export function localParts(
     config: () => stores.config.view().config,
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
+    hostOff: hostOffWith(() => stores.config.view().config, declarations),
+    launchedOnly: (host) => stores.config.view().config?.adapters.get(host)?.claim === "launched",
+    hintless: hintlessWith(declarations),
     log,
   });
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
@@ -1934,9 +1958,10 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  // 4.11: the session-only variables adapters declared in earlier runs leave this process's own
-  // environment too (the command line that started it cleared only the built-in list).
-  clearSessionOnly(store, process.env);
+  // 4.11: the session-only variables leave this process's own environment: the built-in hosts'
+  // (a local process not started by the command line has not had them cleared) and those
+  // adapters declared in earlier runs.
+  clearSessionOnly(ownSessionOnly(store), process.env);
   const parts = localParts(paths, store, (l) => log.write(l));
   let local: LocalProcess | null = null;
   const builtin = builtinAdapters(paths.home, parts.config, log, {
@@ -1961,6 +1986,58 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
 }
 
 /**
+ * The session-only variables a local process clears from its own environment at start (4.11):
+ * every built-in host's (known before any adapter said hello: one started from inside an
+ * Antigravity conversation carries its local interface's credential, which its builtin adapters
+ * would inherit), then those adapters declared in earlier runs.
+ */
+export function ownSessionOnly(store: { sessionOnlyEnv(): readonly string[] }): {
+  sessionOnlyEnv(): readonly string[];
+} {
+  return { sessionOnlyEnv: () => [...new Set([...SESSION_VARIABLES, ...store.sessionOnlyEnv()])] };
+}
+
+/**
+ * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
+ * `session_start_hint: false`: declared so, or batolin's own Antigravity before its adapter said
+ * hello): each new instance of it is sent a claimed notice instead (4.6).
+ */
+export function hintlessWith(
+  declarations: Pick<AdapterDeclarations, "get">,
+): (host: string) => boolean {
+  return (host) => {
+    const d = declarations.get(host);
+    return d === undefined ? host === "antigravity" : d.session_start_hint === false;
+  };
+}
+
+/**
+ * Whether `host` has one login (4.14 `accounts: single`: declared so, or batolin's own
+ * Antigravity before its adapter said hello) and is not enabled by the adopted local
+ * configuration (4.13; none adopted: not enabled). Its sessions stay sessions, never operators
+ * (4.2), but register, are claimed and are rebound as no seat.
+ */
+export function hostOffWith(
+  config: () => Config | null,
+  declarations: Pick<AdapterDeclarations, "get">,
+): (host: string) => boolean {
+  return (host) => {
+    const accounts = declarations.get(host)?.accounts ?? (host === "antigravity" ? "single" : null);
+    return accounts === "single" && config()?.adapters.get(host)?.enabled !== true;
+  };
+}
+
+/**
+ * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): every host but one
+ * with one login, which only once `adapters.<host>.enabled` is true (4.13, 4.15). Not written, or
+ * no configuration adopted: not enabled. The default keeps batolin out of a program's
+ * conversations until a person turns it on.
+ */
+export function builtinActive(config: () => Config | null): (host: string) => boolean {
+  return (host) => host !== "antigravity" || config()?.adapters.get(host)?.enabled === true;
+}
+
+/**
  * The adapters that come with batolin, by `adapters.<host>.builtin` of the local configuration
  * (4.15, default true; read each time), their output in the data directory.
  */
@@ -1974,6 +2051,7 @@ function builtinAdapters(
     hosts: BUILTIN_HOSTS,
     // The adopted configuration; none ever adopted: the default, true (4.13).
     enabled: (host) => config.view().config?.adapters.get(host)?.builtin ?? true,
+    active: builtinActive(() => config.view().config),
     available: (host) => hostAvailable(host, process.env["PATH"]),
     ...late,
     start: (host) =>

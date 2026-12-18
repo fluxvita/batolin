@@ -315,6 +315,33 @@ test("max_instances: no start while that many run; reported, not counted in back
   ]);
 });
 
+// Fails if a per_batch instance (a conversation run one batch per process, 4.8) counts towards
+// max_instances while idle, between batches, when nothing of it runs; or does not count while a
+// batch runs (not idle) or while it is starting; or a resident instance stops counting when idle.
+test("max_instances: a per_batch instance counts only while a batch runs", () => {
+  const eight = (over: Partial<Current>) =>
+    Array.from({ length: 8 }, (_, i) =>
+      seat({ spec: spec({ name: `s${i}` }), current: running({ instance: `1.${i}`, ...over }) }),
+    );
+  const waiting = seat({ history: history({ lastExit: { at: T - 60_000, abnormal: true } }) });
+  const limited = {
+    kind: "report",
+    line: "default",
+    seat: "dev",
+    reason: { code: "limit_instances", max: 8 },
+  };
+  // Between batches: none of them runs, so there is room.
+  assert.equal(run([...eight({ perBatch: true, idle: true }), waiting]).actions[0]?.kind, "launch");
+  // A batch running, or a launch out: they count.
+  assert.deepEqual(run([...eight({ perBatch: true, idle: false }), waiting]).actions, [limited]);
+  assert.deepEqual(
+    run([...eight({ perBatch: true, idle: true, phase: "starting" }), waiting]).actions,
+    [limited],
+  );
+  // Resident instances count whether idle or not, as before.
+  assert.deepEqual(run([...eight({ idle: true }), waiting]).actions, [limited]);
+});
+
 test("starts_per_hour: counted over the last hour, resumes included; next_at when one ages out", () => {
   const starts = Array.from({ length: 30 }, (_, i) => T - HOUR_MS + 1_000 + i);
   const p = run([seat()], { starts });

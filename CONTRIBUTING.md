@@ -31,6 +31,8 @@ pnpm install
 pnpm check      # typecheck, lint, tests; the same checks GitHub Actions runs on a pull request
 ```
 
+**Tests on a real machine.** A test that runs a batolin of its own against a host's real data must not claim the user's sessions. Claude Code tests use a temporary `HOME` and `CLAUDE_CONFIG_DIR`, so the user's sessions are invisible to them. Antigravity's login works only with the real `HOME`, so its tests can see the user's real conversations: set `adapters.<host>.claim` to `"launched"` in the test's `config.json`, and batolin takes over only the instances it started and claims nothing by session name or title.
+
 The choice of language, layout and tools is recorded in [`docs/zh-CN/process/decisions/0002-implementation-baseline.md`](docs/zh-CN/process/decisions/0002-implementation-baseline.md).
 
 ## Where to talk

@@ -1387,7 +1387,7 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
       String(r1.link.ops("adapter.failed").at(-1)?.params["reason"]),
       /a session named default:dev may have been left running/,
     );
-    assert.equal("code" in (r1.link.ops("adapter.failed").at(-1)?.params ?? {}), false);
+    assert.equal(r1.link.ops("adapter.failed").at(-1)?.params["code"], "no_session");
     assert.equal(
       noId.commands.some((c) => c.args[0] === "stop" || c.args[0] === "rm"),
       false,
@@ -1404,6 +1404,7 @@ test("launch: no short id, or one shared: nothing stopped, the reason says so", 
   try {
     await r2.link.emit({ event: "launch", ...LAUNCH });
     assert.match(String(r2.link.ops("adapter.failed").at(-1)?.params["reason"]), /was not stopped/);
+    assert.equal(r2.link.ops("adapter.failed").at(-1)?.params["code"], "no_session");
     assert.equal(
       shared.commands.some((c) => c.args[0] === "stop"),
       false,
@@ -1577,6 +1578,7 @@ test("launch: a resume that started a copy fails and the copy is stopped", async
   try {
     await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /copy/);
+    assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], "resume_copy");
     const stop = host.commands.find((c) => c.args[0] === "stop");
     assert.deepEqual(stop?.args, ["stop", S2.slice(0, 8)]);
     assert.deepEqual(stop?.env, LAUNCH_COMMAND_ENV);
@@ -1616,11 +1618,52 @@ test("launch: resuming a session that is still running is refused without runnin
   try {
     await r.link.emit({ event: "launch", ...LAUNCH, resume: S1 });
     assert.match(String(r.link.ops("adapter.failed").at(-1)?.params["reason"]), /still running/);
+    assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], "still_running");
     assert.equal(host.commands.length, 0);
     // Its settings file is left alone: the running session would reload it.
     assert.deepEqual(r.settings, []);
   } finally {
     await r.done();
+  }
+});
+
+// Fails if a launch failure is reported without its class (4.14 adapter.failed `code`, one list
+// for every host), or with another one's: an empty start, the settings not written, the host's
+// command failing.
+test("launch: each failure with its code", async () => {
+  const cases: [string, Partial<AdapterOptions>, (h: FakeHost) => void, LaunchEvent, string][] = [
+    ["empty argv", {}, () => {}, { ...LAUNCH, start: { ...LAUNCH.start, argv: [] } }, "bad_start"],
+    [
+      "settings unwritable",
+      {
+        writeSettings: async () => {
+          throw new Error("EACCES");
+        },
+      },
+      () => {},
+      LAUNCH,
+      "settings_unwritable",
+    ],
+    [
+      "the host's command fails",
+      {},
+      (h) => {
+        h.runError = new Error("claude: command failed");
+      },
+      LAUNCH,
+      "not_started",
+    ],
+  ];
+  for (const [what, over, setup, event, code] of cases) {
+    const host = new FakeHost();
+    setup(host);
+    const r = await rig(over, host);
+    try {
+      await r.link.emit({ event: "launch", ...event });
+      assert.equal(r.link.ops("adapter.failed").at(-1)?.params["code"], code, what);
+    } finally {
+      await r.done();
+    }
   }
 });
 

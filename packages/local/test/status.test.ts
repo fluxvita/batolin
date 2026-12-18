@@ -1038,6 +1038,52 @@ describe("the launcher's account (4.8, 4.14)", () => {
   });
 });
 
+describe("start_failed (4.14 launcher)", () => {
+  async function withLauncher(t: TestContext) {
+    const w = await world(t);
+    await w.seat("bot");
+    let view: LauncherView | null = null;
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => view,
+      declared: () => [],
+    });
+    t.after(() => status.stop());
+    return {
+      status,
+      set: (v: LauncherView | null) => {
+        view = v;
+      },
+    };
+  }
+  const failure = (retry: "none" | "on_message"): LauncherView => ({
+    code: "start_failed",
+    at: "2026-12-18T10:00:00.000Z",
+    reason: "spawn_failed",
+    retry,
+    message: "claude: not found",
+  });
+
+  // Fails if a seat whose launch failed and is not tried again (retry none) is not failed, or one
+  // that is tried again on a message (retry on_message) is: it stays stopped, saying why.
+  it("retry none: failed; retry on_message: not failed, launcher says why", async (t) => {
+    const { status, set } = await withLauncher(t);
+    set(failure("none"));
+    status.launcherPlanned();
+    const none = await status.currentSeat("default", "bot");
+    assert.equal(none?.state, "failed");
+    assert.deepEqual(none?.launcher, failure("none"));
+    set(failure("on_message"));
+    status.launcherPlanned();
+    const later = await status.currentSeat("default", "bot");
+    assert.notEqual(later?.state, "failed");
+    assert.deepEqual(later?.launcher, failure("on_message"));
+  });
+});
+
 describe("turn_started_at (4.14 结束)", () => {
   // Fails if a delivery's turn start is not set by the first turn start after it was handed
   // over (or by its recipient reading it), or is moved by a later one.

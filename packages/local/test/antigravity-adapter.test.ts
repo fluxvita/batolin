@@ -1,0 +1,734 @@
+// The Antigravity adapter's loop against an in-memory link: what it reports and claims on a scan
+// (4.11 "Antigravity", 4.14). Ids and titles are fictional; nothing under ~/.gemini is read.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  AntigravityAdapter,
+  type AntigravityOptions,
+  DEFAULT_START_PROMPT,
+  observedOf,
+} from "../src/adapters/antigravity/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/antigravity/batch.ts";
+import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
+import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
+import {
+  type AdapterEvent,
+  type AdapterLink,
+  RequestError,
+} from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+
+const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
+const C3 = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const C4 = "d0d0d0d0-1111-4222-8333-444455556666";
+const C5 = "e0e0e0e0-1111-4222-8333-444455556666";
+
+function conv(id: string, title: string, extra: Partial<Conversation> = {}): Conversation {
+  return {
+    id,
+    title,
+    status: "CASCADE_RUN_STATUS_IDLE",
+    notFullyIdle: false,
+    killed: false,
+    appDataDir: CLI_DIR,
+    lastModified: "2026-12-14 21:53:00",
+    workspace: realpathSync(tmpdir()),
+    ...extra,
+  };
+}
+
+/** An adapter on a fake link that records requests; `answer` decides each reply. */
+async function rig(
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+  now: () => number = Date.now,
+  over: Partial<AntigravityOptions> = {},
+  /** Events at attach, after `instances` and before the first scan; and its listing. */
+  start: { events?: AdapterEvent[]; listing?: Listing } = {},
+) {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  let closed: () => void = () => {};
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      sent.push({ op, params });
+      return answer(op, params);
+    },
+    attach: async (onEvent) => {
+      await onEvent({ event: "instances", instances: [], scan: [{}] });
+      for (const e of start.events ?? []) await onEvent(e);
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  let listing: Listing = start.listing ?? { listed: true, conversations: [] };
+  const logs: string[] = [];
+  const adapter = new AntigravityAdapter({
+    connect: async () => link,
+    geminiDir: "/nonexistent/.gemini",
+    list: () => listing,
+    version: "0.0.0",
+    pid: 1,
+    scanIntervalMs: 3_600_000,
+    now,
+    log: (l) => logs.push(l),
+    ...over,
+  });
+  const running = adapter.run();
+  // The first scan runs as soon as it attached; wait for it, then start from a clean record.
+  for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  sent.length = 0;
+  return {
+    adapter,
+    sent,
+    logs,
+    set: (l: Listing) => {
+      listing = l;
+    },
+    done: async () => {
+      adapter.stop();
+      await running;
+    },
+  };
+}
+
+// Fails if a session is reported with a pid, a killed conversation is reported, an app
+// conversation gets a host_id (only `agy --conversation` attaches, 4.11), a conversation neither
+// titled `<line>:<seat>` nor the adapter's is reported (its title would leave this process), or
+// `listed` does not name the one environment.
+test("adapter.sessions: seat titles only, no pid, killed left out, host_id for the CLI's", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe"),
+      conv(C2, "default:be", { appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" }),
+      conv(C3, "default:qa", { killed: true }),
+      conv(C4, ""),
+      conv(C5, "Fix the login page", { appDataDir: APP_DIR }),
+    ],
+  });
+  await r.adapter.scanOnce();
+  const sessions = r.sent.find((s) => s.op === "adapter.sessions")?.params;
+  assert.deepEqual(sessions, {
+    sessions: [
+      {
+        session_id: C1,
+        pid: null,
+        name: "default:fe",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        state: null,
+        host_env: {},
+        host_id: C1,
+      },
+      {
+        session_id: C2,
+        pid: null,
+        name: "default:be",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        state: null,
+        host_env: {},
+      },
+    ],
+    listed: [{}],
+  });
+  assert.ok(!JSON.stringify(r.sent).includes("Fix the login page"));
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "adapter.claim").map((s) => s.params),
+    [C1, C2].map((id, i) => ({
+      line: "default",
+      seat: ["fe", "be"][i],
+      session_id: id,
+      pid: null,
+      host_env: {},
+      // C1 is the CLI's (it can be woken for a turn); C2 the app's (passive only, 4.11).
+      capabilities: { push: i === 0 ? ["turn"] : [], confirms: false },
+    })),
+  );
+  await r.done();
+});
+
+// Fails if the report grows with the conversations nobody claims: twenty thousand of them (agy -p
+// makes one per batch) and one titled as a seat must still make a small report and a claim, far
+// under the protocol's frame limit.
+test("many unrelated conversations: a small report, the seat still claimed", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  const many = Array.from({ length: 20_000 }, (_, i) =>
+    conv(`00000000-0000-4000-8000-${i.toString(16).padStart(12, "0")}`, `Summary number ${i}`),
+  );
+  r.set({ listed: true, conversations: [...many, conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  const report = r.sent.find((s) => s.op === "adapter.sessions")?.params;
+  assert.deepEqual(
+    ((report?.["sessions"] ?? []) as { session_id: string }[]).map((s) => s.session_id),
+    [C1],
+  );
+  assert.ok(JSON.stringify(report).length < 1024, `${JSON.stringify(report).length} bytes`);
+  assert.deepEqual(
+    r.adapter.instances().map((i) => i.session_id),
+    [C1],
+  );
+  await r.done();
+});
+
+// Fails if a claimed conversation renamed away from its seat's name is no longer reported: the
+// local process must see the rename to let it leave the seat (4.2), and an empty title as none.
+test("a claimed conversation renamed is still reported", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  for (const [title, name] of [
+    ["Notes on the release", "Notes on the release"],
+    ["", null],
+  ] as const) {
+    r.sent.length = 0;
+    r.set({ listed: true, conversations: [conv(C1, title)] });
+    await r.adapter.scanOnce();
+    const report = r.sent.find((s) => s.op === "adapter.sessions")?.params;
+    assert.deepEqual(
+      ((report?.["sessions"] ?? []) as { session_id: string; name: string | null }[]).map((s) => [
+        s.session_id,
+        s.name,
+      ]),
+      [[C1, name]],
+    );
+  }
+  await r.done();
+});
+
+// Fails if an index that cannot be read is logged at every scan (every 5 s) instead of once
+// until the reason changes or it is read again.
+test("an unreadable index is logged once until it changes", async () => {
+  const r = await rig(() => null);
+  const broken: Listing = { listed: false, error: "antigravity/conversation_summaries.db: locked" };
+  r.set(broken);
+  for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+  r.set({ listed: false, error: "antigravity/conversation_summaries.db: disk I/O error" });
+  await r.adapter.scanOnce();
+  r.set({ listed: true, conversations: [] });
+  await r.adapter.scanOnce();
+  r.set(broken);
+  await r.adapter.scanOnce();
+  assert.deepEqual(
+    r.logs.filter((l) => l.startsWith("conversations not listed")).map((l) => l.split(": ").pop()),
+    ["locked", "disk I/O error", "locked"],
+  );
+  await r.done();
+});
+
+// Fails if a scan asked for while one runs returns before that one is done (a caller would read
+// the state before the scan it waited for).
+test("a scan asked for while one runs waits for it", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = false;
+  const r = await rig(async (op) => {
+    if (op === "adapter.sessions" && held) await gate;
+    return { instance: "1.1" };
+  });
+  held = true;
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  const first = r.adapter.scanOnce();
+  let joinedDone = false;
+  const joined = r.adapter.scanOnce().then(() => {
+    joinedDone = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(joinedDone, false, "not before the running scan is done");
+  release();
+  await Promise.all([first, joined]);
+  assert.deepEqual(
+    r.adapter.instances().map((i) => i.session_id),
+    [C1],
+  );
+  await r.done();
+});
+
+// Fails if a listing that could not be read is reported as listed (the local process would end
+// every instance it misses), or conversations are claimed from it.
+test("an unreadable index: nothing listed, nothing claimed", async () => {
+  const r = await rig(() => null);
+  r.set({ listed: false, error: "antigravity/conversation_summaries.db: disk I/O error" });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.sent, [{ op: "adapter.sessions", params: { sessions: [], listed: [] } }]);
+  await r.done();
+});
+
+// Fails if a refused claim (taken: the seat has a live instance) is not tried again at the next
+// scan, or is logged at every scan instead of once.
+test("a refused claim: tried again each scan, logged once", async () => {
+  const r = await rig((op) => {
+    if (op === "adapter.claim") throw new RequestError("taken", "fe has a live instance");
+    return null;
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  for (let i = 0; i < 3; i++) await r.adapter.scanOnce();
+  assert.equal(r.sent.filter((s) => s.op === "adapter.claim").length, 3);
+  assert.equal(r.logs.filter((l) => l.includes(`claim ${C1}`)).length, 1);
+  assert.deepEqual(r.adapter.instances(), []);
+  await r.done();
+});
+
+// Fails if a conversation's row is not mapped as 4.11 says: running, busy or canceling working;
+// idle with work left in the background (not_fully_idle) working too; idle with none idle; and a
+// status batolin does not know not reported at all (no guess).
+test("observedOf: the host's run status to the observed one", () => {
+  const busy = { host_status: "busy", host_state: "working" };
+  for (const status of [
+    "CASCADE_RUN_STATUS_RUNNING",
+    "CASCADE_RUN_STATUS_BUSY",
+    "CASCADE_RUN_STATUS_CANCELING",
+  ]) {
+    assert.deepEqual(observedOf({ status, notFullyIdle: false }), busy, status);
+  }
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: true }), busy);
+  assert.deepEqual(observedOf({ status: "CASCADE_RUN_STATUS_IDLE", notFullyIdle: false }), {
+    host_status: "idle",
+    host_state: "idle",
+  });
+  for (const status of ["", "CASCADE_RUN_STATUS_UNSPECIFIED", "idle"]) {
+    assert.equal(observedOf({ status, notFullyIdle: false }), null, status);
+  }
+});
+
+// Fails if an instance's state is reported at every scan instead of when it changes (and again
+// once the full report is due), or a refused report (the instance ended) keeps being sent.
+test("seat.report: on change, and when a full report is due", async () => {
+  let now = 1_765_000_000_000;
+  const r = await rig(
+    (op) => (op === "adapter.claim" ? { instance: "1.1" } : null),
+    () => now,
+  );
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  const reports = () =>
+    r.sent.filter((s) => s.op === "seat.report").map((s) => s.params["observed"]);
+  await r.adapter.scanOnce(); // claims
+  await r.adapter.scanOnce(); // reports idle
+  await r.adapter.scanOnce(); // unchanged: nothing
+  assert.deepEqual(reports(), [{ host_status: "idle", host_state: "idle" }]);
+  r.set({
+    listed: true,
+    conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+  });
+  await r.adapter.scanOnce();
+  assert.equal(reports().length, 2);
+  now += 61_000;
+  await r.adapter.scanOnce();
+  assert.equal(reports().length, 3, "again once due");
+  await r.done();
+});
+
+// Fails if a stop leaves the instance's running batch going, or does not report the instance
+// exited (4.8): nothing of a per_batch instance runs between batches, so a stopped one is gone.
+test("stop: the running batch ended, the instance reported exited", async () => {
+  let aborted = false;
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      o.onInit?.(C1, null);
+      o.signal?.addEventListener("abort", () => {
+        aborted = true;
+        resolve({
+          conversationId: C1,
+          status: null,
+          exit: null,
+          signal: "SIGTERM",
+          timedOut: false,
+          error: null,
+        });
+      });
+    });
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "x" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await r.adapter.onEvent({ event: "stop", ...ref });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(aborted, true, "the batch was ended");
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "adapter.exited").map((s) => s.params),
+    [{ line: "default", seat: "fe", instance: "1.1" }],
+  );
+  assert.deepEqual(r.adapter.instances(), []);
+  await r.done();
+});
+
+// Fails if a CLI conversation without a workspace there (none in the index, or gone) is claimed
+// as one that can be woken: its batches would run somewhere else (4.11). Passive only, then.
+test("claim: a CLI conversation without its workspace is passive only", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe", { workspace: null }),
+      conv(C2, "default:be", { workspace: "/nonexistent/workspace" }),
+      conv(C3, "default:qa"),
+    ],
+  });
+  await r.adapter.scanOnce();
+  assert.deepEqual(
+    r.sent
+      .filter((s) => s.op === "adapter.claim")
+      .map((s) => [s.params["seat"], (s.params["capabilities"] as { push: string[] }).push]),
+    [
+      ["fe", []],
+      ["be", []],
+      ["qa", ["turn"]],
+    ],
+  );
+  await r.done();
+});
+
+// Fails if a restarted adapter, given an instance's launch in the instances event (4.14), runs its
+// batches any other way than as launched: its executable, options, directory and environment.
+test("instances with a launch: batches run as launched", async () => {
+  const seen: BatchOptions[] = [];
+  const runBatch = async (o: BatchOptions): Promise<BatchResult> => {
+    seen.push(o);
+    o.onInit?.(C1, null);
+    return {
+      conversationId: C1,
+      status: "SUCCESS",
+      exit: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+    };
+  };
+  const r = await rig(() => null, Date.now, { runBatch });
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          launch: "L1",
+          line: "default",
+          seat: "fe",
+          start: {
+            argv: ["/opt/agy", "--x"],
+            cwd: "/srv/launched",
+            env: { PLAIN: "p", BATOLIN: "1" },
+            prompt: "p",
+            permission_mode: null,
+          },
+          resume: null,
+          first_launch: "L1",
+        },
+      },
+    ],
+  });
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hello" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const b = seen[0] as BatchOptions;
+  assert.deepEqual(
+    [b.exe, b.extraArgs, b.cwd, b.conversation],
+    ["/opt/agy", ["--x"], "/srv/launched", C1],
+  );
+  assert.deepEqual(b.env, { PLAIN: "p", BATOLIN: "1" });
+  await r.done();
+});
+
+/** A played batch: inits at once, ends when `release` is called or it is aborted. */
+function played() {
+  const calls: BatchOptions[] = [];
+  let running = 0;
+  let most = 0;
+  const ends: (() => void)[] = [];
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      calls.push(o);
+      running++;
+      most = Math.max(most, running);
+      o.onInit?.(o.conversation ?? C1, null);
+      let done = false;
+      const end = (signal: NodeJS.Signals | null) => {
+        if (done) return;
+        done = true;
+        running--;
+        resolve({
+          conversationId: o.conversation ?? C1,
+          status: signal === null ? "SUCCESS" : null,
+          exit: 0,
+          signal,
+          timedOut: false,
+          error: null,
+        });
+      };
+      ends.push(() => end(null));
+      // A stop's grace: still running a while after it is asked to end.
+      o.signal?.addEventListener("abort", () => setTimeout(() => end("SIGTERM"), 40));
+    });
+  return {
+    runBatch,
+    calls,
+    most: () => most,
+    running: () => running,
+    release: () => {
+      for (const e of ends.splice(0)) e();
+    },
+  };
+}
+
+const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+const REF = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+const turn = (id: string) => ({
+  event: "deliver" as const,
+  ...REF,
+  mode: "turn" as const,
+  ids: [id],
+  text: id,
+});
+const relaunch = {
+  event: "launch" as const,
+  launch: "L2",
+  line: "default",
+  seat: "fe",
+  start: { argv: ["agy"], cwd: realpathSync(tmpdir()), env: {}, prompt: "", permission_mode: null },
+  resume: C1,
+  first_launch: "L1",
+};
+
+// Fails if two agy runs can be in one conversation at once: two turn batches, a launch going on
+// with it while a turn batch runs, or a launch while a stopped batch is still ending. A batch
+// that ends after another took the conversation must not free it, and a stop must end the new one.
+test("one batch at a time in a conversation: turns, a resume, a stop's grace", async () => {
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await r.adapter.onEvent(turn("m2"));
+  void r.adapter.onEvent(relaunch);
+  await tick();
+  assert.equal(p.calls.length, 1, "the rest wait");
+  p.release();
+  await tick();
+  assert.equal(p.calls.length, 2);
+  assert.equal(p.calls[1]?.prompt, DEFAULT_START_PROMPT, "the resume goes before turn batches");
+  // Stopped while it runs; launched again at once, while the stopped one is still ending.
+  await r.adapter.onEvent({ event: "stop", ...REF });
+  void r.adapter.onEvent(relaunch);
+  await tick(10);
+  assert.equal(p.calls.length, 2, "not while the stopped batch ends");
+  await tick(80);
+  assert.equal(p.calls.length, 3, "once it ended");
+  assert.equal(p.most(), 1);
+  await r.adapter.onEvent({ event: "stop", ...REF });
+  await tick(80);
+  assert.equal(p.running(), 0, "the stop ended the new batch");
+  await r.done();
+});
+
+// Fails if a claimed conversation whose workspace is gone is run anyway (somewhere else): when the
+// batch comes, or when it waited for a turn the host ran and the workspace went meanwhile.
+test("a workspace gone: no_workspace, no batch (at once, or after waiting)", async (t) => {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyws-")));
+  t.after(() => rmSync(ws, { recursive: true, force: true }));
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+  });
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe", { workspace: ws, status: "CASCADE_RUN_STATUS_RUNNING" }),
+    ],
+  });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  rmSync(ws, { recursive: true, force: true });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe", { workspace: ws })] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m2"));
+  await tick();
+  assert.equal(p.calls.length, 0);
+  const acks = r.sent
+    .filter((s) => s.op === "inbox.ack")
+    .map((s) => [s.params["ids"], s.params["reason"]]);
+  assert.deepEqual(acks.sort(), [
+    [["m1"], "no_workspace"],
+    [["m2"], "no_workspace"],
+  ]);
+  await r.done();
+});
+
+// Fails if a batch that comes before the first scan of a restarted adapter is acked failed (the
+// conversations not read yet) instead of waiting for it; or if the instance is not reported
+// working when its batch starts, before the next scan would (the launcher's count).
+test("a batch before the first scan waits for it; working reported at its start", async () => {
+  const p = played();
+  let lastReport: unknown = null;
+  const r = await rig(
+    (op, params) => {
+      if (op === "seat.report") lastReport = params["observed"];
+      return op === "adapter.claim" ? { instance: "1.1" } : null;
+    },
+    Date.now,
+    {
+      runBatch: (o) => {
+        // What the local process last heard when agy starts.
+        lastReport = { atStart: lastReport };
+        return p.runBatch(o);
+      },
+    },
+    {
+      events: [{ event: "assigned", ...REF }, turn("m1")],
+      listing: {
+        listed: true,
+        conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+      },
+    },
+  );
+  assert.ok(!r.logs.some((l) => l.includes("failed")), r.logs.join("\n"));
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick();
+  assert.equal(p.calls.length, 1, "sent once the conversation was read, and idle");
+  assert.deepEqual(lastReport, { atStart: { host_status: "busy", host_state: "working" } });
+  p.release();
+  await r.done();
+});
+
+// Fails if a scan reports an instance before it has read which conversations there are: a batch
+// the local process sends at once on that report is judged by the old listing, and refused.
+test("a batch sent on a scan's report is judged by that scan's listing", async () => {
+  const p = played();
+  const holder: { adapter: AntigravityAdapter | null; sent: boolean } = {
+    adapter: null,
+    sent: false,
+  };
+  const r = await rig(
+    (op) => {
+      if (op === "seat.report" && holder.adapter !== null && !holder.sent) {
+        holder.sent = true;
+        void holder.adapter.onEvent(turn("m1"));
+      }
+      return op === "adapter.claim" ? { instance: "1.1" } : null;
+    },
+    Date.now,
+    { runBatch: p.runBatch },
+  );
+  holder.adapter = r.adapter;
+  await r.adapter.onEvent({ event: "assigned", ...REF });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick();
+  assert.equal(holder.sent, true);
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "inbox.ack"),
+    [],
+  );
+  assert.equal(p.calls.length, 1);
+  await r.done();
+  await tick(80);
+  assert.equal(p.running(), 0, "the adapter's stop ended the batch");
+});
+
+// Fails if a first batch cannot be ended before it names its conversation: the adapter stopping
+// leaves it running.
+test("the adapter's stop ends a first batch before init", async () => {
+  let aborted = false;
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      o.signal?.addEventListener("abort", () => {
+        aborted = true;
+        resolve({
+          conversationId: null,
+          status: null,
+          exit: null,
+          signal: "SIGTERM",
+          timedOut: false,
+          error: null,
+        });
+      });
+    });
+  const r = await rig(() => null, Date.now, { runBatch });
+  void r.adapter.onEvent({ ...relaunch, resume: null });
+  await tick();
+  await r.done();
+  await tick();
+  assert.equal(aborted, true);
+});
+
+// Fails if a scan reports a conversation idle, from an index that has not caught up, while a batch
+// of ours runs in it (found on a real machine: the turn's end and a take expiry before the hook
+// said the turn started); or if it is not reported idle once the batch ended.
+test("while our batch runs, working, whatever the index says", async () => {
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    fullReportMs: 0,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  await r.adapter.scanOnce();
+  const reports = () =>
+    r.sent
+      .filter((s) => s.op === "seat.report")
+      .map((s) => (s.params["observed"] as { host_state: string }).host_state);
+  assert.equal(reports().at(-1), "working", "the index's idle is not taken while the batch runs");
+  assert.ok(!reports().slice(reports().indexOf("working")).includes("idle"));
+  p.release();
+  await tick();
+  await r.adapter.scanOnce();
+  assert.equal(reports().at(-1), "idle");
+  await r.done();
+});
+
+// Fails if a failed launch is reported without its class (4.14 adapter.failed `code`, the list
+// shared with Claude Code) or with another one's: an empty start, a resume id not the host's,
+// agy not started (its cwd gone included), a conversation named by an id not shaped as its own.
+test("launch: each failure with its code", async () => {
+  type Launch = LaunchEvent & { event: "launch" };
+  const launchOf = (over: Partial<LaunchEvent> = {}): Launch => ({
+    event: "launch",
+    launch: "L9",
+    line: "default",
+    seat: "fe",
+    start: { argv: ["agy"], cwd: "/srv/nowhere", env: {}, prompt: "", permission_mode: null },
+    resume: null,
+    first_launch: "L9",
+    ...over,
+  });
+  const failed = (result: Partial<BatchResult>) => async (): Promise<BatchResult> => ({
+    conversationId: null,
+    status: null,
+    exit: null,
+    signal: null,
+    timedOut: false,
+    error: null,
+    ...result,
+  });
+  const cases: [string, Launch, () => Promise<BatchResult>, string][] = [
+    ["empty argv", launchOf({ start: { ...launchOf().start, argv: [] } }), failed({}), "bad_start"],
+    ["resume not an id", launchOf({ resume: "--settings=/x" }), failed({}), "bad_resume"],
+    ["not started", launchOf(), failed({ error: "spawn agy ENOENT" }), "not_started"],
+    ["ended before init", launchOf(), failed({ exit: 1 }), "not_started"],
+    ["an id not the host's", launchOf(), failed({ exit: 0, invalidId: true }), "no_session"],
+  ];
+  for (const [what, event, runBatch, code] of cases) {
+    const r = await rig(() => null, Date.now, { runBatch });
+    await r.adapter.onEvent(event);
+    const params = r.sent.filter((s) => s.op === "adapter.failed").at(-1)?.params;
+    assert.equal(params?.["code"], code, what);
+    await r.done();
+  }
+});

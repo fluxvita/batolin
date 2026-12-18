@@ -11,7 +11,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
-import { SESSION_VARIABLES } from "../src/env.ts";
+import { BUILTIN_SESSION_VARIABLES } from "../src/env.ts";
 import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
@@ -102,11 +102,10 @@ describe("batolin local status", () => {
         configured_accounts: [
           { host: "claude-code", env: {}, config_dir: accountDir("claude-code", {}) },
         ],
-        session_only_env: SESSION_VARIABLES.map((name) => ({
-          host: "claude-code",
-          name,
-          builtin: true,
-        })),
+        // Every built-in host's, by host (4.11, 4.14).
+        session_only_env: BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+          names.map((name) => ({ host, name, builtin: true })),
+        ),
         // No adapter is online: no resident process is read.
         resident_processes: [],
         // No wildcard seat in the configuration (4.8).

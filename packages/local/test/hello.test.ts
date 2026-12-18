@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { declaration as antigravityDeclaration } from "../src/adapters/antigravity/declaration.ts";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import { parseHello } from "../src/protocol/hello.ts";
 import { testDeclaration } from "./helpers.ts";
@@ -44,6 +45,14 @@ describe("an adapter's declaration (4.14)", () => {
   it("a complete declaration is accepted as it is; lists may be empty", () => {
     assert.deepEqual(hello(FULL).adapter, FULL);
     assert.deepEqual(hello(testDeclaration("x")).adapter, testDeclaration("x"));
+  });
+
+  // Fails if the Antigravity adapter's declaration does not pass, or its open command puts the
+  // conversation id in a word of its own (an id read as an option, as in #283).
+  it("the built-in Antigravity adapter's declaration passes; --conversation=<id>", () => {
+    const d = antigravityDeclaration();
+    assert.deepEqual(hello(d).adapter, d);
+    assert.deepEqual(d.open_command, ["agy", "--conversation={session_id}"]);
   });
 
   // Fails if the declaration of the adapter batolin ships does not pass.
@@ -218,6 +227,64 @@ describe("an adapter's open_command (4.14)", () => {
     refused(
       withOpen(["host-cli", "--id"]),
       /must hold one of \{session_id\}, \{host_id\} exactly once/,
+    );
+  });
+});
+
+describe("an adapter's accounts and instances (4.14)", () => {
+  // Fails if a declaration without them gains them on the way (Claude Code's would change in
+  // local.status), or the declared values are lost.
+  it("absent stays absent; each declared value is kept", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "accounts"), false);
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "instances"), false);
+    for (const accounts of ["config_dir", "single"]) {
+      const d = { ...FULL, accounts, account_env: [] };
+      assert.equal(hello(d).adapter?.accounts, accounts);
+    }
+    for (const instances of ["resident", "per_batch"]) {
+      assert.equal(hello({ ...FULL, instances }).adapter?.instances, instances);
+    }
+  });
+
+  // Fails if a value outside each set, or one of another type, is accepted.
+  it("another value is refused", () => {
+    refused(
+      { ...FULL, accounts: "per_dir" },
+      /adapter\.accounts must be one of config_dir, single/,
+    );
+    refused({ ...FULL, accounts: null }, /adapter\.accounts must be one of/);
+    refused(
+      { ...FULL, instances: "batch" },
+      /adapter\.instances must be one of resident, per_batch/,
+    );
+    refused({ ...FULL, instances: 1 }, /adapter\.instances must be one of/);
+  });
+
+  // Fails if a host with one login may still name variables that choose an account: host_env
+  // is {} for it (4.14), and such a declaration contradicts itself.
+  it("single with account variables is refused", () => {
+    refused(
+      { ...FULL, accounts: "single" },
+      /adapter\.account_env must be empty when adapter\.accounts is single/,
+    );
+  });
+});
+
+describe("an adapter's session_start_hint (4.14)", () => {
+  // Fails if a declaration without it gains it (Claude Code's would change), a declared value is
+  // lost, or a value that is not a boolean is accepted.
+  it("absent stays absent; true and false kept; another value refused", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "session_start_hint"), false);
+    for (const v of [true, false]) {
+      assert.equal(hello({ ...FULL, session_start_hint: v }).adapter?.session_start_hint, v);
+    }
+    refused(
+      { ...FULL, session_start_hint: "no" },
+      /adapter\.session_start_hint must be true or false/,
+    );
+    refused(
+      { ...FULL, session_start_hint: null },
+      /adapter\.session_start_hint must be true or false/,
     );
   });
 });

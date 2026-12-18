@@ -33,7 +33,7 @@ import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
 import { guide, guideRules } from "./commands/guide.ts";
-import { hookClaudeCode } from "./commands/hook.ts";
+import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
@@ -91,6 +91,7 @@ export const COMMANDS: readonly Command[] = [
   guide,
   guideRules,
   hookClaudeCode,
+  hookAntigravity,
   hookInstall,
   hookPrint,
   hookUninstall,

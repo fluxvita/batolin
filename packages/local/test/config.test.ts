@@ -589,3 +589,45 @@ test("at most 32 wildcard seats on a line (4.8: as many prefixes as a hub lets a
   assert.ok(validateConfig(JSON.stringify(withWild(...many(32), ...many(2, "ops")))).config);
   assert.equal(WILDCARDS_PER_LINE, 32);
 });
+
+// Fails if adapters.<host>.enabled (4.15, a host with one login) is not taken as written, is
+// added where it was not written (every host's settings would change shape), or a value that is
+// not a boolean is not refused at its place.
+test("adapters.<host>.enabled: a boolean, absent unless written", () => {
+  const c = config({
+    version: 1,
+    adapters: { antigravity: { enabled: true }, "claude-code": {} },
+  });
+  assert.equal(c.adapters.get("antigravity")?.enabled, true);
+  assert.equal(Object.hasOwn(c.adapters.get("claude-code") ?? {}, "enabled"), false);
+  assert.equal(
+    config({ version: 1, adapters: { antigravity: { enabled: false } } }).adapters.get(
+      "antigravity",
+    )?.enabled,
+    false,
+  );
+  assert.deepEqual(
+    rejected({ version: 1, adapters: { antigravity: { enabled: "yes" } } }).map((p) => p.path),
+    ["/adapters/antigravity/enabled"],
+  );
+});
+
+// Fails if adapters.<host>.claim is not read (named or launched, any host), is set when not
+// written (named is the default), or another value is not refused at its place.
+test("adapters.<host>.claim: named or launched, absent unless written", () => {
+  const c = config({
+    version: 1,
+    adapters: {
+      antigravity: { enabled: true, claim: "launched" },
+      "claude-code": { claim: "named" },
+    },
+  });
+  assert.equal(c.adapters.get("antigravity")?.claim, "launched");
+  assert.equal(c.adapters.get("claude-code")?.claim, "named");
+  const none = config({ version: 1, adapters: { "claude-code": {} } });
+  assert.equal(Object.hasOwn(none.adapters.get("claude-code") ?? {}, "claim"), false);
+  assert.deepEqual(
+    rejected({ version: 1, adapters: { antigravity: { claim: "all" } } }).map((p) => p.path),
+    ["/adapters/antigravity/claim"],
+  );
+});

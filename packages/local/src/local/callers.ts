@@ -14,6 +14,7 @@ import {
   type Capabilities,
   type Hello,
   parseCapabilities,
+  perBatch,
 } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
@@ -164,6 +165,16 @@ export interface CallersOptions {
     /** Another adapter's connection for a host is gone: the builtin one may start now. */
     reconcile(): void;
   };
+  /**
+   * Whether `host` is one with one login (4.14 `accounts: single`) that the local configuration
+   * does not enable (4.13): its sessions register no seat, and none is rebound to one.
+   */
+  hostOff?: (host: string) => boolean;
+  /**
+   * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
+   * `session_start_hint: false`): each new instance of it is sent a claimed notice instead (4.6).
+   */
+  hintless?: (host: string) => boolean;
 }
 
 const EMPTY_SESSION: RecordedSession = {
@@ -174,6 +185,9 @@ const EMPTY_SESSION: RecordedSession = {
 };
 
 export class Callers {
+  /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
+  claimedNotice: ((line: string, seat: string) => void) | null = null;
+
   private readonly o: CallersOptions;
   private readonly identities = new Map<Conn, Identity>();
   /** host kind → the adapter connection for it (one at a time, 4.14). */
@@ -790,6 +804,14 @@ export class Callers {
         throw new ProtocolError("taken", `seat ${name} is taken`);
       }
       session = this.identities.get(ctx.conn)?.session ?? EMPTY_SESSION;
+      // A host with one login turned off (4.13): its conversations stay sessions, but none of
+      // them becomes a seat until it is turned on again.
+      if (session.host !== null && this.o.hostOff?.(session.host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${session.host} is not enabled: its conversations do not take seats (batolin account add --host ${session.host})`,
+        );
+      }
       if (session.hostPid === null && session.sessionId === null) {
         // Nothing would identify this session again, and any other session could take the
         // seat over: refused.
@@ -867,6 +889,15 @@ export class Callers {
     identities.setRegisteredCaps(line, name, capabilities);
     const issued = identities.issueCredential("seat", line, name);
     this.retireCredentials(issued.revoked);
+    // A session of a host whose hook cannot hint at its start: told which seat it is now, once,
+    // with this new instance (4.6, 4.14 `session_start_hint`).
+    if (caller.kind === "unclaimed" && session.host !== null && this.o.hintless?.(session.host)) {
+      try {
+        this.claimedNotice?.(line, name);
+      } catch {
+        // A notice that cannot be sent does not undo the registration.
+      }
+    }
     // The instance was replaced: connections identified as the seat's earlier instance (by
     // credential, pid or hint) get caller_changed (4.14).
     this.retireSeat(line, name, instance.instance);
@@ -925,7 +956,8 @@ export class Callers {
       throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
     }
     let session: RecordedSession;
-    let target: number;
+    /** The session's process, when it has one now (a per_batch host's may not, 4.14). */
+    let target: number | null;
     let caps = DEFAULT_SEAT_CAPABILITIES;
     let table: ProcessTable | null;
     let assigned = false;
@@ -941,6 +973,12 @@ export class Callers {
         throw new ProtocolError(
           "not_found",
           `no host session ${sessionId} is listed by an adapter`,
+        );
+      }
+      if (this.o.hostOff?.(listed.host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${listed.host} is not enabled: its conversations do not take seats (batolin account add --host ${listed.host})`,
         );
       }
       const c = listed.claimed;
@@ -973,6 +1011,12 @@ export class Callers {
       if (entry === undefined || host === null) {
         throw new ProtocolError("bad_request", `process ${pid} is not a host session process`);
       }
+      if (this.o.hostOff?.(host) === true) {
+        throw new ProtocolError(
+          "not_allowed",
+          `${host} is not enabled: its conversations do not take seats (batolin account add --host ${host})`,
+        );
+      }
       // A session that is already another seat's current instance stays so (4.14): taken.
       const other =
         identities.seatByRecordedPid(pid, entry.start) ??
@@ -984,6 +1028,15 @@ export class Callers {
         throw new ProtocolError("taken", `process ${pid} is ${other.name}'s instance`);
       }
       const listed = this.o.hostSessions.byPid(pid);
+      // A per_batch host's instance is its conversation, known by its id alone (4.14): a process
+      // is taken only while its adapter lists it with that id. Otherwise the instance would have
+      // neither, and nothing could tell it apart or see it end.
+      if (perBatch(this.o.declarations?.all().find((d) => d.host === host)) && !listed?.sessionId) {
+        throw new ProtocolError(
+          "bad_request",
+          `process ${pid} is not listed as a ${host} conversation now: rebind a ${host} seat by its session id`,
+        );
+      }
       session = {
         host,
         sessionId: listed?.sessionId ?? null,
@@ -1041,10 +1094,11 @@ export class Callers {
     for (const [conn, identity] of this.identities) {
       if (identity.caller.kind === "adapter") continue;
       const inside =
-        identity.chain?.includes(target) === true ||
-        (table !== null &&
-          identity.pid !== undefined &&
-          ancestors(table, identity.pid).includes(target));
+        target !== null &&
+        (identity.chain?.includes(target) === true ||
+          (table !== null &&
+            identity.pid !== undefined &&
+            ancestors(table, identity.pid).includes(target)));
       if (inside) this.o.retire(conn);
     }
     this.record({ type: "claimed", line, seat: name, reason: "rebind" });

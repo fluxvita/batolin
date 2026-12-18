@@ -611,3 +611,89 @@ describe("batolin start in a terminal: the checklist", () => {
     assert.doesNotMatch(yes.out(), /The current line:/);
   });
 });
+
+describe("batolin start: Antigravity, a host with one login (4.13)", () => {
+  const antigravityOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find(
+      (a) => a["host"] === "antigravity",
+    );
+  const plugin = (home: string) =>
+    join(home, ".gemini", "config", "plugins", "batolin", "plugin.json");
+
+  // Fails if --yes takes Antigravity in (it writes into the host's own configuration: a person
+  // chooses it), or it is not listed once its data directory is found, unselected, by host only.
+  it("--yes: listed when found, never taken in", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".gemini", "antigravity"), { recursive: true });
+    mkdirSync(join(s.home, ".gemini", "config"), { recursive: true });
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const json = JSON.parse(r.stdout) as Record<string, unknown>;
+    assert.deepEqual(antigravityOf(json), {
+      host: "antigravity",
+      config_dir: null,
+      found_by: "home",
+      selected: false,
+      scan: null,
+      hook: null,
+      skill: null,
+    });
+    assert.equal(existsSync(plugin(s.home)), false);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.notEqual(config.adapters?.antigravity?.enabled, true);
+  });
+
+  // Fails if Antigravity is listed where nothing of it is found and it is not enabled.
+  it("nothing of it found: not listed", async (t) => {
+    const s = await serve(t);
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(antigravityOf(JSON.parse(r.stdout)), undefined);
+  });
+
+  // Fails if answering yes for it turns it on although its plugin cannot be put there
+  // (Antigravity never opened: no ~/.gemini/config): on, with nothing to bring messages in.
+  it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in Antigravity", "y\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    const ag = antigravityOf(json);
+    assert.equal(ag?.["scan"], "failed");
+    assert.equal(ag?.["hook"], "skipped");
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.notEqual(config.adapters?.antigravity?.enabled, true);
+    assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+  });
+
+  // Fails if answering yes for it does not turn it on and put batolin's plugin there, as
+  // account add --host antigravity does; or, enabled already, start does not keep it so and
+  // update its plugin with --yes.
+  it("chosen: turned on, its plugin there; enabled already: kept with --yes", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    mkdirSync(join(s.home, ".gemini", "config"), { recursive: true });
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in Antigravity", "y\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    const ag = antigravityOf(json);
+    assert.equal(ag?.["selected"], true);
+    assert.equal(ag?.["scan"], "added");
+    assert.equal(ag?.["hook"], "added");
+    assert.ok(existsSync(plugin(s.home)));
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters.antigravity.enabled, true);
+    const again = await cli(["start", "--yes", "--json"], s.env);
+    const kept = antigravityOf(JSON.parse(again.stdout));
+    assert.deepEqual(
+      [kept?.["selected"], kept?.["scan"], kept?.["hook"]],
+      [true, "unchanged", "unchanged"],
+    );
+  });
+});

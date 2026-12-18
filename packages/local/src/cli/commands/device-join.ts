@@ -90,8 +90,7 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       if (await isSession(ctx, null)) {
         throw new RequestError({
           code: "not_allowed",
-          message:
-            "batolin device join is for operators: run it in a terminal not started from a session",
+          message: "batolin device join is for operators: run it in your own terminal",
         });
       }
       const lan = values["lan"] === true;

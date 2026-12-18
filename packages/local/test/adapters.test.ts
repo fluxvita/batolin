@@ -139,6 +139,10 @@ describe("adapter.attach (4.14)", () => {
         host_process: DECLARATION.host_process,
         default_capabilities: DECLARATION.default_capabilities,
         account_env: [ACCOUNT],
+        // Not declared: reported as the values in effect (4.14).
+        accounts: "config_dir",
+        instances: "resident",
+        session_start_hint: true,
         permission_modes: [],
         skip_permission_modes: [],
         session_env: [],
@@ -655,6 +659,105 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
       s.store.identities.seat("default", "dev")?.instance?.instance,
       claimed["instance"],
     );
+  });
+
+  // Fails if claim: launched (4.15) keeps batolin's own launch from being bound when its session
+  // is claimed after the launch was orphaned (it is batolin's instance, not one claimed by its
+  // name), or lets a claim by name through for a host other than Antigravity.
+  it("claim: launched still binds an orphaned launch; nothing else, on any host", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      seats: [DEV],
+      adapters: { "claude-code": { claim: "launched" } },
+    });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    a.conn.close();
+    await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
+    const b = await s.adapter();
+    await b.event("instances");
+    const claim = (seat: string, session: string, pid: number) =>
+      b.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: ["now"], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "s2", 4343)), "not_allowed", "by its name: no");
+    ok(await claim("dev", "s1", 4242));
+    assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "started");
+  });
+
+  /**
+   * account rm <配置目录> (4.13): config.json with these scan accounts, an adapter online, the
+   * accounts recorded, and three sessions claimed: in /work, in /acct, and in /hooked (an account
+   * never in the list: its hook installed by hook install).
+   */
+  async function threeAccounts(t: TestContext) {
+    const config = (scan: string[]) => ({
+      version: 1,
+      adapters: { "claude-code": { scan: scan.map((d) => ({ [ACCOUNT]: d })) } },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, config(["/work", "/acct"]));
+    const a = await s.adapter();
+    await a.event("instances");
+    await until(() => s.store.adoptedAccounts()?.["claude-code"] !== undefined, 10_000);
+    const claim = (seat: string, session: string, pid: number, dir: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: { [ACCOUNT]: dir },
+        capabilities: { push: [], confirms: false },
+      });
+    ok(await claim("w1", "s1", 4101, "/work"));
+    ok(await claim("a1", "s2", 4102, "/acct"));
+    ok(await claim("h1", "s3", 4103, "/hooked"));
+    const write = (scan: string[]) =>
+      writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config(scan)), { mode: 0o600 });
+    return { s, a, write };
+  }
+
+  /** When the seat's instance ended: null while it is alive, "none" when it has none. */
+  const ended = (store: Store, seat: string) => {
+    const instance = store.identities.seat("default", seat)?.instance;
+    return instance === null || instance === undefined ? "none" : instance.ended;
+  };
+
+  // Fails if taking an account out of config.json (account rm) leaves its sessions claimed (the
+  // seat stuck `taken` for the next session by that name), or ends any other: one of an account
+  // still listed, or of one never listed (registered with its hook installed by hook install).
+  it("account rm: the account's sessions end; others, and never-listed ones, do not", async (t) => {
+    const { s, write } = await threeAccounts(t);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.equal(ended(s.store, "w1"), null, "nothing ends while nothing is taken out");
+    assert.equal(ended(s.store, "h1"), null, "never listed: not ended for that");
+    write(["/acct"]);
+    await until(() => ended(s.store, "w1") !== null, 10_000);
+    assert.equal(ended(s.store, "a1"), null, "still listed");
+    assert.equal(ended(s.store, "h1"), null, "never listed");
+    assert.notEqual(s.store.identities.seat("default", "w1"), null, "the seat keeps its name");
+  });
+
+  // Fails if an account taken out while the local process was not running is not found when it
+  // starts again (the accounts adopted before must be kept in the store), or that start ends
+  // sessions of other accounts.
+  it("account rm while stopped: found at the next start", async (t) => {
+    const { s, a, write } = await threeAccounts(t);
+    a.conn.close();
+    s.local.stop();
+    write(["/acct"]);
+    const again = inProcessWithStore(t, s.sb, (store) => localParts(s.sb.paths, store, () => {}));
+    await again.start(identity(s.sb.home));
+    const store = again.store as Store;
+    await until(() => ended(store, "w1") !== null, 10_000);
+    assert.equal(ended(store, "a1"), null);
+    assert.equal(ended(store, "h1"), null);
   });
 
   // Fails if the environments adapters.<host>.scan lists are not in the scan set (deduplicated
@@ -2495,5 +2598,628 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(live(s, "dev")?.instance, started.instance, "not followed");
     assert.equal(live(s, "qa"), null);
     assert.equal(await mismatch(s, "dev"), "default:qa");
+  });
+});
+
+describe("instances: per_batch (4.7, 4.14)", () => {
+  /** A host whose instances are conversations run one batch per process (Antigravity's shape). */
+  /** Antigravity enabled: a host with one login turned off ends its instances (4.13). */
+  const ENABLED = { version: 1, adapters: { antigravity: { enabled: true } } };
+  const PER_BATCH = testDeclaration("antigravity", {
+    accounts: "single",
+    instances: "per_batch",
+    default_capabilities: { push: ["turn"], take: ["passive"], confirms: false },
+  });
+
+  /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
+  async function claimedFe(t: TestContext, pid: number | null = null) {
+    const s = await serve(t, ENABLED);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const claimed = ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid,
+        host_env: {},
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const list = (sessions: { session_id: string; pid: number | null }[]) =>
+      a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: sessions.map((x) => ({
+          ...x,
+          name: "default:fe",
+          status: "CASCADE_RUN_STATUS_IDLE",
+          state: null,
+          host_env: {},
+        })),
+      });
+    const fe = () => s.store.identities.seat("default", "fe")?.instance;
+    return { ...s, a, instance: claimed["instance"], list, fe };
+  }
+
+  // Fails if Claude Code's instances stop being told apart by pid: the same session id under
+  // another pid (resumed by someone else) in two full lists in a row must end the old instance,
+  // as before per_batch existed.
+  it("resident, unchanged: the same session under another pid ends the instance", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.hostPid, 4242);
+    const relisted = () =>
+      a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          {
+            session_id: "s1",
+            pid: 9191,
+            name: "default:dev",
+            status: "idle",
+            state: null,
+            host_env: { [ACCOUNT]: "/acct" },
+          },
+        ],
+      });
+    ok(await relisted());
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "one list");
+    ok(await relisted());
+    assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null);
+  });
+
+  // Fails if a resident host may leave out a session's process: null stays refused for it in
+  // adapter.sessions, adapter.claim and adapter.started.
+  it("resident: a null pid is refused", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const sessions = await a.conn.request("adapter.sessions", {
+      listed: LISTED,
+      sessions: [{ session_id: "s1", pid: null, name: "default:dev", status: "idle", state: null }],
+    });
+    assert.equal(code(sessions), "bad_request");
+    assert.match(
+      String((sessions["error"] as Record<string, unknown>)["message"]),
+      /sessions\[0\]\.pid must be a positive integer$/,
+    );
+    const claim = await a.conn.request("adapter.claim", {
+      line: "default",
+      seat: "pal",
+      session_id: "s9",
+      pid: null,
+      host_env: { [ACCOUNT]: "" },
+      capabilities: { push: ["now"], confirms: false },
+    });
+    assert.equal(code(claim), "bad_request");
+    const started = await a.conn.request("adapter.started", {
+      launch: launch["launch"],
+      session_id: "s1",
+      pid: null,
+      capabilities: { push: ["now"], confirms: false },
+    });
+    assert.equal(code(started), "bad_request");
+    assert.equal(s.store.identities.seat("default", "pal")?.instance ?? null, null);
+  });
+
+  // Fails if a conversation's instance ends, or gets another, when a batch's process comes and
+  // goes: claimed while a batch ran, then listed with no pid, with another batch's pid, with
+  // none again, it stays the one instance, with no process on record.
+  it("a batch's process coming and going does not end the instance", async (t) => {
+    const s = await claimedFe(t, 5000);
+    assert.equal(s.fe()?.hostPid, null);
+    for (const pid of [null, null, 5001, 5001, 5002, null, null]) {
+      ok(await s.list([{ session_id: "c1", pid }]));
+      assert.equal(s.fe()?.ended, null, `listed with pid ${pid}`);
+      assert.equal(s.fe()?.instance, s.instance);
+      assert.equal(s.fe()?.hostPid, null);
+    }
+    // The conversation listed under a batch's pid still names its seat to a caller in it.
+    ok(await s.list([{ session_id: "c1", pid: 5003 }]));
+    const adapters = s.local.adapters;
+    assert.ok(adapters);
+    assert.deepEqual(adapters.byPid(5003)?.claimed, {
+      line: "default",
+      seat: "fe",
+      instance: s.instance,
+    });
+    ok(await s.list([{ session_id: "c1", pid: null }]));
+    assert.equal(adapters.byPid(5003), null, "no process now: nothing to find by pid");
+    assert.equal(adapters.bySessionId("antigravity", "c1")?.claimed?.seat, "fe");
+  });
+
+  // Fails if a conversation gone from the host's index no longer ends its instance: missing
+  // from two full lists in a row, as for any host.
+  it("gone from two lists in a row: exited", async (t) => {
+    const s = await claimedFe(t);
+    ok(await s.list([]));
+    assert.equal(s.fe()?.ended, null, "one list");
+    ok(await s.list([]));
+    assert.notEqual(s.fe()?.ended, null);
+  });
+
+  // Fails if an instance of a per_batch host records a process however it is made (a seat
+  // registered from inside a batch would then end when that batch's process exits, 4.7), or if
+  // an instance of a resident host stops recording one.
+  it("no host process is recorded for a per_batch host's instance", async (t) => {
+    const s = await claimedFe(t);
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    const made = s.store.identities.newInstance("default", "be", "session", caps, {
+      host: "antigravity",
+      sessionId: "c2",
+      hostPid: 5010,
+      hostStart: "Mon Dec 14 22:00:00 2026",
+    });
+    assert.equal(made.hostPid, null);
+    assert.equal(made.hostStart, null);
+    assert.equal(made.sessionId, "c2");
+    const resident = s.store.identities.newInstance("default", "qa", "session", caps, {
+      host: "claude-code",
+      sessionId: "s3",
+      hostPid: 5011,
+      hostStart: "Mon Dec 14 22:00:00 2026",
+    });
+    assert.equal(resident.hostPid, 5011);
+    assert.equal(resident.hostStart, "Mon Dec 14 22:00:00 2026");
+    const handed = s.store.identities.handToAdapter(made.seq, {
+      host: "antigravity",
+      sessionId: "c2",
+      hostPid: 5012,
+      hostStart: "Mon Dec 14 22:01:00 2026",
+      defaults: { push: [], confirms: false },
+    });
+    assert.equal(handed?.hostPid, null);
+    assert.equal(handed?.hostStart, null);
+  });
+
+  // Fails if a per_batch seat can be rebound to a process its adapter does not list with a
+  // conversation id: the instance would have neither a pid nor an id, never be told apart or seen
+  // to end, and the process's hint-less callers would be taken for the operator (4.14: per_batch
+  // is rebound by session id). Listed with an id, the rebind is the conversation's, no pid kept.
+  it("rebind by pid: refused unless listed with its conversation id", async (t) => {
+    const s = await serve(t, ENABLED);
+    // The test process stands in for an agy process: its executable is node.
+    const decl = {
+      ...PER_BATCH,
+      host_process: { exe: ["node"], exclude_args: [], resident_args: [] },
+    };
+    const a = await s.adapter(decl);
+    await a.event("instances");
+    ok(
+      await a.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid: null,
+        host_env: {},
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const op = await s.open();
+    const refused = await op.request("seat.rebind", { seat: "fe", pid: process.pid });
+    assert.equal(code(refused), "bad_request");
+    assert.match(
+      String((refused["error"] as Record<string, unknown>)["message"]),
+      /rebind a antigravity seat by its session id/,
+    );
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.sessionId, "c1", "unchanged");
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [
+          { session_id: "c1", pid: null, name: "default:fe", status: null, state: null },
+          { session_id: "c2", pid: process.pid, name: null, status: null, state: null },
+        ],
+      }),
+    );
+    ok(await op.request("seat.rebind", { seat: "fe", pid: process.pid }));
+    const fe = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(fe?.sessionId, "c2");
+    assert.equal(fe?.hostPid, null);
+  });
+
+  // Fails if the store makes a per_batch host's instance known by nothing: no pid is ever kept for
+  // one, so without a session id it could not be told apart (a backstop under every path).
+  it("the store refuses a per_batch instance with no session id", async (t) => {
+    const s = await claimedFe(t);
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    assert.throws(
+      () =>
+        s.store.identities.newInstance("default", "be", "session", caps, {
+          host: "antigravity",
+          sessionId: null,
+          hostPid: 5010,
+          hostStart: "Mon Dec 14 22:00:00 2026",
+        }),
+      /an instance of antigravity needs its session id/,
+    );
+    assert.equal(s.store.identities.seat("default", "be")?.instance ?? null, null);
+  });
+
+  // Fails if an instance recorded with a pid while its host was declared resident is ended once
+  // the host declares per_batch and lists the conversation with no pid, or another batch's pid.
+  it("declared per_batch after a resident claim: the old instance is matched by id", async (t) => {
+    const s = await serve(t, ENABLED);
+    const first = await s.adapter(testDeclaration("antigravity"));
+    await first.event("instances");
+    ok(
+      await first.conn.request("adapter.claim", {
+        line: "default",
+        seat: "fe",
+        session_id: "c1",
+        pid: 4242,
+        host_env: {},
+        capabilities: { push: [], confirms: false },
+      }),
+    );
+    const instance = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(instance?.hostPid, 4242);
+    first.conn.close();
+    await until(() => s.local.adapters?.online("antigravity") === false);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    for (const pid of [null, null, 5001, 5001]) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{}],
+          sessions: [{ session_id: "c1", pid, name: "default:fe", status: null, state: null }],
+        }),
+      );
+      assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, `pid ${pid}`);
+    }
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.instance, instance?.instance);
+  });
+
+  // Fails if local.status leaves out what a host declared about its accounts and instances
+  // (account ls, doctor and the ui read them there, 4.14), or reports another value.
+  it("local.status shows the declared accounts and instances", async (t) => {
+    const s = await serve(t, ENABLED);
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const op = await s.open();
+    const status = ok(await op.request("local.status"));
+    const entry = (status["adapters"] as Record<string, unknown>[]).find(
+      (x) => x["host"] === "antigravity",
+    );
+    assert.equal(entry?.["accounts"], "single");
+    assert.equal(entry?.["instances"], "per_batch");
+    // Not declared by this test's declaration: the value in effect (4.14).
+    assert.equal(entry?.["session_start_hint"], true);
+  });
+
+  // Fails if turning a host with one login off (enabled no longer true in the adopted
+  // config.json) leaves its instances claimed, so the seat stays taken (4.13); if the seat loses
+  // its name or queue then; if a resident host's instance ends with it; or if an invalid
+  // config.json, which is not adopted, ends anything.
+  // Fails if, with claim: launched (4.15), a conversation a person titled <line>:<seat> is claimed
+  // or seen (in the list a hook is matched against), or batolin's own instance is not: it must
+  // still be listed, and stay alive while it is.
+  it("claim: launched: batolin's own instance only, nothing claimed by its title", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      adapters: { antigravity: { enabled: true, claim: "launched" } },
+      seats: [
+        {
+          line: "default",
+          name: "fe",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv/fe" },
+        },
+      ],
+    });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const claim = (seat: string, session: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid: null,
+        host_env: {},
+        capabilities: { push: [], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "c9")), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "qa")?.instance ?? null, null);
+    for (let i = 0; i < 3; i++) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{}],
+          sessions: [
+            { session_id: "c7", pid: null, name: null, status: "idle", state: null },
+            { session_id: "c9", pid: null, name: "default:qa", status: "idle", state: null },
+          ],
+        }),
+      );
+    }
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c9") ?? null, null, "not seen");
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c7")?.claimed?.seat, "fe");
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, "still alive");
+  });
+
+  it("turned off: its instances end; the seat stays; others and invalid files do nothing", async (t) => {
+    const enabled = (on: boolean) => ({
+      version: 1,
+      adapters: { antigravity: on ? { enabled: true } : {} },
+      launcher: { recheck_seconds: 1 },
+    });
+    const s = await serve(t, enabled(true));
+    const ag = await s.adapter(PER_BATCH);
+    await ag.event("instances");
+    const cc = await s.adapter();
+    await cc.event("instances");
+    const claim = (a: typeof ag, seat: string, session: string, pid: number | null, env = {}) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: env,
+        capabilities: { push: [], confirms: false },
+      });
+    ok(await claim(ag, "fe", "c1", null));
+    ok(await claim(cc, "dev", "s1", 4242, { [ACCOUNT]: "" }));
+    const fe = () => s.store.identities.seat("default", "fe");
+    const write = (doc: unknown) =>
+      writeFileSync(
+        join(s.sb.home, "config.json"),
+        typeof doc === "string" ? doc : JSON.stringify(doc),
+        {
+          mode: 0o600,
+        },
+      );
+    write("{ not json");
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    assert.equal(fe()?.instance?.ended, null, "an invalid config.json ends nothing");
+    // A message waiting for fe: it stays queued through the instance's end (4.13).
+    const sender = await s.open();
+    ok(await sender.request("seat.register", { name: "orch" }));
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.fe", body: "waiting" }));
+    const queued = s.store.messaging.counts("default", "fe").undelivered;
+    assert.ok(queued >= 1);
+    write(enabled(false));
+    await until(() => fe()?.instance?.ended !== null, 10_000);
+    assert.equal(s.store.messaging.counts("default", "fe").undelivered, queued, "the queue stays");
+    assert.notEqual(fe(), null, "the seat keeps its name");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.ended, null, "claude-code");
+    // Off: no conversation of it becomes a seat (4.13), by a claim, by registering itself, or
+    // by an operator's rebind; and one of them is a session still, never an operator (4.2).
+    assert.equal(code(await claim(ag, "fe", "c2", null)), "not_allowed");
+    ok(
+      await ag.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [{ session_id: "c2", pid: null, name: "default:fe", status: null, state: null }],
+      }),
+    );
+    const inConversation = await s.sb.raw();
+    t.after(() => inConversation.close());
+    const hello = await inConversation.hello({
+      session_hint: { host: "antigravity", session_id: "c3" },
+    });
+    assert.equal((hello["caller"] as Record<string, unknown>)["kind"], "unclaimed");
+    assert.equal(
+      code(await inConversation.request("seat.register", { name: "qa" })),
+      "not_allowed",
+    );
+    assert.equal(s.store.identities.seat("default", "qa"), null);
+    const op = await s.open();
+    assert.equal(
+      code(await op.request("seat.rebind", { seat: "fe", session_id: "c2" })),
+      "not_allowed",
+    );
+    // On again: claimed as before.
+    write(enabled(true));
+    await until(async () => (await claim(ag, "fe", "c2", null))["ok"] === true, 10_000);
+    assert.equal(fe()?.instance?.sessionId, "c2");
+  });
+
+  // Fails if instances end when no configuration was ever adopted (config.json invalid since the
+  // local process started): nothing is turned off then, only nothing is known.
+  it("no configuration adopted: nothing is turned off", async (t) => {
+    const s = await serve(t, { version: 2 });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const caps = { push: [], take: [], confirms: false } as Capabilities;
+    const fe = s.store.identities.newInstance("default", "fe", "session", caps, {
+      host: "antigravity",
+      sessionId: "c1",
+      hostPid: null,
+      hostStart: null,
+    });
+    s.local.adapters?.endTurnedOff();
+    assert.equal(s.store.identities.instance(fe.seq)?.ended, null);
+  });
+
+  // Fails if an instance batolin starts for a host whose hook cannot hint at a session's start
+  // is not sent a claimed notice (4.6, 4.14 session_start_hint false), or is sent one again when
+  // its adapter reports started once more; or if a host that can hint gets one.
+  it("started, session_start_hint false: one claimed notice", async (t) => {
+    for (const hint of [false, true]) {
+      const s = await serve(t, {
+        ...ENABLED,
+        seats: [
+          {
+            line: "default",
+            name: "fe",
+            kind: "antigravity",
+            run: "always",
+            start: { argv: ["agy"], cwd: "/srv" },
+          },
+        ],
+      });
+      const a = await s.adapter({ ...PER_BATCH, session_start_hint: hint });
+      await a.event("instances");
+      const launch = await a.event("launch");
+      const report = {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      };
+      ok(await a.conn.request("adapter.started", report));
+      ok(await a.conn.request("adapter.started", report));
+      assert.equal(
+        s.store.messaging.counts("default", "fe").undelivered,
+        hint ? 0 : 1,
+        `hint ${hint}`,
+      );
+    }
+  });
+
+  // Fails if a session of a host whose hook cannot hint at its start registers itself without
+  // being sent a claimed notice (4.6, 4.14), or a session of a host that can (Claude Code) is
+  // sent one now (nothing changes for it).
+  it("registered, session_start_hint false: a claimed notice; Claude Code: none", async (t) => {
+    const s = await serve(t, ENABLED);
+    const a = await s.adapter({ ...PER_BATCH, session_start_hint: false });
+    await a.event("instances");
+    for (const [host, seat, want] of [
+      ["antigravity", "fe", 1],
+      ["claude-code", "dev", 0],
+    ] as const) {
+      const conn = await s.sb.raw();
+      t.after(() => conn.close());
+      await conn.hello({ session_hint: { host, session_id: `sess-${seat}` } });
+      ok(await conn.request("seat.register", { name: seat }));
+      assert.equal(s.store.messaging.counts("default", seat).undelivered, want, host);
+    }
+  });
+
+  // Fails if what a per_batch instance was launched with is not kept for its later batches, or is
+  // kept with a secret in it: a value env_pass took from the environment, or the credential, in
+  // the store (4.14); or if a restarted adapter is given the configuration as changed since
+  // instead of what the instance was launched with.
+  it("a restarted adapter gets the launch: as launched, nothing secret stored", async (t) => {
+    const before = process.env["EXAMPLE_TOKEN"];
+    process.env["EXAMPLE_TOKEN"] = "secret-value-1";
+    t.after(() => {
+      if (before === undefined) delete process.env["EXAMPLE_TOKEN"];
+      else process.env["EXAMPLE_TOKEN"] = before;
+    });
+    const seatOf = (cwd: string) => ({
+      line: "default",
+      name: "fe",
+      kind: "antigravity",
+      run: "always",
+      start: { argv: ["agy", "--x"], cwd, env: { PLAIN: "p" }, env_pass: ["EXAMPLE_TOKEN"] },
+    });
+    const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
+    const s = await serve(t, config("/srv/launched"));
+    const first = await s.adapter(PER_BATCH);
+    await first.event("instances");
+    const launch = await first.event("launch");
+    const env = (launch["start"] as { env: Record<string, string> }).env;
+    assert.equal(env["EXAMPLE_TOKEN"], "secret-value-1", "the launch itself has it");
+    const credential = env["BATOLIN_CREDENTIAL"] as string;
+    ok(
+      await first.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    // Nothing secret in the store.
+    const stored = JSON.stringify(raw(s.store).prepare("SELECT * FROM launcher_launches").all());
+    assert.ok(stored.includes("EXAMPLE_TOKEN"), "env_pass by name");
+    assert.ok(!stored.includes("secret-value-1"), "never its value");
+    assert.ok(!stored.includes(credential), "never the credential");
+    // The configuration changes; the adapter restarts.
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config("/srv/changed")), {
+      mode: 0o600,
+    });
+    process.env["EXAMPLE_TOKEN"] = "secret-value-2";
+    first.conn.close();
+    await until(() => s.local.adapters?.online("antigravity") === false);
+    const again = await s.adapter(PER_BATCH);
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    const fe = instances.find((i) => i["seat"] === "fe");
+    const relaunch = fe?.["launch"] as {
+      start: { argv: string[]; cwd: string; env: Record<string, string> };
+    };
+    assert.deepEqual(relaunch.start.argv, ["agy", "--x"]);
+    assert.equal(relaunch.start.cwd, "/srv/launched", "as launched, not as changed");
+    assert.equal(relaunch.start.env["PLAIN"], "p");
+    assert.equal(relaunch.start.env["EXAMPLE_TOKEN"], "secret-value-2", "env_pass taken now");
+    assert.equal(relaunch.start.env["BATOLIN_CREDENTIAL"], undefined, "no credential again");
+    assert.equal(relaunch.start.env["BATOLIN_SEAT"], "fe");
+  });
+
+  // Fails if a resident host's instances carry a launch in the instances event (only per_batch
+  // instances run batches from it).
+  it("a resident host's instances carry no launch", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const again = await s.adapter();
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    assert.equal(instances.length, 1);
+    assert.equal(Object.hasOwn(instances[0] ?? {}, "launch"), false);
+  });
+
+  // Fails if a per_batch host's launch cannot report its conversation before a process is known
+  // (pid null), or a reported pid is recorded against the instance.
+  it("started with no pid, or with a batch's pid: the conversation, no process", async (t) => {
+    const s = await serve(t, {
+      ...ENABLED,
+      seats: [
+        {
+          line: "default",
+          name: "fe",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv" },
+        },
+      ],
+    });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const launch = await a.event("launch");
+    const started = ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: 6001,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const fe = s.store.identities.seat("default", "fe")?.instance;
+    assert.equal(fe?.instance, started["instance"]);
+    assert.equal(fe?.sessionId, "c7");
+    assert.equal(fe?.hostPid, null);
+    assert.equal(fe?.hostStart, null);
   });
 });

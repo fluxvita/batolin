@@ -23,19 +23,31 @@ import { fileURLToPath } from "node:url";
 import { LocalLog } from "../log.ts";
 import { onPath } from "../path-lookup.ts";
 
-/** The hosts whose adapter comes with batolin (4.11: Claude Code only in the first version). */
-export const BUILTIN_HOSTS = ["claude-code"] as const;
+/**
+ * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
+ * (`adapters.antigravity.enabled`, 4.15: a host with one login).
+ */
+export const BUILTIN_HOSTS = ["claude-code", "antigravity"] as const;
 
-/** The command each builtin host needs on PATH. */
-const HOST_COMMANDS: Record<string, string> = { "claude-code": "claude" };
+/**
+ * The command each builtin host needs on PATH; none for Antigravity, whose adapter reads the
+ * programs' data directories and lists nothing while there are none.
+ */
+const HOST_COMMANDS: Record<string, string | null> = { "claude-code": "claude", antigravity: null };
 
-/** The Claude Code adapter's entry point next to this module (main.ts from source, else .js). */
-export const CLAUDE_CODE_MAIN = fileURLToPath(
-  new URL(
-    `../adapters/claude-code/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`,
-    import.meta.url,
-  ),
-);
+/** A builtin adapter's entry point next to this module (main.ts from source, else .js). */
+const entry = (host: string) =>
+  fileURLToPath(
+    new URL(
+      `../adapters/${host}/main${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`,
+      import.meta.url,
+    ),
+  );
+
+/** The Claude Code adapter's entry point. */
+export const CLAUDE_CODE_MAIN = entry("claude-code");
+/** The Antigravity adapter's entry point. */
+export const ANTIGRAVITY_MAIN = entry("antigravity");
 
 /** How long to wait before starting an adapter again, by consecutive failures. */
 export interface Backoff {
@@ -91,6 +103,13 @@ export interface BuiltinState {
 
 export interface BuiltinOptions {
   hosts: readonly string[];
+  /**
+   * Whether `host` is to have a builtin adapter at all (default: every host). A host this says
+   * no to has none: not started (one running is stopped), not in `states()`, and its adapter
+   * connections are not refused `taken`. Unlike `enabled` (`builtin` false), nothing is said of
+   * it: an external adapter is not expected instead. Antigravity's: `adapters.antigravity.enabled`.
+   */
+  active?: (host: string) => boolean;
   /** `adapters.<host>.builtin` of the adopted local configuration (default true). */
   enabled: (host: string) => boolean;
   /** Whether the host's command is on PATH. */
@@ -150,6 +169,16 @@ export class BuiltinAdapters {
   reconcile(): void {
     if (!this.began || this.stopped) return;
     for (const host of this.o.hosts) {
+      if (!this.active(host)) {
+        const idle = this.slots.get(host);
+        if (idle !== undefined && idle.timer !== null) {
+          this.o.timers.clear(idle.timer);
+          idle.timer = null;
+          idle.nextAt = null;
+        }
+        if (idle?.child && !idle.stopping) void this.stopChild(host);
+        continue;
+      }
       const s = this.slot(host);
       if (!this.o.enabled(host)) {
         if (!this.toldDisabled.has(host)) {
@@ -181,11 +210,13 @@ export class BuiltinAdapters {
    * while builtin is true, also while the builtin one is in backoff or unavailable (4.13).
    */
   manages(host: string): boolean {
-    return this.o.hosts.includes(host) && this.o.enabled(host);
+    return this.o.hosts.includes(host) && this.active(host) && this.o.enabled(host);
   }
 
   states(): BuiltinState[] {
-    return this.o.hosts.map((host) => {
+    // One still stopping after it was made inactive is listed until it is gone.
+    const listed = this.o.hosts.filter((h) => this.active(h) || this.slots.get(h)?.child);
+    return listed.map((host) => {
       const s = this.slots.get(host);
       let state: BuiltinState["state"];
       if (s?.child) state = s.stopping ? "stopping" : s.connected ? "running" : "starting";
@@ -204,6 +235,10 @@ export class BuiltinAdapters {
           s?.nextAt === null || s?.nextAt === undefined ? null : new Date(s.nextAt).toISOString(),
       };
     });
+  }
+
+  private active(host: string): boolean {
+    return this.o.active?.(host) ?? true;
   }
 
   /** Nothing is started from now on (the local process is stopping, 4.13). */
@@ -276,7 +311,7 @@ export class BuiltinAdapters {
     const s = this.slot(host);
     s.timer = null;
     s.nextAt = null;
-    if (this.stopped || !this.o.enabled(host)) return;
+    if (this.stopped || !this.active(host) || !this.o.enabled(host)) return;
     // false → true: an external adapter still connected stays; started once it is gone.
     if (this.o.externalConnected(host)) return;
     if (!this.o.available(host)) {
@@ -321,7 +356,9 @@ export class BuiltinAdapters {
   private exitedRun(host: string, exit: number | string, how: string, stopped: boolean): void {
     const s = this.slot(host);
     s.lastExit = exit;
-    if (this.stopped || !this.o.enabled(host)) {
+    // Not to run now (the local process stopping, builtin false, or no longer active): not
+    // started again.
+    if (this.stopped || !this.active(host) || !this.o.enabled(host)) {
       this.o.log(`adapter ${host}: exited (${how})`);
       return;
     }
@@ -343,7 +380,8 @@ export class BuiltinAdapters {
 /** Whether the command a builtin host needs is on `path`. */
 export function hostAvailable(host: string, path: string | undefined): boolean {
   const command = HOST_COMMANDS[host];
-  return command !== undefined && onPath(command, path);
+  if (command === undefined) return false;
+  return command === null || onPath(command, path);
 }
 
 /**
@@ -361,14 +399,15 @@ export function spawnBuiltin(
   host: string,
   o: { home: string; logPath: string; env: NodeJS.ProcessEnv },
 ): BuiltinChild {
-  if (host !== "claude-code") throw new Error(`no adapter comes with batolin for ${host}`);
+  if (!(BUILTIN_HOSTS as readonly string[]).includes(host)) {
+    throw new Error(`no adapter comes with batolin for ${host}`);
+  }
   const log = new LocalLog(o.logPath);
   // fd 3: a pipe, which is a pair of unix sockets: the adapter's connection to this process.
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [CLAUDE_CODE_MAIN, `--builtin=${process.pid}`],
-    { stdio: ["ignore", "pipe", "pipe", "pipe"], env: { ...o.env, BATOLIN_HOME: o.home } },
-  );
+  const child: ChildProcess = spawn(process.execPath, [entry(host), `--builtin=${process.pid}`], {
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+    env: { ...o.env, BATOLIN_HOME: o.home },
+  });
   const connection = (child.stdio[3] as Socket | null | undefined) ?? null;
   const write = (chunk: Buffer) => log.writeRaw(chunk.toString("utf8"));
   child.stdout?.on("data", write);

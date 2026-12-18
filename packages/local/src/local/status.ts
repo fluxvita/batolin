@@ -70,7 +70,8 @@ export interface SeatStatus {
   usage: UsageLeft[];
   waiting_for: string | null;
   /** Unclaimed sessions of the same name (4.2). */
-  same_name: { session_id: string; pid: number; name: string | null }[];
+  /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
+  same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
   launcher: LauncherView | null;
@@ -127,7 +128,7 @@ export interface StatusOptions {
   sameName?: (
     line: string,
     seat: string,
-  ) => { session_id: string; pid: number; name: string | null }[];
+  ) => { session_id: string; pid: number | null; name: string | null }[];
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
@@ -515,7 +516,11 @@ export class Status {
     const view = instance === null ? null : this.o.states.view(line, seat);
     let state: SeatState;
     let since: number;
-    if (launcher !== null && FAILED_CODES.has(launcher.code)) {
+    if (
+      launcher !== null &&
+      (FAILED_CODES.has(launcher.code) ||
+        (launcher.code === "start_failed" && launcher.retry === "none"))
+    ) {
       ({ state, since } = this.ownState(k, "failed", reading));
     } else if (instance === null || view === null) {
       ({ state, since } = this.ownState(k, "stopped", reading));

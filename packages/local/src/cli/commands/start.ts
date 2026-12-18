@@ -23,9 +23,11 @@ import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
 import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
 import { rulesFileOf } from "../../local/line-files.ts";
+import { validateConfig } from "../../protocol/config.ts";
 import { VERSION } from "../../version.ts";
 import {
   type Command,
@@ -42,6 +44,7 @@ import {
   refuseSessionDir,
   SetupRecorder,
 } from "../setup-run.ts";
+import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
 import { hookInstall } from "./hook-setup.ts";
 
@@ -70,6 +73,50 @@ export interface StartDeps {
 }
 
 const HOST = "claude-code";
+
+/**
+ * A host with one login in step 2 (4.13, 4.14 `accounts: single`): one item, named by its host,
+ * no path. Listed when its data directories are found (or it is enabled already), selected only
+ * when it is enabled already: taking it in writes into the host's own configuration, so a person
+ * chooses it; --yes never takes it in (account add --host does).
+ */
+export interface SingleHost {
+  host: string;
+  /** What the list shows. */
+  label: string;
+  /** adapters.<host>.enabled in config.json as it is now. */
+  enabled: boolean;
+  selected: boolean;
+  /** What taking it in did to config.json, and to its plugin; null when not selected. */
+  scan: string | null;
+  hook: string | null;
+}
+
+/** The hosts with one login start lists (4.13): Antigravity, when found or enabled. */
+export function singleHosts(home: string, homeDir: string): SingleHost[] {
+  let enabled = false;
+  try {
+    const text = readOwnFile(join(home, "config.json"));
+    enabled =
+      text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+  } catch {
+    // Not readable: not enabled, as far as start can tell.
+  }
+  const found =
+    homeDir !== "" &&
+    ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
+  if (!found && !enabled) return [];
+  return [
+    {
+      host: "antigravity",
+      label: "Antigravity (one login: the app and agy)",
+      enabled,
+      selected: enabled,
+      scan: null,
+      hook: null,
+    },
+  ];
+}
 
 /** A path as compared: its real path, or as resolved when it is not there. */
 function real(path: string): string {
@@ -481,13 +528,14 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The accounts.
       const { accounts, add } = candidates(status, given, homeDir);
+      const singles = given.length > 0 ? [] : singleHosts(home, homeDir);
       const term: Terminal = {
         input: ctx.stdin as Terminal["input"],
         output: ctx.stdout,
         signal: ctx.signal,
       };
       if (interactive && !yes) {
-        const picked = await pickAccounts(term, lines, accounts, add, homeDir);
+        const picked = await pickAccounts(term, lines, accounts, add, homeDir, singles);
         if (picked === "aborted") {
           lines.close();
           say("nothing done: you gave up");
@@ -562,6 +610,48 @@ export function startCommand(deps: StartDeps = {}): Command {
         );
       }
 
+      // A host with one login chosen (4.13): as account add --host, turned on (recorded first),
+      // then its plugin put there or updated.
+      for (const s of singles.filter((x) => x.selected)) {
+        // Not turned on when its plugin cannot be put there (as account add --host).
+        const blocked = s.enabled ? null : pluginBlocker(ctx);
+        if (blocked !== null) {
+          s.scan = "failed";
+          s.hook = blocked.result;
+          failed = true;
+          say(`${s.host}: not turned on: ${blocked.message}`);
+          continue;
+        }
+        if (!s.enabled) {
+          const config = join(home, "config.json");
+          await recorder.before(
+            [config],
+            [{ host: s.host, config_dir: geminiConfigDir(ctx), action: "add" }],
+          );
+          try {
+            const r = (await client.request(
+              "account.add",
+              { host: s.host },
+              { signal: ctx.signal },
+            )) as { changed: boolean };
+            s.scan = r.changed ? "added" : "unchanged";
+            recorder.changed(`${s.host} turned on`);
+          } catch (err) {
+            s.scan = "failed";
+            failed = true;
+            await recorder.failed([config], "config.json was not changed");
+            say(`${s.host}: not turned on: ${(err as Error).message}`);
+            continue;
+          }
+        } else s.scan = "unchanged";
+        const plugin = await pluginStep({ ...ctx, json: true }, recorder, "install", true);
+        s.hook = plugin.out.result;
+        if (plugin.exit !== EXIT.ok) failed = true;
+        say(
+          `${s.host}: ${s.scan === "added" ? "turned on" : "on"}; plugin ${s.hook}${plugin.exit === EXIT.ok ? "" : `: ${plugin.out.message}`}`,
+        );
+      }
+
       // 3. The current line: asked only while it was never set (4.13); --line sets it any time;
       // with --yes or not in a terminal, never set becomes default.
       const current = status.current_line ?? null;
@@ -623,7 +713,19 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
-        accounts,
+        accounts: [
+          ...accounts,
+          // A host with one login: named by host, no configuration directory (4.13).
+          ...singles.map((s) => ({
+            host: s.host,
+            config_dir: null,
+            found_by: s.enabled ? "scan" : "home",
+            selected: s.selected,
+            scan: s.scan,
+            hook: s.hook,
+            skill: s.selected ? "skipped" : null,
+          })),
+        ],
         line,
         doctor: check.result,
       };
@@ -682,6 +784,7 @@ async function pickAccounts(
   accounts: Account[],
   add: (dir: string, found_by: FoundBy, selected: boolean) => void,
   homeDir: string,
+  singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
   let cursor = 0;
   for (;;) {
@@ -690,12 +793,32 @@ async function pickAccounts(
       selected: a.selected,
       locked: a.found_by === "default",
     }));
-    const r = await checklist(term, [{ title: HOST_TITLE, items }], "Add a path…", cursor);
+    // A host with one login: its own group of one item, named by host (4.13).
+    const singleItems = singles.map((s) => ({
+      label: s.label,
+      selected: s.selected,
+      locked: false,
+    }));
+    const r = await checklist(
+      term,
+      [
+        { title: HOST_TITLE, items },
+        ...singles.map((s, i) => ({
+          title: s.label,
+          items: [singleItems[i] as (typeof singleItems)[number]],
+        })),
+      ],
+      "Add a path…",
+      cursor,
+    );
     items.forEach((it, i) => {
       (accounts[i] as Account).selected = it.selected;
     });
+    singleItems.forEach((it, i) => {
+      (singles[i] as SingleHost).selected = it.selected;
+    });
     cursor = r.cursor;
-    if (r.ending === "no_raw") return askEach(term, lines, accounts);
+    if (r.ending === "no_raw") return askEach(term, lines, accounts, singles);
     if (r.ending === "interrupted") throw new AbortedError("batolin start", term.signal.reason);
     if (r.ending === "aborted" || r.ending === "eof") return "aborted";
     if (r.ending === "done") return "done";
@@ -729,7 +852,16 @@ async function askEach(
   term: Terminal,
   lines: Lines,
   accounts: Account[],
+  singles: SingleHost[] = [],
 ): Promise<"done" | "aborted"> {
+  for (const s of singles) {
+    term.output.write(`Take in ${s.label}? ${s.selected ? "[Y/n]" : "[y/N]"} `);
+    const answer = await lines.next();
+    if (answer === null) return "aborted";
+    const v = answer.toLowerCase();
+    if (v === "y" || v === "yes") s.selected = true;
+    else if (v === "n" || v === "no") s.selected = false;
+  }
   for (const a of accounts) {
     if (a.found_by === "default") continue;
     term.output.write(

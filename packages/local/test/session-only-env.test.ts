@@ -9,11 +9,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { SESSION_ONLY_ENV as CLAUDE_CODE_SESSION_ONLY_ENV } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
-import { clearSessionOnly } from "../src/env.ts";
+import { clearSessionOnly, SESSION_VARIABLES, withoutSessionVariables } from "../src/env.ts";
 import type { AdapterPort, InstanceRef, LaunchEvent } from "../src/launcher/driver.ts";
-import { localParts } from "../src/local/process.ts";
+import { localParts, ownSessionOnly } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
 import { parseAdapter } from "../src/protocol/hello.ts";
 import {
@@ -134,6 +135,42 @@ describe("clearing the local process's own environment (4.11)", () => {
     const removed = clearSessionOnly({ sessionOnlyEnv: () => [DECLARED, "PATH", "ABSENT"] }, env);
     assert.deepEqual(removed, [DECLARED]);
     assert.deepEqual(env, { PATH: "/usr/bin", [KEPT]: "k", HOME: "/h" });
+  });
+});
+
+describe("the built-in hosts' session variables, before any adapter said hello (4.11)", () => {
+  const conversation = {
+    ANTIGRAVITY_CONVERSATION_ID: "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c",
+    ANTIGRAVITY_CSRF_TOKEN: "an-example-token",
+    ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1",
+    CLAUDE_CODE_SESSION_ID: "s1",
+    ANTIGRAVITY_USER_SETTING: "kept",
+    PATH: "/usr/bin",
+  };
+
+  // Fails if the local process the command line starts from inside an Antigravity conversation
+  // gets the conversation's variables (its local interface's credential among them) when no
+  // Antigravity adapter has said hello yet: its builtin adapters would inherit them. A variable
+  // of the same prefix the user set is kept (named one by one, never by prefix).
+  it("the command line starts the local process without them", () => {
+    const env = withoutSessionVariables({ ...conversation });
+    assert.deepEqual(env, { ANTIGRAVITY_USER_SETTING: "kept", PATH: "/usr/bin" });
+  });
+
+  // Fails if a local process started otherwise (by a service manager, say) keeps them in its own
+  // environment, which its builtin adapters are started with, while nothing is recorded yet.
+  it("the local process clears them from its own environment at start", () => {
+    const env: NodeJS.ProcessEnv = { ...conversation };
+    clearSessionOnly(ownSessionOnly({ sessionOnlyEnv: () => [] }), env);
+    assert.deepEqual(env, { ANTIGRAVITY_USER_SETTING: "kept", PATH: "/usr/bin" });
+    assert.ok(SESSION_VARIABLES.includes("ANTIGRAVITY_CSRF_TOKEN"));
+  });
+
+  // Fails if Claude Code's declaration (what its adapter says in hello) takes in another host's
+  // variables now that the built-in list holds both hosts'.
+  it("Claude Code's declaration is Claude Code's own", () => {
+    assert.ok(!CLAUDE_CODE_SESSION_ONLY_ENV.some((n) => n.startsWith("ANTIGRAVITY_")));
+    assert.ok(CLAUDE_CODE_SESSION_ONLY_ENV.includes("CLAUDE_CODE_SESSION_ID"));
   });
 });
 

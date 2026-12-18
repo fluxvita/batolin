@@ -43,13 +43,13 @@ export function refuseSessionDir(dir: string, what: string): void {
   if (tree !== null) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what}: ${dir} is in a version-controlled working tree (${tree}); a session does not write there: run it in a terminal not started from a session if you mean it`,
+      message: `${what}: ${dir} is in a version-controlled working tree (${tree}); a session does not write there: run it in your own terminal if you mean it`,
     });
   }
   if (!looksLikeAccount(dir)) {
     throw new RequestError({
       code: "not_allowed",
-      message: `${what}: ${dir} does not look like a Claude Code account directory (no projects/ or .claude.json); a session does not write there: run it in a terminal not started from a session if you mean it`,
+      message: `${what}: ${dir} does not look like a Claude Code account directory (no projects/ or .claude.json); a session does not write there: run it in your own terminal if you mean it`,
     });
   }
 }

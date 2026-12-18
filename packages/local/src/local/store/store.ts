@@ -578,6 +578,36 @@ export class Store {
       .run(JSON.stringify({ link, at: ms }));
   }
 
+  /**
+   * The account environments each host had in the local configuration last adopted (4.13
+   * "拿掉一个账号或关掉一种宿主"), canonical, by host; null when none was recorded yet. Kept across
+   * restarts: an account removed while the local process was not running is still found.
+   */
+  adoptedAccounts(): Record<string, string[]> | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'adopted_accounts'")
+      .get() as { value: string } | undefined;
+    if (r === undefined) return null;
+    const v = parseJson(r.value);
+    if (!v.ok || typeof v.value !== "object" || v.value === null || Array.isArray(v.value)) {
+      return null;
+    }
+    const out: Record<string, string[]> = Object.create(null);
+    for (const [host, envs] of Object.entries(v.value as Record<string, unknown>)) {
+      if (Array.isArray(envs) && envs.every((e) => typeof e === "string")) out[host] = envs;
+    }
+    return out;
+  }
+
+  setAdoptedAccounts(accounts: Record<string, string[]>): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('adopted_accounts', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(accounts));
+  }
+
   /** The pragmas in effect on this connection, as SQLite reports them (tests, doctor). */
   settings(): Record<string, unknown> {
     const get = (name: string) =>
