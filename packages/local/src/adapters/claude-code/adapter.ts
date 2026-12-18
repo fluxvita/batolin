@@ -23,9 +23,11 @@
 // and was listed successfully; until it is known (it is learned once the session shows up in a
 // list) the instance is neither reported exited nor stopped, and a log line says so.
 
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
+import { type TranscriptEnd, type TranscriptEntry, TranscriptFollower } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
@@ -51,11 +53,13 @@ import {
   type Host,
   type RawOutput,
   RequestError,
+  type TranscriptOpen,
   type WriteSettings,
 } from "./link.ts";
 import type { HostSession } from "./sessions.ts";
 import { parseSessionList, toAdapterSessions } from "./sessions.ts";
 import { statusLineCommand } from "./statusline.ts";
+import { claudeParser, findTranscript } from "./transcript.ts";
 import type {
   Capabilities,
   DeliverEvent,
@@ -93,6 +97,10 @@ export interface AdapterOptions {
    */
   laterVersions?: () => readonly string[];
   scanIntervalMs?: number;
+  /** Finds a session's record under a configuration directory (4.11 "会话记录"). */
+  findTranscript?: (configDir: string, sessionId: string) => Promise<string | null>;
+  /** How often a followed record is looked at for new lines. */
+  transcriptPollMs?: number;
   /** A full status report for every instance at least this often, changed or not. */
   fullReportMs?: number;
   /**
@@ -195,6 +203,8 @@ export class ClaudeCodeAdapter {
   /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
   private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
   private readonly deliveries = new Map<string, Promise<void>>();
+  /** The records being followed, by the local process's `tid` (4.14 `transcript.open`). */
+  private readonly transcripts = new Map<string, TranscriptFollower>();
   private lastSessions: HostSession[] = [];
   private stopped = false;
   /** Settles when stop() is called: a connect still pending is abandoned. */
@@ -209,6 +219,8 @@ export class ClaudeCodeAdapter {
       laterVersions: () => [],
       builtin: false,
       scanIntervalMs: 2_000,
+      findTranscript,
+      transcriptPollMs: 500,
       fullReportMs: 30_000,
       launchBudgetMs: 50_000,
       pollIntervalMs: 300,
@@ -352,6 +364,9 @@ export class ClaudeCodeAdapter {
       if (this.scanTimer !== null) this.o.timers.clearInterval(this.scanTimer);
       this.scanTimer = null;
       this.link = null;
+      // What was followed for this connection's streams ends with it.
+      for (const follower of this.transcripts.values()) follower.close();
+      this.transcripts.clear();
       // Also when attach failed: a half-open link would keep holding the adapter's slot, and
       // every reconnect would be answered `taken`.
       link.close();
@@ -394,12 +409,68 @@ export class ClaudeCodeAdapter {
       case "stop":
         // The event itself, so its host_env reaches stopInstance.
         return this.stopInstance(event).catch((e) => this.o.log(`stop: ${(e as Error).message}`));
+      case "transcript.open":
+        return this.openTranscript(event).catch((e) =>
+          this.o.log(`transcript.open: ${(e as Error).message}`),
+        );
+      case "transcript.close":
+        this.transcripts.get(event.tid)?.close();
+        this.transcripts.delete(event.tid);
+        return Promise.resolve();
       case "end":
         this.link?.close();
         return Promise.resolve();
       default:
         return Promise.resolve();
     }
+  }
+
+  /**
+   * 4.14 `transcript.open`: follows the instance's record, read-only, and hands the entries back
+   * through `adapter.transcript`. An instance this adapter does not hold, or one without a record,
+   * ends at once as `gone`.
+   */
+  private async openTranscript(e: TranscriptOpen): Promise<void> {
+    const { tid } = e;
+    const send = async (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => {
+      if (end !== null) this.transcripts.delete(tid);
+      await this.request("adapter.transcript", {
+        tid,
+        entries,
+        ...(synced ? { synced: true } : {}),
+        ...(end === null ? {} : { end: { reason: end } }),
+      });
+    };
+    const owned = [...this.owned.values()].find(
+      (o) => o.ref.instance === e.instance && o.ref.session_id === e.session_id,
+    );
+    const path = owned
+      ? await this.o.findTranscript(this.configDir(owned.hostEnv), e.session_id)
+      : null;
+    if (path === null) {
+      await send([], false, "gone").catch(() => {});
+      return;
+    }
+    const tail = Number.isInteger(e.tail) ? Math.min(200, Math.max(1, e.tail)) : 50;
+    const follower = new TranscriptFollower({
+      path,
+      tail,
+      parser: claudeParser,
+      send,
+      pollMs: this.o.transcriptPollMs,
+    });
+    this.transcripts.get(tid)?.close();
+    this.transcripts.set(tid, follower);
+    await follower.start();
+  }
+
+  /** An account's configuration directory: its own, else the default account's, else ~/.claude. */
+  private configDir(hostEnv: HostEnv | null): string {
+    const own = hostEnv?.["CLAUDE_CONFIG_DIR"];
+    if (own) return own;
+    const base = this.o.env["CLAUDE_CONFIG_DIR"];
+    if (base) return base;
+    return join(this.o.env["HOME"] || homedir(), ".claude");
   }
 
   /**
