@@ -43,6 +43,15 @@ import {
   userOfStableId,
 } from "./collaborators.ts";
 import { ControlError } from "./errors.ts";
+import {
+  accountLabel,
+  accountRef,
+  reportedAttachArgv,
+  reportedQuota,
+  reportedSignals,
+  type ShownSignals,
+  signalsForCollaborator,
+} from "./signals-check.ts";
 
 /**
  * The operations a confirmed proposal performs, inside ControlPlane.inTransaction: each only
@@ -146,6 +155,15 @@ export interface SeatStatus {
   waiting_for: string | null;
   capabilities: Record<string, unknown> | null;
   /**
+   * What a manager decides on (4.7 `signals`, 0033): given whole to the user's own devices, to a
+   * collaborator's with the question as `{kind, since}` only (shown).
+   */
+  signals?: ShownSignals;
+  /** The command to attach to it on its device (4.14 `attach`'s argv): the user's own only. */
+  attach_argv?: string[];
+  /** The account it runs in (4.13, opaque): the user's own devices only. */
+  account_ref?: string;
+  /**
    * True on the unknown the control plane writes when the holding device is found gone (5.5),
    * and only there: a device's status.report never carries it (reportedStatus drops it).
    */
@@ -165,6 +183,17 @@ export type FollowEnd = "released" | "not_joined" | "revoked";
  * (5.10, 6.2: another user's devices are not named).
  */
 export type ShownStatus = SeatStatus & { device_name?: string };
+
+/** What account.report keeps of one account (5.10): its device's, for the user's other devices. */
+export interface ReportedAccount {
+  account_ref: string;
+  host: string;
+  account_label: string;
+  quota: Record<string, unknown>;
+}
+
+/** The most accounts one device reports (a guardrail). */
+export const ACCOUNTS_PER_DEVICE = 32;
 
 /** A name of another device as status.list gives it: a seat's status, or a source's. */
 export type ListedStatus = ShownStatus | { line: string; seat: string; state: "unknown" };
@@ -401,6 +430,8 @@ export class ControlPlane implements ControlView {
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
+  /** By device: the accounts it reported (account.report), in memory only. */
+  private readonly accounts = new Map<string, Map<string, ReportedAccount>>();
   /** The follows, by line and seat (statusKey). */
   private readonly follows = new Map<string, Set<Follow>>();
 
@@ -1307,7 +1338,11 @@ export class ControlPlane implements ControlView {
     });
   }
 
-  /** `s` as `c` is given it: the holding device's name when it is `c`'s user's (ShownStatus). */
+  /**
+   * `s` as `c` is given it (5.10): to `c`'s user's own devices with the holding device's name,
+   * whole; to anyone else (a collaborator, or a seat with no holder now) without the device's
+   * name, the attach command and the account, and with the question as `{kind, since}` only.
+   */
   private shown(c: Caller, s: SeatStatus): ShownStatus {
     const holder = this.db
       .prepare(
@@ -1315,7 +1350,53 @@ export class ControlPlane implements ControlView {
          WHERE n.line = ? AND n.name = ? AND n.kind = 'seat'`,
       )
       .get(s.line, s.seat) as { user: string; name: string } | undefined;
-    return holder !== undefined && holder.user === c.user ? { ...s, device_name: holder.name } : s;
+    if (holder !== undefined && holder.user === c.user) return { ...s, device_name: holder.name };
+    const { signals, attach_argv: _a, account_ref: _r, ...rest } = s;
+    return signals === undefined ? rest : { ...rest, signals: signalsForCollaborator(signals) };
+  }
+
+  // ---- the accounts' quotas (5.10 account.report, account.list; 0033) ----
+
+  /**
+   * `account.report`: one account of the caller's device and its quota, kept in memory (as
+   * statuses: a restart forgets them until reported again). At most ACCOUNTS_PER_DEVICE accounts
+   * per device (limit_reached past it).
+   */
+  accountReport(c: Caller, p: Record<string, unknown>): null {
+    const host = p["host"];
+    if (typeof host !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(host)) {
+      throw new ControlError("bad_request", "host must be a host kind");
+    }
+    const account: ReportedAccount = {
+      account_ref: accountRef(p["account_ref"]),
+      host,
+      account_label: accountLabel(p["account_label"]),
+      quota: reportedQuota(p["quota"]),
+    };
+    const mine = this.accounts.get(c.device) ?? new Map<string, ReportedAccount>();
+    if (!mine.has(account.account_ref) && mine.size >= ACCOUNTS_PER_DEVICE) {
+      throw new ControlError(
+        "limit_reached",
+        `a device reports at most ${ACCOUNTS_PER_DEVICE} accounts`,
+      );
+    }
+    mine.set(account.account_ref, account);
+    this.accounts.set(c.device, mine);
+    return null;
+  }
+
+  /**
+   * `account.list`: the accounts the caller's user's other devices reported, each with its
+   * device's name; never another user's (a collaborator's accounts are not here), nor a revoked
+   * device's.
+   */
+  accountList(c: Caller): (ReportedAccount & { device_name: string })[] {
+    const devices = this.db
+      .prepare("SELECT id, name FROM devices WHERE user = ? AND id != ? AND revoked_at IS NULL")
+      .all(c.user, c.device) as { id: string; name: string }[];
+    return devices.flatMap((d) =>
+      [...(this.accounts.get(d.id)?.values() ?? [])].map((a) => ({ ...a, device_name: d.name })),
+    );
   }
 
   /**
@@ -2314,6 +2395,17 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
       throw bad((err as Error).message);
     }
   }
+  // 0033: the signals, the attach command and the account, each optional; checked whole.
+  const extra: Pick<SeatStatus, "signals" | "attach_argv" | "account_ref"> = {};
+  if (p["signals"] !== undefined && p["signals"] !== null) {
+    extra.signals = reportedSignals(p["signals"]);
+  }
+  if (p["attach_argv"] !== undefined && p["attach_argv"] !== null) {
+    extra.attach_argv = reportedAttachArgv(p["attach_argv"]);
+  }
+  if (p["account_ref"] !== undefined && p["account_ref"] !== null) {
+    extra.account_ref = accountRef(p["account_ref"]);
+  }
   // Only these fields are kept: anything else the device sent is dropped.
   return {
     line,
@@ -2323,6 +2415,7 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     instance: (instance ?? null) as string | null,
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
+    ...extra,
   };
 }
 

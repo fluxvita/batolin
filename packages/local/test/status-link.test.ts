@@ -8,6 +8,7 @@ import {
   type OwnedLines,
   RemoteSeats,
   remoteObject,
+  remoteSignals,
   type StatusReport,
   StatusReporter,
   seatsHeldHere,
@@ -418,8 +419,15 @@ describe("seats on other devices", () => {
     assert.ok(typeof o !== "string");
     assert.deepEqual(
       Object.keys(o).sort(),
-      [...Object.keys(seat("ops", "w-1")), "device_name", "remote_reason"].sort(),
-      "a seat's shape, and the two",
+      [
+        ...Object.keys(seat("ops", "w-1")),
+        "device_name",
+        "remote_reason",
+        "signals",
+        "attach_argv",
+        "account_ref",
+      ].sort(),
+      "a seat's shape, and what only a remote one has",
     );
     assert.deepEqual(o, {
       line: "ops",
@@ -440,6 +448,15 @@ describe("seats on other devices", () => {
       launcher: null,
       open: null,
       device_name: "laptop",
+      // Nothing reported of them (0033): unknown, null.
+      signals: {
+        question: null,
+        context: { state: "unknown", reason: "not_reported" },
+        background: { state: "unknown", reason: "not_reported" },
+        quota_level: "unknown",
+      },
+      attach_argv: null,
+      account_ref: null,
       remote_reason: null,
     });
     const unknown = remoteObject("ops", "w-2", {
@@ -690,5 +707,100 @@ describe("StatusReporter: a seat first held here after a pull", () => {
       m.sent.map((s) => s.state),
       ["blocked"],
     );
+  });
+});
+
+describe("signals, attach and accounts reported (5.10, 0033)", () => {
+  const SIGNALS = {
+    question: {
+      kind: "question" as const,
+      tool: "AskUserQuestion",
+      text: "Which?",
+      options: ["a"],
+      since: "2026-12-18T10:00:00.000Z",
+    },
+    context: { state: "unknown" as const, reason: "not_read" },
+    background: { state: "unknown" as const, reason: "not_read" },
+    quota_level: "ok" as const,
+  };
+
+  // Fails if status.report leaves out the signals, the attach command's argv (never its env:
+  // the account's path does not leave the device) or the account; or carries them when unknown.
+  it("report: signals, attach_argv and account_ref when known", () => {
+    const { r } = reporter();
+    const s = seat("ops", "w-1", {
+      signals: SIGNALS,
+      account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+    }) as SeatStatus & { attach?: unknown };
+    s.attach = {
+      argv: ["claude", "attach", "x1"],
+      env: { CLAUDE_CONFIG_DIR: "/home/alice/.claude" },
+    };
+    const out = r.report(s);
+    assert.deepEqual(out.signals, SIGNALS);
+    assert.deepEqual(out.attach_argv, ["claude", "attach", "x1"]);
+    assert.equal(out.account_ref, "QWxpY2VBY2NvdW50UmVmMDE");
+    assert.equal(JSON.stringify(out).includes("/home/alice"), false, "no env");
+    const bare = r.report(seat("ops", "w-1"));
+    for (const k of ["signals", "attach_argv", "account_ref"]) assert.equal(k in bare, false, k);
+  });
+
+  // Fails if a question's change is not reported at once, or a change of other signals right
+  // after is (it waits, at most once per SIGNALS_REPORT_MS); or one of a seat not held here is.
+  it("signalsChanged: a question at once; the rest waits", async () => {
+    let n = 0;
+    const { r, sent } = reporter();
+    r.useStatus(async (line, s) => seat(line, s, { waiting_for: `w${++n}` }));
+    await r.ready();
+    const before = sent.length;
+    r.signalsChanged("ops", "w-1", true);
+    await r.settled();
+    await new Promise((res) => setImmediate(res));
+    await r.settled();
+    assert.equal(sent.length, before + 1, "a question: at once");
+    r.signalsChanged("ops", "w-1", false);
+    await new Promise((res) => setImmediate(res));
+    await r.settled();
+    assert.equal(sent.length, before + 1, "the rest waits");
+    r.signalsChanged("ops", "w-2", true);
+    await new Promise((res) => setImmediate(res));
+    assert.equal(sent.length, before + 1, "not held here");
+    r.disconnected();
+  });
+
+  // Fails if another device's signals are not checked again here: a collaborator's question
+  // ({kind, since}) must stay a question with no text, control characters go, what is not a
+  // signal becomes unknown, never refusing the seat.
+  it("remoteSignals: checked again, unknown where not", () => {
+    const cut = remoteSignals({
+      question: { kind: "permission", since: "2026-12-18T10:00:00.000Z" },
+      context: {
+        state: "known",
+        used_percent: 30,
+        window_tokens: 100,
+        source: "status_line",
+        observed_at: "2026-12-18T10:00:00.000Z",
+      },
+      quota_level: "at",
+    });
+    assert.deepEqual(cut.question, {
+      kind: "permission",
+      tool: null,
+      text: null,
+      options: null,
+      since: "2026-12-18T10:00:00.000Z",
+    });
+    assert.equal(cut.context.state, "known");
+    assert.equal(cut.background.state, "unknown");
+    assert.equal(cut.quota_level, "at");
+    const odd = remoteSignals({
+      question: { kind: "question", text: "a\u001b[2Jb", since: "2026-12-18T10:00:00.000Z" },
+      context: { state: "known", used_percent: "lots" },
+      quota_level: "full",
+    });
+    assert.equal(odd.question?.text?.includes("\u001b"), false);
+    assert.equal(odd.context.state, "unknown");
+    assert.equal(odd.quota_level, "unknown");
+    assert.equal(remoteSignals("nonsense").question, null);
   });
 });

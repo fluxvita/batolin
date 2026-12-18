@@ -778,8 +778,24 @@ export class Status {
       if (instance === null || instance.host === null || instance.hostEnv === null) return null;
       return this.o.accountOf?.(instance.host, instance.hostEnv) ?? null;
     };
-    const signalsOf = (o: SeatStatus, accountRef: string | null): SeatSignals =>
-      this.o.signalsOf?.(instanceOf(o)?.seq ?? null, accountRef) ?? UNREAD_SIGNALS;
+    // A seat on another device brings its own (its device's report, 0033); one here is read here.
+    const signalsOf = (o: SeatStatus, accountRef: string | null): SeatSignals => {
+      const instance = instanceOf(o);
+      if (instance === null && o.signals !== undefined) return o.signals;
+      return this.o.signalsOf?.(instance?.seq ?? null, accountRef) ?? UNREAD_SIGNALS;
+    };
+    // The account and signals: of the live instance here, or, for a seat on another device, as
+    // its device reported them (its account's identifier; its display name is not known here).
+    const accountPart = (o: SeatStatus) => {
+      const a = accountOf(o);
+      const remoteRef = instanceOf(o) === null ? (o.account_ref ?? null) : null;
+      const ref = a?.account_ref ?? remoteRef;
+      return {
+        account_ref: ref,
+        account_label: a?.label ?? null,
+        signals: signalsOf(o, ref),
+      };
+    };
     // Not an operator: never session_name and account, also from an object that came with them
     // (a remote seat's, from a peer of another version or one that should not have sent them).
     // The account's identifier and display name, as to an operator: a caller here is this user's
@@ -794,24 +810,13 @@ export class Status {
           account_label: _l,
           ...rest
         } = o as SeatStatus;
-        const a = accountOf(o);
-        return {
-          ...rest,
-          account_ref: a?.account_ref ?? null,
-          account_label: a?.label ?? null,
-          signals: signalsOf(o, a?.account_ref ?? null),
-        };
+        return { ...rest, ...accountPart(o) };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
       const instance = instanceOf(o);
-      const a = accountOf(o);
-      const ref = {
-        account_ref: a?.account_ref ?? null,
-        account_label: a?.label ?? null,
-        signals: signalsOf(o, a?.account_ref ?? null),
-      };
+      const ref = accountPart(o);
       if (instance === null) return { ...o, session_name: null, account: null, ...ref };
       return {
         ...o,
@@ -830,6 +835,15 @@ export class Status {
     if (!this.seatNames(line).includes(seat)) return null;
     const object = await this.current(this.knownOf("seat", line, seat));
     return object !== null && "instance" in object ? object : null;
+  }
+
+  /**
+   * A seat's current state object as this device reports it (5.10 status.report): as an
+   * operator is given it here, with its signals and account (0033); null when it has none.
+   */
+  async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
+    const o = await this.currentSeat(line, seat);
+    return o === null ? null : (this.shownTo({ kind: "operator", line })(o) as SeatStatus);
   }
 
   /** The current object, computed in turn with the seat's other computations. */

@@ -78,6 +78,8 @@ export type ControlChannel = Pick<
   | "statusReport"
   | "statusGet"
   | "statusList"
+  | "accountReport"
+  | "accountList"
   | "statusFollow"
 >;
 
@@ -1079,6 +1081,11 @@ export class DeviceServer {
         return ch().statusGet(caller, p);
       case "status.list":
         return ch().statusList(caller, p);
+      case "account.report":
+        ch().accountReport(caller, f);
+        return {};
+      case "account.list":
+        return ch().accountList(caller);
       case "status.follow":
         return this.follow(c, id, ch(), caller, p);
       case "stream.close": {

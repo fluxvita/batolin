@@ -253,6 +253,9 @@ export function parseAdapterQuota(value: unknown, observedAt: string): AccountQu
 }
 
 interface InstanceSignals {
+  /** Whose: the seat the instance is of, for those told of changes. */
+  line: string | null;
+  seat: string | null;
   question: (QuestionSignal & { toolUseId: string | null }) | null;
   context: ContextSignal;
   background: BackgroundSignal;
@@ -287,9 +290,23 @@ export class Signals {
    * A report of an instance's own connection (4.14 `observed`): its raw observations, whether it
    * ended a turn, and the account it runs in (for rate_limits; null: in none taken in).
    */
-  report(instance: number, raw: RawSignals, turnEnd: boolean, accountRef: string | null): void {
+  report(
+    instance: number,
+    raw: RawSignals,
+    turnEnd: boolean,
+    accountRef: string | null,
+    seat?: { line: string; seat: string },
+  ): void {
     const at = new Date(this.now()).toISOString();
     const s = this.of(instance);
+    if (seat !== undefined) {
+      s.line = seat.line;
+      s.seat = seat.seat;
+    }
+    const before = JSON.stringify([s.question, s.context, s.background]);
+    const questionBefore = s.question;
+    const quotaBefore =
+      accountRef === null ? null : JSON.stringify(this.quotas.get(accountRef) ?? null);
     if ("question" in raw) {
       const q = parseQuestion(raw.question);
       if (q === "invalid") {
@@ -327,11 +344,58 @@ export class Signals {
     // The backstop (4.7): a turn's end clears what is still waiting.
     if (turnEnd) s.question = null;
     this.markerFromQuestions();
+    const quotaChanged =
+      accountRef !== null && JSON.stringify(this.quotas.get(accountRef) ?? null) !== quotaBefore;
+    if (JSON.stringify([s.question, s.context, s.background]) !== before) {
+      // A question appearing or going is told at once (5.10 status.report); the rest may wait.
+      this.tell(s, s.question !== questionBefore);
+    }
+    if (quotaChanged) this.tellAll();
+  }
+
+  private readonly listeners = new Set<(line: string, seat: string, urgent: boolean) => void>();
+  private readonly quotaListeners = new Set<() => void>();
+
+  /** Called when an account's quota changes (account.report). Returns what removes it. */
+  onQuota(listener: () => void): () => void {
+    this.quotaListeners.add(listener);
+    return () => this.quotaListeners.delete(listener);
+  }
+
+  /** Called when a seat's signals change (urgent: its question). Returns what removes it. */
+  onChange(listener: (line: string, seat: string, urgent: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private tell(s: InstanceSignals, urgent: boolean): void {
+    if (s.line === null || s.seat === null) return;
+    for (const l of [...this.listeners]) {
+      try {
+        l(s.line, s.seat, urgent);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
+
+  /** An account's quota changed: every seat known here may show a new quota_level. */
+  private tellAll(): void {
+    for (const s of this.instances.values()) this.tell(s, false);
+    for (const l of [...this.quotaListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
   }
 
   /** An adapter's quota of an account (4.14 `adapter.quota`). */
   adapterQuota(accountRef: string, quota: unknown): void {
+    const before = JSON.stringify(this.quotas.get(accountRef) ?? null);
     this.quotas.set(accountRef, parseAdapterQuota(quota, new Date(this.now()).toISOString()));
+    if (JSON.stringify(this.quotas.get(accountRef)) !== before) this.tellAll();
   }
 
   /** The instance ended: what it reported goes with it. */
@@ -370,7 +434,7 @@ export class Signals {
   private of(instance: number): InstanceSignals {
     let s = this.instances.get(instance);
     if (s === undefined) {
-      s = { question: null, context: NOT_READ, background: NOT_READ };
+      s = { line: null, seat: null, question: null, context: NOT_READ, background: NOT_READ };
       this.instances.set(instance, s);
     }
     return s;

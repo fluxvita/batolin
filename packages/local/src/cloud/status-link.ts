@@ -8,6 +8,7 @@
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { instanceHolder, isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
@@ -25,7 +26,18 @@ export interface StatusReport {
   instance: string | null;
   waiting_for: string | null;
   capabilities: SeatStatus["capabilities"];
+  /**
+   * 0033, each when known here: the signals (4.7; the cloud gives the question's text only to the
+   * user's own devices), the command to attach to it (argv only: no env, no account's path
+   * leaves the device), and its account's opaque identifier.
+   */
+  signals?: SeatSignals;
+  attach_argv?: string[];
+  account_ref?: string;
 }
+
+/** A change of signals alone is reported at most this often per seat (a question at once). */
+export const SIGNALS_REPORT_MS = 15_000;
 
 /** The cache of the cloud's lines, as far as which seats are this device's. */
 export interface OwnedLines {
@@ -105,6 +117,9 @@ export class StatusReporter {
   /** Per seat: how many changes were told (step 6 does not report a state older than one). */
   private readonly changes = new Map<string, number>();
   private current: ((line: string, seat: string) => Promise<SeatStatus | null>) | null;
+  /** Per seat: when signals were last reported, and a later report of them waiting. */
+  private readonly signalsAt = new Map<string, number>();
+  private readonly signalTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(o: StatusReporterOptions) {
     this.o = o;
@@ -118,7 +133,13 @@ export class StatusReporter {
 
   /** What status.report carries of `s`. */
   report(s: SeatStatus): StatusReport {
+    const attach = (s as { attach?: { argv?: unknown } | null }).attach?.argv;
     return {
+      ...(s.signals === undefined ? {} : { signals: s.signals }),
+      ...(Array.isArray(attach) && attach.length > 0 && attach.every((a) => typeof a === "string")
+        ? { attach_argv: attach as string[] }
+        : {}),
+      ...(typeof s.account_ref === "string" ? { account_ref: s.account_ref } : {}),
       line: s.line,
       seat: s.seat,
       state: s.state,
@@ -142,6 +163,40 @@ export class StatusReporter {
     if (!this.isReady) return;
     if (!heldHere(this.o.lines, this.o.deviceId(), object.line, object.seat)) return;
     this.enqueue(object);
+  }
+
+  /**
+   * A seat's signals changed (4.7): reported if it is this device's, a question's change at once,
+   * any other at most every SIGNALS_REPORT_MS (the context moves with every status line run).
+   */
+  signalsChanged(line: string, seat: string, urgent: boolean): void {
+    if (!this.isReady || !heldHere(this.o.lines, this.o.deviceId(), line, seat)) return;
+    const key = keyOf(line, seat);
+    if (this.signalTimers.has(key)) {
+      if (!urgent) return;
+      clearTimeout(this.signalTimers.get(key));
+      this.signalTimers.delete(key);
+    }
+    const go = () => {
+      this.signalTimers.delete(key);
+      if (!this.isReady || this.current === null) return;
+      this.current(line, seat).then(
+        (s) => {
+          if (s !== null) this.enqueue(s);
+        },
+        (err: Error) => this.o.log(`cloud: status.report ${seat} on ${line}: ${err.message}`),
+      );
+    };
+    const last = this.signalsAt.get(key) ?? 0;
+    const wait = urgent ? 0 : Math.max(0, last + SIGNALS_REPORT_MS - Date.now());
+    this.signalsAt.set(key, Date.now() + wait);
+    if (wait === 0) {
+      go();
+      return;
+    }
+    const timer = setTimeout(go, wait);
+    timer.unref?.();
+    this.signalTimers.set(key, timer);
   }
 
   /** Step 6: the connection is ready; every seat held here is reported once. */
@@ -182,6 +237,8 @@ export class StatusReporter {
   /** The connection is gone: nothing is reported until it is ready again. */
   disconnected(): void {
     this.isReady = false;
+    for (const t of this.signalTimers.values()) clearTimeout(t);
+    this.signalTimers.clear();
   }
 
   /** The connection's state changed (a CloudLink handler): anything but connected stops reports. */
@@ -278,8 +335,14 @@ export type RemoteReason = "offline" | "not_reported" | "holder_offline" | "sour
  * filled in, and device_name (the holding device's, for the user's own devices only) and
  * remote_reason; the rest null, arrays empty. `since` is null while the cloud has had no report.
  */
-export type RemoteSeatStatus = Omit<SeatStatus, "since" | "undelivered" | "unconfirmed"> & {
+export type RemoteSeatStatus = Omit<
+  SeatStatus,
+  "since" | "undelivered" | "unconfirmed" | "account_ref"
+> & {
   since: string | null;
+  /** 0033: the holding device's report, for this user as the cloud gives it. */
+  attach_argv: string[] | null;
+  account_ref: string | null;
   undelivered: null;
   unconfirmed: null;
   device_name: string | null;
@@ -366,6 +429,15 @@ export function remoteObject(
     launcher: null,
     open: null,
     device_name: typeof deviceName === "string" ? deviceName : null,
+    // 0033: what the holding device reported, for this user as the cloud gives it (the
+    // question's text, the attach command and the account to the user's own devices only).
+    // Checked again here; what does not pass is unknown, never the whole answer refused.
+    signals: remoteSignals(r["signals"]),
+    attach_argv: remoteArgv(r["attach_argv"]),
+    account_ref:
+      typeof r["account_ref"] === "string" && /^[A-Za-z0-9_-]{22,64}$/.test(r["account_ref"])
+        ? r["account_ref"]
+        : null,
     // The cloud's unknown (4.14 status.get): its holder gone (lost, the cloud's own mark), or
     // never reported (no since). One its device reported is that device's state: known.
     remote_reason:
@@ -377,6 +449,105 @@ export function remoteObject(
             ? "not_reported"
             : null,
   };
+}
+
+const UNKNOWN = { state: "unknown", reason: "not_reported" } as const;
+
+/** Text from another device: control and unseen characters out, at most 200 characters. */
+function remoteText(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  return t === "" ? null : [...t].slice(0, 200).join("");
+}
+
+/** Another device's signals (4.7) as the cloud gave them, checked again; unknown where not. */
+export function remoteSignals(v: unknown): SeatSignals {
+  const o = (typeof v === "object" && v !== null && !Array.isArray(v) ? v : {}) as Record<
+    string,
+    unknown
+  >;
+  const q = o["question"] as Record<string, unknown> | null | undefined;
+  const kind = q?.["kind"];
+  const since = q?.["since"];
+  const question: SeatSignals["question"] =
+    q !== null &&
+    typeof q === "object" &&
+    (kind === "permission" || kind === "question") &&
+    typeof since === "string" &&
+    since.length <= TIME_CHARS &&
+    isRfc3339(since)
+      ? {
+          kind,
+          tool: remoteText(q["tool"]),
+          text: remoteText(q["text"]),
+          options: Array.isArray(q["options"])
+            ? q["options"]
+                .slice(0, 32)
+                .map(remoteText)
+                .filter((x): x is string => x !== null)
+            : null,
+          since,
+        }
+      : null;
+  /** `x` when it is a known signal with these numeric fields and a time; null otherwise. */
+  const known = (x: unknown, fields: string[]): Record<string, unknown> | null => {
+    const r = x as Record<string, unknown> | null;
+    if (typeof r !== "object" || r === null || r["state"] !== "known") return null;
+    for (const f of fields) {
+      if (typeof r[f] !== "number" || !Number.isFinite(r[f] as number) || (r[f] as number) < 0) {
+        return null;
+      }
+    }
+    const at = r["observed_at"];
+    if (typeof at !== "string" || at.length > TIME_CHARS || !isRfc3339(at)) return null;
+    return r;
+  };
+  const context = known(o["context"], ["used_percent", "window_tokens"]);
+  const bg = known(o["background"], ["count"]);
+  const by = bg?.["by_type"] as Record<string, unknown> | undefined;
+  const level = o["quota_level"];
+  return {
+    question,
+    context:
+      context !== null
+        ? {
+            state: "known",
+            used_percent: Math.min(100, context["used_percent"] as number),
+            window_tokens: context["window_tokens"] as number,
+            source: remoteText(context["source"]) ?? "unknown",
+            observed_at: context["observed_at"] as string,
+          }
+        : UNKNOWN,
+    background:
+      bg !== null &&
+      by !== undefined &&
+      ["shell", "subagent", "other"].every(
+        (k) => Number.isSafeInteger(by[k]) && (by[k] as number) >= 0,
+      )
+        ? {
+            state: "known",
+            count: bg["count"] as number,
+            by_type: {
+              shell: by["shell"] as number,
+              subagent: by["subagent"] as number,
+              other: by["other"] as number,
+            },
+            source: remoteText(bg["source"]) ?? "unknown",
+            observed_at: bg["observed_at"] as string,
+          }
+        : UNKNOWN,
+    quota_level: level === "ok" || level === "near" || level === "at" ? level : "unknown",
+  };
+}
+
+/** Another device's attach command (argv only), checked again; null when it is not one. */
+function remoteArgv(v: unknown): string[] | null {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 16) return null;
+  return v.every(
+    (a) => typeof a === "string" && a !== "" && Buffer.byteLength(a) <= 512 && !/\p{Cc}/u.test(a),
+  )
+    ? (v as string[])
+    : null;
 }
 
 /** A seat on another device whose state cannot be had now (offline): unknown, all null. */
@@ -400,6 +571,8 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     launcher: null,
     open: null,
     device_name: null,
+    attach_argv: null,
+    account_ref: null,
     remote_reason: "offline",
   };
 }

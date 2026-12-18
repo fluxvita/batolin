@@ -546,6 +546,56 @@ describe("status.follow of a whole line (4.14, no seats)", () => {
     assert.deepEqual(unwatched, ["w-2"], "closed: the remote seat no longer watched");
   });
 
+  // Fails if a seat on another device loses what its device reported (0033: its signals, the
+  // attach command, its account's identifier) to this device's own reading (unknown, null).
+  it("a remote seat keeps its device's signals and account", async (t) => {
+    const REF = "QWxpY2VBY2NvdW50UmVmMDE";
+    const f = await lineFollow(t, {
+      isRemote: (_line, seat) => seat === "w-2",
+      get: async (line, seat) => ({
+        line,
+        seat,
+        state: "blocked",
+        since: "2026-12-18T10:00:00.000Z",
+        instance: "2.1",
+        waiting_for: null,
+        capabilities: null,
+        signals: {
+          question: { kind: "permission", since: "2026-12-18T10:00:00.000Z" },
+          context: { state: "unknown", reason: "not_read" },
+          background: { state: "unknown", reason: "not_read" },
+          quota_level: "at",
+        },
+        attach_argv: ["claude", "attach", "x1"],
+        account_ref: REF,
+      }),
+      follow: async () => () => {},
+      wait: async () => null,
+      names: () => [],
+      watch: () => () => {},
+      latest: () => null,
+    });
+    const get = f.status.handlers().find(([op]) => op === "status.get")?.[1];
+    assert.ok(get);
+    for (const caller of [
+      { kind: "operator", line: "default" },
+      { kind: "seat", line: "default", name: "bot" },
+    ]) {
+      const o = (
+        (await get({
+          conn: {} as Conn,
+          caller,
+          request: { id: "g", op: "status.get", frame: { seat: "w-2" } },
+        } as unknown as RequestContext)) as Record<string, unknown>[]
+      )[0] as Record<string, unknown>;
+      const signals = o["signals"] as Record<string, unknown>;
+      assert.equal(signals["quota_level"], "at", caller.kind);
+      assert.equal((signals["question"] as Record<string, unknown>)["kind"], "permission");
+      assert.equal(o["account_ref"], REF, caller.kind);
+      assert.deepEqual(o["attach_argv"], ["claude", "attach", "x1"]);
+    }
+  });
+
   // Fails if status.get naming a seat on another device gives an operator no session_name and
   // account (null: not known here, whatever came with it), or gives a seat either, also when
   // the object came with them.
