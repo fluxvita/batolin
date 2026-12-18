@@ -218,9 +218,13 @@ test("Stop: report the turn end with the background tasks still running", () => 
       observed: {
         turn: "end",
         background_tasks: 2,
-        background: { shell: 1, subagent: 1, other: 0 },
         permission_mode: "auto",
       },
+    },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 1, subagent: 1, other: 0 } },
     },
   ]);
   // No BATOLIN_*: no credential, no line; the local process identifies the caller by pid and hint.
@@ -254,10 +258,14 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
       observed: {
         turn: "end",
         background_tasks: 0,
-        background: { shell: 0, subagent: 0, other: 0 },
         error: "transient",
         host_error: "server_error",
       },
+    },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 0, subagent: 0, other: 0 } },
     },
   ]);
   const withTasks = plan(
@@ -276,11 +284,15 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
       observed: {
         turn: "end",
         background_tasks: 1,
-        background: { shell: 1, subagent: 0, other: 0 },
         permission_mode: "auto",
         error: "transient",
         host_error: "server_error",
       },
+    },
+    {
+      op: "seat.report",
+      seq: 1796186303123,
+      observed: { background: { shell: 1, subagent: 0, other: 0 } },
     },
   ]);
   // No error given, or one not in the host's form: unknown, without host_error.
@@ -293,23 +305,26 @@ test("StopFailure: a turn end with its error classified; no task list counts as 
         observed: {
           turn: "end",
           background_tasks: 0,
-          background: { shell: 0, subagent: 0, other: 0 },
           error: "unknown",
         },
+      },
+      {
+        op: "seat.report",
+        seq: 1796186303123,
+        observed: { background: { shell: 0, subagent: 0, other: 0 } },
       },
     ]);
   }
   // A plain Stop carries no error.
   const stop = plan("Stop", { ...failure, hook_event_name: "Stop", background_tasks: [] }, env);
+  // The turn's end is a report of its own, background by type another after it: a local process
+  // that does not know `background` yet refuses that one alone (4.14 compatibility).
   assert.deepEqual(stop?.requests, [
+    { op: "seat.report", seq: 1796186303123, observed: { turn: "end", background_tasks: 0 } },
     {
       op: "seat.report",
       seq: 1796186303123,
-      observed: {
-        turn: "end",
-        background_tasks: 0,
-        background: { shell: 0, subagent: 0, other: 0 },
-      },
+      observed: { background: { shell: 0, subagent: 0, other: 0 } },
     },
   ]);
   assert.equal(isHookEvent("StopFailure"), true);

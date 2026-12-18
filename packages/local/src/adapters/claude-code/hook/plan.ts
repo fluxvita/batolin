@@ -239,22 +239,30 @@ export function planHook(ctx: PlanContext): HookPlan | null {
         background_tasks?: number;
         error?: HostErrorClass;
         host_error?: string;
-        background?: BackgroundByType;
       } = { turn: "end" };
       const tasks = input.backgroundTasks ?? (ctx.event === "StopFailure" ? 0 : null);
       if (tasks !== null) observed.background_tasks = tasks;
-      // By type, for 4.7 `background.by_type`; only at a turn's end.
-      const byType =
-        input.background ??
-        (ctx.event === "StopFailure" ? { shell: 0, subagent: 0, other: 0 } : null);
-      if (byType !== null) observed.background = byType;
       if (input.permissionMode !== null) observed.permission_mode = input.permissionMode;
       if (ctx.event === "StopFailure") {
         observed.error = classifyHostError(input.error);
         const hostError = hostErrorOf(input.error);
         if (hostError !== null) observed.host_error = hostError;
       }
-      return { hello, requests: [{ op: "seat.report", seq, observed }] };
+      // By type, for 4.7 `background.by_type`; only at a turn's end. A report of its own,
+      // after the turn's end: a local process that does not know the field yet refuses it
+      // alone, and the turn's end stands.
+      const byType =
+        input.background ??
+        (ctx.event === "StopFailure" ? { shell: 0, subagent: 0, other: 0 } : null);
+      return {
+        hello,
+        requests: [
+          { op: "seat.report", seq, observed },
+          ...(byType === null
+            ? []
+            : [{ op: "seat.report" as const, seq, observed: { background: byType } }]),
+        ],
+      };
     }
   }
 }
