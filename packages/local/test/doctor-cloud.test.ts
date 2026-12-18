@@ -31,6 +31,18 @@ const status = (state: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("cloudChecks", () => {
+  // Fails if leaving.json being unreadable (0035: no line newly taken part in meanwhile) is not
+  // an error naming the file and why, or one is given when it is readable.
+  it("leaving.json unreadable: an error", () => {
+    const found = cloudChecks(
+      status("connected", { leaving_problem: "not read: EACCES" }) as never,
+    ).map((c) => [c.level, c.code, c.message]);
+    assert.equal(found.length, 1);
+    assert.deepEqual(found[0]?.slice(0, 2), ["error", "cloud_leaving_unreadable"]);
+    assert.match(String(found[0]?.[2]), /leaving\.json cannot be read: not read: EACCES/);
+    assert.deepEqual(cloudChecks(status("connected", { leaving_problem: null }) as never), []);
+  });
+
   // Fails if a state's level is not 4.13's (unusable, revoked, reregister_required errors;
   // replaced, not_admitted warnings; the others nothing), or the hint is missing.
   it("each state's level and hint", () => {

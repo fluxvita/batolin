@@ -327,10 +327,10 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         }
         // Taking part again in a line being left (0035): only once the hub has the leave.
         if (kind === "device.lines" && o.leaving !== undefined) {
+          // Any line being left in `lines`, whatever `base` says.
           const p = params as Record<string, unknown>;
-          const base = Array.isArray(p["base"]) ? p["base"] : [];
           const back = (Array.isArray(p["lines"]) ? p["lines"] : []).find(
-            (l) => typeof l === "string" && !base.includes(l) && o.leaving?.(l) === true,
+            (l) => typeof l === "string" && o.leaving?.(l) === true,
           );
           if (back !== undefined) {
             throw new ProtocolError(

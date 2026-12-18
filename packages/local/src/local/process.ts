@@ -804,6 +804,8 @@ export class LocalProcess {
                   remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
                   // The lines on the cloud this device takes part in (hello's lines, 4.14).
                   lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+                  // Why leaving.json cannot be read (0035), or null: for doctor.
+                  leaving_problem: extra.leaving?.problem() ?? null,
                   // Proposals waiting for this device's confirmation (4.13); null: not known.
                   confirmable: extra.confirmable?.count() ?? null,
                 },
@@ -1752,7 +1754,9 @@ export function localParts(
     }
   };
   // The lines this device is leaving without the hub (0035): left here, told when it can be.
-  const leaving = new LeavingLines(paths.home, log);
+  // Bound to this device (cloud.json's id), known once the link below is made.
+  let deviceId: () => string | null = () => null;
+  const leaving = new LeavingLines(paths.home, log, () => deviceId());
   const sync = new CloudSync({
     lines: store.cloudLines,
     leaving,
@@ -1883,7 +1887,7 @@ export function localParts(
     lan: () => cloud.status().mode === "lan",
     log,
   });
-  const cloud = new CloudLink({
+  const cloud: CloudLink = new CloudLink({
     home: paths.home,
     version: VERSION,
     log,
@@ -1920,6 +1924,7 @@ export function localParts(
     ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),
     ...(findHub === undefined ? {} : { findHub }),
   });
+  deviceId = () => cloud.deviceId();
   const cloudNames = new CloudNames({
     upstream: () => cloud.upstream(),
     lines: store.cloudLines,

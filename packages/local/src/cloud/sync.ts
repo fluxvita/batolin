@@ -78,7 +78,7 @@ export interface SyncOptions {
    * The lines this device is leaving (decision record 0035, LeavingLines): never taken part in
    * again whatever the hub says until it has the leave, sent at each hello before anything else.
    */
-  leaving?: { lines(): string[]; send(port: SyncPort): Promise<void> };
+  leaving?: { lines(): string[]; problem(): string | null; send(port: SyncPort): Promise<void> };
   log(line: string): void;
   /** After the pulls at each hello (5.10 steps 3 and 4; MR4 adds what comes after). */
   afterPull?: () => Promise<void>;
@@ -159,9 +159,13 @@ export class CloudSync {
     if (user !== undefined && !isStableUser(user)) {
       this.o.log(`cloud: hello gives a user that is not one: ${show(user)}`);
     }
-    const lines = this.lineNames(hello["lines"], "hello");
-    if (lines === null) return;
-    // The leaves this device made while the hub was away, told first (0035).
+    const named = this.lineNames(hello["lines"], "hello");
+    if (named === null) return;
+    // The leaves this device made while the hub was away, told first (0035). Hello's lines were
+    // written before the hub had them: a line being left now is not taken from them even once
+    // its record goes (the hub's lines.changed came while it was there, and changed nothing).
+    const left = new Set(this.o.leaving?.lines() ?? []);
+    const lines = named.filter((l) => !left.has(l));
     try {
       await this.o.leaving?.send(port);
     } catch (err) {
@@ -387,7 +391,18 @@ export class CloudSync {
    */
   private join(given: string[]): string[] {
     const leaving = new Set(this.o.leaving?.lines() ?? []);
-    const lines = given.filter((l) => !leaving.has(l));
+    let lines = given.filter((l) => !leaving.has(l));
+    // leaving.json cannot be read: which lines are being left is not known, so none is newly
+    // taken part in (a leave not told yet is never undone by it).
+    const problem = this.o.leaving?.problem() ?? null;
+    if (problem !== null) {
+      const now = new Set(this.o.lines.joined());
+      const held = lines.filter((l) => !now.has(l));
+      if (held.length > 0) {
+        this.o.log(`cloud: not taking part in ${held.join(", ")}: leaving.json: ${problem}`);
+      }
+      lines = lines.filter((l) => now.has(l));
+    }
     const { added, removed } = this.o.lines.setJoined(lines);
     for (const line of removed) {
       this.changed.delete(line);

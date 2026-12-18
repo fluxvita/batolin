@@ -37,7 +37,12 @@ export function cloudLeaveHandlers(o: CloudLeaveOptions): [string, RequestHandle
             // Also with no hub joined at all (no cloud.json): there is no line on one to leave.
             throw new ProtocolError("not_joined", `this device does not take part in ${line}`);
           }
-          o.leaving.add(line);
+          try {
+            o.leaving.add(line);
+          } catch (err) {
+            // leaving.json cannot be read (local.status cloud.leaving_problem): nothing is done.
+            throw new ProtocolError("internal", `${(err as Error).message}; see batolin doctor`);
+          }
         }
         let told = false;
         try {
