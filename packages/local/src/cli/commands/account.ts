@@ -10,6 +10,7 @@ import { type Client, RequestError } from "../../client.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
+import { labelProblem } from "../../local/account-refs.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
 import { VERSION } from "../../version.ts";
@@ -79,7 +80,7 @@ async function singleHost(
   try {
     r = (await client.request(
       mode === "add" ? "account.add" : "account.remove",
-      { host },
+      { host, ...(mode === "add" ? labelParam(values) : {}) },
       {
         signal: ctx.signal,
       },
@@ -176,12 +177,33 @@ function hookState(ctx: CommandContext, dir: string): "installed" | "not install
 }
 
 /** One account as account ls lists it (4.13). */
+/** account add's --label (4.13): checked here first, and again by the local process. */
+function labelParam(values: Record<string, unknown>): { label?: string } {
+  const label = values["label"];
+  if (typeof label !== "string") return {};
+  const problem = labelProblem(label);
+  if (problem !== null) throw new UsageError(`--label: ${problem}`);
+  return { label };
+}
+
 export interface AccountRow {
   host: string;
   config_dir: string;
   default: boolean;
   hook: "installed" | "not installed" | "not there";
   sessions: "listed" | "cannot list";
+  /** Its opaque identifier and display name (4.13); null from an older local process. */
+  account_ref: string | null;
+  label: string | null;
+  /** Its quota as local.status's accounts give it (4.14); null from an older local process. */
+  quota: { state: string; level?: string } | null;
+}
+
+/** A quota in a word for account ls: its level, limited, or unknown. */
+function quotaText(q: AccountRow["quota"]): string {
+  if (q === null) return "-";
+  if (q.state === "known") return q.level ?? "known";
+  return q.state;
 }
 
 /**
@@ -195,9 +217,16 @@ export async function accountRows(
 ): Promise<AccountRow[]> {
   const local = (await client.request("local.status", {}, { signal: ctx.signal })) as {
     configured_accounts?:
-      | { host: string; env: Record<string, string>; config_dir?: string | null }[]
+      | {
+          host: string;
+          env: Record<string, string>;
+          config_dir?: string | null;
+          account_ref?: string | null;
+          account_label?: string | null;
+        }[]
       | null;
     adapters?: { host: string; unlisted?: Record<string, string>[] }[];
+    accounts?: { account_ref: string; quota: AccountRow["quota"] }[];
   };
   if (local.configured_accounts === null || local.configured_accounts === undefined) {
     throw new RequestError({
@@ -217,12 +246,16 @@ export async function accountRows(
         .some((ad) =>
           (ad.unlisted ?? []).some((u) => (u[variable] ?? "") === (a.env[variable] ?? "")),
         );
+      const ref = a.account_ref ?? null;
       rows.push({
         host,
         config_dir: dir,
         default: i === 0,
         hook: dir === "" ? "not there" : hookState(ctx, dir),
         sessions: unlisted ? "cannot list" : "listed",
+        account_ref: ref,
+        label: a.account_label ?? null,
+        quota: (local.accounts ?? []).find((x) => x.account_ref === ref)?.quota ?? null,
       });
     }
   }
@@ -314,8 +347,16 @@ export const accountLs: Command = {
     const accounts = await accountRows(ctx, client, host);
     ctx.emit(accounts, () =>
       table(
-        ["CONFIG DIR", "", "HOOK", "SESSIONS"],
-        accounts.map((a) => [a.config_dir || "-", a.default ? "default" : "", a.hook, a.sessions]),
+        ["CONFIG DIR", "", "LABEL", "HOOK", "SESSIONS", "QUOTA"],
+        accounts.map((a) => [
+          a.config_dir || "-",
+          a.default ? "default" : "",
+          // Checked by the local process (no unseen characters), as accounts.json is read.
+          a.label ?? "-",
+          a.hook,
+          a.sessions,
+          quotaText(a.quota),
+        ]),
       ),
     );
     return EXIT.ok;
@@ -326,8 +367,8 @@ export const accountAdd: Command = {
   name: "account add",
   summary: "have batolin look for sessions in this account too, and install its hook",
   usage:
-    "batolin account add <config directory> [--host <host>] [--yes] | --host antigravity [--yes]",
-  options: { host: { type: "string" }, yes: { type: "boolean" } },
+    "batolin account add <config directory> [--host <host>] [--label <name>] [--yes] | --host antigravity [--label <name>] [--yes]",
+  options: { host: { type: "string" }, yes: { type: "boolean" }, label: { type: "string" } },
   async run(ctx, { values, positionals }) {
     const single = singleHostOf(values);
     if (single !== null) {
@@ -362,7 +403,7 @@ export const accountAdd: Command = {
     try {
       r = (await client.request(
         "account.add",
-        { host, env: { [variable]: dir } },
+        { host, env: { [variable]: dir }, ...labelParam(values) },
         { signal: ctx.signal },
       )) as typeof r;
     } catch (e) {

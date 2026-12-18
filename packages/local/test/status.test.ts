@@ -134,6 +134,9 @@ describe("the state object (4.14)", () => {
         // An operator's only (4.14): no host session here, so neither is known.
         session_name: null,
         account: null,
+        // No account taken in that the instance runs in (4.13).
+        account_ref: null,
+        account_label: null,
       },
     );
     ok(await report(bot, "blocked", { waiting_for: "approval of a command" }));
@@ -1081,6 +1084,59 @@ describe("start_failed (4.14 launcher)", () => {
     const later = await status.currentSeat("default", "bot");
     assert.notEqual(later?.state, "failed");
     assert.deepEqual(later?.launcher, failure("on_message"));
+  });
+});
+
+describe("the account of a seat's instance (4.7, 4.13; 0033)", () => {
+  // Fails if the state object does not give the identifier and display name of the account its
+  // instance runs in to every caller here (all this user's, 0033), gives a seat the account's
+  // path, or gives either for an instance in no account taken in.
+  it("account_ref and account_label to every caller here; the path to operators only", async (t) => {
+    const w = await world(t);
+    await w.seat("bot");
+    const dir = "/home/alice/.claude-accounts/work";
+    const status = new Status({
+      store: w.store,
+      states: w.local.states as States,
+      live: async () => true,
+      connected: () => false,
+      launcher: () => null,
+      declared: () => [],
+      accountOf: (host, env) =>
+        host === "claude-code" && env["CLAUDE_CONFIG_DIR"] === dir
+          ? { account_ref: "Rk9vQmFyQmF6UXV4UXV1eA", label: "work" }
+          : null,
+    });
+    t.after(() => status.stop());
+    const get = status.handlers().find(([op]) => op === "status.get")?.[1];
+    assert.ok(get);
+    const ask = async (caller: Record<string, unknown>) =>
+      (
+        (await get({
+          conn: {} as Conn,
+          caller,
+          request: { id: "g", op: "status.get", frame: { seat: "bot" } },
+        } as unknown as RequestContext)) as Record<string, unknown>[]
+      )[0] as Record<string, unknown>;
+    const setEnv = (env: Record<string, string>) =>
+      raw(w.store)
+        .prepare(
+          "UPDATE instances SET host = 'claude-code', host_env = ? WHERE line = 'default' AND seat = 'bot' AND ended IS NULL",
+        )
+        .run(JSON.stringify(env));
+    setEnv({ CLAUDE_CONFIG_DIR: dir });
+    const op = await ask({ kind: "operator", line: "default" });
+    assert.deepEqual([op["account_ref"], op["account_label"]], ["Rk9vQmFyQmF6UXV4UXV1eA", "work"]);
+    const seat = await ask({ kind: "seat", line: "default", name: "orch" });
+    // A seat here is this user's: the display name too (0033), never the path.
+    assert.deepEqual(
+      [seat["account_ref"], seat["account_label"]],
+      ["Rk9vQmFyQmF6UXV4UXV1eA", "work"],
+    );
+    assert.equal("account" in seat, false);
+    setEnv({ CLAUDE_CONFIG_DIR: "/somewhere/else" });
+    const none = await ask({ kind: "operator", line: "default" });
+    assert.deepEqual([none["account_ref"], none["account_label"]], [null, null]);
   });
 });
 
