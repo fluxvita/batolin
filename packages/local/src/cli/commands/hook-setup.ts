@@ -87,7 +87,7 @@ export function entryNote(home: string): string | null {
 }
 
 /** What `hook install` or `hook uninstall` did with one configuration directory (4.13). */
-interface DirResult {
+export interface DirResult {
   config_dir: string;
   settings: string;
   result: "added" | "replaced" | "removed" | "unchanged" | "skipped" | "failed" | "declined";
@@ -102,12 +102,14 @@ interface DirResult {
 }
 
 /** One directory's plan: its result so far, and what to write when it is to be written. */
-interface DirPlan {
+export interface DirPlan {
   out: DirResult;
   changes: string[];
   write: { original: string | null; mode: number; text: string } | null;
   /** The skill's plan (4.13), carried out after the hooks. */
   skill: SkillPlan<string> | null;
+  /** What to do by hand when the file turned into a link meanwhile (the hooks' by default). */
+  byHand?: string;
 }
 
 /**
@@ -189,7 +191,7 @@ function configFileAccounts(home: string): { accounts: Account[] } | { why: stri
 }
 
 /** Each directory once, by its real path (as given when it is not there); the first kept. */
-function distinct(dirs: string[]): string[] {
+export function distinct(dirs: string[]): string[] {
   const seen = new Set<string>();
   const kept: string[] = [];
   for (const dir of dirs) {
@@ -219,7 +221,7 @@ function stamp(now: Date): string {
  * The name the copy of `file` is to take: the first free one, known before anything is written
  * so the setup record names it (4.13). writeDir copies to exactly it.
  */
-function backupName(file: string, now: Date): string {
+export function backupName(file: string, now: Date): string {
   const base = `${file}.batolin-backup-${stamp(now)}`;
   for (let n = 1; n <= 100; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
@@ -359,7 +361,7 @@ export const writeDirForTests: { beforeWrite?: (dir: string) => void } = {};
  * overwritten) and is still not a symbolic link, and keeping a copy of it. A failure is this
  * directory's alone.
  */
-function writeDir(plan: DirPlan, backup: string | null): void {
+export function writeDir(plan: DirPlan, backup: string | null): void {
   const { out } = plan;
   writeDirForTests.beforeWrite?.(out.config_dir);
   const w = plan.write as NonNullable<DirPlan["write"]>;
@@ -401,8 +403,7 @@ function writeDir(plan: DirPlan, backup: string | null): void {
     if (link) {
       rmSync(temp, { force: true });
       out.result = "failed";
-      out.message =
-        "it became a symbolic link while this ran; replacing it would break the link. Add the hooks yourself: `batolin hook print`";
+      out.message = `it became a symbolic link while this ran; replacing it would break the link. ${plan.byHand ?? "Add the hooks yourself: `batolin hook print`"}`;
       return;
     }
     // The directory still the one checked: none of its parts replaced by a link meanwhile (a
@@ -435,7 +436,7 @@ function skillLine(r: DirResult): string | null {
 }
 
 /** Whether `dir` is a directory (following links: an account directory may be one). */
-function isDirectory(dir: string): boolean {
+export function isDirectory(dir: string): boolean {
   try {
     return statSync(dir).isDirectory();
   } catch {
@@ -444,7 +445,7 @@ function isDirectory(dir: string): boolean {
 }
 
 /** `dir`'s real path, or `dir` itself when it has none (not there). */
-function realOrSame(dir: string): string {
+export function realOrSame(dir: string): string {
   try {
     return realpathSync(dir);
   } catch {
