@@ -42,6 +42,13 @@ export interface ReportedSignals {
 
 const bad = (m: string) => new ControlError("bad_request", m);
 
+/**
+ * Characters not seen as they are: control characters, and those that reorder, hide or break
+ * text (bidirectional overrides, zero-width ones, line and paragraph separators, a lone
+ * surrogate). Shown on other devices' terminals, and attach_argv as a command to run: refused.
+ */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
+
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -56,8 +63,10 @@ function time(v: unknown, field: string): string {
 
 /** A string shown on other devices: at most `max` characters, no control characters. */
 function shownText(v: unknown, field: string, max = SIGNAL_TEXT_MAX): string {
-  if (typeof v !== "string" || [...v].length > max || /\p{Cc}/u.test(v)) {
-    throw bad(`${field} must be a string of at most ${max} characters, no control characters`);
+  if (typeof v !== "string" || [...v].length > max || UNSEEN.test(v)) {
+    throw bad(
+      `${field} must be a string of at most ${max} characters, no control or unseen characters`,
+    );
   }
   return v;
 }
@@ -169,10 +178,10 @@ export function reportedAttachArgv(v: unknown): string[] {
       typeof a !== "string" ||
       a === "" ||
       Buffer.byteLength(a) > ATTACH_ARGV_ITEM_BYTES ||
-      /\p{Cc}/u.test(a)
+      UNSEEN.test(a)
     ) {
       throw bad(
-        `attach_argv[${i}] must be 1 to ${ATTACH_ARGV_ITEM_BYTES} bytes, no control characters`,
+        `attach_argv[${i}] must be 1 to ${ATTACH_ARGV_ITEM_BYTES} bytes, no control or unseen characters`,
       );
     }
     return a;
@@ -233,9 +242,11 @@ export function accountLabel(v: unknown): string {
     typeof v !== "string" ||
     v === "" ||
     Buffer.byteLength(v) > ACCOUNT_LABEL_BYTES ||
-    /\p{Cc}/u.test(v)
+    UNSEEN.test(v)
   ) {
-    throw bad(`account_label must be 1 to ${ACCOUNT_LABEL_BYTES} bytes, no control characters`);
+    throw bad(
+      `account_label must be 1 to ${ACCOUNT_LABEL_BYTES} bytes, no control or unseen characters`,
+    );
   }
   return v;
 }

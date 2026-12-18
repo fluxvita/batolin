@@ -802,5 +802,21 @@ describe("signals, attach and accounts reported (5.10, 0033)", () => {
     assert.equal(odd.context.state, "unknown");
     assert.equal(odd.quota_level, "unknown");
     assert.equal(remoteSignals("nonsense").question, null);
+    // Another device's attach command with characters not seen as they are: not taken.
+    for (const argv of [
+      ["claude", "a\u202eb"],
+      ["claude", "a\ud800"],
+    ]) {
+      const o = remoteObject("ops", "w-2", {
+        state: "idle",
+        since: null,
+        instance: null,
+        waiting_for: null,
+        capabilities: null,
+        attach_argv: argv,
+      });
+      assert.ok(typeof o !== "string");
+      assert.equal(o.attach_argv, null, JSON.stringify(argv));
+    }
   });
 });

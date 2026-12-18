@@ -1943,6 +1943,57 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
     f.close();
   });
 
+  // Fails if a follower is sent (and so told of) a change of what it is not given: a
+  // collaborator's follow must stay quiet when only the question's text changed, and still get a
+  // change it is given; the user's own device gets both.
+  it("follow: no event for a change the follower is not given", (t) => {
+    const { r, report } = seated(t);
+    report();
+    const theirs: unknown[] = [];
+    const own: unknown[] = [];
+    const f1 = r.cp.statusFollow(A1, bobs, { status: (s) => theirs.push(s), end() {} });
+    const f2 = r.cp.statusFollow(B2, bobs, { status: (s) => own.push(s), end() {} });
+    report({ signals: { ...SIGNALS, question: { ...SIGNALS.question, text: "rm -rf /" } } });
+    assert.equal(theirs.length, 0, "only the text changed: nothing for another user");
+    assert.equal(own.length, 1, "the user's own device sees it");
+    report({ state: "working", signals: { ...SIGNALS, question: null } });
+    assert.equal(theirs.length, 1, "a change it is given");
+    f1.close();
+    f2.close();
+  });
+
+  // Fails if text that is not seen as it is gets through (Trojan Source: bidirectional overrides,
+  // zero-width characters, line separators, a lone surrogate), in the signals, the attach
+  // command or an account's label.
+  it("unseen characters refused, not only control ones", (t) => {
+    const { r, report } = seated(t);
+    const q = SIGNALS.question;
+    for (const ch of ["\u202e", "\u200b", "\u2028", "\ud800"]) {
+      assert.equal(
+        code(() => report({ signals: { ...SIGNALS, question: { ...q, text: `a${ch}b` } } })),
+        "bad_request",
+        `text ${JSON.stringify(ch)}`,
+      );
+      assert.equal(
+        code(() => report({ attach_argv: ["claude", `--x${ch}`] })),
+        "bad_request",
+        `argv ${JSON.stringify(ch)}`,
+      );
+      assert.equal(
+        code(() =>
+          r.cp.accountReport(A1, {
+            account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+            host: "claude-code",
+            account_label: `w${ch}`,
+            quota: { state: "unknown", reason: "not_read" },
+          }),
+        ),
+        "bad_request",
+        `label ${JSON.stringify(ch)}`,
+      );
+    }
+  });
+
   // Fails if a report whose signals, attach command or account does not fit is taken (shown on
   // other devices' terminals: a control character, too long, too many), or a status of it is
   // kept meanwhile.
@@ -2020,6 +2071,10 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
       code(() => r.cp.accountReport(A1, account(99))),
       "limit_reached",
     );
+    // Its next ready forgets them (it reports each again): room for new ones.
+    r.cp.accountsReady(A1);
+    assert.deepEqual(r.cp.accountList(A2), []);
+    r.cp.accountReport(A1, account(99));
     r.cp.accountReport(A1, account(1, { account_label: "again" }));
     r.cp.revokeDevice("a1");
     assert.deepEqual(r.cp.accountList(A2), [], "a revoked device's: gone");

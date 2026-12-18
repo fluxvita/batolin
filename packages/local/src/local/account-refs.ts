@@ -41,7 +41,8 @@ export function labelProblem(label: string): string | null {
   if (Buffer.byteLength(label) > LABEL_MAX_BYTES) {
     return `the label is over ${LABEL_MAX_BYTES} bytes`;
   }
-  if (new RegExp(`[${UNSEEN}]`, "u").test(label)) {
+  // A lone surrogate too: the hub refuses it in account.report (5.10).
+  if (new RegExp(`[${UNSEEN}\\p{Cs}]`, "u").test(label)) {
     return "the label has characters that are not seen as they are";
   }
   return null;

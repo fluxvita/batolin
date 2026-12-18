@@ -84,7 +84,7 @@ export interface RawSignals {
 /** Text a person reads: control and unseen characters out, cut to `max` characters. */
 function plain(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
-  const clean = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  const clean = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").trim();
   if (clean === "") return null;
   return [...clean].slice(0, max).join("");
 }

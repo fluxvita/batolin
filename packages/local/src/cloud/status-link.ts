@@ -456,7 +456,7 @@ const UNKNOWN = { state: "unknown", reason: "not_reported" } as const;
 /** Text from another device: control and unseen characters out, at most 200 characters. */
 function remoteText(v: unknown): string | null {
   if (typeof v !== "string") return null;
-  const t = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  const t = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").trim();
   return t === "" ? null : [...t].slice(0, 200).join("");
 }
 
@@ -544,7 +544,11 @@ export function remoteSignals(v: unknown): SeatSignals {
 function remoteArgv(v: unknown): string[] | null {
   if (!Array.isArray(v) || v.length === 0 || v.length > 16) return null;
   return v.every(
-    (a) => typeof a === "string" && a !== "" && Buffer.byteLength(a) <= 512 && !/\p{Cc}/u.test(a),
+    (a) =>
+      typeof a === "string" &&
+      a !== "" &&
+      Buffer.byteLength(a) <= 512 &&
+      !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(a),
   )
     ? (v as string[])
     : null;

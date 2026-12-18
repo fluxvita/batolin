@@ -929,6 +929,8 @@ export class ControlPlane implements ControlView {
     return () => {
       for (const r of released) this.changed(r.line, r.version, r.names);
       this.endFollowsOf(device, [], "revoked");
+      // Its accounts' quotas go with it (account.list never gives a revoked device's either).
+      this.accounts.delete(device);
       for (const l of [...this.revokeListeners]) {
         this.guard(`a revoked listener (${device})`, () => l(device));
       }
@@ -1386,6 +1388,15 @@ export class ControlPlane implements ControlView {
   }
 
   /**
+   * The device's connection is ready (5.10 sync.ready): what it reported of its accounts before is
+   * forgotten, it reports each again now (an account taken out is no longer listed, nor holds
+   * one of its ACCOUNTS_PER_DEVICE).
+   */
+  accountsReady(c: Caller): void {
+    this.accounts.delete(c.device);
+  }
+
+  /**
    * `account.list`: the accounts the caller's user's other devices reported, each with its
    * device's name; never another user's (a collaborator's accounts are not here), nor a revoked
    * device's.
@@ -1410,15 +1421,24 @@ export class ControlPlane implements ControlView {
     listener: FollowListener,
   ): { status: ShownStatus; close(): void } {
     this.read(() => this.visibleSeat(c, p.line, p.seat));
-    // Each status as this follower is given it: the device's name for the user's own (shown).
+    const first = this.shown(c, this.statusOf(p.line, p.seat));
+    // Each status as this follower is given it (shown), and only when that changed: a change of
+    // what it is not given alone (a collaborator, the question's text) is not sent, nor told.
+    let last = JSON.stringify(first);
     const own: FollowListener = {
-      status: (s) => listener.status(this.shown(c, s)),
+      status: (s) => {
+        const given = this.shown(c, s);
+        const said = JSON.stringify(given);
+        if (said === last) return;
+        last = said;
+        listener.status(given);
+      },
       end: (reason) => listener.end(reason),
     };
     const f: Follow = { device: c.device, line: p.line, seat: p.seat, listener: own };
     const key = statusKey(p.line, p.seat);
     this.follows.set(key, (this.follows.get(key) ?? new Set()).add(f));
-    return { status: this.shown(c, this.statusOf(p.line, p.seat)), close: () => this.unfollow(f) };
+    return { status: first, close: () => this.unfollow(f) };
   }
 
   // ---- sync.pull (5.10) ----

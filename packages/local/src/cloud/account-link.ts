@@ -168,7 +168,7 @@ const isTime = (v: unknown): v is string =>
 /** Text from another device: no control or unseen characters, at most `bytes` bytes. */
 function shownText(v: unknown, bytes: number): string | null {
   if (typeof v !== "string" || v === "" || Buffer.byteLength(v) > bytes) return null;
-  return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v) ? null : v;
+  return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(v) ? null : v;
 }
 
 /** Another device's quota, checked again; unknown when it does not pass. */
