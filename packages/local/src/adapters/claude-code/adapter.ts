@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
-import { type TranscriptEnd, type TranscriptEntry, TranscriptFollower } from "../transcript.ts";
+import { TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
@@ -203,8 +203,8 @@ export class ClaudeCodeAdapter {
   /** The account environments to scan, by envKey (4.14 `scan`); the default until told. */
   private scanEnvs = new Map<string, HostEnv>([[envKey({}), {}]]);
   private readonly deliveries = new Map<string, Promise<void>>();
-  /** The records being followed, by the local process's `tid` (4.14 `transcript.open`). */
-  private readonly transcripts = new Map<string, TranscriptFollower>();
+  /** The records being followed for the local process (4.14 `transcript.open`). */
+  private readonly transcripts: TranscriptStreams;
   private lastSessions: HostSession[] = [];
   private stopped = false;
   /** Settles when stop() is called: a connect still pending is abandoned. */
@@ -234,6 +234,10 @@ export class ClaudeCodeAdapter {
       },
       ...options,
     };
+    this.transcripts = new TranscriptStreams({
+      request: (op, params) => this.request(op, params),
+      pollMs: this.o.transcriptPollMs,
+    });
     this.stopSignal = new Promise<null>((resolve) => {
       this.signalStop = () => resolve(null);
     });
@@ -365,8 +369,7 @@ export class ClaudeCodeAdapter {
       this.scanTimer = null;
       this.link = null;
       // What was followed for this connection's streams ends with it.
-      for (const follower of this.transcripts.values()) follower.close();
-      this.transcripts.clear();
+      this.transcripts.stopAll();
       // Also when attach failed: a half-open link would keep holding the adapter's slot, and
       // every reconnect would be answered `taken`.
       link.close();
@@ -414,8 +417,7 @@ export class ClaudeCodeAdapter {
           this.o.log(`transcript.open: ${(e as Error).message}`),
         );
       case "transcript.close":
-        this.transcripts.get(event.tid)?.close();
-        this.transcripts.delete(event.tid);
+        this.transcripts.stop(event.tid);
         return Promise.resolve();
       case "end":
         this.link?.close();
@@ -431,37 +433,13 @@ export class ClaudeCodeAdapter {
    * ends at once as `gone`.
    */
   private async openTranscript(e: TranscriptOpen): Promise<void> {
-    const { tid } = e;
-    const send = async (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => {
-      if (end !== null) this.transcripts.delete(tid);
-      await this.request("adapter.transcript", {
-        tid,
-        entries,
-        ...(synced ? { synced: true } : {}),
-        ...(end === null ? {} : { end: { reason: end } }),
-      });
-    };
     const owned = [...this.owned.values()].find(
       (o) => o.ref.instance === e.instance && o.ref.session_id === e.session_id,
     );
     const path = owned
       ? await this.o.findTranscript(this.configDir(owned.hostEnv), e.session_id)
       : null;
-    if (path === null) {
-      await send([], false, "gone").catch(() => {});
-      return;
-    }
-    const tail = Number.isInteger(e.tail) ? Math.min(200, Math.max(1, e.tail)) : 50;
-    const follower = new TranscriptFollower({
-      path,
-      tail,
-      parser: claudeParser,
-      send,
-      pollMs: this.o.transcriptPollMs,
-    });
-    this.transcripts.get(tid)?.close();
-    this.transcripts.set(tid, follower);
-    await follower.start();
+    await this.transcripts.start(e.tid, e.tail, path, claudeParser);
   }
 
   /** An account's configuration directory: its own, else the default account's, else ~/.claude. */

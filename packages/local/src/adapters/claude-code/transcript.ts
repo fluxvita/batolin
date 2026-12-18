@@ -12,19 +12,11 @@
 // - A batch batolin brought in is known by its batch header (4.6) and is `batolin`.
 // - Lines of a subagent (`isSidechain`) and every other type are skipped.
 
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { LineParser, RawEntry } from "../transcript.ts";
+import { isBatch, type LineParser, type RawEntry } from "../transcript.ts";
 
-// 4.6's batch header, at the start of one of the text's first lines (the host may put a line of
-// its own before a batch it was handed, such as "Another Claude session sent a message:").
-const BATCH_HEADER = /^batolin: \d+ messages? for \S+ on line \S+\./;
-const HEADER_LINES = 3;
-
-/** Whether a text is a batch batolin brought in (4.6). */
-export function isBatch(text: string): boolean {
-  return text.split("\n", HEADER_LINES).some((line) => BATCH_HEADER.test(line));
-}
+export { isBatch };
 
 // Remembered tool names, for the tool_result blocks that name only the call's id.
 const NAMES_MAX = 1000;
@@ -166,7 +158,8 @@ export async function findTranscript(configDir: string, sessionId: string): Prom
   for (const dir of dirs) {
     const path = join(projects, dir, `${sessionId}.jsonl`);
     try {
-      if ((await stat(path)).isFile()) return path;
+      // A regular file only: a symbolic link in its place is not followed.
+      if ((await lstat(path)).isFile()) return path;
     } catch {
       // Not in this project.
     }
