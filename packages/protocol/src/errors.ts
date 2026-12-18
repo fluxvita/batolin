@@ -35,6 +35,9 @@ export const ERROR_CODES = [
   "transfer_failed",
   // 4.14 rules.write: the rules file changed since it was read (base_hash does not match).
   "file_changed",
+  // 4.14 cloud.leave (decision record 0035): this device does not take part in that line on the
+  // cloud (5.10's code for the same).
+  "not_joined",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

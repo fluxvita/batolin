@@ -34,7 +34,8 @@ export function cloudLeaveHandlers(o: CloudLeaveOptions): [string, RequestHandle
         // Being left already: the same answer again, the hub told when it can be.
         if (!o.leaving.has(line)) {
           if (!o.isJoined(line)) {
-            throw new ProtocolError("not_found", `this device does not take part in ${line}`);
+            // Also with no hub joined at all (no cloud.json): there is no line on one to leave.
+            throw new ProtocolError("not_joined", `this device does not take part in ${line}`);
           }
           o.leaving.add(line);
         }

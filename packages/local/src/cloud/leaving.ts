@@ -49,8 +49,9 @@ export class LeavingLines {
     this.write(lines.filter((l) => l !== line));
   }
 
-  /** The device was revoked: nothing is left to tell the hub. */
+  /** The device was revoked: nothing is left to tell the hub. The file is read afresh. */
   clear(): void {
+    this.cached = null;
     if (this.lines().length > 0) this.write([]);
   }
 

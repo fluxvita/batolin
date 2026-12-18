@@ -158,9 +158,9 @@ describe("cloud.leave (4.14, 0035)", () => {
       );
 
   // Fails if anyone but an operator may make the device leave, a line it does not take part in
-  // is anything but not_found, the line is not recorded before it is left, or leaving it again
+  // is anything but not_joined, the line is not recorded before it is left, or leaving it again
   // (a retry) is refused.
-  it("operators only; recorded first; not_found; a retry answered", async (t) => {
+  it("operators only; recorded first; not_joined; a retry answered", async (t) => {
     const leaving = new LeavingLines(home(t));
     const left: string[] = [];
     const [, handler] = cloudLeaveHandlers({
@@ -176,7 +176,7 @@ describe("cloud.leave (4.14, 0035)", () => {
     assert.deepEqual(await call(handler, { kind: "seat", line: "default", name: "a" }, "team"), {
       code: "not_allowed",
     });
-    assert.deepEqual(await call(handler, op, "elsewhere"), { code: "not_found" });
+    assert.deepEqual(await call(handler, op, "elsewhere"), { code: "not_joined" });
     assert.deepEqual(await call(handler, op, "Bad Name"), { code: "bad_request" });
     assert.deepEqual(await call(handler, op, "team"), { ok: { line: "team", told: false } });
     assert.deepEqual(await call(handler, op, "team"), { ok: { line: "team", told: false } });
