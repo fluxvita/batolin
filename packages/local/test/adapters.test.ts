@@ -661,6 +661,36 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     );
   });
 
+  // Fails if claim: launched (4.15) keeps batolin's own launch from being bound when its session
+  // is claimed after the launch was orphaned (it is batolin's instance, not one claimed by its
+  // name), or lets a claim by name through for a host other than Antigravity.
+  it("claim: launched still binds an orphaned launch; nothing else, on any host", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      seats: [DEV],
+      adapters: { "claude-code": { claim: "launched" } },
+    });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    a.conn.close();
+    await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
+    const b = await s.adapter();
+    await b.event("instances");
+    const claim = (seat: string, session: string, pid: number) =>
+      b.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: ["now"], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "s2", 4343)), "not_allowed", "by its name: no");
+    ok(await claim("dev", "s1", 4242));
+    assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "started");
+  });
+
   // Fails if the environments adapters.<host>.scan lists are not in the scan set (deduplicated
   // with the default one and the declared seats'), or a change of them does not reach the adapter
   // as a scan event (4.14 as of !260).
@@ -2803,6 +2833,61 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // config.json) leaves its instances claimed, so the seat stays taken (4.13); if the seat loses
   // its name or queue then; if a resident host's instance ends with it; or if an invalid
   // config.json, which is not adopted, ends anything.
+  // Fails if, with claim: launched (4.15), a conversation a person titled <line>:<seat> is claimed
+  // or seen (in the list a hook is matched against), or batolin's own instance is not: it must
+  // still be listed, and stay alive while it is.
+  it("claim: launched: batolin's own instance only, nothing claimed by its title", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      adapters: { antigravity: { enabled: true, claim: "launched" } },
+      seats: [
+        {
+          line: "default",
+          name: "fe",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv/fe" },
+        },
+      ],
+    });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const claim = (seat: string, session: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid: null,
+        host_env: {},
+        capabilities: { push: [], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "c9")), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "qa")?.instance ?? null, null);
+    for (let i = 0; i < 3; i++) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{}],
+          sessions: [
+            { session_id: "c7", pid: null, name: null, status: "idle", state: null },
+            { session_id: "c9", pid: null, name: "default:qa", status: "idle", state: null },
+          ],
+        }),
+      );
+    }
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c9") ?? null, null, "not seen");
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c7")?.claimed?.seat, "fe");
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, "still alive");
+  });
+
   it("turned off: its instances end; the seat stays; others and invalid files do nothing", async (t) => {
     const enabled = (on: boolean) => ({
       version: 1,

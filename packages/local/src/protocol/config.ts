@@ -83,6 +83,12 @@ export interface AdapterSettings {
    * host.
    */
   enabled?: boolean;
+  /**
+   * What this host's adapter claims (4.15 `adapters`): `named`, the default (absent), also the
+   * sessions a person opened by their name; `launched`, only the instances batolin started, and a
+   * person's sessions are not seen at all (a test on a real host's data).
+   */
+  claim?: "named" | "launched";
   /** The default account environment for this host's commands (4.11). */
   env: Record<string, string>;
   /** Further account environments to list sessions in, each shaped like `env` (4.14 `scan`). */
@@ -490,7 +496,7 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         c.error(path, "a host must be a name: [a-z0-9_-]+, at most 64 bytes");
         continue;
       }
-      const o = c.object(spec, path, ["builtin", "enabled", "env", "scan"]);
+      const o = c.object(spec, path, ["builtin", "enabled", "env", "scan", "claim"]);
       if (o === null) continue;
       const settings: AdapterSettings = { builtin: true, env: {}, scan: [] };
       if (o["builtin"] !== undefined)
@@ -500,6 +506,11 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         if (enabled !== null) settings.enabled = enabled;
       }
       if (o["env"] !== undefined) settings.env = c.env(o["env"], [...path, "env"]);
+      if (o["claim"] !== undefined) {
+        const claim = o["claim"];
+        if (claim === "named" || claim === "launched") settings.claim = claim;
+        else c.error([...path, "claim"], 'must be "named" or "launched"');
+      }
       if (o["scan"] !== undefined) {
         const list = c.array(o["scan"], [...path, "scan"]) ?? [];
         settings.scan = list.map((e, i) => c.env(e, [...path, "scan", i]));

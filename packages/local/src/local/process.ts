@@ -1626,6 +1626,7 @@ export function localParts(
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
     hostOff: hostOffWith(() => stores.config.view().config, declarations),
+    launchedOnly: (host) => stores.config.view().config?.adapters.get(host)?.claim === "launched",
     hintless: hintlessWith(declarations),
     log,
   });
