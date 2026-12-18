@@ -114,11 +114,25 @@
 - 跑之前之后，对话和额度都没有观察到变化，但不能证明它一点额度都不花。
 - 没有测：额度用完时输出什么、多久更新一次、换账号时怎样。
 
-## 10. 没有测的
+## 10. `agy acp` 续接桌面对话与 `agentapi` 唤醒空闲对话（真机实测）
+
+2026-12-18，macOS Apple Silicon，`agy` 1.6.0，桌面应用运行中。在桌面应用里新建一个临时对话，测完即归档（`archived: true`）。
+
+- **第 1 轮（桌面应用）**：用本地 `ConversationService` 建对话并由桌面语言服务执行第 1 轮（记住代码词 `BLUE_CEDAR_42`），完成后 `runState` 为 `RUN_STATE_IDLE`，`step_count` 为 2，`transcript.jsonl` 有 `step_index` 0、1。
+- **第 2 轮（`agy acp --app-data-dir antigravity`）**：通过 `initialize` → `session/resume` → `session/prompt` 直接续接同一个对话 ID，不需要读桌面应用的 CSRF 令牌。
+  - **上下文能接上**：ACP 成功复述了第 1 轮的代码词并记下了新代码词 `AMBER_PINE_99`，耗时约 8.2 秒，往 `~/.gemini/antigravity/brain/<ID>/.system_generated/logs/transcript.jsonl` 写了 `step_index` 2、3、4，并把 `conversation_summaries.db` 更新为 `step_count=5`。
+  - **桌面界面不会实时刷新**：第 2 轮全程及结束后，桌面应用自己的 `ConversationService/GetConversation` 一直停在 `RUN_STATE_IDLE` 和第 1 轮的 `updateTime`，没有感知到 ACP 的执行。
+  - **存在双写覆盖与轨迹分叉**：第 2 轮进行到第 2.6 秒时 `conversation_summaries.db` 曾更新为 `RUNNING / step_count=3`，到第 3.6 秒就被运行中的桌面 `language_server` 倒写回 `IDLE / step_count=2`；ACP 完成后对桌面调用 `UpdateConversation`，`conversation_summaries.db` 立刻再次从 `step_count=5` 倒退回 `2`。
+- **第 3 轮（`$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message`）**：对话处于空闲态时，从外部调用 `language_server agentapi send-message <ID> "..."`（注意二进制本身是 `language_server`，需要显式带 `agentapi` 子命令）。
+  - **能够唤醒空闲桌面对话并实时刷新**：退出码 0，桌面 `GetConversation` 立刻切到 `RUN_STATE_RUNNING`，完成后回到 `RUN_STATE_IDLE` 并更新 `updateTime`。
+  - **证实分叉丢失第 2 轮**：桌面语言服务并不知道 ACP 写过第 2 轮，它在 `transcript.jsonl` 里复用了 `step_index` 2、3（与 ACP 写的 2、3、4 冲突），`step_count` 变成 4，且模型回答里看不到第 2 轮的代码词 `AMBER_PINE_99`。
+- **对适配器的结论**：
+  - **严禁**用 `agy acp --app-data-dir antigravity` 续接桌面应用正在持有的对话（会导致元数据倒写与轨迹分叉）。
+  - 默认无头唤醒继续限制在命令行数据目录（`agy -p --conversation`）；若需要唤醒并实时刷新桌面应用里的空闲对话，目前唯一有效路径是显式 opt-in 的 `agentapi send-message`（须读桌面 CSRF 令牌，并在 `doctor` 中给出风险提示）。
+
+## 11. 没有测的
 
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
-- `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
-- 交互界面开着时，界面里那一轮的模型上下文里有没有另一边写进去的那一轮（记录是一条，界面没有显示）。
 - 全局、插件级 hook 与工作区 hook 怎么合并。
 - 桌面应用是否只在启动时加载插件；应用界面上注入的 `userMessage` 怎么显示；交互的 `agy` 里 SessionStart 能不能注入。
 - Linux。

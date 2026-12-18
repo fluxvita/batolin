@@ -8,7 +8,7 @@
 //   team-line    three people, four devices, one orchestrator for the team
 //
 // What the person writes in the page goes in as a message (`msg.publish` from a person, draft
-// decision 0033): the orchestrator answers, splits it, hands the parts out with `refs`, the agents
+// decision 0034): the orchestrator answers, splits it, hands the parts out with `refs`, the agents
 // work, ask, report back, and the orchestrator sums up. Answering a question unblocks the agent.
 //
 // Run (repo root):  pnpm install   then   node packages/local/demo/ui-demo.ts
@@ -22,6 +22,7 @@ import { type UiBackend, UiServer } from "../src/ui/server.ts";
 type Obj = Record<string, unknown>;
 type Listener = { kind: "status" | "log"; params: Obj; onEvent: (e: Obj) => void };
 type From = { kind: "seat" | "source" | "person"; name: string };
+type MsgKind = "progress" | "question" | "review" | "done";
 interface Msg {
   id: string;
   line: string;
@@ -29,6 +30,9 @@ interface Msg {
   subject: string;
   from: From;
   origin: string;
+  kind?: MsgKind;
+  stage?: "conditional" | "handed" | "cancelled";
+  wait_for?: string[];
   reply_to: string | null;
   refs: string[];
   body: string;
@@ -43,7 +47,7 @@ function seat(name: string, o: Obj = {}): Obj {
     seat: name,
     state: "idle",
     host: "claude-code",
-    account: "zyr@work",
+    account: "~/.claude",
     session_name: name,
     instance: { pid: 1000 + Math.floor(Math.random() * 8000) },
     waiting_for: null,
@@ -84,34 +88,129 @@ function line(name: string, rules: Obj, objs: Obj[]): Line {
   return l;
 }
 
-const def = line("default", { version: 1 }, [
-  seat("alpha"),
-  seat("beta", { host: "antigravity", account: "zyr@personal" }),
-  seat("gamma", { host: "codex", state: "stopped", instance: null, signals: {} }),
+const starter = line("starter", { version: 1 }, [
+  seat("claude", {
+    account: "~/.claude",
+    signals: { context: { used: 0.04 }, quota: { level: "ok", used: 0.38 } },
+  }),
 ]);
+const fresh = line("fresh", { version: 1 }, []);
+void starter;
+void fresh;
+
+const def = line(
+  "default",
+  {
+    version: 1,
+    grants: [
+      { seat: "alpha", publish: ["seat.beta", "seat.gamma"], subscribe: ["t.github"] },
+      { seat: "beta", publish: ["seat.alpha"], deny: ["seat.gamma"] },
+    ],
+  },
+  [
+    seat("alpha", {
+      account: "~/.claude",
+      signals: { context: { used: 0.34 }, quota: { level: "ok", used: 0.38 } },
+    }),
+    seat("beta", {
+      host: "antigravity",
+      account: "antigravity",
+      signals: { context: { used: 0.22 }, quota: { level: "ok", used: 0.38 } },
+    }),
+    seat("gamma", {
+      host: "codex",
+      account: "~/.codex",
+      state: "stopped",
+      instance: null,
+      signals: {},
+    }),
+    source("github"),
+  ],
+);
 const solo = line(
   "solo-desk",
   { version: 1, star: { hub: "lead" }, manage: [{ seat: "lead", start_stop: ["tests", "docs"] }] },
   [
-    seat("lead", { signals: { context: { used: 0.62 } } }),
-    seat("frontend", { host: "antigravity" }),
-    seat("backend"),
-    seat("tests", { host: "codex", account: "zyr@personal" }),
-    seat("docs", { state: "stopped", instance: null, signals: {} }),
-    seat("review"),
+    seat("lead", { account: "~/.claude-work", signals: { context: { used: 0.62 } } }),
+    seat("frontend", { host: "antigravity", account: "antigravity" }),
+    seat("backend", { account: "~/.claude" }),
+    seat("tests", { host: "codex", account: "~/.codex" }),
+    seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
+    seat("review", { account: "~/.claude" }),
     source("github"),
   ],
 );
 const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
-  seat("ui", { host: "antigravity" }),
-  seat("copy"),
-  seat("orch", { device_name: "mac-studio", signals: { context: { used: 0.41 } } }),
-  seat("ios", { device_name: "mac-studio" }),
-  seat("api", { device_name: "mac-studio", host: "codex" }),
-  seat("build", { device_name: "linux-box", host: "codex" }),
-  seat("bench", { device_name: "linux-box" }),
+  seat("ui", {
+    host: "antigravity",
+    account: "antigravity",
+    signals: {
+      context: { used: 0.56 },
+      activity: { last_tool: "edit_file", steps_this_turn: 4 },
+      steps: {
+        done: 3,
+        total: 4,
+        current: "验证 Safari 17 兼容写法",
+        items: [
+          { text: "复现 Safari 17 白屏报错", done: true },
+          { text: "定位 structuredClone 选项不兼容", done: true },
+          { text: "替换为安全深拷贝回退", done: true },
+          { text: "验证登录页并截图归档", active: true },
+        ],
+      },
+    },
+  }),
+  seat("copy", {
+    account: "~/.claude",
+    signals: { context: { used: 0.28 }, quota: { level: "ok", used: 0.34 } },
+  }),
+  seat("orch", {
+    device_name: "mac-studio",
+    account: "~/.claude-work",
+    signals: { context: { used: 0.41 }, quota: { level: "near", used: 0.84 } },
+  }),
+  seat("ios", {
+    device_name: "mac-studio",
+    account: "~/.claude-work",
+    signals: { context: { used: 0.64 }, quota: { level: "near", used: 0.84 } },
+  }),
+  seat("api", {
+    device_name: "mac-studio",
+    host: "codex",
+    account: "~/.codex",
+    signals: { context: { used: 0.32 }, quota: { level: "ok", used: 0.46 } },
+  }),
+  seat("build", {
+    device_name: "linux-box",
+    host: "codex",
+    account: "~/.codex",
+    signals: {
+      context: { used: 0.39 },
+      quota: { level: "ok", used: 0.46 },
+      activity: { last_tool: "bash", steps_this_turn: 7 },
+      steps: {
+        done: 4,
+        total: 6,
+        current: "构建 packages/cloud 产物",
+        items: [
+          { text: "拉取 tag v0.2.0 代码", done: true },
+          { text: "安装冻结依赖 pnpm install", done: true },
+          { text: "通过协议与单测检查", done: true },
+          { text: "构建 packages/local 产物", done: true },
+          { text: "构建 packages/cloud 产物", active: true },
+          { text: "生成 dist/SHA256SUMS 校验", done: false },
+        ],
+      },
+    },
+  }),
+  seat("bench", {
+    device_name: "linux-box",
+    account: "~/.claude",
+    signals: { context: { used: 0.22 }, quota: { level: "ok", used: 0.34 } },
+  }),
   seat("crawler", {
     device_name: "linux-box",
+    account: "~/.claude",
     state: "unknown",
     remote_reason: "设备休眠中",
     signals: {},
@@ -119,45 +218,179 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
   source("feishu"),
   source("cron", "disconnected"),
 ]);
+const scale = line(
+  "scale-fleet",
+  {
+    version: 2,
+    star: { hub: "dispatch" },
+    templates: { worker: {}, qa: {} },
+    manage: [{ seat: "dispatch", start_stop: ["worker-*", "qa-*"] }],
+  },
+  [
+    seat("dispatch", {
+      account: "~/.claude-work",
+      signals: { context: { used: 0.48 }, quota: { level: "ok", used: 0.42 } },
+    }),
+    seat("ops", {
+      account: "~/.claude-work",
+      state: "blocked",
+      attention: { kind: "permission", since: new Date(Date.now() - 8 * 60_000).toISOString() },
+      waiting_for: "批准命令：kubectl rollout restart deploy/relay",
+      signals: { context: { used: 0.52 }, quota: { level: "ok", used: 0.42 } },
+    }),
+    seat("indexer", {
+      device_name: "linux-box",
+      account: "~/.claude-work",
+      state: "failed",
+      waiting_for: "OOM 连续重启 3 次，已停止自动拉起",
+      signals: { quota: { level: "at", used: 1.0 } },
+    }),
+    ...Array.from({ length: 8 }, (_, i) =>
+      seat(`worker-${i + 1}`, {
+        device_name: "linux-box",
+        host: i % 2 === 0 ? "codex" : "claude-code",
+        account: i % 2 === 0 ? "~/.codex" : "~/.claude",
+        state: i < 5 ? "working" : i < 7 ? "idle" : "stopped",
+        instance: i < 7 ? { pid: 4100 + i } : null,
+        signals:
+          i < 5
+            ? {
+                context: { used: 0.25 + i * 0.1 },
+                activity: { last_tool: "bash", steps_this_turn: i + 2 },
+                ...(i === 0
+                  ? {
+                      steps: {
+                        done: 2,
+                        total: 4,
+                        current: "运行协议回归批次 #1",
+                        items: [
+                          { text: "同步最新协议包", done: true },
+                          { text: "编译 TypeScript 产物", done: true },
+                          { text: "运行协议回归批次 #1", active: true },
+                          { text: "上报测试摘要给 dispatch", done: false },
+                        ],
+                      },
+                    }
+                  : {}),
+              }
+            : i < 7
+              ? { context: { used: 0.18 } }
+              : {},
+      }),
+    ),
+    ...Array.from({ length: 7 }, (_, i) =>
+      seat(`qa-${i + 1}`, {
+        device_name: "mac-studio",
+        host: "antigravity",
+        account: "antigravity",
+        state: i < 3 ? "working" : "idle",
+        signals: {
+          context: { used: 0.2 + i * 0.08 },
+          ...(i === 0 ? { quota: { level: "near", used: 0.82 } } : {}),
+        },
+      }),
+    ),
+    source("github"),
+    source("sentry"),
+  ],
+);
 const team = line(
   "team-line",
-  { version: 3, star: { hub: "pm" }, manage: [{ seat: "pm", start_stop: [] }] },
+  {
+    version: 3,
+    star: { hub: "pm" },
+    manage: [{ seat: "pm", start_stop: [] }],
+    open: [
+      {
+        from: { user: ME, match: "pm" },
+        to: { user: "julian", match: "julian-*" },
+        deliver: "passive",
+      },
+      { from: { user: ME, match: "pm" }, to: { user: "mia", match: "mia-*" }, deliver: "turn" },
+    ],
+  },
   [
-    seat("design", { user: ME, host: "antigravity" }),
-    seat("spec", { user: ME }),
-    seat("pm", { user: ME, device_name: "mac-studio", signals: { context: { used: 0.78 } } }),
-    seat("api", { user: ME, device_name: "mac-studio", host: "codex" }),
-    seat("julian-core", { user: "julian", device_name: "julian-mbp", account: "julian@fluxvita" }),
+    seat("design", { user: ME, host: "antigravity", account: "antigravity" }),
+    seat("spec", { user: ME, account: "~/.claude" }),
+    seat("pm", {
+      user: ME,
+      device_name: "mac-studio",
+      account: "~/.claude-work",
+      signals: { context: { used: 0.78 }, quota: { level: "near", used: 0.81 } },
+    }),
+    seat("api", { user: ME, device_name: "mac-studio", host: "codex", account: "~/.codex" }),
+    // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
+    // `transparent_preview` simulates opt-in Team Transparent visibility when toggled in the UI.
+    seat("julian-core", {
+      user: "julian",
+      device_name: null,
+      account: null,
+      host: "claude-code",
+      transparent_preview: {
+        device_name: "julian-mbp",
+        host: "claude-code",
+        steps: {
+          done: 3,
+          total: 5,
+          current: "补全中继层 from.kind 校验",
+          items: [
+            { text: "扩展信封 schema 支持 person", done: true },
+            { text: "更新本机 msg.publish 校验", done: true },
+            { text: "补充单测覆盖率", done: true },
+            { text: "补全中继层 from.kind 校验", active: true },
+            { text: "更新 spec.md 协议章节", done: false },
+          ],
+        },
+      },
+    }),
     seat("julian-review", {
       user: "julian",
-      device_name: "julian-mbp",
-      account: "julian@fluxvita",
+      device_name: null,
+      account: null,
+      host: "claude-code",
+      transparent_preview: { device_name: "julian-mbp", host: "claude-code" },
     }),
     seat("mia-web", {
       user: "mia",
-      device_name: "mia-desktop",
+      device_name: null,
+      account: null,
       host: "antigravity",
-      account: "mia@fluxvita",
+      transparent_preview: {
+        device_name: "mia-desktop",
+        host: "antigravity",
+        steps: {
+          done: 2,
+          total: 3,
+          current: "联调因果关系画布",
+          items: [
+            { text: "实现四态线程列表", done: true },
+            { text: "实现左侧席位花名册", done: true },
+            { text: "联调因果关系画布", active: true },
+          ],
+        },
+      },
     }),
     seat("mia-qa", {
       user: "mia",
-      device_name: "mia-desktop",
+      device_name: null,
+      account: null,
       host: "codex",
-      account: "mia@fluxvita",
+      transparent_preview: { device_name: "mia-desktop", host: "codex" },
     }),
     seat("mia-docs", {
       user: "mia",
-      device_name: "mia-desktop",
-      account: "mia@fluxvita",
+      device_name: null,
+      account: null,
       state: "starting",
       instance: null,
       signals: {},
+      transparent_preview: { device_name: "mia-desktop", host: "claude-code" },
     }),
     source("github"),
     source("feishu"),
   ],
 );
-const current = "my-fleet";
+const current = "starter";
 
 // --- the stand-in backend ------------------------------------------------------------------
 
@@ -208,9 +441,18 @@ function send(
   from: From,
   to: string,
   body: string,
-  o: { reply_to?: string | null; refs?: string[]; ago?: number } = {},
+  o: {
+    reply_to?: string | null;
+    refs?: string[];
+    ago?: number;
+    kind?: MsgKind;
+    mode?: string;
+    stage?: "conditional" | "handed" | "cancelled";
+    wait_for?: string[];
+  } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
+  const stage = o.stage ?? "handed";
   const m: Msg = {
     id: mid(),
     line: l.name,
@@ -218,6 +460,9 @@ function send(
     subject: to,
     from,
     origin: from.kind === "source" ? "external" : from.kind === "person" ? "person" : "session",
+    ...(o.kind !== undefined ? { kind: o.kind } : {}),
+    stage,
+    ...(o.wait_for !== undefined && o.wait_for.length > 0 ? { wait_for: o.wait_for } : {}),
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
@@ -226,15 +471,106 @@ function send(
   const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
   if (seatName !== undefined) {
     const q = l.queues.get(seatName) ?? [];
-    q.push({ message: { id: m.id, subject: to }, stage: "handed", mode: "turn" });
-    l.queues.set(seatName, q.slice(-5));
+    q.push({ message: { id: m.id, subject: to }, stage, mode: o.mode ?? "turn" });
+    l.queues.set(seatName, q.slice(-8));
   }
   record(
     l,
-    { type: "accepted", seat: seatName, subject: to, from, message_id: m.id, mode: "turn" },
+    { type: stage, seat: seatName, subject: to, from, message_id: m.id, mode: o.mode ?? "turn" },
     ts,
   );
+  if (o.kind === "done") later(250, () => checkConditionals(l));
   return m;
+}
+
+/** Releases a held conditional dispatch (`wait_for` gate) and wakes its target seat. */
+function releaseConditionalMsg(l: Line, condId: string): Msg | null {
+  const m = l.messages.get(condId);
+  if (m === undefined || m.stage !== "conditional") return null;
+  m.stage = "handed";
+  const seatName = m.subject.startsWith("seat.") ? m.subject.slice(5) : "";
+  if (seatName !== "") {
+    const q = l.queues.get(seatName) ?? [];
+    for (const item of q) {
+      const msgObj = item["message"] as { id?: string } | undefined;
+      if (msgObj?.id === condId) item["stage"] = "handed";
+    }
+    record(l, {
+      type: "handed",
+      seat: seatName,
+      subject: m.subject,
+      from: m.from,
+      message_id: m.id,
+      mode: "turn",
+    });
+    work(l, seatName, m, `条件已满足，执行完成：${m.body.split("\n")[0].slice(0, 36)}。`, {
+      progress: "前置已放行，开始执行。",
+      ms: 8500,
+    });
+  }
+  return m;
+}
+
+/** Auto-releases any conditional messages whose `wait_for` dependencies have all reached `done`. */
+function checkConditionals(l: Line) {
+  const doneIds = new Set<string>();
+  for (const m of l.messages.values()) {
+    if (m.kind === "done") {
+      doneIds.add(m.id);
+      if (m.reply_to !== null) doneIds.add(m.reply_to);
+    }
+  }
+  for (const m of l.messages.values()) {
+    if (m.stage !== "conditional" || !Array.isArray(m.wait_for) || m.wait_for.length === 0)
+      continue;
+    if (m.wait_for.every((dep) => doneIds.has(dep))) {
+      releaseConditionalMsg(l, m.id);
+    }
+  }
+}
+
+/** Cascade-cancels a root thread and its entire `refs` subtree cleanly. */
+function cascadeCancelTree(l: Line, rootId: string) {
+  const treeIds = new Set<string>([rootId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const m of l.messages.values()) {
+      if (treeIds.has(m.id)) continue;
+      if ((m.reply_to !== null && treeIds.has(m.reply_to)) || m.refs.some((r) => treeIds.has(r))) {
+        treeIds.add(m.id);
+        grew = true;
+      }
+    }
+  }
+  const seatsAffected = new Set<string>();
+  for (const id of treeIds) {
+    const m = l.messages.get(id);
+    if (m === undefined) continue;
+    if (m.subject.startsWith("seat.")) seatsAffected.add(m.subject.slice(5));
+    if (m.stage === "conditional") {
+      m.stage = "cancelled";
+      const sn = m.subject.startsWith("seat.") ? m.subject.slice(5) : undefined;
+      if (sn !== undefined) {
+        const q = l.queues.get(sn) ?? [];
+        l.queues.set(
+          sn,
+          q.filter((item) => (item["message"] as { id?: string } | undefined)?.id !== m.id),
+        );
+      }
+      record(l, { type: "cancelled", seat: sn, subject: m.subject, from: P, message_id: m.id });
+    }
+  }
+  for (const name of seatsAffected) {
+    const o = l.objects.get(name);
+    if (o === undefined) continue;
+    const owner = typeof o["user"] === "string" ? o["user"] : ME;
+    if (owner !== ME) continue; // Respect cross-user authority boundary!
+    waiting.delete(`${l.name}/${name}`);
+    if (o["state"] === "working" || o["state"] === "blocked") {
+      setState(l, name, { state: "idle", attention: null, waiting_for: null });
+    }
+  }
 }
 
 const S = (name: string): From => ({ kind: "seat", name });
@@ -264,14 +600,14 @@ function work(
         S(name),
         task.from.kind === "person" ? `person.${task.from.name}` : `seat.${task.from.name}`,
         o.progress as string,
-        { reply_to: task.id },
+        { reply_to: task.id, kind: "progress" },
       ),
     );
   }
   later(ms, () => {
     const back =
       task.from.kind === "person" ? `person.${task.from.name}` : `seat.${task.from.name}`;
-    send(l, S(name), back, report, { reply_to: task.id });
+    send(l, S(name), back, report, { reply_to: task.id, kind: "done" });
     setState(l, name, { state: "idle" });
     const hub = hubOf(l);
     if (hub !== null && task.from.name === hub) checkDone(l, task);
@@ -351,10 +687,10 @@ const waiting = new Map<
   { line: Line; seat: string; task: Msg; report: string; question: Msg }
 >();
 function askPerson(l: Line, name: string, task: Msg, question: string, report: string) {
-  const q = send(l, S(name), `person.${ME}`, question, { reply_to: task.id });
+  const q = send(l, S(name), `person.${ME}`, question, { reply_to: task.id, kind: "question" });
   setState(l, name, {
     state: "blocked",
-    attention: { kind: "question" },
+    attention: { kind: "question", since: q.ts },
     waiting_for: `问你：${question.split("\n")[0]}`,
   });
   waiting.set(`${l.name}/${name}`, { line: l, seat: name, task, report, question: q });
@@ -362,7 +698,11 @@ function askPerson(l: Line, name: string, task: Msg, question: string, report: s
 
 /** A seat needs a command approved in its host. */
 function needPermission(l: Line, name: string, what: string) {
-  setState(l, name, { state: "blocked", attention: { kind: "permission" }, waiting_for: what });
+  setState(l, name, {
+    state: "blocked",
+    attention: { kind: "permission", since: new Date().toISOString() },
+    waiting_for: what,
+  });
 }
 
 // --- the history: what each line was doing before the page opened -----------------------------
@@ -381,7 +721,7 @@ function seedFleet() {
     S("orch"),
     `person.${ME}`,
     "收到，拆成四件：build 打包，bench 跑基准，ios 出 TestFlight，ui 顺手把发布说明页对齐新样式。做完我汇总给你。",
-    { reply_to: t1.id, ago: 37 },
+    { reply_to: t1.id, ago: 37, kind: "progress" },
   );
   const b = send(
     l,
@@ -402,7 +742,7 @@ function seedFleet() {
     S("bench"),
     "seat.orch",
     "做完了：wait 的 p50 从 41ms 降到 28ms，p99 持平；30 个席位吞吐 +18%。报告在 bench/0.2.0.md。",
-    { reply_to: be.id, ago: 12 },
+    { reply_to: be.id, ago: 12, kind: "done" },
   );
   const io = send(
     l,
@@ -424,7 +764,7 @@ function seedFleet() {
     S("build"),
     "seat.orch",
     "进展：依赖装完了，正在编译 local 和 cloud 两个包，大约还要 6 分钟。",
-    { reply_to: b.id, ago: 4 },
+    { reply_to: b.id, ago: 4, kind: "progress" },
   );
   setState(l, "build", { state: "working" });
 
@@ -459,8 +799,15 @@ function seedFleet() {
     S("copy"),
     `person.${ME}`,
     "初稿：\n「你的 Agent，不止在一台电脑上。」\n副标题：让不同设备、不同账号的 Agent 按名字互相派活、互相等结果。\n已放进 site/hero.md。",
-    { reply_to: t3.id, ago: 26 },
+    { reply_to: t3.id, ago: 26, kind: "review" },
   );
+
+  // An older quiet thread (>24h ago) to exercise automatic folding into "较早静默".
+  const old = send(l, P, "seat.api", "核对 0.1.9 迁移脚本的旧字段兼容性", { ago: 1620 });
+  send(l, S("api"), "seat.orch", "已看了一遍脚本，等发布窗口确认后再决定是否清理旧列。", {
+    reply_to: old.id,
+    ago: 1580,
+  });
 
   // ios needs an answer; the rest of the release moves on its own.
   setState(l, "ios", { state: "working" });
@@ -477,7 +824,7 @@ function seedFleet() {
     S("api"),
     "seat.ios",
     "建好了：review@fluxvita.ai，密码在 1Password 的「App Review」里。",
-    { reply_to: acct.id, ago: 22 },
+    { reply_to: acct.id, ago: 22, kind: "done" },
   );
   // A long-running effort with parts waiting on each other.
   const lan = send(
@@ -492,7 +839,7 @@ function seedFleet() {
     S("orch"),
     `person.${ME}`,
     "收到，分三步：api 先导出规则和账号，bench 在 linux-box 上起新中枢并压测，最后我来发起移交。",
-    { reply_to: lan.id, ago: 94 },
+    { reply_to: lan.id, ago: 94, kind: "progress" },
   );
   const ex = send(l, S("orch"), "seat.api", "导出局域网中枢的规则和账号\n按 #244 的格式。", {
     refs: [lan.id],
@@ -501,6 +848,7 @@ function seedFleet() {
   send(l, S("api"), "seat.orch", "导出好了：4 条 line 的规则、3 个账号，文件在 hub-export.json。", {
     reply_to: ex.id,
     ago: 70,
+    kind: "done",
   });
   const up = send(l, S("orch"), "seat.bench", "在 linux-box 上起新中枢并压测 30 个席位", {
     refs: [lan.id],
@@ -524,6 +872,19 @@ function seedFleet() {
     "TestFlight 用哪个 bundle id？\n现在有 ai.fluxvita.batolin 和 ai.fluxvita.batolin.beta 两个。",
     "已用你说的 bundle id 上传 TestFlight，build 214 正在处理，大约 15 分钟后可以装。",
   );
+  // Seed a live conditional dispatch waiting on build + ios before final release verification!
+  send(
+    l,
+    S("orch"),
+    "seat.bench",
+    "0.2.0 最终端到端冒烟与发布校验（前置：build 打包 + ios 上传完成）",
+    {
+      refs: [t1.id],
+      ago: 18,
+      stage: "conditional",
+      wait_for: [b.id, io.id],
+    },
+  );
   splits.set(t1.id, {
     line: l,
     root: t1,
@@ -539,7 +900,7 @@ function seedFleet() {
       S("build"),
       "seat.orch",
       "打好了：dist/batolin-0.2.0.tgz（2.1 MB），校验和写进 dist/SHA256SUMS。",
-      { reply_to: b.id },
+      { reply_to: b.id, kind: "done" },
     );
     setState(l, "build", { state: "idle" });
     checkDone(l, b);
@@ -547,6 +908,7 @@ function seedFleet() {
   later(22000, () => {
     send(l, S("ui"), "seat.orch", "修好了：换成了 JSON 往返，Safari 17 / 16 都验证过，登录正常。", {
       reply_to: fix.id,
+      kind: "done",
     });
     later(1500, () =>
       send(
@@ -554,7 +916,7 @@ function seedFleet() {
         S("orch"),
         `person.${ME}`,
         "飞书那个 Safari 白屏修好了，ui 已验证。我回复了反馈群。",
-        { reply_to: t2.id },
+        { reply_to: t2.id, kind: "done" },
       ),
     );
     // Then ui takes the release-notes page it was holding.
@@ -581,7 +943,7 @@ function seedSolo() {
     S("lead"),
     `person.${ME}`,
     "收到，拆成三件：backend 实现 attach，tests 补测试，review 最后过一遍再发预发布包。",
-    { reply_to: t.id, ago: 24 },
+    { reply_to: t.id, ago: 24, kind: "progress" },
   );
   const a = send(
     l,
@@ -609,7 +971,11 @@ function seedSolo() {
     { reply_to: a.id, ago: 2 },
   );
   setState(l, "backend", { state: "working" });
-  send(l, S("tests"), "seat.lead", "测试写完了：12 个，全部通过。", { reply_to: b.id, ago: 6 });
+  send(l, S("tests"), "seat.lead", "测试写完了：12 个，全部通过。", {
+    reply_to: b.id,
+    ago: 6,
+    kind: "done",
+  });
   needPermission(l, "review", "批准命令：pnpm publish --tag next");
   splits.set(t.id, {
     line: l,
@@ -643,7 +1009,7 @@ function seedTeam() {
     S("pm"),
     `person.${ME}`,
     "好，排成三件：julian-core 加「人」发件方的协议，mia-web 做协作视图，julian-review 审协议改动。",
-    { reply_to: t.id, ago: 49 },
+    { reply_to: t.id, ago: 49, kind: "progress" },
   );
   const a = send(
     l,
@@ -677,6 +1043,13 @@ function seedTeam() {
     "规则格式要不要因为「人」升到 v4？\n还是先在 v3 里加一个可选键？",
     "按你说的定了，review 通过。",
   );
+  // Seed a cross-user conditional QA gate waiting on julian-core's protocol completion!
+  send(l, S("pm"), "seat.mia-qa", "跑跨人协作视图端到端回归（等待 julian-core 完成协议校验）", {
+    refs: [t.id],
+    ago: 14,
+    stage: "conditional",
+    wait_for: [a.id],
+  });
   splits.set(t.id, {
     line: l,
     root: t,
@@ -717,15 +1090,43 @@ function seedDefault() {
   send(l, S("alpha"), `person.${ME}`, "改好了，顺便补了 Windows 不支持的说明。", {
     reply_to: t.id,
     ago: 11,
+    kind: "done",
   });
   const t2 = send(l, S("alpha"), "seat.beta", "帮我看一下这段 README 的英文是否通顺", { ago: 10 });
-  send(l, S("beta"), "seat.alpha", "通顺，两处小改动已标出。", { reply_to: t2.id, ago: 9 });
+  send(l, S("beta"), "seat.alpha", "通顺，两处小改动已标出。", {
+    reply_to: t2.id,
+    ago: 9,
+    kind: "done",
+  });
+}
+
+function seedScale() {
+  const l = scale;
+  const r = send(l, P, "seat.dispatch", "晚间回归与中继灰度发布（18 席位并行）", { ago: 35 });
+  send(
+    l,
+    S("dispatch"),
+    `person.${ME}`,
+    "已分配给 worker-1..5 跑构建回归，qa-1..3 跑端到端验证，ops 准备灰度滚动。",
+    {
+      reply_to: r.id,
+      ago: 34,
+      kind: "progress",
+    },
+  );
+  send(l, S("dispatch"), "seat.worker-1", "编译并运行协议单测批次 #1", { refs: [r.id], ago: 33 });
+  send(l, S("dispatch"), "seat.qa-1", "执行多机断网重连验证套件", { refs: [r.id], ago: 32 });
+  send(l, S("dispatch"), "seat.ops", "灰度滚动 relay 节点并观察 5 分钟错误率", {
+    refs: [r.id],
+    ago: 12,
+  });
 }
 
 seedFleet();
 seedSolo();
 seedTeam();
 seedDefault();
+seedScale();
 
 // --- what the person sends ------------------------------------------------------------------
 
@@ -826,22 +1227,50 @@ const backend: UiBackend = {
           throw Object.assign(new Error("no such message"), { code: "not_found" });
         return m;
       }
-      case "log.query":
-        return l.log.filter((r) => matches(params, r)).slice(-100);
+      case "log.query": {
+        const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
+        return l.log.filter((r) => matches(params, r)).slice(-limit);
+      }
       case "msg.publish": {
         const subject = String(params["subject"] ?? "");
         if (!subject.startsWith("seat.") || !l.objects.has(subject.slice(5))) {
           throw Object.assign(new Error(`no seat ${subject}`), { code: "bad_request" });
         }
+        // Prototype demo action: immediate manual release of a held conditional dispatch
+        if (typeof params["release_id"] === "string" && params["release_id"] !== "") {
+          const released = releaseConditionalMsg(l, params["release_id"]);
+          return {
+            id: released?.id ?? params["release_id"],
+            duplicate: false,
+            deliveries: [{ seat: subject.slice(5), mode: "turn", limited_by: null }],
+          };
+        }
+        // Prototype demo action: cascade cancel a root task's `refs` subtree
+        if (typeof params["cancel_tree"] === "string" && params["cancel_tree"] !== "") {
+          cascadeCancelTree(l, params["cancel_tree"]);
+          return {
+            id: params["cancel_tree"],
+            duplicate: false,
+            deliveries: [{ seat: subject.slice(5), mode: "passive", limited_by: null }],
+          };
+        }
+        const mode = typeof params["mode"] === "string" ? params["mode"] : "turn";
+        const waitFor = Array.isArray(params["wait_for"])
+          ? (params["wait_for"] as unknown[]).filter((x): x is string => typeof x === "string")
+          : [];
+        const isConditional = waitFor.length > 0;
         const m = send(l, P, subject, String(params["body"] ?? ""), {
           reply_to: typeof params["reply_to"] === "string" ? params["reply_to"] : null,
           refs: Array.isArray(params["refs"]) ? (params["refs"] as string[]) : [],
+          mode,
+          stage: isConditional ? "conditional" : "handed",
+          ...(isConditional ? { wait_for: waitFor } : {}),
         });
-        later(300, () => onPersonMessage(l, m));
+        if (!isConditional && mode !== "passive") later(300, () => onPersonMessage(l, m));
         return {
           id: m.id,
           duplicate: false,
-          deliveries: [{ seat: subject.slice(5), mode: "turn", limited_by: null }],
+          deliveries: [{ seat: subject.slice(5), mode, limited_by: null }],
         };
       }
       case "seat.clear": {
@@ -966,10 +1395,20 @@ const launcher = createServer(async (req, res) => {
   res.writeHead(302, { Location: ui.url, "Cache-Control": "no-store" }).end();
 });
 
-launcher.listen(PORT, "127.0.0.1", () => {
+launcher.listen(PORT, "127.0.0.1", async () => {
+  const first = new UiServer({
+    port: 0,
+    backend,
+    assets,
+    say: (s) => console.log(s),
+    limits: { tokenTtlMs: 10 * 60_000 },
+  });
+  await first.listen();
+  servers.push(first);
   console.log(
     `batolin ui demo: open http://127.0.0.1:${PORT}/  (lines: ${lines.map((l) => l.name).join(", ")})`,
   );
+  console.log(`direct: ${first.url}`);
 });
 
 process.on("SIGINT", async () => {

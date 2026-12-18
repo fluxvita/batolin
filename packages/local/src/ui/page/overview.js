@@ -1,466 +1,3642 @@
-// batolin ui's page: the overview, the line's work at a glance (the level above one task).
-// Where dsh-go's hive draws one cell per agent, this draws the work: every big task as a lane
-// with its parts as a segmented bar, who is on it and what it waits for; a lane opens into its
-// task map (the split tree on the left, each part's span on a shared time axis on the right, so
-// sequence, parallel work and stalls show); and the agents as a small hive per device, each cell
-// coloured by the big task it is working on, so load and work link up. Strings go in as text.
+// batolin ui's unified Spatial Workspace Renderer (Non-Flowchart Spatial Instrument):
+//   - initAmbientCanvas: World-space Fluxvita yellow-to-blue aura + dot-matrix / ASCII grid that
+//     pans and zooms smoothly in lockstep with the camera.
+//   - initCanvasPanZoom: Infinite camera controller (pan, trackpad scroll/pinch, Space-hold pan,
+//     Shift/Select-mode marquee box selection, MiniMap teleport, & semantic zoom-out).
+//   - renderTriageDock: Floating Multi-Decision Triage Deck (handles 1..N blockers + cross-line).
+//   - renderPermissionInspector: Live Governance & Dry-Run Policy Inspector for Permission Lens.
+//   - renderTerritoryCanvas: Differentiated non-flowchart node grammar (YOU medallion, octagonal
+//     Hub core, capsule seat pods, chevron signal intake wedges, radial swarm clusters, curved
+//     cross-user security membranes + airlock valves), 60fps universal drag, smart snap guides,
+//     port drag-to-connect, live Permission Lens X-Ray, and interactive MiniMap.
+//   - renderConstellationCosmos: Unified Spatial Multi-Line Orbital Cosmos with concentric line
+//     radar islands tethered to a Shared Physical Machine & Account Quota Resource Spine!
+//   - renderTimelineRail: Single-Line & Multi-Line Parallel Task Timeline with conditional release.
+//
+// Pure DOM & SVG node construction (createElementNS) — zero string-to-HTML, 100% CSP compliant.
 
-import { clip, topology } from "./graph.js";
+import { keyedList } from "./dom.js";
+import { clip, constellationLayout, context, stateClass, territoryLayout } from "./graph.js";
+import { appendSvgIcon, deviceIconName, hostIconName, iconEl } from "./icons.js";
 import { textElement, visible } from "./text.js";
-import { campaigns, clock, minutesSince, recipient, rootOf, STATUS_TEXT } from "./threads.js";
+import {
+  accountQuotaPools,
+  activeFlowEdges,
+  agoText,
+  attentionItems,
+  clock,
+  conditionalTasks,
+  descendants,
+  deviceCoverage,
+  dryRunDispatch,
+  evaluatePermissions,
+  isThreadRelevantToMe,
+  openGates,
+  rootOf,
+  taskTreeSummary,
+  threadOrder,
+} from "./threads.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-/** One colour per big task, in the order they are listed. */
-export const LANE_COLORS = ["#f2b33d", "#4b7be5", "#2fa58c", "#8f6ad8", "#e0735b", "#4aa3c8"];
-/** An open task this long without a message is called stalled (minutes). */
-const STALL_MIN = 10;
 
-/** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
-const t = (tag, text, o) => textElement(document, tag, text, o);
+/** @type {Record<string, string>} */
+export const SEAT_STATE_TEXT = {
+  working: "运行",
+  running: "运行",
+  idle: "空闲",
+  blocked: "阻塞",
+  failed: "失败",
+  start_failed: "启败",
+  starting: "启动",
+  stopped: "已停",
+  unknown: "离线",
+};
 
-/** @param {string} tag @param {string} [className] */
-function h(tag, className) {
-  const e = document.createElement(tag);
-  if (className !== undefined) e.className = className;
-  return e;
+/**
+ * Honest copyable host-attach command for local or remote seats.
+ * @param {string} seat
+ * @param {Record<string, unknown> | undefined} obj
+ */
+export function attachCommandFor(seat, obj) {
+  const dev = typeof obj?.["device_name"] === "string" ? obj["device_name"] : null;
+  if (dev !== null) return `ssh ${dev} 'batolin attach ${seat}'`;
+  return `batolin attach ${seat}`;
 }
 
-/** @param {string} tag @param {Record<string, string | number>} [attrs] @param {unknown} [text] */
-function s(tag, attrs = {}, text) {
-  const n = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-  if (text !== undefined) n.textContent = visible(text);
-  return n;
+/** @param {Document} doc @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
+const te = (doc, tag, text, o) => textElement(doc, tag, text, o);
+
+/** @param {Document} doc @param {string} tag @param {Record<string, string | number>} attrs */
+function svgEl(doc, tag, attrs) {
+  const node = doc.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+/** Whether the user prefers reduced motion. */
+export function prefersReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
 /**
- * @typedef {import("./threads.js").Thread} Thread
- * @typedef {{
- *   threads: Map<string, Thread>,
- *   states: Map<string, Record<string, unknown>>,
- *   rules: Record<string, unknown> | null,
+ * Captures screen-space rects of SVG seats, pools, and enclosures before a structural layout change
+ * (pool expand/collapse, §6.2 blackbox <-> transparent) for native zero-dep FLIP transitions.
+ * @param {HTMLElement} hostEl
+ * @returns {Map<string, DOMRect>}
+ */
+export function captureSvgRects(hostEl) {
+  /** @type {Map<string, DOMRect>} */
+  const map = new Map();
+  for (const node of hostEl.querySelectorAll("[data-seat], [data-pool-key], [data-encl]")) {
+    const k =
+      node.getAttribute("data-seat") !== null
+        ? `seat:${node.getAttribute("data-seat")}`
+        : node.getAttribute("data-pool-key") !== null
+          ? `pool:${node.getAttribute("data-pool-key")}`
+          : `encl:${node.getAttribute("data-encl")}`;
+    map.set(k, node.getBoundingClientRect());
+  }
+  return map;
+}
+
+/**
+ * Plays smooth native FLIP animations on moved or newly-unfurled SVG elements after re-render.
+ * @param {HTMLElement} hostEl
+ * @param {Map<string, DOMRect>} before
+ * @param {{ x: number, y: number } | null} [origin]
+ */
+export function playSvgFlip(hostEl, before, origin = null) {
+  if (prefersReducedMotion() || before.size === 0) return;
+  for (const node of hostEl.querySelectorAll("[data-seat], [data-pool-key], [data-encl]")) {
+    if (typeof node.animate !== "function") continue;
+    const isSeatEl = node.getAttribute("data-seat") !== null;
+    const isPoolEl = node.getAttribute("data-pool-key") !== null;
+    const k = isSeatEl
+      ? `seat:${node.getAttribute("data-seat")}`
+      : isPoolEl
+        ? `pool:${node.getAttribute("data-pool-key")}`
+        : `encl:${node.getAttribute("data-encl")}`;
+    const after = node.getBoundingClientRect();
+    const prev = before.get(k);
+    if (prev !== undefined) {
+      const dx = prev.left - after.left;
+      const dy = prev.top - after.top;
+      if (Math.hypot(dx, dy) < 2) continue;
+      node.animate(
+        [
+          { transform: `translate(${Math.round(dx)}px, ${Math.round(dy)}px)` },
+          { transform: "translate(0px, 0px)" },
+        ],
+        { duration: 290, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    } else if (origin !== null && (isSeatEl || isPoolEl)) {
+      const dx = origin.x - (after.left + after.width / 2);
+      const dy = origin.y - (after.top + after.height / 2);
+      node.animate(
+        [
+          {
+            transform: `translate(${Math.round(dx * 0.55)}px, ${Math.round(dy * 0.55)}px) scale(0.84)`,
+            opacity: 0,
+          },
+          { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
+        ],
+        { duration: 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    } else if (!isSeatEl && !isPoolEl) {
+      node.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 240,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      });
+    }
+  }
+}
+
+/**
+ * Emits a crisp expanding confirmation/arrival ripple ring + seat bloom on the persistent FX layer
+ * (`#canvas-fx-layer`), completely immune to WebSocket SVG redraws!
+ * @param {SVGElement | null} fxSvg
+ * @param {import("./graph.js").TerritoryLayout | null} lay
+ * @param {string} seatName
+ * @param {"blue" | "gold"} [tone]
+ */
+export function emitTargetRipple(fxSvg, lay, seatName, tone = "blue") {
+  if (prefersReducedMotion() || fxSvg === null || lay === null) return;
+  const b = lay.anchors.get(seatName);
+  if (b === undefined) return;
+  const doc = fxSvg.ownerDocument;
+  const ring = svgEl(doc, "circle", {
+    cx: Math.round(b.x + b.w / 2),
+    cy: Math.round(b.y + b.h / 2),
+    r: Math.round(Math.max(b.w, b.h) * 0.28),
+    class: `t-ripple-ring${tone === "gold" ? " is-gold" : ""}`,
+  });
+  const bloom = svgEl(doc, "rect", {
+    x: Math.round(b.x - 2),
+    y: Math.round(b.y - 2),
+    width: Math.round(b.w + 4),
+    height: Math.round(b.h + 4),
+    rx: 15,
+    class: `fx-seat-bloom${tone === "gold" ? " is-gold" : ""}`,
+  });
+  fxSvg.append(ring, bloom);
+  setTimeout(() => {
+    ring.remove();
+    bloom.remove();
+  }, 680);
+}
+
+/**
+ * Launches a luminous cometary signal pulse + glowing trajectory arc on the persistent FX layer
+ * (`#canvas-fx-layer`) between two anchors (`__person__` or seat -> target seat), ending with
+ * a blooming arrival ripple! Immune to WebSocket re-renders so send animations NEVER drop!
+ * @param {SVGElement | null} fxSvg
+ * @param {import("./graph.js").TerritoryLayout | null} lay
+ * @param {string} fromKey
+ * @param {string} toKey
+ * @param {"gold" | "blue"} [tone]
+ */
+export function launchSignalPulse(fxSvg, lay, fromKey, toKey, tone = "blue") {
+  if (prefersReducedMotion() || fxSvg === null || lay === null) return;
+  const a = lay.anchors.get(fromKey);
+  const b = lay.anchors.get(toKey);
+  if (a === undefined || b === undefined) return;
+  const doc = fxSvg.ownerDocument;
+  if (fxSvg.querySelector("#bat-fx-grad") === null) {
+    const defs = svgEl(doc, "defs", {});
+    const g = svgEl(doc, "linearGradient", {
+      id: "bat-fx-grad",
+      x1: "0%",
+      y1: "0%",
+      x2: "100%",
+      y2: "0%",
+    });
+    g.append(
+      svgEl(doc, "stop", { offset: "0%", "stop-color": "#38bdf8" }),
+      svgEl(doc, "stop", { offset: "55%", "stop-color": "#0ea5e9" }),
+      svgEl(doc, "stop", { offset: "100%", "stop-color": "#f5b82e" }),
+    );
+    defs.append(g);
+    fxSvg.prepend(defs);
+  }
+  const sx = a.x + a.w / 2;
+  const sy = a.y + a.h / 2;
+  const ex = b.x + b.w / 2;
+  const ey = b.y + b.h / 2;
+  const mx = (sx + ex) / 2;
+  const my = Math.min(sy, ey) - Math.max(32, Math.abs(ex - sx) * 0.14);
+  const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${Math.round(mx)} ${Math.round(my)} ${Math.round(ex)} ${Math.round(ey)}`;
+  const isGold = tone === "gold";
+  const trail = svgEl(doc, "path", {
+    d,
+    class: `fx-trail${isGold ? " is-gold" : ""}`,
+  });
+  const halo = svgEl(doc, "circle", {
+    cx: sx,
+    cy: sy,
+    r: 11,
+    class: `fx-bead-halo${isGold ? " is-gold" : ""}`,
+  });
+  const bead = svgEl(doc, "circle", {
+    cx: sx,
+    cy: sy,
+    r: 5.5,
+    class: `fx-bead${isGold ? " is-gold" : ""}`,
+  });
+  fxSvg.append(trail, halo, bead);
+  const svgPath = /** @type {SVGPathElement} */ (trail);
+  const total = typeof svgPath.getTotalLength === "function" ? svgPath.getTotalLength() : 0;
+  if (total <= 1) {
+    trail.remove();
+    halo.remove();
+    bead.remove();
+    emitTargetRipple(fxSvg, lay, toKey, tone);
+    return;
+  }
+  trail.setAttribute("stroke-dasharray", `${total.toFixed(1)} ${total.toFixed(1)}`);
+  trail.setAttribute("stroke-dashoffset", total.toFixed(1));
+  const t0 = performance.now();
+  const dur = 480;
+  let rippled = false;
+  const tick = (/** @type {number} */ now) => {
+    const p = Math.min(1, (now - t0) / dur);
+    const e = 1 - (1 - p) ** 3;
+    const pt = svgPath.getPointAtLength(total * e);
+    const cx = String(Math.round(pt.x));
+    const cy = String(Math.round(pt.y));
+    bead.setAttribute("cx", cx);
+    bead.setAttribute("cy", cy);
+    halo.setAttribute("cx", cx);
+    halo.setAttribute("cy", cy);
+    trail.setAttribute("stroke-dashoffset", (total * (1 - e)).toFixed(1));
+    const fade = p > 0.78 ? Math.max(0, (1 - p) / 0.22) : 1;
+    bead.setAttribute("opacity", fade.toFixed(2));
+    halo.setAttribute("opacity", fade.toFixed(2));
+    trail.setAttribute("opacity", (p > 0.65 ? Math.max(0, (1 - p) / 0.35) : 0.88).toFixed(2));
+    if (p >= 0.88 && !rippled) {
+      rippled = true;
+      emitTargetRipple(fxSvg, lay, toKey, tone);
+    }
+    if (p < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      trail.remove();
+      halo.remove();
+      bead.remove();
+      if (!rippled) emitTargetRipple(fxSvg, lay, toKey, tone);
+    }
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Builds a chamfered octagonal polygon points string for sculptural Hub Command Cores. */
+function octagonPoints(
+  /** @type {number} */ x,
+  /** @type {number} */ y,
+  /** @type {number} */ w,
+  /** @type {number} */ h,
+  /** @type {number} */ cut = 12,
+) {
+  return [
+    `${x + cut},${y}`,
+    `${x + w - cut},${y}`,
+    `${x + w},${y + cut}`,
+    `${x + w},${y + h - cut}`,
+    `${x + w - cut},${y + h}`,
+    `${x + cut},${y + h}`,
+    `${x},${y + h - cut}`,
+    `${x},${y + cut}`,
+  ].join(" ");
+}
+
+/** Builds a pointed signal-intake chevron polygon for Inbound Sources (looks like an input socket!). */
+function intakeWedgePoints(
+  /** @type {number} */ x,
+  /** @type {number} */ y,
+  /** @type {number} */ w,
+  /** @type {number} */ h,
+) {
+  const tip = 10;
+  return [
+    `${x + 4},${y}`,
+    `${x + w - tip},${y}`,
+    `${x + w},${y + h / 2}`,
+    `${x + w - tip},${y + h}`,
+    `${x + 4},${y + h}`,
+    `${x},${y + h - 4}`,
+    `${x},${y + 4}`,
+  ].join(" ");
+}
+
+/**
+ * Renders the World-Space Fluxvita yellow-to-blue atmospheric aura + infinite dot-matrix & ASCII
+ * drafting grid that pans and scales smoothly with the camera.
+ * @param {HTMLCanvasElement} canvas
+ */
+export function initAmbientCanvas(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) return { redraw: () => {}, setCamera: () => {}, setMood: () => {} };
+  const parent = canvas.parentElement;
+  if (parent === null) return { redraw: () => {}, setCamera: () => {}, setMood: () => {} };
+
+  let w = 0;
+  let h = 0;
+  let mx = -999;
+  let my = -999;
+  let camTx = 0;
+  let camTy = 0;
+  let camScale = 1;
+  let mood = "entry";
+  let raf = 0;
+  const reduce =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const draw = () => {
+    raf = 0;
+    if (w <= 0 || h <= 0) return;
+    ctx.clearRect(0, 0, w, h);
+
+    // Dynamic Cerulean <-> Sunlit Gold atmospheric gradient shift per mode
+    const goldStrength = mood === "perm" ? 0.3 : mood === "cosmos" ? 0.22 : 0.25;
+    const skyStrength = mood === "perm" ? 0.16 : mood === "cosmos" ? 0.26 : 0.24;
+    const gx0 = (mood === "perm" ? w * 0.72 : w * 0.85) + camTx * 0.1;
+    const gy0 = (mood === "perm" ? h * 0.22 : h * 0.14) + camTy * 0.1;
+    const gGold = ctx.createRadialGradient(gx0, gy0, 0, gx0, gy0, Math.max(w, h) * 0.58);
+    gGold.addColorStop(0, `rgba(251, 191, 36, ${goldStrength})`);
+    gGold.addColorStop(0.5, `rgba(253, 224, 71, ${(goldStrength * 0.26).toFixed(3)})`);
+    gGold.addColorStop(1, "rgba(253, 224, 71, 0)");
+    ctx.fillStyle = gGold;
+    ctx.fillRect(0, 0, w, h);
+
+    const bx0 = (mood === "cosmos" ? w * 0.2 : w * 0.14) + camTx * 0.1;
+    const by0 = (mood === "cosmos" ? h * 0.78 : h * 0.86) + camTy * 0.1;
+    const gBlue = ctx.createRadialGradient(bx0, by0, 0, bx0, by0, Math.max(w, h) * 0.56);
+    gBlue.addColorStop(0, `rgba(56, 189, 248, ${skyStrength})`);
+    gBlue.addColorStop(0.52, `rgba(125, 211, 252, ${(skyStrength * 0.28).toFixed(3)})`);
+    gBlue.addColorStop(1, "rgba(125, 211, 252, 0)");
+    ctx.fillStyle = gBlue;
+    ctx.fillRect(0, 0, w, h);
+
+    const worldStep = camScale < 0.68 ? 48 : 26;
+    const screenStep = Math.max(14, worldStep * camScale);
+    const originX = w / 2 + camTx;
+    const originY = h / 2 + camTy;
+    const colStart = Math.floor(-originX / screenStep) - 1;
+    const colEnd = Math.ceil((w - originX) / screenStep) + 1;
+    const rowStart = Math.floor(-originY / screenStep) - 1;
+    const rowEnd = Math.ceil((h - originY) / screenStep) + 1;
+
+    ctx.font = '500 9px ui-monospace, "SF Mono", Menlo, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    for (let row = rowStart; row <= rowEnd; row++) {
+      const gy = originY + row * screenStep;
+      if (gy < -12 || gy > h + 12) continue;
+      for (let col = colStart; col <= colEnd; col++) {
+        const gx = originX + col * screenStep;
+        if (gx < -12 || gx > w + 12) continue;
+        const major = ((row % 4) + 4) % 4 === 0 && ((col % 6) + 6) % 6 === 0;
+        let boost = 0;
+        if (!reduce && mx >= 0 && my >= 0) {
+          const dist = Math.hypot(gx - mx, gy - my);
+          if (dist < 130) boost = (1 - dist / 130) * 0.44;
+        }
+        if (major) {
+          ctx.fillStyle =
+            boost > 0.08
+              ? `rgba(245, 184, 46, ${(0.26 + boost).toFixed(2)})`
+              : "rgba(56, 145, 196, 0.14)";
+          ctx.fillText("+", gx, gy);
+        } else {
+          ctx.fillStyle =
+            boost > 0.08
+              ? `rgba(14, 165, 233, ${(0.2 + boost * 0.56).toFixed(2)})`
+              : "rgba(56, 145, 196, 0.10)";
+          ctx.beginPath();
+          ctx.arc(gx, gy, boost > 0.12 ? 1.2 : 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  };
+
+  const schedule = () => {
+    if (raf === 0 && typeof requestAnimationFrame === "function") {
+      raf = requestAnimationFrame(draw);
+    }
+  };
+
+  const resize = () => {
+    const r = parent.getBoundingClientRect();
+    const nw = Math.max(1, Math.round(r.width));
+    const nh = Math.max(1, Math.round(r.height));
+    if (nw === w && nh === h) return;
+    w = nw;
+    h = nh;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  };
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(resize);
+    ro.observe(parent);
+  }
+  if (!reduce) {
+    parent.addEventListener(
+      "pointermove",
+      (e) => {
+        const r = parent.getBoundingClientRect();
+        mx = e.clientX - r.left;
+        my = e.clientY - r.top;
+        schedule();
+      },
+      { passive: true },
+    );
+    parent.addEventListener(
+      "pointerleave",
+      () => {
+        mx = -999;
+        my = -999;
+        schedule();
+      },
+      { passive: true },
+    );
+  }
+  resize();
+  return {
+    redraw: resize,
+    /** @param {string} nextMood */
+    setMood: (nextMood) => {
+      if (mood === nextMood) return;
+      mood = nextMood;
+      schedule();
+    },
+    /** @param {number} tx @param {number} ty @param {number} scale */
+    setCamera: (tx, ty, scale) => {
+      camTx = tx;
+      camTy = ty;
+      camScale = scale;
+      schedule();
+    },
+  };
+}
+
+/**
+ * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
+ * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
+ *
+ * @param {HTMLElement} viewportEl
+ * @param {HTMLElement} worldEl
+ * @param {HTMLElement} constViewEl
+ * @param {HTMLElement} marqueeEl
+ * @param {{
+ *   isConstellation: () => boolean,
+ *   getToolMode: () => "pan" | "select",
+ *   onEnterConstellation: () => void,
+ *   onExitConstellation: () => void,
+ *   onCameraChange: (cam: { tx: number, ty: number, scale: number }) => void,
+ *   onMarqueeSelect: (rect: { left: number, top: number, right: number, bottom: number }, additive: boolean) => void,
+ *   onClearSelection: () => void,
+ * }} opts
+ */
+export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, opts) {
+  let tx = 0;
+  let ty = 0;
+  let scale = 1;
+  let mode = /** @type {"none" | "pan" | "marquee"} */ ("none");
+  let activePointerId = -1;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let marqueeAdditive = false;
+  let spaceHeld = false;
+  let pinchCooldownUntil = 0;
+  let camAnimRaf = 0;
+
+  const MIN_SCALE = 0.48;
+  const MAX_SCALE = 2.2;
+  const SEMANTIC_ZOOM_OUT = 0.62;
+
+  const cancelCameraAnim = () => {
+    if (camAnimRaf !== 0) {
+      cancelAnimationFrame(camAnimRaf);
+      camAnimRaf = 0;
+    }
+  };
+
+  const clampPan = () => {
+    tx = Math.max(-2400, Math.min(2400, tx));
+    ty = Math.max(-1600, Math.min(1600, ty));
+  };
+
+  const apply = () => {
+    clampPan();
+    worldEl.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px) scale(${scale.toFixed(3)})`;
+    opts.onCameraChange({ tx, ty, scale });
+  };
+
+  /**
+   * Smoothly glides the camera to a target pose (used for buttons, fitToView, MiniMap, and Lens framing).
+   * Cancelled instantaneously on any direct pointer/wheel input so manual manipulation stays 0ms crisp!
+   * @param {number} targetTx @param {number} targetTy @param {number} targetScale @param {number} [ms]
+   */
+  const animateTo = (targetTx, targetTy, targetScale, ms = 270) => {
+    cancelCameraAnim();
+    const clampedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, targetScale));
+    if (prefersReducedMotion() || ms <= 0 || typeof requestAnimationFrame !== "function") {
+      tx = targetTx;
+      ty = targetTy;
+      scale = clampedScale;
+      apply();
+      return;
+    }
+    const sx = tx;
+    const sy = ty;
+    const ss = scale;
+    if (
+      Math.abs(targetTx - sx) < 0.8 &&
+      Math.abs(targetTy - sy) < 0.8 &&
+      Math.abs(clampedScale - ss) < 0.004
+    ) {
+      tx = targetTx;
+      ty = targetTy;
+      scale = clampedScale;
+      apply();
+      return;
+    }
+    const t0 = performance.now();
+    const step = (/** @type {number} */ now) => {
+      const p = Math.min(1, (now - t0) / ms);
+      const e = 1 - (1 - p) ** 4;
+      tx = sx + (targetTx - sx) * e;
+      ty = sy + (targetTy - sy) * e;
+      scale = ss + (clampedScale - ss) * e;
+      apply();
+      if (p < 1) camAnimRaf = requestAnimationFrame(step);
+      else camAnimRaf = 0;
+    };
+    camAnimRaf = requestAnimationFrame(step);
+  };
+
+  /** @param {number} nextScale @param {number} [clientX] @param {number} [clientY] */
+  const zoomTo = (nextScale, clientX, clientY) => {
+    cancelCameraAnim();
+    const clamped = Math.max(MIN_SCALE, Math.min(MAX_SCALE, nextScale));
+    const r = viewportEl.getBoundingClientRect();
+    if (clientX !== undefined && clientY !== undefined && r.width > 0 && r.height > 0) {
+      const px = clientX - r.left - r.width / 2;
+      const py = clientY - r.top - r.height / 2;
+      const wx = (px - tx) / scale;
+      const wy = (py - ty) / scale;
+      scale = clamped;
+      tx = px - wx * scale;
+      ty = py - wy * scale;
+    } else {
+      scale = clamped;
+    }
+    apply();
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code !== "Space") return;
+    const tag = /** @type {HTMLElement | null} */ (e.target)?.tagName ?? "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (!spaceHeld) {
+      spaceHeld = true;
+      viewportEl.classList.remove("is-select-mode");
+    }
+  });
+  window.addEventListener("keyup", (e) => {
+    if (e.code !== "Space") return;
+    spaceHeld = false;
+    viewportEl.classList.toggle("is-select-mode", opts.getToolMode() === "select");
+  });
+
+  viewportEl.addEventListener("pointerdown", (e) => {
+    if (opts.isConstellation()) return;
+    if (e.button !== 0 && e.button !== 1) return;
+    const target = /** @type {Element | null} */ (e.target);
+    if (
+      e.button === 0 &&
+      target !== null &&
+      target.closest(
+        ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src",
+      ) !== null
+    ) {
+      return;
+    }
+    e.preventDefault();
+    cancelCameraAnim();
+    activePointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+
+    const wantMarquee =
+      e.button === 0 && !spaceHeld && (opts.getToolMode() === "select" || e.shiftKey);
+    if (wantMarquee) {
+      mode = "marquee";
+      marqueeAdditive = e.shiftKey;
+      marqueeEl.hidden = true;
+    } else {
+      mode = "pan";
+      viewportEl.classList.add("is-panning");
+    }
+    if (typeof viewportEl.setPointerCapture === "function") {
+      try {
+        viewportEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures on synthetic events.
+      }
+    }
+  });
+
+  viewportEl.addEventListener("pointermove", (e) => {
+    if (mode === "none" || e.pointerId !== activePointerId) return;
+    if (mode === "pan") {
+      tx += e.clientX - lastX;
+      ty += e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      apply();
+    } else if (mode === "marquee") {
+      const r = viewportEl.getBoundingClientRect();
+      const x1 = Math.min(startX, e.clientX) - r.left;
+      const y1 = Math.min(startY, e.clientY) - r.top;
+      const mw = Math.abs(e.clientX - startX);
+      const mh = Math.abs(e.clientY - startY);
+      if (mw > 4 || mh > 4) {
+        marqueeEl.hidden = false;
+        marqueeEl.style.left = `${Math.round(x1)}px`;
+        marqueeEl.style.top = `${Math.round(y1)}px`;
+        marqueeEl.style.width = `${Math.round(mw)}px`;
+        marqueeEl.style.height = `${Math.round(mh)}px`;
+      }
+    }
+  });
+
+  /** @param {PointerEvent} e */
+  const endPointer = (e) => {
+    if (mode === "none") return;
+    const prevMode = mode;
+    mode = "none";
+    viewportEl.classList.remove("is-panning");
+    marqueeEl.hidden = true;
+    if (activePointerId >= 0 && typeof viewportEl.releasePointerCapture === "function") {
+      try {
+        viewportEl.releasePointerCapture(activePointerId);
+      } catch {
+        // Ignore if already released.
+      }
+    }
+    activePointerId = -1;
+
+    const moved = Math.hypot(e.clientX - startX, e.clientY - startY);
+    if (prevMode === "marquee" && moved > 6) {
+      opts.onMarqueeSelect(
+        {
+          left: Math.min(startX, e.clientX),
+          top: Math.min(startY, e.clientY),
+          right: Math.max(startX, e.clientX),
+          bottom: Math.max(startY, e.clientY),
+        },
+        marqueeAdditive,
+      );
+    } else if (moved <= 4 && !e.shiftKey) {
+      opts.onClearSelection();
+    }
+  };
+  viewportEl.addEventListener("pointerup", endPointer);
+  viewportEl.addEventListener("pointercancel", endPointer);
+
+  viewportEl.addEventListener(
+    "wheel",
+    (e) => {
+      if (opts.isConstellation()) return;
+      e.preventDefault();
+      cancelCameraAnim();
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.max(0.8, Math.min(1.25, Math.exp(-e.deltaY * 0.0085)));
+        const next = scale * factor;
+        if (next < SEMANTIC_ZOOM_OUT && e.deltaY > 0 && Date.now() > pinchCooldownUntil) {
+          pinchCooldownUntil = Date.now() + 450;
+          tx = 0;
+          ty = 0;
+          scale = 1;
+          apply();
+          opts.onEnterConstellation();
+          return;
+        }
+        zoomTo(next, e.clientX, e.clientY);
+      } else {
+        tx -= e.deltaX;
+        ty -= e.deltaY;
+        apply();
+      }
+    },
+    { passive: false },
+  );
+
+  constViewEl.addEventListener(
+    "wheel",
+    (e) => {
+      if (!opts.isConstellation()) return;
+      if ((e.ctrlKey || e.metaKey) && e.deltaY < -4 && Date.now() > pinchCooldownUntil) {
+        e.preventDefault();
+        pinchCooldownUntil = Date.now() + 450;
+        opts.onExitConstellation();
+      }
+    },
+    { passive: false },
+  );
+
+  let gestureBase = 1;
+  viewportEl.addEventListener("gesturestart", (e) => {
+    e.preventDefault();
+    gestureBase = scale;
+  });
+  viewportEl.addEventListener("gesturechange", (e) => {
+    e.preventDefault();
+    const gScale = /** @type {{ scale?: number }} */ (/** @type {unknown} */ (e)).scale ?? 1;
+    const next = gestureBase * gScale;
+    if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && Date.now() > pinchCooldownUntil) {
+      pinchCooldownUntil = Date.now() + 450;
+      tx = 0;
+      ty = 0;
+      scale = 1;
+      apply();
+      opts.onEnterConstellation();
+      return;
+    }
+    zoomTo(next);
+  });
+  constViewEl.addEventListener("gesturechange", (e) => {
+    if (!opts.isConstellation()) return;
+    const gScale = /** @type {{ scale?: number }} */ (/** @type {unknown} */ (e)).scale ?? 1;
+    if (gScale > 1.12 && Date.now() > pinchCooldownUntil) {
+      e.preventDefault();
+      pinchCooldownUntil = Date.now() + 450;
+      opts.onExitConstellation();
+    }
+  });
+
+  apply();
+
+  return {
+    getCamera: () => ({ tx, ty, scale }),
+    getScale: () => scale,
+    /** @param {number} factor @param {boolean} [animate] */
+    zoomBy: (factor, animate = true) => {
+      const next = scale * factor;
+      if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && factor < 1) {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+        opts.onEnterConstellation();
+        return;
+      }
+      if (animate) animateTo(tx, ty, next, 210);
+      else zoomTo(next);
+    },
+    /** @param {boolean} [animate] */
+    resetView: (animate = true) => {
+      if (animate) animateTo(0, 0, 1, 260);
+      else {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+      }
+    },
+    panToSvgPoint: (
+      /** @type {number} */ svgX,
+      /** @type {number} */ svgY,
+      /** @type {number} */ svgW,
+      /** @type {number} */ svgH,
+      /** @type {boolean} */ animate = false,
+    ) => {
+      const nextTx = -(svgX - svgW / 2) * scale;
+      const nextTy = -(svgY - svgH / 2) * scale;
+      if (animate) animateTo(nextTx, nextTy, scale, 240);
+      else {
+        cancelCameraAnim();
+        tx = nextTx;
+        ty = nextTy;
+        apply();
+      }
+    },
+    /**
+     * Fits the SVG canvas cleanly inside the unobstructed viewport area.
+     * @param {{ leftPad?: number, rightPad?: number, topPad?: number, bottomPad?: number }} [pad]
+     * @param {boolean} [animate]
+     */
+    fitToView: (pad = {}, animate = true) => {
+      const svg = worldEl.querySelector("svg");
+      const r = viewportEl.getBoundingClientRect();
+      if (svg === null || r.width < 100 || r.height < 100) {
+        if (animate) animateTo(0, 0, 1, 240);
+        else {
+          cancelCameraAnim();
+          tx = 0;
+          ty = 0;
+          scale = 1;
+          apply();
+        }
+        return;
+      }
+      const leftPad = pad.leftPad ?? 36;
+      const rightPad = pad.rightPad ?? 36;
+      const topPad = pad.topPad ?? 48;
+      const bottomPad = pad.bottomPad ?? 68;
+      const sw = Number(svg.getAttribute("width")) || 820;
+      const sh = Number(svg.getAttribute("height")) || 380;
+      const availW = Math.max(240, r.width - leftPad - rightPad);
+      const availH = Math.max(180, r.height - topPad - bottomPad);
+      const fit = Math.min(availW / sw, availH / sh);
+      const nextScale = Math.max(0.58, Math.min(1.06, fit));
+      const nextTx = Math.round((leftPad - rightPad) / 2);
+      const nextTy = Math.round((topPad - bottomPad) / 2);
+      if (animate) animateTo(nextTx, nextTy, nextScale, 280);
+      else {
+        cancelCameraAnim();
+        scale = nextScale;
+        tx = nextTx;
+        ty = nextTy;
+        apply();
+      }
+    },
+  };
+}
+
+/**
+ * Floating Multi-Decision Triage Deck (`#triage-dock`).
+ * @param {{
+ *   doc: Document,
+ *   dockEl: HTMLElement,
+ *   needsPill: HTMLButtonElement,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
- *   current: Map<string, string>,
- *   expanded: string | null,
+ *   archivedAlerts: Set<string>,
+ *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
+ *   triageOpen: boolean,
+ *   suppressDock: boolean,
+ *   activeIndex: number,
  *   now: number,
- *   onOpen: (id: string) => void,
- *   onExpand: (id: string | null) => void,
- * }} Overview
+ *   onToggleOpen: () => void,
+ *   onReply: (item: import("./threads.js").AttentionItem, text: string, btn?: HTMLButtonElement | null) => Promise<boolean>,
+ *   onClear: (seat: string) => void,
+ *   onOpenThread: (threadId: string) => void,
+ *   onInspectSeat: (seat: string) => void,
+ *   onCopyCmd: (cmd: string, btn: HTMLButtonElement) => void,
+ *   onJumpOtherLine: (line: string, seat: string) => void,
+ * }} ctx
+ * @returns {{ count: number, totalAllLines: number }}
  */
+export function renderTriageDock(ctx) {
+  const { doc, dockEl, needsPill } = ctx;
+  const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice);
+  const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
+  const other = ctx.otherLineBlockers;
+  const totalAll = items.length + other.length;
 
-/** The lane colour of each big task, and of each thread through its tree. @param {Overview} v */
-export function laneColors(v) {
-  const rows = campaigns(v.threads, v.current);
-  /** @type {Map<string, string>} */
-  const byRoot = new Map();
-  rows.forEach((r, i) => {
-    byRoot.set(r.thread.id, LANE_COLORS[i % LANE_COLORS.length] ?? "#999");
-  });
-  return { rows, byRoot };
-}
-
-/** A hex cell's label: the part after the last `-` (so `julian-core` and `julian-review` differ), 3 letters. @param {string} name */
-export function cellLabel(name) {
-  const tail = name.includes("-") ? (name.split("-").pop() ?? name) : name;
-  return tail.slice(0, 3);
-}
-
-/** @param {string} status */
-function chip(status) {
-  return t("span", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (status)] ?? status, {
-    className: `chip st-${status}`,
-  });
-}
-
-/** @param {string} seat @param {Overview} v */
-function where(seat, v) {
-  const o = v.states.get(seat);
-  return typeof o?.["device_name"] === "string" ? o["device_name"] : v.localDevice;
-}
-
-/**
- * @param {{ head: HTMLElement, lanes: HTMLElement, needs: HTMLElement, hive: HTMLElement,
- *   legend: HTMLElement }} target
- * @param {Overview} v
- */
-export function renderOverview(target, v) {
-  const { rows, byRoot } = laneColors(v);
-  const seats = [...v.states.values()].filter((o) => "instance" in o);
-  const busy = seats.filter((o) => o["state"] === "working" || o["state"] === "blocked").length;
-  const open = rows.filter((r) => r.thread.status !== "done");
-  const needs = [...v.threads.values()].filter((x) => x.status === "needs_you");
-  const devices = new Set(
-    seats.map((o) => (typeof o["device_name"] === "string" ? o["device_name"] : v.localDevice)),
-  );
-  target.head.replaceChildren(
-    t("span", `${open.length} 件大事在进行`, { className: "stat" }),
-    t("span", `${needs.length} 件等你`, { className: `stat${needs.length > 0 ? " hot" : ""}` }),
-    t("span", `${busy} / ${seats.length} 个 Agent 在忙`, { className: "stat" }),
-    t("span", `${devices.size} 台设备`, { className: "stat" }),
-  );
-
-  // The lanes.
-  if (rows.length === 0) {
-    target.lanes.replaceChildren(t("li", "这条 line 上还没有任务。", { className: "empty" }));
-  } else {
-    target.lanes.replaceChildren(...rows.map((r) => lane(r, byRoot.get(r.thread.id) ?? "#999", v)));
+  needsPill.hidden = totalAll === 0;
+  if (totalAll > 0) {
+    needsPill.replaceChildren(
+      iconEl(doc, "bell", { size: 13 }),
+      te(
+        doc,
+        "span",
+        other.length > 0 && items.length > 0 ? `${items.length}+${other.length}` : String(totalAll),
+      ),
+    );
+    needsPill.title =
+      other.length > 0
+        ? `当前 Line ${items.length} 项待决，其他 Line 另有 ${other.length} 项（按 T 展开堆栈）`
+        : `${items.length} 项待人工决策（按 T 展开堆栈）`;
   }
 
-  // What waits for you, across every task.
-  if (needs.length === 0)
-    target.needs.replaceChildren(t("li", "没有等你的事。", { className: "empty" }));
-  else {
-    target.needs.replaceChildren(
-      ...needs.map((x) => {
-        const li = h("li");
-        const b = h("button", "need-row");
-        b.type = "button";
-        const q = [...x.messages].reverse().find((m) => recipient(m.subject)?.kind === "person");
-        const blocked = x.assignees.find((a) => v.states.get(a)?.["state"] === "blocked");
-        const who = q !== undefined ? String(q.from?.name) : (blocked ?? x.opener);
-        const what =
-          q !== undefined
-            ? (q.body.split("\n")[0] ?? "")
-            : String(v.states.get(blocked ?? "")?.["waiting_for"] ?? "需要你处理");
-        const root = rootOf(v.threads, x.id);
-        const stripe = h("i", "stripe");
-        stripe.style.background = byRoot.get(root) ?? "#999";
-        b.append(
-          stripe,
-          t("b", `${who} · ${where(who, v)}`),
-          t("span", what),
-          t("small", `属于「${clip(v.threads.get(root)?.title ?? x.title, 22)}」`),
-        );
-        b.addEventListener("click", () => v.onOpen(x.id));
-        li.append(b);
-        return li;
+  if (totalAll === 0 || ctx.suppressDock) {
+    dockEl.hidden = true;
+    if (totalAll === 0) {
+      dockEl.removeAttribute("data-sig");
+      dockEl.replaceChildren();
+    }
+    return { count: items.length, totalAllLines: totalAll };
+  }
+
+  dockEl.hidden = false;
+  const hasBad = items.some((it) => it.kind === "failed" || it.kind === "quota");
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}`;
+
+  if (dockEl.getAttribute("data-sig") === sig) {
+    return { count: items.length, totalAllLines: totalAll };
+  }
+  dockEl.setAttribute("data-sig", sig);
+
+  const pill = doc.createElement("button");
+  pill.type = "button";
+  pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
+  pill.title = ctx.triageOpen ? "收起待决策队列 (T)" : "展开全部待决策席位 (T)";
+  pill.addEventListener("click", ctx.onToggleOpen);
+
+  const cnt = doc.createElement("span");
+  cnt.className = "tr-cnt";
+  cnt.append(iconEl(doc, "bell", { size: 11 }), te(doc, "span", `${totalAll} 待决`));
+
+  const chips = doc.createElement("span");
+  chips.className = "tr-chips";
+  for (const it of items.slice(0, 3)) {
+    const seatName = it.seat ?? it.title.split(" · ")[0] ?? it.badge;
+    chips.append(te(doc, "span", `@${seatName}`, { className: "tr-mini" }));
+  }
+  if (items.length > 3) {
+    chips.append(te(doc, "span", `+${items.length - 3}`, { className: "tr-mini" }));
+  }
+  if (other.length > 0) {
+    chips.append(te(doc, "span", `+${other.length} 跨线`, { className: "tr-mini is-other-line" }));
+  }
+  pill.append(
+    cnt,
+    chips,
+    iconEl(doc, ctx.triageOpen ? "chevron-up" : "chevron-down", { size: 12 }),
+  );
+
+  if (!ctx.triageOpen) {
+    dockEl.replaceChildren(pill);
+    return { count: items.length, totalAllLines: totalAll };
+  }
+
+  const stack = doc.createElement("div");
+  stack.className = "triage-stack";
+
+  const head = doc.createElement("div");
+  head.className = "tr-stack-head";
+  head.append(
+    te(
+      doc,
+      "span",
+      items.length > 0
+        ? `当前 Line 待决策 (${items.length})`
+        : `当前 Line 畅通 · 跨线待决 (${other.length})`,
+    ),
+  );
+  const closeBtn = doc.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "收起 (T)";
+  closeBtn.append(iconEl(doc, "close", { size: 12 }));
+  closeBtn.addEventListener("click", ctx.onToggleOpen);
+  head.append(closeBtn);
+  stack.append(head);
+
+  const activeIdx =
+    items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
+
+  items.forEach((item, idx) => {
+    const isBad = item.kind === "failed" || item.kind === "quota";
+    const seatName = item.seat ?? item.title.split(" · ")[0] ?? "";
+    const kindIcon =
+      item.kind === "question" || item.kind === "person_msg"
+        ? "question"
+        : item.kind === "permission"
+          ? "permission"
+          : item.kind === "quota"
+            ? "fuel"
+            : "alert";
+
+    const card = doc.createElement("div");
+    card.className = `tr-card${idx === activeIdx ? " is-active" : ""}${isBad ? " is-bad" : ""}`;
+
+    const top = doc.createElement("div");
+    top.className = "tr-card-top";
+    const tag = doc.createElement("button");
+    tag.type = "button";
+    tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
+    tag.title = seatName ? `检查席位 @${seatName}` : item.badge;
+    tag.append(
+      iconEl(doc, kindIcon, { size: 11 }),
+      te(doc, "span", seatName ? `@${seatName}` : item.badge),
+    );
+    tag.addEventListener("click", () => {
+      if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);
+      else if (item.threadId !== undefined) ctx.onOpenThread(item.threadId);
+    });
+
+    const msg = te(doc, "span", item.detail || item.title, { className: "tr-card-msg" });
+    msg.title = visible(item.detail || item.title);
+    top.append(tag, msg);
+
+    const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
+    const att = /** @type {{ since?: unknown } | undefined} */ (seatObj?.["attention"]);
+    const sinceTs =
+      typeof att?.since === "string"
+        ? att.since
+        : item.threadId !== undefined
+          ? (ctx.threads.get(item.threadId)?.updated ?? null)
+          : null;
+    if (sinceTs !== null) {
+      top.append(te(doc, "span", agoText(sinceTs, ctx.now), { className: "tr-card-age" }));
+    }
+    card.append(top);
+
+    if (item.kind === "question" || item.kind === "person_msg") {
+      const form = doc.createElement("form");
+      form.className = "tr-reply-row";
+      const input = doc.createElement("input");
+      input.type = "text";
+      input.className = "tr-reply-input";
+      input.placeholder = `直接回复 @${seatName}…`;
+      input.autocomplete = "off";
+      const sendBtn = doc.createElement("button");
+      sendBtn.type = "submit";
+      sendBtn.className = "btn-gold sm";
+      sendBtn.append(iconEl(doc, "reply", { size: 11 }), te(doc, "span", "回复"));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const val = input.value.trim();
+        if (!val) {
+          input.focus();
+          return;
+        }
+        sendBtn.disabled = true;
+        const ok = await ctx.onReply(item, val, sendBtn);
+        sendBtn.disabled = false;
+        if (ok) input.value = "";
+      });
+      form.append(input, sendBtn);
+      if (item.threadId !== undefined) {
+        const thBtn = doc.createElement("button");
+        thBtn.type = "button";
+        thBtn.className = "ic-btn sm";
+        thBtn.title = "查看完整线程";
+        thBtn.append(iconEl(doc, "external-arrow", { size: 12 }));
+        const tid = item.threadId;
+        thBtn.addEventListener("click", () => ctx.onOpenThread(tid));
+        form.append(thBtn);
+      }
+      card.append(form);
+    } else {
+      const row = doc.createElement("div");
+      row.className = "tr-cmd-row";
+      const cmd = attachCommandFor(seatName, seatObj);
+      const cmdPill = doc.createElement("span");
+      cmdPill.className = "dec-cmd-pill";
+      cmdPill.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "code", cmd));
+
+      const acts = doc.createElement("div");
+      acts.className = "dec-actions";
+      const copyBtn = doc.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn-subtle sm";
+      copyBtn.append(iconEl(doc, "copy", { size: 11 }), te(doc, "span", "复制"));
+      copyBtn.addEventListener("click", () => ctx.onCopyCmd(cmd, copyBtn));
+
+      const clearBtn = doc.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn-gold sm";
+      clearBtn.append(
+        iconEl(doc, "check", { size: 11 }),
+        te(doc, "span", item.kind === "permission" ? "已批准" : "清除"),
+      );
+      clearBtn.addEventListener("click", () => {
+        if (seatName) ctx.onClear(seatName);
+      });
+      acts.append(copyBtn, clearBtn);
+      row.append(cmdPill, acts);
+      card.append(row);
+    }
+    stack.append(card);
+  });
+
+  if (other.length > 0) {
+    const sec = doc.createElement("div");
+    sec.className = "tr-other-sec";
+    sec.append(
+      te(doc, "div", `其他 Line 待处理 (${other.length})`, { className: "tr-stack-head" }),
+    );
+    for (const o of other.slice(0, 5)) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-other-row";
+      const left = doc.createElement("span");
+      left.className = "tr-card-top";
+      left.append(
+        te(doc, "span", o.line, { className: "tl-line-pill" }),
+        te(doc, "span", `@${o.seat} · ${clip(o.detail, 26)}`, { className: "tr-card-msg" }),
+      );
+      btn.append(left, iconEl(doc, "external-arrow", { size: 12 }));
+      btn.addEventListener("click", () => ctx.onJumpOtherLine(o.line, o.seat));
+      sec.append(btn);
+    }
+    stack.append(sec);
+  }
+
+  dockEl.replaceChildren(pill, stack);
+  return { count: items.length, totalAllLines: totalAll };
+}
+
+/**
+ * Floating Permission Governance & Live Dry-Run Policy Inspector (`#perm-inspector`),
+ * visible when Canvas Lens === `"perm"`.
+ *
+ * @param {{
+ *   doc: Document,
+ *   el: HTMLElement,
+ *   visible: boolean,
+ *   rules: Record<string, unknown> | null,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   me: string,
+ *   actor: string,
+ *   dryTarget: string,
+ *   dryTier: "passive" | "turn" | "now",
+ *   onChangeTarget: (seat: string) => void,
+ *   onChangeTier: (tier: "passive" | "turn" | "now") => void,
+ *   onExitPermLens: () => void,
+ * }} ctx
+ * @returns {{ target: string, verdict: "allow" | "warn" | "deny" | null }}
+ */
+export function renderPermissionInspector(ctx) {
+  const { doc, el } = ctx;
+  if (!ctx.visible) {
+    if (!el.hidden) {
+      el.classList.remove("is-open");
+      const prevTimer = Number(el.dataset["hideTimer"] ?? "0");
+      if (prevTimer !== 0) clearTimeout(prevTimer);
+      el.dataset["hideTimer"] = String(
+        setTimeout(
+          () => {
+            if (!el.classList.contains("is-open")) {
+              el.hidden = true;
+              el.replaceChildren();
+            }
+          },
+          prefersReducedMotion() ? 0 : 190,
+        ),
+      );
+    }
+    return { target: "", verdict: null };
+  }
+  const prevTimer = Number(el.dataset["hideTimer"] ?? "0");
+  if (prevTimer !== 0) {
+    clearTimeout(prevTimer);
+    delete el.dataset["hideTimer"];
+  }
+  const wasHidden = el.hidden;
+  el.hidden = false;
+  if (wasHidden) {
+    el.classList.remove("is-open");
+    requestAnimationFrame(() => el.classList.add("is-open"));
+  } else {
+    el.classList.add("is-open");
+  }
+  const mat = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.actor);
+  const allSeats = [...ctx.objects.values()]
+    .filter((o) => "instance" in o)
+    .map((o) => String(o["seat"]))
+    .filter((s) => s !== ctx.actor)
+    .sort((a, b) => a.localeCompare(b));
+  const target = allSeats.includes(ctx.dryTarget) ? ctx.dryTarget : (allSeats[0] ?? "");
+
+  const head = doc.createElement("div");
+  head.className = "pi-head";
+  const actorEl = doc.createElement("span");
+  actorEl.className = "pi-actor";
+  actorEl.append(
+    iconEl(doc, "shield", { size: 14 }),
+    te(doc, "span", mat.isPerson ? `你 (${ctx.me})` : `@${ctx.actor}`),
+  );
+  const closeBtn = doc.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-subtle sm";
+  closeBtn.textContent = "返回流转";
+  closeBtn.addEventListener("click", ctx.onExitPermLens);
+  head.append(actorEl, closeBtn);
+
+  const stats = doc.createElement("div");
+  stats.className = "pi-stats";
+  stats.append(
+    te(doc, "span", `可达 ${mat.allowCount}`, { className: "pi-pill is-allow" }),
+    ...(mat.manageCount > 0
+      ? [te(doc, "span", `控权 ${mat.manageCount}`, { className: "pi-pill is-manage" })]
+      : []),
+    ...(mat.denyCount > 0
+      ? [te(doc, "span", `显式拦截 ${mat.denyCount}`, { className: "pi-pill is-deny" })]
+      : []),
+    ...(mat.isolatedCount > 0
+      ? [te(doc, "span", `零信任隔离 ${mat.isolatedCount}`, { className: "pi-pill is-iso" })]
+      : []),
+  );
+
+  const dry = doc.createElement("div");
+  dry.className = "pi-dry";
+  dry.append(te(doc, "span", "Dry-Run 规则试探", { className: "pi-sub" }));
+
+  const row = doc.createElement("div");
+  row.className = "pi-dry-row";
+  const sel = doc.createElement("select");
+  sel.className = "pi-dry-sel";
+  sel.id = "pi-target-sel";
+  sel.setAttribute("aria-label", "试探目标席位");
+  for (const s of allSeats) {
+    const opt = doc.createElement("option");
+    opt.value = s;
+    opt.textContent = visible(`→ @${s}`);
+    sel.append(opt);
+  }
+  sel.value = target;
+  sel.addEventListener("change", () => ctx.onChangeTarget(sel.value));
+
+  const tiers = doc.createElement("div");
+  tiers.className = "pi-tier-group";
+  for (const tier of /** @type {const} */ (["passive", "turn", "now"])) {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.className = `pi-tier-btn${ctx.dryTier === tier ? " is-on" : ""}`;
+    b.dataset["dryTier"] = tier;
+    b.textContent = tier;
+    b.addEventListener("click", () => ctx.onChangeTier(tier));
+    tiers.append(b);
+  }
+  row.append(sel, tiers);
+  dry.append(row);
+
+  /** @type {"allow" | "warn" | "deny" | null} */
+  let dryVerdict = null;
+  if (target !== "") {
+    const v = dryRunDispatch(ctx.rules, ctx.objects, ctx.me, ctx.actor, target, ctx.dryTier);
+    dryVerdict = v.verdict;
+    const box = doc.createElement("div");
+    box.className = `pi-verdict is-${v.verdict}`;
+    box.id = "pi-verdict";
+    box.append(te(doc, "b", v.headline), te(doc, "span", v.detail));
+    dry.append(box);
+  }
+
+  el.replaceChildren(head, stats, dry);
+  return { target, verdict: dryVerdict };
+}
+
+/**
+ * Renders the live interactive MiniMap radar in `#canvas-minimap`.
+ * @param {Document} doc
+ * @param {HTMLElement} minimapEl
+ * @param {import("./graph.js").TerritoryLayout} lay
+ * @param {HTMLElement} viewportEl
+ * @param {{ tx: number, ty: number, scale: number }} cam
+ * @param {(svgX: number, svgY: number, svgW: number, svgH: number) => void} onPanToSvg
+ */
+export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanToSvg) {
+  if (minimapEl.hidden) return;
+  let minX = 0;
+  let minY = 0;
+  let maxX = lay.width;
+  let maxY = lay.height;
+  for (const e of lay.enclosures) {
+    minX = Math.min(minX, e.x);
+    minY = Math.min(minY, e.y);
+    maxX = Math.max(maxX, e.x + e.w);
+    maxY = Math.max(maxY, e.y + e.h);
+  }
+  for (const n of lay.nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x + n.w);
+    maxY = Math.max(maxY, n.y + n.h);
+  }
+  for (const s of lay.sources) {
+    minX = Math.min(minX, s.x);
+    minY = Math.min(minY, s.y);
+    maxX = Math.max(maxX, s.x + s.w);
+    maxY = Math.max(maxY, s.y + s.h);
+  }
+  const pad = 64;
+  const vbX = minX - pad;
+  const vbY = minY - pad;
+  const vbW = Math.max(300, maxX - minX + pad * 2);
+  const vbH = Math.max(200, maxY - minY + pad * 2);
+
+  const svg = svgEl(doc, "svg", {
+    viewBox: `${vbX} ${vbY} ${vbW} ${vbH}`,
+    preserveAspectRatio: "xMidYMid meet",
+  });
+
+  for (const e of lay.enclosures) {
+    svg.append(
+      svgEl(doc, "rect", {
+        x: e.x,
+        y: e.y,
+        width: e.w,
+        height: e.h,
+        rx: 12,
+        fill: "rgba(96, 126, 162, 0.12)",
+        stroke: "rgba(96, 126, 162, 0.34)",
+        "stroke-width": 4,
       }),
     );
   }
-
-  renderHive(target.hive, target.legend, v, rows, byRoot);
-}
-
-/**
- * One big task: colour stripe, title, a bar with a segment per part, who is on it, what it
- * waits for; opened, its task map.
- * @param {ReturnType<typeof campaigns>[number]} r @param {string} color @param {Overview} v
- */
-function lane(r, color, v) {
-  const th = r.thread;
-  const li = h("li", `lane${v.expanded === th.id ? " open" : ""}`);
-  li.style.setProperty("--lane", color);
-  const head = h("div", "lane-head");
-  const title = h("button", "lane-title");
-  title.type = "button";
-  title.append(t("span", th.title));
-  title.addEventListener("click", () => v.onExpand(v.expanded === th.id ? null : th.id));
-  const mins = minutesSince(r.updated, v.now);
-  const stalled = th.status !== "done" && th.status !== "needs_you" && mins >= STALL_MIN;
-  const right = h("div", "lane-right");
-  right.append(
-    chip(th.status),
-    t("span", stalled ? `${mins} 分钟没动静` : mins < 1 ? "刚刚" : `${mins} 分钟前`, {
-      className: stalled ? "stall" : "ago",
+  // Operator medallion dot on MiniMap
+  svg.append(
+    svgEl(doc, "circle", {
+      cx: lay.operator.cx,
+      cy: lay.operator.cy,
+      r: 20,
+      fill: "#f59e0b",
     }),
   );
-  head.append(title, right);
-
-  const bar = h("div", "lane-bar");
-  const parts = r.parts.length > 0 ? r.parts.map((p) => p.thread) : [th];
-  for (const p of parts) {
-    const seg = h("button", `seg st-${p.status}`);
-    seg.type = "button";
-    seg.title = visible(`${p.title} · ${STATUS_TEXT[p.status]}`);
-    seg.addEventListener("click", () => v.onOpen(p.id));
-    bar.append(seg);
+  for (const s of lay.sources) {
+    svg.append(
+      svgEl(doc, "rect", { x: s.x, y: s.y, width: s.w, height: s.h, rx: 8, fill: "#cbd5e1" }),
+    );
+  }
+  for (const p of lay.pools) {
+    svg.append(
+      svgEl(doc, "circle", {
+        cx: p.x + p.w / 2,
+        cy: p.y + p.h / 2,
+        r: 26,
+        fill: "#60a5fa",
+      }),
+    );
+  }
+  for (const n of lay.nodes) {
+    const st = stateClass(n.obj["state"]);
+    const fill = n.isHub
+      ? "#0ea5e9"
+      : st === "working"
+        ? "#38bdf8"
+        : st === "blocked"
+          ? "#f5b82e"
+          : st === "failed"
+            ? "#ef4444"
+            : st === "idle"
+              ? "#10b981"
+              : "#cbd5e1";
+    svg.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 14, fill }));
   }
 
-  const meta = h("div", "lane-meta");
-  const c = r.count;
-  const bits = r.parts.length === 0 ? ["没有拆分"] : [`${r.parts.length} 件`];
-  if (c.done > 0) bits.push(`${c.done} 完成`);
-  if (c.active > 0) bits.push(`${c.active} 进行中`);
-  if (c.waiting > 0) bits.push(`${c.waiting} 等待`);
-  if (c.needs_you > 0) bits.push(`${c.needs_you} 等你`);
-  meta.append(t("span", `${bits.join(" · ")} · 由 ${th.opener} 发起`));
-  const crew = h("span", "crew");
-  for (const seat of r.seats.slice(0, 8)) {
-    const tag = t("span", `${seat}`, {
-      className: `crew-tag${r.busy.includes(seat) && ["working", "blocked"].includes(String(v.states.get(seat)?.["state"])) ? " busy" : ""}`,
-    });
-    tag.title = visible(`${seat} · ${where(seat, v)}`);
-    crew.append(tag);
+  const vpR = viewportEl.getBoundingClientRect();
+  if (vpR.width > 0 && vpR.height > 0) {
+    const visW = vpR.width / cam.scale;
+    const visH = vpR.height / cam.scale;
+    const cx = lay.width / 2 - cam.tx / cam.scale;
+    const cy = lay.height / 2 - cam.ty / cam.scale;
+    svg.append(
+      svgEl(doc, "rect", {
+        x: cx - visW / 2,
+        y: cy - visH / 2,
+        width: visW,
+        height: visH,
+        rx: 10,
+        class: "mm-vp",
+      }),
+    );
   }
-  meta.append(crew);
 
-  li.append(head, bar, meta);
-  for (const w of r.waitingOn.slice(0, 2)) {
-    const q = [...w.messages].reverse().find((m) => recipient(m.subject)?.kind === "person");
-    const blocked = w.assignees.find((a) => v.states.get(a)?.["state"] === "blocked");
-    const text =
-      q !== undefined
-        ? `${String(q.from?.name)} 问你：${q.body.split("\n")[0] ?? ""}`
-        : `${blocked ?? w.opener} 在等你：${String(v.states.get(blocked ?? "")?.["waiting_for"] ?? "")}`;
-    const call = h("button", "lane-call");
-    call.type = "button";
-    call.append(t("span", clip(text, 80)), t("b", "去处理 →"));
-    call.addEventListener("click", () => v.onOpen(w.id));
-    li.append(call);
-  }
-  if (v.expanded === th.id) li.append(taskMap(r, color, v));
-  const more = h("div", "lane-foot");
-  const toggle = t("button", v.expanded === th.id ? "收起任务图" : "展开任务图", {
-    className: "btn-line",
+  const moveToEvent = (/** @type {PointerEvent} */ ev) => {
+    const mr = minimapEl.getBoundingClientRect();
+    if (mr.width <= 0 || mr.height <= 0) return;
+    const s = Math.min(mr.width / vbW, mr.height / vbH);
+    const drawW = vbW * s;
+    const drawH = vbH * s;
+    const offX = mr.left + (mr.width - drawW) / 2;
+    const offY = mr.top + (mr.height - drawH) / 2;
+    const wx = vbX + (ev.clientX - offX) / s;
+    const wy = vbY + (ev.clientY - offY) / s;
+    onPanToSvg(wx, wy, lay.width, lay.height);
+  };
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    moveToEvent(e);
+    const onMove = (/** @type {PointerEvent} */ mv) => moveToEvent(mv);
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   });
-  toggle.addEventListener("click", () => v.onExpand(v.expanded === th.id ? null : th.id));
-  const open = t("button", "打开对话", { className: "btn-line" });
-  open.addEventListener("click", () => v.onOpen(th.id));
-  more.append(...(r.parts.length > 0 ? [toggle] : []), open);
-  li.append(more);
-  return li;
+
+  minimapEl.replaceChildren(svg);
 }
 
 /**
- * The task map: the split tree on the left (each part a row, indented by depth, its agent and
- * device), each part's span on a shared time axis on the right. Two open parts on the same
- * agent are tied with a dashed amber line; an agent also busy elsewhere is marked.
- * @param {ReturnType<typeof campaigns>[number]} r @param {string} color @param {Overview} v
+ * Layer 2: Renders the redesigned non-flowchart Spatial Territory Canvas + Permission Lens X-Ray!
+ *
+ * @param {{
+ *   doc: Document,
+ *   graphHost: HTMLElement,
+ *   viewportEl: HTMLElement,
+ *   minimapEl: HTMLElement,
+ *   tooltipEl: HTMLElement,
+ *   metaEl: HTMLElement,
+ *   accountRailEl: HTMLElement,
+ *   lineBadgesEl: HTMLElement,
+ *   clearFocusBtn: HTMLButtonElement,
+ *   resetPosBtn: HTMLButtonElement,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   rules: Record<string, unknown> | null,
+ *   messages: Map<string, import("./threads.js").Envelope>,
+ *   threads: Map<string, import("./threads.js").Thread>,
+ *   seenPairs: Set<string>,
+ *   localDevice: string,
+ *   me: string,
+ *   demo: boolean,
+ *   lens: "flow" | "perm",
+ *   permActor: string,
+ *   permAnimateDraw?: boolean,
+ *   permDryTarget?: string,
+ *   permDryVerdict?: "allow" | "warn" | "deny" | null,
+ *   showRules: boolean,
+ *   activeOnly: boolean,
+ *   selectedSeat: string | null,
+ *   selectedNodes: Set<string>,
+ *   highlightedThread: string | null,
+ *   highlightAccount: string | null,
+ *   expandedPools: Set<string>,
+ *   collabVisibility: Map<string, "blackbox" | "transparent">,
+ *   nodeOffsets: Map<string, { dx: number, dy: number }>,
+ *   getCamera: () => { tx: number, ty: number, scale: number },
+ *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
+ *   onInteractionChange: (active: boolean) => void,
+ *   onOffsetsChanged: () => void,
+ *   onSelectSeat: (seat: string) => void,
+ *   onClickOperator: () => void,
+ *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
+ *   onInspectAirlock: (gate: { fromUser: string, toUser: string, maxDeliver: string, seats: string[] }) => void,
+ *   onToggleNodeSelect: (key: string) => void,
+ *   onPortConnect: (fromSeat: string, toSeat: string) => void,
+ *   onTogglePool: (poolKey: string) => void,
+ *   onToggleCollabVis: (user: string) => void,
+ *   onHoverAccount: (acctId: string | null) => void,
+ *   onClickAccount: (acctId: string) => void,
+ *   onReleaseCond: (condId: string, triggerEl?: Element | null) => void,
+ * }} ctx
+ * @returns {import("./graph.js").TerritoryLayout}
  */
-function taskMap(r, color, v) {
-  const rows = [{ thread: r.thread, depth: 0 }, ...r.parts];
-  const W = 1000;
-  const RH = 46;
-  const TREE = 430;
-  const top = 26;
-  const H = top + rows.length * RH + 8;
-  const starts = rows.map((x) => Date.parse(x.thread.messages[0]?.ts ?? ""));
-  const t0 = Math.min(...starts.filter((n) => !Number.isNaN(n)));
-  const t1 = Math.max(v.now, t0 + 60_000);
-  const tx = (/** @type {number} */ ms) => TREE + 20 + ((ms - t0) / (t1 - t0)) * (W - TREE - 40);
-  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "tmap" });
+export function renderTerritoryCanvas(ctx) {
+  const { doc, graphHost, viewportEl, minimapEl, tooltipEl, metaEl, accountRailEl, lineBadgesEl } =
+    ctx;
+  tooltipEl.hidden = true;
+  if (viewportEl.dataset["tipWired"] !== "1") {
+    viewportEl.dataset["tipWired"] = "1";
+    viewportEl.addEventListener("mouseleave", () => {
+      tooltipEl.hidden = true;
+    });
+  }
+  const allObjs = [...ctx.objects.values()];
+  const seats = allObjs.filter((o) => "instance" in o);
+  const gates = openGates(ctx.rules, allObjs, ctx.me);
+  const conds = conditionalTasks(ctx.messages.values(), ctx.threads);
+  const flowEdges = activeFlowEdges(
+    ctx.messages.values(),
+    ctx.threads,
+    ctx.highlightedThread,
+    ctx.objects,
+    ctx.me,
+    ctx.localDevice,
+  );
+  const acctPools = accountQuotaPools(allObjs, ctx.me);
+  const isPerm = ctx.lens === "perm";
+  const permMatrix = isPerm
+    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
+    : null;
 
-  // The time axis.
-  const axis = s("g", { class: "axis" });
-  const span = t1 - t0;
-  const step =
-    [5, 10, 15, 30, 60, 120, 240].map((m) => m * 60_000).find((m) => span / m <= 6) ?? 480 * 60_000;
-  for (let m = Math.ceil(t0 / step) * step; m <= t1; m += step) {
-    const x = tx(m);
-    axis.append(
-      s("line", { x1: x, y1: top - 6, x2: x, y2: H - 4, class: "tick" }),
-      s(
-        "text",
-        { x, y: top - 10, "text-anchor": "middle", class: "tlabel" },
-        clock(new Date(m).toISOString()),
-      ),
+  /** @type {Set<string> | null} */
+  let hiSeats = null;
+  if (!isPerm && ctx.highlightedThread !== null && ctx.threads.has(ctx.highlightedThread)) {
+    const rId = rootOf(ctx.threads, ctx.highlightedThread);
+    const tree = [ctx.threads.get(rId), ...descendants(ctx.threads, rId).map((d) => d.thread)];
+    hiSeats = new Set();
+    for (const th of tree) {
+      if (th === undefined) continue;
+      for (const p of th.participants) hiSeats.add(p);
+    }
+    for (const c of conds) {
+      if (c.rootId === rId || c.id === rId) {
+        hiSeats.add(c.targetSeat);
+        hiSeats.add(c.fromSeat);
+      }
+    }
+  } else if (!isPerm && ctx.highlightAccount !== null) {
+    const pool = acctPools.find((p) => p.id === ctx.highlightAccount);
+    if (pool !== undefined) hiSeats = new Set(pool.seats);
+  }
+
+  ctx.clearFocusBtn.hidden =
+    ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
+  ctx.resetPosBtn.hidden = ctx.nodeOffsets.size === 0;
+
+  const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
+  const computeLayout = () =>
+    territoryLayout({
+      objects: allObjs,
+      rules: ctx.rules,
+      localDevice: ctx.localDevice,
+      me: ctx.me,
+      width: vpW,
+      seenPairs: ctx.seenPairs,
+      expandedPools: ctx.expandedPools,
+      collabVisibility: ctx.collabVisibility,
+      openGatesList: gates,
+      flowEdges,
+      nodeOffsets: ctx.nodeOffsets,
+    });
+
+  /** @param {MouseEvent} e @param {string} title @param {string} sub */
+  const showTip = (e, title, sub) => {
+    const r = viewportEl.getBoundingClientRect();
+    tooltipEl.replaceChildren(
+      te(doc, "div", title, { className: "tt-head" }),
+      te(doc, "div", sub, { className: "tt-sub" }),
     );
-  }
-  axis.append(s("line", { x1: tx(v.now), y1: top - 6, x2: tx(v.now), y2: H - 4, class: "now" }));
-  svg.append(axis);
+    tooltipEl.hidden = false;
+    const tw = tooltipEl.offsetWidth || 200;
+    const th = tooltipEl.offsetHeight || 48;
+    const x = Math.min(Math.max(8, e.clientX - r.left + 12), Math.max(8, r.width - tw - 12));
+    const y = Math.min(Math.max(8, e.clientY - r.top + 12), Math.max(8, r.height - th - 12));
+    tooltipEl.style.left = `${x}px`;
+    tooltipEl.style.top = `${y}px`;
+  };
+  const hideTip = () => {
+    tooltipEl.hidden = true;
+  };
 
-  /** @type {Map<string, number>} */
-  const yOf = new Map();
-  rows.forEach((x, i) => {
-    yOf.set(x.thread.id, top + i * RH + RH / 2);
-  });
+  /**
+   * Builds and mounts the live Territory SVG + MiniMap at 60fps.
+   * @param {{ x1: number, y1: number, x2: number, y2: number }[]} [snapGuides]
+   * @returns {import("./graph.js").TerritoryLayout}
+   */
+  const mountLiveSvg = (snapGuides = []) => {
+    const lay = computeLayout();
+    const svg = svgEl(doc, "svg", {
+      viewBox: `0 0 ${lay.width} ${lay.height}`,
+      width: lay.width,
+      height: lay.height,
+      class: ctx.showRules && !isPerm ? "t-svg" : "t-svg t-rules-hidden",
+      role: "img",
+      "aria-label": isPerm ? "batolin 权限与隔离透镜画布" : "batolin 无限空间领地画布",
+    });
 
-  // Tree edges.
-  const edges = s("g", { class: "tedges" });
-  for (const x of rows) {
-    if (x.depth === 0) continue;
-    const py = yOf.get(x.thread.parent ?? "");
-    const y = yOf.get(x.thread.id);
-    if (py === undefined || y === undefined) continue;
-    const px = 14 + (x.depth - 1) * 22 + 6;
-    const cx = 14 + x.depth * 22;
-    edges.append(s("path", { d: `M${px} ${py + 8} V${y} H${cx}`, class: "tedge" }));
-  }
-  // Open parts sharing an agent.
-  const openRows = rows.filter((x) => x.thread.status !== "done");
-  for (let i = 0; i < openRows.length; i++) {
-    for (let j = i + 1; j < openRows.length; j++) {
-      const a = openRows[i];
-      const b = openRows[j];
-      if (a === undefined || b === undefined) continue;
-      const shared = a.thread.assignees.filter((x) => b.thread.assignees.includes(x));
-      if (shared.length === 0 || a.depth === 0 || b.depth === 0) continue;
-      const ya = yOf.get(a.thread.id) ?? 0;
-      const yb = yOf.get(b.thread.id) ?? 0;
-      const x = TREE - 8;
-      edges.append(
-        s("path", {
-          d: `M${x - 10} ${ya} C${x + 10} ${ya}, ${x + 10} ${yb}, ${x - 10} ${yb}`,
-          class: "tshare",
+    const getSvgScale = () => {
+      const r = svg.getBoundingClientRect();
+      return {
+        left: r.left,
+        top: r.top,
+        scaleX: r.width > 0 ? lay.width / r.width : 1,
+        scaleY: r.height > 0 ? lay.height / r.height : 1,
+      };
+    };
+
+    /**
+     * Universal 60fps drag engine for Operator, Hub, EVERY Seat, EVERY Enclosure, Source, & Pool.
+     * @param {Element} el
+     * @param {{
+     *   offsetKey: string,
+     *   multiSelectable: boolean,
+     *   leadBox: { x: number, y: number, w: number, h: number },
+     *   onClick: (ev: PointerEvent) => void,
+     * }} cfg
+     */
+    const bindDraggable = (el, cfg) => {
+      el.addEventListener("pointerdown", (rawEv) => {
+        const e = /** @type {PointerEvent} */ (rawEv);
+        if (e.button !== 0) return;
+        const target = /** @type {Element | null} */ (e.target);
+        if (target !== null && target.closest(".t-port, .t-vis-btn, .t-cond-pill") !== null) return;
+        e.stopPropagation();
+        e.preventDefault();
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const { scaleX, scaleY } = getSvgScale();
+        const keys =
+          cfg.multiSelectable && ctx.selectedNodes.has(cfg.offsetKey) && ctx.selectedNodes.size > 1
+            ? [...ctx.selectedNodes]
+            : [cfg.offsetKey];
+        const starts = keys.map((k) => {
+          const prev = ctx.nodeOffsets.get(k);
+          return { key: k, dx: prev?.dx ?? 0, dy: prev?.dy ?? 0 };
+        });
+        const snapTargets =
+          keys.length === 1
+            ? lay.nodes
+                .filter((other) => other.name !== cfg.offsetKey)
+                .map((other) => ({ cx: other.x + other.w / 2, cy: other.y + other.h / 2 }))
+            : [];
+
+        let dragged = false;
+        let rafId = 0;
+        /** @type {{ x1: number, y1: number, x2: number, y2: number }[]} */
+        let pendingGuides = [];
+
+        /** @param {PointerEvent} mv */
+        const onMove = (mv) => {
+          if (!dragged && Math.hypot(mv.clientX - startX, mv.clientY - startY) < 4) return;
+          if (!dragged) {
+            dragged = true;
+            hideTip();
+            viewportEl.classList.add("is-dragging-node");
+            el.classList.add("is-grabbed");
+            ctx.onInteractionChange(true);
+          }
+          let ddx = (mv.clientX - startX) * scaleX;
+          let ddy = (mv.clientY - startY) * scaleY;
+          /** @type {{ x1: number, y1: number, x2: number, y2: number }[]} */
+          const guides = [];
+
+          if (!mv.altKey && snapTargets.length > 0) {
+            const curCx = cfg.leadBox.x + cfg.leadBox.w / 2 + ddx;
+            const curCy = cfg.leadBox.y + cfg.leadBox.h / 2 + ddy;
+            let bestDx = 7;
+            let snapX = null;
+            let bestDy = 7;
+            let snapY = null;
+            for (const t of snapTargets) {
+              if (Math.abs(curCx - t.cx) < bestDx) {
+                bestDx = Math.abs(curCx - t.cx);
+                snapX = t.cx;
+              }
+              if (Math.abs(curCy - t.cy) < bestDy) {
+                bestDy = Math.abs(curCy - t.cy);
+                snapY = t.cy;
+              }
+            }
+            if (snapX !== null) {
+              ddx += snapX - curCx;
+              guides.push({ x1: snapX, y1: -80, x2: snapX, y2: lay.height + 80 });
+            }
+            if (snapY !== null) {
+              ddy += snapY - curCy;
+              guides.push({ x1: -80, y1: snapY, x2: lay.width + 80, y2: snapY });
+            }
+          }
+
+          for (const st of starts) {
+            ctx.nodeOffsets.set(st.key, {
+              dx: Math.round(st.dx + ddx),
+              dy: Math.round(st.dy + ddy),
+            });
+          }
+          pendingGuides = guides;
+          ctx.resetPosBtn.hidden = false;
+
+          if (rafId === 0) {
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              mountLiveSvg(pendingGuides);
+            });
+          }
+        };
+
+        /** @param {PointerEvent} upEv */
+        const onUp = (upEv) => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (rafId !== 0) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          viewportEl.classList.remove("is-dragging-node");
+          el.classList.remove("is-grabbed");
+          if (dragged) {
+            ctx.onInteractionChange(false);
+            mountLiveSvg([]);
+            ctx.onOffsetsChanged();
+          } else {
+            cfg.onClick(upEv);
+          }
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+    };
+
+    const defs = svgEl(doc, "defs", {});
+    const hubGrad = svgEl(doc, "linearGradient", {
+      id: "bat-hub-grad",
+      x1: "0%",
+      y1: "0%",
+      x2: "100%",
+      y2: "100%",
+    });
+    hubGrad.append(
+      svgEl(doc, "stop", { offset: "0%", "stop-color": "#f5b82e" }),
+      svgEl(doc, "stop", { offset: "48%", "stop-color": "#38bdf8" }),
+      svgEl(doc, "stop", { offset: "100%", "stop-color": "#0ea5e9" }),
+    );
+    defs.append(hubGrad);
+
+    const hatch = svgEl(doc, "pattern", {
+      id: "bat-hatch",
+      width: 8,
+      height: 8,
+      patternUnits: "userSpaceOnUse",
+      patternTransform: "rotate(45)",
+    });
+    hatch.append(
+      svgEl(doc, "line", {
+        x1: 0,
+        y1: 0,
+        x2: 0,
+        y2: 8,
+        stroke: "rgba(148,163,184,0.18)",
+        "stroke-width": 2,
+      }),
+    );
+    defs.append(hatch);
+
+    /** @param {string} id @param {string} fill */
+    const mkArrow = (id, fill) => {
+      const m = svgEl(doc, "marker", {
+        id,
+        viewBox: "0 0 8 8",
+        refX: 6.5,
+        refY: 4,
+        markerWidth: 5.5,
+        markerHeight: 5.5,
+        orient: "auto-start-reverse",
+      });
+      m.append(svgEl(doc, "path", { d: "M 1 1.5 L 6.8 4 L 1 6.5 Z", fill }));
+      defs.append(m);
+    };
+    mkArrow("arr-blue", "#0ea5e9");
+    mkArrow("arr-gold", "#f5b82e");
+    mkArrow("arr-indigo", "#0284c7");
+    mkArrow("arr-ok", "#10b981");
+    mkArrow("arr-bad", "#ef4444");
+    svg.append(defs);
+
+    // 1. Cross-User Territories
+    for (const z of lay.zones) {
+      const g = svgEl(doc, "g", { class: "t-zone" });
+      g.append(
+        svgEl(doc, "rect", {
+          x: z.x,
+          y: z.y,
+          width: z.w,
+          height: z.h,
+          rx: 12,
+          class: z.isForeign
+            ? `t-zone-foreign${z.visibility === "transparent" ? " is-transparent" : ""}`
+            : "t-zone-own",
         }),
       );
+      appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
+      const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
+      lbl.textContent = visible(z.isForeign ? `@${z.user}` : `${z.user} · 本域`);
+      g.append(lbl);
+
+      if (z.isForeign) {
+        const isTrans = z.visibility === "transparent";
+        const btnW = isTrans ? 82 : 84;
+        const bx = z.x + z.w - btnW - 10;
+        const by = z.y + 7;
+        const btn = svgEl(doc, "g", {
+          class: `t-vis-btn${isTrans ? " is-on" : ""}`,
+          "data-vis-user": z.user,
+        });
+        btn.append(svgEl(doc, "rect", { x: bx, y: by, width: btnW, height: 21, rx: 5 }));
+        appendSvgIcon(doc, btn, isTrans ? "eye" : "eye-off", bx + 6, by + 4.5, 12);
+        const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
+        bt.textContent = isTrans ? "团队透明" : "§6.2 黑盒";
+        btn.append(bt);
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onToggleCollabVis(z.user);
+        });
+        btn.addEventListener("mousemove", (e) =>
+          showTip(
+            e,
+            isTrans ? `团队透明档 · @${z.user}` : `§6.2 黑盒隔离 · @${z.user}`,
+            isTrans
+              ? `已模拟对方显式授权可见：展开设备分组与活跃步数（凭据/账号仍私有）。点击切回默认黑盒。`
+              : `默认零信任隐私膜：隐藏对方设备名与私有账号，仅见 open 放开席位状态。点击模拟团队透明档。`,
+          ),
+        );
+        btn.addEventListener("mouseleave", hideTip);
+        g.append(btn);
+      }
+      svg.append(g);
+    }
+
+    // 2. Curved Translucent Cross-User Security Membrane (replaces flat flowchart divider!)
+    if (lay.divider !== null) {
+      const { x: dx, y1, y2 } = lay.divider;
+      const my = (y1 + y2) / 2;
+      const curveD = `M ${dx} ${y1} C ${dx - 16} ${(y1 + my) / 2} ${dx + 16} ${(my + y2) / 2} ${dx} ${y2}`;
+      const dg = svgEl(doc, "g", { class: "t-trust-axis" });
+      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-band" }));
+      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-line" }));
+      const dl = svgEl(doc, "text", {
+        x: dx,
+        y: y1 - 8,
+        "text-anchor": "middle",
+        class: "t-divider-lbl",
+      });
+      dl.textContent = "§6.2 ZERO-TRUST MEMBRANE";
+      dg.append(dl);
+      svg.append(dg);
+    }
+
+    // 3. Hardware Enclosures (Draggable translucent hardware bays)
+    for (const enc of lay.enclosures) {
+      const eg = svgEl(doc, "g", { class: "t-encl-group", "data-encl": enc.name });
+      const cls = `t-encl${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`;
+      eg.append(
+        svgEl(doc, "rect", { x: enc.x, y: enc.y, width: enc.w, height: enc.h, rx: 18, class: cls }),
+      );
+      if (enc.asleep) {
+        eg.append(
+          svgEl(doc, "rect", {
+            x: enc.x,
+            y: enc.y,
+            width: enc.w,
+            height: enc.h,
+            rx: 18,
+            fill: "url(#bat-hatch)",
+          }),
+        );
+      }
+      eg.append(
+        svgEl(doc, "rect", {
+          x: enc.x + 10,
+          y: enc.y,
+          width: enc.w - 20,
+          height: 2.5,
+          rx: 1.5,
+          class: `t-encl-bar${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`,
+        }),
+      );
+      const corners = [
+        [enc.x, enc.y],
+        [enc.x + enc.w, enc.y],
+        [enc.x, enc.y + enc.h],
+        [enc.x + enc.w, enc.y + enc.h],
+      ];
+      for (const [cx, cy] of corners) {
+        eg.append(
+          svgEl(doc, "line", { x1: cx - 3, y1: cy, x2: cx + 3, y2: cy, class: "t-encl-tick" }),
+        );
+        eg.append(
+          svgEl(doc, "line", { x1: cx, y1: cy - 3, x2: cx, y2: cy + 3, class: "t-encl-tick" }),
+        );
+      }
+      appendSvgIcon(doc, eg, deviceIconName(enc.name), enc.x + 11, enc.y + 10, 12, "t-encl-ic");
+      const dn = svgEl(doc, "text", { x: enc.x + 27, y: enc.y + 20, class: "t-encl-name" });
+      dn.textContent = visible(clip(enc.name, 18));
+      eg.append(dn);
+
+      const tag = svgEl(doc, "text", {
+        x: enc.x + enc.w - 11,
+        y: enc.y + 20,
+        "text-anchor": "end",
+        class: `t-encl-tag${enc.local ? "" : " remote"}`,
+      });
+      tag.textContent = enc.asleep ? "SLEEP" : enc.local ? "LOCAL" : "RELAY";
+      eg.append(tag);
+
+      bindDraggable(eg, {
+        offsetKey: enc.key,
+        multiSelectable: false,
+        leadBox: enc,
+        onClick: () => {},
+      });
+      svg.append(eg);
+    }
+
+    // 4. Static Rule Skeleton Layer + Operator Link
+    const rulesLayer = svgEl(doc, "g", { class: "t-layer-rules" });
+    for (const b of lay.busPaths) {
+      rulesLayer.append(svgEl(doc, "path", { d: b.d, class: "t-bus" }));
+    }
+    if (!isPerm) {
+      for (const r of lay.rulePaths) {
+        const cls = `t-rule${r.kind === "deny" ? " is-deny" : r.kind === "manage" ? " is-manage" : ""}${r.used ? "" : " is-unused"}`;
+        rulesLayer.append(svgEl(doc, "path", { d: r.d, class: cls }));
+      }
+      if (lay.operator.linkPath !== null) {
+        rulesLayer.append(svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" }));
+      }
+    }
+    svg.append(rulesLayer);
+
+    // 5. Flow Layer (Flow mode) OR Permission Governance X-Ray Layer (Permission Lens!)
+    const flowLayer = svgEl(doc, "g", { class: "t-layer-flow" });
+    const pillLayer = svgEl(doc, "g", { class: "t-layer-pills" });
+
+    if (isPerm && permMatrix !== null) {
+      const fromBox = lay.anchors.get(ctx.permActor);
+      if (fromBox !== undefined) {
+        const fcx = fromBox.x + fromBox.w / 2;
+        const fcy = fromBox.y + fromBox.h / 2;
+        let idx = 0;
+        for (const [toName, rel] of permMatrix.outgoing) {
+          if (rel.effect === "isolated") continue;
+          const toBox = lay.anchors.get(toName);
+          if (toBox === undefined || toBox === fromBox) continue;
+          const tcx = toBox.x + toBox.w / 2;
+          const tcy = toBox.y + toBox.h / 2;
+          const dx = tcx - fcx;
+          const dy = tcy - fcy;
+
+          // Route cleanly from perimeter anchor points with gentle alternating curvature
+          const horiz = Math.abs(dx) >= Math.abs(dy);
+          const sx = horiz ? (dx >= 0 ? fromBox.x + fromBox.w : fromBox.x) : fcx;
+          const sy = horiz ? fcy : dy >= 0 ? fromBox.y + fromBox.h : fromBox.y;
+          const ex = horiz ? (dx >= 0 ? toBox.x : toBox.x + toBox.w) : tcx;
+          const ey = horiz ? tcy : dy >= 0 ? toBox.y : toBox.y + toBox.h;
+          const bend = (idx++ % 2 === 0 ? -1 : 1) * 22;
+          const cx = Math.round((sx + ex) / 2 + (horiz ? 0 : bend));
+          const cy = Math.round((sy + ey) / 2 + (horiz ? bend : 0));
+          const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${cx} ${cy} ${Math.round(ex)} ${Math.round(ey)}`;
+
+          const tierCls =
+            rel.effect === "deny"
+              ? "is-deny"
+              : rel.maxDeliver === "passive"
+                ? "is-passive"
+                : rel.maxDeliver === "turn"
+                  ? "is-turn"
+                  : "is-now";
+          const marker =
+            rel.effect === "deny"
+              ? "url(#arr-bad)"
+              : rel.maxDeliver === "passive"
+                ? "url(#arr-gold)"
+                : rel.maxDeliver === "turn"
+                  ? "url(#arr-ok)"
+                  : "url(#arr-blue)";
+          const isDryProbe =
+            ctx.permDryTarget !== undefined &&
+            ctx.permDryTarget === toName &&
+            ctx.permDryVerdict !== undefined &&
+            ctx.permDryVerdict !== null;
+          const edgeCls = [
+            "t-perm-edge",
+            tierCls,
+            ctx.permAnimateDraw ? "is-drawing" : "",
+            isDryProbe ? `is-dry-probe probe-${ctx.permDryVerdict}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const edgeEl = svgEl(doc, "path", {
+            d,
+            class: edgeCls,
+            pathLength: 100,
+            "data-perm-to": toName,
+            "marker-end": marker,
+          });
+          if (ctx.permAnimateDraw) {
+            edgeEl.style.setProperty("--stagger", `${(idx - 1) * 24}ms`);
+          }
+          flowLayer.append(edgeEl);
+
+          // Crisp governance tier badge staggered cleanly along the channel so sibling labels never stack!
+          const tPos = horiz ? 0.44 + ((idx - 1) % 3) * 0.13 : 0.48;
+          const invT = 1 - tPos;
+          const mx = Math.round(invT * invT * sx + 2 * invT * tPos * cx + tPos * tPos * ex);
+          const my = Math.round(invT * invT * sy + 2 * invT * tPos * cy + tPos * tPos * ey);
+          const label =
+            rel.effect === "deny"
+              ? "✕ DENY"
+              : rel.canManage
+                ? `${rel.maxDeliver ?? "allow"} · ⚡`
+                : (rel.maxDeliver ?? "allow");
+          const bw = Math.max(38, label.length * 6.4 + 12);
+          const bg = svgEl(doc, "g", {
+            class: `t-perm-badge ${tierCls}${ctx.permAnimateDraw ? " is-drawing" : ""}`,
+          });
+          if (ctx.permAnimateDraw) {
+            bg.style.setProperty("--stagger", `${(idx - 1) * 24 + 90}ms`);
+          }
+          bg.append(
+            svgEl(doc, "rect", { x: mx - bw / 2, y: my - 9, width: bw, height: 18, rx: 9 }),
+          );
+          const bt = svgEl(doc, "text", { x: mx, y: my + 3, "text-anchor": "middle" });
+          bt.textContent = label;
+          bg.append(bt);
+          bg.addEventListener("mousemove", (e) =>
+            showTip(
+              e,
+              `${ctx.permActor === "__person__" ? "你" : `@${ctx.permActor}`} → @${toName}`,
+              rel.ruleSource,
+            ),
+          );
+          bg.addEventListener("mouseleave", hideTip);
+          pillLayer.append(bg);
+        }
+      }
+    } else {
+      const hasThreadFocus = ctx.highlightedThread !== null;
+      for (const fp of lay.flowPaths) {
+        const isDim =
+          (hasThreadFocus && !fp.highlighted) ||
+          (ctx.highlightAccount !== null &&
+            hiSeats !== null &&
+            !hiSeats.has(fp.from) &&
+            !hiSeats.has(fp.to));
+        const cls = [
+          "t-flow",
+          fp.conditional ? "is-cond" : "",
+          fp.boundary === "cross_user"
+            ? "is-cross-user"
+            : fp.boundary === "cross_device"
+              ? "is-cross-dev"
+              : "",
+          fp.live && !fp.conditional ? "is-live" : "",
+          fp.highlighted ? "is-hi" : "",
+          isDim ? "is-dim" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const marker = fp.conditional
+          ? "url(#arr-indigo)"
+          : fp.boundary === "cross_user"
+            ? "url(#arr-gold)"
+            : "url(#arr-blue)";
+        flowLayer.append(svgEl(doc, "path", { d: fp.d, class: cls, "marker-end": marker }));
+
+        if (fp.conditional && fp.condId !== null) {
+          const cg = svgEl(doc, "g", { class: "t-cond-pill", "data-cond-id": fp.condId });
+          const pw = 66;
+          const ph = 20;
+          cg.append(
+            svgEl(doc, "rect", {
+              x: fp.mx - pw / 2,
+              y: fp.my - ph / 2,
+              width: pw,
+              height: ph,
+              rx: 10,
+            }),
+          );
+          appendSvgIcon(doc, cg, "hourglass", fp.mx - pw / 2 + 6, fp.my - 5.5, 11);
+          const ct = svgEl(doc, "text", { x: fp.mx - pw / 2 + 20, y: fp.my + 3.5 });
+          ct.textContent = `等${fp.waitCount} ▶`;
+          cg.append(ct);
+          const cid = fp.condId;
+          cg.addEventListener("click", (e) => {
+            e.stopPropagation();
+            hideTip();
+            ctx.onReleaseCond(cid, cg);
+          });
+          cg.addEventListener("mousemove", (e) =>
+            showTip(
+              e,
+              `条件派发 → @${fp.to}`,
+              `等待 ${fp.waitCount} 项前置完成。点击立即放行投递 ▶`,
+            ),
+          );
+          cg.addEventListener("mouseleave", hideTip);
+          pillLayer.append(cg);
+        }
+      }
+    }
+    svg.append(flowLayer);
+
+    // 6. Cross-User Airlock Valves carved into the Security Membrane (Flow mode clickable -> Permission Dry-Run!)
+    if (!isPerm) {
+      for (const gate of lay.gates) {
+        const isTurn = gate.maxDeliver === "turn" || gate.maxDeliver === "now";
+        const gg = svgEl(doc, "g", {
+          class: `t-airlock${isTurn ? " is-turn" : ""}`,
+          "data-airlock": gate.id,
+        });
+        const aw = 104;
+        const ah = 28;
+        const ax = Math.round(gate.x + gate.w / 2 - aw / 2);
+        const ay = Math.round(gate.y + gate.h / 2 - ah / 2);
+        gg.append(
+          svgEl(doc, "rect", {
+            x: ax,
+            y: ay,
+            width: aw,
+            height: ah,
+            rx: 14,
+            class: "t-airlock-body",
+          }),
+        );
+        appendSvgIcon(doc, gg, "airlock", ax + 8, ay + 8, 12);
+        const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
+        gt.textContent = gate.maxDeliver === "passive" ? "passive 气闸" : `${gate.maxDeliver} 气闸`;
+        gg.append(gt);
+        gg.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideTip();
+          ctx.onInspectAirlock(gate);
+        });
+        gg.addEventListener("mousemove", (e) =>
+          showTip(
+            e,
+            `跨人气闸 · 最高 ${gate.maxDeliver}`,
+            `${gate.fromUser} ↔ ${gate.toUser}（放行 ${gate.seats.length} 席位）· 点击打开权限透镜与 Dry-Run 试探`,
+          ),
+        );
+        gg.addEventListener("mouseleave", hideTip);
+        svg.append(gg);
+      }
+    }
+
+    // 7. Human Operator Medallion (`YOU`) — Circular gold command anchor!
+    const op = lay.operator;
+    const isOpActor = isPerm && ctx.permActor === "__person__";
+    const opg = svgEl(doc, "g", {
+      class: `t-operator${isOpActor ? " perm-actor" : ""}`,
+      "data-operator": op.name,
+      "data-drag-key": "op:you",
+    });
+    opg.append(svgEl(doc, "circle", { cx: op.cx, cy: op.cy, r: op.r + 5, class: "t-op-halo" }));
+    opg.append(svgEl(doc, "circle", { cx: op.cx, cy: op.cy, r: op.r - 1, class: "t-op-core" }));
+    appendSvgIcon(doc, opg, "person", op.cx - 7, op.cy - 12, 14, "t-encl-ic");
+    const opTxt = svgEl(doc, "text", {
+      x: op.cx,
+      y: op.cy + 13,
+      "text-anchor": "middle",
+      class: "t-op-label",
+    });
+    opTxt.textContent = "YOU";
+    opg.append(opTxt);
+    bindDraggable(opg, {
+      offsetKey: "op:you",
+      multiSelectable: true,
+      leadBox: op,
+      onClick: () => {
+        hideTip();
+        if (isPerm) ctx.onSelectPermActor("__person__");
+        else ctx.onClickOperator();
+      },
+    });
+    opg.addEventListener("mousemove", (e) => {
+      if (viewportEl.classList.contains("is-dragging-node")) return;
+      showTip(
+        e,
+        `人类操作者 · ${op.name} (YOU)`,
+        isPerm
+          ? "点击以「你」为主体透视本域直发权限与跨人隔离边界"
+          : "指挥闭环起点与决策终点 · 点击快速唤起 ⌘K 指令台（可拖拽）",
+      );
+    });
+    opg.addEventListener("mouseleave", hideTip);
+    svg.append(opg);
+
+    // 8. Inbound Sources — Pointed Signal Intake Wedges (NOT boxes!)
+    for (const s of lay.sources) {
+      const off = s.obj["state"] !== "connected";
+      const dim = isPerm || (hiSeats !== null && !hiSeats.has(s.name));
+      const srcKey = `src:${s.name}`;
+      const isMulti = ctx.selectedNodes.has(srcKey);
+      const sg = svgEl(doc, "g", {
+        class: `t-src${off ? " is-off" : ""}${dim ? " is-dim" : ""}${isMulti ? " is-multi-sel" : ""}`,
+        "data-source": s.name,
+        "data-drag-key": srcKey,
+      });
+      sg.append(
+        svgEl(doc, "polygon", {
+          points: intakeWedgePoints(s.x, s.y, s.w, s.h),
+          class: "t-src-shape",
+        }),
+      );
+      appendSvgIcon(doc, sg, "source", s.x + 8, s.y + 9, 12, "t-node-ic");
+      const st = svgEl(doc, "text", { x: s.x + 23, y: s.y + 18.5 });
+      st.textContent = visible(clip(s.name, 9));
+      sg.append(st);
+      sg.append(
+        svgEl(doc, "circle", {
+          cx: s.x + s.w - 13,
+          cy: s.y + s.h / 2,
+          r: 2.8,
+          class: off ? "t-dot-stopped" : "t-dot-idle",
+        }),
+      );
+      bindDraggable(sg, {
+        offsetKey: srcKey,
+        multiSelectable: true,
+        leadBox: s,
+        onClick: (upEv) => {
+          if (upEv.shiftKey) ctx.onToggleNodeSelect(srcKey);
+        },
+      });
+      sg.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(
+          e,
+          `外部信号口 · ${s.name}`,
+          off ? "已断开（单向入站触发口，可拖拽）" : "已连接（外部事件单向注入，可拖拽）",
+        );
+      });
+      sg.addEventListener("mouseleave", hideTip);
+      svg.append(sg);
+    }
+
+    // 9. Wildcard Pool Modules — Radial Swarm Cluster (circular hive, NOT stacked rectangle!)
+    for (const p of lay.pools) {
+      const anyHi = hiSeats !== null && p.seats.some((s) => hiSeats.has(String(s["seat"])));
+      const isDim = isPerm ? false : hiSeats !== null && !anyHi;
+      const poolKey = `pool:${p.key}`;
+      const isMulti = ctx.selectedNodes.has(poolKey);
+      const pg = svgEl(doc, "g", {
+        class: `t-pool${isDim ? " is-dim" : ""}${isMulti ? " is-multi-sel" : ""}`,
+        "data-pool-key": p.key,
+        "data-drag-key": poolKey,
+      });
+      const rCx = p.x + 30;
+      const rCy = p.y + p.h / 2;
+      // Capsule backing + circular swarm ring on left
+      pg.append(
+        svgEl(doc, "rect", {
+          x: p.x + 14,
+          y: p.y + 4,
+          width: p.w - 14,
+          height: p.h - 8,
+          rx: 24,
+          class: "t-pool-box",
+        }),
+      );
+      pg.append(svgEl(doc, "circle", { cx: rCx, cy: rCy, r: 24, class: "t-pool-ring-outer" }));
+      pg.append(svgEl(doc, "circle", { cx: rCx, cy: rCy, r: 19, class: "t-pool-ring" }));
+
+      // Live orbiting dots inside the radial swarm ring!
+      const dots = p.seats.slice(0, 8);
+      dots.forEach((s, i) => {
+        const a = (i / Math.max(1, dots.length)) * Math.PI * 2 - Math.PI / 2;
+        const dx = rCx + Math.cos(a) * 11.5;
+        const dy = rCy + Math.sin(a) * 11.5;
+        pg.append(
+          svgEl(doc, "circle", {
+            cx: dx,
+            cy: dy,
+            r: 2.6,
+            class: `t-dot-${stateClass(s["state"])}`,
+          }),
+        );
+      });
+      const cntTxt = svgEl(doc, "text", {
+        x: rCx,
+        y: rCy + 3.5,
+        "text-anchor": "middle",
+        class: "t-pool-title",
+      });
+      cntTxt.textContent = String(p.seats.length);
+      pg.append(cntTxt);
+
+      const pt = svgEl(doc, "text", { x: p.x + 58, y: p.y + 24, class: "t-pool-title" });
+      pt.textContent = visible(p.prefix);
+      pg.append(pt);
+
+      const sub = svgEl(doc, "text", { x: p.x + 58, y: p.y + 40, class: "t-pool-cnt" });
+      sub.textContent = `${p.working}忙 · ${p.idle}闲 · 展开`;
+      pg.append(sub);
+
+      bindDraggable(pg, {
+        offsetKey: poolKey,
+        multiSelectable: true,
+        leadBox: p,
+        onClick: (upEv) => {
+          hideTip();
+          if (upEv.shiftKey) ctx.onToggleNodeSelect(poolKey);
+          else ctx.onTogglePool(p.key);
+        },
+      });
+      pg.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(
+          e,
+          `${p.prefix} 集群蜂巢 (${p.seats.length} 席位)`,
+          `忙 ${p.working} · 闲 ${p.idle} · 停 ${p.stopped}。点击就地展开全部席位，按住可拖拽。`,
+        );
+      });
+      pg.addEventListener("mouseleave", hideTip);
+      svg.append(pg);
+    }
+
+    // 10. Hub Command Core (Octagonal Nucleus) & Seat Pods (Tactile Capsules)
+    for (const n of lay.nodes) {
+      const st = stateClass(n.obj["state"]);
+      const isSel = ctx.selectedSeat === n.name;
+      const isMulti = ctx.selectedNodes.has(n.name);
+      const isHi = hiSeats !== null && hiSeats.has(n.name);
+      const activePass =
+        !ctx.activeOnly || st === "working" || st === "blocked" || st === "failed" || n.isHub;
+
+      // Permission Lens role classes
+      let permCls = "";
+      let showManageRing = false;
+      if (isPerm && permMatrix !== null) {
+        if (ctx.permActor === n.name) permCls = "perm-actor";
+        else {
+          const rel = permMatrix.outgoing.get(n.name);
+          if (rel === undefined || rel.effect === "isolated") permCls = "perm-isolated";
+          else if (rel.effect === "deny") permCls = "perm-deny";
+          else if (rel.canManage) {
+            permCls = "perm-manage";
+            showManageRing = true;
+          } else permCls = "perm-allow";
+        }
+      }
+      const isDim = !isPerm && ((hiSeats !== null && !isHi) || !activePass);
+
+      const isDryTarget =
+        isPerm &&
+        ctx.permDryTarget !== undefined &&
+        ctx.permDryTarget === n.name &&
+        ctx.permDryVerdict !== undefined &&
+        ctx.permDryVerdict !== null;
+
+      const ng = svgEl(doc, "g", {
+        class: [
+          "t-node",
+          `st-${st}`,
+          n.isHub ? "is-hub" : "",
+          n.isBlackbox ? "is-blackbox" : "",
+          isSel && !isPerm ? "is-selected" : "",
+          isMulti ? "is-multi-sel" : "",
+          isHi ? "is-hi" : "",
+          isDim ? "is-dim" : "",
+          permCls,
+          isDryTarget ? `is-dry-target probe-${ctx.permDryVerdict}` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        "data-seat": n.name,
+        "data-drag-key": n.name,
+      });
+
+      if (showManageRing) {
+        ng.append(
+          svgEl(doc, "rect", {
+            x: n.x - 4,
+            y: n.y - 4,
+            width: n.w + 8,
+            height: n.h + 8,
+            rx: n.isHub ? 14 : 15,
+            class: "t-perm-manage-ring",
+          }),
+        );
+      }
+
+      const hostKey = hostIconName(typeof n.obj["host"] === "string" ? n.obj["host"] : null);
+      if (n.isHub) {
+        // Sculptural Octagonal Hub Command Core + subtle outer halo!
+        ng.append(
+          svgEl(doc, "polygon", {
+            points: octagonPoints(n.x - 5, n.y - 5, n.w + 10, n.h + 10, 15),
+            class: "t-hub-halo",
+          }),
+        );
+        ng.append(
+          svgEl(doc, "polygon", {
+            points: octagonPoints(n.x, n.y, n.w, n.h, 12),
+            class: "t-hub-core t-node-box",
+          }),
+        );
+        ng.append(
+          svgEl(doc, "rect", {
+            x: n.x + 18,
+            y: n.y + 1,
+            width: n.w - 36,
+            height: 2.5,
+            rx: 1.5,
+            class: "t-stripe-hub",
+          }),
+        );
+      } else {
+        // Tactile Capsule Seat Pod (`rx: 13`)
+        ng.append(
+          svgEl(doc, "rect", {
+            x: n.x,
+            y: n.y,
+            width: n.w,
+            height: n.h,
+            rx: 13,
+            class: "t-node-box",
+          }),
+        );
+        if (!n.isBlackbox) {
+          ng.append(
+            svgEl(doc, "rect", {
+              x: n.x + 2,
+              y: n.y + 12,
+              width: 2.5,
+              height: n.h - 24,
+              rx: 1.5,
+              class: `t-stripe-${hostKey}`,
+            }),
+          );
+        }
+      }
+
+      const dotX = n.x + (n.isHub ? 18 : 15);
+      const dotY = n.y + (n.isHub ? 22 : 19);
+      if (st === "working" || st === "blocked" || st === "failed") {
+        ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 4, class: `t-beacon ${st}` }));
+      }
+      ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 3.5, class: `t-dot-${st}` }));
+
+      const nm = svgEl(doc, "text", { x: dotX + 10, y: dotY + 4, class: "t-node-name" });
+      nm.textContent = visible(clip(n.name, n.isHub ? 16 : 14));
+      ng.append(nm);
+
+      if (showManageRing) {
+        appendSvgIcon(doc, ng, "power", n.x + n.w - 22, n.y + 12, 13, "t-node-ic");
+      } else if (!n.isBlackbox) {
+        appendSvgIcon(
+          doc,
+          ng,
+          n.isHub ? "hub" : hostKey,
+          n.x + n.w - 22,
+          n.y + (n.isHub ? 14 : 12),
+          13,
+          "t-node-ic",
+        );
+      } else {
+        appendSvgIcon(doc, ng, "lock", n.x + n.w - 20, n.y + 13, 11, "t-node-ic");
+      }
+
+      const signals =
+        /** @type {{ steps?: { done?: number, total?: number, current?: string }, activity?: { last_tool?: string } } | undefined} */ (
+          n.obj["signals"]
+        );
+      const preview =
+        /** @type {{ steps?: { done?: number, total?: number }, host?: string } | undefined} */ (
+          n.obj["transparent_preview"]
+        );
+      const steps = !n.isBlackbox
+        ? (signals?.steps ?? (n.isForeign ? preview?.steps : undefined))
+        : undefined;
+
+      if (st === "blocked" || st === "failed") {
+        const ag = svgEl(doc, "g", { class: `t-alert-pill${st === "failed" ? " is-bad" : ""}` });
+        ag.append(
+          svgEl(doc, "rect", {
+            x: n.x + n.w - 42,
+            y: n.y + n.h - 21,
+            width: 32,
+            height: 15,
+            rx: 7,
+          }),
+        );
+        const attention = /** @type {{ kind?: string } | undefined} */ (n.obj["attention"]);
+        const aIcon =
+          st === "failed" ? "alert" : attention?.kind === "question" ? "question" : "permission";
+        appendSvgIcon(doc, ag, aIcon, n.x + n.w - 31, n.y + n.h - 19, 11);
+        ng.append(ag);
+      } else if (
+        steps !== undefined &&
+        typeof steps.done === "number" &&
+        typeof steps.total === "number"
+      ) {
+        const sg = svgEl(doc, "g", { class: "t-step-pill" });
+        sg.append(
+          svgEl(doc, "rect", {
+            x: n.x + n.w - 40,
+            y: n.y + n.h - 21,
+            width: 30,
+            height: 14,
+            rx: 7,
+          }),
+        );
+        const stTxt = svgEl(doc, "text", {
+          x: n.x + n.w - 25,
+          y: n.y + n.h - 11,
+          "text-anchor": "middle",
+        });
+        stTxt.textContent = `${steps.done}/${steps.total}`;
+        sg.append(stTxt);
+        ng.append(sg);
+      }
+
+      const ctxUsed = n.isBlackbox ? null : context(n.obj);
+      const barX = n.x + 14;
+      const barY = n.y + n.h - 12;
+      const barW = n.w - 64;
+      if (ctxUsed !== null) {
+        const pct = Math.round(ctxUsed * 100);
+        ng.append(
+          svgEl(doc, "rect", {
+            x: barX,
+            y: barY,
+            width: barW,
+            height: 3,
+            rx: 1.5,
+            class: "t-ctx-track",
+          }),
+        );
+        ng.append(
+          svgEl(doc, "rect", {
+            x: barX,
+            y: barY,
+            width: Math.max(3, Math.round(barW * ctxUsed)),
+            height: 3,
+            rx: 1.5,
+            class: `t-ctx-fill${pct >= 85 ? " is-crit" : pct >= 70 ? " is-high" : ""}`,
+          }),
+        );
+        const sub = svgEl(doc, "text", { x: barX, y: barY - 4, class: "t-node-sub" });
+        const tool = signals?.activity?.last_tool;
+        sub.textContent = visible(tool ? `${tool} · ${pct}%` : `${pct}%`);
+        ng.append(sub);
+      } else {
+        const sub = svgEl(doc, "text", { x: barX, y: barY, class: "t-node-sub" });
+        sub.textContent = visible(
+          n.isBlackbox
+            ? `${SEAT_STATE_TEXT[st] ?? st} · §6.2黑盒`
+            : st === "unknown"
+              ? String(n.obj["remote_reason"] ?? "离线")
+              : (SEAT_STATE_TEXT[st] ?? st),
+        );
+        ng.append(sub);
+      }
+
+      // Right-Edge Port Handle (drag wire to another seat to open pre-wired conditional dispatch!)
+      if (!isPerm) {
+        const px = n.x + n.w;
+        const py = n.y + n.h / 2;
+        const port = svgEl(doc, "g", { class: "t-port", "data-port-from": n.name });
+        port.append(svgEl(doc, "circle", { cx: px, cy: py, r: 6.5 }));
+        port.append(
+          svgEl(doc, "path", {
+            d: `M ${px - 2.6} ${py} H ${px + 2.6} M ${px} ${py - 2.6} V ${py + 2.6}`,
+          }),
+        );
+        port.addEventListener("mousemove", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, `从 @${n.name} 拉线连接`, "按住拖到另一席位，直接建立条件依赖派发");
+        });
+        port.addEventListener("mouseleave", hideTip);
+        port.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          e.preventDefault();
+          hideTip();
+          ctx.onInteractionChange(true);
+          const wire = svgEl(doc, "path", {
+            class: "t-draft-wire",
+            "marker-end": "url(#arr-indigo)",
+            d: `M ${px} ${py} L ${px} ${py}`,
+          });
+          pillLayer.append(wire);
+          /** @type {Element | null} */
+          let hoveredEl = null;
+
+          /** @param {PointerEvent} mv */
+          const onMove = (mv) => {
+            const sc = getSvgScale();
+            const ptX = (mv.clientX - sc.left) * sc.scaleX;
+            const ptY = (mv.clientY - sc.top) * sc.scaleY;
+            const mx = (px + ptX) / 2;
+            wire.setAttribute("d", `M ${px} ${py} C ${mx} ${py} ${mx} ${ptY} ${ptX} ${ptY}`);
+            const hit =
+              typeof doc.elementsFromPoint === "function"
+                ? (doc
+                    .elementsFromPoint(mv.clientX, mv.clientY)
+                    .map((elm) => elm.closest(".t-node[data-seat]"))
+                    .find((elm) => elm !== null && elm.getAttribute("data-seat") !== n.name) ??
+                  null)
+                : null;
+            if (hoveredEl !== hit) {
+              hoveredEl?.classList.remove("is-drop-target");
+              hoveredEl = hit;
+              hoveredEl?.classList.add("is-drop-target");
+            }
+          };
+
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            wire.remove();
+            const toSeat = hoveredEl?.getAttribute("data-seat") ?? null;
+            hoveredEl?.classList.remove("is-drop-target");
+            ctx.onInteractionChange(false);
+            if (toSeat !== null && toSeat !== n.name) {
+              const fxSvg = /** @type {SVGElement | null} */ (
+                /** @type {unknown} */ (doc.getElementById("canvas-fx-layer"))
+              );
+              emitTargetRipple(fxSvg, lay, toSeat, "blue");
+              ctx.onPortConnect(n.name, toSeat);
+            }
+          };
+
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
+        });
+        ng.append(port);
+      }
+
+      bindDraggable(ng, {
+        offsetKey: n.name,
+        multiSelectable: true,
+        leadBox: n,
+        onClick: (upEv) => {
+          hideTip();
+          if (isPerm) {
+            ctx.onSelectPermActor(n.name);
+            return;
+          }
+          if (upEv.shiftKey) ctx.onToggleNodeSelect(n.name);
+          else ctx.onSelectSeat(n.name);
+        },
+      });
+
+      ng.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        if (isPerm && permMatrix !== null) {
+          if (ctx.permActor === n.name) {
+            showTip(
+              e,
+              `当前透视主体 · @${n.name}`,
+              `可达 ${permMatrix.allowCount} · 拦截 ${permMatrix.denyCount} · 隔离 ${permMatrix.isolatedCount}`,
+            );
+          } else {
+            const rel = permMatrix.outgoing.get(n.name);
+            showTip(
+              e,
+              `@${n.name} · ${rel?.effect === "allow" ? `允许 (${rel.maxDeliver})` : rel?.effect === "deny" ? "显式拦截" : "隔离不可达"}`,
+              `${rel?.ruleSource ?? "无直达通道"} · 点击切换 @${n.name} 为权限主体`,
+            );
+          }
+          return;
+        }
+        const waitTxt = typeof n.obj["waiting_for"] === "string" ? n.obj["waiting_for"] : "";
+        const hostTxt = n.isBlackbox ? "黑盒隐藏" : String(n.obj["host"] ?? "claude-code");
+        const devTxt = n.isBlackbox ? "设备隐藏 (§6.2)" : (n.device ?? ctx.localDevice);
+        const stepTxt = steps?.current ? ` · 正在: ${steps.current}` : "";
+        showTip(
+          e,
+          `@${n.name} · ${SEAT_STATE_TEXT[st] ?? st}`,
+          waitTxt || `${hostTxt} · ${devTxt}${stepTxt}（拖拽排布 · Shift 多选 · + 拉线）`,
+        );
+      });
+      ng.addEventListener("mouseleave", hideTip);
+      svg.append(ng);
+    }
+
+    if (snapGuides.length > 0) {
+      const sg = svgEl(doc, "g", { class: "t-layer-guides" });
+      for (const gl of snapGuides) {
+        sg.append(
+          svgEl(doc, "line", {
+            x1: gl.x1,
+            y1: gl.y1,
+            x2: gl.x2,
+            y2: gl.y2,
+            class: "t-snap-guide",
+          }),
+        );
+      }
+      svg.append(sg);
+    }
+
+    svg.append(pillLayer);
+    graphHost.replaceChildren(svg);
+    // Keep persistent FX layer dimensions synced to live SVG WITHOUT clearing active FX animations!
+    const fxSvg = doc.getElementById("canvas-fx-layer");
+    if (fxSvg !== null) {
+      fxSvg.setAttribute("viewBox", `0 0 ${lay.width} ${lay.height}`);
+      fxSvg.setAttribute("width", String(lay.width));
+      fxSvg.setAttribute("height", String(lay.height));
+    }
+    renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, ctx.getCamera(), ctx.onPanToSvg);
+    return lay;
+  };
+
+  const lay = mountLiveSvg([]);
+
+  // Top header line badges
+  lineBadgesEl.replaceChildren();
+  const modeChip = doc.createElement("span");
+  modeChip.className = `lb-chip ${lay.mode === "star" ? "is-star" : "is-mesh"}`;
+  modeChip.title = lay.mode === "star" ? "星形中心拓扑 (star.hub)" : "无中心网状拓扑 (mesh)";
+  modeChip.append(
+    iconEl(doc, lay.mode === "star" ? "hub" : "mesh", { size: 11 }),
+    te(doc, "span", lay.mode === "star" ? "star" : "mesh"),
+  );
+  lineBadgesEl.append(modeChip);
+
+  const ownDevCount = new Set(
+    seats
+      .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
+      .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+  ).size;
+  if (ownDevCount > 1) {
+    const dc = doc.createElement("span");
+    dc.className = "lb-chip";
+    dc.title = `${ownDevCount} 台设备协同`;
+    dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
+    lineBadgesEl.append(dc);
+  }
+  if (lay.team) {
+    const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+    const uc = doc.createElement("span");
+    uc.className = "lb-chip";
+    uc.title = `${uCount} 位协作者（跨人隔离 + open 气闸）`;
+    uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", `${uCount}人`));
+    lineBadgesEl.append(uc);
+  }
+
+  // Canvas floating top-right numeric status pills
+  let cWork = 0;
+  let cIdle = 0;
+  let cBlock = 0;
+  let cFail = 0;
+  for (const s of seats) {
+    const st = stateClass(s["state"]);
+    if (st === "working") cWork++;
+    else if (st === "idle") cIdle++;
+    else if (st === "blocked") cBlock++;
+    else if (st === "failed") cFail++;
+  }
+  metaEl.replaceChildren();
+  const addPill = (
+    /** @type {string} */ cls,
+    /** @type {number} */ n,
+    /** @type {string} */ tip,
+  ) => {
+    if (n <= 0) return;
+    const p = doc.createElement("span");
+    p.className = "cm-pill";
+    p.title = tip;
+    const d = doc.createElement("i");
+    d.className = `cm-dot ${cls}`;
+    p.append(d, te(doc, "span", String(n)));
+    metaEl.append(p);
+  };
+  addPill("working", cWork, `${cWork} 个席位运行中`);
+  addPill("idle", cIdle, `${cIdle} 个席位空闲`);
+  addPill("blocked", cBlock, `${cBlock} 个席位等待人工`);
+  addPill("failed", cFail, `${cFail} 个席位异常失败`);
+  addPill("wait", conds.length, `${conds.length} 条条件派发等待前置完成`);
+
+  // Docked Shared Account Quota Rail
+  if (acctPools.length === 0) {
+    accountRailEl.hidden = true;
+    accountRailEl.replaceChildren();
+  } else {
+    accountRailEl.hidden = false;
+    accountRailEl.replaceChildren();
+    const lbl = doc.createElement("span");
+    lbl.className = "ar-label";
+    lbl.title = "悬停或点击某个共享账号池，立即高亮画布上共用该额度的全部席位";
+    lbl.append(iconEl(doc, "fuel", { size: 12 }), te(doc, "span", "QUOTA"));
+    accountRailEl.append(lbl);
+
+    for (const pool of acctPools) {
+      const chip = doc.createElement("button");
+      chip.type = "button";
+      chip.className = [
+        "ar-chip",
+        pool.level === "at" ? "is-at" : pool.level === "near" ? "is-near" : "",
+        ctx.highlightAccount === pool.id ? "is-active" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      chip.title = `${pool.label} · 共用席位: ${pool.seats.join(", ")}（点击锁定高亮）`;
+      const meter = doc.createElement("span");
+      meter.className = "ar-meter";
+      const fill = doc.createElement("i");
+      fill.style.width = `${pool.usedPct}%`;
+      meter.append(fill);
+      chip.append(
+        iconEl(doc, hostIconName(pool.host), { size: 12 }),
+        te(doc, "span", pool.label),
+        meter,
+        te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
+      );
+      chip.addEventListener("mouseenter", () => ctx.onHoverAccount(pool.id));
+      chip.addEventListener("mouseleave", () => ctx.onHoverAccount(null));
+      chip.addEventListener("click", () => ctx.onClickAccount(pool.id));
+      accountRailEl.append(chip);
     }
   }
-  svg.append(edges);
-
-  // Rows: the part on the left, its span on the right.
-  rows.forEach((x, i) => {
-    const th = x.thread;
-    const y = top + i * RH;
-    const cy = y + RH / 2;
-    const g = s("g", {
-      class: `trow st-${th.status}${x.depth === 0 ? " root" : ""}`,
-      tabindex: 0,
-      role: "button",
-    });
-    const ix = 14 + x.depth * 22;
-    const seat = th.assignees[th.assignees.length - 1] ?? th.opener;
-    const elsewhere =
-      th.status !== "done"
-        ? th.assignees.filter(
-            (a) =>
-              v.current.get(a) !== undefined &&
-              rootOf(v.threads, v.current.get(a) ?? "") !== r.thread.id,
-          )
-        : [];
-    g.append(
-      s("rect", { x: 0, y: y + 2, width: W, height: RH - 4, rx: 8, class: "tband" }),
-      s("circle", { cx: ix + 6, cy, r: 4.5, class: "tdot" }),
-      s(
-        "text",
-        { x: ix + 18, y: cy - 3, class: "ttitle" },
-        clip(th.title, Math.max(10, (elsewhere.length > 0 ? 22 : 30) - x.depth * 3)),
-      ),
-      s(
-        "text",
-        { x: ix + 18, y: cy + 13, class: "tsub" },
-        clip(`${seat} · ${where(seat, v)} · ${STATUS_TEXT[th.status]}`, 40),
-      ),
-    );
-    if (elsewhere.length > 0) {
-      g.append(
-        s(
-          "text",
-          { x: TREE - 14, y: cy + 4, "text-anchor": "end", class: "telse" },
-          `${elsewhere[0]} 也在做别的`,
-        ),
-      );
-    }
-    const a = Date.parse(th.messages[0]?.ts ?? "");
-    const b = th.status === "done" ? Date.parse(th.updated) : v.now;
-    if (!Number.isNaN(a)) {
-      const x0 = tx(a);
-      const x1 = Math.max(x0 + 6, tx(b));
-      g.append(s("rect", { x: x0, y: cy - 7, width: x1 - x0, height: 14, rx: 7, class: "tspan" }));
-      if (th.status !== "done") g.append(s("circle", { cx: x1, cy, r: 3, class: "thead" }));
-    }
-    g.addEventListener("click", () => v.onOpen(th.id));
-    svg.append(g);
-  });
-  const wrap = h("div", "tmap-wrap");
-  wrap.style.setProperty("--lane", color);
-  wrap.append(svg);
-  return wrap;
+  return lay;
 }
 
 /**
- * The agents as a small hive per device: a cell per agent, filled with the colour of the big
- * task it is on (white when idle), red ring and `?` when it waits for a person.
- * @param {HTMLElement} target @param {HTMLElement} legend @param {Overview} v
- * @param {ReturnType<typeof campaigns>} rows @param {Map<string, string>} byRoot
+ * Unified Spatial Multi-Line Orbital Cosmos (`#cosmos-stage`):
+ * Replaces flat mini-flowchart Grid cards with Living Orbital Radar Islands floating in one
+ * shared cosmos, tethered down to your Shared Physical Machines & Owned Account Quota Pools!
+ *
+ * @param {{
+ *   doc: Document,
+ *   stageEl: HTMLElement,
+ *   viewportEl: HTMLElement,
+ *   tooltipEl: HTMLElement,
+ *   currentLine: string | null,
+ *   islands: {
+ *     line: string, mode: "star" | "mesh", team: boolean, hubName: string | null,
+ *     seats: Record<string, unknown>[], blockedCount: number, workingCount: number, waitCount: number,
+ *     doneTasks: number, totalTasks: number,
+ *   }[],
+ *   resources: { devices: import("./threads.js").SharedResourceNode[], quotas: import("./threads.js").SharedResourceNode[] },
+ *   offsets: Map<string, { dx: number, dy: number }>,
+ *   focusKey: string | null,
+ *   animateEnter?: boolean,
+ *   onFocusChange: (key: string | null) => void,
+ *   onSelectLine: (line: string, origin?: { cx: number, cy: number }) => void,
+ *   onQuickDispatchLine: (line: string, triggerEl?: Element | null) => void,
+ * }} ctx
  */
-function renderHive(target, legend, v, rows, byRoot) {
-  const topo = topology(v.states.values(), v.rules, v.localDevice);
-  /** @type {{ name: string, seats: Record<string, unknown>[] }[]} */
-  const groups = [];
-  const add = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ o) => {
-    let g = groups.find((x) => x.name === name);
-    if (g === undefined) {
-      g = { name, seats: [] };
-      groups.push(g);
-    }
-    g.seats.push(o);
-  };
-  if (topo.hub?.obj) add(topo.hub.device ?? v.localDevice, topo.hub.obj);
-  for (const p of topo.people)
-    for (const d of p.devices)
-      for (const o of d.seats) add(topo.team && p.user ? `${p.user} · ${d.name}` : d.name, o);
-  const R = 17;
-  const HW = Math.sqrt(3) * R;
-  const PER = 4;
-  const W = 300;
-  const blocks = [];
-  let y = 8;
-  for (const g of groups) {
-    const rowsN = Math.ceil(g.seats.length / PER);
-    blocks.push({ g, y });
-    y += 24 + rowsN * R * 1.55 + 18;
-  }
-  const svg = s("svg", { viewBox: `0 0 ${W} ${Math.max(y, 60)}`, class: "hive" });
-  const hub = topo.hub?.name ?? null;
-  for (const { g, y: gy } of blocks) {
-    svg.append(
-      s(
-        "text",
-        { x: 4, y: gy + 12, class: "hlabel" },
-        `${clip(g.name, 26)} · ${g.seats.filter((o) => o["state"] === "working" || o["state"] === "blocked").length} 在忙`,
-      ),
+export function renderConstellationCosmos(ctx) {
+  const { doc, stageEl, viewportEl, tooltipEl } = ctx;
+  tooltipEl.hidden = true;
+  if (ctx.islands.length === 0) {
+    stageEl.replaceChildren(
+      te(doc, "p", "正在汇聚各 Line 实时星环与共享算力…", { className: "hint" }),
     );
-    g.seats.forEach((o, i) => {
-      const row = Math.floor(i / PER);
-      const col = i % PER;
-      const cx = 4 + HW / 2 + col * (HW + 4) + (row % 2) * (HW / 2 + 2);
-      const cy = gy + 24 + R + row * R * 1.55;
-      const name = String(o["seat"]);
-      const th = v.current.get(name);
-      const state = String(o["state"]);
-      const color =
-        th !== undefined && (state === "working" || state === "blocked")
-          ? byRoot.get(rootOf(v.threads, th))
-          : undefined;
-      const pts = [0, 1, 2, 3, 4, 5]
-        .map((k) => {
-          const a = (Math.PI / 3) * k - Math.PI / 2;
-          return `${(cx + R * Math.cos(a)).toFixed(1)},${(cy + R * Math.sin(a)).toFixed(1)}`;
-        })
-        .join(" ");
-      const cell = s("g", {
-        class: `hcell st-${state}${name === hub ? " hub" : ""}`,
-        tabindex: 0,
-        role: "button",
-      });
-      const poly = s("polygon", { points: pts, class: "hpoly" });
-      if (color !== undefined) poly.style.fill = color;
-      cell.append(
-        s(
-          "title",
-          {},
-          `${name} · ${state}${th !== undefined ? ` · ${v.threads.get(th)?.title ?? ""}` : ""}`,
-        ),
-        poly,
-      );
-      cell.append(
-        s("text", { x: cx, y: cy + 4, "text-anchor": "middle", class: "hname" }, cellLabel(name)),
-      );
-      if (state === "blocked")
-        cell.append(
-          s("circle", { cx: cx + R * 0.72, cy: cy - R * 0.62, r: 6, class: "hq" }),
-          s(
-            "text",
-            { x: cx + R * 0.72, y: cy - R * 0.62 + 3.5, "text-anchor": "middle", class: "hqt" },
-            "?",
-          ),
-        );
-      if (th !== undefined) cell.addEventListener("click", () => v.onOpen(th));
-      svg.append(cell);
-    });
+    return;
   }
-  target.replaceChildren(svg);
-  legend.replaceChildren(
-    ...rows
-      .filter((r) => r.thread.status !== "done")
-      .slice(0, 6)
-      .map((r) => {
-        const li = h("li");
-        const dot = h("i", "ldot");
-        dot.style.background = byRoot.get(r.thread.id) ?? "#999";
-        li.append(dot, t("span", clip(r.thread.title, 40)));
-        return li;
-      }),
+
+  /** @param {string} st */
+  const dotColor = (st) =>
+    st === "working"
+      ? "#0ea5e9"
+      : st === "blocked"
+        ? "#f5b82e"
+        : st === "failed"
+          ? "#ef4444"
+          : st === "idle"
+            ? "#10b981"
+            : "#94a3b8";
+
+  /** @param {{ clientX: number, clientY: number }} pt @param {string} title @param {string} sub */
+  const showTipAt = (pt, title, sub) => {
+    const r = viewportEl.getBoundingClientRect();
+    tooltipEl.replaceChildren(
+      te(doc, "div", title, { className: "tt-head" }),
+      te(doc, "div", sub, { className: "tt-sub" }),
+    );
+    tooltipEl.hidden = false;
+    const tw = tooltipEl.offsetWidth || 230;
+    const th = tooltipEl.offsetHeight || 50;
+    const x = Math.min(Math.max(10, pt.clientX - r.left + 14), Math.max(10, r.width - tw - 12));
+    const preferAbove = pt.clientY - r.top > r.height * 0.56;
+    const rawY = preferAbove ? pt.clientY - r.top - th - 14 : pt.clientY - r.top + 14;
+    const y = Math.min(Math.max(10, rawY), Math.max(10, r.height - th - 10));
+    tooltipEl.style.left = `${Math.round(x)}px`;
+    tooltipEl.style.top = `${Math.round(y)}px`;
+  };
+  const hideTip = () => {
+    tooltipEl.hidden = true;
+  };
+
+  let localFocus = ctx.focusKey;
+
+  const mountCosmos = () => {
+    const vpW = Math.max(960, Math.round(viewportEl.clientWidth - 28));
+    const lay = constellationLayout({
+      width: vpW,
+      islands: ctx.islands,
+      devices: ctx.resources.devices,
+      quotas: ctx.resources.quotas,
+      offsets: ctx.offsets,
+    });
+
+    const svg = svgEl(doc, "svg", {
+      viewBox: `0 0 ${lay.width} ${lay.height}`,
+      role: "img",
+      "aria-label": "batolin 全线星环宇宙与共享算力底座",
+    });
+
+    /** @type {{ el: SVGElement, line: string, resourceId: string }[]} */
+    const tetherEls = [];
+    /** @type {{ el: SVGElement, id: string }[]} */
+    const resEls = [];
+    /** @type {{ el: SVGElement, line: string }[]} */
+    const islandEls = [];
+
+    /** Updates cross-line contention spotlight classes instantly in-place (zero DOM rebuild!). */
+    const applySpotlight = (/** @type {string | null} */ fk) => {
+      localFocus = fk;
+      /** @type {Set<string> | null} */
+      let hiLines = null;
+      /** @type {Set<string> | null} */
+      let hiResources = null;
+      if (fk !== null) {
+        hiLines = new Set();
+        hiResources = new Set();
+        if (fk.startsWith("line:")) {
+          const ln = fk.slice(5);
+          hiLines.add(ln);
+          for (const t of lay.tethers) if (t.line === ln) hiResources.add(t.resourceId);
+        } else {
+          hiResources.add(fk);
+          for (const t of lay.tethers) if (t.resourceId === fk) hiLines.add(t.line);
+        }
+      }
+      for (const item of tetherEls) {
+        const isHi =
+          fk !== null &&
+          ((fk.startsWith("line:") && item.line === fk.slice(5)) || item.resourceId === fk);
+        item.el.classList.toggle("is-hi", isHi);
+        item.el.classList.toggle("is-dim", fk !== null && !isHi);
+      }
+      for (const item of resEls) {
+        const isHi = hiResources !== null && hiResources.has(item.id);
+        item.el.classList.toggle("is-hi", isHi);
+        item.el.classList.toggle("is-dim", hiResources !== null && !isHi);
+      }
+      for (const item of islandEls) {
+        const isHi = hiLines !== null && hiLines.has(item.line);
+        item.el.classList.toggle("is-hi", isHi);
+        item.el.classList.toggle("is-dim", hiLines !== null && !isHi);
+      }
+    };
+
+    // 1. Resource Tether Arcs (Line Islands -> Shared Physical Machines & Owned Account Quotas)
+    const tetherLayer = svgEl(doc, "g", { class: "c-layer-tethers" });
+    for (const t of lay.tethers) {
+      const cls = [
+        "c-tether",
+        t.kind === "quota" ? "is-quota" : "",
+        t.level === "at" ? "is-crit" : t.level === "near" ? "is-hot" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const pathEl = svgEl(doc, "path", { d: t.d, class: cls });
+      tetherLayer.append(pathEl);
+      tetherEls.push({ el: pathEl, line: t.line, resourceId: t.resourceId });
+    }
+    svg.append(tetherLayer);
+
+    // 2. Spine Section Labels positioned cleanly BELOW resource cards so tethers never cross captions!
+    if (lay.devices.length > 0) {
+      const d0 = /** @type {import("./graph.js").CosmosResource} */ (lay.devices[0]);
+      const dl = svgEl(doc, "text", { x: d0.x, y: d0.y + d0.h + 18, class: "c-spine-lbl" });
+      dl.textContent = "SHARED PHYSICAL MACHINES · 共享设备底座";
+      svg.append(dl);
+    }
+    if (lay.quotas.length > 0) {
+      const q0 = /** @type {import("./graph.js").CosmosResource} */ (lay.quotas[0]);
+      const ql = svgEl(doc, "text", { x: q0.x, y: q0.y + q0.h + 18, class: "c-spine-lbl" });
+      ql.textContent = "OWNED ACCOUNT QUOTAS · 跨线共享额度池";
+      svg.append(ql);
+    }
+
+    // 3. Shared Physical Machine & Account Quota Nodes along the lower spine
+    for (const res of [...lay.devices, ...lay.quotas]) {
+      const rg = svgEl(doc, "g", {
+        class: ["c-res", res.level === "at" ? "is-at" : res.level === "near" ? "is-near" : ""]
+          .filter(Boolean)
+          .join(" "),
+        "data-cosmos-res": res.id,
+      });
+      rg.append(
+        svgEl(doc, "rect", {
+          x: res.x,
+          y: res.y,
+          width: res.w,
+          height: res.h,
+          rx: 10,
+          class: "c-res-box",
+        }),
+      );
+      appendSvgIcon(
+        doc,
+        rg,
+        res.kind === "device" ? deviceIconName(res.label) : hostIconName(res.host ?? null),
+        res.x + 10,
+        res.y + 11,
+        13,
+        "t-encl-ic",
+      );
+      const nm = svgEl(doc, "text", { x: res.x + 27, y: res.y + 21, class: "c-res-name" });
+      nm.textContent = visible(clip(res.label, 16));
+      rg.append(nm);
+
+      const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
+      sub.textContent =
+        res.kind === "device"
+          ? `${res.lines.length} 条线共用 · ${res.sub}`
+          : `${res.sub} · ${res.lines.length} 条线共享`;
+      rg.append(sub);
+
+      if (res.kind === "quota" && typeof res.usedPct === "number") {
+        const bx = res.x + 10;
+        const by = res.y + res.h - 5;
+        const bw = res.w - 20;
+        rg.append(
+          svgEl(doc, "rect", { x: bx, y: by, width: bw, height: 2.5, rx: 1, class: "t-ctx-track" }),
+        );
+        rg.append(
+          svgEl(doc, "rect", {
+            x: bx,
+            y: by,
+            width: Math.max(4, Math.round((bw * res.usedPct) / 100)),
+            height: 2.5,
+            rx: 1,
+            class: `t-ctx-fill${res.level === "at" ? " is-crit" : res.level === "near" ? " is-high" : ""}`,
+          }),
+        );
+      }
+
+      const lineDesc = res.lines.map((l) => `${l.line}(${l.seats}席)`).join(" · ");
+      const tipTitle =
+        res.kind === "quota" && res.level === "at"
+          ? `${res.label} · ${res.sub} 配额满载`
+          : `${res.label} (${res.sub})`;
+      rg.addEventListener("mouseenter", (e) => {
+        applySpotlight(res.id);
+        ctx.onFocusChange(res.id);
+        showTipAt(e, tipTitle, `跨线绑定：${lineDesc}`);
+      });
+      rg.addEventListener("mousemove", (e) => {
+        showTipAt(e, tipTitle, `跨线绑定：${lineDesc}`);
+      });
+      rg.addEventListener("mouseleave", () => {
+        hideTip();
+        applySpotlight(null);
+        ctx.onFocusChange(null);
+      });
+      resEls.push({ el: rg, id: res.id });
+      svg.append(rg);
+    }
+
+    // 4. Living Orbital Line Islands (Draggable + Progress Ring + Live Orbiting Dots + Direct Dispatch!)
+    lay.islands.forEach((isl, islIdx) => {
+      const isCur = isl.line === ctx.currentLine;
+      const ig = svgEl(doc, "g", {
+        class: [
+          "c-island",
+          isCur ? "is-current" : "",
+          isl.blockedCount > 0 ? "has-needs" : "",
+          ctx.animateEnter ? "is-entering" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        "data-const-line": isl.line,
+      });
+      if (ctx.animateEnter) {
+        ig.style.setProperty("--stagger", `${islIdx * 28}ms`);
+      }
+
+      // Outer frosted radar disk
+      ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: isl.r, class: "c-isl-aura" }));
+
+      // Concentric live task progress ring
+      const progR = isl.r - 6;
+      const circ = 2 * Math.PI * progR;
+      const ratio =
+        isl.totalTasks > 0
+          ? Math.max(0.12, Math.min(1, isl.doneTasks / isl.totalTasks))
+          : isl.workingCount > 0
+            ? 0.45
+            : 0.18;
+      ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: progR, class: "c-isl-track" }));
+      ig.append(
+        svgEl(doc, "circle", {
+          cx: isl.cx,
+          cy: isl.cy,
+          r: progR,
+          class: "c-isl-prog",
+          "stroke-dasharray": `${(circ * ratio).toFixed(1)} ${circ.toFixed(1)}`,
+          transform: `rotate(-90 ${isl.cx} ${isl.cy})`,
+        }),
+      );
+
+      // Inner orbital constellation silhouette (NOT a static rectangular flowchart!)
+      const nonHub = isl.seats.filter((s) => String(s["seat"]) !== isl.hubName);
+      if (isl.mode === "star") {
+        // Luminous porcelain-crystal octagonal micro-nucleus (Scheme A)
+        ig.append(
+          svgEl(doc, "polygon", {
+            points: octagonPoints(isl.cx - 11, isl.cy - 11, 22, 22, 6),
+            fill: "#ffffff",
+            stroke: "#0ea5e9",
+            "stroke-width": 1.6,
+          }),
+        );
+        ig.append(svgEl(doc, "circle", { cx: isl.cx, cy: isl.cy, r: 3.4, fill: "#f5b82e" }));
+        // Optional curved cross-user airlock arc inside team-line island
+        if (isl.team) {
+          ig.append(
+            svgEl(doc, "path", {
+              d: `M ${isl.cx + 10} ${isl.cy - 34} Q ${isl.cx + 22} ${isl.cy} ${isl.cx + 10} ${isl.cy + 34}`,
+              fill: "none",
+              stroke: "rgba(227,164,41,0.7)",
+              "stroke-width": 1.4,
+              "stroke-dasharray": "3 3",
+            }),
+          );
+        }
+        const orbitSeats = nonHub.slice(0, 12);
+        orbitSeats.forEach((s, i) => {
+          const a = (i / Math.max(1, orbitSeats.length)) * Math.PI * 2 - Math.PI / 2;
+          const orbR = orbitSeats.length > 8 ? 36 : 33;
+          const ox = isl.cx + Math.cos(a) * orbR;
+          const oy = isl.cy + Math.sin(a) * orbR;
+          const st = stateClass(s["state"]);
+          ig.append(
+            svgEl(doc, "line", {
+              x1: isl.cx,
+              y1: isl.cy,
+              x2: ox,
+              y2: oy,
+              stroke: st === "working" ? "rgba(47,111,224,0.34)" : "rgba(96,126,162,0.16)",
+              "stroke-width": 1,
+            }),
+          );
+          if (st === "blocked" || st === "failed") {
+            ig.append(
+              svgEl(doc, "circle", {
+                cx: ox,
+                cy: oy,
+                r: 7.5,
+                fill: "none",
+                stroke: dotColor(st),
+                "stroke-width": 1.3,
+              }),
+            );
+          }
+          ig.append(svgEl(doc, "circle", { cx: ox, cy: oy, r: 4.5, fill: dotColor(st) }));
+        });
+      } else {
+        // Mesh peer ring polygon
+        const shown = isl.seats.slice(0, 6);
+        const pts = shown.map((_, i) => {
+          const a = (i / Math.max(1, shown.length)) * Math.PI * 2 - Math.PI / 2;
+          return { x: isl.cx + Math.cos(a) * 28, y: isl.cy + Math.sin(a) * 28 };
+        });
+        for (let i = 0; i < pts.length; i++) {
+          const p1 = /** @type {{ x: number, y: number }} */ (pts[i]);
+          const p2 = /** @type {{ x: number, y: number }} */ (pts[(i + 1) % pts.length]);
+          if (pts.length > 1) {
+            ig.append(
+              svgEl(doc, "line", {
+                x1: p1.x,
+                y1: p1.y,
+                x2: p2.x,
+                y2: p2.y,
+                stroke: "rgba(47,111,224,0.36)",
+                "stroke-width": 1.2,
+              }),
+            );
+          }
+        }
+        pts.forEach((pt, i) => {
+          const s = /** @type {Record<string, unknown>} */ (shown[i]);
+          ig.append(
+            svgEl(doc, "circle", {
+              cx: pt.x,
+              cy: pt.y,
+              r: 5.5,
+              fill: dotColor(stateClass(s["state"])),
+            }),
+          );
+        });
+      }
+
+      // Top-right Alert Beacon Badge if blockers exist
+      if (isl.blockedCount > 0) {
+        const hasFail = isl.seats.some((s) => stateClass(s["state"]) === "failed");
+        const bg = svgEl(doc, "g", { class: `c-isl-badge${hasFail ? " is-bad" : ""}` });
+        const bx = isl.cx + isl.r - 22;
+        const by = isl.cy - isl.r + 4;
+        bg.append(svgEl(doc, "rect", { x: bx - 18, y: by - 9, width: 44, height: 18, rx: 9 }));
+        const bt = svgEl(doc, "text", { x: bx + 4, y: by + 3.5, "text-anchor": "middle" });
+        bt.textContent = `${isl.blockedCount} 待决`;
+        bg.append(bt);
+        ig.append(bg);
+      }
+
+      // Line Name + Centered Compact Telemetry + Centered Flat Direct Dispatch Pill (zero overlap!)
+      const nameTxt = svgEl(doc, "text", {
+        x: isl.cx,
+        y: isl.cy + isl.r + 17,
+        "text-anchor": "middle",
+        class: "c-isl-name",
+      });
+      nameTxt.textContent = visible(isl.line);
+      ig.append(nameTxt);
+
+      const metaBits = [`${isl.seats.length}席`];
+      if (isl.workingCount > 0) metaBits.push(`${isl.workingCount}忙`);
+      if (isl.waitCount > 0) metaBits.push(`${isl.waitCount}等`);
+      const metaTxt = svgEl(doc, "text", {
+        x: isl.cx,
+        y: isl.cy + isl.r + 31,
+        "text-anchor": "middle",
+        class: "c-isl-meta",
+      });
+      metaTxt.textContent = metaBits.join(" · ");
+      ig.append(metaTxt);
+
+      const qBtn = svgEl(doc, "g", { class: "c-isl-quick cc-quick-btn" });
+      qBtn.append(
+        svgEl(doc, "rect", {
+          x: isl.cx - 21,
+          y: isl.cy + isl.r + 38,
+          width: 42,
+          height: 17,
+          rx: 8.5,
+        }),
+      );
+      const qt = svgEl(doc, "text", {
+        x: isl.cx,
+        y: isl.cy + isl.r + 49.5,
+        "text-anchor": "middle",
+      });
+      qt.textContent = "直派";
+      qBtn.append(qt);
+      qBtn.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      qBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hideTip();
+        ctx.onQuickDispatchLine(isl.line, qBtn);
+      });
+      ig.append(qBtn);
+
+      // Draggable Orbital Island + Click to Dive In!
+      ig.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const target = /** @type {Element | null} */ (e.target);
+        if (target !== null && target.closest(".c-isl-quick") !== null) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const r = svg.getBoundingClientRect();
+        const sx = r.width > 0 ? lay.width / r.width : 1;
+        const sy = r.height > 0 ? lay.height / r.height : 1;
+        const key = `island:${isl.line}`;
+        const base = ctx.offsets.get(key) ?? { dx: 0, dy: 0 };
+        let dragged = false;
+        let rafId = 0;
+
+        /** @param {PointerEvent} mv */
+        const onMove = (mv) => {
+          if (!dragged && Math.hypot(mv.clientX - startX, mv.clientY - startY) < 5) return;
+          dragged = true;
+          hideTip();
+          ctx.offsets.set(key, {
+            dx: Math.round(base.dx + (mv.clientX - startX) * sx),
+            dy: Math.round(base.dy + (mv.clientY - startY) * sy),
+          });
+          if (rafId === 0) {
+            rafId = requestAnimationFrame(() => {
+              rafId = 0;
+              mountCosmos();
+            });
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (rafId !== 0) cancelAnimationFrame(rafId);
+          if (!dragged) {
+            hideTip();
+            const ib = ig.getBoundingClientRect();
+            ctx.onSelectLine(isl.line, {
+              cx: ib.left + ib.width / 2,
+              cy: ib.top + ib.height / 2,
+            });
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+
+      const islTipTitle = `${isl.line} (${isl.mode}${isl.team ? " · 跨人" : ""})`;
+      const islTipSub = `${isl.seats.length} 席 · ${isl.workingCount} 运行 · ${isl.blockedCount} 待决。点击潜入画布，按住可拖动星环。`;
+      ig.addEventListener("mouseenter", (e) => {
+        applySpotlight(`line:${isl.line}`);
+        ctx.onFocusChange(`line:${isl.line}`);
+        showTipAt(e, islTipTitle, islTipSub);
+      });
+      ig.addEventListener("mousemove", (e) => showTipAt(e, islTipTitle, islTipSub));
+      ig.addEventListener("mouseleave", () => {
+        hideTip();
+        applySpotlight(null);
+        ctx.onFocusChange(null);
+      });
+      islandEls.push({ el: ig, line: isl.line });
+      svg.append(ig);
+    });
+
+    stageEl.replaceChildren(svg);
+    applySpotlight(localFocus);
+  };
+
+  mountCosmos();
+}
+
+/**
+ * Layer 3: Bottom Interactive Task Timeline Rail (Single-Line & Multi-Line Parallel mode).
+ *
+ * @param {{
+ *   doc: Document,
+ *   filtersEl: HTMLElement,
+ *   covEl: HTMLElement,
+ *   hintEl: HTMLElement,
+ *   bodyEl: HTMLElement,
+ *   objects: Map<string, Record<string, unknown>>,
+ *   messages: Map<string, import("./threads.js").Envelope>,
+ *   threads: Map<string, import("./threads.js").Thread>,
+ *   localDevice: string,
+ *   me: string,
+ *   filter: "all" | "needs" | "wait" | "mine",
+ *   highlightedThread: string | null,
+ *   selectedSeat: string | null,
+ *   constellationMode: boolean,
+ *   multiLineRows?: {
+ *     line: string,
+ *     summary: import("./threads.js").TaskTreeSummary,
+ *     threads: Map<string, import("./threads.js").Thread>,
+ *     objects: Map<string, Record<string, unknown>>,
+ *   }[],
+ *   onFilterChange: (f: "all" | "needs" | "wait" | "mine") => void,
+ *   onHighlightThread: (rootId: string | null) => void,
+ *   onOpenThread: (threadId: string) => void,
+ *   onInspectSeat: (seat: string) => void,
+ *   onReleaseCond: (condId: string, triggerEl?: Element | null) => void,
+ *   onRequestCascade: (rootId: string) => void,
+ *   onCloseThread: (rootId: string) => void,
+ *   onJumpLineThread: (line: string, rootId: string) => void,
+ * }} ctx
+ */
+export function renderTimelineRail(ctx) {
+  const { doc, filtersEl, covEl, hintEl, bodyEl } = ctx;
+  const isMulti = ctx.constellationMode && ctx.multiLineRows !== undefined;
+
+  /** @type {{ key: string, line: string | null, summary: import("./threads.js").TaskTreeSummary, threads: Map<string, import("./threads.js").Thread>, objects: Map<string, Record<string, unknown>> }[]} */
+  let entries;
+  if (isMulti) {
+    entries = (ctx.multiLineRows ?? []).map((r) => ({
+      key: `${r.line}|${r.summary.root.id}`,
+      line: r.line,
+      summary: r.summary,
+      threads: r.threads,
+      objects: r.objects,
+    }));
+  } else {
+    const conds = conditionalTasks(ctx.messages.values(), ctx.threads);
+    const allRoots = [...ctx.threads.values()].filter((t) => t.parent === null).sort(threadOrder);
+    entries = allRoots
+      .map((r) => taskTreeSummary(r.id, ctx.threads, ctx.objects, conds))
+      .filter((s) => s !== null)
+      .map((summary) => ({
+        key: summary.root.id,
+        line: null,
+        summary,
+        threads: ctx.threads,
+        objects: ctx.objects,
+      }));
+  }
+
+  const countNeeds = entries.filter(
+    (e) => e.summary.root.status === "needs_you" || e.summary.blockedSeats.length > 0,
+  ).length;
+  const countWait = entries.filter((e) => e.summary.pendingConds.length > 0).length;
+  const countMine = entries.filter((e) =>
+    isThreadRelevantToMe(e.summary.root, e.threads, ctx.me),
+  ).length;
+
+  /** @type {const} */
+  const filterDefs = [
+    {
+      key: /** @type {const} */ ("all"),
+      icon: "timeline",
+      label: isMulti ? "全线" : "全部",
+      count: entries.length,
+    },
+    { key: /** @type {const} */ ("needs"), icon: "alert", label: "卡点", count: countNeeds },
+    { key: /** @type {const} */ ("wait"), icon: "hourglass", label: "待解锁", count: countWait },
+    { key: /** @type {const} */ ("mine"), icon: "person", label: "与我", count: countMine },
+  ];
+
+  keyedList(
+    filtersEl,
+    filterDefs,
+    (d) => d.key,
+    (d) => {
+      const b = doc.createElement("button");
+      b.type = "button";
+      b.className = "tl-fbtn";
+      b.append(
+        iconEl(doc, d.icon, { size: 11 }),
+        te(doc, "span", d.label, { className: "tl-flbl" }),
+        te(doc, "span", String(d.count), { className: "tl-fcnt" }),
+      );
+      b.addEventListener("click", () => ctx.onFilterChange(d.key));
+      return b;
+    },
+    (node, d) => {
+      node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
+      const lbl = node.querySelector(".tl-flbl");
+      if (lbl !== null) lbl.textContent = d.label;
+      const c = node.querySelector(".tl-fcnt");
+      if (c !== null) c.textContent = String(d.count);
+    },
+  );
+
+  const cov = deviceCoverage(ctx.objects.values(), ctx.localDevice);
+  covEl.hidden = isMulti || !cov.partial;
+  if (!isMulti && cov.partial) {
+    covEl.replaceChildren(
+      iconEl(doc, "server", { size: 11 }),
+      te(doc, "span", `${cov.visibleDevices}/${cov.totalDevices}`),
+    );
+    covEl.title = `当前仅见经本机 (${cov.localDevice}) 的消息记录；远端设备 (${cov.remoteDevices.join(", ")}) 需跨机同步。`;
+  }
+
+  const filtered = entries.filter((e) => {
+    const s = e.summary;
+    if (ctx.filter === "needs") return s.root.status === "needs_you" || s.blockedSeats.length > 0;
+    if (ctx.filter === "wait") return s.pendingConds.length > 0;
+    if (ctx.filter === "mine") return isThreadRelevantToMe(s.root, e.threads, ctx.me);
+    return true;
+  });
+
+  hintEl.textContent = isMulti
+    ? "多 Line 并行时间轴 · 点击任意轨迹潜入对应画布"
+    : ctx.highlightedThread !== null
+      ? "已联动画布 · 再次点击或 Esc 重置"
+      : "拖拽节点/设备框排布 · P 切权限透镜 · 捏合进全线宇宙";
+
+  if (filtered.length === 0) {
+    bodyEl.replaceChildren(te(doc, "div", "当前筛选下无任务轨迹", { className: "tl-empty" }));
+    return;
+  }
+
+  keyedList(
+    bodyEl,
+    filtered,
+    (e) => e.key,
+    () => {
+      const row = doc.createElement("div");
+      row.className = "tl-row";
+      const meta = doc.createElement("div");
+      meta.className = "tl-row-meta";
+      const track = doc.createElement("div");
+      track.className = "tl-track";
+      row.append(meta, track);
+      return row;
+    },
+    (node, entry) => {
+      const s = entry.summary;
+      const isHi =
+        !isMulti &&
+        (ctx.highlightedThread === s.root.id ||
+          (ctx.highlightedThread !== null &&
+            ctx.threads.has(ctx.highlightedThread) &&
+            rootOf(ctx.threads, ctx.highlightedThread) === s.root.id));
+      node.className = `tl-row st-${s.root.status}${isHi ? " is-hi" : ""}`;
+      /** @type {HTMLElement} */ (node).onclick = () => {
+        if (entry.line !== null) {
+          ctx.onJumpLineThread(entry.line, s.root.id);
+        } else {
+          ctx.onHighlightThread(isHi ? null : s.root.id);
+        }
+      };
+
+      const meta = /** @type {HTMLElement} */ (node.children[0]);
+      const track = /** @type {HTMLElement} */ (node.children[1]);
+
+      meta.replaceChildren();
+      if (entry.line !== null) {
+        meta.append(te(doc, "span", entry.line, { className: "tl-line-pill" }));
+      }
+      const stDot = doc.createElement("i");
+      stDot.className = "tl-st-dot";
+      meta.append(stDot);
+      if (s.anchorSource !== null) {
+        const aic = doc.createElement("span");
+        aic.className = "tl-anchor-ic";
+        aic.title = `外部锚点: ${s.anchorSource}`;
+        aic.append(iconEl(doc, "source", { size: 12 }));
+        meta.append(aic);
+      }
+      const ttl = te(doc, "span", s.root.title, { className: "tl-title" });
+      ttl.title = visible(s.root.title);
+      meta.append(ttl);
+
+      if (s.totalChildren > 0 || s.pendingConds.length > 0) {
+        const rp = doc.createElement("span");
+        rp.className = `tl-rollup${s.blockedSeats.length > 0 ? " has-block" : s.pendingConds.length > 0 ? " has-wait" : ""}`;
+        rp.textContent =
+          s.blockedSeats.length > 0
+            ? `${s.doneChildren}/${s.totalChildren} !`
+            : s.pendingConds.length > 0
+              ? `${s.doneChildren}/${s.totalChildren} ⏳`
+              : `${s.doneChildren}/${s.totalChildren}`;
+        rp.title = `子任务完成 ${s.doneChildren}/${s.totalChildren}${s.blockedSeats.length > 0 ? ` · 阻塞: ${s.blockedSeats.join(", ")}` : ""}`;
+        meta.append(rp);
+      }
+
+      if (!isMulti) {
+        const acts = doc.createElement("div");
+        acts.className = "tl-row-acts";
+        if (s.root.status !== "done") {
+          const cancelBtn = doc.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "ic-btn sm danger";
+          cancelBtn.title = "级联撤回 / 停止此任务子树";
+          cancelBtn.append(iconEl(doc, "stop-tree", { size: 12 }));
+          cancelBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ctx.onRequestCascade(s.root.id);
+          });
+          const closeBtn = doc.createElement("button");
+          closeBtn.type = "button";
+          closeBtn.className = "ic-btn sm";
+          closeBtn.title = "本机标记结束";
+          closeBtn.append(iconEl(doc, "check", { size: 12 }));
+          closeBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ctx.onCloseThread(s.root.id);
+          });
+          acts.append(cancelBtn, closeBtn);
+        }
+        const openBtn = doc.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "ic-btn sm";
+        openBtn.title = "进入完整对话";
+        openBtn.append(iconEl(doc, "external-arrow", { size: 11 }));
+        openBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          ctx.onOpenThread(s.root.id);
+        });
+        acts.append(openBtn);
+        meta.append(acts);
+      }
+
+      track.replaceChildren();
+      for (let i = 0; i < s.events.length; i++) {
+        const ev = /** @type {import("./threads.js").TimelineChip} */ (s.events[i]);
+        if (i > 0) {
+          const line = doc.createElement("span");
+          line.className = `tl-connector${ev.isConditional ? " is-cond" : ""}`;
+          track.append(line);
+        }
+        const chip = doc.createElement("span");
+        chip.className = `tl-node is-${ev.status}`;
+        const evIcon =
+          ev.status === "cond"
+            ? "hourglass"
+            : ev.status === "done"
+              ? "check"
+              : ev.status === "blocked"
+                ? "alert"
+                : ev.status === "working"
+                  ? "pulse"
+                  : "threads";
+        chip.append(iconEl(doc, evIcon, { size: 11 }), te(doc, "span", `@${ev.label}`));
+        chip.title = `@${ev.seat} · ${clock(ev.ts)}`;
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (entry.line !== null) {
+            ctx.onJumpLineThread(entry.line, s.root.id);
+            return;
+          }
+          ctx.onHighlightThread(s.root.id);
+          if (ctx.objects.has(ev.seat)) ctx.onInspectSeat(ev.seat);
+          else ctx.onOpenThread(ev.threadId);
+        });
+        if (!isMulti && ev.isConditional && ev.condId !== null) {
+          const rBtn = doc.createElement("button");
+          rBtn.type = "button";
+          rBtn.className = "tl-release-btn";
+          rBtn.title = "跳过前置等待，立即放行投递";
+          rBtn.append(iconEl(doc, "play", { size: 9 }), te(doc, "span", "放行"));
+          const cid = ev.condId;
+          rBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ctx.onReleaseCond(cid, rBtn);
+          });
+          chip.append(rBtn);
+        }
+        track.append(chip);
+      }
+      track.append(te(doc, "span", clock(s.root.updated), { className: "tl-time" }));
+    },
   );
 }

@@ -392,7 +392,9 @@ describe("batolin ui: the prefix", () => {
       "app.js",
       "boot.js",
       "collab.js",
+      "dom.js",
       "graph.js",
+      "icons.js",
       "model.js",
       "overview.js",
       "text.js",
@@ -590,7 +592,7 @@ describe("batolin ui: the credential and the list", () => {
 
   // Fails if a request off the forwarded lists is forwarded (an unlisted write, an admin
   // request, a stream as a request), or one on them is not. The writes are the collaboration
-  // room's (WRITES, draft decision 0033).
+  // room's (WRITES, draft decision 0034).
   it("only the read-only list and the collaboration writes are forwarded", async (t) => {
     const s = await start(t);
     const credential = await session(s);
