@@ -192,6 +192,7 @@ test("runBatch: ids not shaped as the host's are refused, or taken as none", asy
   });
   assert.equal(named, false);
   assert.equal(r.conversationId, null);
+  assert.equal(r.invalidId, true, "said, for the launch's failure class (no_session)");
   const f = fake(t);
   const refused = await runBatch({
     exe: process.execPath,
