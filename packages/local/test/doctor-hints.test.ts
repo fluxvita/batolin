@@ -31,6 +31,41 @@ test("seatChecks: a session you opened without the hook", () => {
   }
 });
 
+// Fails if a session just taken, its account having batolin's hook, is told to install the hook
+// (sending a person or an agent to install it again) instead of an info that it reports at its
+// next turn; or one whose account has no hook, or whose account is not known, is not warned.
+test("seatChecks: taken, no turn yet: the account's hook decides", () => {
+  const opened = {
+    instance: "1.1",
+    host: "claude-code",
+    open: null,
+    capabilities: { take: [] },
+    account: "/home/alice/.claude",
+  };
+  const installed = (dir: string) => dir === "/home/alice/.claude";
+  const [info] = seatChecks([seat(opened)], "the cloud", installed);
+  assert.deepEqual([info?.level, info?.code], ["info", "not_reported_yet"]);
+  assert.match(
+    info?.message ?? "",
+    /orch on line default has not reported yet: it reports at its next turn/,
+  );
+  assert.doesNotMatch(info?.message ?? "", /hook install/);
+  const other = seatChecks(
+    [seat({ ...opened, account: "/home/alice/.claude-work" })],
+    "the cloud",
+    installed,
+  );
+  assert.deepEqual(
+    other.map((f) => [f.level, f.code]),
+    [["warning", "no_hook"]],
+  );
+  const unknown = seatChecks([seat({ ...opened, account: null })], "the cloud", installed);
+  assert.deepEqual(
+    unknown.map((f) => [f.level, f.code]),
+    [["warning", "no_hook"]],
+  );
+});
+
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {
