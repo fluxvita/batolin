@@ -114,33 +114,34 @@
 - 跑之前之后，对话和额度都没有观察到变化，但不能证明它一点额度都不花。
 - 没有测：额度用完时输出什么、多久更新一次、换账号时怎样。
 
-## 10. 观察一个后台跑着的对话（只读，未实测）
+## 10. 观察一个后台跑着的对话（真机实测）
 
-用户的需求：batolin 在后台叫醒一个命令行席位跑一批时，人没有地方看它在做什么，开着的交互窗口也不显示后台那一批（§5）。下面是只读查到的（2026-12-18，`agy` 1.5.31）。只看了文件结构和字段名，内容只读了 batolin 实测自己起的测试对话，没有碰用户的真实对话。
+用户的需求：batolin 在后台叫醒一个命令行席位跑一批时，人没有地方看它在做什么，开着的交互窗口也不显示后台那一批（§5）。2026-12-18 先只读查了文件（`agy` 1.5.31），再经用户同意实测（`agy` 1.6.0）：在 scratchpad 的临时工作区里新开一个测试对话，照适配器的方式（`--print=`、stream-json）跑了两批，每批让模型调用一次命令、读一次文件。内容只读了这个测试对话的，没有碰用户的真实对话。
 
 - **对话记录在哪**：`~/.gemini/antigravity-cli/brain/<对话 ID>/.system_generated/logs/transcript.jsonl`。官方文档写了这个文件，hook 的输入里也直接给出它的路径（`transcriptPath`，§4）。每行一步，字段是：
-  - `step_index`、`type`（`USER_INPUT`、`PLANNER_RESPONSE`、`SYSTEM_MESSAGE` 等）、`status`（测试对话里都是 `DONE`）、`created_at`、`source`（`USER_EXPLICIT`、`SYSTEM_SDK`、`MODEL`、`SYSTEM` 等）、`content`；
-  - `PLANNER_RESPONSE` 另有 `model`、`input_tokens`、`output_tokens`、`cache_read_tokens`，有时还有 `thinking`。
+  - `step_index`、`type`（`USER_INPUT`、`PLANNER_RESPONSE`、`GENERIC`、`SYSTEM_MESSAGE` 等）、`status`、`created_at`、`source`（`USER_EXPLICIT`、`SYSTEM_SDK`、`MODEL`、`SYSTEM` 等）、`content`；
+  - `PLANNER_RESPONSE` 另有 `model`、`input_tokens`、`output_tokens`、`cache_read_tokens`，有时还有 `thinking`；要调用工具时有 `tool_calls`（每项 `name`、`args`，如 `run_command`、`read_file`），这时没有 `content`；
+  - 工具的结果是下一步，`type` 为 `GENERIC`，`run_command` 的那步另有 `exit_code`。
 - **旁边的文件**：`transcript_full.jsonl` 在测试对话里和它逐字节相同（区别可能只在内容很长时）；`logs/chunks/` 是空目录。`brain/<ID>/.system_generated/messages/` 下有 `undelivered/`、`read.json` 和按消息 ID 命名的文件，像是对话自己的收件箱，没有细看。
-- **另一个来源**：`conversations/<ID>.db`（SQLite，WAL）的 `steps` 表，有 `idx`、`step_type`（数字）、`status`（数字）、`step_payload`（二进制 protobuf）。要读内容得解 protobuf，不如 `transcript.jsonl` 合适。
-- **写入时机：没有定论。** 第二轮的三步都记在 `01:26:37`，文件最后修改在 `01:26:57`，batolin 记到这一轮结束是 `01:26:59`。所以一轮结束时这个文件至少被写过一次。每步带 `status` 说明它可能先以未完成的状态写下、做完再改；但事后只看得到 `DONE`，分不清是逐步追加，还是一轮结束才整份写出。要在一轮进行中观察才能定（§11 第 1 项）。
-- **工具调用的步骤长什么样**：测试对话里没有调用工具，没看到。
-- **agy 自己的观察入口**：
-  - `agy agentview [search] [--needs-you]`：「Open the CLI on the Agent View: every conversation, what waits on you」。
-  - `agy server`：管理共享的本地 CLI 服务器（`start`、`status`、`stop`、`restart`、`run`）。帮助说它让「conversations and Agent View state stay alive across terminal sessions」，`status` 列出「active turns」。agy 默认连上（或起）这个共享服务器，`--no-server` 才用内嵌的。查的时候它没在跑（`Status: inactive`）。
-  - 后台的批次和开着的交互窗口默认很可能连同一个共享服务器，那窗口不显示后台那一轮就不是两边隔开，而是界面没有刷新。§5 那次两边各连的是什么，没有记下。
+- **另一个来源**：`conversations/<ID>.db`（SQLite，WAL）的 `steps` 表，有 `idx`、`step_type`（数字）、`status`（数字）、`step_payload`（二进制 protobuf）。
+- **写入时机（实测）：一步做完就追加一行，不等一轮结束。** 每 200 毫秒看一次两边：
+  - 一步在进行时只出现在 `steps` 表里（`status` 8），模型边生成，`step_payload` 边变大（738、854、2153 字节）；做完时 `status` 变为 3，同一次轮询（200 毫秒内）里 `transcript.jsonl` 多出这一行，`status` 为 `DONE`。
+  - 这一批约 17 秒，记录在第 11.2、17.4、21.6 秒（从开始看算起）分三次长出来：调用命令和它的结果、读文件和它的结果、最后的回复。
+  - 所以跟着 `transcript.jsonl` 能逐步看到这一轮在做什么，晚的最多是正在进行的那一步；一段很长的回复要等它写完才出现。要看进行中的那一步，得解 `steps` 表的 protobuf。
+- **批次自己的输出**：`--output-format stream-json` 的标准输出里，每一步有 `step_update` 事件，字段是 `conversation_id`、`step_index`、`state`、`step_type`，做完的模型步另有 `duration_seconds`、`usage`，工具步另有 `tool_name`、`tool_info`（`name`、`parameters`，如 `CommandLine`）。这一批是 batolin 起的，适配器本来就在读这个输出，能实时知道它到了哪一步、在调用什么工具。
+- **开着的窗口（实测）**：用户开着一个交互的 `agy --conversation=<ID>` 和一个 `agy agentview`，batolin 在后台给同一个对话跑一批：
+  - 跑的时候和跑完以后，两个窗口都没有变化：交互窗口只显示上一轮，Agent View 里这个对话的时间还停在上一轮；
+  - 重新进入这个对话（重开交互窗口，或在 Agent View 里点进去）后，后台那一轮就显示出来了；
+  - 两个窗口启动时起了共享的 CLI 服务器（`agy server status` 为 `running`），它的日志里一次也没出现这个对话的 ID：`--print=` 的批次没经过这个服务器，自己单独跑完。所以开着的窗口收不到后台那一轮的消息，没有刷新的办法，只能重新进入。
+- **副作用**：在新的临时目录里跑 `--print=` 没有往 `settings.json` 的 `trustedWorkspaces` 里加条目（前后对比过）。测试对话留在用户的 Antigravity 里，交给用户删。
 - **对 `batolin seat watch` 的判断**：
-  - 可行性：本机、同一用户、只读地跟着 `transcript.jsonl`（路径取 hook 给的 `transcriptPath`，或按对话 ID 拼），能列出每一步的类型、状态、时间，模型那步还有 token 数。前提是它边跑边写（上面没定）。
+  - 可行：本机、同一用户、只读地跟着 `transcript.jsonl`（路径取 hook 给的 `transcriptPath`，或按对话 ID 拼），逐步显示做完的每一步：用户输入、调用了什么工具、结果、模型的回复和 token 数。batolin 自己起的批次，另可用 `step_update` 显示正在进行的那一步。
   - 显示什么：会话的内容也显示（截断、只读、只在本机），不只步骤的类型和状态；`batolin ui` 的席位详情同理。见决定记录 0036。
-  - 另一条路：不在 batolin 里做观察，而是告诉人用 `agy agentview`，或者经 `attach_command` 进入（4.14），前提是它们显示后台的轮次（§11 第 2 项）。
+  - 现在能告诉人的：后台那一批跑完后，重新进入这个对话（`attach_command`，4.14），或在 `agy agentview` 里点进去，就能看到。
 
 ## 11. 没有测的
 
-观察后台一轮（§10）要开对话、耗额度，先当面问用户：
-1. 一批进行中每 200 毫秒看一次 `transcript.jsonl` 和 `steps` 表，记下每一步出现和改状态的时刻。提示里让模型调用一次工具，看工具调用那一步的形状。约 1 轮。
-2. 人开着一个交互的 `agy --conversation=<ID>` 窗口和一个 `agy agentview`，batolin 在后台给这个对话跑一批，看两个界面各自显示不显示、要不要做什么才刷新（例如 `agy server start` 让两边连同一个共享服务器）。要用户看着窗口。约 1–2 轮。
-
-
+- 批次加 `--server`（连上已在跑的共享服务器）时，开着的交互窗口和 Agent View 能不能实时跟上后台那一轮（§10）。
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
 - `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
 - 交互界面开着时，界面里那一轮的模型上下文里有没有另一边写进去的那一轮（记录是一条，界面没有显示）。
