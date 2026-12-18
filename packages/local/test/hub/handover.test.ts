@@ -144,6 +144,8 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       "device.withdraw",
       "join.reject",
       "join.claim",
+      // A leave (0035): the device's record is kept until the new hub has it.
+      "device.lines.leave",
     ]) {
       assert.equal(code(await maria.ask(op, {})), "hub_moving", op);
     }

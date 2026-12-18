@@ -43,22 +43,6 @@ export async function cloudLines(
   };
 }
 
-/** Waits until `seen` holds of this device's lines (local.status's cloud.lines); whether it did. */
-export async function linesBecome(
-  ctx: CommandContext,
-  client: Client,
-  seen: (lines: string[]) => boolean,
-  deps: WaitDeps,
-): Promise<boolean> {
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  for (let i = 0; i < SEEN_TRIES; i++) {
-    if (seen((await cloudLines(ctx, client)).lines)) return true;
-    await sleep(SEEN_EVERY_MS, ctx.signal);
-  }
-  return false;
-}
-
 /**
  * Waits until this device takes part in `line` (local.status's cloud.lines) and its rules are
  * pulled here (line.list's rules state no longer pending, 5.0): whether that came to pass.
