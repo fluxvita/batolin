@@ -1524,7 +1524,10 @@ export function openLauncher(
           ? i.instance
           : null;
       },
+      host: (line, seat) => store.identities.seat(line, seat)?.instance?.host ?? null,
     },
+    // 4.8: a per_batch host's instance counts towards max_instances only while a batch runs.
+    perBatch: (kind) => perBatch(shared.declarations.get(kind)),
     onPlanned: () => {
       // The settings files of sessions that will not be resumed go (4.11), after each plan.
       try {
@@ -1623,6 +1626,7 @@ export function localParts(
     policy: stores.rules.policy,
     configInvalid: () => stores.config.configInvalid(),
     hostOff: hostOffWith(() => stores.config.view().config, declarations),
+    launchedOnly: (host) => stores.config.view().config?.adapters.get(host)?.claim === "launched",
     hintless: hintlessWith(declarations),
     log,
   });

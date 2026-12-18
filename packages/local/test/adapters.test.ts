@@ -661,6 +661,36 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     );
   });
 
+  // Fails if claim: launched (4.15) keeps batolin's own launch from being bound when its session
+  // is claimed after the launch was orphaned (it is batolin's instance, not one claimed by its
+  // name), or lets a claim by name through for a host other than Antigravity.
+  it("claim: launched still binds an orphaned launch; nothing else, on any host", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      seats: [DEV],
+      adapters: { "claude-code": { claim: "launched" } },
+    });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    a.conn.close();
+    await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
+    const b = await s.adapter();
+    await b.event("instances");
+    const claim = (seat: string, session: string, pid: number) =>
+      b.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid,
+        host_env: { [ACCOUNT]: "/acct" },
+        capabilities: { push: ["now"], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "s2", 4343)), "not_allowed", "by its name: no");
+    ok(await claim("dev", "s1", 4242));
+    assert.equal(s.store.identities.launch(launch["launch"] as string)?.state, "started");
+  });
+
   // Fails if the environments adapters.<host>.scan lists are not in the scan set (deduplicated
   // with the default one and the declared seats'), or a change of them does not reach the adapter
   // as a scan event (4.14 as of !260).
@@ -2803,6 +2833,61 @@ describe("instances: per_batch (4.7, 4.14)", () => {
   // config.json) leaves its instances claimed, so the seat stays taken (4.13); if the seat loses
   // its name or queue then; if a resident host's instance ends with it; or if an invalid
   // config.json, which is not adopted, ends anything.
+  // Fails if, with claim: launched (4.15), a conversation a person titled <line>:<seat> is claimed
+  // or seen (in the list a hook is matched against), or batolin's own instance is not: it must
+  // still be listed, and stay alive while it is.
+  it("claim: launched: batolin's own instance only, nothing claimed by its title", async (t) => {
+    const s = await serve(t, {
+      version: 1,
+      adapters: { antigravity: { enabled: true, claim: "launched" } },
+      seats: [
+        {
+          line: "default",
+          name: "fe",
+          kind: "antigravity",
+          run: "always",
+          start: { argv: ["agy"], cwd: "/srv/fe" },
+        },
+      ],
+    });
+    const a = await s.adapter(PER_BATCH);
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    const claim = (seat: string, session: string) =>
+      a.conn.request("adapter.claim", {
+        line: "default",
+        seat,
+        session_id: session,
+        pid: null,
+        host_env: {},
+        capabilities: { push: [], confirms: false },
+      });
+    assert.equal(code(await claim("qa", "c9")), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "qa")?.instance ?? null, null);
+    for (let i = 0; i < 3; i++) {
+      ok(
+        await a.conn.request("adapter.sessions", {
+          listed: [{}],
+          sessions: [
+            { session_id: "c7", pid: null, name: null, status: "idle", state: null },
+            { session_id: "c9", pid: null, name: "default:qa", status: "idle", state: null },
+          ],
+        }),
+      );
+    }
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c9") ?? null, null, "not seen");
+    assert.equal(s.local.adapters?.bySessionId("antigravity", "c7")?.claimed?.seat, "fe");
+    assert.equal(s.store.identities.seat("default", "fe")?.instance?.ended, null, "still alive");
+  });
+
   it("turned off: its instances end; the seat stays; others and invalid files do nothing", async (t) => {
     const enabled = (on: boolean) => ({
       version: 1,
@@ -2951,6 +3036,89 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       ok(await conn.request("seat.register", { name: seat }));
       assert.equal(s.store.messaging.counts("default", seat).undelivered, want, host);
     }
+  });
+
+  // Fails if what a per_batch instance was launched with is not kept for its later batches, or is
+  // kept with a secret in it: a value env_pass took from the environment, or the credential, in
+  // the store (4.14); or if a restarted adapter is given the configuration as changed since
+  // instead of what the instance was launched with.
+  it("a restarted adapter gets the launch: as launched, nothing secret stored", async (t) => {
+    const before = process.env["EXAMPLE_TOKEN"];
+    process.env["EXAMPLE_TOKEN"] = "secret-value-1";
+    t.after(() => {
+      if (before === undefined) delete process.env["EXAMPLE_TOKEN"];
+      else process.env["EXAMPLE_TOKEN"] = before;
+    });
+    const seatOf = (cwd: string) => ({
+      line: "default",
+      name: "fe",
+      kind: "antigravity",
+      run: "always",
+      start: { argv: ["agy", "--x"], cwd, env: { PLAIN: "p" }, env_pass: ["EXAMPLE_TOKEN"] },
+    });
+    const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
+    const s = await serve(t, config("/srv/launched"));
+    const first = await s.adapter(PER_BATCH);
+    await first.event("instances");
+    const launch = await first.event("launch");
+    const env = (launch["start"] as { env: Record<string, string> }).env;
+    assert.equal(env["EXAMPLE_TOKEN"], "secret-value-1", "the launch itself has it");
+    const credential = env["BATOLIN_CREDENTIAL"] as string;
+    ok(
+      await first.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "c7",
+        pid: null,
+        capabilities: { push: ["turn"], confirms: false },
+      }),
+    );
+    // Nothing secret in the store.
+    const stored = JSON.stringify(raw(s.store).prepare("SELECT * FROM launcher_launches").all());
+    assert.ok(stored.includes("EXAMPLE_TOKEN"), "env_pass by name");
+    assert.ok(!stored.includes("secret-value-1"), "never its value");
+    assert.ok(!stored.includes(credential), "never the credential");
+    // The configuration changes; the adapter restarts.
+    writeFileSync(join(s.sb.home, "config.json"), JSON.stringify(config("/srv/changed")), {
+      mode: 0o600,
+    });
+    process.env["EXAMPLE_TOKEN"] = "secret-value-2";
+    first.conn.close();
+    await until(() => s.local.adapters?.online("antigravity") === false);
+    const again = await s.adapter(PER_BATCH);
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    const fe = instances.find((i) => i["seat"] === "fe");
+    const relaunch = fe?.["launch"] as {
+      start: { argv: string[]; cwd: string; env: Record<string, string> };
+    };
+    assert.deepEqual(relaunch.start.argv, ["agy", "--x"]);
+    assert.equal(relaunch.start.cwd, "/srv/launched", "as launched, not as changed");
+    assert.equal(relaunch.start.env["PLAIN"], "p");
+    assert.equal(relaunch.start.env["EXAMPLE_TOKEN"], "secret-value-2", "env_pass taken now");
+    assert.equal(relaunch.start.env["BATOLIN_CREDENTIAL"], undefined, "no credential again");
+    assert.equal(relaunch.start.env["BATOLIN_SEAT"], "fe");
+  });
+
+  // Fails if a resident host's instances carry a launch in the instances event (only per_batch
+  // instances run batches from it).
+  it("a resident host's instances carry no launch", async (t) => {
+    const s = await serve(t, { version: 1, seats: [DEV] });
+    const a = await s.adapter();
+    await a.event("instances");
+    const launch = await a.event("launch");
+    ok(
+      await a.conn.request("adapter.started", {
+        launch: launch["launch"],
+        session_id: "s1",
+        pid: 4242,
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+    a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const again = await s.adapter();
+    const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
+    assert.equal(instances.length, 1);
+    assert.equal(Object.hasOwn(instances[0] ?? {}, "launch"), false);
   });
 
   // Fails if a per_batch host's launch cannot report its conversation before a process is known

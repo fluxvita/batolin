@@ -127,13 +127,13 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
         {
           hello,
           requests: [
-            // The hook takes, so it reports take (4.14 "能力"): passive and turn are both brought
-            // in here, at the start of a turn (4.11).
+            // The hook takes, so it reports take (4.14 "能力"): passive, at a turn's start. Turn
+            // batches go in on a CLI batch's stdin (the adapter's push, 4.11).
             {
               op: "seat.report",
               seq,
               observed: { turn: "start" },
-              capabilities: { take: ["passive", "turn"] },
+              capabilities: { take: ["passive"] },
             },
             { op: "inbox.take", at: "turn_start", max_bytes: TAKE_MAX_BYTES },
           ],

@@ -2,11 +2,24 @@
 // (4.11 "Antigravity", 4.14). Ids and titles are fictional; nothing under ~/.gemini is read.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { AntigravityAdapter, observedOf } from "../src/adapters/antigravity/adapter.ts";
+import {
+  AntigravityAdapter,
+  type AntigravityOptions,
+  DEFAULT_START_PROMPT,
+  observedOf,
+} from "../src/adapters/antigravity/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/antigravity/batch.ts";
 import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
 import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
-import { type AdapterLink, RequestError } from "../src/adapters/claude-code/link.ts";
+import {
+  type AdapterEvent,
+  type AdapterLink,
+  RequestError,
+} from "../src/adapters/claude-code/link.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -23,6 +36,7 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
     killed: false,
     appDataDir: CLI_DIR,
     lastModified: "2026-12-14 21:53:00",
+    workspace: realpathSync(tmpdir()),
     ...extra,
   };
 }
@@ -31,6 +45,9 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
 async function rig(
   answer: (op: string, params: Record<string, unknown>) => unknown,
   now: () => number = Date.now,
+  over: Partial<AntigravityOptions> = {},
+  /** Events at attach, after `instances` and before the first scan; and its listing. */
+  start: { events?: AdapterEvent[]; listing?: Listing } = {},
 ) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   let closed: () => void = () => {};
@@ -41,13 +58,14 @@ async function rig(
     },
     attach: async (onEvent) => {
       await onEvent({ event: "instances", instances: [], scan: [{}] });
+      for (const e of start.events ?? []) await onEvent(e);
     },
     closed: new Promise((resolve) => {
       closed = resolve;
     }),
     close: () => closed(),
   };
-  let listing: Listing = { listed: true, conversations: [] };
+  let listing: Listing = start.listing ?? { listed: true, conversations: [] };
   const logs: string[] = [];
   const adapter = new AntigravityAdapter({
     connect: async () => link,
@@ -58,6 +76,7 @@ async function rig(
     scanIntervalMs: 3_600_000,
     now,
     log: (l) => logs.push(l),
+    ...over,
   });
   const running = adapter.run();
   // The first scan runs as soon as it attached; wait for it, then start from a clean record.
@@ -128,7 +147,8 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
       session_id: id,
       pid: null,
       host_env: {},
-      capabilities: { push: [], confirms: false },
+      // C1 is the CLI's (it can be woken for a turn); C2 the app's (passive only, 4.11).
+      capabilities: { push: i === 0 ? ["turn"] : [], confirms: false },
     })),
   );
   await r.done();
@@ -303,5 +323,371 @@ test("seat.report: on change, and when a full report is due", async () => {
   now += 61_000;
   await r.adapter.scanOnce();
   assert.equal(reports().length, 3, "again once due");
+  await r.done();
+});
+
+// Fails if a stop leaves the instance's running batch going, or does not report the instance
+// exited (4.8): nothing of a per_batch instance runs between batches, so a stopped one is gone.
+test("stop: the running batch ended, the instance reported exited", async () => {
+  let aborted = false;
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      o.onInit?.(C1, null);
+      o.signal?.addEventListener("abort", () => {
+        aborted = true;
+        resolve({
+          conversationId: C1,
+          status: null,
+          exit: null,
+          signal: "SIGTERM",
+          timedOut: false,
+          error: null,
+        });
+      });
+    });
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "x" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await r.adapter.onEvent({ event: "stop", ...ref });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(aborted, true, "the batch was ended");
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "adapter.exited").map((s) => s.params),
+    [{ line: "default", seat: "fe", instance: "1.1" }],
+  );
+  assert.deepEqual(r.adapter.instances(), []);
+  await r.done();
+});
+
+// Fails if a CLI conversation without a workspace there (none in the index, or gone) is claimed
+// as one that can be woken: its batches would run somewhere else (4.11). Passive only, then.
+test("claim: a CLI conversation without its workspace is passive only", async () => {
+  const r = await rig(() => ({ instance: "1.1" }));
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe", { workspace: null }),
+      conv(C2, "default:be", { workspace: "/nonexistent/workspace" }),
+      conv(C3, "default:qa"),
+    ],
+  });
+  await r.adapter.scanOnce();
+  assert.deepEqual(
+    r.sent
+      .filter((s) => s.op === "adapter.claim")
+      .map((s) => [s.params["seat"], (s.params["capabilities"] as { push: string[] }).push]),
+    [
+      ["fe", []],
+      ["be", []],
+      ["qa", ["turn"]],
+    ],
+  );
+  await r.done();
+});
+
+// Fails if a restarted adapter, given an instance's launch in the instances event (4.14), runs its
+// batches any other way than as launched: its executable, options, directory and environment.
+test("instances with a launch: batches run as launched", async () => {
+  const seen: BatchOptions[] = [];
+  const runBatch = async (o: BatchOptions): Promise<BatchResult> => {
+    seen.push(o);
+    o.onInit?.(C1, null);
+    return {
+      conversationId: C1,
+      status: "SUCCESS",
+      exit: 0,
+      signal: null,
+      timedOut: false,
+      error: null,
+    };
+  };
+  const r = await rig(() => null, Date.now, { runBatch });
+  const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          launch: "L1",
+          line: "default",
+          seat: "fe",
+          start: {
+            argv: ["/opt/agy", "--x"],
+            cwd: "/srv/launched",
+            env: { PLAIN: "p", BATOLIN: "1" },
+            prompt: "p",
+            permission_mode: null,
+          },
+          resume: null,
+          first_launch: "L1",
+        },
+      },
+    ],
+  });
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hello" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const b = seen[0] as BatchOptions;
+  assert.deepEqual(
+    [b.exe, b.extraArgs, b.cwd, b.conversation],
+    ["/opt/agy", ["--x"], "/srv/launched", C1],
+  );
+  assert.deepEqual(b.env, { PLAIN: "p", BATOLIN: "1" });
+  await r.done();
+});
+
+/** A played batch: inits at once, ends when `release` is called or it is aborted. */
+function played() {
+  const calls: BatchOptions[] = [];
+  let running = 0;
+  let most = 0;
+  const ends: (() => void)[] = [];
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      calls.push(o);
+      running++;
+      most = Math.max(most, running);
+      o.onInit?.(o.conversation ?? C1, null);
+      let done = false;
+      const end = (signal: NodeJS.Signals | null) => {
+        if (done) return;
+        done = true;
+        running--;
+        resolve({
+          conversationId: o.conversation ?? C1,
+          status: signal === null ? "SUCCESS" : null,
+          exit: 0,
+          signal,
+          timedOut: false,
+          error: null,
+        });
+      };
+      ends.push(() => end(null));
+      // A stop's grace: still running a while after it is asked to end.
+      o.signal?.addEventListener("abort", () => setTimeout(() => end("SIGTERM"), 40));
+    });
+  return {
+    runBatch,
+    calls,
+    most: () => most,
+    running: () => running,
+    release: () => {
+      for (const e of ends.splice(0)) e();
+    },
+  };
+}
+
+const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+const REF = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
+const turn = (id: string) => ({
+  event: "deliver" as const,
+  ...REF,
+  mode: "turn" as const,
+  ids: [id],
+  text: id,
+});
+const relaunch = {
+  event: "launch" as const,
+  launch: "L2",
+  line: "default",
+  seat: "fe",
+  start: { argv: ["agy"], cwd: realpathSync(tmpdir()), env: {}, prompt: "", permission_mode: null },
+  resume: C1,
+  first_launch: "L1",
+};
+
+// Fails if two agy runs can be in one conversation at once: two turn batches, a launch going on
+// with it while a turn batch runs, or a launch while a stopped batch is still ending. A batch
+// that ends after another took the conversation must not free it, and a stop must end the new one.
+test("one batch at a time in a conversation: turns, a resume, a stop's grace", async () => {
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await r.adapter.onEvent(turn("m2"));
+  void r.adapter.onEvent(relaunch);
+  await tick();
+  assert.equal(p.calls.length, 1, "the rest wait");
+  p.release();
+  await tick();
+  assert.equal(p.calls.length, 2);
+  assert.equal(p.calls[1]?.prompt, DEFAULT_START_PROMPT, "the resume goes before turn batches");
+  // Stopped while it runs; launched again at once, while the stopped one is still ending.
+  await r.adapter.onEvent({ event: "stop", ...REF });
+  void r.adapter.onEvent(relaunch);
+  await tick(10);
+  assert.equal(p.calls.length, 2, "not while the stopped batch ends");
+  await tick(80);
+  assert.equal(p.calls.length, 3, "once it ended");
+  assert.equal(p.most(), 1);
+  await r.adapter.onEvent({ event: "stop", ...REF });
+  await tick(80);
+  assert.equal(p.running(), 0, "the stop ended the new batch");
+  await r.done();
+});
+
+// Fails if a claimed conversation whose workspace is gone is run anyway (somewhere else): when the
+// batch comes, or when it waited for a turn the host ran and the workspace went meanwhile.
+test("a workspace gone: no_workspace, no batch (at once, or after waiting)", async (t) => {
+  const ws = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyws-")));
+  t.after(() => rmSync(ws, { recursive: true, force: true }));
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+  });
+  r.set({
+    listed: true,
+    conversations: [
+      conv(C1, "default:fe", { workspace: ws, status: "CASCADE_RUN_STATUS_RUNNING" }),
+    ],
+  });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  rmSync(ws, { recursive: true, force: true });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe", { workspace: ws })] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m2"));
+  await tick();
+  assert.equal(p.calls.length, 0);
+  const acks = r.sent
+    .filter((s) => s.op === "inbox.ack")
+    .map((s) => [s.params["ids"], s.params["reason"]]);
+  assert.deepEqual(acks.sort(), [
+    [["m1"], "no_workspace"],
+    [["m2"], "no_workspace"],
+  ]);
+  await r.done();
+});
+
+// Fails if a batch that comes before the first scan of a restarted adapter is acked failed (the
+// conversations not read yet) instead of waiting for it; or if the instance is not reported
+// working when its batch starts, before the next scan would (the launcher's count).
+test("a batch before the first scan waits for it; working reported at its start", async () => {
+  const p = played();
+  let lastReport: unknown = null;
+  const r = await rig(
+    (op, params) => {
+      if (op === "seat.report") lastReport = params["observed"];
+      return op === "adapter.claim" ? { instance: "1.1" } : null;
+    },
+    Date.now,
+    {
+      runBatch: (o) => {
+        // What the local process last heard when agy starts.
+        lastReport = { atStart: lastReport };
+        return p.runBatch(o);
+      },
+    },
+    {
+      events: [{ event: "assigned", ...REF }, turn("m1")],
+      listing: {
+        listed: true,
+        conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
+      },
+    },
+  );
+  assert.ok(!r.logs.some((l) => l.includes("failed")), r.logs.join("\n"));
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick();
+  assert.equal(p.calls.length, 1, "sent once the conversation was read, and idle");
+  assert.deepEqual(lastReport, { atStart: { host_status: "busy", host_state: "working" } });
+  p.release();
+  await r.done();
+});
+
+// Fails if a scan reports an instance before it has read which conversations there are: a batch
+// the local process sends at once on that report is judged by the old listing, and refused.
+test("a batch sent on a scan's report is judged by that scan's listing", async () => {
+  const p = played();
+  const holder: { adapter: AntigravityAdapter | null; sent: boolean } = {
+    adapter: null,
+    sent: false,
+  };
+  const r = await rig(
+    (op) => {
+      if (op === "seat.report" && holder.adapter !== null && !holder.sent) {
+        holder.sent = true;
+        void holder.adapter.onEvent(turn("m1"));
+      }
+      return op === "adapter.claim" ? { instance: "1.1" } : null;
+    },
+    Date.now,
+    { runBatch: p.runBatch },
+  );
+  holder.adapter = r.adapter;
+  await r.adapter.onEvent({ event: "assigned", ...REF });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await tick();
+  assert.equal(holder.sent, true);
+  assert.deepEqual(
+    r.sent.filter((s) => s.op === "inbox.ack"),
+    [],
+  );
+  assert.equal(p.calls.length, 1);
+  await r.done();
+  await tick(80);
+  assert.equal(p.running(), 0, "the adapter's stop ended the batch");
+});
+
+// Fails if a first batch cannot be ended before it names its conversation: the adapter stopping
+// leaves it running.
+test("the adapter's stop ends a first batch before init", async () => {
+  let aborted = false;
+  const runBatch = (o: BatchOptions) =>
+    new Promise<BatchResult>((resolve) => {
+      o.signal?.addEventListener("abort", () => {
+        aborted = true;
+        resolve({
+          conversationId: null,
+          status: null,
+          exit: null,
+          signal: "SIGTERM",
+          timedOut: false,
+          error: null,
+        });
+      });
+    });
+  const r = await rig(() => null, Date.now, { runBatch });
+  void r.adapter.onEvent({ ...relaunch, resume: null });
+  await tick();
+  await r.done();
+  await tick();
+  assert.equal(aborted, true);
+});
+
+// Fails if a scan reports a conversation idle, from an index that has not caught up, while a batch
+// of ours runs in it (found on a real machine: the turn's end and a take expiry before the hook
+// said the turn started); or if it is not reported idle once the batch ended.
+test("while our batch runs, working, whatever the index says", async () => {
+  const p = played();
+  const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
+    runBatch: p.runBatch,
+    fullReportMs: 0,
+  });
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  await r.adapter.onEvent(turn("m1"));
+  await tick();
+  await r.adapter.scanOnce();
+  const reports = () =>
+    r.sent
+      .filter((s) => s.op === "seat.report")
+      .map((s) => (s.params["observed"] as { host_state: string }).host_state);
+  assert.equal(reports().at(-1), "working", "the index's idle is not taken while the batch runs");
+  assert.ok(!reports().slice(reports().indexOf("working")).includes("idle"));
+  p.release();
+  await tick();
+  await r.adapter.scanOnce();
+  assert.equal(reports().at(-1), "idle");
   await r.done();
 });

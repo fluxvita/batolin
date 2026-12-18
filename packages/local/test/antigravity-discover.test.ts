@@ -26,6 +26,7 @@ function conv(id: string, title: string, extra: Partial<Conversation> = {}): Con
     killed: false,
     appDataDir: CLI_DIR,
     lastModified: "2026-12-14 21:53:00",
+    workspace: null,
     ...extra,
   };
 }

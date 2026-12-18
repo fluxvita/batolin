@@ -51,6 +51,11 @@ export interface LaunchRow {
   firstLaunch: string | null;
   /** The start fingerprint it was launched with. */
   start: string;
+  /**
+   * What it was launched with, without anything secret (RunSpec, JSON), for a per_batch host's
+   * later batches; null for a launch recorded before it was kept.
+   */
+  runSpec: string | null;
   requested: number;
   result: LaunchResult;
   resultAt: number | null;
@@ -80,6 +85,7 @@ function toLaunch(r: Row): LaunchRow {
     resumeSession: r["resume_session"] as string | null,
     firstLaunch: (r["first_launch"] as string | null) ?? null,
     start: r["start"] as string,
+    runSpec: (r["run_spec"] as string | null) ?? null,
     requested: r["requested"] as number,
     result: r["result"] as LaunchResult,
     resultAt: r["result_at"] as number | null,
@@ -192,12 +198,14 @@ export class LauncherRecords {
     start: string;
     requested: number;
     firstLaunch: string;
+    /** RunSpec as JSON, or null. */
+    runSpec?: string | null;
   }): void {
     this.db
       .prepare(
         `INSERT INTO launcher_launches (launch, line, name, kind, mode, resume_session, start,
-           requested, first_launch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           requested, first_launch, run_spec)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         l.launch,
@@ -209,6 +217,7 @@ export class LauncherRecords {
         l.start,
         l.requested,
         l.firstLaunch,
+        l.runSpec ?? null,
       );
   }
 

@@ -163,6 +163,8 @@ export interface Usage {
 /** An instance on a declared seat that batolin did not start (a claimed session). */
 export interface ClaimedInstances {
   current(line: string, seat: string): string | null;
+  /** The host kind of that instance, when known (for per_batch, 4.8). */
+  host?(line: string, seat: string): string | null;
 }
 
 export interface Timers {
@@ -215,6 +217,8 @@ export interface LauncherOptions {
   wake?: WakeSource;
   usage?: Usage;
   claimed?: ClaimedInstances;
+  /** Whether a host kind declared `instances: per_batch` (4.14); default never. */
+  perBatch?: (kind: string) => boolean;
   exists?: (path: string) => boolean;
   /**
    * Whether a host's settings in config.json fail the checks against what its adapter declared
@@ -724,16 +728,19 @@ export class Launcher implements AdapterListener {
         phase: l.result === "pending" ? "starting" : "running",
         start: l.start,
         idle: l.result === "started" && this.o.idle.isIdle(line, seat),
+        ...(this.o.perBatch?.(l.kind) === true ? { perBatch: true } : {}),
       };
     }
     const other = this.o.claimed.current(line, seat);
     if (other === null) return null;
+    const host = this.o.claimed.host?.(line, seat) ?? null;
     return {
       instance: other,
       ours: false,
       phase: "running",
       start: null,
       idle: this.o.idle.isIdle(line, seat),
+      ...(host !== null && this.o.perBatch?.(host) === true ? { perBatch: true } : {}),
     };
   }
 
@@ -872,6 +879,38 @@ export class Launcher implements AdapterListener {
     this.o.adapters.stop(l.kind, { line: l.line, seat: l.seat, instance: l.instance });
   }
 
+  /**
+   * The start a per_batch host's running instance of ours runs its later batches with (4.14
+   * `instances`): what it was launched with (its RunSpec), the environment made again as at its
+   * launch, env_pass from the local process's environment now, without a credential (one is not
+   * issued again; the instance is known by its session marker, 4.2). Null when it is not ours or
+   * was launched before the RunSpec was kept.
+   */
+  perBatchLaunch(line: string, seat: string, instance: string): LaunchEvent | null {
+    const l = this.o.records.running(line, seat, instance);
+    const spec = l === null ? null : parseRunSpec(l.runSpec);
+    if (l === null || spec === null) return null;
+    return {
+      launch: l.launch,
+      line,
+      seat,
+      start: {
+        argv: [...spec.argv],
+        cwd: spec.cwd,
+        permission_mode: spec.permission_mode,
+        prompt: spec.prompt,
+        env: instanceEnv(
+          { ...spec, requires: [] },
+          this.o.env,
+          { line, seat, socket: this.o.socket },
+          this.o.sessionOnlyEnv?.() ?? [],
+        ),
+      },
+      resume: null,
+      first_launch: l.firstLaunch ?? l.launch,
+    };
+  }
+
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
     const start = d.start as NonNullable<DeclaredSeat["start"]>;
     const fingerprint = startFingerprint(d.kind, start);
@@ -920,6 +959,9 @@ export class Launcher implements AdapterListener {
       start: fingerprint,
       requested: now,
       firstLaunch,
+      // What it was launched with, nothing secret in it: env as config.json writes it, env_pass
+      // by name (its values are taken again for each later batch), no credential (4.14).
+      runSpec: JSON.stringify(runSpecOf(start)),
     });
     if (a.restart) this.o.records.addRestart(d.line, d.name, now);
     // The start of the last launch sent, started or not: the exception for the first start after
@@ -1033,4 +1075,57 @@ function specOf(d: DeclaredSeat): SeatSpec {
           },
         }),
   };
+}
+
+/** What a launch started with, without anything secret (stored with the launch, 4.14). */
+export interface RunSpec {
+  argv: string[];
+  cwd: string;
+  permission_mode: string | null;
+  prompt: string | null;
+  /** As config.json writes it. */
+  env: Record<string, string>;
+  /** By name only: the values are taken again for each batch. */
+  env_pass: string[];
+}
+
+export function runSpecOf(start: NonNullable<DeclaredSeat["start"]>): RunSpec {
+  return {
+    argv: [...start.argv],
+    cwd: start.cwd,
+    permission_mode: start.permission_mode,
+    prompt: start.prompt,
+    env: { ...start.env },
+    env_pass: [...start.env_pass],
+  };
+}
+
+/** A stored RunSpec, or null when there is none or it is not one. */
+export function parseRunSpec(text: string | null): RunSpec | null {
+  if (text === null) return null;
+  try {
+    const o = JSON.parse(text) as Record<string, unknown>;
+    const strings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
+    const env = o["env"];
+    if (
+      !strings(o["argv"]) ||
+      typeof o["cwd"] !== "string" ||
+      !strings(o["env_pass"]) ||
+      typeof env !== "object" ||
+      env === null ||
+      !Object.values(env).every((v) => typeof v === "string")
+    ) {
+      return null;
+    }
+    return {
+      argv: o["argv"] as string[],
+      cwd: o["cwd"],
+      permission_mode: typeof o["permission_mode"] === "string" ? o["permission_mode"] : null,
+      prompt: typeof o["prompt"] === "string" ? o["prompt"] : null,
+      env: env as Record<string, string>,
+      env_pass: o["env_pass"] as string[],
+    };
+  } catch {
+    return null;
+  }
 }

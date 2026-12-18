@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { declaration as antigravityDeclaration } from "../src/adapters/antigravity/declaration.ts";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import { parseHello } from "../src/protocol/hello.ts";
 import { testDeclaration } from "./helpers.ts";
@@ -44,6 +45,14 @@ describe("an adapter's declaration (4.14)", () => {
   it("a complete declaration is accepted as it is; lists may be empty", () => {
     assert.deepEqual(hello(FULL).adapter, FULL);
     assert.deepEqual(hello(testDeclaration("x")).adapter, testDeclaration("x"));
+  });
+
+  // Fails if the Antigravity adapter's declaration does not pass, or its open command puts the
+  // conversation id in a word of its own (an id read as an option, as in #283).
+  it("the built-in Antigravity adapter's declaration passes; --conversation=<id>", () => {
+    const d = antigravityDeclaration();
+    assert.deepEqual(hello(d).adapter, d);
+    assert.deepEqual(d.open_command, ["agy", "--conversation={session_id}"]);
   });
 
   // Fails if the declaration of the adapter batolin ships does not pass.

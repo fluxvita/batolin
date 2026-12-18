@@ -75,6 +75,11 @@ export interface AdaptersOptions {
   /** Whether `host` has one login and is not enabled (4.13): its sessions are not claimed. */
   hostOff?: (host: string) => boolean;
   /**
+   * Whether `host`'s adapter is to take only the instances batolin started (4.15 `adapters`
+   * `claim: launched`): nothing is claimed by its name, and a person's sessions are not seen.
+   */
+  launchedOnly?: (host: string) => boolean;
+  /**
    * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
    * `session_start_hint: false`): an instance batolin starts is sent a claimed notice (4.6).
    */
@@ -96,6 +101,8 @@ type Launcher = AdapterListener & {
   detached(kind: string): InstanceRef[];
   /** A session is a seat's instance again: a launch detached from it is let go. */
   release(sessionId: string): void;
+  /** A per_batch instance of ours: its latest launch, rebuilt without a credential (4.14). */
+  perBatchLaunch?(line: string, seat: string, instance: string): LaunchEvent | null;
 };
 
 interface Attached {
@@ -430,10 +437,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const i = this.instanceOf(r.line, r.seat, r.instance);
       return i === null ? [] : [this.ref(r.line, r.seat, i)];
     });
+    // A per_batch host's instance batolin started: its latest launch with it, so a restarted
+    // adapter goes on starting its batches as launched (4.14 `instances`).
+    const perBatchHost = this.perBatch(host);
     return [
-      ...this.o.store.identities
-        .liveInstancesOf(host)
-        .map(({ line, seat, instance }) => this.ref(line, seat, instance)),
+      ...this.o.store.identities.liveInstancesOf(host).map(({ line, seat, instance }) => {
+        const ref = this.ref(line, seat, instance);
+        const launch = perBatchHost
+          ? (this.launcher?.perBatchLaunch?.(line, seat, instance.instance) ?? null)
+          : null;
+        return launch === null ? ref : { ...ref, launch };
+      }),
       ...detached,
     ];
   }
@@ -608,7 +622,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    */
   private sessions(ctx: RequestContext): unknown {
     const host = adapterHost(ctx.caller);
-    const list = parseSessions(ctx.request.frame["sessions"], this.perBatch(host));
+    const all = parseSessions(ctx.request.frame["sessions"], this.perBatch(host));
+    // Only batolin's own instances are seen (claim: launched): a person's sessions are not
+    // kept, shown or matched to a hook (4.15).
+    const list =
+      this.o.launchedOnly?.(host) === true
+        ? all.filter((s) =>
+            this.o.store.identities
+              .liveInstancesOf(host)
+              .some(({ instance }) => listedAs(instance, s, this.perBatch(host))),
+          )
+        : all;
     const account = this.o.declarations.get(host)?.account_env ?? [];
     const listedEnvs = new Set(
       parseListed(ctx.request.frame["listed"]).map((e) => canonical(accountOnly(e, account))),
@@ -745,6 +769,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     const already = asItStands();
     if (already !== null) return already;
+    // Only batolin's own instances (claim: launched, 4.15): none is claimed by its name, before
+    // the cloud is asked anything; a launch of batolin's whose instance came up is still bound.
+    if (this.o.launchedOnly?.(host) === true && identities.orphanedLaunch(line, seat) === null) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${host} takes only the instances batolin started (claim: launched)`,
+      );
+    }
     const take = () => {
       const now = asItStands();
       if (now !== null) return now;

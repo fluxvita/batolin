@@ -611,3 +611,23 @@ test("adapters.<host>.enabled: a boolean, absent unless written", () => {
     ["/adapters/antigravity/enabled"],
   );
 });
+
+// Fails if adapters.<host>.claim is not read (named or launched, any host), is set when not
+// written (named is the default), or another value is not refused at its place.
+test("adapters.<host>.claim: named or launched, absent unless written", () => {
+  const c = config({
+    version: 1,
+    adapters: {
+      antigravity: { enabled: true, claim: "launched" },
+      "claude-code": { claim: "named" },
+    },
+  });
+  assert.equal(c.adapters.get("antigravity")?.claim, "launched");
+  assert.equal(c.adapters.get("claude-code")?.claim, "named");
+  const none = config({ version: 1, adapters: { "claude-code": {} } });
+  assert.equal(Object.hasOwn(none.adapters.get("claude-code") ?? {}, "claim"), false);
+  assert.deepEqual(
+    rejected({ version: 1, adapters: { antigravity: { claim: "all" } } }).map((p) => p.path),
+    ["/adapters/antigravity/claim"],
+  );
+});

@@ -46,8 +46,7 @@ export const HOST_PROCESS = { exe: ["agy"], exclude_args: [], resident_args: [] 
  * The declaration (4.14). One login for the app and the CLI (`accounts: single`, no account
  * variables); an instance is a conversation, run one batch per process (`instances: per_batch`).
  * Only `agy` runs a conversation as a process of its own; the app's language server serves all
- * of the app's conversations and is not one (4.11). Nothing is pushed yet: delivery comes with
- * the hook (`push` and `take` empty until then).
+ * of the app's conversations and is not one (4.11).
  */
 export function declaration(): AdapterDeclaration {
   return {
@@ -59,11 +58,13 @@ export function declaration(): AdapterDeclaration {
     },
     session_env: [...SESSION_ENV],
     session_only_env: [...SESSION_ONLY_ENV],
-    default_capabilities: { push: [], take: [], confirms: false },
+    // A seat with no instance yet: batolin starts it on the CLI, which can be woken (turn);
+    // the hook takes passive at a turn's start (4.11).
+    default_capabilities: { push: ["turn"], take: ["passive"], confirms: false },
     account_env: [],
     permission_modes: [],
     skip_permission_modes: [],
-    open_command: ["agy", "--conversation", "{session_id}"],
+    open_command: ["agy", "--conversation={session_id}"],
     host_tags: [...HOST_TAGS],
     accounts: "single",
     instances: "per_batch",

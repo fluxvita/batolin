@@ -414,6 +414,13 @@ const CLOUD_LINES_HOLDS = `
   ALTER TABLE cloud_lines ADD COLUMN holds TEXT NOT NULL DEFAULT '[]';
 `;
 
+// What a launch started with, for the later batches of a per_batch host's instance (4.8, 4.14
+// \`instances\`): JSON {argv, cwd, permission_mode, prompt, env, env_pass}, env as config.json
+// writes it and env_pass by name only: no credential, no value taken from the environment.
+const LAUNCH_RUN_SPEC = `
+  ALTER TABLE launcher_launches ADD COLUMN run_spec TEXT;
+`;
+
 // The prefixes this device holds on the cloud for its wildcard seats (5.10 name.hold): only these
 // are let go once the wildcard seat is gone from config.json, or its line left.
 const CLOUD_HOLDS = `
@@ -691,6 +698,7 @@ export const MIGRATIONS: readonly string[] = [
   WILDCARD_NAMES,
   CLOUD_HOLDS,
   CLOUD_LINES_HOLDS,
+  LAUNCH_RUN_SPEC,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
