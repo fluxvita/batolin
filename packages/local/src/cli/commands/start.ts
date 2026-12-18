@@ -44,7 +44,7 @@ import {
   refuseSessionDir,
   SetupRecorder,
 } from "../setup-run.ts";
-import { geminiConfigDir, pluginStep } from "./antigravity-setup.ts";
+import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
 import { hookInstall } from "./hook-setup.ts";
 
@@ -613,6 +613,15 @@ export function startCommand(deps: StartDeps = {}): Command {
       // A host with one login chosen (4.13): as account add --host, turned on (recorded first),
       // then its plugin put there or updated.
       for (const s of singles.filter((x) => x.selected)) {
+        // Not turned on when its plugin cannot be put there (as account add --host).
+        const blocked = s.enabled ? null : pluginBlocker(ctx);
+        if (blocked !== null) {
+          s.scan = "failed";
+          s.hook = blocked.result;
+          failed = true;
+          say(`${s.host}: not turned on: ${blocked.message}`);
+          continue;
+        }
         if (!s.enabled) {
           const config = join(home, "config.json");
           await recorder.before(

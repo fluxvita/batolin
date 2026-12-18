@@ -650,6 +650,25 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
     assert.equal(antigravityOf(JSON.parse(r.stdout)), undefined);
   });
 
+  // Fails if answering yes for it turns it on although its plugin cannot be put there
+  // (Antigravity never opened: no ~/.gemini/config): on, with nothing to bring messages in.
+  it("chosen, but its plugin cannot be put there: not turned on", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".gemini", "antigravity-cli"), { recursive: true });
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in Antigravity", "y\n");
+    await term.type("Take in", "n\n");
+    await term.type("The current line", "\n");
+    const { json } = await run;
+    const ag = antigravityOf(json);
+    assert.equal(ag?.["scan"], "failed");
+    assert.equal(ag?.["hook"], "skipped");
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.notEqual(config.adapters?.antigravity?.enabled, true);
+    assert.equal(existsSync(join(s.home, ".gemini", "config")), false);
+  });
+
   // Fails if answering yes for it does not turn it on and put batolin's plugin there, as
   // account add --host antigravity does; or, enabled already, start does not keep it so and
   // update its plugin with --yes.

@@ -307,6 +307,7 @@ export class AntigravityAdapter {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
         reason: "start.argv is empty",
+        code: "bad_start",
       });
       return;
     }
@@ -315,6 +316,7 @@ export class AntigravityAdapter {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
         reason: "not a conversation id",
+        code: "bad_resume",
       });
       return;
     }
@@ -357,10 +359,18 @@ export class AntigravityAdapter {
     this.starting.delete(controller);
     await reported;
     if (named === null) {
-      const why =
-        result.error ??
-        `agy ended (${result.signal ?? `exit ${result.exit}`}) before naming a conversation`;
-      await this.tryRequest("adapter.failed", { launch: event.launch, reason: why });
+      // 4.14: agy not started, or ended before it named a conversation (its cwd missing
+      // included): not_started; named by an id not shaped as the host's: no_session.
+      const why = result.invalidId
+        ? "agy named a conversation by an id not shaped as its own"
+        : (result.error ??
+          `agy ended (${result.signal ?? `exit ${result.exit}`}) before naming a conversation`);
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason:
+          event.start.cwd !== "" && result.error !== null ? `${why} (cwd ${event.start.cwd})` : why,
+        code: result.invalidId ? "no_session" : "not_started",
+      });
       if (event.resume !== null) this.batchDone(event.resume, result, controller);
       return;
     }
