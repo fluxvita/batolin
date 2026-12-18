@@ -1,5 +1,30 @@
 # @fluxvita/batolin
 
+## 0.2.0-rc.2
+
+### Patch Changes
+
+- a50cfaa: `batolin account rm <config dir>` now ends the instances of the sessions opened in that account: their claims are let go, so a session by the same name can be claimed again, and each seat keeps its name, queue and subscriptions. This also works when the account was taken out while the local process was not running. Sessions in accounts that were never in the list are left alone.
+- 4dba495: Antigravity as a host, besides Claude Code.
+  
+  - **Taking it in.** `batolin account add --host antigravity`, or choosing Antigravity in `batolin start`, turns it on and puts batolin's plugin into `~/.gemini/config/plugins/batolin/`, which the Antigravity app and its CLI (`agy`) both load. If the plugin cannot be put in place (Antigravity never opened on this machine, say), nothing changes: it says why and exits 1. `account rm --host antigravity` and `batolin uninstall` take the plugin out and turn it off, which ends its seats' instances. `account ls --host antigravity` and `batolin doctor` show where it stands. `batolin start --yes` never turns it on.
+  - **Seats.** A conversation titled `<line>:<seat>`, or one whose agent runs `batolin seat register`, is taken for that seat, as a Claude Code session named so is. A conversation gets a line pointing at `batolin guide` when it starts, and the messages waiting for its seat at the start of each turn. Its seat shows working while the conversation runs or work remains in the background, and idle once neither does.
+  - **Started and woken on the CLI.** A seat declared with `"kind": "antigravity"` is started on `agy`, its `start.prompt` given on standard input. A message that should wake it runs one `agy` turn on the same conversation, the messages on that run's standard input, never on its command line. Conversations in the app cannot be woken: they take messages at the start of their next turn. Between turns nothing of the seat runs, so it does not count towards `max_instances`. `batolin seat show` gives `agy --conversation=<id>` to open it.
+  - **`adapters.<host>.claim`** in `config.json`: `"named"` (the default) also claims the sessions and conversations a person names `<line>:<seat>`. `"launched"` takes only the instances batolin started. Use it when trying batolin on a host's real data.
+  - A local process started from inside an Antigravity conversation does not keep that conversation's variables, the credential of the app's local interface among them, so the adapters it starts never inherit them.
+  - `batolin uninstall --json` prints one JSON document.
+  - For adapter authors: an adapter can declare a host whose conversations run one turn per process (`instances: per_batch`), and a host with a single login (`accounts: single`).
+- 8fd0ecc: A command refused from a session now says to run it in your own terminal, and no longer how to get around the refusal (`uninstall` said to clear the session's variables, `line share` and `device lines` to clear them first).
+- 5874833: A seat that could not be started says so in its status, instead of looking as if it had not been woken yet. Its `launcher` is `start_failed`, with:
+  
+  - `at`: when it failed;
+  - `reason`: a code shared by Claude Code and Antigravity: `bad_start`, `not_started` (the host's program did not run, or ended before it gave a session; `start.cwd` missing, for one), `no_session`, `still_running`, `resume_copy`, `bad_resume` or `settings_unwritable`; `launch_timeout` when the launch timed out;
+  - `retry`: whether it is tried again;
+  - `message`: the host's account, at most 256 characters, shown to the operator only.
+  
+  A seat with `restart: temporary` is then failed until `batolin seat clear`. An `on_message` seat stays stopped, and is tried again when a message can wake it. The next start that succeeds, or `seat clear`, clears it. `batolin status` shows it, and `batolin doctor` warns of it. A host that wants the person to trust the working directory first is still `host_untrusted`.
+- @fluxvita/batolin-protocol@0.2.0-rc.2
+
 ## 0.2.0-rc.1
 
 ### Patch Changes
