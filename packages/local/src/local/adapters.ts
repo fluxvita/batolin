@@ -287,6 +287,47 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     }
   }
 
+  /**
+   * An account taken out of the local configuration (4.13 `account rm <配置目录>`): the sessions a
+   * person opened in it end as any instance exits (4.1): the claim is let go, the seat keeps its
+   * name, queue and subscriptions. Judged against the accounts of the configuration adopted
+   * before, kept in the store, so a removal while the local process was not running is found at
+   * its start. Only accounts that were there and are gone: a session registered from an account
+   * never in the list (its hook installed by hook install) is left alone. With nothing recorded
+   * yet (the first time) nothing ends. batolin's own instances are the launcher's to stop.
+   */
+  endRemovedAccounts(): void {
+    const config = this.o.config();
+    if (config === null) return;
+    const before = this.o.store.adoptedAccounts();
+    const now: Record<string, string[]> = Object.create(null);
+    for (const d of this.o.declarations.all()) {
+      if (d.accounts === "single") continue;
+      now[d.host] = this.configuredEnvs(d.host).map(canonical);
+    }
+    if (before !== null) {
+      for (const [host, envs] of Object.entries(now)) {
+        const was = before[host];
+        if (was === undefined) continue;
+        const removed = new Set(was.filter((e) => !envs.includes(e)));
+        if (removed.size === 0) continue;
+        const account = this.o.declarations.get(host)?.account_env ?? [];
+        const identities = this.o.store.identities;
+        for (const { line, seat, instance } of identities.liveInstancesOf(host)) {
+          if (instance.hostEnv === null || identities.launched(instance.seq)) continue;
+          if (!removed.has(canonical(accountOnly(instance.hostEnv, account)))) continue;
+          this.o.log?.(`${line}:${seat}: its account left the configuration; its instance ends`);
+          this.exit(line, seat, instance);
+        }
+      }
+    }
+    // Hosts not declared now (no adapter has said hello yet) keep what was recorded for them.
+    const next = JSON.stringify({ ...(before ?? {}), ...now });
+    if (before === null || JSON.stringify(before) !== next) {
+      this.o.store.setAdoptedAccounts(JSON.parse(next) as Record<string, string[]>);
+    }
+  }
+
   /** The configuration or the instances changed: a new scan set goes to each adapter. */
   rescan(): void {
     for (const [host, a] of this.attached) {
@@ -305,6 +346,21 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    */
   private scanSet(host: string): HostEnv[] {
     const account = this.o.declarations.get(host)?.account_env ?? [];
+    const envs = this.configuredEnvs(host);
+    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      if (instance.hostEnv !== null) envs.push(accountOnly(instance.hostEnv, account));
+    }
+    const seen = new Map<string, HostEnv>();
+    for (const e of envs) seen.set(canonical(e), e);
+    return [...seen.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, e]) => e);
+  }
+
+  /**
+   * The account environments the local configuration gives `host`: the default one, those of
+   * adapters.<host>.scan, those of the declared seats of this host kind (each once).
+   */
+  private configuredEnvs(host: string): HostEnv[] {
+    const account = this.o.declarations.get(host)?.account_env ?? [];
     const config = this.o.config();
     const settings = config?.adapters.get(host);
     const envs: HostEnv[] = [accountOnly(settings?.env ?? {}, account)];
@@ -319,9 +375,6 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       }
       Object.assign(env, d.start.env);
       envs.push(accountOnly(env, account));
-    }
-    for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
-      if (instance.hostEnv !== null) envs.push(accountOnly(instance.hostEnv, account));
     }
     const seen = new Map<string, HostEnv>();
     for (const e of envs) seen.set(canonical(e), e);
