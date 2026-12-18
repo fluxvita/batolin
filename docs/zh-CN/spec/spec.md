@@ -390,7 +390,7 @@ stateDiagram-v2
   [*] --> stopped
   stopped --> starting: 启动器拉起 / 人打开会话
   starting --> idle
-  starting --> failed: 前提不满足 / 反复启动失败
+  starting --> failed: 前提不满足 / 反复启动失败 / 启动失败而不再重试
   idle --> working: 开始一轮
   working --> idle: 一轮结束且没有后台工作
   working --> blocked: 等人回答或批准
@@ -821,6 +821,7 @@ flowchart LR
   - **决策收件箱**：等人处理的事都在一个列表里，按过期的先后排（没有过期时刻的按出现的先后排在后面），数量显示在页面标题和每一页的顶部：
     - 这台设备能确认或能拒绝的提案（局域网中枢上 `proposal.list`，包括移交的两次确认；`may_confirm` 为 `false` 的标明「只能撤回」）。点开显示确认页：内容照 `batolin confirm` 的确认页，从界面进程取回的提案内容渲染，可能放得更宽的改动列在最前；按钮是「确认」「拒绝」。移交的第二次确认（目标是这台设备）照 `batolin hub accept` 的流程做，监听地址有几个时在页面里选。
     - 待批的设备加入（`join.list`）：点开照 `device approve` 认领、显示核对码，人和新设备上的比对，一致才确认。
+    - 起不来的席位：`state` 为 `failed`，或者 `launcher` 为 `start_failed`（本机的；别的设备上的只看得到 `failed`）。显示 `launcher` 的说明，按钮是「清除并重试」（`seat clear`）；要人先做的事（例如 `host_untrusted` 要人在那个目录里接受信任）照 `launcher` 写明。
     - `blocked` 的席位，本机的和这个用户看得到的别的设备上的都算：显示 `attention` 或 `waiting_for`（等人批准命令、等人回答、一轮因宿主出错结束，4.16），按钮是「进入」。卡住的事要在宿主里处理（批准、回答），batolin 不替人批准。
     - 人在场的证明：确认、拒绝和批准都要人在场（5.11「人在场」）。在界面里用通行密钥（签名模型见 `process/decisions/` 里随实测定下的那份）；用不了通行密钥时（Linux 上没有、没登记），页面里输这台设备的口令，界面进程用确认密钥签，和命令行同一份代码。口令只经界面进程的内存，不写盘、不进运行记录。连的是公网部署时，打开云端的确认地址。
   - **席位详情**：点看板的一行打开。只显示 batolin 自己知道的：状态对象的全部字段；`attention`；状态变化的时间线（这个席位的 `state`、`exited`、`attention` 运行记录）；收发的消息（`log.query` 按席位，点开看正文）；排队和送达（下面）。会话本身的内容经「进入」去宿主那里看，界面里不显示（§1「不做壳」）。
@@ -1009,6 +1010,7 @@ flowchart LR
 | `host_settings_invalid` | 这种宿主的声明或设置没通过依赖宿主的检查，不采用（4.15），席位标为 `failed` | `kind` |
 | `host_untrusted` | 宿主要求人先在这个工作目录里接受一次信任提示，batolin 不代做（4.8），席位标为 `failed`；人接受之后用 `seat clear` 重试 | `cwd` |
 | `account_paused` | 席位用的账号暂停了（4.16） | `kind`、`reason`、`since`、`until` |
+| `start_failed` | 上一次启动（或续接）失败了，启动器不会自己再试：`restart` 为 `temporary` 的席位因此标为 `failed`；`on_message` 的席位留在 `stopped`，等下一条可以唤醒它的消息再试。下一次启动成功、或者 `seat clear` 时清掉。不论哪种，失败都不能只留在运行记录里：只看状态的人和 Agent 会把一个起不来的席位读成「还没被叫醒」 | `at`（失败的时刻）、`reason`（适配器回的 `code`，4.14 `adapter.failed`，没有时为 `null`）、`retry`（`on_message`：下一条消息来时再试；`none`：要人 `seat clear`）、`message`（适配器给人看的说明，最多 256 个字符、去掉控制字符，只给操作者） |
 
 - `open` 是用宿主原生的方式打开它的命令：`{argv, env}`，`argv` 由适配器声明的 `open_command` 填入这个实例的会话 ID（`{session_id}`）或宿主自己的标识（`{host_id}`，用 `{host_id}` 而实例没有它时，`open` 为 `null`），`env` 是实例的 `host_env`（选对账号和配置目录）。只给 batolin 启动的实例（4.8）；被认领的、会话自己登记的实例为 `null`。没有实例、没有宿主会话、或者宿主没有声明打开方式时同样为 `null`。它会让同一台设备上能看状态的调用方看到配置目录的路径和恢复命令，同一个操作系统用户之下这是护栏（8.1 前提 1）；`open` 只在本机进程的状态对象里给出，不上报控制面（5.8）。
 - `attach` 是接入这个正在跑的会话的命令：`{argv, env}`，`argv` 由适配器声明的 `attach_command` 填入实例的 `host_id`（4.14 `adapter.sessions`），`env` 同 `open`。和 `open` 不同，它不只给 batolin 启动的实例：本机任何有 `host_id`、宿主声明了 `attach_command` 的实例都有；没有时为 `null`。`host_id` 必须合 `[A-Za-z0-9_-]{1,64}`，不合的不填，免得它被拼进命令行之后变成别的参数。`attach` 只给操作者（同 `session_name`、`account`），不上报控制面。
