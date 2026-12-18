@@ -165,7 +165,7 @@ describe("the hub's machine (5.11)", () => {
       found.map((f) => [f.level, f.code]),
       [["info", "hub_unchecked"]],
     );
-    assert.match(found[0]?.message ?? "", /a terminal not started from a session/);
+    assert.match(found[0]?.message ?? "", /runs in your own terminal/);
   });
 
   // Fails if a hub that stopped listening on its LAN address (followed, or given with --listen;
