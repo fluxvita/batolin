@@ -799,7 +799,8 @@ test("PermissionRequest and AskUserQuestion: the question reported; other tools:
     { ...PERMISSION, tool_input: { command: "x".repeat(5000) } },
     INSTANCE,
   );
-  const sent = (long?.requests[0] as { observed: { question: { text: string } } }).observed;
+  assert.ok(long);
+  const sent = (long.requests[0] as { observed: { question: { text: string } } }).observed;
   assert.equal(sent.question.text.length, 1024, "bounded before it is sent");
 });
 
