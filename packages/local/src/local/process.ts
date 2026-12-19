@@ -94,6 +94,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
+import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 
@@ -149,6 +150,8 @@ export class LocalProcess {
   private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
+  /** Seats' sessions' own records, read-only (4.14 seat.transcript.follow, 0036). */
+  readonly transcripts: Transcripts | null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
   private readonly lineEvents: LineEvents | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -542,6 +545,26 @@ export class LocalProcess {
             attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
     const status = this.status;
+    // A seat's session's own record, read through its adapter (4.14 seat.transcript.follow, 0036).
+    const forTranscripts = this.adapters;
+    this.transcripts =
+      store === null || forTranscripts === null
+        ? null
+        : new Transcripts({
+            identities: store.identities,
+            declares: (host) => this.declarations.get(host)?.transcript === true,
+            toAdapter: (host, event, fields) => forTranscripts.emitTo(host, event, fields),
+            ...(extra.remote === undefined
+              ? {}
+              : {
+                  isRemote: (line: string, seat: string) =>
+                    extra.remote?.seats.isRemote(line, seat) === true,
+                }),
+          });
+    if (forTranscripts !== null && this.transcripts !== null) {
+      const transcripts = this.transcripts;
+      forTranscripts.onAdapterGone = (host) => transcripts.adapterGone(host);
+    }
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
       // As an operator is given it: with the signals and the account (0033, 5.10 status.report).
@@ -986,12 +1009,14 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([
           ...(this.queries?.streams() ?? []),
           ...(this.status?.streams() ?? []),
           ...(this.adapters?.streams() ?? []),
+          ...(this.transcripts?.streams() ?? []),
           ...(extra.streams ?? []),
         ]),
       },
