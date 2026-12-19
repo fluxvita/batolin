@@ -100,6 +100,11 @@ export interface AdapterDeclaration {
    * means none; kept absent when the declaration leaves it out.
    */
   start_options?: string[];
+  /**
+   * 4.14 `default_account`: `explicit` when the host's default account counts only once a person
+   * takes it in (adapters.<host>.env written). Absent means implicit; kept absent when left out.
+   */
+  default_account?: "implicit" | "explicit";
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -330,6 +335,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   within("skip_permission_modes", "permission_modes");
   const accounts = oneOf(value["accounts"], "accounts", ["config_dir", "single"] as const);
   const instances = oneOf(value["instances"], "instances", ["resident", "per_batch"] as const);
+  const defaultAccount = oneOf(value["default_account"], "default_account", [
+    "implicit",
+    "explicit",
+  ] as const);
   const hint = value["session_start_hint"];
   if (hint !== undefined && typeof hint !== "boolean") {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
@@ -359,6 +368,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(hint === undefined ? {} : { session_start_hint: hint }),
     ...(transcript === undefined ? {} : { transcript }),
     ...(startOptions === undefined ? {} : { start_options: startOptions }),
+    ...(defaultAccount === undefined ? {} : { default_account: defaultAccount }),
   };
 }
 

@@ -31,6 +31,38 @@ import { onPath } from "../path-lookup.ts";
 export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
 
 /**
+ * 4.14 `default_account` of the hosts batolin has a builtin adapter for, known before any hello
+ * (when to start one, which environments to scan); a hello that says otherwise is refused.
+ */
+const BUILTIN_DEFAULT_ACCOUNT: Record<string, "implicit" | "explicit"> = {
+  "claude-code": "implicit",
+  antigravity: "implicit",
+  dsh: "explicit",
+};
+
+/**
+ * Whether `host`'s default account counts only once taken in (4.14 `default_account`): for a host
+ * of a builtin adapter, as registered; for another, as its adapter declared, implicit before.
+ */
+export function explicitDefault(
+  host: string,
+  declared?: { default_account?: "implicit" | "explicit" },
+): boolean {
+  return (BUILTIN_DEFAULT_ACCOUNT[host] ?? declared?.default_account ?? "implicit") === "explicit";
+}
+
+/** Why a hello's default_account is refused: it differs from the builtin one; null when not. */
+export function defaultAccountRefusal(declared: {
+  host: string;
+  default_account?: "implicit" | "explicit";
+}): string | null {
+  const builtin = BUILTIN_DEFAULT_ACCOUNT[declared.host];
+  const said = declared.default_account ?? "implicit";
+  if (builtin === undefined || said === builtin) return null;
+  return `adapter.default_account for ${declared.host} is ${builtin}, not ${said}`;
+}
+
+/**
  * The command each builtin host needs on PATH; none for Antigravity, whose adapter reads the
  * programs' data directories and lists nothing while there are none; none for dsh, whose batches
  * run the executable each seat's start.argv names.

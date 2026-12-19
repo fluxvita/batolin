@@ -955,7 +955,9 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     refused(() => s.fromHook({ turn: "end", host_error: 3 }), "bad_request", /host_error/);
     refused(() => s.fromHook({ host_status: "idle" }), "not_allowed", /observed\.host_status/);
     refused(() => s.fromHook({ host_state: "idle" }), "not_allowed", /observed\.host_state/);
-    refused(() => s.fromAdapter("idle", { waiting: "other" }), "not_allowed", /observed\.waiting/);
+    // 4.14: an adapter reports waiting, classified; anything else in it is refused.
+    s.fromAdapter("waiting", { waiting: "permission" });
+    refused(() => s.fromAdapter("idle", { waiting: "later" }), "bad_request", /observed\.waiting/);
     refused(() => s.fromAdapter("idle", { error: "transient" }), "not_allowed", /observed\.error/);
   });
 
@@ -1001,6 +1003,41 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromHook({ turn: "end", background_tasks: 0, question: { kind: 7 } });
     s.fromAdapter("idle");
     assert.equal(s.state(), "idle", "the turn's end taken, the question dropped");
+  });
+
+  // Fails if an adapter's signals for an instance it holds do not reach its signals (a question
+  // only the adapter sees, as dsh's approvals; its clearing; the context it computes), a report
+  // of signals alone takes the host's status away, a field only a seat's own connection reports
+  // is taken from an adapter, or a field this process does not know refuses the report.
+  it("signals from the adapter's reports (4.14)", async (t) => {
+    const signals = new Signals({ home: null });
+    const s = await setup(t, { signals });
+    s.fromAdapter("busy", { host_state: "working" });
+    const signalsOnly = (observed: Record<string, unknown>) =>
+      s.report(s.adapter, {
+        seq: Date.now(),
+        line: "default",
+        seat: "dev",
+        instance: s.instance.instance,
+        observed,
+      });
+    signalsOnly({
+      question: { kind: "permission", tool: "write", tool_use_id: "c1", text: null, options: null },
+    });
+    assert.equal(signals.view(s.instance.seq, null).question?.tool, "write");
+    assert.equal(s.state(), "working", "a report of signals alone keeps the host's status");
+    signalsOnly({ tool_done: "c1" });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ question: { kind: "permission", tool: "write", tool_use_id: null } });
+    signalsOnly({ question: null });
+    assert.equal(signals.view(s.instance.seq, null).question, null);
+    signalsOnly({ context_window: { used_percentage: 25, context_window_size: 200_000 } });
+    assert.equal(signals.view(s.instance.seq, null).context?.state, "known");
+    signalsOnly({ something_new: 1 });
+    assert.throws(
+      () => signalsOnly({ rate_limits: { five_hour: { used_percentage: 90 } } }),
+      (e: unknown) => (e as { code?: string }).code === "not_allowed",
+    );
   });
 
   // Fails if an instance that ends is not told to the instance-ended listeners (the signals drop

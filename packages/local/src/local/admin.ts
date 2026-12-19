@@ -21,7 +21,7 @@ import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import type { BuiltinState } from "./builtin-adapters.ts";
+import { type BuiltinState, explicitDefault } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { ResidentProcess } from "./resident.ts";
@@ -165,8 +165,8 @@ export interface AccountStatus {
 /** The accounts of the adopted config.json, each once: each host's `env`, then its `scan`. */
 function accountsOf(config: Config): (ConfiguredAccount & { env: Record<string, string> })[] {
   return [...config.adapters.entries()].flatMap(([host, s]) => {
-    // dsh's default account (~/.dsh) only when taken in itself: adapters.dsh.env written (4.11).
-    const withDefault = host !== "dsh" || s.envGiven === true;
+    // 4.14 default_account explicit: the default account only once taken in (env written).
+    const withDefault = !explicitDefault(host) || s.envGiven === true;
     return [...(withDefault ? [s.env] : []), ...s.scan].map((env, i) => ({
       host,
       env: { ...env },

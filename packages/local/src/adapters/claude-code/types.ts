@@ -84,6 +84,8 @@ export interface AdapterDeclaration {
   transcript?: boolean;
   /** 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). */
   start_options?: string[];
+  /** 4.14 `default_account`: explicit when the default account counts only once taken in. */
+  default_account?: "implicit" | "explicit";
 }
 
 /** An instance as named in adapter events: always line, seat and instance together. */

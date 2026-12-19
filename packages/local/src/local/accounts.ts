@@ -35,6 +35,7 @@ import { openOwnFile, readOwnFile, replaceOwnFile } from "../files.ts";
 import { type AdapterSettings, validateConfig } from "../protocol/config.ts";
 import { workTreeOf } from "../work-tree.ts";
 import { labelProblem, PROFILE_NAME } from "./account-refs.ts";
+import { explicitDefault } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
@@ -356,7 +357,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   function addAccount(ctx: RequestContext, host: string, env: Env) {
     // dsh (4.11 "dsh"): whether adapters.dsh.env is written says whether the default account
     // (~/.dsh) is taken in; {} is it. Every other DSH_HOME goes into scan, whatever the order.
-    if (host === "dsh") {
+    if (explicitDefault(host)) {
       checkSessionDir(ctx.caller, env);
       const want = key(host, env);
       const isDefault = want === key(host, {});
@@ -421,7 +422,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const want = key(host, env);
     // dsh: the default account out is adapters.dsh.env out, nothing of scan taking its place;
     // with neither left, adapters.dsh goes, and so does its adapter (4.11 "dsh").
-    if (host === "dsh") {
+    if (explicitDefault(host)) {
       const isDefault = want === key(host, {});
       return edit(
         host,

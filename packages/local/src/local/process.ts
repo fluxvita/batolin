@@ -1,6 +1,7 @@
 import { type BigIntStats, chmodSync, lstatSync, readdirSync, renameSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { AccountLink } from "../cloud/account-link.ts";
@@ -53,6 +54,8 @@ import {
   BuiltinAdapters,
   type BuiltinOptions,
   builtinLogName,
+  defaultAccountRefusal,
+  explicitDefault,
   hostAvailable,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
@@ -726,6 +729,10 @@ export class LocalProcess {
       log,
       {
         identify: async (hello, conn) => {
+          // 4.14: a builtin host's default_account is known before its hello; one saying
+          // otherwise is a declaration not valid.
+          const refusal = hello.adapter === undefined ? null : defaultAccountRefusal(hello.adapter);
+          if (refusal !== null) throw new ProtocolError("bad_request", refusal);
           const caller = await this.callers.identify(hello, conn);
           // 4.6: the union of every adapter's host tags is kept, online or not.
           if (caller.kind === "adapter" && hello.adapter !== undefined) {
@@ -2195,7 +2202,8 @@ export function hostOffWith(
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
   return (host) => {
     if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
-    if (host === "dsh") return config()?.adapters.has(host) === true;
+    // A host whose default account is taken in explicitly (4.14): once one is.
+    if (explicitDefault(host)) return config()?.adapters.has(host) === true;
     return true;
   };
 }
