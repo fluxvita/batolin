@@ -27,6 +27,19 @@ export function completeFramesLength(data: Uint8Array): number {
   }
 }
 
+/** Where each leading complete frame of `data` ends, in order (none when the first is not). */
+export function completeFrameEnds(data: Uint8Array): number[] {
+  const ends: number[] = [];
+  let at = 0;
+  for (;;) {
+    const end = frameEnd(data, at);
+    if (end === null) return ends;
+    ends.push(end);
+    at = end;
+    if (at === data.length) return ends;
+  }
+}
+
 /** Where the frame starting at `at` ends, or null when it is not all there yet. */
 function frameEnd(data: Uint8Array, at: number): number | null {
   if (data.length - at < 4) return null;

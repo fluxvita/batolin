@@ -2,6 +2,7 @@
 // record is found. Events are made up here in dsh 0.3.0's shape; nothing under ~/.dsh is read.
 
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   mkdirSync,
@@ -137,13 +138,18 @@ test("findRecord: in any workspace, real directories only, one match, ids that a
 const z = (s: string) => zstdCompressSync(Buffer.from(s));
 const said = (text: string) => `${user("user", text)}\n`;
 
-function follow(path: string, tail: number) {
+function follow(
+  path: string,
+  tail: number,
+  limits: { maxZstdRead?: number; maxFrameOutput?: number; maxLine?: number } = {},
+) {
   const sent: { entries: TranscriptEntry[]; synced: boolean; end: TranscriptEnd | null }[] = [];
   const f = new TranscriptFollower({
     path,
     tail,
     parser: dshParser,
     framing: "zstd",
+    ...limits,
     send: async (entries, synced, end) => {
       sent.push({ entries, synced, end });
     },
@@ -208,4 +214,54 @@ test("zstd: a record that is not Zstandard ends unreadable", async (t) => {
   appendFileSync(good, "garbage after the frames");
   await until(() => g.sent.some((s) => s.end !== null));
   assert.equal(g.sent.at(-1)?.end, "unreadable");
+});
+
+// Fails if a frame that decodes to more than the cap is decoded whole (a few KB on disk can be
+// gigabytes decoded), or if skipping it stops the lines before and after it.
+test("zstd: a frame decoding past the cap is skipped, the others read", async (t) => {
+  const path = join(home(t), RECORD);
+  const bomb = z("x".repeat(200_000));
+  assert.ok(bomb.length < 1000, "small on disk");
+  writeFileSync(path, Buffer.concat([z(said("a")), bomb, z(said("b"))]));
+  const { f, texts } = follow(path, 10, { maxFrameOutput: 64 * 1024 });
+  t.after(() => f.close());
+  await f.start();
+  assert.deepEqual(texts(), ["a", "b"]);
+  appendFileSync(path, Buffer.concat([bomb, z(said("c"))]));
+  await until(() => texts().includes("c"));
+  assert.deepEqual(texts(), ["a", "b", "c"]);
+});
+
+// Fails if a line split across frames is held past the cap (it would grow without bound), or
+// the lines after it are lost.
+test("zstd: a split line past the cap is dropped up to its newline", async (t) => {
+  const path = join(home(t), RECORD);
+  writeFileSync(path, z(said("a")));
+  const { f, texts } = follow(path, 10, { maxLine: 1000 });
+  t.after(() => f.close());
+  await f.start();
+  appendFileSync(path, z("y".repeat(1500)));
+  await new Promise((r) => setTimeout(r, 30));
+  appendFileSync(path, z(`${"y".repeat(500)}\n${said("b")}`));
+  await until(() => texts().includes("b"));
+  assert.deepEqual(texts(), ["a", "b"]);
+});
+
+// Fails if a frame larger than a read is waited on for ever (the follower empty, never ending),
+// at a poll or at the start.
+test("zstd: a frame larger than a read ends unreadable, at a poll and at the start", async (t) => {
+  const path = join(home(t), RECORD);
+  const big = zstdCompressSync(randomBytes(4096));
+  writeFileSync(path, z(said("a")));
+  const polled = follow(path, 10, { maxZstdRead: 1024 });
+  await polled.f.start();
+  appendFileSync(path, big);
+  await until(() => polled.sent.some((s) => s.end !== null));
+  assert.equal(polled.sent.at(-1)?.end, "unreadable");
+  // At the start: what is held waiting for a frame to end is bounded too.
+  const partial = join(home(t), "partial.zstd");
+  writeFileSync(partial, Buffer.concat([z(said("a")), big.subarray(0, big.length - 1)]));
+  const start = follow(partial, 10, { maxZstdRead: 1024 });
+  await start.f.start();
+  assert.equal(start.sent.at(-1)?.end, "unreadable");
 });
