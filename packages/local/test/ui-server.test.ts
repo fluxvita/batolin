@@ -533,6 +533,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
     ]);
     assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES].sort());
     assert.deepEqual([...FOLLOWS].sort(), [
+      "local.follow",
       "log.follow",
       "seat.transcript.follow",
       "status.follow",

@@ -20,6 +20,7 @@ import { Client, DisabledError, RequestError } from "../client.ts";
 import { readCloudFile } from "../cloud/cloud-file.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
+import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
@@ -47,6 +48,9 @@ export interface CliBackendOptions {
 
 /** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
 export const UI_API = 1;
+
+/** How often local.status is asked for a local process without local.follow (initial value). */
+export const LOCAL_POLL_MS = 5_000;
 
 interface LineClient {
   client: Promise<Client>;
@@ -133,6 +137,7 @@ export class CliBackend implements UiBackend {
     line: string | null,
     onEvent: (event: Record<string, unknown>) => void,
   ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    if (op === "local.follow") return this.localFollow(onEvent);
     const { client, entry } = await this.clientFor(line);
     if (entry !== null) entry.streams++;
     let released = false;
@@ -155,6 +160,98 @@ export class CliBackend implements UiBackend {
       close: () => {
         release();
         stream.close().catch(() => {});
+      },
+    };
+  }
+
+  /**
+   * local.follow for the page (4.13): the stream's result is local.status whole (the local
+   * process's first event), its events `{status: <the fields that changed>}`. A local process
+   * without local.follow (unknown_op) is asked local.status every LOCAL_POLL_MS instead, and what
+   * changed of the same fields is pushed: the page cannot tell.
+   */
+  private async localFollow(
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    const { client } = await this.clientFor(null);
+    const signal = this.o.ctx.signal;
+    let first: (status: unknown) => void = () => {};
+    const whole = new Promise<unknown>((resolve) => {
+      first = resolve;
+    });
+    let given = false;
+    let stream: Awaited<ReturnType<Client["stream"]>>;
+    try {
+      stream = await client.stream(
+        "local.follow",
+        {},
+        (event) => {
+          if (event["event"] !== "status") return;
+          if (!given) {
+            given = true;
+            first(event["status"]);
+            return;
+          }
+          onEvent({ status: event["status"] });
+        },
+        { signal },
+      );
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "unknown_op") return this.pollLocal(onEvent);
+      throw err;
+    }
+    const result = await Promise.race([whole, stream.ended.then(() => null)]);
+    return { result, ended: stream.ended, close: () => void stream.close().catch(() => {}) };
+  }
+
+  /** local.follow for a local process without it: local.status every LOCAL_POLL_MS. */
+  private async pollLocal(
+    onEvent: (event: Record<string, unknown>) => void,
+  ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
+    const ask = async () => {
+      const { client } = await this.clientFor(null);
+      return (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as Record<
+        string,
+        unknown
+      >;
+    };
+    const result = await ask();
+    const last = new Map(FOLLOWED_FIELDS.map((k) => [k, JSON.stringify(result[k] ?? null)]));
+    let end: (r: { reason: string }) => void = () => {};
+    const ended = new Promise<{ reason: string }>((resolve) => {
+      end = resolve;
+    });
+    let timer: unknown = null;
+    let closed = false;
+    const tick = async () => {
+      timer = null;
+      if (closed) return;
+      let now: Record<string, unknown>;
+      try {
+        now = await ask();
+      } catch {
+        closed = true;
+        end({ reason: "disconnected" });
+        return;
+      }
+      const changed: Record<string, unknown> = {};
+      for (const k of FOLLOWED_FIELDS) {
+        const v = JSON.stringify(now[k] ?? null);
+        if (last.get(k) === v) continue;
+        last.set(k, v);
+        changed[k] = now[k] ?? null;
+      }
+      if (Object.keys(changed).length > 0) onEvent({ status: changed });
+      if (!closed) timer = this.timers.setTimeout(() => void tick(), LOCAL_POLL_MS);
+    };
+    timer = this.timers.setTimeout(() => void tick(), LOCAL_POLL_MS);
+    return {
+      result,
+      ended,
+      close: () => {
+        closed = true;
+        this.timers.clearTimeout(timer);
+        end({ reason: "unfollowed" });
       },
     };
   }

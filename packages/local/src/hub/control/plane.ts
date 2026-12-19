@@ -415,6 +415,15 @@ export function newRulesVersion(): string {
   return randomBytes(16).toString("base64url");
 }
 
+/**
+ * What of a reported account counts as a change (5.11 accounts.changed): all of it but when its
+ * quota was read (`observed_at`), so a status line read again with the same numbers is not told.
+ */
+function reportKey(a: ReportedAccount): string {
+  const { observed_at: _at, ...quota } = a.quota as Record<string, unknown>;
+  return JSON.stringify({ ...a, quota });
+}
+
 export class ControlPlane implements ControlView {
   private readonly db: DatabaseSync;
   private readonly toDevice: (device: string, event: DeviceEvent) => void;
@@ -1412,7 +1421,7 @@ export class ControlPlane implements ControlView {
     mine.set(account.account_ref, account);
     this.accounts.set(c.device, mine);
     // Its user's other devices are told when it is new or changed (5.11 accounts.changed).
-    if (before === undefined || JSON.stringify(before) !== JSON.stringify(account)) {
+    if (before === undefined || reportKey(before) !== reportKey(account)) {
       this.accountsChanged(c.user, c.device);
     }
     return null;

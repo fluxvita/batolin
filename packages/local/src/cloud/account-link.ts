@@ -126,6 +126,8 @@ export class AccountLink {
   }
 
   private readonly remoteListeners = new Set<() => void>();
+  /** Bumped by accounts.changed: an account.list asked before it is not kept. */
+  private generation = 0;
 
   /** Called when the hub says this user's other devices' accounts changed (accounts.changed). */
   onRemoteChanged(listener: () => void): () => void {
@@ -139,6 +141,9 @@ export class AccountLink {
    */
   event(frame: Record<string, unknown>): boolean {
     if (frame["event"] !== "accounts.changed") return false;
+    // An account.list still out answers what was before: not kept, not waited on.
+    this.generation++;
+    this.fetching = null;
     this.cache = null;
     for (const l of [...this.remoteListeners]) {
       try {
@@ -157,6 +162,7 @@ export class AccountLink {
       return this.cache.accounts;
     }
     if (this.fetching !== null) return this.fetching;
+    const asked = this.generation;
     const fetch = (async () => {
       let timer: NodeJS.Timeout | undefined;
       try {
@@ -169,13 +175,14 @@ export class AccountLink {
         ]);
         if (reply === null || reply["ok"] !== true) return [];
         const accounts = remoteAccounts(reply["result"]);
-        this.cache = { at: this.now(), accounts };
+        // Kept only when nothing changed meanwhile (accounts.changed bumps the generation).
+        if (asked === this.generation) this.cache = { at: this.now(), accounts };
         return accounts;
       } catch {
         return [];
       } finally {
         clearTimeout(timer);
-        this.fetching = null;
+        if (asked === this.generation) this.fetching = null;
       }
     })();
     this.fetching = fetch;

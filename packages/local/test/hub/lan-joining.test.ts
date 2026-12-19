@@ -20,6 +20,7 @@ import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
 import { hubStatus } from "../../src/hub/lan/control.ts";
 import { joinCheckCode } from "../../src/hub/lan/join-check-code.ts";
+import { Joining } from "../../src/hub/lan/joining.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { Proposals } from "../../src/hub/proposals/proposals.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
@@ -756,4 +757,83 @@ describe("joins.changed and accounts.changed (5.11)", () => {
     assert.equal(told(a, "accounts.changed"), 0, "not to the device that reported it");
     assert.equal(told(o, "accounts.changed"), 0, "not to another user's");
   });
+
+  // Fails if the merging within a second is by device only (not by event and device): three
+  // different events within the same second must all reach the device.
+  it("merged per event and device: three events in one second all arrive", async (t) => {
+    const r = await rig(t);
+    const { admin, spare } = r.members;
+    const a = await r.connect(admin);
+    const s = await r.connect(spare);
+    result(await r.submit(a, admin, "device.revoke", { device_name: "box" }));
+    await commitAndReveal(r, await joiner());
+    result(
+      await a.ask("account.report", {
+        account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+        host: "claude-code",
+        account_label: "work",
+        quota: { state: "unknown", reason: "not_read" },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (const event of ["proposals.changed", "joins.changed", "accounts.changed"]) {
+      assert.equal(told(s, event), 1, event);
+    }
+  });
+});
+
+// Fails if a join waiting for approval running out is not told when it expires (joins.changed:
+// the timer for the earliest expiry), or a look that finds nothing changed tells anyway.
+it("Joining: told at a join's expiry, by its timer", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-joins-expiry-")));
+  chmodSync(dir, 0o700);
+  const stores = openLanStores(dir);
+  t.after(() => {
+    stores.relay.close();
+    stores.control.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const db = stores.control;
+  let now = 1_000_000;
+  const timers: { at: number; fn: () => void }[] = [];
+  const joining = new Joining({
+    db,
+    registration: {} as never,
+    proposals: {} as never,
+    control: {} as never,
+    fingerprint: "f",
+    networkId: NETWORK,
+    epoch: 1,
+    now: () => now,
+    timers: {
+      setTimeout: (fn, ms) => {
+        timers.push({ at: now + ms, fn });
+        return timers.length - 1;
+      },
+      clearTimeout: (h) => {
+        if (typeof h === "number" && timers[h] !== undefined) timers[h].fn = () => {};
+      },
+    },
+  });
+  let told = 0;
+  joining.onChanged(() => told++);
+  joining.recheck();
+  assert.equal(told, 0, "nothing waiting: nothing to tell");
+  // A revealed join, waiting, lasting a minute.
+  db.prepare(
+    `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
+       commit_hash, n_h, created, expires, device_code_hash) VALUES
+       ('j1', 'd1', '{}', 'k', 'laptop', '127.0.0.1', 'c', 'n', ?, ?, 'h1')`,
+  ).run(now, now + 60_000);
+  db.prepare(
+    `INSERT INTO device_authorizations (device_code_hash, user_code, device, device_name, source,
+       created, expires, interval_s) VALUES ('h1', 'UC1', 'd1', 'laptop', '127.0.0.1', ?, ?, 5)`,
+  ).run(now, now + 60_000);
+  joining.recheck();
+  assert.equal(told, 1, "it appeared");
+  const timer = timers.at(-1);
+  assert.ok(timer !== undefined && timer.at >= now + 60_000, "its expiry waited for");
+  now = timer.at;
+  timer.fn();
+  assert.equal(told, 2, "told at its expiry");
 });

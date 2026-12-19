@@ -132,3 +132,33 @@ it("accounts.changed: asked again, listeners told", async () => {
   assert.equal(lists, 2, "asked again");
   assert.equal(told, 1);
 });
+
+// Fails if an account.list out when accounts.changed comes is kept (its answer from before the
+// change would be used for a second), rather than asked again.
+it("accounts.changed while account.list is out: its answer not kept", async () => {
+  let lists = 0;
+  let release: () => void = () => {};
+  const { l } = link((op) => {
+    if (op === "account.list") lists++;
+    return { ok: true, result: [] };
+  });
+  await l.ready();
+  // The first account.list hangs until released.
+  const slow = new Promise<void>((r) => {
+    release = r;
+  });
+  const original = (l as unknown as { o: { request: (op: string) => Promise<unknown> } }).o;
+  const ask = original.request;
+  original.request = async (op: string) => {
+    if (op === "account.list" && lists === 0) {
+      await slow;
+    }
+    return ask(op);
+  };
+  const out = l.remote();
+  l.event({ event: "accounts.changed" });
+  release();
+  await out;
+  await l.remote();
+  assert.equal(lists, 2, "asked again: the answer from before the change was not kept");
+});
