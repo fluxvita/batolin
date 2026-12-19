@@ -104,7 +104,7 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   const d = declaration();
   assert.equal(d.instances, "per_batch");
   assert.deepEqual(d.account_env, ["DSH_HOME"]);
-  assert.deepEqual(d.start_options, ["provider", "model", "approval_timeout_seconds"]);
+  assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
   assert.deepEqual(d.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
   assert.deepEqual(d.host_process.exe, ["dsh", "node"]);
   assert.equal(d.open_command, null);
@@ -277,4 +277,51 @@ test("runInfo needs the model route; the preset is one of dsh's", () => {
   assert.equal(runInfo({ ...base, argv: [] }), "start.argv is empty");
   assert.match(String(runInfo({ ...base, options: {} })), /provider and model/);
   assert.equal(typeof runInfo({ ...base, permission_mode: null }), "object");
+});
+
+test("runInfo: approvals is ask or absent; its timeout a whole number of seconds", () => {
+  const base = launch().start;
+  const with_ = (options: Record<string, string>) =>
+    runInfo({ ...base, options: { provider: "p", model: "m", ...options } });
+  const off = with_({});
+  assert.equal(typeof off === "object" && off.approvalTimeoutMs, null);
+  const ask = with_({ approvals: "ask" });
+  assert.equal(typeof ask === "object" && ask.approvalTimeoutMs, 600_000);
+  const short = with_({ approvals: "ask", approval_timeout_seconds: "30" });
+  assert.equal(typeof short === "object" && short.approvalTimeoutMs, 30_000);
+  assert.match(String(with_({ approvals: "yes" })), /approvals is ask or absent/);
+  assert.match(String(with_({ approvals: "ask", approval_timeout_seconds: "0" })), /whole number/);
+  assert.match(
+    String(with_({ approvals: "ask", approval_timeout_seconds: "1e3" })),
+    /whole number/,
+  );
+});
+
+test("an approval that waits makes the seat waiting, with what it waits for", async (t) => {
+  let answer: () => void = () => {};
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.();
+        o.onApproval?.({ tool: "write", toolUseId: "c1" });
+        answer = () => {
+          o.onApproval?.(null);
+          res(ok());
+        };
+      }),
+  });
+  const l = launch();
+  l.start.options = { provider: "p", model: "m", approvals: "ask" };
+  void r.adapter.onEvent({ event: "launch", ...l });
+  for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await new Promise((x) => setTimeout(x, 10));
+  const waiting = r.ops("seat.report").find((s) => s.params["waiting_for"] !== undefined);
+  assert.deepEqual(waiting?.params["observed"], { host_status: "waiting", host_state: "blocked" });
+  assert.equal(waiting?.params["waiting_for"], "approval of write");
+  answer();
+  await new Promise((x) => setTimeout(x, 10));
+  const last = r.ops("seat.report").at(-1)?.params;
+  assert.equal(last?.["waiting_for"], undefined);
 });

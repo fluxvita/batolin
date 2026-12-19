@@ -69,7 +69,12 @@ interface RunInfo {
   env: Record<string, string>;
   provider: string;
   model: string;
+  /** `start.options.approvals` is `ask`: approvals wait this long, then are rejected (0038). */
+  approvalTimeoutMs: number | null;
 }
+
+/** How long an approval waits for an answer before it is rejected (0038, initial value). */
+export const APPROVAL_TIMEOUT_SECONDS = 600;
 
 export class DshAdapter {
   private readonly o: Required<Omit<DshOptions, "builtin">> & { builtin: boolean };
@@ -88,6 +93,8 @@ export class DshAdapter {
   private readonly batches = new Map<string, AbortController>();
   /** Turn batches waiting for their session, by its id, in order. */
   private readonly pending = new Map<string, DeliverEvent[]>();
+  /** The approval each session's batch waits on, by session id (its tool). */
+  private readonly approvals = new Map<string, string>();
   /** The state last reported for each instance, and when. */
   private readonly reported = new Map<string, { state: string; at: number }>();
 
@@ -288,6 +295,7 @@ export class DshAdapter {
     let reported: Promise<unknown> = Promise.resolve();
     const result = await this.o.runBatch({
       ...batchBase(info),
+      ...this.approvalHooks(sessionId, info),
       sessionId,
       first: event.resume === null,
       permissionMode: presetOf(event.start.permission_mode),
@@ -324,6 +332,8 @@ export class DshAdapter {
         instance: r.instance,
         session_id: sessionId,
       });
+      // What happened while it was being started (an approval already waiting) is said now.
+      await this.reportState(sessionId, this.batches.has(sessionId));
     }
   }
 
@@ -395,6 +405,7 @@ export class DshAdapter {
     await this.reportState(id, true);
     const result = await this.o.runBatch({
       ...batchBase(info),
+      ...this.approvalHooks(id, info),
       sessionId: id,
       first: false,
       permissionMode: null,
@@ -485,10 +496,16 @@ export class DshAdapter {
     const i = this.owned.get(id);
     if (i === undefined || this.link === null) return;
     const busy = this.batches.has(id) || force;
-    const observed = busy
-      ? { host_status: "busy" as const, host_state: "working" as const }
-      : { host_status: "idle" as const, host_state: "idle" as const };
-    const state = JSON.stringify(observed);
+    const waiting = busy ? this.approvals.get(id) : undefined;
+    // An approval that waits: blocked on it (4.7), until it is answered or rejected.
+    const observed =
+      waiting !== undefined
+        ? { host_status: "waiting" as const, host_state: "blocked" as const }
+        : busy
+          ? { host_status: "busy" as const, host_state: "working" as const }
+          : { host_status: "idle" as const, host_state: "idle" as const };
+    const waitingFor = waiting === undefined ? null : `approval of ${waiting}`;
+    const state = JSON.stringify([observed, waitingFor]);
     const seq = this.o.now();
     const last = this.reported.get(id);
     if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
@@ -499,6 +516,7 @@ export class DshAdapter {
         instance: i.instance,
         seq,
         observed,
+        ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
       });
       this.reported.set(id, { state, at: seq });
     } catch (error) {
@@ -509,6 +527,19 @@ export class DshAdapter {
       }
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
     }
+  }
+
+  /** What a batch of a session reports of its approvals, as its state. */
+  private approvalHooks(id: string, info: RunInfo) {
+    if (info.approvalTimeoutMs === null) return {};
+    return {
+      approvals: { timeoutMs: info.approvalTimeoutMs },
+      onApproval: (pending: { tool: string } | null) => {
+        if (pending === null) this.approvals.delete(id);
+        else this.approvals.set(id, pending.tool);
+        void this.reportState(id, true);
+      },
+    };
   }
 
   /** The default account's data directory: `DSH_HOME`, else `~/.dsh`. */
@@ -529,6 +560,15 @@ export function runInfo(start: LaunchStart): RunInfo | string {
   if (start.permission_mode !== null && presetOf(start.permission_mode) === null) {
     return `start.permission_mode is not a dsh preset: ${start.permission_mode}`;
   }
+  const approvals = start.options?.["approvals"];
+  if (approvals !== undefined && approvals !== "ask") {
+    return `start.options.approvals is ask or absent, not ${JSON.stringify(approvals)}`;
+  }
+  const timeout = start.options?.["approval_timeout_seconds"];
+  const seconds = timeout === undefined ? APPROVAL_TIMEOUT_SECONDS : Number(timeout);
+  if (!/^[1-9][0-9]{0,5}$/.test(timeout ?? "600")) {
+    return `start.options.approval_timeout_seconds is a whole number of seconds, not ${JSON.stringify(timeout)}`;
+  }
   return {
     exe,
     extraArgs: start.argv.slice(1),
@@ -536,6 +576,7 @@ export function runInfo(start: LaunchStart): RunInfo | string {
     env: { ...start.env },
     provider,
     model,
+    approvalTimeoutMs: approvals === "ask" ? seconds * 1000 : null,
   };
 }
 

@@ -10,9 +10,10 @@
 //   shutdown
 //
 // Nothing from outside goes into argv: the session id and the prompt go over stdin as JSON.
-// Approval requests are not asked for (0038): dsh's own handler refuses them at once
-// (`unavailable`) and the turn goes on. A request that comes all the same is answered
-// `rejected`, never allowed.
+// Approval requests (0038): by default not asked for, and dsh's own handler refuses them at once
+// (`unavailable`) and the turn goes on. With `approvals` they come to this client, are reported as
+// waiting, and are answered `rejected` once no one has answered within the time; never allowed.
+// A request that comes without `approvals` is answered `rejected` at once.
 
 import { spawn } from "node:child_process";
 
@@ -43,6 +44,10 @@ export interface BatchOptions {
   onRead?: () => void;
   /** Each `session.event` as it comes (for state and signals). */
   onEvent?: (type: string, data: unknown) => void;
+  /** Ask for approval requests (`start.options.approvals` is `ask`), answered after this long. */
+  approvals?: { timeoutMs: number };
+  /** An approval waits (its tool and call id), or none waits any longer (null). */
+  onApproval?: (pending: { tool: string; toolUseId: string | null } | null) => void;
   timeoutMs: number;
   killGraceMs?: number;
   signal?: AbortSignal;
@@ -203,11 +208,25 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       if (typeof method !== "string") return;
       if (id !== undefined) {
         // A request from dsh. Only an approval is expected, and it is never allowed (0038).
-        write(
-          method === "approval/request"
-            ? { id, result: { outcome: "rejected" } }
-            : { id, error: { code: -32601, message: `not handled: ${method}` } },
-        );
+        if (method !== "approval/request") {
+          write({ id, error: { code: -32601, message: `not handled: ${method}` } });
+        } else if (o.approvals === undefined) {
+          write({ id, result: { outcome: "rejected" } });
+        } else {
+          const params = (m["params"] ?? {}) as { toolName?: unknown; callId?: unknown };
+          const tool = typeof params.toolName === "string" ? params.toolName : "unknown";
+          const toolUseId = typeof params.callId === "string" ? params.callId : null;
+          approvals.add(id);
+          o.onApproval?.({ tool, toolUseId });
+          const answer = setTimeout(() => {
+            if (!approvals.delete(id)) return;
+            // No one can approve it from batolin yet: rejected, never allowed.
+            write({ id, result: { outcome: "rejected" } });
+            if (approvals.size === 0) o.onApproval?.(null);
+          }, o.approvals.timeoutMs);
+          answer.unref();
+          answerTimers.push(answer);
+        }
         return;
       }
       if (method === "session.event") {
@@ -222,10 +241,17 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
     };
 
+    const approvals = new Set<unknown>();
+    const answerTimers: ReturnType<typeof setTimeout>[] = [];
     const text = (t: string) => [{ type: "text", text: t }];
     const run = async () => {
       try {
-        await request("initialize", { cwd: o.cwd, provider: o.provider, model: o.model });
+        await request("initialize", {
+          cwd: o.cwd,
+          provider: o.provider,
+          model: o.model,
+          ...(o.approvals === undefined ? {} : { approvalRequests: true }),
+        });
       } catch (error) {
         // Refused (an unknown provider or model) or the process went: never got that far.
         const exitedFirst = !(error instanceof RpcError);
@@ -278,6 +304,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         clearTimeout(grace);
       })
       .finally(() => {
+        for (const a of answerTimers) clearTimeout(a);
+        if (approvals.size > 0) o.onApproval?.(null);
         clearTimeout(timer);
         o.signal?.removeEventListener("abort", onAbort);
         resolve(result);

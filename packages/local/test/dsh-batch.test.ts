@@ -41,6 +41,7 @@ rec({ argv: process.argv.slice(2), cwd: process.cwd(), mark: process.env.MARK ??
 const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
 const event = (type, data = {}) => send({ method: "session.event", params: { event: { type, data } } });
 let buf = "";
+let waitId = null;
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
   buf += d;
@@ -48,7 +49,14 @@ process.stdin.on("data", (d) => {
     const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
     const m = JSON.parse(line);
     rec({ in: m });
-    if (m.method === undefined) continue;
+    if (m.method === undefined) {
+      // The answer to an approval: the turn goes on and ends.
+      if (m.id === "req-1" && waitId !== null) {
+        event("turn/end", { turn: 1, reason: { kind: "completed" } });
+        send({ id: waitId, result: {} });
+      }
+      continue;
+    }
     const ok = (result) => send({ id: m.id, result });
     const fail = (message) => send({ id: m.id, error: { code: -32603, message } });
     switch (m.method) {
@@ -62,6 +70,8 @@ process.stdin.on("data", (d) => {
         break;
       case "session/wait":
         if (s.hang) break;
+        // A turn waiting on an approval ends only once it is answered.
+        if (s.approval) { waitId = m.id; break; }
         setTimeout(() => { event("turn/end", { turn: 1, reason: { kind: s.turnEnd ?? "completed" } }); ok({}); }, 20);
         break;
       case "shutdown": if (!s.stay) { ok({}); setTimeout(() => process.exit(0), 5); } break;
@@ -212,4 +222,28 @@ test("an id not shaped as dsh's is refused before anything runs", async (t) => {
   assert.deepEqual([r.read, r.failure], [false, "bad_resume"]);
   assert.equal(SESSION_ID.test(S1), true);
   assert.throws(() => f.read(), /ENOENT/, "the process was never started");
+});
+
+test("with approvals: asked for, reported waiting, rejected only after the time limit", async (t) => {
+  const f = fake(t, { approval: true });
+  const seen: unknown[] = [];
+  const begun = Date.now();
+  const r = await runBatch({
+    ...base(f),
+    first: true,
+    approvals: { timeoutMs: 150 },
+    onApproval: (p) => seen.push(p),
+  });
+  assert.equal(r.read, true);
+  assert.equal(f.sent()[0]?.params?.["approvalRequests"], true);
+  assert.deepEqual(seen, [{ tool: "write", toolUseId: "c1" }, null]);
+  const answer = f.sent().find((m) => (m as { id?: unknown }).id === "req-1");
+  assert.deepEqual(answer?.result, { outcome: "rejected" }, "rejected, never allowed");
+  assert.ok(Date.now() - begun >= 140, "not before the time limit");
+});
+
+test("without approvals initialize does not ask for them", async (t) => {
+  const f = fake(t);
+  await runBatch({ ...base(f), first: true });
+  assert.equal("approvalRequests" in (f.sent()[0]?.params ?? {}), false);
 });

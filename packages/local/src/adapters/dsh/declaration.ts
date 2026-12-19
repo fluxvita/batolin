@@ -20,8 +20,13 @@ export const HOST_PROCESS = {
   include_args: ["@deepseek-ai/dsh/lib/bin.js"],
 } as const;
 
-/** What a seat's start.options may name (4.15): the model route, and an approval option. */
-export const START_OPTIONS = ["provider", "model", "approval_timeout_seconds"] as const;
+/** What a seat's start.options may name (4.15): the model route, and asking for approvals. */
+export const START_OPTIONS = [
+  "provider",
+  "model",
+  "approvals",
+  "approval_timeout_seconds",
+] as const;
 
 /** The presets that skip asking (4.11 `skip_permission_modes`). */
 export const SKIP_PERMISSION_MODES = ["danger-full-access"] as const;
