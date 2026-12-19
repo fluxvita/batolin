@@ -7,6 +7,7 @@ import {
   appendFileSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -28,7 +29,11 @@ import {
   isBatch,
 } from "../src/adapters/claude-code/transcript.ts";
 import {
+  AmbiguousRecord,
+  batches,
   clip,
+  MAX_ENTRIES_PER_SEND,
+  MAX_SEND_BYTES,
   type RawEntry,
   TEXT_MAX_BYTES,
   type TranscriptEnd,
@@ -331,21 +336,66 @@ test("closing stops following; a refused send stops it too", async (t) => {
   await sleep(30);
   assert.equal(sent.length, 1);
 
-  let calls = 0;
-  const refusing = new TranscriptFollower({
-    path,
-    tail: 5,
-    parser: claudeParser,
-    send: async () => {
-      calls++;
-      throw new Error("not_found");
-    },
-    pollMs: 5,
-  });
-  await refusing.start();
+  // Refused as not_found: the local process no longer follows it; stopped quietly.
+  const calls: (TranscriptEnd | null)[] = [];
+  const refusing = (code: string | undefined) =>
+    new TranscriptFollower({
+      path,
+      tail: 5,
+      parser: claudeParser,
+      send: async (_entries, _synced, end) => {
+        calls.push(end);
+        if (end === null) throw Object.assign(new Error("refused"), { code });
+      },
+      pollMs: 5,
+    });
+  await refusing("not_found").start();
   appendFileSync(path, `${user("c")}\n`);
   await sleep(30);
-  assert.equal(calls, 1, "no polling after the refusal");
+  assert.deepEqual(calls, [null], "no polling, no end after not_found");
+  // Refused otherwise (bad_request, say): ended unreadable, so the follower is told.
+  calls.length = 0;
+  await refusing("bad_request").start();
+  appendFileSync(path, `${user("d")}\n`);
+  await sleep(30);
+  assert.deepEqual(calls, [null, "unreadable"]);
+});
+
+test("more entries than one send takes go in several, synced on the last", async (t) => {
+  const path = join(tempDir(t), "s.jsonl");
+  writeFileSync(path, `${user("seed")}\n`);
+  const { f, sent } = follower(path, 1);
+  t.after(() => f.close());
+  await f.start();
+  sent.length = 0;
+  const many = Array.from({ length: MAX_ENTRIES_PER_SEND * 2 + 3 }, (_, i) => user(`n${i}`));
+  appendFileSync(path, `${many.join("\n")}\n`);
+  await until(() => sent.reduce((n, s) => n + s.entries.length, 0) === many.length);
+  assert.ok(sent.every((s) => s.entries.length <= MAX_ENTRIES_PER_SEND));
+  assert.equal(sent.length, 3);
+  // By bytes too: long entries fill a send before 500 of them.
+  const long = batches(
+    Array.from({ length: 400 }, () => ({
+      at: null,
+      kind: "user" as const,
+      text: "x".repeat(2048),
+    })),
+  );
+  assert.ok(long.length > 1 && long.every((b) => b.length * 2048 <= MAX_SEND_BYTES));
+});
+
+test("a record replaced by another file under the same name is not read", async (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, "s.jsonl");
+  writeFileSync(path, `${user("a")}\n`);
+  const { f, sent, texts } = follower(path, 5);
+  await f.start();
+  const other = join(dir, "other.jsonl");
+  writeFileSync(other, `${user("a")}\n${user("from another file")}\n`);
+  renameSync(other, path);
+  await until(() => sent.some((s) => s.end !== null));
+  assert.equal(sent.at(-1)?.end, "unreadable");
+  assert.ok(!texts().includes("from another file"));
 });
 
 test("entries reach the local process already clipped", async (t) => {
@@ -517,4 +567,34 @@ test("findRecord: the conversation's own program first, then the other; ids that
   mkdirSync(linked, { recursive: true });
   symlinkSync(join(outside, "transcript.jsonl"), join(linked, "transcript.jsonl"));
   assert.equal(await findRecord(gemini, other, null), null);
+});
+
+test("a record reached through a linked directory is not taken (Claude Code, Antigravity)", async (t) => {
+  const dir = tempDir(t);
+  const id = "37e39487-0594-427d-901d-fde89620dd6d";
+  // Claude Code: projects/<link to a directory elsewhere>/<id>.jsonl.
+  const elsewhere = join(dir, "elsewhere");
+  mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(elsewhere, `${id}.jsonl`), "");
+  mkdirSync(join(dir, "claude", "projects"), { recursive: true });
+  symlinkSync(elsewhere, join(dir, "claude", "projects", "linked"));
+  assert.equal(await findTranscript(join(dir, "claude"), id), null);
+  // Antigravity: brain/<id> a link to a directory elsewhere.
+  const conv = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+  const logs = join(elsewhere, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, "transcript.jsonl"), "");
+  mkdirSync(join(dir, "gemini", "antigravity-cli", "brain"), { recursive: true });
+  symlinkSync(elsewhere, join(dir, "gemini", "antigravity-cli", "brain", conv));
+  assert.equal(await findRecord(join(dir, "gemini"), conv, null), null);
+});
+
+test("a session id in two Claude Code projects is ambiguous, not the first one found", async (t) => {
+  const dir = tempDir(t);
+  const id = "37e39487-0594-427d-901d-fde89620dd6d";
+  for (const project of ["-a", "-b"]) {
+    mkdirSync(join(dir, "projects", project), { recursive: true });
+    writeFileSync(join(dir, "projects", project, `${id}.jsonl`), "");
+  }
+  await assert.rejects(findTranscript(dir, id), AmbiguousRecord);
 });
