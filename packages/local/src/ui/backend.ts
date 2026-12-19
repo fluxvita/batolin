@@ -236,7 +236,10 @@ export class CliBackend implements UiBackend {
     }
     const attach = o["attach"] as { argv?: unknown; env?: unknown } | null | undefined;
     const argv = words(attach?.argv);
-    const env = variables(attach?.env);
+    // Only the variables the host's adapter declares as its account's (4.14 account_env): an
+    // attach never needs another, and one such as LD_PRELOAD or PATH would change what runs.
+    const allowed = await this.accountEnv(client, typeof o["host"] === "string" ? o["host"] : null);
+    const env = variables(attach?.env, allowed);
     if (argv === null || env === null) throw noAttach();
     const opened = (await this.o.terminals?.open(argv, env)) ?? false;
     return {
@@ -244,6 +247,18 @@ export class CliBackend implements UiBackend {
       opened,
       command: { argv, env, shell: shellLine(argv, env), device_name: this.deviceName() },
     };
+  }
+
+  /** The account variables the host's adapter online declares (local.status), or none. */
+  private async accountEnv(client: Client, host: string | null): Promise<ReadonlySet<string>> {
+    if (host === null) return new Set();
+    const status = (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as {
+      adapters?: { host?: unknown; account_env?: unknown }[];
+    };
+    const a = (status.adapters ?? []).find((x) => x.host === host);
+    return new Set(
+      Array.isArray(a?.account_env) ? a.account_env.filter((v) => typeof v === "string") : [],
+    );
   }
 
   /** This device's name (cloud.json's), or null when it has joined nothing. */
@@ -385,20 +400,25 @@ function notConnected(state: UpstreamState): Error {
   return Object.assign(new Error("not connected to the local process"), { code: state });
 }
 
-/** A command's words: a non-empty array of non-empty strings with no NUL; null otherwise. */
+/**
+ * A command's words: a non-empty array of non-empty strings with no NUL, the first a program (not
+ * an option, not an assignment); null otherwise.
+ */
 function words(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   for (const w of value) if (typeof w !== "string" || w === "" || w.includes("\0")) return null;
+  const first = value[0] as string;
+  if (first.startsWith("-") || first.includes("=")) return null;
   return value as string[];
 }
 
-/** An environment: variable names to strings with no NUL; null otherwise. */
-function variables(value: unknown): Record<string, string> | null {
+/** An environment: only `allowed` names, to strings with no NUL; null otherwise. */
+function variables(value: unknown, allowed: ReadonlySet<string>): Record<string, string> | null {
   if (value === undefined || value === null) return {};
   if (typeof value !== "object" || Array.isArray(value)) return null;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(value)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string" || v.includes("\0")) {
+    if (!allowed.has(k) || typeof v !== "string" || v.includes("\0")) {
       return null;
     }
     out[k] = v;
