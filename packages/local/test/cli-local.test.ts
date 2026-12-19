@@ -146,6 +146,8 @@ describe("batolin local status", () => {
           lines: [],
           leaving_problem: null,
           confirmable: null,
+          joins_waiting: null,
+          inbox_rev: null,
         },
       },
     );

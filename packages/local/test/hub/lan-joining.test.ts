@@ -14,6 +14,7 @@ import { confirmPage } from "../../src/cli/confirm-page.ts";
 import { signConfirmation } from "../../src/confirm-key.ts";
 import { ControlError } from "../../src/hub/control/errors.ts";
 import { ControlPlane } from "../../src/hub/control/plane.ts";
+import { PROPOSALS_CHANGED_MIN_MS } from "../../src/hub/device/server.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { currentConfirmKey } from "../../src/hub/lan/confirm-keys.ts";
@@ -698,5 +699,61 @@ describe("device.approve's confirmation page (5.11)", () => {
       /a new device that calls itself "[^"]+" asks to join lan:julian; compare the check code/,
     );
     assert.doesNotMatch(page, /proposed by|on device/);
+  });
+});
+
+describe("joins.changed and accounts.changed (5.11)", () => {
+  const told = (ch: Channel, event: string) =>
+    ch.unasked.filter((f) => f["event"] === event).length;
+
+  // Fails if a join revealed or rejected is not told to every member device online (any member
+  // may claim or clear one), or more within a second are not merged into one after it.
+  it("joins.changed: to every member, on a reveal and a rejection, once a second each", async (t) => {
+    const r = await rig(t);
+    const { admin, other } = r.members;
+    const a = await r.connect(admin);
+    const o = await r.connect(other);
+    const first = await joiner();
+    await commitAndReveal(r, first);
+    assert.ok(await a.event((f) => f["event"] === "joins.changed"), "admin told");
+    assert.ok(await o.event((f) => f["event"] === "joins.changed"), "another account's member too");
+    // A second reveal and a rejection within the second: one more, once it is up.
+    await commitAndReveal(r, await joiner(), "phone");
+    const listed = result(await a.ask("join.list")) as unknown as { index: number }[];
+    result(await a.ask("join.reject", { index: listed[0]?.index }));
+    assert.equal(told(a, "joins.changed"), 1, "within the second: not yet");
+    await new Promise((resolve) => setTimeout(resolve, PROPOSALS_CHANGED_MIN_MS + 300));
+    assert.equal(told(a, "joins.changed"), 2, "merged into one");
+    assert.equal(told(o, "joins.changed"), 2);
+    // A rejection alone is told too.
+    const left = result(await a.ask("join.list")) as unknown as { index: number }[];
+    result(await a.ask("join.reject", { index: left[0]?.index }));
+    await new Promise((resolve) => setTimeout(resolve, PROPOSALS_CHANGED_MIN_MS + 300));
+    assert.equal(told(a, "joins.changed"), 3, "the rejection");
+  });
+
+  // Fails if an account reported (new or changed) is not told to its user's other devices online,
+  // is told to the device that reported it or to another user's, or one reported again unchanged
+  // is told.
+  it("accounts.changed: to the user's other devices, on a change only", async (t) => {
+    const r = await rig(t);
+    const { admin, spare, other } = r.members;
+    const a = await r.connect(admin);
+    const s = await r.connect(spare);
+    const o = await r.connect(other);
+    const report = {
+      account_ref: "QWxpY2VBY2NvdW50UmVmMDE",
+      host: "claude-code",
+      account_label: "work",
+      quota: { state: "unknown", reason: "not_read" },
+    };
+    result(await a.ask("account.report", report));
+    assert.ok(await s.event((f) => f["event"] === "accounts.changed"), "the user's other device");
+    await new Promise((resolve) => setTimeout(resolve, PROPOSALS_CHANGED_MIN_MS + 300));
+    result(await a.ask("account.report", report));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(told(s, "accounts.changed"), 1, "the same again: not told");
+    assert.equal(told(a, "accounts.changed"), 0, "not to the device that reported it");
+    assert.equal(told(o, "accounts.changed"), 0, "not to another user's");
   });
 });

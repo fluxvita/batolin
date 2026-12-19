@@ -10,6 +10,7 @@ import { DeclaredSeats } from "../cloud/declared.ts";
 import { DeclaredHolds } from "../cloud/declared-holds.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
+import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, makeNoticeKeeper } from "../cloud/notices.ts";
@@ -832,6 +833,9 @@ export class LocalProcess {
                   leaving_problem: extra.leaving?.problem() ?? null,
                   // Proposals waiting for this device's confirmation (4.13); null: not known.
                   confirmable: extra.confirmable?.count() ?? null,
+                  // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
+                  joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
+                  inbox_rev: extra.lanInbox?.inboxRev() ?? null,
                 },
                 // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
                 // under one, sent to, is registered and started there (4.8).
@@ -1417,6 +1421,8 @@ export interface Registry {
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
+  /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
+  lanInbox: LanInbox;
   /** The wildcard seats' prefixes held on the cloud (5.10 name.hold). */
   declaredHolds: DeclaredHolds;
   /** The messages accepted here for the relay (5.3 "本机待发出"). */
@@ -1711,6 +1717,7 @@ export function localParts(
   | "cloudSync"
   | "leaving"
   | "confirmable"
+  | "lanInbox"
   | "declaredHolds"
   | "outbox"
   | "inbox"
@@ -1915,6 +1922,12 @@ export function localParts(
     lan: () => cloud.status().mode === "lan",
     log,
   });
+  // The decision inbox's counts on a LAN hub (local.status cloud.joins_waiting, inbox_rev).
+  const lanInbox = new LanInbox({
+    request: (op, params) => cloud.request(op, params),
+    lan: () => cloud.status().mode === "lan",
+    log,
+  });
   const cloud: CloudLink = new CloudLink({
     home: paths.home,
     version: VERSION,
@@ -1928,10 +1941,12 @@ export function localParts(
       { state: (s) => statusReporter.state(s) },
       // Revoked: nothing is left to tell the hub of the lines it was leaving (0035).
       { state: (s) => (s === "revoked" ? leaving.clear() : undefined) },
-      { state: (s) => accountLink.state(s) },
+      { state: (s) => accountLink.state(s), event: (f) => accountLink.event(f) },
       { state: (s) => outbox.state(s) },
       { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
       inbox,
+      // Before Confirmable: it sees proposals.changed too (and leaves it to Confirmable).
+      lanInbox,
       confirmable,
     ],
     // Declarations changed while connected: registered or unregistered then too.
@@ -2026,6 +2041,7 @@ export function localParts(
     leaving,
     remote,
     confirmable,
+    lanInbox,
     declaredHolds,
     outbox,
     inbox,
