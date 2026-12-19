@@ -528,7 +528,9 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The accounts.
       const { accounts, add } = candidates(status, given, homeDir);
-      const singles = given.length > 0 ? [] : singleHosts(home, homeDir);
+      // With --account: those given, and those taken in already (4.13), an enabled host with one
+      // login among them (its plugin updated as without --account).
+      const singles = singleHosts(home, homeDir).filter((s) => given.length === 0 || s.enabled);
       const term: Terminal = {
         input: ctx.stdin as Terminal["input"],
         output: ctx.stdout,

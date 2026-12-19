@@ -707,5 +707,16 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       readFileSync(plugin(s.home), "utf8"),
       new RegExp(`\\(batolin ${VERSION.replaceAll(".", "\\.")} `),
     );
+    // With --account (only those given, and those taken in already): still listed, and updated.
+    writeFileSync(plugin(s.home), older);
+    const account = join(s.home, ".claude-work");
+    mkdirSync(account, { recursive: true });
+    const withAccount = await cli(["start", "--yes", "--json", "--account", account], s.env);
+    const listed = antigravityOf(JSON.parse(withAccount.stdout));
+    assert.deepEqual(
+      [listed?.["selected"], listed?.["hook"]],
+      [true, "updated"],
+      withAccount.stdout,
+    );
   });
 });
