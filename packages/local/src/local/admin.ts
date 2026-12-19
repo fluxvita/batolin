@@ -76,6 +76,10 @@ export interface LocalStatus {
     lines: string[];
     /** Why leaving.json cannot be read (0035): no line is newly taken part in meanwhile. */
     leaving_problem: string | null;
+    /** The joins waiting on a LAN hub (join.list's count), or null (4.14). */
+    joins_waiting: number | null;
+    /** Bumped on each proposals.changed and joins.changed (batolin ui's inbox), or null. */
+    inbox_rev: number | null;
     /**
      * How many pending proposals this device may confirm now, on a LAN hub (4.13 "等这台设备
      * 确认的提案"); null when not known (not asked yet, not connected, not a LAN hub).

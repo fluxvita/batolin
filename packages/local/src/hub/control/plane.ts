@@ -949,8 +949,14 @@ export class ControlPlane implements ControlView {
     return () => {
       for (const r of released) this.changed(r.line, r.version, r.names);
       this.endFollowsOf(device, [], "revoked");
-      // Its accounts' quotas go with it (account.list never gives a revoked device's either).
-      this.accounts.delete(device);
+      // Its accounts' quotas go with it (account.list never gives a revoked device's either); its
+      // user's other devices are told (5.11 accounts.changed).
+      if (this.accounts.delete(device)) {
+        const owner = this.db.prepare("SELECT user FROM devices WHERE id = ?").get(device) as
+          | { user: string }
+          | undefined;
+        if (owner !== undefined) this.accountsChanged(owner.user, device);
+      }
       for (const l of [...this.revokeListeners]) {
         this.guard(`a revoked listener (${device})`, () => l(device));
       }
@@ -1402,9 +1408,36 @@ export class ControlPlane implements ControlView {
         `a device reports at most ${ACCOUNTS_PER_DEVICE} accounts`,
       );
     }
+    const before = mine.get(account.account_ref);
     mine.set(account.account_ref, account);
     this.accounts.set(c.device, mine);
+    // Its user's other devices are told when it is new or changed (5.11 accounts.changed).
+    if (before === undefined || JSON.stringify(before) !== JSON.stringify(account)) {
+      this.accountsChanged(c.user, c.device);
+    }
     return null;
+  }
+
+  private readonly accountsListeners = new Set<(user: string, device: string) => void>();
+
+  /**
+   * Called when what a device of `user` reported of its accounts changes: reported anew or
+   * changed, forgotten at its sync.ready, its device revoked (5.11 accounts.changed). Returns what
+   * removes it.
+   */
+  onAccountsChanged(listener: (user: string, device: string) => void): () => void {
+    this.accountsListeners.add(listener);
+    return () => this.accountsListeners.delete(listener);
+  }
+
+  private accountsChanged(user: string, device: string): void {
+    for (const l of [...this.accountsListeners]) {
+      try {
+        l(user, device);
+      } catch {
+        // A listener's failure is not the control plane's.
+      }
+    }
   }
 
   /**
@@ -1413,7 +1446,7 @@ export class ControlPlane implements ControlView {
    * one of its ACCOUNTS_PER_DEVICE).
    */
   accountsReady(c: Caller): void {
-    this.accounts.delete(c.device);
+    if (this.accounts.delete(c.device)) this.accountsChanged(c.user, c.device);
   }
 
   /**

@@ -125,6 +125,31 @@ export class AccountLink {
     }
   }
 
+  private readonly remoteListeners = new Set<() => void>();
+
+  /** Called when the hub says this user's other devices' accounts changed (accounts.changed). */
+  onRemoteChanged(listener: () => void): () => void {
+    this.remoteListeners.add(listener);
+    return () => this.remoteListeners.delete(listener);
+  }
+
+  /**
+   * 5.11 accounts.changed: what another of this user's devices reported changed; the answer kept
+   * is dropped, so remote_accounts is asked again (account.list), and the listeners told.
+   */
+  event(frame: Record<string, unknown>): boolean {
+    if (frame["event"] !== "accounts.changed") return false;
+    this.cache = null;
+    for (const l of [...this.remoteListeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's failure is not the link's.
+      }
+    }
+    return true;
+  }
+
   /** The accounts this user's other devices reported (account.list), or none when not had. */
   async remote(): Promise<RemoteAccount[]> {
     if (!this.isReady || this.unsupported) return [];
