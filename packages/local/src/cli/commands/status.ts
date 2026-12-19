@@ -7,6 +7,7 @@ import type { Client } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
+import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
@@ -338,13 +339,7 @@ function usageText(usage: unknown): string[] {
 
 /** The command and the environment to run it in (4.14 `open`), for a person to copy. */
 function openText(open: { argv: string[]; env: Record<string, string> }): string {
-  const env = Object.entries(open.env).map(([k, v]) => `${k}=${quote(v)}`);
-  return [...env, ...open.argv.map(quote)].join(" ");
-}
-
-/** A word as a POSIX shell reads it back: quoted unless it is plain. */
-function quote(word: string): string {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+  return shellLine(open.argv, open.env);
 }
 
 export const seatShow: Command = {
