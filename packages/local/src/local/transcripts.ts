@@ -155,30 +155,50 @@ export class Transcripts {
     if (f === undefined || f.host !== caller.host) {
       throw new ProtocolError("not_found", `no record ${String(tid)} is open for this adapter`);
     }
-    const entries = p["entries"] ?? [];
-    if (!Array.isArray(entries) || entries.length > ENTRIES_MAX) {
-      throw new ProtocolError("bad_request", `entries must be an array of at most ${ENTRIES_MAX}`);
+    let given: { checked: Record<string, unknown>[]; synced: boolean; reason: string | null };
+    try {
+      given = handedBack(p);
+    } catch (err) {
+      // Refused for an open record (too many entries at once, one not valid): the follower would
+      // otherwise wait on with nothing coming and no word why. Its stream ends as unreadable and
+      // the adapter is told to stop.
+      this.end(f, "unreadable");
+      throw err;
     }
-    const checked = entries.map((e, i) => entryOf(e, i));
-    const synced = p["synced"];
-    if (synced !== undefined && typeof synced !== "boolean") {
-      throw new ProtocolError("bad_request", "synced must be true or false");
-    }
-    const end = p["end"];
-    let reason: string | null = null;
-    if (end !== undefined && end !== null) {
-      const r = (end as { reason?: unknown }).reason;
-      if (typeof r !== "string" || !END_REASONS.has(r)) {
-        throw new ProtocolError("bad_request", "end.reason must be gone or unreadable");
-      }
-      reason = r;
-    }
+    const { checked, synced, reason } = given;
     for (const entry of checked) f.stream.emit("entry", { entry });
-    if (synced === true) f.stream.emit("synced");
+    if (synced) f.stream.emit("synced");
     // The adapter has stopped reading: nothing to close there.
     if (reason !== null) this.end(f, reason, false);
     return {};
   }
+}
+
+/** What an adapter.transcript hands back, checked (4.14); throws bad_request. */
+function handedBack(p: Record<string, unknown>): {
+  checked: Record<string, unknown>[];
+  synced: boolean;
+  reason: string | null;
+} {
+  const entries = p["entries"] ?? [];
+  if (!Array.isArray(entries) || entries.length > ENTRIES_MAX) {
+    throw new ProtocolError("bad_request", `entries must be an array of at most ${ENTRIES_MAX}`);
+  }
+  const checked = entries.map((e, i) => entryOf(e, i));
+  const synced = p["synced"];
+  if (synced !== undefined && typeof synced !== "boolean") {
+    throw new ProtocolError("bad_request", "synced must be true or false");
+  }
+  const end = p["end"];
+  let reason: string | null = null;
+  if (end !== undefined && end !== null) {
+    const r = (end as { reason?: unknown }).reason;
+    if (typeof r !== "string" || !END_REASONS.has(r)) {
+      throw new ProtocolError("bad_request", "end.reason must be gone or unreadable");
+    }
+    reason = r;
+  }
+  return { checked, synced: synced === true, reason };
 }
 
 /** An instance that has not ended, or null. */

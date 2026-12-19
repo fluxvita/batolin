@@ -192,6 +192,31 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     assert.equal((await third.event("end"))?.["reason"], "adapter_offline");
   });
 
+  // Fails if 600 entries handed back at once (an adapter reading a large append in one go) leave
+  // the follower waiting with nothing coming and no reason: they must all arrive, or the stream
+  // end as unreadable (here: past the 500 an adapter.transcript may carry), the adapter told.
+  it("600 entries at once: all of them, or the stream ends unreadable", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    ok(await a.conn.request("adapter.claim", CLAIM));
+    const op = await s.open();
+    const f = await follow(op, { seat: "dev" });
+    const tid = (await a.event("transcript.open"))?.["tid"];
+    const entries = Array.from({ length: 600 }, (_, i) => ({
+      at: null,
+      kind: "user",
+      text: `${i}`,
+    }));
+    const r = await a.conn.request("adapter.transcript", { tid, entries });
+    if (r["ok"] === true) {
+      for (let i = 0; i < 600; i++) assert.notEqual(await f.event("entry"), null, `entry ${i}`);
+    } else {
+      assert.equal(code(r), "bad_request");
+      assert.equal((await f.event("end"))?.["reason"], "unreadable", "the reason said");
+      assert.equal((await a.event("transcript.close"))?.["tid"], tid, "the adapter told");
+    }
+  });
+
   // Fails if an adapter may hand entries to a record another host's adapter opened, or an end
   // with a reason outside 4.14's is taken.
   it("adapter.transcript: only its own tid; end's reason checked", async (t) => {
