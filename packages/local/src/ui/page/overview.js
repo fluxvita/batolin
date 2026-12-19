@@ -16,7 +16,14 @@
 // Pure DOM & SVG node construction (createElementNS) — zero string-to-HTML, 100% CSP compliant.
 
 import { keyedList } from "./dom.js";
-import { clip, constellationLayout, context, stateClass, territoryLayout } from "./graph.js";
+import {
+  clip,
+  constellationLayout,
+  context,
+  hostCapabilities,
+  stateClass,
+  territoryLayout,
+} from "./graph.js";
 import { appendSvgIcon, deviceIconName, hostIconName, iconEl } from "./icons.js";
 import { textElement, visible } from "./text.js";
 import {
@@ -179,7 +186,7 @@ export function emitTargetRipple(fxSvg, lay, seatName, tone = "blue") {
     y: Math.round(b.y - 2),
     width: Math.round(b.w + 4),
     height: Math.round(b.h + 4),
-    rx: 15,
+    rx: 9,
     class: `fx-seat-bloom${tone === "gold" ? " is-gold" : ""}`,
   });
   fxSvg.append(ring, bloom);
@@ -893,6 +900,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   localDevice: string,
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
+ *   inbox?: import("./threads.js").DecisionInbox,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
  *   activeIndex: number,
@@ -902,8 +910,11 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
  *   onClear: (seat: string) => void,
  *   onOpenThread: (threadId: string) => void,
  *   onInspectSeat: (seat: string) => void,
+ *   onEnterSeat?: (seat: string, cmd: string, btn: HTMLButtonElement) => void,
  *   onCopyCmd: (cmd: string, btn: HTMLButtonElement) => void,
  *   onJumpOtherLine: (line: string, seat: string) => void,
+ *   onOpenProposal?: (p: import("./threads.js").DecisionProposal) => void,
+ *   onOpenJoin?: (j: import("./threads.js").DecisionJoin) => void,
  * }} ctx
  * @returns {{ count: number, totalAllLines: number }}
  */
@@ -912,22 +923,28 @@ export function renderTriageDock(ctx) {
   const raw = attentionItems(ctx.objects, ctx.threads, ctx.localDevice);
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;
-  const totalAll = items.length + other.length;
+  const proposals = ctx.inbox?.proposals ?? [];
+  const joins = ctx.inbox?.joins ?? [];
+  const govCount = proposals.length + joins.length;
+  const totalAll = items.length + other.length + govCount;
 
   needsPill.hidden = totalAll === 0;
   if (totalAll > 0) {
+    const extCount = other.length + govCount;
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
       te(
         doc,
         "span",
-        other.length > 0 && items.length > 0 ? `${items.length}+${other.length}` : String(totalAll),
+        extCount > 0 && items.length > 0 ? `${items.length}+${extCount}` : String(totalAll),
       ),
     );
     needsPill.title =
-      other.length > 0
-        ? `当前 Line ${items.length} 项待决，其他 Line 另有 ${other.length} 项（按 T 展开堆栈）`
-        : `${items.length} 项待人工决策（按 T 展开堆栈）`;
+      govCount > 0
+        ? `当前 Line ${items.length} 项待决，另有 ${govCount} 项治理/加入提案与 ${other.length} 项跨线待决（按 T 展开）`
+        : other.length > 0
+          ? `当前 Line ${items.length} 项待决，其他 Line 另有 ${other.length} 项（按 T 展开堆栈）`
+          : `${items.length} 项待人工决策（按 T 展开堆栈）`;
   }
 
   if (totalAll === 0 || ctx.suppressDock) {
@@ -936,22 +953,22 @@ export function renderTriageDock(ctx) {
       dockEl.removeAttribute("data-sig");
       dockEl.replaceChildren();
     }
-    return { count: items.length, totalAllLines: totalAll };
+    return { count: items.length + govCount, totalAllLines: totalAll };
   }
 
   dockEl.hidden = false;
   const hasBad = items.some((it) => it.kind === "failed" || it.kind === "quota");
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}`;
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
-    return { count: items.length, totalAllLines: totalAll };
+    return { count: items.length + govCount, totalAllLines: totalAll };
   }
   dockEl.setAttribute("data-sig", sig);
 
   const pill = doc.createElement("button");
   pill.type = "button";
   pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
-  pill.title = ctx.triageOpen ? "收起待决策队列 (T)" : "展开全部待决策席位 (T)";
+  pill.title = ctx.triageOpen ? "收起待决策队列 (T)" : "展开全部待决策席位与治理提案 (T)";
   pill.addEventListener("click", ctx.onToggleOpen);
 
   const cnt = doc.createElement("span");
@@ -960,12 +977,15 @@ export function renderTriageDock(ctx) {
 
   const chips = doc.createElement("span");
   chips.className = "tr-chips";
-  for (const it of items.slice(0, 3)) {
+  for (const it of items.slice(0, 2)) {
     const seatName = it.seat ?? it.title.split(" · ")[0] ?? it.badge;
     chips.append(te(doc, "span", `@${seatName}`, { className: "tr-mini" }));
   }
-  if (items.length > 3) {
-    chips.append(te(doc, "span", `+${items.length - 3}`, { className: "tr-mini" }));
+  if (items.length > 2) {
+    chips.append(te(doc, "span", `+${items.length - 2}`, { className: "tr-mini" }));
+  }
+  if (govCount > 0) {
+    chips.append(te(doc, "span", `治理 ${govCount}`, { className: "tr-mini" }));
   }
   if (other.length > 0) {
     chips.append(te(doc, "span", `+${other.length} 跨线`, { className: "tr-mini is-other-line" }));
@@ -978,7 +998,7 @@ export function renderTriageDock(ctx) {
 
   if (!ctx.triageOpen) {
     dockEl.replaceChildren(pill);
-    return { count: items.length, totalAllLines: totalAll };
+    return { count: items.length + govCount, totalAllLines: totalAll };
   }
 
   const stack = doc.createElement("div");
@@ -1093,18 +1113,46 @@ export function renderTriageDock(ctx) {
     } else {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
+      const caps = hostCapabilities(seatObj);
       const cmd = attachCommandFor(seatName, seatObj);
-      const cmdPill = doc.createElement("span");
-      cmdPill.className = "dec-cmd-pill";
-      cmdPill.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "code", cmd));
-
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
-      const copyBtn = doc.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "btn-subtle sm";
-      copyBtn.append(iconEl(doc, "copy", { size: 11 }), te(doc, "span", "复制"));
-      copyBtn.addEventListener("click", () => ctx.onCopyCmd(cmd, copyBtn));
+
+      if (caps.canAttach) {
+        const cmdPill = doc.createElement("span");
+        cmdPill.className = "dec-cmd-pill";
+        cmdPill.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "code", cmd));
+        row.append(cmdPill);
+
+        if (ctx.onEnterSeat !== undefined) {
+          const enterBtn = doc.createElement("button");
+          enterBtn.type = "button";
+          enterBtn.className = "btn-subtle sm";
+          enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "进入"));
+          enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, cmd, enterBtn));
+          acts.append(enterBtn);
+        } else {
+          const copyBtn = doc.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn-subtle sm";
+          copyBtn.append(iconEl(doc, "copy", { size: 11 }), te(doc, "span", "复制"));
+          copyBtn.addEventListener("click", () => ctx.onCopyCmd(cmd, copyBtn));
+          acts.append(copyBtn);
+        }
+      } else {
+        const txNote = te(doc, "span", `${caps.host} 不支持外部 attach · 可直接查看会话记录`, {
+          className: "hint mono",
+        });
+        row.append(txNote);
+        const viewTx = doc.createElement("button");
+        viewTx.type = "button";
+        viewTx.className = "btn-subtle sm";
+        viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "看会话"));
+        viewTx.addEventListener("click", () => {
+          if (seatName) ctx.onInspectSeat(seatName);
+        });
+        acts.append(viewTx);
+      }
 
       const clearBtn = doc.createElement("button");
       clearBtn.type = "button";
@@ -1116,12 +1164,84 @@ export function renderTriageDock(ctx) {
       clearBtn.addEventListener("click", () => {
         if (seatName) ctx.onClear(seatName);
       });
-      acts.append(copyBtn, clearBtn);
-      row.append(cmdPill, acts);
+      acts.append(clearBtn);
+      row.append(acts);
       card.append(row);
     }
     stack.append(card);
   });
+
+  // 0034 / #383 Decision Inbox: LAN Hub Governance Proposals & Device Join Requests
+  if (govCount > 0) {
+    const gSec = doc.createElement("div");
+    gSec.className = "tr-gov-sec";
+    gSec.append(
+      te(doc, "div", `治理提案与新设备加入 (${govCount})`, { className: "tr-stack-head" }),
+    );
+    for (const p of proposals) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-gov-card";
+      const main = doc.createElement("div");
+      main.className = "tr-gov-main";
+      const top = doc.createElement("div");
+      top.className = "tr-gov-top";
+      top.append(
+        iconEl(doc, "key", { size: 11 }),
+        te(doc, "span", p.kind),
+        ...(p.widens.length > 0
+          ? [te(doc, "span", `放宽 ${p.widens.length} 项`, { className: "risk-tag" })]
+          : []),
+      );
+      main.append(
+        top,
+        te(doc, "span", p.title, { className: "tr-gov-title" }),
+        te(
+          doc,
+          "span",
+          p.may_confirm
+            ? `可由本机口令确认 · #${p.proposal_id.slice(0, 8)}`
+            : `等待其他确认人 · #${p.proposal_id.slice(0, 8)}`,
+          { className: "tr-gov-sub" },
+        ),
+      );
+      btn.append(
+        main,
+        te(doc, "span", p.may_confirm ? "核对确认" : "查看", { className: "btn-gold sm" }),
+      );
+      btn.addEventListener("click", () => ctx.onOpenProposal?.(p));
+      gSec.append(btn);
+    }
+    for (const j of joins) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tr-gov-card is-join";
+      const main = doc.createElement("div");
+      main.className = "tr-gov-main";
+      const top = doc.createElement("div");
+      top.className = "tr-gov-top";
+      top.append(
+        iconEl(doc, "shield", { size: 11 }),
+        te(doc, "span", j.rejoin ? "设备重连申请" : "新设备加入申请"),
+      );
+      main.append(
+        top,
+        te(doc, "span", `${j.device_name}${j.address ? ` · ${j.address}` : ""}`, {
+          className: "tr-gov-title",
+        }),
+        te(
+          doc,
+          "span",
+          j.verification_code ? `核对码 ${j.verification_code}` : `请求 #${j.index}`,
+          { className: "tr-gov-sub" },
+        ),
+      );
+      btn.append(main, te(doc, "span", "认领核对", { className: "btn-subtle sm" }));
+      btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
+      gSec.append(btn);
+    }
+    stack.append(gSec);
+  }
 
   if (other.length > 0) {
     const sec = doc.createElement("div");
@@ -1147,7 +1267,7 @@ export function renderTriageDock(ctx) {
   }
 
   dockEl.replaceChildren(pill, stack);
-  return { count: items.length, totalAllLines: totalAll };
+  return { count: items.length + govCount, totalAllLines: totalAll };
 }
 
 /**
@@ -1867,7 +1987,7 @@ export function renderTerritoryCanvas(ctx) {
       const eg = svgEl(doc, "g", { class: "t-encl-group", "data-encl": enc.name });
       const cls = `t-encl${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`;
       eg.append(
-        svgEl(doc, "rect", { x: enc.x, y: enc.y, width: enc.w, height: enc.h, rx: 18, class: cls }),
+        svgEl(doc, "rect", { x: enc.x, y: enc.y, width: enc.w, height: enc.h, rx: 10, class: cls }),
       );
       if (enc.asleep) {
         eg.append(
@@ -1876,7 +1996,7 @@ export function renderTerritoryCanvas(ctx) {
             y: enc.y,
             width: enc.w,
             height: enc.h,
-            rx: 18,
+            rx: 10,
             fill: "url(#bat-hatch)",
           }),
         );
@@ -2391,7 +2511,7 @@ export function renderTerritoryCanvas(ctx) {
             y: n.y - 4,
             width: n.w + 8,
             height: n.h + 8,
-            rx: n.isHub ? 14 : 15,
+            rx: 10,
             class: "t-perm-manage-ring",
           }),
         );
@@ -2423,14 +2543,14 @@ export function renderTerritoryCanvas(ctx) {
           }),
         );
       } else {
-        // Tactile Capsule Seat Pod (`rx: 13`)
+        // Architectural Micro-Radius Seat Pod (`rx: 8`)
         ng.append(
           svgEl(doc, "rect", {
             x: n.x,
             y: n.y,
             width: n.w,
             height: n.h,
-            rx: 13,
+            rx: 8,
             class: "t-node-box",
           }),
         );
@@ -3216,7 +3336,7 @@ export function renderConstellationCosmos(ctx) {
         const bg = svgEl(doc, "g", { class: `c-isl-badge${hasFail ? " is-bad" : ""}` });
         const bx = isl.cx + isl.r - 22;
         const by = isl.cy - isl.r + 4;
-        bg.append(svgEl(doc, "rect", { x: bx - 18, y: by - 9, width: 44, height: 18, rx: 9 }));
+        bg.append(svgEl(doc, "rect", { x: bx - 18, y: by - 9, width: 44, height: 18, rx: 5 }));
         const bt = svgEl(doc, "text", { x: bx + 4, y: by + 3.5, "text-anchor": "middle" });
         bt.textContent = `${isl.blockedCount} 待决`;
         bg.append(bt);
@@ -3252,7 +3372,7 @@ export function renderConstellationCosmos(ctx) {
           y: isl.cy + isl.r + 38,
           width: 42,
           height: 17,
-          rx: 8.5,
+          rx: 5,
         }),
       );
       const qt = svgEl(doc, "text", {

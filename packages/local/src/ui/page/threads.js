@@ -14,7 +14,7 @@
 //
 // Plain data, no DOM: runs directly in Node tests.
 
-import { context, isSeat } from "./graph.js";
+import { context, isSeat, seatQuestion } from "./graph.js";
 
 /** Valid envelope kinds (no `blocked` to avoid conflicting with hard seat state). */
 export const VALID_KINDS = new Set(["progress", "question", "review", "done"]);
@@ -489,17 +489,25 @@ export function attentionItems(states, threads, localDevice) {
         ? o["device_name"]
         : localDevice;
     const st = o["state"];
-    if (st === "blocked") {
+    const sq = seatQuestion(o);
+    if (st === "blocked" || sq !== null) {
       const att = /** @type {{ kind?: unknown, since?: unknown } | undefined} */ (o["attention"]);
-      const isQ = att?.kind === "question";
+      const isQ = sq !== null ? sq.kind === "question" : att?.kind === "question";
       const th = threadForSeat(seat);
       if (th !== undefined) coveredThreads.add(th.id);
+      const toolPrefix = sq?.tool ? `[${sq.tool}] ` : "";
+      const rawDetail =
+        sq?.text ??
+        (typeof o["waiting_for"] === "string" && o["waiting_for"] !== ""
+          ? o["waiting_for"]
+          : null) ??
+        (isQ ? "席位向你提问" : "等待在宿主中批准命令");
       items.push({
-        key: `seat:${seat}:${isQ ? "question" : "permission"}:${String(att?.since ?? o["waiting_for"] ?? "")}`,
+        key: `seat:${seat}:${isQ ? "question" : "permission"}:${String(sq?.toolUseId ?? att?.since ?? rawDetail)}`,
         kind: isQ ? "question" : "permission",
-        badge: isQ ? "等你回答" : "需宿主批准",
+        badge: isQ ? "等你回答" : sq?.tool ? `需批准 · ${sq.tool}` : "需宿主批准",
         title: `${seat} · ${where}`,
-        detail: String(o["waiting_for"] ?? (isQ ? "席位向你提问" : "等待在宿主中批准命令")),
+        detail: `${toolPrefix}${rawDetail}`,
         where,
         seat,
         ...(th !== undefined ? { threadId: th.id } : {}),
@@ -1022,7 +1030,9 @@ export function accountQuotaPools(objects, me) {
           ? "~/.codex"
           : host === "antigravity"
             ? "antigravity"
-            : "~/.claude";
+            : host === "dsh"
+              ? "~/.dsh"
+              : "~/.claude";
     const key = `${host}|${acct}`;
     const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
       o["signals"]
@@ -1967,7 +1977,13 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
   }
   /** @param {string} h */
   const shortHost = (h) =>
-    h === "claude-code" ? "claude" : h === "antigravity" ? "ag" : h.split("-")[0] || h;
+    h === "claude-code"
+      ? "claude"
+      : h === "antigravity"
+        ? "ag"
+        : h === "dsh"
+          ? "dsh"
+          : h.split("-")[0] || h;
 
   /** @type {SharedResourceNode[]} */
   const quotas = [...quotaMap.entries()]
@@ -1992,4 +2008,114 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
     .sort((a, b) => (b.usedPct ?? 0) - (a.usedPct ?? 0));
 
   return { devices, quotas };
+}
+
+/**
+ * @typedef {{
+ *   proposal_id: string,
+ *   kind: string,
+ *   title: string,
+ *   created: string,
+ *   expires_at: string | null,
+ *   may_confirm: boolean,
+ *   content_sha256: string,
+ *   widens: string[],
+ *   lines: string[],
+ * }} DecisionProposal
+ *
+ * @typedef {{
+ *   index: number,
+ *   device_name: string,
+ *   address: string,
+ *   created: string,
+ *   rejoin: boolean,
+ *   verification_code: string | null,
+ * }} DecisionJoin
+ *
+ * @typedef {{ rev: number | null, proposals: DecisionProposal[], joins: DecisionJoin[] }} DecisionInbox
+ */
+
+/**
+ * Normalizes a 0034 / #383 decision inbox payload (`board.follow` inbox event, `proposals.list` +
+ * `joins.list`, or demo `local.status.inbox`) into clean sorted proposals and joins.
+ * Widening proposals and confirmable proposals always surface first.
+ * @param {unknown} raw
+ * @returns {DecisionInbox}
+ */
+export function normalizeDecisionInbox(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") {
+    return { rev: null, proposals: [], joins: [] };
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const rev = typeof obj["rev"] === "number" ? obj["rev"] : null;
+
+  /** @type {DecisionProposal[]} */
+  const proposals = [];
+  if (Array.isArray(obj["proposals"])) {
+    for (const item of obj["proposals"]) {
+      if (item === null || typeof item !== "object") continue;
+      const p = /** @type {Record<string, unknown>} */ (item);
+      const id = typeof p["proposal_id"] === "string" ? p["proposal_id"] : "";
+      if (id === "") continue;
+      const pageObj =
+        p["page"] !== null && typeof p["page"] === "object"
+          ? /** @type {Record<string, unknown>} */ (p["page"])
+          : null;
+      const widensRaw = pageObj?.["widens"] ?? p["widens"];
+      const linesRaw = pageObj?.["lines"] ?? p["lines"];
+      const widens = Array.isArray(widensRaw)
+        ? widensRaw.filter((x) => typeof x === "string" && x !== "")
+        : [];
+      const lines = Array.isArray(linesRaw)
+        ? linesRaw.filter((x) => typeof x === "string" && x !== "")
+        : [];
+      const kind = typeof p["kind"] === "string" ? p["kind"] : "proposal";
+      const title =
+        typeof pageObj?.["title"] === "string" && pageObj["title"] !== ""
+          ? pageObj["title"]
+          : typeof p["title"] === "string" && p["title"] !== ""
+            ? p["title"]
+            : `${kind} (${id.slice(0, 8)})`;
+      proposals.push({
+        proposal_id: id,
+        kind,
+        title,
+        created: typeof p["created"] === "string" ? p["created"] : "",
+        expires_at: typeof p["expires_at"] === "string" ? p["expires_at"] : null,
+        may_confirm: Boolean(p["may_confirm"]),
+        content_sha256: typeof p["content_sha256"] === "string" ? p["content_sha256"] : "",
+        widens,
+        lines,
+      });
+    }
+  }
+  proposals.sort(
+    (a, b) =>
+      Number(b.may_confirm) - Number(a.may_confirm) ||
+      Number(b.widens.length > 0) - Number(a.widens.length > 0) ||
+      b.created.localeCompare(a.created),
+  );
+
+  /** @type {DecisionJoin[]} */
+  const joins = [];
+  if (Array.isArray(obj["joins"])) {
+    for (const item of obj["joins"]) {
+      if (item === null || typeof item !== "object") continue;
+      const j = /** @type {Record<string, unknown>} */ (item);
+      const idx = typeof j["index"] === "number" ? j["index"] : -1;
+      if (idx < 0) continue;
+      joins.push({
+        index: idx,
+        device_name: typeof j["device_name"] === "string" ? j["device_name"] : `device-${idx}`,
+        address: typeof j["address"] === "string" ? j["address"] : "",
+        created: typeof j["created"] === "string" ? j["created"] : "",
+        rejoin: Boolean(j["rejoin"]),
+        verification_code:
+          typeof j["verification_code"] === "string" && j["verification_code"] !== ""
+            ? j["verification_code"]
+            : null,
+      });
+    }
+  }
+  return { rev, proposals, joins };
 }

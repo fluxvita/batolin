@@ -103,6 +103,7 @@ export function kindOf(v, name) {
   if (host === "claude-code") return "claude";
   if (host === "antigravity") return "agy";
   if (host === "codex") return "codex";
+  if (host === "dsh") return "dsh";
   return "seat";
 }
 

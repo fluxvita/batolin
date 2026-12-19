@@ -51,6 +51,18 @@ const SHAPES = {
     ["path", { d: "M8 2.2 13.5 13H2.5Z" }],
     ["path", { d: "M5.3 9.5h5.4" }],
   ],
+  dsh: [
+    ["path", { d: "M8 2 13.5 5.2v5.6L8 14 2.5 10.8V5.2Z" }],
+    ["path", { d: "m6.1 6.4 2.2 1.6-2.2 1.6M9.1 9.6h1.9" }],
+  ],
+  transcript: [
+    ["rect", { x: 2.2, y: 2.4, width: 11.6, height: 11.2, rx: 1.2 }],
+    ["path", { d: "M4.8 5.6h6.4M4.8 8h4.8M4.8 10.4h5.6" }],
+  ],
+  key: [
+    ["circle", { cx: 5.8, cy: 7.5, r: 2.6 }],
+    ["path", { d: "M8.2 8.4 13.6 12.2M11 10.4l-1.1 1.5M12.5 11.5l-1.1 1.5" }],
+  ],
   source: [["path", { d: "M9 1.8 3.5 9h4.2l-.7 5.2L12.5 7H8.3Z" }]],
   person: [
     ["circle", { cx: 8, cy: 5, r: 2.6 }],
@@ -302,6 +314,7 @@ export function iconEl(doc, name, opts = {}) {
 export function hostIconName(host) {
   if (!host) return "claude";
   const h = host.toLowerCase();
+  if (h === "dsh" || h.startsWith("dsh-") || h.includes("deepseek")) return "dsh";
   if (h.includes("codex") || h.includes("openai")) return "codex";
   if (h.includes("antigravity") || h.includes("gemini")) return "antigravity";
   return "claude";

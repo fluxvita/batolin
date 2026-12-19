@@ -16,7 +16,14 @@
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { coalesceRender, keyedList } from "./dom.js";
-import { context, isSeat, stateClass } from "./graph.js";
+import {
+  context,
+  hostCapabilities,
+  isSeat,
+  normalizeTranscript,
+  seatQuestion,
+  stateClass,
+} from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import {
   accountGroups,
@@ -57,6 +64,7 @@ import {
   buildThreads,
   conditionalTasks,
   dispatchGuard,
+  normalizeDecisionInbox,
   parseLinks,
   sharedResourceGraph,
   subtreeImpact,
@@ -175,6 +183,26 @@ const page = {
   /** Selected seat for slide-over inspector drawer. @type {string | null} */
   queueSeat: null,
   drawerOpen: false,
+  drawerTab: /** @type {"overview" | "transcript"} */ ("overview"),
+  drawerTxFilter: /** @type {"all" | "chat" | "tools"} */ ("all"),
+  /** @type {number | null} */
+  transcriptId: null,
+  /** Live entries received from `seat.transcript.follow` (0036). @type {ReturnType<typeof normalizeTranscript>} */
+  liveTranscript: [],
+  /** @type {string | null} */
+  transcriptError: null,
+  /** True when connected backend advertises 0034 api >= 1. */
+  uiApiV1: false,
+  /** 0034 / #383 Decision Inbox (proposals & joins). @type {import("./threads.js").DecisionInbox} */
+  inbox: { rev: null, proposals: [], joins: [] },
+  /** Demo-mode locally resolved proposal IDs. @type {Set<string>} */
+  resolvedProposalIds: new Set(),
+  /** Demo-mode locally resolved join indices. @type {Set<number>} */
+  resolvedJoinIndices: new Set(),
+  /** Active confirmation sheet target. @type {import("./threads.js").DecisionProposal | null} */
+  activeProposal: null,
+  /** Active device join target. @type {import("./threads.js").DecisionJoin | null} */
+  activeJoin: null,
   /** @type {ReturnType<typeof refresher> | null} */
   queueRefresh: null,
   queueTickets: latestOnly(),
@@ -357,22 +385,19 @@ function hideOverlaySurface(surface, backdrop = null, kind = "palette") {
   }
 }
 
-/** Slides any segmented pill slider cleanly beneath its active button. @param {string} sliderId @param {string} activeSelector @param {string} [extraClass] */
+/** Slides any segmented pill slider cleanly beneath its active button (transform-immune layout metrics!). @param {string} sliderId @param {string} activeSelector @param {string} [extraClass] */
 function updateSegmentedSlider(sliderId, activeSelector, extraClass = "") {
   const slider = document.getElementById(sliderId);
   const active = document.querySelector(activeSelector);
-  if (slider === null || active === null) return;
-  const parent = slider.parentElement;
-  if (parent === null) return;
-  const pr = parent.getBoundingClientRect();
-  const ar = active.getBoundingClientRect();
-  if (ar.width <= 0) {
+  if (slider === null || !(active instanceof HTMLElement)) return;
+  const w = active.offsetWidth;
+  if (w <= 0) {
     slider.style.opacity = "0";
     return;
   }
   slider.style.opacity = "1";
-  slider.style.width = `${Math.round(ar.width)}px`;
-  slider.style.transform = `translateX(${Math.round(ar.left - pr.left)}px)`;
+  slider.style.width = `${w}px`;
+  slider.style.transform = `translateX(${active.offsetLeft}px)`;
   if (sliderId !== "nav-slider") {
     slider.className = extraClass ? `seg-slider ${extraClass}` : "seg-slider";
   }
@@ -483,14 +508,14 @@ function morphSurfaceWithTrigger(triggerEl, surface, reverse = false) {
   surface.animate(
     reverse
       ? [
-          { transform: expanded, opacity: 1, borderRadius: "22px" },
-          { transform: compact, opacity: 0, borderRadius: "999px" },
+          { transform: expanded, opacity: 1, borderRadius: "10px" },
+          { transform: compact, opacity: 0, borderRadius: "6px" },
         ]
       : [
-          { transform: compact, opacity: 0.25, borderRadius: "999px" },
-          { transform: expanded, opacity: 1, borderRadius: "22px" },
+          { transform: compact, opacity: 0.25, borderRadius: "6px" },
+          { transform: expanded, opacity: 1, borderRadius: "10px" },
         ],
-    { duration: reverse ? 200 : 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    { duration: reverse ? 200 : 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
   );
 }
 
@@ -737,6 +762,7 @@ function seatSnapshot(seat, objs = page.status.objects) {
 
 /** @param {string} text @param {HTMLButtonElement | null} [btn] */
 function copyText(text, btn = null) {
+  postNativeOverlay({ type: "copy", text });
   if (navigator.clipboard !== undefined) void navigator.clipboard.writeText(text);
   if (btn !== null) {
     morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 }), t("span", "已复制")], {
@@ -1121,6 +1147,26 @@ function onPush(m) {
     if (record !== undefined) addLogRow(record);
     return;
   }
+  if (m["type"] === "event" && m["id"] === page.transcriptId) {
+    const entry = event["entry"] ?? event;
+    const norm = normalizeTranscript([entry]);
+    if (norm.length > 0) {
+      page.liveTranscript.push(...norm);
+      if (page.liveTranscript.length > 200)
+        page.liveTranscript.splice(0, page.liveTranscript.length - 200);
+      if (page.drawerOpen) renderSeatDrawer();
+    }
+    return;
+  }
+  if (m["type"] === "ended" && m["id"] === page.transcriptId) {
+    const error = /** @type {{ code?: string } | undefined} */ (m["error"]);
+    page.transcriptId = null;
+    if (error?.code) {
+      page.transcriptError = error.code;
+      if (page.drawerOpen) renderSeatDrawer();
+    }
+    return;
+  }
   const ours = [page.statusId, page.logId, page.watchId];
   if (m["type"] === "ended" && ours.includes(/** @type {number} */ (m["id"]))) {
     const error = /** @type {{ code?: string } | undefined} */ (m["error"]);
@@ -1501,6 +1547,10 @@ function renderAll() {
   }
 
   const now = Date.now();
+  if (isOverlaySurface) {
+    renderOverlayShell();
+    return;
+  }
   const otherBlockers = collectOtherLineBlockers();
 
   // Keep Global ⌘K Palette target valid for its selected line
@@ -1540,6 +1590,7 @@ function renderAll() {
     localDevice: page.localDevice,
     archivedAlerts: page.archivedAlerts,
     otherLineBlockers: otherBlockers,
+    inbox: visibleDecisionInbox(),
     triageOpen:
       page.triageOpen && !page.constellationMode && !page.entryMode && page.canvasLens === "flow",
     suppressDock: page.constellationMode || page.entryMode || page.canvasLens === "perm",
@@ -1565,12 +1616,15 @@ function renderAll() {
       selectThread(tid, true);
     },
     onInspectSeat: (seat) => openSeatDrawer(seat),
+    onEnterSeat: (seat, cmd, btn) => void enterSeatAction(seat, page.line ?? "", cmd, btn),
     onCopyCmd: (cmd, btn) => copyText(cmd, btn),
     onJumpOtherLine: (ln, seat) => {
       if (page.entryMode) setEntryMode(false);
       setConstellationMode(false);
       selectLine(ln, { inspectSeat: seat, openTriage: true });
     },
+    onOpenProposal: (p) => openProposalSheet(p),
+    onOpenJoin: (j) => openJoinSheet(j),
   });
   document.title = triage.totalAllLines > 0 ? `(${triage.totalAllLines}) batolin` : "batolin";
 
@@ -1976,8 +2030,14 @@ function renderNowCommandSurface() {
     t("span", target !== "" ? `@${target}` : "@选择席位"),
   );
 
-  const modeBtn = el("now-mode-chip");
+  const caps = hostCapabilities(o);
+  if (!caps.canSteerNow && page.nowDeliverMode === "now") page.nowDeliverMode = "turn";
+  const modeBtn = /** @type {HTMLButtonElement} */ (el("now-mode-chip"));
   modeBtn.textContent = page.nowDeliverMode;
+  modeBtn.disabled = !caps.canSteerNow;
+  modeBtn.title = caps.canSteerNow
+    ? "切换送达级别 (turn / now)"
+    : `${caps.host} 宿主仅支持 turn（不支持 now 插队，见 0038）`;
   modeBtn.className = `chip-btn mode-btn${page.nowDeliverMode === "now" ? " is-now" : ""}`;
 
   const waitBtn = el("now-wait-btn");
@@ -2691,22 +2751,256 @@ function closeThreadLocally(rootId) {
   draw();
 }
 
-// --- Slide-Over Seat Inspector Drawer ----------------------------------------------------------
+// --- Slide-Over Seat Inspector Drawer (with 0036 Read-Only Transcript & 0034 seat.enter) -------
+
+function stopSeatTranscript() {
+  if (page.transcriptId !== null && page.ws !== null && page.connected) {
+    try {
+      page.ws.send(JSON.stringify({ unfollow: page.transcriptId }));
+    } catch {
+      // Ignore closed socket
+    }
+  }
+  page.transcriptId = null;
+  page.liveTranscript = [];
+  page.transcriptError = null;
+}
 
 /** @param {string} seat */
-function openSeatDrawer(seat) {
+function followSeatTranscript(seat) {
+  stopSeatTranscript();
+  if (!page.uiApiV1 || page.ws === null || !page.connected || page.line === null) return;
+  const o = page.status.objects.get(seat);
+  const devName = typeof o?.["device_name"] === "string" ? o["device_name"] : page.localDevice;
+  const user = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : page.me;
+  if (user !== page.me || devName !== page.localDevice) return;
+  if (!hostCapabilities(o).supportsTranscript) return;
+  page.transcriptId = page.nextId++;
+  page.ws.send(
+    JSON.stringify({
+      follow: "seat.transcript.follow",
+      id: page.transcriptId,
+      line: page.line,
+      params: { seat, tail: 50 },
+    }),
+  );
+}
+
+/** @param {"overview" | "transcript"} tab */
+function setDrawerTab(tab) {
+  page.drawerTab = tab;
+  el("drawer-tab-overview").classList.toggle("is-on", tab === "overview");
+  el("drawer-tab-overview").setAttribute("aria-selected", String(tab === "overview"));
+  el("drawer-tab-transcript").classList.toggle("is-on", tab === "transcript");
+  el("drawer-tab-transcript").setAttribute("aria-selected", String(tab === "transcript"));
+  el("drawer-overview-pane").hidden = tab !== "overview";
+  el("drawer-transcript-pane").hidden = tab !== "transcript";
+  requestAnimationFrame(() => updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${tab}`, ""));
+  if (tab === "transcript") renderSeatTranscript();
+}
+
+/**
+ * 0034 / #372 / #375 `seat.enter` with honest fallback for demo / older servers & remote devices.
+ * @param {string} seat
+ * @param {string} line
+ * @param {string} fallbackCmd
+ * @param {HTMLButtonElement | null} [btn]
+ */
+async function enterSeatAction(seat, line, fallbackCmd, btn = null) {
+  const o = page.status.objects.get(seat);
+  const devName =
+    typeof o?.["device_name"] === "string" && o["device_name"] !== ""
+      ? o["device_name"]
+      : page.localDevice;
+  const isLocal = devName === page.localDevice;
+  if (page.uiApiV1 && !page.demo) {
+    const r = await ask("seat.enter", { line: line || page.line, seat }, line || page.line);
+    if (r.ok) {
+      const res =
+        /** @type {{ where?: string, opened?: boolean, command?: { shell?: string, device_name?: string } }} */ (
+          r.result
+        );
+      const shell = res.command?.shell ?? fallbackCmd;
+      if (res.opened) {
+        if (btn !== null) {
+          morphButtonInPlace(btn, [
+            iconEl(document, "check", { size: 11 }),
+            t("span", "已打开终端"),
+          ]);
+        }
+        return;
+      }
+      if (btn !== null) copyText(shell, btn);
+      return;
+    }
+  }
+  if (isLocal && nativeOverlayBridge() !== null) {
+    postNativeOverlay({
+      type: "enterSeat",
+      seat,
+      line: line || page.line || "",
+      command: fallbackCmd,
+    });
+  }
+  if (btn !== null) copyText(fallbackCmd, btn);
+  else {
+    try {
+      await navigator.clipboard.writeText(fallbackCmd);
+    } catch {
+      // Ignore clipboard failures
+    }
+  }
+}
+
+/** @param {string} seat @param {{ tab?: "overview" | "transcript" }} [opts] */
+function openSeatDrawer(seat, opts = {}) {
+  const triggerSeat = document
+    .getElementById("territory-graph")
+    ?.querySelector(`[data-seat="${CSS.escape(seat)}"]`);
   page.queueSeat = seat;
   page.drawerOpen = true;
+  page.drawerTab = opts.tab ?? "overview";
+  followSeatTranscript(seat);
   showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"), "drawer");
   renderSeatDrawer();
+  setDrawerTab(page.drawerTab);
   void loadQueue();
   draw();
+  if (triggerSeat !== null && triggerSeat !== undefined) {
+    requestAnimationFrame(() => morphSurfaceWithTrigger(triggerSeat, el("seat-drawer"), false));
+  }
 }
 
 function closeDrawer() {
+  const seat = page.queueSeat;
+  const triggerSeat =
+    seat !== null
+      ? document
+          .getElementById("territory-graph")
+          ?.querySelector(`[data-seat="${CSS.escape(seat)}"]`)
+      : null;
   page.drawerOpen = false;
+  stopSeatTranscript();
+  if (triggerSeat !== null && triggerSeat !== undefined) {
+    morphSurfaceWithTrigger(triggerSeat, el("seat-drawer"), true);
+  }
   hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"), "drawer");
   draw();
+}
+
+function renderSeatTranscript() {
+  const seat = page.queueSeat;
+  if (seat === null) return;
+  const o = page.status.objects.get(seat);
+  const user = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : page.me;
+  const isForeign = user !== page.me;
+  const vis = isForeign ? (page.collabVisibility.get(user) ?? "blackbox") : "transparent";
+  const isBlackbox = isForeign && vis === "blackbox";
+  const devName =
+    typeof o?.["device_name"] === "string" && o["device_name"] !== ""
+      ? o["device_name"]
+      : page.localDevice;
+  const isLocal = !isForeign && devName === page.localDevice;
+  const caps = hostCapabilities(o);
+
+  const noticeEl = el("drawer-tx-notice");
+  const listEl = el("drawer-tx-list");
+  const scopeEl = el("drawer-tx-scope");
+  listEl.replaceChildren();
+
+  if (isBlackbox) {
+    scopeEl.textContent = "§6.2 隔离";
+    noticeEl.hidden = false;
+    noticeEl.replaceChildren(t("span", "§6.2 隐私边界：协作者黑盒席位不开放宿主会话记录。"));
+    return;
+  }
+
+  if (!isLocal) {
+    scopeEl.textContent = `远端 · ${devName}`;
+    noticeEl.hidden = false;
+    noticeEl.replaceChildren(
+      t("span", `0036 本机护栏：会话记录仅在 ${devName} 本机可读，不经中枢跨设备转发。`),
+    );
+    if (!isForeign && caps.canAttach) {
+      const cmd = attachCommandFor(seat, o);
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn-subtle sm";
+      copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", `复制 ${devName} 接入命令`));
+      copyBtn.addEventListener("click", () => copyText(cmd, copyBtn));
+      noticeEl.append(copyBtn);
+    }
+    return;
+  }
+
+  if (page.transcriptError !== null) {
+    scopeEl.textContent = page.transcriptError;
+    noticeEl.hidden = false;
+    noticeEl.replaceChildren(
+      t(
+        "span",
+        `会话记录流暂不可用（${page.transcriptError}）。请确认宿主适配器已声明 transcript 能力。`,
+      ),
+    );
+    return;
+  }
+
+  const signals = /** @type {{ transcript?: unknown } | undefined} */ (o?.["signals"]);
+  const entries =
+    page.liveTranscript.length > 0 ? page.liveTranscript : normalizeTranscript(signals?.transcript);
+  scopeEl.textContent =
+    caps.host === "dsh" ? "只读 · zstd v4 (0036)" : `只读 · 本机 0036 (${entries.length})`;
+
+  const filtered = entries.filter((e) => {
+    if (page.drawerTxFilter === "chat") {
+      return e.kind === "batolin" || e.kind === "user" || e.kind === "assistant";
+    }
+    if (page.drawerTxFilter === "tools") {
+      return e.kind === "tool_call" || e.kind === "tool_result";
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    noticeEl.hidden = false;
+    noticeEl.replaceChildren(
+      t(
+        "span",
+        entries.length === 0
+          ? caps.supportsTranscript
+            ? "当前会话暂无可读记录帧；当席位执行工具或回复时将实时追加（只读，不写入会话）。"
+            : `${caps.host} 适配器暂未声明 transcript 能力。`
+          : "当前筛选条件下没有记录项。",
+      ),
+    );
+    return;
+  }
+
+  noticeEl.hidden = true;
+  const kindLabel = {
+    batolin: "BATOLIN",
+    user: "USER",
+    assistant: "ASSISTANT",
+    tool_call: "TOOL",
+    tool_result: "RESULT",
+    unknown: "SKIPPED",
+  };
+  for (const e of filtered) {
+    const li = document.createElement("li");
+    li.className = `tx-row tx-${e.kind}`;
+    if (e.kind === "unknown") {
+      li.append(t("span", e.text || "已跳过宿主内部帧（#388 unknown marker）"));
+      listEl.append(li);
+      continue;
+    }
+    const head = document.createElement("div");
+    head.className = "tx-head";
+    head.append(t("span", kindLabel[e.kind], { className: "tx-kind" }));
+    if (e.tool !== null) head.append(t("span", e.tool, { className: "tx-tool" }));
+    if (e.at !== "") head.append(t("span", e.at.slice(11, 19) || e.at, { className: "tx-at" }));
+    li.append(head, t("p", e.text, { multiline: true, className: "tx-body" }));
+    listEl.append(li);
+  }
 }
 
 function renderSeatDrawer() {
@@ -2720,6 +3014,7 @@ function renderSeatDrawer() {
   const isBlackbox = isForeign && vis === "blackbox";
 
   const host = typeof o?.["host"] === "string" ? o["host"] : null;
+  const caps = hostCapabilities(o);
   el("drawer-host-ic").replaceChildren(
     iconEl(document, isBlackbox ? "lock" : hostIconName(host), { size: 15 }),
   );
@@ -2739,6 +3034,7 @@ function renderSeatDrawer() {
       : isForeign && preview?.device_name
         ? preview.device_name
         : page.localDevice;
+  const isLocal = !isForeign && devName === page.localDevice;
   el("drawer-seat-sub").textContent = visible(
     isBlackbox
       ? `@${user} · 仅开放状态`
@@ -2758,14 +3054,30 @@ function renderSeatDrawer() {
   acts.append(sendToBtn);
 
   if (!isForeign) {
-    const attachBtn = document.createElement("button");
-    attachBtn.type = "button";
-    attachBtn.className = "btn-subtle sm";
-    const cmd = attachCommandFor(seat, o);
-    attachBtn.title = cmd;
-    attachBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "复制 attach"));
-    attachBtn.addEventListener("click", () => copyText(cmd, attachBtn));
-    acts.append(attachBtn);
+    if (caps.canAttach) {
+      const cmd = attachCommandFor(seat, o);
+      const enterBtn = document.createElement("button");
+      enterBtn.type = "button";
+      enterBtn.className = "btn-subtle sm";
+      enterBtn.title = isLocal ? `在终端打开 (${cmd})` : `在 ${devName} 上运行: ${cmd}`;
+      enterBtn.append(
+        iconEl(document, "terminal", { size: 12 }),
+        t("span", isLocal ? "进入终端" : `复制 ${devName} 命令`),
+      );
+      enterBtn.addEventListener(
+        "click",
+        () => void enterSeatAction(seat, page.line ?? "", cmd, enterBtn),
+      );
+      acts.append(enterBtn);
+    } else {
+      const txBtn = document.createElement("button");
+      txBtn.type = "button";
+      txBtn.className = "btn-subtle sm";
+      txBtn.title = `${caps.host} 不支持外部 attach，直接查看 0036 只读会话记录`;
+      txBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "实时会话"));
+      txBtn.addEventListener("click", () => setDrawerTab("transcript"));
+      acts.append(txBtn);
+    }
   }
   if (st === "blocked" || st === "failed") {
     const clrBtn = document.createElement("button");
@@ -2776,8 +3088,34 @@ function renderSeatDrawer() {
     acts.append(clrBtn);
   }
 
+  // Structured 0038 / #389 adapter question/permission card
+  const sq = !isBlackbox ? seatQuestion(o) : null;
+  const qSec = el("drawer-question-sec");
+  if (sq !== null) {
+    qSec.hidden = false;
+    qSec.replaceChildren();
+    const qHead = document.createElement("div");
+    qHead.className = "drawer-q-head";
+    qHead.append(
+      t("span", sq.kind === "permission" ? "等待权限批准" : "等待人工回答"),
+      ...(sq.tool !== null ? [t("span", sq.tool, { className: "risk-tag" })] : []),
+    );
+    qSec.append(qHead, t("p", sq.text ?? "需要人处理", { className: "drawer-q-text" }));
+    if (sq.options.length > 0) {
+      const optRow = document.createElement("div");
+      optRow.className = "drawer-q-opts";
+      for (const opt of sq.options) {
+        optRow.append(t("span", opt, { className: "drawer-q-opt" }));
+      }
+      qSec.append(optRow);
+    }
+  } else {
+    qSec.hidden = true;
+    qSec.replaceChildren();
+  }
+
   const signals =
-    /** @type {{ steps?: { done: number, total: number, current?: string, items?: { text: string, done?: boolean, active?: boolean }[] } } | undefined} */ (
+    /** @type {{ steps?: { done: number, total: number, current?: string, items?: { text: string, done?: boolean, active?: boolean }[] }, transcript?: unknown } | undefined} */ (
       o?.["signals"]
     );
   const steps = !isBlackbox
@@ -2802,6 +3140,15 @@ function renderSeatDrawer() {
     stepsEl.replaceChildren();
   }
 
+  const txCount = isLocal
+    ? page.liveTranscript.length > 0
+      ? page.liveTranscript.length
+      : normalizeTranscript(signals?.transcript).length
+    : 0;
+  const txBadge = el("drawer-tx-badge");
+  txBadge.hidden = txCount === 0;
+  if (txCount > 0) txBadge.textContent = String(txCount);
+
   const dl = el("drawer-detail");
   if (o === undefined) {
     dl.replaceChildren(t("dt", "state"), t("dd", "not seen"));
@@ -2820,10 +3167,267 @@ function renderSeatDrawer() {
     cells.splice(1, 0, ["device", devName]);
     const ctxUsed = isSeat(o) ? context(o) : null;
     if (ctxUsed !== null) cells.push(["context", `${Math.round(ctxUsed * 100)}%`]);
+    if (!caps.canSteerNow) cells.push(["delivery", "turn only (0038 dsh)"]);
+    if (!caps.canAttach) cells.push(["attach", "no_attach · 用 0036 会话记录查看"]);
     if (typeof o["waiting_for"] === "string" && o["waiting_for"] !== "") {
       cells.push(["waiting", o["waiting_for"]]);
     }
     dl.replaceChildren(...cells.flatMap(([k, v]) => [t("dt", k), t("dd", v)]));
+  }
+
+  if (page.drawerTab === "transcript") renderSeatTranscript();
+}
+
+// --- 0034 / #383 Decision Inbox Confirmation Sheet (Proof of Presence) -------------------------
+
+function visibleDecisionInbox() {
+  return {
+    rev: page.inbox.rev,
+    proposals: page.inbox.proposals.filter((p) => !page.resolvedProposalIds.has(p.proposal_id)),
+    joins: page.inbox.joins.filter((j) => !page.resolvedJoinIndices.has(j.index)),
+  };
+}
+
+/** @param {import("./threads.js").DecisionProposal} p */
+function openProposalSheet(p) {
+  page.activeProposal = p;
+  page.activeJoin = null;
+  showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  renderProposalSheet();
+}
+
+/** @param {import("./threads.js").DecisionJoin} j */
+function openJoinSheet(j) {
+  page.activeJoin = j;
+  page.activeProposal = null;
+  showOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+  renderProposalSheet();
+}
+
+function closeProposalSheet() {
+  const passEl = /** @type {HTMLInputElement | null} */ (
+    document.getElementById("prop-passphrase")
+  );
+  if (passEl !== null) passEl.value = "";
+  page.activeProposal = null;
+  page.activeJoin = null;
+  hideOverlaySurface(el("proposal-sheet"), el("proposal-backdrop"), "palette");
+}
+
+function renderProposalSheet() {
+  const sheet = el("proposal-sheet");
+  sheet.replaceChildren();
+  const p = page.activeProposal;
+  const j = page.activeJoin;
+  if (p === null && j === null) return;
+
+  const head = document.createElement("div");
+  head.className = "prop-head";
+  const headInfo = document.createElement("div");
+  headInfo.append(
+    t("p", p !== null ? `0034 治理提案 · ${p.kind}` : `0034 设备接入 · #${j?.index ?? 0}`, {
+      className: "eyebrow",
+    }),
+    t(
+      "h2",
+      p !== null ? p.title : `${j?.rejoin ? "重连设备" : "新设备加入"}：${j?.device_name ?? ""}`,
+      { className: "prop-title" },
+    ),
+  );
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn";
+  closeBtn.title = "关闭 (Esc)";
+  closeBtn.append(iconEl(document, "close", { size: 14 }));
+  closeBtn.addEventListener("click", closeProposalSheet);
+  head.append(headInfo, closeBtn);
+  sheet.append(head);
+
+  if (p !== null) {
+    if (p.widens.length > 0) {
+      const wBox = document.createElement("div");
+      wBox.className = "prop-widens";
+      const wHead = document.createElement("div");
+      wHead.className = "prop-widens-head";
+      wHead.append(
+        iconEl(document, "alert", { size: 12 }),
+        t("span", `可能放宽权限的改动 (${p.widens.length}) — 请逐条核对`),
+      );
+      const ul = document.createElement("ul");
+      for (const line of p.widens) ul.append(t("li", line));
+      wBox.append(wHead, ul);
+      sheet.append(wBox);
+    }
+
+    if (p.lines.length > 0) {
+      const lBox = document.createElement("div");
+      lBox.className = "prop-lines";
+      lBox.append(t("span", "提案摘要", { className: "drawer-subhead" }));
+      const ul = document.createElement("ul");
+      for (const line of p.lines) ul.append(t("li", line));
+      lBox.append(ul);
+      sheet.append(lBox);
+    }
+
+    const hashRow = document.createElement("div");
+    hashRow.className = "prop-hash";
+    hashRow.title = p.content_sha256 || "pending hash";
+    hashRow.append(
+      iconEl(document, "lock", { size: 11 }),
+      t(
+        "span",
+        `content_sha256: ${p.content_sha256 ? `${p.content_sha256.slice(0, 18)}…` : "未提供"}${p.expires_at ? ` · 过期 ${p.expires_at.slice(11, 16)}` : ""}`,
+      ),
+    );
+    sheet.append(hashRow);
+
+    const errP = t("p", "", { className: "prop-err" });
+    errP.hidden = true;
+
+    const form = document.createElement("form");
+    form.className = "prop-proof";
+    if (p.may_confirm) {
+      const pass = document.createElement("input");
+      pass.id = "prop-passphrase";
+      pass.type = "password";
+      pass.autocomplete = "off";
+      pass.className = "prop-pass";
+      pass.placeholder = "输入本机确认口令（仅用于本次签名，不留存）";
+      form.append(pass);
+
+      const foot = document.createElement("div");
+      foot.className = "prop-foot";
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "btn-subtle danger sm";
+      rejectBtn.textContent = "拒绝提案";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "submit";
+      confirmBtn.className = "btn-gold sm";
+      confirmBtn.append(iconEl(document, "key", { size: 12 }), t("span", "核对无误并签名确认"));
+
+      /** @param {"confirm" | "reject"} action */
+      const submitDecision = async (action) => {
+        const secret = pass.value;
+        if (!secret) {
+          errP.textContent = "请输入本机确认口令以提供人在场证明。";
+          errP.hidden = false;
+          pass.focus();
+          return;
+        }
+        confirmBtn.disabled = true;
+        rejectBtn.disabled = true;
+        errP.hidden = true;
+        try {
+          if (page.uiApiV1 && !page.demo) {
+            const op = action === "confirm" ? "proposal.confirm" : "proposal.reject";
+            const r = await ask(op, {
+              proposal_id: p.proposal_id,
+              content_sha256: p.content_sha256,
+              proof: { kind: "passphrase", passphrase: secret },
+            });
+            if (!r.ok) {
+              errP.textContent =
+                r.error.code === "content_changed"
+                  ? "提案内容已变化（content_changed），已中止签名，请重新核对。"
+                  : `操作失败：${r.error.code}`;
+              errP.hidden = false;
+              return;
+            }
+          }
+          page.resolvedProposalIds.add(p.proposal_id);
+          closeProposalSheet();
+          el("triage-dock").removeAttribute("data-sig");
+          draw();
+          if (isOverlaySurface) renderOverlayShell(true);
+        } finally {
+          // 0034 guardrail: never retain passphrase anywhere in memory or DOM
+          pass.value = "";
+          confirmBtn.disabled = false;
+          rejectBtn.disabled = false;
+        }
+      };
+
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        void submitDecision("confirm");
+      });
+      rejectBtn.addEventListener("click", () => void submitDecision("reject"));
+      foot.append(rejectBtn, confirmBtn);
+      form.append(errP, foot);
+    } else {
+      form.append(
+        t("p", "当前设备不是这份提案的确认人，需由指定确认人在对应设备上核对签字。", {
+          className: "hint",
+        }),
+      );
+    }
+    sheet.append(form);
+    return;
+  }
+
+  if (j !== null) {
+    const vBox = document.createElement("div");
+    vBox.className = "prop-verify";
+    vBox.append(
+      t("span", "请与新设备屏幕上的核对码逐字比对", { className: "hint" }),
+      t("span", j.verification_code ?? `JOIN-#${j.index}`, { className: "prop-verify-code" }),
+    );
+    const lBox = document.createElement("div");
+    lBox.className = "prop-lines";
+    const ul = document.createElement("ul");
+    ul.append(
+      t("li", `device_name: ${j.device_name}`),
+      t("li", `address: ${j.address || "LAN"}`),
+      t("li", `type: ${j.rejoin ? "rejoin" : "new device"}`),
+    );
+    lBox.append(ul);
+    const foot = document.createElement("div");
+    foot.className = "prop-foot";
+    const rejectBtn = document.createElement("button");
+    rejectBtn.type = "button";
+    rejectBtn.className = "btn-subtle danger sm";
+    rejectBtn.textContent = "拒绝加入";
+    rejectBtn.addEventListener("click", async () => {
+      if (page.uiApiV1 && !page.demo) {
+        await ask("join.reject", { index: j.index });
+      }
+      page.resolvedJoinIndices.add(j.index);
+      closeProposalSheet();
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+      if (isOverlaySurface) renderOverlayShell(true);
+    });
+    const claimBtn = document.createElement("button");
+    claimBtn.type = "button";
+    claimBtn.className = "btn-gold sm";
+    claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "认领并生成确认提案"));
+    claimBtn.addEventListener("click", async () => {
+      if (page.uiApiV1 && !page.demo) {
+        const r = await ask("join.claim", { index: j.index });
+        if (!r.ok) return;
+      }
+      page.resolvedJoinIndices.add(j.index);
+      const synthetic = {
+        proposal_id: `join-${j.index}-${Date.now().toString(36)}`,
+        kind: "device.join",
+        title: `批准设备 ${j.device_name} 加入局域网中枢`,
+        created: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+        may_confirm: true,
+        content_sha256: `sha256_join_${j.device_name.replace(/[^a-z0-9]/gi, "")}_verified`,
+        widens: [
+          `新增受信任设备：${j.device_name}（核对码 ${j.verification_code ?? `#${j.index}`}）`,
+        ],
+        lines: [`address: ${j.address || "LAN"}`, "确认后该设备可加入授权 line。"],
+      };
+      page.inbox.proposals.unshift(synthetic);
+      openProposalSheet(synthetic);
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    });
+    foot.append(rejectBtn, claimBtn);
+    sheet.append(vBox, lBox, foot);
   }
 }
 
@@ -3193,7 +3797,7 @@ async function onState(state) {
   const local = await ask("local.status");
   if (local.ok) {
     const result =
-      /** @type {{ current_line: string | null, device_name?: unknown, user?: unknown, version?: unknown }} */ (
+      /** @type {{ current_line: string | null, device_name?: unknown, user?: unknown, version?: unknown, ui_api?: unknown, cloud?: { inbox_rev?: unknown } | null, inbox?: unknown }} */ (
         local.result
       );
     page.current = result.current_line;
@@ -3201,6 +3805,11 @@ async function onState(state) {
     page.demo = typeof result.version === "string" && result.version.includes("demo");
     if (typeof result.device_name === "string" && result.device_name !== "") {
       page.localDevice = result.device_name;
+    }
+    page.uiApiV1 =
+      !page.demo && (result.ui_api === 1 || typeof result.cloud?.inbox_rev === "number");
+    if (result.inbox !== undefined) {
+      page.inbox = normalizeDecisionInbox(result.inbox);
     }
   }
   say(page.demo ? "demo" : "live", "on");
@@ -4012,6 +4621,20 @@ function wire() {
   });
   el("drawer-close").addEventListener("click", closeDrawer);
   el("drawer-backdrop").addEventListener("click", closeDrawer);
+  el("drawer-tab-overview").addEventListener("click", () => setDrawerTab("overview"));
+  el("drawer-tab-transcript").addEventListener("click", () => setDrawerTab("transcript"));
+  el("drawer-tx-filters").addEventListener("click", (e) => {
+    const btn = /** @type {HTMLElement | null} */ (e.target)?.closest("[data-tx-filter]");
+    if (btn === null || btn === undefined) return;
+    const f = btn.getAttribute("data-tx-filter");
+    if (f !== "all" && f !== "chat" && f !== "tools") return;
+    page.drawerTxFilter = f;
+    for (const node of el("drawer-tx-filters").querySelectorAll("[data-tx-filter]")) {
+      node.classList.toggle("is-on", node.getAttribute("data-tx-filter") === f);
+    }
+    renderSeatTranscript();
+  });
+  el("proposal-backdrop").addEventListener("click", closeProposalSheet);
   el("composer-to").addEventListener("change", () => updateCollabGuard());
   el("composer-now-mode").addEventListener("change", () => updateCollabGuard());
   el("composer").addEventListener("submit", (e) => {
@@ -4064,7 +4687,8 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (page.popover.kind !== null) closePopover();
+      if (page.activeProposal !== null || page.activeJoin !== null) closeProposalSheet();
+      else if (page.popover.kind !== null) closePopover();
       else if (page.waitPickerOpen) {
         page.waitPickerOpen = false;
         renderWaitPicker();
@@ -4144,6 +4768,971 @@ function wire() {
   requestAnimationFrame(updateNavSlider);
 }
 
+// --- Desktop Top-Center Dynamic Floating Overlay (Menu Bar + ⌥B MVP) ---------------------------
+
+/** Returns the native macOS WKWebView message handler if hosted inside BatolinOverlay.app. */
+function nativeOverlayBridge() {
+  const wk =
+    /** @type {{ webkit?: { messageHandlers?: { batolinOverlay?: { postMessage: (v: unknown) => void } } } }} */ (
+      /** @type {unknown} */ (window)
+    );
+  return wk.webkit?.messageHandlers?.batolinOverlay ?? null;
+}
+
+/** @param {Record<string, unknown>} payload */
+function postNativeOverlay(payload) {
+  try {
+    nativeOverlayBridge()?.postMessage(payload);
+  } catch {
+    // Ignore when running outside native shell.
+  }
+}
+
+const isOverlaySurface =
+  document.documentElement.dataset["batolinSurface"] === "overlay" ||
+  window.name === "batolin-overlay" ||
+  nativeOverlayBridge() !== null;
+
+/** @typedef {{ key: string, line: string, seat: string, kind: string, detail: string, bad: boolean, simulated?: boolean, cmd: string, threadId?: string, canAttach?: boolean, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
+
+const overlayState = {
+  /** @type {"hidden" | "pill" | "expanded"} */
+  mode: nativeOverlayBridge() !== null ? "pill" : "expanded",
+  /** @type {"needs" | "active" | "all"} */
+  tab: "needs",
+  query: "",
+  /** @type {string | null} */
+  replyKey: null,
+  kbIdx: 0,
+  hovered: false,
+  mounted: false,
+  bootNudged: false,
+  retractTimer: 0,
+  toastTimer: 0,
+  summonTimer: 0,
+  simSeq: 1,
+  /** @type {Set<string>} */
+  seenKeys: new Set(),
+  /** @type {Set<string>} */
+  resolvedKeys: new Set(),
+  /** @type {OverlayBlocker[]} */
+  simulated: [],
+  /** @type {OverlayBlocker | null} */
+  activePill: null,
+  lastListSig: "",
+};
+
+const DEMO_SIM_EVENTS = [
+  {
+    line: "my-fleet",
+    seat: "ios",
+    kind: "question",
+    detail: "发布 0.2.1 证书到期，是否切到 Enterprise 签名继续打包？",
+    bad: false,
+  },
+  {
+    line: "scale-fleet",
+    seat: "ops",
+    kind: "permission",
+    detail: "请求执行 kubectl rollout restart deploy/relay（需人工放行）",
+    bad: false,
+  },
+  {
+    line: "team-line",
+    seat: "qa",
+    kind: "failed",
+    detail: "回归套件 2 项失败（WebSocket 重连超时），等待接管排查",
+    bad: true,
+  },
+];
+
+/** Collects live blockers & seats across all known lines for the desktop floating overlay. */
+function collectOverlayData() {
+  const snaps = collectAllLineSnapshots();
+  /** @type {OverlayBlocker[]} */
+  const blockers = [];
+  /** @type {{ key: string, line: string, seat: string, host: string | null, state: string, ctx: number | null, isHub: boolean, cmd: string, device: string }[]} */
+  const seats = [];
+
+  for (const sim of overlayState.simulated) {
+    if (!overlayState.resolvedKeys.has(sim.key)) blockers.push(sim);
+  }
+
+  // Surface 0034 / #383 LAN Hub governance proposals & device joins right inside Desktop ⌥B Overlay!
+  const gov = visibleDecisionInbox();
+  for (const p of gov.proposals) {
+    const key = `proposal|${p.proposal_id}`;
+    if (overlayState.resolvedKeys.has(key)) continue;
+    blockers.push({
+      key,
+      line: p.kind,
+      seat: "治理提案",
+      kind: "proposal",
+      detail: `${p.widens.length > 0 ? `[放宽 ${p.widens.length} 项] ` : ""}${p.title}`,
+      bad: p.widens.length > 0,
+      cmd: `batolin confirm ${p.proposal_id}`,
+      proposal: p,
+    });
+  }
+  for (const j of gov.joins) {
+    const key = `join|${j.index}`;
+    if (overlayState.resolvedKeys.has(key)) continue;
+    blockers.push({
+      key,
+      line: "LAN Hub",
+      seat: j.device_name,
+      kind: "join",
+      detail: `${j.rejoin ? "重连申请" : "新设备加入"}${j.verification_code ? ` · 核对码 ${j.verification_code}` : ""}`,
+      bad: false,
+      cmd: "batolin device approve",
+      join: j,
+    });
+  }
+
+  for (const s of snaps) {
+    const hub = hubOfRules(s.rules);
+    const items = attentionItems(s.objects, s.threads, page.localDevice);
+    for (const it of items) {
+      const seatName = it.seat ?? it.title.split(" · ")[0] ?? "";
+      const key = `${s.line}|${seatName}|${it.kind}|${it.detail || it.title}`;
+      if (overlayState.resolvedKeys.has(key)) continue;
+      const obj = seatName ? s.objects.get(seatName) : undefined;
+      blockers.push({
+        key,
+        line: s.line,
+        seat: seatName || it.badge,
+        kind: it.kind,
+        detail: it.detail || it.title,
+        bad: it.kind === "failed" || it.kind === "quota",
+        cmd: attachCommandFor(seatName || it.badge, obj),
+        canAttach: hostCapabilities(obj).canAttach,
+        ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
+      });
+    }
+    for (const o of s.objects.values()) {
+      if (!isSeat(o)) continue;
+      const seatName = String(o["seat"]);
+      const st = stateClass(o["state"]);
+      const host = typeof o["host"] === "string" ? o["host"] : null;
+      const dev =
+        typeof o["device_name"] === "string" && o["device_name"] !== ""
+          ? o["device_name"]
+          : page.localDevice;
+      seats.push({
+        key: `${s.line}|${seatName}`,
+        line: s.line,
+        seat: seatName,
+        host,
+        state: st,
+        ctx: context(o),
+        isHub: seatName === hub,
+        cmd: attachCommandFor(seatName, o),
+        device: dev,
+      });
+    }
+  }
+
+  seats.sort((a, b) => {
+    const rank = (/** @type {string} */ st, /** @type {boolean} */ isHub) =>
+      st === "failed" ? 0 : st === "blocked" ? 1 : isHub ? 2 : st === "working" ? 3 : 4;
+    return rank(a.state, a.isHub) - rank(b.state, b.isHub) || a.seat.localeCompare(b.seat);
+  });
+  return { blockers, seats, lineCount: snaps.length };
+}
+
+/** @param {string} msg */
+function showOverlayToast(msg) {
+  const old = document.getElementById("ov-toast");
+  old?.remove();
+  const node = t("div", msg, { className: "ov-toast" });
+  node.id = "ov-toast";
+  const shell = document.getElementById("overlay-shell");
+  if (shell !== null) {
+    const vessel = document.getElementById("ov-vessel");
+    if (vessel !== null && vessel.nextSibling !== null)
+      shell.insertBefore(node, vessel.nextSibling);
+    else shell.append(node);
+  } else {
+    document.body.append(node);
+  }
+  clearTimeout(overlayState.toastTimer);
+  overlayState.toastTimer = window.setTimeout(() => node.remove(), 1800);
+}
+
+/** Triggers the active scheme's signature summon entrance choreography on `#ov-vessel`. */
+function replayOverlaySummon() {
+  if (prefersReducedMotion()) return;
+  const vessel = document.getElementById("ov-vessel");
+  if (vessel === null) return;
+  vessel.classList.remove("is-summoning");
+  void vessel.offsetWidth;
+  vessel.classList.add("is-summoning");
+  clearTimeout(overlayState.summonTimer);
+  overlayState.summonTimer = window.setTimeout(() => vessel.classList.remove("is-summoning"), 480);
+}
+
+/** Measures the floating vessel and syncs exact size + badge state to the native macOS NSPanel (Scheme A top-docked flush!). */
+function syncOverlayNativeGeometry(pendingCount = 0, workingCount = 0, topBlocker = "") {
+  const vessel = document.getElementById("ov-vessel");
+  const rect = vessel?.getBoundingClientRect();
+  const w = overlayState.mode === "pill" ? 458 : overlayState.mode === "expanded" ? 624 : 458;
+  const h =
+    overlayState.mode === "hidden"
+      ? 68
+      : Math.max(74, Math.round((rect?.height ?? (overlayState.mode === "pill" ? 44 : 340)) + 38));
+  postNativeOverlay({
+    type: "state",
+    mode: overlayState.mode,
+    topGap: 0,
+    width: w,
+    height: h,
+    pending: pendingCount,
+    working: workingCount,
+    topBlocker,
+  });
+}
+
+/** Schedules L1 auto-retract after 7s unless hovered or expanded. */
+function armOverlayPillRetract() {
+  clearTimeout(overlayState.retractTimer);
+  if (overlayState.mode !== "pill") return;
+  overlayState.retractTimer = window.setTimeout(() => {
+    if (overlayState.mode === "pill" && !overlayState.hovered) {
+      setOverlayMode("hidden");
+    }
+  }, 7000);
+}
+
+/** @param {"hidden" | "pill" | "expanded"} nextMode */
+function setOverlayMode(nextMode) {
+  const prev = overlayState.mode;
+  overlayState.mode = nextMode;
+  clearTimeout(overlayState.retractTimer);
+  if (nextMode !== "expanded") {
+    overlayState.replyKey = null;
+  }
+  renderOverlayShell(true);
+  if (nextMode !== "hidden" && prev !== nextMode) {
+    replayOverlaySummon();
+  }
+  if (nextMode === "pill") {
+    armOverlayPillRetract();
+  } else if (nextMode === "expanded") {
+    if (prev !== "expanded") postNativeOverlay({ type: "expand" });
+    requestAnimationFrame(() => {
+      const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
+      inp?.focus();
+    });
+  } else if (nextMode === "hidden" && prev !== "hidden") {
+    postNativeOverlay({ type: "collapse" });
+  }
+}
+
+/** Injects a fresh live demo blocker and reveals the L1 Top-Center Dynamic Nudge Pill! */
+function simulateOverlayBlocker() {
+  const pick =
+    DEMO_SIM_EVENTS[(overlayState.simSeq - 1) % DEMO_SIM_EVENTS.length] ?? DEMO_SIM_EVENTS[0];
+  if (pick === undefined) return;
+  const id = overlayState.simSeq++;
+  const b = {
+    key: `sim|${id}|${pick.line}|${pick.seat}`,
+    line: pick.line,
+    seat: pick.seat,
+    kind: pick.kind,
+    detail: pick.detail,
+    bad: pick.bad,
+    simulated: true,
+    cmd: `batolin attach ${pick.seat}`,
+  };
+  overlayState.simulated.unshift(b);
+  overlayState.activePill = b;
+  overlayState.seenKeys.add(b.key);
+  overlayState.tab = "needs";
+  overlayState.mode = "pill";
+  overlayState.lastListSig = "";
+  renderOverlayShell(true);
+  postNativeOverlay({
+    type: "nudge",
+    key: b.key,
+    seat: b.seat,
+    line: b.line,
+    summary: `@${b.seat} · ${b.detail}`,
+  });
+  armOverlayPillRetract();
+}
+
+/** Builds persistent overlay DOM skeleton once so morph transitions & focus never reset. */
+function ensureOverlayDom() {
+  if (overlayState.mounted) return;
+  overlayState.mounted = true;
+  document.documentElement.dataset["batolinSurface"] = "overlay";
+  if (nativeOverlayBridge() === null) {
+    document.body.classList.add("is-overlay-preview");
+  }
+
+  const shell = el("overlay-shell");
+  shell.hidden = false;
+  shell.replaceChildren();
+
+  const vessel = document.createElement("div");
+  vessel.id = "ov-vessel";
+  vessel.className = "ov-vessel";
+  vessel.addEventListener("mouseenter", () => {
+    overlayState.hovered = true;
+    clearTimeout(overlayState.retractTimer);
+  });
+  vessel.addEventListener("mouseleave", () => {
+    overlayState.hovered = false;
+    if (overlayState.mode === "pill") armOverlayPillRetract();
+  });
+
+  // L1 Dynamic Pill Bar
+  const pillBar = document.createElement("div");
+  pillBar.id = "ov-pill-bar";
+  pillBar.className = "ov-pill-bar";
+  pillBar.addEventListener("click", () => setOverlayMode("expanded"));
+
+  // L2 Expanded Card Body
+  const cardBody = document.createElement("div");
+  cardBody.id = "ov-card-body";
+  cardBody.className = "ov-card-body";
+
+  // Top Search / Direct Dispatch Row
+  const searchRow = document.createElement("div");
+  searchRow.className = "ov-search-row";
+  const searchBeacon = document.createElement("span");
+  searchBeacon.id = "ov-search-beacon";
+  searchBeacon.className = "ov-beacon";
+  const searchInput = document.createElement("input");
+  searchInput.id = "ov-search";
+  searchInput.type = "text";
+  searchInput.className = "ov-search-input";
+  searchInput.placeholder = "搜索席位 / Line，或输入 @seat 指令直接派发…";
+  searchInput.autocomplete = "off";
+  const quickSendBtn = document.createElement("button");
+  quickSendBtn.id = "ov-quick-send";
+  quickSendBtn.type = "button";
+  quickSendBtn.className = "btn-gold sm";
+  quickSendBtn.hidden = true;
+  const kbdChip = t("kbd", "⌥B / Esc", { className: "ov-kbd-chip" });
+  kbdChip.id = "ov-kbd-chip";
+  searchRow.append(searchBeacon, searchInput, quickSendBtn, kbdChip);
+
+  const runQuickDispatch = async () => {
+    const raw = searchInput.value.trim();
+    const m = /^@([A-Za-z0-9._-]+)\s+(.+)$/.exec(raw);
+    if (m === null) return;
+    const seatName = m[1] ?? "";
+    const msgBody = (m[2] ?? "").trim();
+    if (!seatName || !msgBody) return;
+    const { seats } = collectOverlayData();
+    const hit = seats.find((s) => s.seat === seatName);
+    const targetLine = hit?.line ?? page.line ?? "my-fleet";
+    const r = await ask(
+      "msg.publish",
+      { subject: `seat.${seatName}`, body: msgBody, mode: "turn" },
+      targetLine,
+    );
+    if (r.ok) {
+      morphButtonInPlace(
+        quickSendBtn,
+        [iconEl(document, "check", { size: 11 }), t("span", "已派发")],
+        {
+          morphClass: "is-morphed-gold",
+          revertMs: 750,
+        },
+      );
+      searchInput.value = "";
+      overlayState.query = "";
+      showOverlayToast(`已派发至 ${targetLine} / @${seatName}`);
+      window.setTimeout(() => {
+        if (searchInput.value.trim() === "") {
+          quickSendBtn.hidden = true;
+          kbdChip.hidden = false;
+        }
+        renderOverlayShell(true);
+      }, 780);
+    } else {
+      showOverlayToast(`派发失败: ${r.error.code}`);
+    }
+  };
+  quickSendBtn.addEventListener("click", () => void runQuickDispatch());
+
+  searchInput.addEventListener("input", () => {
+    overlayState.query = searchInput.value;
+    overlayState.kbIdx = 0;
+    const m = /^@([A-Za-z0-9._-]+)\s+(.+)$/.exec(searchInput.value.trim());
+    if (m !== null) {
+      quickSendBtn.hidden = false;
+      quickSendBtn.replaceChildren(
+        iconEl(document, "send", { size: 11 }),
+        t("span", `派给 @${m[1]}`),
+      );
+      kbdChip.hidden = true;
+    } else {
+      quickSendBtn.hidden = true;
+      kbdChip.hidden = false;
+    }
+    renderOverlayShell(true);
+  });
+
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (searchInput.value !== "") {
+        searchInput.value = "";
+        overlayState.query = "";
+        quickSendBtn.hidden = true;
+        kbdChip.hidden = false;
+        renderOverlayShell(true);
+      } else {
+        setOverlayMode("hidden");
+      }
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      overlayState.kbIdx++;
+      renderOverlayShell(true);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      overlayState.kbIdx = Math.max(0, overlayState.kbIdx - 1);
+      renderOverlayShell(true);
+    } else if (e.key === "Enter") {
+      if (!quickSendBtn.hidden) {
+        e.preventDefault();
+        void runQuickDispatch();
+        return;
+      }
+      const focused = document.querySelector("#ov-list .ov-row.is-kb-focus button");
+      if (focused instanceof HTMLButtonElement) {
+        e.preventDefault();
+        focused.click();
+      }
+    }
+  });
+
+  // Segmented Tabs Bar + Live Connection Indicator
+  const barRow = document.createElement("div");
+  barRow.id = "ov-bar-row";
+  barRow.className = "ov-bar-row";
+  const tabs = document.createElement("div");
+  tabs.id = "ov-tabs";
+  tabs.className = "ov-tabs";
+  const tabSlider = document.createElement("span");
+  tabSlider.id = "ov-tab-slider";
+  tabSlider.className = "seg-slider";
+  tabs.append(tabSlider);
+  /** @type {{ id: "needs" | "active" | "all", label: string }[]} */
+  const tabDefs = [
+    { id: "needs", label: "待决" },
+    { id: "active", label: "活跃" },
+    { id: "all", label: "全线" },
+  ];
+  for (const def of tabDefs) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = `ov-tab-${def.id}`;
+    b.className = "ov-tab";
+    b.append(t("span", def.label), t("span", "0", { className: "ov-tab-cnt" }));
+    b.addEventListener("click", () => {
+      overlayState.tab = def.id;
+      overlayState.kbIdx = 0;
+      overlayState.replyKey = null;
+      renderOverlayShell(true);
+    });
+    tabs.append(b);
+  }
+  const connPill = document.createElement("span");
+  connPill.id = "ov-conn-pill";
+  connPill.className = "ov-conn-pill";
+  connPill.append(document.createElement("i"), t("span", "demo"));
+  barRow.append(tabs, connPill);
+
+  // Action List
+  const list = document.createElement("div");
+  list.id = "ov-list";
+  list.className = "ov-list";
+
+  // Footer
+  const foot = document.createElement("div");
+  foot.id = "ov-foot";
+  foot.className = "ov-foot";
+  const footLeft = document.createElement("div");
+  footLeft.className = "ov-foot-left";
+  const simBtn = document.createElement("button");
+  simBtn.id = "ov-sim-btn";
+  simBtn.type = "button";
+  simBtn.className = "ov-foot-btn";
+  simBtn.title = "注入一条实时待决，演示 L0 -> L1 顶部居中轻浮岛动画";
+  simBtn.append(iconEl(document, "bell", { size: 11 }), t("span", "模拟新卡点"));
+  simBtn.addEventListener("click", () => simulateOverlayBlocker());
+  const summaryTxt = t("span", "", { className: "hint mono" });
+  summaryTxt.id = "ov-summary";
+  footLeft.append(simBtn, summaryTxt);
+
+  const openFullBtn = document.createElement("button");
+  openFullBtn.id = "ov-open-full";
+  openFullBtn.type = "button";
+  openFullBtn.className = "ov-foot-btn is-primary";
+  openFullBtn.append(iconEl(document, "canvas", { size: 11 }), t("span", "完整画布 ↗"));
+  openFullBtn.addEventListener("click", () => {
+    if (nativeOverlayBridge() !== null) {
+      postNativeOverlay({ type: "openFull" });
+      setOverlayMode("hidden");
+    } else {
+      window.name = "";
+      delete document.documentElement.dataset["batolinSurface"];
+      document.body.classList.remove("is-overlay-preview");
+      location.reload();
+    }
+  });
+  foot.append(footLeft, openFullBtn);
+
+  cardBody.append(searchRow, barRow, list, foot);
+  vessel.append(pillBar, cardBody);
+  shell.append(vessel);
+
+  // Browser-only preview controls mounted on body
+  if (nativeOverlayBridge() === null) {
+    document.getElementById("ov-preview-dock")?.remove();
+    const dock = document.createElement("div");
+    dock.id = "ov-preview-dock";
+    dock.className = "ov-preview-dock";
+    dock.append(t("span", "顶部幕布浮层"));
+    const mk = (/** @type {string} */ label, /** @type {() => void} */ fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ov-foot-btn";
+      b.textContent = label;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    dock.append(
+      mk("L1 顶部轻浮岛", () => setOverlayMode("pill")),
+      mk("L2 展开 ⌥B", () => setOverlayMode("expanded")),
+      mk("模拟新卡点", () => simulateOverlayBlocker()),
+      mk("重播唤起", () => replayOverlaySummon()),
+      mk("L0 隐形", () => setOverlayMode("hidden")),
+    );
+    document.body.append(dock);
+  }
+
+  // Expose host command receiver for native macOS shell (⌥B hotkey & Menu Bar actions)
+  /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (window))["__batolinOverlay"] = {
+    /** @param {string} cmd */
+    onCommand: (cmd) => {
+      if (cmd === "toggle") {
+        setOverlayMode(overlayState.mode === "expanded" ? "hidden" : "expanded");
+      } else if (cmd === "expand") {
+        setOverlayMode("expanded");
+      } else if (cmd === "collapse") {
+        setOverlayMode("hidden");
+      } else if (cmd === "pill") {
+        setOverlayMode("pill");
+      } else if (cmd === "simulateBlocker") {
+        simulateOverlayBlocker();
+      } else if (cmd === "replaySummon") {
+        replayOverlaySummon();
+      }
+    },
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (!isOverlaySurface) return;
+    if (e.altKey && e.code === "KeyB") {
+      e.preventDefault();
+      setOverlayMode(overlayState.mode === "expanded" ? "hidden" : "expanded");
+    } else if (e.key === "Escape" && overlayState.mode !== "hidden") {
+      const active = document.activeElement;
+      if (active?.id !== "ov-search") {
+        e.preventDefault();
+        setOverlayMode("hidden");
+      }
+    }
+  });
+}
+
+/** @param {boolean} [force] */
+function renderOverlayShell(force = false) {
+  ensureOverlayDom();
+  const { blockers, seats, lineCount } = collectOverlayData();
+  const workingSeats = seats.filter(
+    (s) => s.state === "working" || s.state === "blocked" || s.state === "failed",
+  );
+
+  // First-load dedupe seed so existing blockers don't spam L1 repeatedly, while fresh blockers do!
+  if (!overlayState.bootNudged && blockers.length > 0) {
+    overlayState.bootNudged = true;
+    for (const b of blockers) overlayState.seenKeys.add(b.key);
+    overlayState.activePill = blockers[0] ?? null;
+    if (overlayState.mode === "pill") armOverlayPillRetract();
+  } else {
+    for (const b of blockers) {
+      if (!overlayState.seenKeys.has(b.key)) {
+        overlayState.seenKeys.add(b.key);
+        overlayState.activePill = b;
+        if (overlayState.mode === "hidden") {
+          overlayState.mode = "pill";
+          postNativeOverlay({
+            type: "nudge",
+            key: b.key,
+            seat: b.seat,
+            line: b.line,
+            summary: `@${b.seat} · ${b.detail}`,
+          });
+          armOverlayPillRetract();
+        }
+      }
+    }
+  }
+
+  const vessel = el("ov-vessel");
+  const pillBar = el("ov-pill-bar");
+  const cardBody = el("ov-card-body");
+  const keepSummoning = vessel.classList.contains("is-summoning");
+  vessel.className = ["ov-vessel", `is-${overlayState.mode}`, keepSummoning ? "is-summoning" : ""]
+    .filter(Boolean)
+    .join(" ");
+  pillBar.hidden = overlayState.mode !== "pill";
+  cardBody.hidden = overlayState.mode !== "expanded";
+
+  // 1. Render L1 Top-Center Dynamic Nudge Pill
+  const topB =
+    (overlayState.activePill !== null &&
+    blockers.some((b) => b.key === overlayState.activePill?.key)
+      ? overlayState.activePill
+      : blockers[0]) ?? null;
+
+  if (overlayState.mode === "pill") {
+    pillBar.replaceChildren();
+    const beacon = document.createElement("span");
+    beacon.className = `ov-beacon${topB === null ? " is-ok" : ""}`;
+    pillBar.append(beacon);
+    if (topB !== null) {
+      pillBar.append(
+        t("span", `@${topB.seat}`, { className: "ov-pill-seat" }),
+        t("span", topB.detail, { className: "ov-pill-msg" }),
+      );
+      if (blockers.length > 1) {
+        pillBar.append(t("span", `+${blockers.length - 1}`, { className: "ov-pill-more" }));
+      }
+      const act = document.createElement("button");
+      act.type = "button";
+      act.className = "btn-gold sm";
+      const isQ = topB.kind === "question" || topB.kind === "person_msg";
+      act.append(
+        iconEl(document, isQ ? "reply" : "terminal", { size: 11 }),
+        t("span", isQ ? "回复" : "进入"),
+      );
+      act.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (isQ) {
+          overlayState.tab = "needs";
+          overlayState.replyKey = topB.key;
+          setOverlayMode("expanded");
+        } else {
+          postNativeOverlay({
+            type: "enterSeat",
+            seat: topB.seat,
+            line: topB.line,
+            command: topB.cmd,
+          });
+          copyText(topB.cmd, act);
+          showOverlayToast(`已呼起 @${topB.seat} 终端接入命令`);
+        }
+      });
+      const exp = document.createElement("button");
+      exp.type = "button";
+      exp.className = "ov-pill-expand";
+      exp.textContent = "⌥B";
+      exp.title = "展开悬浮指令台 (⌥B)";
+      exp.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setOverlayMode("expanded");
+      });
+      pillBar.append(act, exp);
+    } else {
+      pillBar.append(
+        t("span", "batolin", { className: "ov-pill-seat" }),
+        t("span", `${lineCount} 条线运行平稳 · ${workingSeats.length} 席活跃`, {
+          className: "ov-pill-msg",
+        }),
+        t("span", "⌥B", { className: "ov-pill-expand" }),
+      );
+    }
+  }
+
+  // 2. Render L2 Expanded Command & Triage Floating Card
+  if (overlayState.mode === "expanded") {
+    const sBeacon = el("ov-search-beacon");
+    sBeacon.className = `ov-beacon${blockers.length === 0 ? " is-ok" : ""}`;
+    const connLbl = el("ov-conn-pill").lastElementChild;
+    if (connLbl !== null) connLbl.textContent = page.demo ? "demo" : "online";
+    el("ov-summary").textContent = `${lineCount} 线 · ${workingSeats.length} 忙`;
+
+    /** @type {Record<"needs" | "active" | "all", number>} */
+    const counts = { needs: blockers.length, active: workingSeats.length, all: seats.length };
+    for (const tid of /** @type {const} */ (["needs", "active", "all"])) {
+      const tb = el(`ov-tab-${tid}`);
+      const on = overlayState.tab === tid;
+      tb.classList.toggle("is-on", on);
+      tb.classList.toggle("is-gold-tab", on && tid === "needs" && blockers.length > 0);
+      const cntNode = tb.querySelector(".ov-tab-cnt");
+      if (cntNode !== null) cntNode.textContent = String(counts[tid]);
+    }
+    requestAnimationFrame(() => {
+      updateSegmentedSlider(
+        "ov-tab-slider",
+        `#ov-tab-${overlayState.tab}`,
+        overlayState.tab === "needs" && blockers.length > 0 ? "is-gold" : "",
+      );
+    });
+
+    const listEl = el("ov-list");
+    const activeInList = document.activeElement !== null && listEl.contains(document.activeElement);
+    const q = overlayState.query.trim().toLowerCase();
+    const listSig = JSON.stringify({
+      tab: overlayState.tab,
+      q,
+      replyKey: overlayState.replyKey,
+      kbIdx: overlayState.kbIdx,
+      bKeys: blockers.map((b) => b.key),
+      sKeys: seats.slice(0, 12).map((s) => `${s.key}:${s.state}`),
+    });
+
+    if (force || (!activeInList && listSig !== overlayState.lastListSig)) {
+      overlayState.lastListSig = listSig;
+      listEl.replaceChildren();
+
+      if (overlayState.tab === "needs") {
+        const filtered = blockers.filter(
+          (b) =>
+            !q ||
+            b.seat.toLowerCase().includes(q) ||
+            b.line.toLowerCase().includes(q) ||
+            b.detail.toLowerCase().includes(q),
+        );
+        if (filtered.length === 0) {
+          listEl.append(
+            t("div", q ? "没有匹配的待决项" : "全部畅通，当前无阻塞席位", {
+              className: "ov-empty",
+            }),
+          );
+        } else {
+          const shown = filtered.slice(0, 5);
+          overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
+          shown.forEach((b, idx) => {
+            const row = document.createElement("div");
+            row.className = `ov-row is-blocker${b.bad ? " is-bad" : ""}${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
+            const mainRow = document.createElement("div");
+            mainRow.className = "ov-row-main";
+            const dot = document.createElement("span");
+            dot.className = `ov-row-dot ${b.bad ? "is-failed" : "is-blocked"}`;
+            const acts = document.createElement("div");
+            acts.className = "ov-row-acts";
+
+            const isQ = b.kind === "question" || b.kind === "person_msg";
+            const isGov = b.kind === "proposal" || b.kind === "join";
+            if (isGov) {
+              const gBtn = document.createElement("button");
+              gBtn.type = "button";
+              gBtn.className = "btn-gold sm";
+              gBtn.append(
+                iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 11 }),
+                t("span", b.kind === "proposal" ? "核对" : "认领"),
+              );
+              gBtn.addEventListener("click", () => {
+                if (b.proposal !== undefined) openProposalSheet(b.proposal);
+                else if (b.join !== undefined) openJoinSheet(b.join);
+              });
+              acts.append(gBtn);
+            } else if (isQ) {
+              const rBtn = document.createElement("button");
+              rBtn.type = "button";
+              rBtn.className = "btn-gold sm";
+              rBtn.append(
+                iconEl(document, "reply", { size: 11 }),
+                t("span", overlayState.replyKey === b.key ? "收起" : "回复"),
+              );
+              rBtn.addEventListener("click", () => {
+                overlayState.replyKey = overlayState.replyKey === b.key ? null : b.key;
+                renderOverlayShell(true);
+              });
+              acts.append(rBtn);
+            } else {
+              const eBtn = document.createElement("button");
+              eBtn.type = "button";
+              eBtn.className = "btn-gold sm";
+              eBtn.append(
+                iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 11 }),
+                t("span", b.canAttach === false ? "看会话" : "进入 ↗"),
+              );
+              eBtn.addEventListener("click", () => {
+                if (b.canAttach === false) {
+                  showOverlayToast(
+                    `${b.seat} 为 dsh 席位（no_attach），请打开完整画布查看 0036 会话记录`,
+                  );
+                  return;
+                }
+                postNativeOverlay({
+                  type: "enterSeat",
+                  seat: b.seat,
+                  line: b.line,
+                  command: b.cmd,
+                });
+                copyText(b.cmd, eBtn);
+                showOverlayToast(`已接入 @${b.seat}（${b.line}）`);
+                if (b.simulated) {
+                  overlayState.resolvedKeys.add(b.key);
+                  window.setTimeout(() => renderOverlayShell(true), 650);
+                }
+              });
+              acts.append(eBtn);
+            }
+
+            mainRow.append(
+              dot,
+              t("span", `@${b.seat}`, { className: "ov-row-seat" }),
+              t("span", b.line, { className: "ov-row-line" }),
+              t("span", b.detail, { className: "ov-row-text" }),
+              acts,
+            );
+            row.append(mainRow);
+
+            if (isQ && overlayState.replyKey === b.key) {
+              const form = document.createElement("form");
+              form.className = "ov-inline-form";
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.className = "ov-inline-input";
+              inp.placeholder = `直接回复 @${b.seat} 并解除阻塞…`;
+              inp.autocomplete = "off";
+              const sendBtn = document.createElement("button");
+              sendBtn.type = "submit";
+              sendBtn.className = "btn-gold sm";
+              sendBtn.append(iconEl(document, "send", { size: 11 }), t("span", "发送 ↵"));
+              form.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                const val = inp.value.trim();
+                if (!val) {
+                  triggerShake(form);
+                  inp.focus();
+                  return;
+                }
+                if (!b.simulated) {
+                  const r = await ask(
+                    "msg.publish",
+                    {
+                      subject: `seat.${b.seat}`,
+                      body: val,
+                      mode: "turn",
+                      ...(b.threadId !== undefined ? { refs: [b.threadId] } : {}),
+                    },
+                    b.line,
+                  );
+                  if (!r.ok) {
+                    showOverlayToast(`发送失败: ${r.error.code}`);
+                    return;
+                  }
+                }
+                morphButtonInPlace(
+                  sendBtn,
+                  [iconEl(document, "check", { size: 11 }), t("span", "已回复")],
+                  { morphClass: "is-morphed-gold" },
+                );
+                overlayState.resolvedKeys.add(b.key);
+                overlayState.replyKey = null;
+                showOverlayToast(`已回复 @${b.seat}，待决已解除`);
+                window.setTimeout(() => renderOverlayShell(true), 420);
+              });
+              form.append(inp, sendBtn);
+              row.append(form);
+              requestAnimationFrame(() => inp.focus());
+            }
+            listEl.append(row);
+          });
+        }
+      } else {
+        const pool = overlayState.tab === "active" ? workingSeats : seats;
+        const filtered = pool.filter(
+          (s) =>
+            !q ||
+            s.seat.toLowerCase().includes(q) ||
+            s.line.toLowerCase().includes(q) ||
+            s.device.toLowerCase().includes(q),
+        );
+        if (filtered.length === 0) {
+          listEl.append(t("div", "没有匹配的席位", { className: "ov-empty" }));
+        } else {
+          const shown = filtered.slice(0, 6);
+          overlayState.kbIdx = Math.min(overlayState.kbIdx, shown.length - 1);
+          shown.forEach((s, idx) => {
+            const row = document.createElement("div");
+            row.className = `ov-row${idx === overlayState.kbIdx ? " is-kb-focus" : ""}`;
+            const mainRow = document.createElement("div");
+            mainRow.className = "ov-row-main";
+            const dot = document.createElement("span");
+            dot.className = `ov-row-dot is-${s.state}`;
+            const stText = SEAT_STATE_TEXT[s.state] ?? s.state;
+            const ctxTxt = s.ctx !== null ? ` · 上下文 ${Math.round(s.ctx * 100)}%` : "";
+            const acts = document.createElement("div");
+            acts.className = "ov-row-acts";
+
+            const dispBtn = document.createElement("button");
+            dispBtn.type = "button";
+            dispBtn.className = "ov-foot-btn";
+            dispBtn.textContent = "直派";
+            dispBtn.addEventListener("click", () => {
+              const inp = /** @type {HTMLInputElement | null} */ (
+                document.getElementById("ov-search")
+              );
+              if (inp !== null) {
+                inp.value = `@${s.seat} `;
+                inp.focus();
+                inp.dispatchEvent(new Event("input"));
+              }
+            });
+
+            const enterBtn = document.createElement("button");
+            enterBtn.type = "button";
+            enterBtn.className = "ov-foot-btn is-primary";
+            enterBtn.textContent = "进入 ↗";
+            enterBtn.addEventListener("click", () => {
+              postNativeOverlay({
+                type: "enterSeat",
+                seat: s.seat,
+                line: s.line,
+                command: s.cmd,
+              });
+              copyText(s.cmd, enterBtn);
+              showOverlayToast(`已接入 @${s.seat}`);
+            });
+            acts.append(dispBtn, enterBtn);
+
+            mainRow.append(
+              dot,
+              iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
+              t("span", `@${s.seat}`, { className: "ov-row-seat" }),
+              t("span", s.line, { className: "ov-row-line" }),
+              t("span", `${stText} · ${s.device}${ctxTxt}`, { className: "ov-row-text" }),
+              acts,
+            );
+            row.append(mainRow);
+            listEl.append(row);
+          });
+        }
+      }
+    }
+  }
+
+  requestAnimationFrame(() =>
+    syncOverlayNativeGeometry(
+      blockers.length,
+      workingSeats.length,
+      topB !== null ? `@${topB.seat}: ${topB.detail}` : "",
+    ),
+  );
+}
+
 async function main() {
   const started = await startSession({
     location,
@@ -4156,6 +5745,12 @@ async function main() {
   page.credential = started.credential;
   const first = await ask("local.status");
   if (!first.ok && first.status === 403) return;
+  if (isOverlaySurface) {
+    ensureOverlayDom();
+    draw();
+    connect(1000);
+    return;
+  }
   wire();
   draw();
   connect(1000);
