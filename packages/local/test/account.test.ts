@@ -297,6 +297,46 @@ describe("account identifiers and display names (4.13, 0033)", () => {
   });
 });
 
+describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () => {
+  const dsh = (dir: string, extra: Record<string, unknown> = {}) => ({
+    host: "dsh",
+    env: { DSH_HOME: dir },
+    ...extra,
+  });
+
+  // Fails if a dsh account is not taken in under DSH_HOME, its profiles are not recorded (each
+  // once), account.remove does not give them back before they go, or a profile is taken for
+  // another host or under a name that is not a profile's.
+  it("account.add records profiles; account.remove gives them back", async (t) => {
+    const s = await serve(t, { version: 1 });
+    result(await s.op.request("account.add", dsh(s.accounts, { profile: "web" })));
+    result(await s.op.request("account.add", dsh(s.accounts, { profile: "tui" })));
+    result(await s.op.request("account.add", dsh(s.accounts, { profile: "web" })));
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, { scan: [{ DSH_HOME: s.accounts }] });
+    const stored = JSON.parse(readFileSync(join(s.sb.home, "accounts.json"), "utf8")) as {
+      accounts: { host: string; config_dir: string; profiles?: string[] }[];
+    };
+    const entry = stored.accounts.find((a) => a.host === "dsh" && a.config_dir === s.accounts);
+    assert.equal(entry?.config_dir, s.accounts);
+    assert.deepEqual(entry?.profiles, ["web", "tui"]);
+    const removed = result(await s.op.request("account.remove", dsh(s.accounts)));
+    assert.deepEqual(removed["profiles"], ["web", "tui"]);
+    assert.equal(fileOf(s.sb.home).adapters?.dsh?.scan, undefined);
+    for (const bad of ["", "../x", "a b", "x".repeat(65), 7]) {
+      assert.equal(
+        code(await s.op.request("account.add", dsh(s.accounts, { profile: bad }))),
+        "bad_request",
+        String(bad),
+      );
+    }
+    assert.equal(
+      code(await s.op.request("account.add", { ...env(s.accounts), profile: "web" })),
+      "bad_request",
+      "a profile is dsh's only",
+    );
+  });
+});
+
 describe("an account's quota in local.status (4.14, 0033)", () => {
   // Fails if local.status's accounts do not give the quota kept for the account (here, from an
   // adapter), its level made here.
