@@ -15,6 +15,7 @@ import {
   CHANGES,
   cspFor,
   FOLLOWS,
+  INBOX,
   LISTED,
   MAX_SOCKETS_PER_SESSION,
   READ_ONLY,
@@ -531,7 +532,16 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "seat.start",
       "seat.stop",
     ]);
-    assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES].sort());
+    assert.deepEqual([...INBOX].sort(), [
+      "join.claim",
+      "join.reject",
+      "joins.list",
+      "proposal.confirm",
+      "proposal.reject",
+      "proposal.show",
+      "proposals.list",
+    ]);
+    assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES, ...INBOX].sort());
     assert.deepEqual([...FOLLOWS].sort(), [
       "local.follow",
       "log.follow",

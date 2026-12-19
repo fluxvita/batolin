@@ -81,8 +81,22 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.enter",
 ]);
 
+/**
+ * The decision inbox (4.13; a LAN hub's): the proposals and joins to decide, decided with a
+ * proof of presence. This process's own (UiInbox), through cloud.control.
+ */
+export const INBOX: ReadonlySet<string> = new Set([
+  "proposals.list",
+  "proposal.show",
+  "proposal.confirm",
+  "proposal.reject",
+  "joins.list",
+  "join.claim",
+  "join.reject",
+]);
+
 /** Every request the page may make: nothing outside these is forwarded (not_listed). */
-export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES]);
+export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES, ...INBOX]);
 
 /** The streams a WebSocket may follow. */
 export const FOLLOWS: ReadonlySet<string> = new Set([

@@ -225,6 +225,35 @@ function givenByName(rulesText: string, line: string, params: Record<string, unk
   return out.length === 0 ? ["    nothing: every name has the default rights"] : out;
 }
 
+/** A rules change as the page shows it, one line. */
+function changeLine(params: Record<string, unknown>): (c: RulesChange) => string {
+  const shown = shownDevices(params);
+  const who = users(params);
+  return (c) => {
+    let about = "";
+    if (c.device !== undefined) about = `: ${device(c.device, shown)}`;
+    if (c.users !== undefined) about = `: ${c.users.map(who).join(" -> ")}`;
+    return `    ${visible(c.what)}${about}: ${json(c.before)} -> ${json(c.after)}`;
+  };
+}
+
+/**
+ * The page's lines for the changes that may give more than before (line.rules' raising, 5.10),
+ * as confirmPage shows them; none for another kind, or rules that cannot be compared. batolin ui
+ * lists them first, apart (4.13 proposal.show's `widens`).
+ */
+export function wideningLines(content: Record<string, unknown>): string[] {
+  if (content["kind"] !== "line.rules") return [];
+  const params = (content["params"] ?? {}) as Record<string, unknown>;
+  try {
+    return rulesChanges(String(params["previous"]), String(params["rules"])).raising.map(
+      changeLine(params),
+    );
+  } catch {
+    return [];
+  }
+}
+
 function rulesLines(params: Record<string, unknown>): string[] {
   const lines = [`  change the rules of line "${text(params["line"])}"`];
   let changes: ReturnType<typeof rulesChanges>;
@@ -233,14 +262,7 @@ function rulesLines(params: Record<string, unknown>): string[] {
   } catch {
     return [...lines, "  (the rules cannot be compared: see the full texts)", ...fullTexts(params)];
   }
-  const shown = shownDevices(params);
-  const who = users(params);
-  const show = (c: RulesChange) => {
-    let about = "";
-    if (c.device !== undefined) about = `: ${device(c.device, shown)}`;
-    if (c.users !== undefined) about = `: ${c.users.map(who).join(" -> ")}`;
-    return `    ${visible(c.what)}${about}: ${json(c.before)} -> ${json(c.after)}`;
-  };
+  const show = changeLine(params);
   lines.push(
     changes.raising.length === 0
       ? "  nothing that may give more than before"

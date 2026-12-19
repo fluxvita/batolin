@@ -23,6 +23,7 @@ import { isDisabled } from "../home.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
+import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -121,8 +122,9 @@ export class CliBackend implements UiBackend {
     params: Record<string, unknown>,
     line: string | null,
   ): Promise<unknown> {
-    // ui.info: what this process takes; no proof of presence yet (the decision inbox is not here).
-    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [] };
+    // ui.info: what this process takes, the proofs of presence among it (the decision inbox).
+    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [...PRESENCE] };
+    if (INBOX_OPS.has(op)) return this.inbox().request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
     const { client } = await this.clientFor(line);
@@ -356,6 +358,21 @@ export class CliBackend implements UiBackend {
     return new Set(
       Array.isArray(a?.account_env) ? a.account_env.filter((v) => typeof v === "string") : [],
     );
+  }
+
+  /** The decision inbox (4.13): cloud.control on the main connection. */
+  private inbox(): UiInbox {
+    return new UiInbox({
+      home: this.o.home,
+      control: async (operation, params = {}) => {
+        const { client } = await this.clientFor(null);
+        return (await client.request(
+          "cloud.control",
+          { operation, params },
+          { signal: this.o.ctx.signal },
+        )) as Record<string, unknown>;
+      },
+    });
   }
 
   /** This device's name (cloud.json's), or null when it has joined nothing. */
