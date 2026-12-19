@@ -22,7 +22,7 @@ export const uiHooks = {
 
 export const ui: Command = {
   name: "ui",
-  summary: "open batolin's web interface in the browser (read only)",
+  summary: "open batolin's web interface in the browser",
   usage: "batolin ui [--port <port>] [--no-open]",
   options: { port: { type: "string" }, "no-open": { type: "boolean" } },
   async run(ctx, { values, positionals }) {

@@ -220,6 +220,10 @@ function attachCommand(value: unknown, present: boolean): string[] | null | unde
     throw bad(`${field} must be null or a non-empty array of strings, not ${echo(value)}`);
   }
   if (value[0] === "") throw bad(`${field} must not start with an empty string: ${echo(value)}`);
+  // Its first word is the program: never an option (batolin ui runs it, 4.13 "进入").
+  if ((value[0] as string).startsWith("-")) {
+    throw bad(`${field} must start with a program, not an option: ${echo(value)}`);
+  }
   const count = (p: string) => value.reduce((n: number, a: string) => n + a.split(p).length - 1, 0);
   if (count("{host_id}") !== 1 || count("{session_id}") !== 0) {
     throw bad(`${field} must hold {host_id} exactly once and no {session_id}: ${echo(value)}`);
