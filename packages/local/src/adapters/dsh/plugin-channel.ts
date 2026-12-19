@@ -25,8 +25,13 @@ import { SESSION_ID } from "./batch.ts";
 const LINE_MAX = 1024 * 1024;
 /** The most sessions one `sessions` message may list; the rest are dropped. */
 export const SESSIONS_MAX = 256;
-/** The most plugin connections at once; one more is closed at once. */
+/** The most plugins (connections past hello) at once; one more is refused at its hello. */
 export const CONNECTIONS_MAX = 16;
+/**
+ * The most connections waiting to say hello; one more closes the oldest of them, never the new
+ * one, so connections that never speak cannot keep a plugin out.
+ */
+export const WAITING_MAX = 4;
 /** The longest socket path a unix socket takes on macOS: a longer one is not listened on. */
 export const SOCKET_PATH_MAX = 104;
 /** How long a connection has to say hello before it is closed (it holds a place meanwhile). */
@@ -196,10 +201,12 @@ export class PluginChannel {
   }
 
   private accept(socket: Socket): void {
-    if (this.conns.size >= CONNECTIONS_MAX) {
-      this.o.log(`dsh plugin: more than ${CONNECTIONS_MAX} connections; one closed`);
-      socket.destroy();
-      return;
+    const waiting = [...this.conns].filter((c) => c.hello === null);
+    if (waiting.length >= WAITING_MAX) {
+      this.o.log(
+        `dsh plugin: more than ${WAITING_MAX} connections without hello; the oldest closed`,
+      );
+      waiting[0]?.socket.destroy();
     }
     const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map() };
     this.conns.add(conn);
@@ -253,6 +260,11 @@ export class PluginChannel {
       const dshHome = m["dsh_home"];
       if (typeof version !== "string" || typeof dshHome !== "string" || dshHome === "") {
         this.refuse(conn, "hello needs version and dsh_home");
+        return;
+      }
+      const plugins = [...this.conns].filter((c) => c.hello !== null).length;
+      if (plugins >= CONNECTIONS_MAX) {
+        this.refuse(conn, `more than ${CONNECTIONS_MAX} dsh processes connected`);
         return;
       }
       if (!this.o.isAccount(dshHome)) {
