@@ -247,3 +247,24 @@ test("without approvals initialize does not ask for them", async (t) => {
   await runBatch({ ...base(f), first: true });
   assert.equal("approvalRequests" in (f.sent()[0]?.params ?? {}), false);
 });
+
+// Fails if the process is signalled after it is gone: once it exits, the pending SIGKILL is
+// cleared and nothing more is sent (its pid, or its group's, may be another process's by then).
+test("no signal after the process is gone", async (t) => {
+  const f = fake(t, { hang: true });
+  const sent: [number, string | number | undefined][] = [];
+  const real = process.kill;
+  process.kill = ((pid: number, sig?: string | number) => {
+    sent.push([pid, sig]);
+    return real(pid, sig as NodeJS.Signals);
+  }) as typeof process.kill;
+  t.after(() => {
+    process.kill = real;
+  });
+  const r = await runBatch({ ...base(f), first: true, timeoutMs: 200, killGraceMs: 150 });
+  assert.equal(r.timedOut, true);
+  const after = sent.length;
+  await new Promise((res) => setTimeout(res, 300));
+  assert.equal(sent.length, after, "no SIGKILL once it exited");
+  assert.ok(!sent.some(([, s]) => s === "SIGKILL"), "it went on SIGTERM");
+});
