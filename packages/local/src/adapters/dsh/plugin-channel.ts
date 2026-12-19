@@ -1,0 +1,284 @@
+// The channel between the dsh adapter and batolin's dsh plugin (4.11 "dsh": 人自己开的会话·插件和
+// 适配器之间). The adapter listens on `<data dir>/dsh-plugin.sock` (0600, under the data
+// directory's own permissions); each dsh process with the plugin connects, one connection per
+// process, and speaks newline-delimited JSON, each object with a `type`:
+//
+//   plugin → adapter
+//     hello {version, dsh_home, profile, pid}           first; another major version is refused
+//     sessions {sessions: [{session_id, title, status, cwd}]}   the process's sessions, in full
+//     turn/end {session_id, reason}
+//     approval/asked, approval/decided {session_id, tool, call_id}
+//     delivered {delivery_id, ok, error}                 the answer to a deliver
+//   adapter → plugin
+//     hello {ok, version} | {ok: false, error}
+//     deliver {session_id, mode, text, delivery_id}      steer (now) or followup (turn), then flush
+//
+// Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
+// socket is a guardrail, not a boundary (8.1 premise 1): a process of the same user can connect
+// and pose as the plugin, as it can read those sessions' files anyway.
+
+import { chmodSync, unlinkSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+import { SESSION_ID } from "./batch.ts";
+
+/** One line's most bytes: a line longer than this ends the connection. */
+const LINE_MAX = 1024 * 1024;
+/** The most sessions one `sessions` message may list. */
+const SESSIONS_MAX = 1000;
+/** How long a deliver waits for the plugin's answer. */
+const DELIVER_TIMEOUT_MS = 30_000;
+
+export interface PluginSession {
+  dshHome: string;
+  sessionId: string;
+  title: string | null;
+  status: "running" | "idle" | null;
+  cwd: string | null;
+}
+
+export type PluginEvent =
+  | { type: "turn/end"; dshHome: string; sessionId: string; reason: string | null }
+  | {
+      type: "approval/asked" | "approval/decided";
+      dshHome: string;
+      sessionId: string;
+      tool: string | null;
+      callId: string | null;
+    };
+
+export interface ChannelOptions {
+  path: string;
+  /** batolin's version: a plugin of another major version is refused. */
+  version: string;
+  log: (line: string) => void;
+  /** The sessions changed (any connection's list, a connection gone). */
+  onSessions?: () => void;
+  onEvent?: (event: PluginEvent) => void;
+}
+
+interface Conn {
+  socket: Socket;
+  hello: { dshHome: string; profile: string | null; pid: number | null } | null;
+  sessions: PluginSession[];
+  waiting: Map<string, (r: { ok: boolean; error: string | null }) => void>;
+}
+
+/** The key of a session across processes. */
+export const sessionKey = (dshHome: string, sessionId: string) => `${dshHome}\u0000${sessionId}`;
+
+export class PluginChannel {
+  private server: Server | null = null;
+  private readonly conns = new Set<Conn>();
+  private nextDelivery = 0;
+  /** The last refusals, for doctor: a plugin of another version, say. */
+  readonly refusals: string[] = [];
+
+  private readonly o: ChannelOptions;
+
+  constructor(o: ChannelOptions) {
+    this.o = o;
+  }
+
+  async listen(): Promise<void> {
+    // A socket file left by an adapter that ended without cleaning up is replaced.
+    try {
+      unlinkSync(this.o.path);
+    } catch {
+      // None.
+    }
+    const server = createServer((socket) => this.accept(socket));
+    this.server = server;
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(this.o.path, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    chmodSync(this.o.path, 0o600);
+  }
+
+  close(): void {
+    this.server?.close();
+    for (const c of this.conns) c.socket.destroy();
+    this.conns.clear();
+    try {
+      unlinkSync(this.o.path);
+    } catch {
+      // Gone already.
+    }
+  }
+
+  /** Every session the connected plugins report, by key (a later report of a key wins). */
+  sessions(): Map<string, PluginSession> {
+    const out = new Map<string, PluginSession>();
+    for (const c of this.conns) {
+      for (const s of c.sessions) out.set(sessionKey(s.dshHome, s.sessionId), s);
+    }
+    return out;
+  }
+
+  /**
+   * Hands a batch to the plugin serving the session: it steers (`now`) or follows up (`turn`),
+   * then flushes. Resolves with its answer; `{ok: false}` when no plugin serves it, the
+   * connection goes, or it does not answer in time.
+   */
+  deliver(
+    dshHome: string,
+    sessionId: string,
+    mode: "now" | "turn",
+    text: string,
+  ): Promise<{ ok: boolean; error: string | null }> {
+    const conn = [...this.conns].find((c) =>
+      c.sessions.some((s) => s.dshHome === dshHome && s.sessionId === sessionId),
+    );
+    if (conn === undefined) return Promise.resolve({ ok: false, error: "no_plugin" });
+    this.nextDelivery += 1;
+    const id = `d${this.nextDelivery}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        conn.waiting.delete(id);
+        resolve({ ok: false, error: "no_answer" });
+      }, DELIVER_TIMEOUT_MS);
+      timer.unref();
+      conn.waiting.set(id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      send(conn.socket, { type: "deliver", session_id: sessionId, mode, text, delivery_id: id });
+    });
+  }
+
+  private accept(socket: Socket): void {
+    const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map() };
+    this.conns.add(conn);
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      if (buffer.length > LINE_MAX && !buffer.includes("\n")) {
+        this.o.log("dsh plugin: a line too long; disconnected");
+        socket.destroy();
+        return;
+      }
+      for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        try {
+          this.onLine(conn, JSON.parse(line) as unknown);
+        } catch {
+          // A line that is not JSON is dropped.
+        }
+      }
+    });
+    const gone = () => {
+      if (!this.conns.delete(conn)) return;
+      for (const w of conn.waiting.values()) w({ ok: false, error: "plugin_gone" });
+      conn.waiting.clear();
+      if (conn.sessions.length > 0) this.o.onSessions?.();
+    };
+    socket.on("close", gone);
+    socket.on("error", gone);
+  }
+
+  private onLine(conn: Conn, m: unknown): void {
+    if (!isObject(m) || typeof m["type"] !== "string") return;
+    if (conn.hello === null) {
+      if (m["type"] !== "hello") return;
+      const version = m["version"];
+      const dshHome = m["dsh_home"];
+      if (typeof version !== "string" || typeof dshHome !== "string" || dshHome === "") {
+        this.refuse(conn, "hello needs version and dsh_home");
+        return;
+      }
+      if (major(version) !== major(this.o.version)) {
+        this.refuse(conn, `plugin ${version}, adapter ${this.o.version}: reinstall the plugin`);
+        return;
+      }
+      conn.hello = {
+        dshHome,
+        profile: typeof m["profile"] === "string" ? m["profile"] : null,
+        pid: typeof m["pid"] === "number" ? m["pid"] : null,
+      };
+      send(conn.socket, { type: "hello", ok: true, version: this.o.version });
+      return;
+    }
+    const home = conn.hello.dshHome;
+    switch (m["type"]) {
+      case "sessions": {
+        const list = Array.isArray(m["sessions"]) ? m["sessions"].slice(0, SESSIONS_MAX) : [];
+        conn.sessions = list.flatMap((s) => {
+          if (!isObject(s) || typeof s["session_id"] !== "string") return [];
+          if (!SESSION_ID.test(s["session_id"])) return [];
+          const status = s["status"];
+          return [
+            {
+              dshHome: home,
+              sessionId: s["session_id"],
+              title: typeof s["title"] === "string" ? s["title"] : null,
+              status: status === "running" || status === "idle" ? status : null,
+              cwd: typeof s["cwd"] === "string" ? s["cwd"] : null,
+            },
+          ];
+        });
+        this.o.onSessions?.();
+        return;
+      }
+      case "turn/end":
+      case "approval/asked":
+      case "approval/decided": {
+        const sessionId = m["session_id"];
+        if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) return;
+        if (m["type"] === "turn/end") {
+          const reason = m["reason"];
+          this.o.onEvent?.({
+            type: "turn/end",
+            dshHome: home,
+            sessionId,
+            reason: typeof reason === "string" ? reason : null,
+          });
+        } else {
+          this.o.onEvent?.({
+            type: m["type"],
+            dshHome: home,
+            sessionId,
+            tool: typeof m["tool"] === "string" ? m["tool"] : null,
+            callId: typeof m["call_id"] === "string" ? m["call_id"] : null,
+          });
+        }
+        return;
+      }
+      case "delivered": {
+        const id = m["delivery_id"];
+        const w = typeof id === "string" ? conn.waiting.get(id) : undefined;
+        if (w === undefined || typeof id !== "string") return;
+        conn.waiting.delete(id);
+        w({ ok: m["ok"] === true, error: typeof m["error"] === "string" ? m["error"] : null });
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private refuse(conn: Conn, why: string): void {
+    this.o.log(`dsh plugin refused: ${why}`);
+    this.refusals.push(why);
+    if (this.refusals.length > 10) this.refusals.shift();
+    send(conn.socket, { type: "hello", ok: false, error: why });
+    conn.socket.end();
+  }
+}
+
+function send(socket: Socket, message: object): void {
+  if (socket.destroyed) return;
+  socket.write(`${JSON.stringify(message)}\n`);
+}
+
+function major(version: string): string {
+  return version.split(".")[0] ?? version;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
