@@ -7,6 +7,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import type { Client } from "../src/client.ts";
 import { RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { hostIdWord } from "../src/local/status.ts";
 import { CliBackend, LOCAL_POLL_MS, UI_API } from "../src/ui/backend.ts";
 import { quoteWord, shellLine } from "../src/ui/shell.ts";
 import { Terminals } from "../src/ui/terminal.ts";
@@ -106,11 +107,15 @@ describe("ui.info and primary.list", () => {
   });
 });
 
+/** local.status as seat.enter reads it: the adapters' declared account variables. */
+const STATUS = { adapters: [{ host: "claude-code", account_env: ["CLAUDE_CONFIG_DIR"] }] };
+
 describe("seat.enter", () => {
   const LOCAL = {
     seat: "dev",
     line: "team",
     instance: "1.1",
+    host: "claude-code",
     attach: { argv: ["claude", "attach", "abc 1"], env: { CLAUDE_CONFIG_DIR: "/home/a/.claude" } },
   };
 
@@ -119,7 +124,7 @@ describe("seat.enter", () => {
   // this device's name.
   it("this device's: a terminal opened with its attach, the command given", async (t) => {
     const opened: { argv: string[]; env: object }[] = [];
-    const { b, sb, asked } = backend(t, () => [LOCAL], opened);
+    const { b, sb, asked } = backend(t, (op) => (op === "local.status" ? STATUS : [LOCAL]), opened);
     writeCloudFile(sb.home, {
       origin: "https://hub.example.test",
       device_id: "A".repeat(43),
@@ -130,7 +135,10 @@ describe("seat.enter", () => {
       { line: "team", seat: "dev", argv: ["rm", "-rf", "/"] },
       null,
     );
-    assert.deepEqual(asked.at(-1), { op: "status.get", params: { seat: "dev" } });
+    assert.deepEqual(
+      asked.find((a) => a.op === "status.get"),
+      { op: "status.get", params: { seat: "dev" } },
+    );
     assert.deepEqual(opened, [{ argv: LOCAL.attach.argv, env: LOCAL.attach.env }]);
     assert.deepEqual(r, {
       where: "local",
@@ -174,12 +182,19 @@ describe("seat.enter", () => {
   it("no_attach, not_found, bad_request", async (t) => {
     const opened: { argv: string[]; env: object }[] = [];
     let answer: unknown[] = [];
-    const { b } = backend(t, () => answer, opened);
+    const { b } = backend(t, (op) => (op === "local.status" ? STATUS : answer), opened);
     for (const [objects, want] of [
       [[{ ...LOCAL, attach: null }], "no_attach"],
       [[{ ...LOCAL, attach: { argv: [], env: {} } }], "no_attach"],
       [[{ ...LOCAL, attach: { argv: ["a\u0000b"], env: {} } }], "no_attach"],
       [[{ ...LOCAL, attach: { argv: ["claude"], env: { "BAD NAME": "x" } } }], "no_attach"],
+      // Only the host's declared account variables: never one that changes what runs.
+      [[{ ...LOCAL, attach: { argv: ["claude"], env: { LD_PRELOAD: "/tmp/x.so" } } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["claude"], env: { PATH: "/tmp" } } }], "no_attach"],
+      [[{ ...LOCAL, host: "other", attach: LOCAL.attach }], "no_attach"],
+      // A first word that is an option or an assignment, not a program.
+      [[{ ...LOCAL, attach: { argv: ["-S", "/bin/echo injected"], env: {} } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["A=B", "claude"], env: {} } }], "no_attach"],
       [[{ seat: "dev", line: "team", state: "idle" }], "not_found"],
       [[], "not_found"],
     ] as const) {
@@ -220,10 +235,13 @@ describe("the terminal seat.enter opens (4.13, 进入)", () => {
     assert.deepEqual([cmd, a, terminal], ["/usr/bin/open", "-a", "Terminal"]);
     assert.ok(script?.startsWith(join(sb.home, "ui", "enter-")));
     assert.equal(statSync(script as string).mode & 0o777, 0o700);
+    // Each variable exported on its own line, the command run itself (never through env, which
+    // would read a first word starting with - as its own option).
     assert.equal(
       readFileSync(script as string, "utf8"),
-      `#!/bin/sh\nrm -f -- ${quoteWord(script as string)}\nexec env ${quoteWord("CLAUDE_CONFIG_DIR=/a b")} ${argv.map(quoteWord).join(" ")}\n`,
+      `#!/bin/sh\nrm -f -- ${quoteWord(script as string)}\nexport CLAUDE_CONFIG_DIR='/a b'\nexec ${argv.map(quoteWord).join(" ")}\n`,
     );
+    await assert.rejects(term.open(["-S", "/bin/echo injected"], {}), /must be a program/);
     term.removeAll();
     assert.equal(existsSync(script as string), false);
   });
@@ -284,6 +302,59 @@ it("Terminals: a ui/ that is a link or open to others is refused", async (t) => 
   );
   assert.match(refused ?? "", /is not a directory/);
   assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+// Fails if the script is written through a link left at its name (it would land wherever the link
+// points), or over a file already there, rather than refused.
+it("Terminals: a link or a file at the script's name: refused, nothing written there", async (t) => {
+  const sb = new Sandbox(t);
+  const start = async () => true;
+  const ui = join(sb.home, "ui");
+  mkdirSync(ui, { mode: 0o700 });
+  const target = join(sb.home, "target");
+  writeFileSync(target, "kept\n", { mode: 0o600 });
+  symlinkSync(target, join(ui, "enter-fixed.sh"));
+  const term = new Terminals({ home: sb.home, platform: "darwin", start, random: () => "fixed" });
+  await assert.rejects(term.open(["claude"], {}));
+  assert.equal(readFileSync(target, "utf8"), "kept\n", "the link's target not written");
+  writeFileSync(join(ui, "enter-file.sh"), "theirs\n", { mode: 0o700 });
+  const other = new Terminals({ home: sb.home, platform: "darwin", start, random: () => "file" });
+  await assert.rejects(other.open(["claude"], {}));
+  assert.equal(readFileSync(join(ui, "enter-file.sh"), "utf8"), "theirs\n", "not overwritten");
+});
+
+// Fails if, on Linux, a script path a terminal could split (here a data directory with a space)
+// is handed over instead of no terminal opened (the page then shows the command to copy).
+it("Terminals: Linux, a path that is not plain: no terminal", async (t) => {
+  const sb = new Sandbox(t);
+  const home = join(sb.home, "with space");
+  mkdirSync(home, { mode: 0o700 });
+  const bin = join(sb.home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "x-terminal-emulator"), "#!/bin/sh\n", { mode: 0o700 });
+  const started: string[][] = [];
+  const term = new Terminals({
+    home,
+    platform: "linux",
+    path: bin,
+    start: async (cmd, args) => {
+      started.push([cmd, ...args]);
+      return true;
+    },
+  });
+  assert.equal(await term.open(["claude"], {}), false);
+  assert.deepEqual(started, []);
+  assert.equal(existsSync(join(home, "ui")), false, "no script written");
+});
+
+// Fails if a host id starting with - (read as an option where it lands first), with a space or a
+// quote, or past 64 characters may go into an attach command.
+it("hostIdWord: one word, never an option", () => {
+  for (const ok of ["abc", "ab12-cd_34", "_x", "a".repeat(64)])
+    assert.equal(hostIdWord(ok), true, ok);
+  for (const no of ["-S", "--help", "a b", "a'b", "", "a".repeat(65)]) {
+    assert.equal(hostIdWord(no), false, no);
+  }
 });
 
 describe("local.follow for the page (4.13)", () => {
