@@ -849,7 +849,7 @@ flowchart LR
         - `{"type": "gone", "line", "seat", "reason"}`：一个名字不在了（4.14）；
         - `{"type": "synced", "line"}`：这条 line 的当前值都给过了，页面据此一次画出首屏；
         - `{"type": "lost", "line"}`：这条 line 丢了事件，随后补发它全部名字的当前值和 `synced`；
-        - `{"type": "lines", "lines"}`：正在跟的 line 变了（`"all"` 时 line 有增减，界面进程按本机进程的 line 列表自己加上或停掉；一条 line 的跟随断了，界面进程自己重开）；
+        - `{"type": "lines", "lines"}`：正在跟的 line 变了（`"all"` 时 line 有增减，界面进程按本机进程的 line 列表自己加上或停掉：它在自己的一条连接上跟 `log.follow`，靠运行记录里 `line` 类型的事件（`appeared`、`removed`，4.14「运行记录」；操作者按任何一条 line 跟时都收得到）得知，收到再取一次 `line.list`；本机进程还不发这种事件时（例如版本较旧），退回每 5 秒（初值，最多这么频繁）取一次 `line.list` 比较；一条 line 的跟随断了，界面进程自己重开）；
         - `{"type": "inbox", "rev", "proposals", "joins"}`：决策收件箱里不在状态对象里的那部分变了，推一次完整的（形状同下面的 `proposals.list`、`joins.list`，不连着局域网中枢时都是空数组），页面不用轮询。界面进程由本机进程的 `local.follow`（4.14）得知 `cloud.inbox_rev` 变了，再取一次；`inbox_rev` 在本机进程收到中枢的 `proposals.changed` 或 `joins.changed`（5.11）时加一，所以条数不变的替换、只能撤回（`may_confirm` 为 `false`）的提案变化也看得到，都不靠轮询。
 
         改选 line 不用重开流：页面发 `{"update": <id>, "params": {"lines": …}}`，界面进程做差，加上的开、去掉的停，随后推 `lines`。整个界面进程最多同时跟 64 条 line（初值，护栏）：几个会话、几个标签页跟同一条 line 时共用一条本机连接；超了开流或 `update` 时回 `limit_reached`，`message` 写明上限。别的设备上的席位，本机进程本来就按 line 一条云端的流跟（5.10），不受影响。
