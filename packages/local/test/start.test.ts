@@ -695,5 +695,17 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       [kept?.["selected"], kept?.["scan"], kept?.["hook"]],
       [true, "unchanged", "unchanged"],
     );
+    // An older version's plugin (as after an upgrade): start --yes updates it (#297).
+    const older = readFileSync(plugin(s.home), "utf8").replace(
+      `(batolin ${VERSION} `,
+      "(batolin 0.0.1 ",
+    );
+    writeFileSync(plugin(s.home), older);
+    const upgraded = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(antigravityOf(JSON.parse(upgraded.stdout))?.["hook"], "updated", upgraded.stderr);
+    assert.match(
+      readFileSync(plugin(s.home), "utf8"),
+      new RegExp(`\\(batolin ${VERSION.replaceAll(".", "\\.")} `),
+    );
   });
 });
