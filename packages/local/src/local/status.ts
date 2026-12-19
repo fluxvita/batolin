@@ -28,8 +28,16 @@ import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
 
-/** A host id that can go into a command line as one word (4.14 `attach`). */
-const HOST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * A host id that can go into a command line as one word (4.14 `attach`): never read as an option
+ * (no - first).
+ */
+const HOST_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
+
+/** Whether a host id may be put into an attach command (exported for tests). */
+export function hostIdWord(id: string): boolean {
+  return HOST_ID.test(id);
+}
 
 /** seat.wait's history: at most this many state changes per seat (4.14, initial value). */
 export const STATUS_HISTORY_MAX = 64;
@@ -628,7 +636,7 @@ export class Status {
    */
   private attachOf(instance: InstanceRecord): NonNullable<SeatStatus["attach"]> | null {
     const { host, hostId } = instance;
-    if (host === null || hostId === null || !HOST_ID.test(hostId)) return null;
+    if (host === null || hostId === null || !hostIdWord(hostId)) return null;
     const template = this.o.attachCommand?.(host) ?? null;
     if (template === null) return null;
     return {

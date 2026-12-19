@@ -47,6 +47,8 @@ export interface TerminalOptions {
   /** PATH, to find x-terminal-emulator on Linux. */
   path?: string;
   start?: Starter;
+  /** The script's name's random part (tests). */
+  random?: () => string;
 }
 
 /** The scripts written and not yet seen gone: removed when batolin ui ends. */
@@ -65,6 +67,9 @@ export class Terminals {
   async open(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<boolean> {
     const program = this.program();
     if (program === null) return false;
+    // Some terminals split what follows -e as a shell would: on Linux only a path of plain
+    // characters is handed over; otherwise the page shows the command to copy.
+    if (program.splits && !/^[A-Za-z0-9_./-]+$/.test(join(this.o.home, "ui"))) return false;
     const script = this.write(argv, env);
     const ok = await (this.o.start ?? startDetached)(program.cmd, [...program.args, script]);
     if (!ok) this.remove(script);
@@ -76,12 +81,14 @@ export class Terminals {
     for (const s of [...this.scripts]) this.remove(s);
   }
 
-  private program(): { cmd: string; args: string[] } | null {
+  private program(): { cmd: string; args: string[]; splits: boolean } | null {
     const platform = this.o.platform ?? process.platform;
-    if (platform === "darwin") return { cmd: "/usr/bin/open", args: ["-a", "Terminal"] };
+    if (platform === "darwin") {
+      return { cmd: "/usr/bin/open", args: ["-a", "Terminal"], splits: false };
+    }
     if (platform === "linux") {
       const found = onPath("x-terminal-emulator", this.o.path ?? process.env["PATH"] ?? "");
-      return found === null ? null : { cmd: found, args: ["-e"] };
+      return found === null ? null : { cmd: found, args: ["-e"], splits: true };
     }
     return null;
   }
@@ -89,14 +96,22 @@ export class Terminals {
   private write(argv: readonly string[], env: Readonly<Record<string, string>>): string {
     // Checked as the launcher's (open.ts): this user's own directory, not a link.
     const dir = uiDir(this.o.home);
-    const path = join(dir, `enter-${randomBytes(9).toString("base64url")}.sh`);
-    const assignments = Object.entries(env).map(([k, v]) => {
+    const path = join(dir, `enter-${this.o.random?.() ?? randomBytes(9).toString("hex")}.sh`);
+    // Each variable exported on a line of its own, then the command run itself: through env, a
+    // first word starting with - would be env's option and one holding = an assignment.
+    const exports = Object.entries(env).map(([k, v]) => {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`not a variable name: ${k}`);
-      return quoteWord(`${k}=${v}`);
+      return `export ${k}=${quoteWord(v)}\n`;
     });
-    const words = [...assignments, ...argv.map(quoteWord)];
+    if (
+      argv.length === 0 ||
+      (argv[0] as string).startsWith("-") ||
+      (argv[0] as string).includes("=")
+    ) {
+      throw new Error("the command's first word must be a program");
+    }
     // The script removes itself first: nothing of the command stays on disk once it runs.
-    const text = `#!/bin/sh\nrm -f -- ${quoteWord(path)}\nexec env ${words.join(" ")}\n`;
+    const text = `#!/bin/sh\nrm -f -- ${quoteWord(path)}\n${exports.join("")}exec ${argv.map(quoteWord).join(" ")}\n`;
     if (text.includes("\0")) throw new Error("the command holds a NUL");
     const fd = openSync(
       path,
