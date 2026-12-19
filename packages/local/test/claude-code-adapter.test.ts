@@ -1981,3 +1981,28 @@ test("a record followed for a connection stops when the connection goes", async 
     await r.done();
   }
 });
+
+test("a record found in two projects ends the stream unreadable", async () => {
+  const { AmbiguousRecord } = await import("../src/adapters/transcript.ts");
+  const r = await rig({
+    findTranscript: async () => {
+      throw new AmbiguousRecord("two projects");
+    },
+  });
+  try {
+    await r.link.emit({ event: "instances", instances: [DEV], scan: [{}] });
+    await r.link.emit({
+      event: "transcript.open",
+      tid: "a",
+      instance: "1.1",
+      session_id: S1,
+      tail: 5,
+    });
+    assert.deepEqual(
+      r.link.ops("adapter.transcript").map((x) => x.params),
+      [{ tid: "a", entries: [], end: { reason: "unreadable" } }],
+    );
+  } finally {
+    await r.done();
+  }
+});
