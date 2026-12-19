@@ -497,10 +497,11 @@ export class DshAdapter {
     if (i === undefined || this.link === null) return;
     const busy = this.batches.has(id) || force;
     const waiting = busy ? this.approvals.get(id) : undefined;
-    // An approval that waits: blocked on it (4.7), until it is answered or rejected.
+    // An approval that waits: blocked on it (4.7), until it is answered or rejected. host_state
+    // takes only working and idle (4.14): the waiting is host_status's to say.
     const observed =
       waiting !== undefined
-        ? { host_status: "waiting" as const, host_state: "blocked" as const }
+        ? { host_status: "waiting" as const }
         : busy
           ? { host_status: "busy" as const, host_state: "working" as const }
           : { host_status: "idle" as const, host_state: "idle" as const };

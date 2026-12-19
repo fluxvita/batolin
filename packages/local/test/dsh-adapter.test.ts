@@ -318,7 +318,7 @@ test("an approval that waits makes the seat waiting, with what it waits for", as
   }
   await new Promise((x) => setTimeout(x, 10));
   const waiting = r.ops("seat.report").find((s) => s.params["waiting_for"] !== undefined);
-  assert.deepEqual(waiting?.params["observed"], { host_status: "waiting", host_state: "blocked" });
+  assert.deepEqual(waiting?.params["observed"], { host_status: "waiting" });
   assert.equal(waiting?.params["waiting_for"], "approval of write");
   answer();
   await new Promise((x) => setTimeout(x, 10));
