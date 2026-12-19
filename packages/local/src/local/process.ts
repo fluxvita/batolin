@@ -772,6 +772,8 @@ export class LocalProcess {
           ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
         ],
         resident_processes: resident ? await this.residentProcesses() : [],
+        // The accounts paused (4.16): none until pausing is built (the field is there, empty).
+        paused_accounts: [],
         cloud: {
           ...(this.cloud?.status() ?? {
             state: "none",

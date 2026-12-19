@@ -75,6 +75,8 @@ export interface LocalStatus {
   resident_processes: ResidentProcess[];
   /** The adapters that come with batolin, one per host (4.13, 4.14). */
   builtin_adapters: BuiltinState[];
+  /** The accounts paused (4.16): `[{kind, host_env, reason, since, until, seat}]`; none yet. */
+  paused_accounts: Record<string, unknown>[];
   /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
   adapters: OnlineAdapterStatus[];
   /**
