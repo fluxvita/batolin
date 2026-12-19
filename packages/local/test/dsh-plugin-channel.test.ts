@@ -251,19 +251,21 @@ test("a session two processes report is held by the first; messages go to it alo
   assert.equal((await ch.deliver("/h", S1, "turn", "x")).error, "second");
 });
 
-test("limits: at most 16 connections, 256 sessions in one message", async (t) => {
+test("limits: 16 plugins past hello, 256 sessions in one message", async (t) => {
   const { ch, path } = await channel(t);
   const ps = [];
-  for (let i = 0; i < CONNECTIONS_MAX; i++) ps.push(await plugin(t, path));
+  for (let i = 0; i < CONNECTIONS_MAX; i++) {
+    const p = await plugin(t, path);
+    p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: `p${i}`, pid: i });
+    await until(() => p.got.length > 0);
+    ps.push(p);
+  }
   const extra = await plugin(t, path);
-  await new Promise<void>((r) => {
-    if (extra.socket.destroyed) r();
-    else extra.socket.once("close", () => r());
-  });
-  assert.equal(extra.socket.destroyed, true, "one more is closed");
+  extra.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "x", pid: 99 });
+  await until(() => extra.got.length > 0);
+  assert.equal(extra.got[0]?.["ok"], false, "the 17th plugin is refused at its hello");
   const p = ps[0];
   assert.ok(p);
-  p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
   const many = Array.from({ length: SESSIONS_MAX + 10 }, (_, i) => ({
     session_id: `session-0f8e2c1a-5b7d-4e3f-9a6c-${String(i).padStart(12, "0")}`,
     title: null,
@@ -273,6 +275,21 @@ test("limits: at most 16 connections, 256 sessions in one message", async (t) =>
   await until(() => ch.sessions().size > 0);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(ch.sessions().size, SESSIONS_MAX);
+});
+
+// Fails if connections that never say hello can keep a plugin out: past WAITING_MAX of them,
+// the oldest is closed and the new one kept, so a plugin can always come in and say hello.
+test("silent connections: the oldest closed, a plugin still comes in", async (t) => {
+  const { ch, path } = await channel(t);
+  const silent = [];
+  for (let i = 0; i < CONNECTIONS_MAX; i++) silent.push(await plugin(t, path));
+  const real = await plugin(t, path);
+  real.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  await until(() => real.got.length > 0);
+  assert.equal(real.got[0]?.["ok"], true);
+  real.send({ type: "sessions", sessions: [{ session_id: S1, title: "a", status: "idle" }] });
+  await until(() => ch.sessions().size === 1);
+  assert.ok(silent[0]?.socket.destroyed || silent[0]?.socket.readableEnded, "the oldest closed");
 });
 
 test("a path too long is not listened on; something else in its place is left alone", async (t) => {
