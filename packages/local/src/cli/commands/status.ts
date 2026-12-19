@@ -3,13 +3,14 @@
 // status.follow, seat.wait, the state object). A source's state object has only line, seat,
 // state, since and usage, and is shown so.
 
-import type { Client } from "../../client.ts";
+import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
+import { visible } from "../picker.ts";
 import { duration, onLine, str } from "../text.ts";
 import { shown } from "./doctor.ts";
 
@@ -350,10 +351,33 @@ function quote(word: string): string {
 export const seatShow: Command = {
   name: "seat show",
   summary: "show one seat's (or source's) state in full, and how to open it",
-  usage: "batolin seat show <seat> [--line <line>]",
-  async run(ctx, { positionals }) {
+  usage:
+    "batolin seat show <seat> [--line <line>] [--follow [--transcript [--tail <n>]]]   (--follow keeps following its state; --transcript also its session's own conversation, read-only, operators only)",
+  options: {
+    follow: { type: "boolean" },
+    transcript: { type: "boolean" },
+    tail: { type: "string" },
+  },
+  async run(ctx, { values, positionals }) {
     if (positionals.length !== 1) throw new UsageError("give one seat");
+    const transcript = values["transcript"] === true;
+    const tailGiven = str(values["tail"]);
+    if (transcript && values["follow"] !== true) {
+      throw new UsageError("--transcript goes with --follow");
+    }
+    if (tailGiven !== undefined && !transcript)
+      throw new UsageError("--tail goes with --transcript");
+    let tail = TRANSCRIPT_TAIL;
+    if (tailGiven !== undefined) {
+      tail = Number(tailGiven);
+      if (!/^[0-9]+$/.test(tailGiven) || tail < 1 || tail > TRANSCRIPT_TAIL_MAX) {
+        throw new UsageError(`--tail takes a number from 1 to ${TRANSCRIPT_TAIL_MAX}`);
+      }
+    }
     const client = await ctx.connect();
+    if (values["follow"] === true) {
+      return followSeat(ctx, client, positionals[0] as string, transcript ? tail : null);
+    }
     const objects = (await client.request(
       "status.get",
       { seat: positionals[0] },
@@ -365,6 +389,112 @@ export const seatShow: Command = {
     return EXIT.ok;
   },
 };
+
+/** `--tail`'s default and bound (4.14 seat.transcript.follow's `tail`). */
+const TRANSCRIPT_TAIL = 50;
+const TRANSCRIPT_TAIL_MAX = 200;
+
+/**
+ * `seat show --follow [--transcript]`: the seat's state object printed again each time it
+ * changes (status.follow for this one seat); with `tail`, its session's own conversation too
+ * (seat.transcript.follow), opened again when the seat's instance changes. Text: the state in
+ * full, then each entry on a line; --json: each event as it comes, a JSON document per line.
+ */
+async function followSeat(
+  ctx: CommandContext,
+  client: Client,
+  seat: string,
+  tail: number | null,
+): Promise<number> {
+  const say = (text: string) => ctx.stdout.write(`${text}\n`);
+  let record: OpenStream | null = null;
+  let opening = false;
+  /** The instance the record was opened for; another one opens it again. */
+  let recordFor: string | null = null;
+  /** The last refusal said, so a state change does not repeat it. */
+  let refused: string | null = null;
+  const openRecord = async (instance: string) => {
+    if (tail === null || opening || (record !== null && recordFor === instance)) return;
+    opening = true;
+    try {
+      await record?.close().catch(() => {});
+      record = null;
+      recordFor = instance;
+      const opened = await client.stream(
+        "seat.transcript.follow",
+        { seat, tail },
+        (event) => {
+          if (ctx.json) return ctx.emit(event, () => "");
+          if (event["event"] === "entry") say(entryLine(event["entry"] as TranscriptEntry));
+          else if (event["event"] === "synced") say("-- now following its conversation --");
+          else if (event["event"] === "lost") ctx.stderr.write("batolin: some entries were lost\n");
+        },
+        { signal: ctx.signal },
+      );
+      record = opened;
+      refused = null;
+      void opened.ended.then(({ reason }) => {
+        if (record !== opened) return;
+        record = null;
+        // A new instance opens it again (its state comes first); anything else is said.
+        if (reason !== "instance_changed") {
+          ctx.stderr.write(`batolin: its conversation is no longer followed: ${reason}\n`);
+        }
+        recordFor = reason === "instance_changed" ? null : recordFor;
+      });
+    } catch (err) {
+      if (!(err instanceof RequestError)) throw err;
+      const why = `${err.code}: ${err.message}`;
+      if (why !== refused)
+        ctx.stderr.write(`batolin: its conversation cannot be followed: ${why}\n`);
+      refused = why;
+    } finally {
+      opening = false;
+    }
+  };
+  const state = await client.stream(
+    "status.follow",
+    { seats: [seat] },
+    (event) => {
+      if (ctx.json) ctx.emit(event, () => "");
+      if (event["event"] !== "state") return;
+      const o = event["status"] as StateObject;
+      if (!ctx.json) say(`${onLine(client, showSeat(o))}\n`);
+      const instance = o["instance"];
+      if (typeof instance === "string") void openRecord(instance);
+    },
+    { signal: ctx.signal },
+  );
+  const interrupted = new Promise<null>((resolve) => {
+    if (ctx.signal.aborted) resolve(null);
+    ctx.signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const ended = await Promise.race([state.ended, interrupted]);
+  await (record as OpenStream | null)?.close().catch(() => {});
+  if (ended === null) {
+    await state.close().catch(() => {});
+    throw new AbortedError("seat show --follow", ctx.signal.reason);
+  }
+  ctx.stderr.write(`batolin: the status stream ended: ${ended.reason}\n`);
+  return EXIT.unreachable;
+}
+
+/** One entry of a session's conversation (4.14), as seat show --transcript prints it. */
+interface TranscriptEntry {
+  at: string | null;
+  kind: string;
+  text: string;
+  tool?: string;
+  truncated?: boolean;
+}
+
+/** An entry on one line: its time (HH:MM:SS), kind and tool, text; cut said. */
+export function entryLine(e: TranscriptEntry): string {
+  const at = typeof e.at === "string" && e.at.length >= 19 ? e.at.slice(11, 19) : "--:--:--";
+  const tool = typeof e.tool === "string" ? ` ${shown(e.tool)}` : "";
+  // The text whole (at most 2 KiB, 4.14), its unseen characters made visible.
+  return `${at} ${shown(e.kind)}${tool}: ${visible(e.text)}${e.truncated === true ? " [cut]" : ""}`;
+}
 
 export const wait: Command = {
   name: "wait",
