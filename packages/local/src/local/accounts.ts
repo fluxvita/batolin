@@ -354,29 +354,30 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   ];
 
   function addAccount(ctx: RequestContext, host: string, env: Env) {
-    // dsh: its adapter starts only once config.json has adapters.dsh (4.11 "dsh"), so even its
-    // default account (~/.dsh) is written in: as adapters.dsh itself, the others into scan.
+    // dsh (4.11 "dsh"): its adapter starts only once config.json has adapters.dsh, and its default
+    // ~/.dsh is an account only when taken in itself. The first account taken in is the default
+    // one: ~/.dsh as adapters.dsh itself, another as adapters.dsh.env; later ones go into scan.
     if (host === "dsh") {
       checkSessionDir(ctx.caller, env);
       const want = key(host, env);
-      const isDefault = (e: Env) => key(host, e) === want;
+      const isIt = (e: Env) => key(host, e) === want;
+      const first = () => (isIt({}) ? {} : { env });
       return edit(
         host,
         (settings) => {
           if (settings === undefined) {
-            return isDefault({})
-              ? () => {}
-              : (mine) => {
-                  mine["scan"] = [env];
-                };
+            const entry = first();
+            return (mine) => {
+              Object.assign(mine, entry);
+            };
           }
           const scan = settings.scan ?? [];
-          if (isDefault(settings.env ?? {}) || scan.some(isDefault)) return null;
+          if (isIt(settings.env ?? {}) || scan.some(isIt)) return null;
           return (mine) => {
             mine["scan"] = [...scan, env];
           };
         },
-        () => (isDefault({}) ? {} : { scan: [env] }),
+        first,
       );
     }
     // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
@@ -420,7 +421,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       );
     }
     const want = key(host, env);
-    // dsh: its default account out is adapters.dsh out, once no other account is left in it.
+    // dsh: the default account out, the first of scan becomes the default (adapters.dsh.env);
+    // with none left, adapters.dsh goes, and so does its adapter (4.11 "dsh").
     if (host === "dsh") {
       return edit(
         host,
@@ -428,10 +430,14 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
           if (settings === undefined) return null;
           const scan = settings.scan ?? [];
           if (key(host, settings.env ?? {}) === want) {
-            if (scan.length > 0) {
-              throw bad("that is the default dsh account: take the other dsh accounts out first");
-            }
-            return () => DROP;
+            const [next, ...rest] = scan;
+            if (next === undefined) return () => DROP;
+            return (mine) => {
+              if (key(host, next) === key(host, {})) delete mine["env"];
+              else mine["env"] = next;
+              if (rest.length > 0) mine["scan"] = rest;
+              else delete mine["scan"];
+            };
           }
           const kept = scan.filter((e) => key(host, e) !== want);
           if (kept.length === scan.length) return null;

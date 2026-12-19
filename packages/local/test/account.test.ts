@@ -313,7 +313,7 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
       s.e,
     );
     assert.equal(added.code, EXIT.ok, added.stderr);
-    assert.deepEqual(fileOf(s.sb.home).adapters.dsh.scan, [{ DSH_HOME: s.dshHome }]);
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, { env: { DSH_HOME: s.dshHome } });
     const pluginDir = join(s.sb.home, "dsh-plugin");
     assert.ok(readFileSync(join(pluginDir, "index.js"), "utf8").includes("plugin:batolin"));
     assert.deepEqual(s.dsh.calls(), [
@@ -332,7 +332,7 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
       args: ["plugin", "--profile", "web", "remove", "batolin-dsh-plugin"],
       home: s.dshHome,
     });
-    assert.equal(fileOf(s.sb.home).adapters.dsh?.scan, undefined);
+    assert.equal(fileOf(s.sb.home).adapters.dsh, undefined, "the last dsh account out");
   });
 
   // Fails if a dsh other than 0.3 is used (a 0.2 first on PATH, say), a missing profile or no
@@ -366,7 +366,7 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
     );
     assert.equal(added.code, EXIT.error);
     assert.match(added.stderr, /the plugin is not in web/);
-    assert.deepEqual(fileOf(s.sb.home).adapters.dsh.scan, [{ DSH_HOME: s.dshHome }]);
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, { env: { DSH_HOME: s.dshHome } });
     const stored = JSON.parse(readFileSync(join(s.sb.home, "accounts.json"), "utf8")) as {
       accounts: { host: string; config_dir: string; profiles?: string[] }[];
     };
@@ -429,22 +429,31 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
   // Fails if a dsh account is not taken in under DSH_HOME, its profiles are not recorded (each
   // once), account.remove does not give them back before they go, or a profile is taken for
   // another host or under a name that is not a profile's.
-  // Fails if taking in dsh's default account (~/.dsh) writes nothing (its adapter starts only
-  // once config.json has adapters.dsh), taking it out leaves adapters.dsh, or it can be taken out
-  // while another dsh account is still in.
-  it("the default account: adapters.dsh written, and dropped", async (t) => {
+  // Fails if dsh's default ~/.dsh becomes an account without being taken in itself (another
+  // DSH_HOME taken in first is the default instead), taking ~/.dsh in writes nothing (its adapter
+  // starts only once config.json has adapters.dsh), or taking the default out does not make the
+  // next one the default, and the last one out does not drop adapters.dsh.
+  it("the first account is the default; ~/.dsh only when taken in; out: the next one", async (t) => {
     const s = await serve(t, { version: 1 });
     const home = join(homedir(), ".dsh");
-    const added = result(await s.op.request("account.add", dsh(home)));
-    assert.equal(added["changed"], true);
-    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, {});
-    assert.equal(result(await s.op.request("account.add", dsh(home)))["changed"], false);
     result(await s.op.request("account.add", dsh(s.accounts)));
-    assert.equal(code(await s.op.request("account.remove", dsh(home))), "bad_request");
+    assert.deepEqual(
+      fileOf(s.sb.home).adapters.dsh,
+      { env: { DSH_HOME: s.accounts } },
+      "not ~/.dsh",
+    );
+    result(await s.op.request("account.add", dsh(home)));
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh.scan, [{ DSH_HOME: home }]);
+    assert.equal(result(await s.op.request("account.add", dsh(home)))["changed"], false);
+    // The default out: ~/.dsh, next in line, is the default now (written as no env).
     result(await s.op.request("account.remove", dsh(s.accounts)));
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, {});
     const removed = result(await s.op.request("account.remove", dsh(home)));
     assert.equal(removed["changed"], true);
     assert.equal(fileOf(s.sb.home).adapters.dsh, undefined, "adapters.dsh taken out");
+    // ~/.dsh first: adapters.dsh itself.
+    result(await s.op.request("account.add", dsh(home)));
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, {});
   });
 
   it("account.add records profiles; account.remove gives them back", async (t) => {
@@ -452,7 +461,7 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
     result(await s.op.request("account.add", dsh(s.accounts, { profile: "web" })));
     result(await s.op.request("account.add", dsh(s.accounts, { profile: "tui" })));
     result(await s.op.request("account.add", dsh(s.accounts, { profile: "web" })));
-    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, { scan: [{ DSH_HOME: s.accounts }] });
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, { env: { DSH_HOME: s.accounts } });
     const stored = JSON.parse(readFileSync(join(s.sb.home, "accounts.json"), "utf8")) as {
       accounts: { host: string; config_dir: string; profiles?: string[] }[];
     };
@@ -461,7 +470,7 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
     assert.deepEqual(entry?.profiles, ["web", "tui"]);
     const removed = result(await s.op.request("account.remove", dsh(s.accounts)));
     assert.deepEqual(removed["profiles"], ["web", "tui"]);
-    assert.equal(fileOf(s.sb.home).adapters?.dsh?.scan, undefined);
+    assert.equal(fileOf(s.sb.home).adapters?.dsh, undefined);
     for (const bad of ["", "../x", "a b", "x".repeat(65), 7]) {
       assert.equal(
         code(await s.op.request("account.add", dsh(s.accounts, { profile: bad }))),
