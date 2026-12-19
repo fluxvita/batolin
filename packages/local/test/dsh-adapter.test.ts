@@ -1,0 +1,327 @@
+// The dsh adapter's loop (adapters/dsh/adapter.ts) against an in-memory link and an injected batch
+// runner: what it declares, how a launch and a turn batch run, and what it reports. dsh is never
+// run, and nothing under ~/.dsh is read (DSH_HOME points at a temporary directory).
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { AdapterEvent, AdapterLink } from "../src/adapters/claude-code/link.ts";
+import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
+import { DshAdapter, type DshOptions, runInfo } from "../src/adapters/dsh/adapter.ts";
+import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
+import { declaration } from "../src/adapters/dsh/declaration.ts";
+
+const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
+
+const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
+  read: true,
+  failure: null,
+  turnEnd: "completed",
+  timedOut: false,
+  exit: 0,
+  signal: null,
+  error: null,
+  ...o,
+});
+
+function home(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshhome-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function rig(
+  t: TestContext,
+  answer: (op: string, params: Record<string, unknown>) => unknown,
+  over: Partial<DshOptions> = {},
+) {
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  let closed: () => void = () => {};
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      sent.push({ op, params });
+      return answer(op, params);
+    },
+    attach: async (onEvent) => {
+      await onEvent({ event: "instances", instances: [], scan: [{}] });
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  const dshHome = home(t);
+  const batches: BatchOptions[] = [];
+  const adapter = new DshAdapter({
+    connect: async () => link,
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: dshHome, HOME: "/nonexistent" },
+    scanIntervalMs: 3_600_000,
+    newSessionId: () => S1,
+    runBatch: async (o) => {
+      batches.push(o);
+      o.onRead?.();
+      return ok();
+    },
+    ...over,
+  });
+  const running = adapter.run();
+  for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  sent.length = 0;
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  return { adapter, sent, batches, dshHome, ops: (op: string) => sent.filter((s) => s.op === op) };
+}
+
+const launch = (over: Partial<LaunchEvent> = {}): LaunchEvent => ({
+  launch: "L1",
+  line: "default",
+  seat: "review",
+  resume: null,
+  first_launch: "L1",
+  ...over,
+  start: {
+    argv: ["dsh", "--profile", "batolin"],
+    cwd: "/work",
+    permission_mode: "workspace-write",
+    prompt: "begin",
+    env: { PATH: "/usr/bin", BATOLIN_SEAT: "review" },
+    options: { provider: "opencode-go", model: "deepseek-v4.1-flash" },
+    ...over.start,
+  },
+});
+
+test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no open command", () => {
+  const d = declaration();
+  assert.equal(d.instances, "per_batch");
+  assert.deepEqual(d.account_env, ["DSH_HOME"]);
+  assert.deepEqual(d.start_options, ["provider", "model", "approvals", "approval_timeout_seconds"]);
+  assert.deepEqual(d.host_process.include_args, ["@deepseek-ai/dsh/lib/bin.js"]);
+  assert.deepEqual(d.host_process.exe, ["dsh", "node"]);
+  assert.equal(d.open_command, null);
+  assert.equal("attach_command" in d, false);
+  assert.deepEqual(d.session_env, []);
+  assert.deepEqual(d.skip_permission_modes, ["danger-full-access"]);
+  assert.deepEqual(d.default_capabilities.push, ["turn"]);
+});
+
+test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const b = r.batches[0];
+  assert.equal(b?.sessionId, S1);
+  assert.equal(b?.first, true);
+  assert.equal(b?.prompt, "begin");
+  assert.equal(b?.permissionMode, "workspace-write");
+  assert.deepEqual([b?.exe, b?.extraArgs], ["dsh", ["--profile", "batolin"]]);
+  assert.deepEqual([b?.provider, b?.model], ["opencode-go", "deepseek-v4.1-flash"]);
+  assert.equal(b?.env["BATOLIN_SEAT"], "review", "the seat's variables reach the process");
+  assert.deepEqual(r.ops("adapter.started")[0]?.params, {
+    launch: "L1",
+    session_id: S1,
+    pid: null,
+    capabilities: { push: ["turn"], confirms: false },
+  });
+  assert.deepEqual(r.adapter.instances(), [
+    { line: "default", seat: "review", instance: "1.1", session_id: S1 },
+  ]);
+});
+
+test("a launch without provider and model, or with an unknown preset, fails bad_start", async (t) => {
+  const r = await rig(t, () => ({}));
+  const missing = launch();
+  missing.start.options = { provider: "opencode-go" };
+  await r.adapter.onEvent({ event: "launch", ...missing });
+  const odd = launch({ launch: "L2" });
+  odd.start.permission_mode = "yolo";
+  await r.adapter.onEvent({ event: "launch", ...odd });
+  assert.deepEqual(
+    r.ops("adapter.failed").map((s) => [s.params["launch"], s.params["code"]]),
+    [
+      ["L1", "bad_start"],
+      ["L2", "bad_start"],
+    ],
+  );
+  assert.equal(r.batches.length, 0);
+});
+
+test("a launch dsh did not take fails with the batch's class; a resume goes on", async (t) => {
+  const r = await rig(t, () => ({}), {
+    runBatch: async () => ok({ read: false, failure: "still_running", error: "already owned" }),
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch({ resume: S2 }) });
+  assert.deepEqual(r.ops("adapter.failed")[0]?.params, {
+    launch: "L1",
+    reason: "already owned",
+    code: "still_running",
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch({ launch: "L3", resume: "../x" }) });
+  assert.equal(r.ops("adapter.failed")[1]?.params["code"], "bad_resume");
+});
+
+test("a turn batch resumes the session with the batch's text; other modes are refused", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "batch 1" });
+  for (let i = 0; i < 100 && r.batches.length < 2; i++) await new Promise((x) => setTimeout(x, 2));
+  const b = r.batches[1];
+  assert.deepEqual(
+    [b?.sessionId, b?.first, b?.prompt, b?.permissionMode],
+    [S1, false, "batch 1", null],
+  );
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "now", ids: ["m2"], text: "x" });
+  assert.deepEqual(r.ops("inbox.ack").at(-1)?.params, {
+    line: "default",
+    seat: "review",
+    instance: "1.1",
+    ids: ["m2"],
+    stage: "failed",
+    reason: "mode_not_supported",
+  });
+});
+
+test("a session someone has open waits and is tried again; a batch at a time per session", async (t) => {
+  let release: () => void = () => {};
+  let calls = 0;
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: async (o) => {
+      calls += 1;
+      if (calls === 1) {
+        o.onRead?.();
+        return ok();
+      }
+      if (calls === 2) return ok({ read: false, failure: "still_running" });
+      await new Promise<void>((res) => {
+        release = res;
+      });
+      o.onRead?.();
+      return ok();
+    },
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
+  for (let i = 0; i < 100 && calls < 2; i++) await new Promise((x) => setTimeout(x, 2));
+  await new Promise((x) => setTimeout(x, 10));
+  assert.equal(r.ops("inbox.ack").length, 0, "not acked failed: kept for later");
+  await r.adapter.scanOnce();
+  for (let i = 0; i < 100 && calls < 3; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.equal(calls, 3, "tried again at the scan");
+  await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m2"], text: "b" });
+  await new Promise((x) => setTimeout(x, 20));
+  assert.equal(calls, 3, "the second waits for the running batch");
+  release();
+  for (let i = 0; i < 100 && calls < 4; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.equal(calls, 4);
+});
+
+test("the scan lists sessions still on disk, and a working then idle state", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  const listed = r.ops("adapter.sessions").at(-1)?.params;
+  assert.deepEqual(listed, { sessions: [], listed: [{}] }, "not on disk: not listed");
+  mkdirSync(join(r.dshHome, "sessions", "-work-", S1), { recursive: true });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} }],
+    listed: [{}],
+  });
+  const states = r
+    .ops("seat.report")
+    .map((s) => (s.params["observed"] as { host_state: string }).host_state);
+  assert.equal(states.at(-1), "idle");
+});
+
+test("stop ends the running batch and reports the instance exited", async (t) => {
+  let aborted = false;
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.();
+        o.signal?.addEventListener("abort", () => {
+          aborted = true;
+          res(ok({ signal: "SIGTERM" }));
+        });
+      }),
+  });
+  void r.adapter.onEvent({ event: "launch", ...launch() });
+  for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await r.adapter.onEvent({
+    event: "stop",
+    line: "default",
+    seat: "review",
+    instance: "1.1",
+    session_id: S1,
+    pid: 0,
+  } as AdapterEvent);
+  assert.equal(aborted, true);
+  assert.equal(r.ops("adapter.exited").length, 1);
+});
+
+test("runInfo needs the model route; the preset is one of dsh's", () => {
+  const base = launch().start;
+  assert.equal(typeof runInfo(base), "object");
+  assert.equal(runInfo({ ...base, argv: [] }), "start.argv is empty");
+  assert.match(String(runInfo({ ...base, options: {} })), /provider and model/);
+  assert.equal(typeof runInfo({ ...base, permission_mode: null }), "object");
+});
+
+test("runInfo: approvals is ask or absent; its timeout a whole number of seconds", () => {
+  const base = launch().start;
+  const with_ = (options: Record<string, string>) =>
+    runInfo({ ...base, options: { provider: "p", model: "m", ...options } });
+  const off = with_({});
+  assert.equal(typeof off === "object" && off.approvalTimeoutMs, null);
+  const ask = with_({ approvals: "ask" });
+  assert.equal(typeof ask === "object" && ask.approvalTimeoutMs, 600_000);
+  const short = with_({ approvals: "ask", approval_timeout_seconds: "30" });
+  assert.equal(typeof short === "object" && short.approvalTimeoutMs, 30_000);
+  assert.match(String(with_({ approvals: "yes" })), /approvals is ask or absent/);
+  assert.match(String(with_({ approvals: "ask", approval_timeout_seconds: "0" })), /whole number/);
+  assert.match(
+    String(with_({ approvals: "ask", approval_timeout_seconds: "1e3" })),
+    /whole number/,
+  );
+});
+
+test("an approval that waits makes the seat waiting, with what it waits for", async (t) => {
+  let answer: () => void = () => {};
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: (o) =>
+      new Promise((res) => {
+        o.onRead?.();
+        o.onApproval?.({ tool: "write", toolUseId: "c1" });
+        answer = () => {
+          o.onApproval?.(null);
+          res(ok());
+        };
+      }),
+  });
+  const l = launch();
+  l.start.options = { provider: "p", model: "m", approvals: "ask" };
+  void r.adapter.onEvent({ event: "launch", ...l });
+  for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await new Promise((x) => setTimeout(x, 10));
+  const waiting = r.ops("seat.report").find((s) => s.params["waiting_for"] !== undefined);
+  assert.deepEqual(waiting?.params["observed"], { host_status: "waiting" });
+  assert.equal(waiting?.params["waiting_for"], "approval of write");
+  answer();
+  await new Promise((x) => setTimeout(x, 10));
+  const last = r.ops("seat.report").at(-1)?.params;
+  assert.equal(last?.["waiting_for"], undefined);
+});

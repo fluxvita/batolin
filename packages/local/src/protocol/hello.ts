@@ -41,7 +41,17 @@ export interface AdapterDeclaration {
    * `resident_args`: what marks, among the processes `exclude_args` leaves out, the host's
    * resident process that serves sessions and passes them its environment (4.11, decision 0008).
    */
-  host_process: { exe: string[]; exclude_args: string[]; resident_args: string[] };
+  host_process: {
+    exe: string[];
+    exclude_args: string[];
+    resident_args: string[];
+    /**
+     * 4.14 `include_args`, optional: when non-empty, a process of `exe` counts as this host's only
+     * if its arguments hold one of these (a host run by a general interpreter, dsh under `node`).
+     * Kept absent when the declaration leaves it out.
+     */
+    include_args?: string[];
+  };
   session_env: string[];
   session_only_env: string[];
   default_capabilities: Capabilities;
@@ -85,6 +95,11 @@ export interface AdapterDeclaration {
    * decision 0036). Absent means false; kept absent when the declaration leaves it out.
    */
   transcript?: boolean;
+  /**
+   * 4.14 `start_options`: the keys this host takes in a seat's `start.options` (4.15). Absent
+   * means none; kept absent when the declaration leaves it out.
+   */
+  start_options?: string[];
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -112,6 +127,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value !== "";
+}
+
+/** An optional list of non-empty, distinct strings: undefined when the key is absent. */
+function optionalStrings(
+  object: Record<string, unknown>,
+  key: string,
+  field: string,
+): string[] | undefined {
+  if (!Object.hasOwn(object, key)) return undefined;
+  const list = stringArray(object[key], field);
+  if (new Set(list).size !== list.length) throw bad(`${field} lists a value twice`);
+  return list;
 }
 
 function stringArray(value: unknown, field: string): string[] {
@@ -268,6 +295,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     exclude_args: stringArray(hp["exclude_args"], "adapter.host_process.exclude_args"),
     resident_args: stringArray(hp["resident_args"], "adapter.host_process.resident_args"),
   };
+  const includeArgs = optionalStrings(hp, "include_args", "adapter.host_process.include_args");
   const excluded = new Set(hostProcess.exclude_args);
   const notExcluded = hostProcess.resident_args.find((a) => !excluded.has(a));
   if (notExcluded !== undefined) {
@@ -306,6 +334,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (hint !== undefined && typeof hint !== "boolean") {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
   }
+  const startOptions = optionalStrings(value, "start_options", "adapter.start_options");
   const transcript = value["transcript"];
   if (transcript !== undefined && typeof transcript !== "boolean") {
     throw bad(`adapter.transcript must be true or false, not ${echo(transcript)}`);
@@ -316,7 +345,8 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   return {
     host,
-    host_process: hostProcess,
+    host_process:
+      includeArgs === undefined ? hostProcess : { ...hostProcess, include_args: includeArgs },
     default_capabilities: parseCapabilities(
       value["default_capabilities"],
       "adapter.default_capabilities",
@@ -328,6 +358,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(instances === undefined ? {} : { instances }),
     ...(hint === undefined ? {} : { session_start_hint: hint }),
     ...(transcript === undefined ? {} : { transcript }),
+    ...(startOptions === undefined ? {} : { start_options: startOptions }),
   };
 }
 
