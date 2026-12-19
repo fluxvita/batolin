@@ -133,6 +133,10 @@
   - 跑的时候和跑完以后，两个窗口都没有变化：交互窗口只显示上一轮，Agent View 里这个对话的时间还停在上一轮；
   - 重新进入这个对话（重开交互窗口，或在 Agent View 里点进去）后，后台那一轮就显示出来了；
   - 两个窗口启动时起了共享的 CLI 服务器（`agy server status` 为 `running`），它的日志里一次也没出现这个对话的 ID：`--print=` 的批次没经过这个服务器，自己单独跑完。所以开着的窗口收不到后台那一轮的消息，没有刷新的办法，只能重新进入。
+- **批次走共享服务器（2026-12-19，`agy` 1.6.1）：不行。**
+  - `agy` 自带的更新日志说，共享的本地 CLI 服务器（`agy server`、`--server`、`--no-server`、`/detach`、`/config` 里的 `Shared Server`：`off`、`attach`、`auto-start`）让交互会话可以脱离终端，轮次照样在后台跑，多个终端共用一个服务器；不带参数的 `agy` 默认各自独立（`Shared Server` 默认 `off`）。Agent View 是一个对话列表加旁边一个实时对话窗格；无头会话不进 Remote Control 的列表，但留在 Agent View 里。官方文档没有写共享服务器和 Agent View。
+  - 照适配器的方式跑一批、加上 `--server`，`agy` 立即退出：`Error: --server is only supported for interactive local sessions`。没有起轮次，没耗额度。
+  - 所以 batolin 的批次（`--print=`）进不了共享服务器，人在 Antigravity 自己的窗口里实时看后台那一批，这条路没有。要看，用 batolin 的会话记录（`seat.transcript.follow`，决定记录 0036）；跑完以后重新进入对话也能看到。
 - **副作用**：在新的临时目录里跑 `--print=` 没有往 `settings.json` 的 `trustedWorkspaces` 里加条目（前后对比过）。测试对话留在用户的 Antigravity 里，交给用户删。
 - **对 `batolin seat watch` 的判断**：
   - 可行：本机、同一用户、只读地跟着 `transcript.jsonl`（路径取 hook 给的 `transcriptPath`，或按对话 ID 拼），逐步显示做完的每一步：用户输入、调用了什么工具、结果、模型的回复和 token 数。batolin 自己起的批次，另可用 `step_update` 显示正在进行的那一步。
@@ -141,7 +145,6 @@
 
 ## 11. 没有测的
 
-- 批次加 `--server`（连上已在跑的共享服务器）时，开着的交互窗口和 Agent View 能不能实时跟上后台那一轮（§10）。
 - 命令行里的 `PreToolUse`、`PostToolUse`；hook 的改写（PreInvocation 的注入见 §8）。
 - `agentapi send-message` 唤醒一个空闲的对话；从对话外部用 `agentapi`（要读中枢的令牌，没做）。
 - 交互界面开着时，界面里那一轮的模型上下文里有没有另一边写进去的那一轮（记录是一条，界面没有显示）。
