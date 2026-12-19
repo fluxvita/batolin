@@ -1,11 +1,11 @@
-// The Zstandard frame splitter (adapters/dsh/zstd-frames.ts) against frames Node's own zlib makes:
+// The Zstandard frame splitter (adapters/zstd-frames.ts) against frames Node's own zlib makes:
 // cut at every byte, it gives exactly the complete frames before the cut.
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { completeFramesLength, NotZstd } from "../src/adapters/dsh/zstd-frames.ts";
+import { completeFramesLength, NotZstd } from "../src/adapters/zstd-frames.ts";
 
 const frame = (data: Buffer, checksum = false) =>
   zstdCompressSync(data, {

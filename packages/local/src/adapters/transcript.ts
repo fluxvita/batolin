@@ -5,8 +5,10 @@
 // the file as it grows, and the entry's limits.
 
 import { constants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
+import { completeFramesLength } from "./zstd-frames.ts";
 
 // The record is opened only as the file itself: a symbolic link in its place is refused, so a
 // link cannot point the follower at another file of the user's (8.2; a guardrail, not a
@@ -91,8 +93,14 @@ export interface FollowOptions {
   /** Hands entries on; `synced` once the last `tail` are given, `end` when following stops. */
   send: (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => Promise<void>;
   pollMs?: number;
-  /** How far back from the end to look for the last `tail` entries. */
+  /** How far back from the end to look for the last `tail` entries (lines only). */
   maxBackBytes?: number;
+  /**
+   * How the file is written: `lines` (the default), or `zstd`, Zstandard frames each holding
+   * whole or partial lines (dsh). A zstd record is read from its start for its last entries, a
+   * chunk at a time, only its last `tail` entries kept.
+   */
+  framing?: "lines" | "zstd";
   timers?: {
     setTimeout: (fn: () => void, ms: number) => unknown;
     clearTimeout: (handle: unknown) => void;
@@ -100,6 +108,8 @@ export interface FollowOptions {
 }
 
 const CHUNK = 256 * 1024;
+/** The most of a zstd record read at a poll: frames past it are read at the next one. */
+const MAX_ZSTD_READ = 16 * 1024 * 1024;
 
 /** The most entries one `adapter.transcript` carries; the local process refuses more (4.14). */
 export const MAX_ENTRIES_PER_SEND = 500;
@@ -250,6 +260,7 @@ export class TranscriptFollower {
       const info = await file.stat();
       if (!info.isFile()) throw new Replaced("not a regular file");
       this.identity = { dev: info.dev, ino: info.ino };
+      if (this.o.framing === "zstd") return await this.readTailZstd(file, info.size);
       const { size } = info;
       const maxBack = this.o.maxBackBytes ?? 8 * 1024 * 1024;
       let start = size;
@@ -288,6 +299,64 @@ export class TranscriptFollower {
   }
 
   private parse: LineParser | null = null;
+  /** zstd: the text after the last newline of what was decoded, ended by a later frame. */
+  private rest = "";
+
+  /** Entries of the complete lines in `text` after `rest`; what follows the last newline kept. */
+  private linesOf(text: string): TranscriptEntry[] {
+    const all = this.rest + text;
+    const lastNewline = all.lastIndexOf("\n");
+    this.rest = lastNewline < 0 ? all : all.slice(lastNewline + 1);
+    if (lastNewline < 0) return [];
+    if (this.parse === null) this.parse = this.o.parser();
+    const parse = this.parse;
+    return all
+      .slice(0, lastNewline)
+      .split("\n")
+      .flatMap((line) => safeParse(parse, line))
+      .map(finish);
+  }
+
+  /** zstd: the whole record read once, a chunk at a time; only the last `tail` entries kept. */
+  private async readTailZstd(file: FileHandle, size: number): Promise<TranscriptEntry[]> {
+    this.parse = this.o.parser();
+    this.rest = "";
+    let kept: TranscriptEntry[] = [];
+    let pending = Buffer.alloc(0);
+    let at = 0;
+    while (at < size) {
+      const chunk = Buffer.alloc(Math.min(CHUNK, size - at));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, at);
+      if (bytesRead === 0) break;
+      at += bytesRead;
+      pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
+      const n = completeFramesLength(pending);
+      if (n === 0) continue;
+      kept = [
+        ...kept,
+        ...this.linesOf(zstdDecompressSync(pending.subarray(0, n)).toString("utf8")),
+      ];
+      if (kept.length > this.o.tail) kept = kept.slice(-this.o.tail);
+      pending = pending.subarray(n);
+    }
+    // A frame still being written is read again once it is complete.
+    this.offset = at - pending.length;
+    return kept;
+  }
+
+  /** zstd: the entries of the frames completed since the offset. */
+  private async readFromZstd(file: FileHandle, size: number): Promise<TranscriptEntry[]> {
+    const length = Math.min(size - this.offset, MAX_ZSTD_READ);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await file.read(buffer, 0, length, this.offset);
+    const data = buffer.subarray(0, bytesRead);
+    const n = completeFramesLength(data);
+    // One frame larger than a read: not followed (no partial frame is ever decoded).
+    if (n === 0 && bytesRead === MAX_ZSTD_READ) throw new Replaced("a frame larger than a read");
+    if (n === 0) return [];
+    this.offset += n;
+    return this.linesOf(zstdDecompressSync(data.subarray(0, n)).toString("utf8"));
+  }
 
   private same(info: { dev: number; ino: number; isFile(): boolean }): boolean {
     const id = this.identity;
@@ -303,6 +372,7 @@ export class TranscriptFollower {
       if (!this.same(info)) throw new Replaced("the record was replaced");
       if (info.size < this.offset) throw Object.assign(new Error("shrank"), { code: "SHRANK" });
       if (info.size === this.offset) return [];
+      if (this.o.framing === "zstd") return await this.readFromZstd(file, info.size);
       const length = Math.min(info.size - this.offset, 4 * 1024 * 1024);
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await file.read(buffer, 0, length, this.offset);
@@ -363,7 +433,13 @@ export class TranscriptStreams {
    * Starts following `path` for `tid`: the last `tail` entries (1 to 200, else 50), then each
    * new one. A null path (no instance held, no record) ends at once as `gone`.
    */
-  async start(tid: string, tail: unknown, path: string | null, parser: () => LineParser) {
+  async start(
+    tid: string,
+    tail: unknown,
+    path: string | null,
+    parser: () => LineParser,
+    framing: "lines" | "zstd" = "lines",
+  ) {
     const send = async (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => {
       if (end !== null) this.open.delete(tid);
       await this.o.request("adapter.transcript", {
@@ -384,6 +460,7 @@ export class TranscriptStreams {
       tail: n,
       parser,
       send,
+      framing,
       ...(this.o.pollMs === undefined ? {} : { pollMs: this.o.pollMs }),
     });
     this.open.get(tid)?.close();
