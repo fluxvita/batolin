@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
 import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { createServer, isIP } from "node:net";
+import { isIP } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -35,6 +35,7 @@ import {
   TYPE,
 } from "../../src/hub/lan/mdns/wire.ts";
 import { openLanStores, startLanHub } from "../../src/hub/lan/start.ts";
+import { freePort } from "./ports.ts";
 
 const NET = "KioqKioqKioqKioqKioqKg";
 const FP = "BpHXP1pf7mO7KLVEw7aApGNHpxgVjve4W7vwIotBvQk";
@@ -336,10 +337,8 @@ describe("a hub's advertisement and discovery (5.11 发现)", () => {
   // Fails if the real sockets (dgram, IPv4) do not carry a question and its unicast answer:
   // on 127.0.0.1, a port of the test's own, no group (a test never sends to the LAN).
   it("real UDP on 127.0.0.1: found", async () => {
-    const probe = createServer();
-    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
-    const port = (probe.address() as { port: number }).port;
-    await new Promise((r) => probe.close(r));
+    // Off the ephemeral range (ports.ts): no other socket is given it meanwhile.
+    const port = await freePort("127.0.0.1");
     const transport = udpTransportWith({
       port,
       v4: "127.0.0.1",
@@ -610,10 +609,8 @@ describe("a goodbye on real sockets (5.11)", () => {
     await new Promise<void>((r) => listener.bind(0, "127.0.0.1", () => r()));
     t.after(() => listener.close());
     const sendPort = (listener.address() as { port: number }).port;
-    const probe = createServer();
-    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
-    const port = (probe.address() as { port: number }).port;
-    await new Promise((r) => probe.close(r));
+    // Off the ephemeral range (ports.ts): no other socket is given it meanwhile.
+    const port = await freePort("127.0.0.1");
     const transport = udpTransportWith({
       port,
       v4: "127.0.0.1",
