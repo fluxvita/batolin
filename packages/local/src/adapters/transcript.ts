@@ -8,7 +8,7 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, open, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { completeFramesLength } from "./zstd-frames.ts";
+import { completeFrameEnds } from "./zstd-frames.ts";
 
 // The record is opened only as the file itself: a symbolic link in its place is refused, so a
 // link cannot point the follower at another file of the user's (8.2; a guardrail, not a
@@ -101,6 +101,12 @@ export interface FollowOptions {
    * chunk at a time, only its last `tail` entries kept.
    */
   framing?: "lines" | "zstd";
+  /** zstd: the most bytes read at a poll; a frame larger than this is not followed. */
+  maxZstdRead?: number;
+  /** zstd: the most bytes one frame may decode to; a larger frame is skipped. */
+  maxFrameOutput?: number;
+  /** zstd: the most bytes of a line split across frames; a longer one is dropped. */
+  maxLine?: number;
   timers?: {
     setTimeout: (fn: () => void, ms: number) => unknown;
     clearTimeout: (handle: unknown) => void;
@@ -110,6 +116,10 @@ export interface FollowOptions {
 const CHUNK = 256 * 1024;
 /** The most of a zstd record read at a poll: frames past it are read at the next one. */
 const MAX_ZSTD_READ = 16 * 1024 * 1024;
+/** What one zstd frame may decode to: a frame decoding to more is skipped, never held whole. */
+const MAX_FRAME_OUTPUT = 16 * 1024 * 1024;
+/** The longest line kept across frames; past it, the line is dropped up to its newline. */
+const MAX_LINE = 4 * 1024 * 1024;
 
 /** The most entries one `adapter.transcript` carries; the local process refuses more (4.14). */
 export const MAX_ENTRIES_PER_SEND = 500;
@@ -301,12 +311,30 @@ export class TranscriptFollower {
   private parse: LineParser | null = null;
   /** zstd: the text after the last newline of what was decoded, ended by a later frame. */
   private rest = "";
+  /** zstd: a line past maxLine is being dropped, up to its newline. */
+  private dropping = false;
 
-  /** Entries of the complete lines in `text` after `rest`; what follows the last newline kept. */
+  /**
+   * Entries of the complete lines in `text` after `rest`; what follows the last newline kept,
+   * up to maxLine: a longer line is dropped (never held whole), up to its newline.
+   */
   private linesOf(text: string): TranscriptEntry[] {
-    const all = this.rest + text;
+    let all = this.rest + text;
+    if (this.dropping) {
+      const nl = all.indexOf("\n");
+      if (nl < 0) {
+        this.rest = "";
+        return [];
+      }
+      this.dropping = false;
+      all = all.slice(nl + 1);
+    }
     const lastNewline = all.lastIndexOf("\n");
     this.rest = lastNewline < 0 ? all : all.slice(lastNewline + 1);
+    if (this.rest.length > (this.o.maxLine ?? MAX_LINE)) {
+      this.rest = "";
+      this.dropping = true;
+    }
     if (lastNewline < 0) return [];
     if (this.parse === null) this.parse = this.o.parser();
     const parse = this.parse;
@@ -330,14 +358,17 @@ export class TranscriptFollower {
       if (bytesRead === 0) break;
       at += bytesRead;
       pending = Buffer.concat([pending, chunk.subarray(0, bytesRead)]);
-      const n = completeFramesLength(pending);
-      if (n === 0) continue;
-      kept = [
-        ...kept,
-        ...this.linesOf(zstdDecompressSync(pending.subarray(0, n)).toString("utf8")),
-      ];
-      if (kept.length > this.o.tail) kept = kept.slice(-this.o.tail);
-      pending = pending.subarray(n);
+      const ends = completeFrameEnds(pending);
+      if (ends.length > 0) {
+        kept = [...kept, ...this.decodeFrames(pending, ends)];
+        if (kept.length > this.o.tail) kept = kept.slice(-this.o.tail);
+        pending = pending.subarray(ends.at(-1) as number);
+      }
+      // What waits for its frame to end is bounded: a frame larger than a read is not followed,
+      // as at a poll.
+      if (pending.length >= (this.o.maxZstdRead ?? MAX_ZSTD_READ)) {
+        throw new Replaced("a frame larger than a read");
+      }
     }
     // A frame still being written is read again once it is complete.
     this.offset = at - pending.length;
@@ -346,16 +377,43 @@ export class TranscriptFollower {
 
   /** zstd: the entries of the frames completed since the offset. */
   private async readFromZstd(file: FileHandle, size: number): Promise<TranscriptEntry[]> {
-    const length = Math.min(size - this.offset, MAX_ZSTD_READ);
+    const max = this.o.maxZstdRead ?? MAX_ZSTD_READ;
+    const length = Math.min(size - this.offset, max);
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await file.read(buffer, 0, length, this.offset);
     const data = buffer.subarray(0, bytesRead);
-    const n = completeFramesLength(data);
+    const ends = completeFrameEnds(data);
     // One frame larger than a read: not followed (no partial frame is ever decoded).
-    if (n === 0 && bytesRead === MAX_ZSTD_READ) throw new Replaced("a frame larger than a read");
-    if (n === 0) return [];
-    this.offset += n;
-    return this.linesOf(zstdDecompressSync(data.subarray(0, n)).toString("utf8"));
+    if (ends.length === 0 && bytesRead === max) throw new Replaced("a frame larger than a read");
+    if (ends.length === 0) return [];
+    this.offset += ends.at(-1) as number;
+    return this.decodeFrames(data, ends);
+  }
+
+  /**
+   * The entries of complete frames, each decoded on its own to at most maxFrameOutput bytes: a
+   * frame that decodes to more is skipped (what it holds is not shown).
+   */
+  private decodeFrames(data: Buffer, ends: number[]): TranscriptEntry[] {
+    const out: TranscriptEntry[] = [];
+    let start = 0;
+    for (const end of ends) {
+      let text: string;
+      try {
+        text = zstdDecompressSync(data.subarray(start, end), {
+          maxOutputLength: this.o.maxFrameOutput ?? MAX_FRAME_OUTPUT,
+        }).toString("utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ERR_BUFFER_TOO_LARGE") throw error;
+        // The line it may have split is not JSON without it, and is skipped when parsed.
+        this.rest = "";
+        start = end;
+        continue;
+      }
+      out.push(...this.linesOf(text));
+      start = end;
+    }
+    return out;
   }
 
   private same(info: { dev: number; ino: number; isFile(): boolean }): boolean {
