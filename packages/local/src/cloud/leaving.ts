@@ -48,20 +48,34 @@ export class LeavingLines {
   }
 
   /**
-   * Why leaving.json cannot be read, or null. While it cannot, no line is newly taken part in
-   * (sync.ts) and no leave is recorded: a leave not told yet is never dropped silently.
+   * Why the leaves cannot be known now, a sentence, or null: leaving.json cannot be read, or it
+   * holds leaves while this device's id cannot be read from cloud.json (they wait until it can).
+   * Meanwhile no line is newly taken part in (sync.ts) and no leave is recorded: a leave not told
+   * yet is never dropped silently. local.status gives it (cloud.leaving_problem), doctor too.
    */
   problem(): string | null {
     const r = this.state();
-    return r.kind === "unreadable" ? r.problem : null;
+    if (r.kind === "unreadable") return `${LEAVING_FILE} cannot be read: ${r.problem}`;
+    if (r.deviceId !== null && r.lines.length > 0 && this.device() === null) {
+      return (
+        `the leaves in ${LEAVING_FILE} (${r.lines.join(", ")}) wait: this device's id cannot ` +
+        "be read from cloud.json now"
+      );
+    }
+    return null;
   }
 
   /** Records that `line` is being left (before anything else is done of it). */
   add(line: string): void {
     const problem = this.problem();
-    if (problem !== null) throw new Error(`${LEAVING_FILE} cannot be read: ${problem}`);
+    if (problem !== null) throw new Error(problem);
     const device = this.device();
-    if (device === null) throw new Error("this device has not joined a hub");
+    if (device === null) {
+      throw new Error(
+        "this device's id cannot be read from cloud.json now (it has not joined a hub, or " +
+          "cloud.json cannot be used): the leave is not recorded",
+      );
+    }
     const lines = this.lines();
     if (lines.includes(line)) return;
     this.write(device, [...lines, line].sort());

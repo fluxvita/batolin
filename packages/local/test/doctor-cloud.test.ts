@@ -38,7 +38,9 @@ describe("cloudChecks", () => {
   // an error naming the file and why, or one is given when it is readable.
   it("leaving.json unreadable: an error", () => {
     const found = cloudChecks(
-      status("connected", { leaving_problem: "not read: EACCES" }) as never,
+      status("connected", {
+        leaving_problem: "leaving.json cannot be read: not read: EACCES",
+      }) as never,
     ).map((c) => [c.level, c.code, c.message]);
     assert.equal(found.length, 1);
     assert.deepEqual(found[0]?.slice(0, 2), ["error", "cloud_leaving_unreadable"]);

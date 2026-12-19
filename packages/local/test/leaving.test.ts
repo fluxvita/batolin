@@ -155,6 +155,69 @@ describe("leaving.json (0035)", () => {
   });
 });
 
+describe("leaving.json with this device's id not known now", () => {
+  // Fails if, cloud.json's id not readable now, the leaves recorded seem gone without a word
+  // (lines() empty, problem() null), a leave is recorded without an id, the refusal does not say
+  // why, or the leaves do not come back once the id can be read again.
+  it("said, nothing recorded, the leaves back once it is known", (t) => {
+    const dir = home(t);
+    let id: string | null = "dev-a";
+    const l = new LeavingLines(
+      dir,
+      () => {},
+      () => id,
+    );
+    l.add("team");
+    id = null;
+    assert.deepEqual(l.lines(), []);
+    assert.match(
+      l.problem() ?? "",
+      /leaves in leaving\.json \(team\) wait: this device's id cannot be read from cloud\.json/,
+    );
+    assert.throws(() => l.add("ops"), /cannot be read from cloud\.json/);
+    id = "dev-a";
+    assert.equal(l.problem(), null);
+    assert.deepEqual(l.lines(), ["team"]);
+    // No leaves recorded and no id: nothing to say, but no leave can be recorded.
+    const empty = new LeavingLines(
+      home(t),
+      () => {},
+      () => null,
+    );
+    assert.equal(empty.problem(), null);
+    assert.throws(() => empty.add("team"), /id cannot be read from cloud\.json now .*not recorded/);
+  });
+
+  // Fails if cloud.leave, the leave not recordable, answers anything but internal with the reason
+  // (it used to say only that this device had not joined a hub).
+  it("cloud.leave: internal, with why", async (t) => {
+    const leaving = new LeavingLines(
+      home(t),
+      () => {},
+      () => null,
+    );
+    const [, handler] = cloudLeaveHandlers({
+      leaving,
+      isJoined: () => true,
+      leave: async () => false,
+    })[0] as [string, (ctx: RequestContext) => unknown];
+    const r = await Promise.resolve()
+      .then(() =>
+        handler({
+          conn: {} as Conn,
+          caller: { kind: "operator", line: "default" },
+          request: { id: "l", op: "cloud.leave", frame: { line: "team" } },
+        } as unknown as RequestContext),
+      )
+      .then(
+        () => null,
+        (e: { code?: string; message?: string }) => e,
+      );
+    assert.equal(r?.code, "internal");
+    assert.match(r?.message ?? "", /cannot be read from cloud\.json now.*batolin doctor/);
+  });
+});
+
 describe("CloudSync and a line being left (0035)", () => {
   function rig(t: TestContext) {
     const store = open(t);
