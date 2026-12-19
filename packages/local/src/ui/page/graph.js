@@ -643,13 +643,113 @@ export function seatLines(o) {
 }
 
 /**
- * How much of its context the seat has used (0..1), when the host reports it (#279).
+ * How much of its context the seat has used (0..1), supporting both legacy `signals.context.used`
+ * and 0.3.0 adapter `signals.context_window.used_percentage` (`#379`, `#389`, `#391`).
  * @param {StateObject} o
  */
 export function context(o) {
-  const signals = /** @type {{ context?: { used?: unknown } } | undefined} */ (o["signals"]);
-  const used = signals?.context?.used ?? o["context_used"];
-  return typeof used === "number" && used >= 0 ? Math.min(used, 1) : null;
+  const signals =
+    /** @type {{ context?: { used?: unknown, used_percentage?: unknown }, context_window?: { used_percentage?: unknown } } | undefined} */ (
+      o["signals"]
+    );
+  const direct = signals?.context?.used ?? o["context_used"];
+  if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) {
+    return Math.min(direct > 1 ? direct / 100 : direct, 1);
+  }
+  const pct = signals?.context_window?.used_percentage ?? signals?.context?.used_percentage;
+  if (typeof pct === "number" && Number.isFinite(pct) && pct >= 0) {
+    return Math.min(pct / 100, 1);
+  }
+  return null;
+}
+
+/**
+ * Host runtime capabilities derived from decision records 0036 & 0038.
+ * @param {StateObject | undefined} o
+ * @returns {{ host: string, canAttach: boolean, canSteerNow: boolean, supportsTranscript: boolean, defaultAccountExplicit: boolean }}
+ */
+export function hostCapabilities(o) {
+  const host = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "claude-code";
+  const isDsh = host === "dsh" || host.startsWith("dsh-");
+  const hasExplicitAttach =
+    typeof o?.["attach"] === "object" && o?.["attach"] !== null
+      ? true
+      : Array.isArray(o?.["attach_argv"]) && o["attach_argv"].length > 0;
+  return {
+    host,
+    canAttach: isDsh ? hasExplicitAttach : true,
+    canSteerNow: !isDsh,
+    supportsTranscript: host === "claude-code" || host === "antigravity" || isDsh,
+    defaultAccountExplicit: isDsh,
+  };
+}
+
+/**
+ * Extracts structured adapter question/approval signal (`#373`, `#389`, `#391`, `0034`) alongside
+ * legacy `attention` / `waiting_for` fields.
+ * @param {StateObject | undefined} o
+ * @returns {{ kind: "permission" | "question" | "other", tool: string | null, toolUseId: string | null, text: string | null, options: string[] } | null}
+ */
+export function seatQuestion(o) {
+  if (o === undefined) return null;
+  const signals =
+    /** @type {{ question?: { kind?: unknown, tool?: unknown, tool_use_id?: unknown, text?: unknown, options?: unknown } | null } | undefined} */ (
+      o["signals"]
+    );
+  const q = signals?.question;
+  if (q !== null && q !== undefined && typeof q === "object") {
+    const k = q.kind === "permission" ? "permission" : q.kind === "question" ? "question" : "other";
+    const tool = str(q.tool);
+    const toolUseId = str(q.tool_use_id);
+    const text = str(q.text) ?? str(o["waiting_for"]);
+    const options = Array.isArray(q.options)
+      ? q.options.filter((x) => typeof x === "string" && x !== "")
+      : [];
+    return { kind: k, tool, toolUseId, text, options };
+  }
+  if (o["state"] === "blocked") {
+    const att = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
+    const k = att?.kind === "question" ? "question" : "permission";
+    return {
+      kind: k,
+      tool: null,
+      toolUseId: null,
+      text: str(o["waiting_for"]),
+      options: [],
+    };
+  }
+  return null;
+}
+
+/**
+ * Normalizes read-only host session transcript entries (`0036-seeing-the-session`, `#388`).
+ * Entries are strictly plain text and capped at 2048 chars per entry.
+ * @param {unknown} raw
+ * @returns {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]}
+ */
+export function normalizeTranscript(raw) {
+  if (!Array.isArray(raw)) return [];
+  /** @type {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]} */
+  const out = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") continue;
+    const e = /** @type {Record<string, unknown>} */ (item);
+    const kRaw = e["kind"];
+    const kind =
+      kRaw === "batolin" ||
+      kRaw === "user" ||
+      kRaw === "assistant" ||
+      kRaw === "tool_call" ||
+      kRaw === "tool_result"
+        ? kRaw
+        : "unknown";
+    const at = typeof e["at"] === "string" ? e["at"] : "";
+    const tool = typeof e["tool"] === "string" && e["tool"] !== "" ? e["tool"] : null;
+    const rawText = typeof e["text"] === "string" ? e["text"] : "";
+    const text = rawText.length > 2048 ? `${rawText.slice(0, 2047)}…` : rawText;
+    out.push({ at, kind, tool, text });
+  }
+  return out;
 }
 
 /**

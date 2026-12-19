@@ -158,11 +158,111 @@ const fleet = line("my-fleet", { version: 2, star: { hub: "orch" } }, [
           { text: "验证登录页并截图归档", active: true },
         ],
       },
+      transcript: [
+        {
+          at: new Date(Date.now() - 4 * 60_000).toISOString(),
+          kind: "batolin",
+          text: "[batch 01JF · from orch] 修复登录页 Safari 17 白屏回归，并跑完冒烟截图。",
+        },
+        {
+          at: new Date(Date.now() - 3 * 60_000 - 40_000).toISOString(),
+          kind: "tool_call",
+          tool: "read_file",
+          text: "src/auth/session-clone.ts (L1-L48)",
+        },
+        {
+          at: new Date(Date.now() - 3 * 60_000 - 30_000).toISOString(),
+          kind: "tool_result",
+          tool: "read_file",
+          text: "Found structuredClone(payload, { transfer }) unsupported on Safari 17.0 WebKit.",
+        },
+        {
+          at: new Date(Date.now() - 2 * 60_000 - 15_000).toISOString(),
+          kind: "unknown",
+          text: "已跳过 1 条宿主内部系统帧（#388 unknown marker）",
+        },
+        {
+          at: new Date(Date.now() - 95_000).toISOString(),
+          kind: "tool_call",
+          tool: "edit_file",
+          text: "src/auth/session-clone.ts — 替换为安全深拷贝回退函数",
+        },
+        {
+          at: new Date(Date.now() - 42_000).toISOString(),
+          kind: "assistant",
+          text: "已替换 structuredClone transfer 选项并补齐 Safari 17 兼容单元测试，正在做登录页最终截图校验。",
+        },
+      ],
+    },
+  }),
+  seat("dsh-qa", {
+    host: "dsh",
+    account: "~/.dsh",
+    state: "working",
+    signals: {
+      context_window: { used_percentage: 47, context_window_size: 131072 },
+      quota: { level: "ok", used: 0.29 },
+      activity: { last_tool: "shell_exec", steps_this_turn: 3 },
+      steps: {
+        done: 2,
+        total: 3,
+        current: "核验 0036 zstd v4 会话帧流式解析",
+        items: [
+          { text: "载入 batolin-dsh 专用 profile", done: true },
+          { text: "校验 plugin:batolin 来源护栏", done: true },
+          { text: "核验 0036 zstd v4 会话帧流式解析", active: true },
+        ],
+      },
+      transcript: [
+        {
+          at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          kind: "batolin",
+          text: "[plugin:batolin · turn] 回归检查 dsh 适配器 zstd 逐帧读取与 question 信号上报。",
+        },
+        {
+          at: new Date(Date.now() - 3 * 60_000).toISOString(),
+          kind: "tool_call",
+          tool: "shell_exec",
+          text: "pnpm --filter @fluxvita/batolin test packages/local/test/dsh-transcript.test.ts",
+        },
+        {
+          at: new Date(Date.now() - 2 * 60_000).toISOString(),
+          kind: "tool_result",
+          tool: "shell_exec",
+          text: "pass 14 / fail 0 (duration 412ms) — zstd frame tail + unknown entry marker verified",
+        },
+        {
+          at: new Date(Date.now() - 45_000).toISOString(),
+          kind: "assistant",
+          text: "zstd v4 帧解析与 context_window 百分比计算全部通过，正在校验 approval_timeout_seconds 默认边界。",
+        },
+      ],
     },
   }),
   seat("copy", {
     account: "~/.claude",
-    signals: { context: { used: 0.28 }, quota: { level: "ok", used: 0.34 } },
+    signals: {
+      context: { used: 0.28 },
+      quota: { level: "ok", used: 0.34 },
+      question: {
+        kind: "question",
+        tool: null,
+        text: "初稿：「你的 Agent，不止在一台电脑上。」确认保留主标语还是换极简两行版？",
+        options: ["保留主标语", "换极简两行版"],
+      },
+      transcript: [
+        {
+          at: new Date(Date.now() - 6 * 60_000).toISOString(),
+          kind: "batolin",
+          text: "[batch 01JF · from zyr] 改落地页首屏文案，突出「多台设备上一起干活」。",
+        },
+        {
+          at: new Date(Date.now() - 2 * 60_000).toISOString(),
+          kind: "assistant",
+          text: "已产出两版首屏文案初稿，等待你拍板方向。",
+        },
+      ],
+    },
   }),
   seat("orch", {
     device_name: "mac-studio",
@@ -236,7 +336,17 @@ const scale = line(
       state: "blocked",
       attention: { kind: "permission", since: new Date(Date.now() - 8 * 60_000).toISOString() },
       waiting_for: "批准命令：kubectl rollout restart deploy/relay",
-      signals: { context: { used: 0.52 }, quota: { level: "ok", used: 0.42 } },
+      signals: {
+        context: { used: 0.52 },
+        quota: { level: "ok", used: 0.42 },
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          tool_use_id: "toolu_01ops_restart",
+          text: "批准命令：kubectl rollout restart deploy/relay",
+          options: null,
+        },
+      },
     }),
     seat("indexer", {
       device_name: "linux-box",
@@ -1199,7 +1309,54 @@ const backend: UiBackend = {
     const l = lineOf(lineName);
     switch (op) {
       case "local.status":
-        return { current_line: current, device_name: LOCAL, user: ME, version: "0.2.1-demo" };
+        return {
+          current_line: current,
+          device_name: LOCAL,
+          user: ME,
+          version: "0.2.1-demo",
+          cloud: {
+            status: "connected",
+            mode: "lan",
+            confirmable: 1,
+            joins_waiting: 1,
+            inbox_rev: 3,
+          },
+          inbox: {
+            rev: 3,
+            proposals: [
+              {
+                proposal_id: "prop_01JF9RUL3S2026",
+                kind: "line.rules",
+                created: new Date(Date.now() - 11 * 60_000).toISOString(),
+                expires_at: new Date(Date.now() + 19 * 60_000).toISOString(),
+                may_confirm: true,
+                content_sha256: "9b4f1c8e2a7d6033e9a54f7b12c08f41d2e3a5b6c7d8",
+                page: {
+                  title: "更新 team-line 跨人规则：允许 julian-* 升级为 turn 投递",
+                  widens: [
+                    "放宽 open 规则：from julian-* -> to pm 从 passive 提升为 turn",
+                    "允许通配席位声明：qa-*（限 mac-studio）",
+                  ],
+                  lines: [
+                    "line: team-line (rules version 3 -> 4)",
+                    "提交设备: mac-studio (zyr)",
+                    "未改变 deny 规则与跨用户默认黑盒隔离 (§6.2)",
+                  ],
+                },
+              },
+            ],
+            joins: [
+              {
+                index: 1,
+                device_name: "zyr-macbook-air",
+                address: "192.168.1.48",
+                created: new Date(Date.now() - 6 * 60_000).toISOString(),
+                rejoin: false,
+                verification_code: "A7F2-91C4",
+              },
+            ],
+          },
+        };
       case "line.list":
         return lines.map((x) => {
           const all = [...x.objects.values()];
@@ -1317,6 +1474,13 @@ const backend: UiBackend = {
             sessions: "2 open",
           },
           {
+            host: "dsh",
+            config_dir: "~/.dsh",
+            default: false,
+            hook: "plugin installed (explicit)",
+            sessions: "1 open",
+          },
+          {
             host: "codex",
             config_dir: "~/.codex",
             default: true,
@@ -1379,6 +1543,37 @@ const servers: UiServer[] = [];
 const assets = uiAssets();
 
 const launcher = createServer(async (req, res) => {
+  if (req.url === "/direct-url") {
+    const ui = new UiServer({
+      port: 0,
+      backend,
+      assets,
+      say: (s) => console.log(s),
+      limits: { tokenTtlMs: 10 * 60_000 },
+    });
+    await ui.listen();
+    servers.push(ui);
+    res
+      .writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
+      .end(ui.url);
+    return;
+  }
+  if (req.url === "/overlay") {
+    const ui = new UiServer({
+      port: 0,
+      backend,
+      assets,
+      say: (s) => console.log(s),
+      limits: { tokenTtlMs: 10 * 60_000 },
+    });
+    await ui.listen();
+    servers.push(ui);
+    const body = `<!doctype html><meta charset="utf-8"><script>window.name="batolin-overlay";location.replace(${JSON.stringify(ui.url)});</script>`;
+    res
+      .writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+      .end(body);
+    return;
+  }
   if (req.url !== "/" && req.url !== "") {
     res.writeHead(404).end("not found\n");
     return;

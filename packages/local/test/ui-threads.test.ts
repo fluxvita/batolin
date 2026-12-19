@@ -9,7 +9,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { keyedList } from "../src/ui/page/dom.js";
-import { constellationLayout, layout, territoryLayout, topology } from "../src/ui/page/graph.js";
+import {
+  constellationLayout,
+  context,
+  hostCapabilities,
+  layout,
+  normalizeTranscript,
+  seatQuestion,
+  territoryLayout,
+  topology,
+} from "../src/ui/page/graph.js";
+import { hostIconName } from "../src/ui/page/icons.js";
 import {
   accountQuotaPools,
   activeFlowEdges,
@@ -29,6 +39,7 @@ import {
   fleetTier,
   isStaleQuiet,
   isThreadRelevantToMe,
+  normalizeDecisionInbox,
   openGates,
   parseLinks,
   participantsExcludingHub,
@@ -1157,5 +1168,101 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     });
     assert.equal(cos.islands.length, 2);
     assert.ok(cos.tethers.length >= 4, "emits tethers linking islands to shared machines & quotas");
+  });
+});
+
+describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () => {
+  it("normalizes dsh capabilities, context_window percentage, and adapter question signals", () => {
+    const dshSeat = {
+      seat: "dsh-qa",
+      host: "dsh",
+      state: "working",
+      instance: { pid: 501 },
+      signals: {
+        context_window: { used_percentage: 47, context_window_size: 131072 },
+        question: {
+          kind: "permission",
+          tool: "Bash",
+          tool_use_id: "call_1",
+          text: "pnpm test",
+          options: ["allow", "deny"],
+        },
+      },
+    };
+    assert.equal(hostIconName("dsh"), "dsh");
+    assert.deepEqual(hostCapabilities(dshSeat), {
+      host: "dsh",
+      canAttach: false,
+      canSteerNow: false,
+      supportsTranscript: true,
+      defaultAccountExplicit: true,
+    });
+    assert.equal(context(dshSeat), 0.47);
+    assert.deepEqual(seatQuestion(dshSeat), {
+      kind: "permission",
+      tool: "Bash",
+      toolUseId: "call_1",
+      text: "pnpm test",
+      options: ["allow", "deny"],
+    });
+
+    const items = attentionItems(new Map([["dsh-qa", dshSeat]]), new Map(), "zyr-thinkpad");
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.badge, "需批准 · Bash");
+    assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
+  });
+
+  it("normalizes 0036 transcript entries including #388 unknown markers and 2048-char cap", () => {
+    const longText = "x".repeat(2500);
+    const entries = normalizeTranscript([
+      { at: "2026-12-19T10:00:00Z", kind: "batolin", text: "batch 1" },
+      { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longText },
+      { at: "2026-12-19T10:00:06Z", kind: "internal_noise", text: "skipped" },
+    ]);
+    assert.equal(entries.length, 3);
+    assert.equal(entries[0]?.kind, "batolin");
+    assert.equal(entries[1]?.tool, "shell_exec");
+    assert.equal(entries[1]?.text.length, 2048);
+    assert.ok(entries[1]?.text.endsWith("…"));
+    assert.equal(entries[2]?.kind, "unknown");
+  });
+
+  it("normalizes and prioritizes 0034 / #383 decision inbox proposals (widens + confirmable first) and joins", () => {
+    const inbox = normalizeDecisionInbox({
+      rev: 3,
+      proposals: [
+        {
+          proposal_id: "p_other",
+          kind: "line.rules",
+          created: "2026-12-19T10:01:00Z",
+          may_confirm: false,
+          content_sha256: "hash1",
+          page: { title: "non-confirmable", widens: [], lines: ["a"] },
+        },
+        {
+          proposal_id: "p_widen",
+          kind: "line.rules",
+          created: "2026-12-19T10:00:00Z",
+          may_confirm: true,
+          content_sha256: "hash2",
+          page: { title: "widening change", widens: ["passive -> turn"], lines: ["b"] },
+        },
+      ],
+      joins: [
+        {
+          index: 2,
+          device_name: "zyr-air",
+          address: "192.168.1.48",
+          created: "2026-12-19T10:02:00Z",
+          rejoin: false,
+          verification_code: "A7F2-91C4",
+        },
+      ],
+    });
+    assert.equal(inbox.rev, 3);
+    assert.equal(inbox.proposals[0]?.proposal_id, "p_widen");
+    assert.deepEqual(inbox.proposals[0]?.widens, ["passive -> turn"]);
+    assert.equal(inbox.joins.length, 1);
+    assert.equal(inbox.joins[0]?.verification_code, "A7F2-91C4");
   });
 });
