@@ -9,6 +9,7 @@ import {
   CONFIG_DEFAULTS,
   type Config,
   checkAgainstAdapter,
+  defaultConfig,
   hostEnvOf,
   hostsWithoutAdapter,
   instanceEnv,
@@ -665,4 +666,25 @@ test("adapters.<host>.claim: named or launched, absent unless written", () => {
     rejected({ version: 1, adapters: { antigravity: { claim: "all" } } }).map((p) => p.path),
     ["/adapters/antigravity/claim"],
   );
+});
+
+// Fails if ui.primary (4.15) is not read as <line>:<seat> pairs, or one not of that form (or with
+// a name that is not one) is taken instead of refused at its path.
+test("ui.primary: <line>:<seat> pairs", () => {
+  const v = validateConfig(
+    JSON.stringify({ version: 1, ui: { primary: ["team:orch", "default:lead"] } }),
+  );
+  assert.deepEqual(v.config?.ui.primary, [
+    { line: "team", seat: "orch" },
+    { line: "default", seat: "lead" },
+  ]);
+  assert.deepEqual(defaultConfig().ui.primary, []);
+  for (const bad of ["orch", "team:orch:x", "Team:orch", "team:", 7]) {
+    const errors = rejected({ version: 1, ui: { primary: [bad] } });
+    assert.ok(
+      errors.some((p) => p.path === "/ui/primary/0"),
+      `${JSON.stringify(bad)}: ${JSON.stringify(errors)}`,
+    );
+  }
+  assert.ok(rejected({ version: 1, ui: { other: 1 } }).some((p) => p.path === "/ui/other"));
 });

@@ -249,8 +249,8 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       code: "cloud_leaving_unreadable",
       host,
       message:
-        `leaving.json cannot be read: ${shown(c.leaving_problem)}; no line on ${at} is newly ` +
-        "taken part in until it is fixed or removed (removing it gives up the leaves not yet told)",
+        `${shown(c.leaving_problem)}; no line on ${at} is newly taken part in until that is ` +
+        "fixed (removing leaving.json gives up the leaves not yet told)",
     });
   }
   if (c.state === "revoked") {

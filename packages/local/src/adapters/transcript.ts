@@ -5,7 +5,8 @@
 // the file as it grows, and the entry's limits.
 
 import { constants } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
+import { join, relative } from "node:path";
 
 // The record is opened only as the file itself: a symbolic link in its place is refused, so a
 // link cannot point the follower at another file of the user's (8.2; a guardrail, not a
@@ -100,6 +101,55 @@ export interface FollowOptions {
 
 const CHUNK = 256 * 1024;
 
+/** The most entries one `adapter.transcript` carries; the local process refuses more (4.14). */
+export const MAX_ENTRIES_PER_SEND = 500;
+/** The most bytes of text one `adapter.transcript` carries, so one request stays bounded. */
+export const MAX_SEND_BYTES = 512 * 1024;
+
+/** Entries cut into sends of at most MAX_ENTRIES_PER_SEND entries and MAX_SEND_BYTES of text. */
+export function batches(entries: TranscriptEntry[]): TranscriptEntry[][] {
+  const out: TranscriptEntry[][] = [];
+  let current: TranscriptEntry[] = [];
+  let bytes = 0;
+  for (const e of entries) {
+    const size = Buffer.byteLength(e.text) + Buffer.byteLength(e.tool ?? "");
+    if (
+      current.length > 0 &&
+      (current.length >= MAX_ENTRIES_PER_SEND || bytes + size > MAX_SEND_BYTES)
+    ) {
+      out.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(e);
+    bytes += size;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
+/**
+ * Whether `path` is a regular file reached from `base` through real directories only: its real
+ * path is `base`'s real path joined with the same relative path, so no directory between the two
+ * (nor the file) is a symbolic link (8.2: a guardrail, not a boundary).
+ */
+export async function plainUnder(base: string, path: string): Promise<boolean> {
+  try {
+    if (!(await lstat(path)).isFile()) return false;
+    return (await realpath(path)) === join(await realpath(base), relative(base, path));
+  } catch {
+    return false;
+  }
+}
+
+/** A record found more than once, so which one is meant cannot be told: ended `unreadable`. */
+export class AmbiguousRecord extends Error {}
+
+/** Thrown when the record is not the file it was: replaced, or no longer a regular file. */
+class Replaced extends Error {
+  readonly code = "REPLACED";
+}
+
 /**
  * Follows one file: the last `tail` entries, then every entry as lines are added. A line is taken
  * only once it ends in a newline; a line being written is read on a later poll. Stops when closed,
@@ -107,6 +157,8 @@ const CHUNK = 256 * 1024;
  */
 export class TranscriptFollower {
   private offset = 0;
+  /** The file followed, as first opened: a different file at the path later is not read. */
+  private identity: { dev: number; ino: number } | null = null;
   private closed = false;
   private timer: unknown = null;
   private readonly pollMs: number;
@@ -171,12 +223,23 @@ export class TranscriptFollower {
     await this.o.send([], false, end).catch(() => {});
   }
 
+  /**
+   * Hands entries on in bounded sends (`synced` on the last). A send refused as not_found means
+   * the local process no longer follows this stream: stop quietly. Any other refusal stops it
+   * with an `unreadable` end, so the one following is told instead of waiting for ever.
+   */
   private async deliver(entries: TranscriptEntry[], synced: boolean, end: null): Promise<void> {
-    try {
-      await this.o.send(entries, synced, end);
-    } catch {
-      // The local process no longer wants it (not_found) or the link is gone.
-      this.close();
+    const parts = batches(entries);
+    if (parts.length === 0) parts.push([]);
+    for (const [i, part] of parts.entries()) {
+      if (this.closed) return;
+      try {
+        await this.o.send(part, synced && i === parts.length - 1, end);
+      } catch (error) {
+        if ((error as { code?: unknown })?.code === "not_found") this.close();
+        else await this.stop("unreadable");
+        return;
+      }
     }
   }
 
@@ -184,7 +247,10 @@ export class TranscriptFollower {
   private async readTail(): Promise<TranscriptEntry[]> {
     const file = await open(this.o.path, READ_NO_LINK);
     try {
-      const { size } = await file.stat();
+      const info = await file.stat();
+      if (!info.isFile()) throw new Replaced("not a regular file");
+      this.identity = { dev: info.dev, ino: info.ino };
+      const { size } = info;
       const maxBack = this.o.maxBackBytes ?? 8 * 1024 * 1024;
       let start = size;
       let window = Buffer.alloc(0);
@@ -223,13 +289,20 @@ export class TranscriptFollower {
 
   private parse: LineParser | null = null;
 
+  private same(info: { dev: number; ino: number; isFile(): boolean }): boolean {
+    const id = this.identity;
+    return info.isFile() && id !== null && info.dev === id.dev && info.ino === id.ino;
+  }
+
   /** Entries of the complete lines added since the offset. */
   private async readFrom(): Promise<TranscriptEntry[]> {
-    const info = await stat(this.o.path);
-    if (info.size < this.offset) throw Object.assign(new Error("shrank"), { code: "SHRANK" });
-    if (info.size === this.offset) return [];
     const file = await open(this.o.path, READ_NO_LINK);
     try {
+      // What the path names now is the file first opened: one renamed into its place is not read.
+      const info = await file.stat();
+      if (!this.same(info)) throw new Replaced("the record was replaced");
+      if (info.size < this.offset) throw Object.assign(new Error("shrank"), { code: "SHRANK" });
+      if (info.size === this.offset) return [];
       const length = Math.min(info.size - this.offset, 4 * 1024 * 1024);
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await file.read(buffer, 0, length, this.offset);
@@ -316,6 +389,14 @@ export class TranscriptStreams {
     this.open.get(tid)?.close();
     this.open.set(tid, follower);
     await follower.start();
+  }
+
+  /** Ends `tid` at once with `reason` (a record that cannot be told apart, say). */
+  async fail(tid: string, reason: TranscriptEnd): Promise<void> {
+    this.stop(tid);
+    await this.o
+      .request("adapter.transcript", { tid, entries: [], end: { reason } })
+      .catch(() => {});
   }
 
   stop(tid: string): void {

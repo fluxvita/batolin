@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
-import { TranscriptStreams } from "../transcript.ts";
+import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
 import { hookCommand } from "./hook/command.ts";
@@ -436,9 +436,17 @@ export class ClaudeCodeAdapter {
     const owned = [...this.owned.values()].find(
       (o) => o.ref.instance === e.instance && o.ref.session_id === e.session_id,
     );
-    const path = owned
-      ? await this.o.findTranscript(this.configDir(owned.hostEnv), e.session_id)
-      : null;
+    let path: string | null;
+    try {
+      path = owned
+        ? await this.o.findTranscript(this.configDir(owned.hostEnv), e.session_id)
+        : null;
+    } catch (error) {
+      // Found in more than one project: which one is meant cannot be told.
+      if (!(error instanceof AmbiguousRecord)) throw error;
+      await this.transcripts.fail(e.tid, "unreadable");
+      return;
+    }
     await this.transcripts.start(e.tid, e.tail, path, claudeParser);
   }
 

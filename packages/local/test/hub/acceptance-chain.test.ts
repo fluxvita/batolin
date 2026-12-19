@@ -7,7 +7,7 @@ import { hubDir } from "../../src/hub/lan/control.ts";
 import type { MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { connect, testDeclaration } from "../helpers.ts";
-import { bindable, type Computer, computer, newHubPlace, until } from "./lan-network.ts";
+import { type Computer, computer, freePort, newHubPlace, until } from "./lan-network.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
 
 // #188's acceptance: one account, three computers of a LAN network on one machine, used as a
@@ -90,13 +90,6 @@ async function arrives(c: Computer, seat: string, body: string): Promise<string[
   }, 30_000);
   assert.ok(ok, `${c.name}'s ${seat} has "${body}" (it has ${JSON.stringify(queued)})`);
   return queued;
-}
-
-/** A port free on 127.0.0.1 now, kept by hub.json (a hub started again listens there again). */
-async function freePort(): Promise<number> {
-  for (let port = 20000 + Math.floor(Math.random() * 20000); ; port++) {
-    if (await bindable("127.0.0.1", port)) return port;
-  }
 }
 
 /**

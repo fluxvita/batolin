@@ -130,6 +130,64 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
 }
 
 const ACCEPTED = { id: "1", ok: true, result: { accepted: true } };
+
+describe("a line left while a message of it is out for the relay (0035)", () => {
+  // Fails if a message whose line is left while it is out is not marked as out (a leave would
+  // drop it), or its acceptance after the leave is overridden by a not_sent.
+  it("taken by the relay after the leave: taken, not left", async (t) => {
+    let seenOut = false;
+    let r: ReturnType<typeof rig> | null = null;
+    r = rig(t, (id) => {
+      seenOut = r?.outbox.sending(id) === true;
+      r?.store.cloudLines.setJoined([]);
+      return ACCEPTED;
+    });
+    const id = r.put();
+    await r.outbox.send();
+    assert.equal(seenOut, true, "out while its answer is awaited");
+    assert.equal(r.outbox.sending(id), false, "not once answered");
+    assert.deepEqual(ids(r.store), []);
+    assert.deepEqual(
+      r.outcomes.map((o) => o.kind),
+      [],
+      "taken: no not_sent",
+    );
+  });
+
+  // Fails if one whose line was left while it was out, and that got no answer, stays to be sent
+  // again to a line no longer taken part in, or goes without its sender being told left_line.
+  it("no answer, its line left meanwhile: goes, left_line", async (t) => {
+    let r: ReturnType<typeof rig> | null = null;
+    r = rig(t, () => {
+      r?.store.cloudLines.setJoined([]);
+      return new ProtocolError("offline", "the connection went");
+    });
+    r.put();
+    await r.outbox.send();
+    assert.deepEqual(ids(r.store), []);
+    assert.deepEqual(
+      r.outcomes.map((o) => [o.kind, o.kind === "left" ? o.why : null]),
+      [["left", "left_line"]],
+    );
+  });
+
+  // Fails if one of a line no longer taken part in is sent to the relay, or kept.
+  it("waiting, its line no longer taken part in: not sent, goes, left_line", async (t) => {
+    const r = rig(t, () => ACCEPTED);
+    r.setUp(false);
+    r.put();
+    r.store.cloudLines.sending = () => true; // kept by the leave, as one out would be
+    r.store.cloudLines.setJoined([]);
+    r.setUp(true);
+    await r.outbox.send();
+    assert.deepEqual(r.sent, []);
+    assert.deepEqual(ids(r.store), []);
+    assert.deepEqual(
+      r.outcomes.map((o) => [o.kind, o.kind === "left" ? o.why : null]),
+      [["left", "left_line"]],
+    );
+  });
+});
 const ids = (s: Store) => s.cloudLines.outbox().map((i) => i.messageId);
 
 describe("sent in order; what the relay answers", () => {

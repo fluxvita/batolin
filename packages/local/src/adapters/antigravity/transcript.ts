@@ -10,9 +10,8 @@
 // - `GENERIC` right after tool calls is a call's result, `tool_result`, in the calls' order.
 // - `SYSTEM_MESSAGE` and every other type are skipped.
 
-import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { isBatch, type LineParser, type RawEntry } from "../transcript.ts";
+import { isBatch, type LineParser, plainUnder, type RawEntry } from "../transcript.ts";
 import { APP_DIR, CLI_DIR } from "./discover.ts";
 import { CONVERSATION_ID } from "./summaries.ts";
 
@@ -88,7 +87,8 @@ export function antigravityParser(): LineParser {
 
 /**
  * The record of a conversation: under the data directory of the program it belongs to first
- * (`app_data_dir`), then the other's. Only a regular file counts, not a symbolic link. Null when
+ * (`app_data_dir`), then the other's. Only a regular file reached through real directories counts,
+ * never through a symbolic link. Null when
  * there is none, or when the id is not shaped as the host makes them (it goes into the path).
  */
 export async function findRecord(
@@ -108,11 +108,8 @@ export async function findRecord(
       "logs",
       "transcript.jsonl",
     );
-    try {
-      if ((await lstat(path)).isFile()) return path;
-    } catch {
-      // Not under this program.
-    }
+    // Reached through real directories only (brain/<id>, .system_generated): no link followed.
+    if (await plainUnder(join(geminiDir, dir), path)) return path;
   }
   return null;
 }

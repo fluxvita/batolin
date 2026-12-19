@@ -12,9 +12,16 @@
 // - A batch batolin brought in is known by its batch header (4.6) and is `batolin`.
 // - Lines of a subagent (`isSidechain`) and every other type are skipped.
 
-import { lstat, readdir } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { isBatch, type LineParser, type RawEntry } from "../transcript.ts";
+import {
+  AmbiguousRecord,
+  isBatch,
+  type LineParser,
+  plainUnder,
+  type RawEntry,
+} from "../transcript.ts";
 
 export { isBatch };
 
@@ -144,27 +151,27 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /**
  * The record of a session under a configuration directory: `projects/<project>/<id>.jsonl`.
  * The project's directory is named after the session's working directory; rather than redo the
- * host's naming, every project directory is looked in. Null when there is none.
+ * host's naming, every project directory is looked in, real directories only, and the file must
+ * be reached without a symbolic link. Null when there is none; AmbiguousRecord when two projects
+ * hold the id, as which one is meant cannot be told.
  */
 export async function findTranscript(configDir: string, sessionId: string): Promise<string | null> {
   if (!SESSION_ID.test(sessionId)) return null;
   const projects = join(configDir, "projects");
-  let dirs: string[];
+  let dirs: Dirent[];
   try {
-    dirs = await readdir(projects);
+    dirs = await readdir(projects, { withFileTypes: true });
   } catch {
     return null;
   }
+  const found: string[] = [];
   for (const dir of dirs) {
-    const path = join(projects, dir, `${sessionId}.jsonl`);
-    try {
-      // A regular file only: a symbolic link in its place is not followed.
-      if ((await lstat(path)).isFile()) return path;
-    } catch {
-      // Not in this project.
-    }
+    if (!dir.isDirectory()) continue;
+    const path = join(projects, dir.name, `${sessionId}.jsonl`);
+    if (await plainUnder(configDir, path)) found.push(path);
   }
-  return null;
+  if (found.length > 1) throw new AmbiguousRecord(`${sessionId} is in ${found.length} projects`);
+  return found[0] ?? null;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

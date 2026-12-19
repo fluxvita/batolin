@@ -94,6 +94,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { Store } from "./store/store.ts";
+import { Transcripts } from "./transcripts.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 
@@ -149,6 +150,8 @@ export class LocalProcess {
   private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
+  /** Seats' sessions' own records, read-only (4.14 seat.transcript.follow, 0036). */
+  readonly transcripts: Transcripts | null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
   private readonly lineEvents: LineEvents | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -412,11 +415,12 @@ export class LocalProcess {
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
       extra.outbox.onOutcome = (o) => messages.relayOutcome(o);
-      // Taken out unsent when the cloud's cache is forgotten (left that cloud): told likewise.
-      store.cloudLines.onOutboxDropped((ids) => {
+      // Taken out unsent when the cloud's cache is forgotten (left that cloud) or a line is left:
+      // told likewise, with which.
+      store.cloudLines.onOutboxDropped((ids, why) => {
         for (const id of ids) {
           const message = store.getMessage(id);
-          if (message !== null) messages.relayOutcome({ kind: "left", message });
+          if (message !== null) messages.relayOutcome({ kind: "left", message, why });
         }
       });
     }
@@ -541,6 +545,26 @@ export class LocalProcess {
             attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
     const status = this.status;
+    // A seat's session's own record, read through its adapter (4.14 seat.transcript.follow, 0036).
+    const forTranscripts = this.adapters;
+    this.transcripts =
+      store === null || forTranscripts === null
+        ? null
+        : new Transcripts({
+            identities: store.identities,
+            declares: (host) => this.declarations.get(host)?.transcript === true,
+            toAdapter: (host, event, fields) => forTranscripts.emitTo(host, event, fields),
+            ...(extra.remote === undefined
+              ? {}
+              : {
+                  isRemote: (line: string, seat: string) =>
+                    extra.remote?.seats.isRemote(line, seat) === true,
+                }),
+          });
+    if (forTranscripts !== null && this.transcripts !== null) {
+      const transcripts = this.transcripts;
+      forTranscripts.onAdapterGone = (host) => transcripts.adapterGone(host);
+    }
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
       // As an operator is given it: with the signals and the account (0033, 5.10 status.report).
@@ -985,12 +1009,14 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
         streams: new Map([
           ...(this.queries?.streams() ?? []),
           ...(this.status?.streams() ?? []),
           ...(this.adapters?.streams() ?? []),
+          ...(this.transcripts?.streams() ?? []),
           ...(extra.streams ?? []),
         ]),
       },
@@ -1864,6 +1890,8 @@ export function localParts(
     connected: () => cloud.status().state === "connected",
     log,
   });
+  // A line left while a message of it is out for the relay: its answer says what became of it.
+  store.cloudLines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
   sync.onReady(() => accountLink.ready());
