@@ -40,7 +40,6 @@
 //   check given in-process (LOOPBACK_TOO, the default here) takes.
 
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -57,6 +56,7 @@ import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
 import { connect, identity, inProcessWithStore, Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
+import { bindable, freePort } from "./ports.ts";
 
 /** The passphrase every computer's confirm key is under, in these tests. */
 export const PASS = "correct horse battery staple";
@@ -68,27 +68,16 @@ export async function until(f: () => boolean | Promise<boolean>, ms = 20_000): P
   return f();
 }
 
-/** Whether `address`:`port` can be listened on here now. */
-export async function bindable(address: string, port: number): Promise<boolean> {
-  const s = createServer();
-  const ok = await new Promise<boolean>((res) => {
-    s.once("error", () => res(false));
-    s.listen(port, address, () => res(true));
-  });
-  if (ok) await new Promise((res) => s.close(res));
-  return ok;
-}
+export { bindable, freePort };
 
-/** A LAN address and a port for a new hub, both free here (the hub also takes 127.0.0.1). */
+/**
+ * A LAN address and a port for a new hub, both free here (the hub also takes 127.0.0.1); the
+ * port off the ephemeral range (ports.ts).
+ */
 export async function newHubPlace(): Promise<{ address: string; port: number }> {
-  for (let i = 0; i < 20; i++) {
-    const s = createServer();
-    await new Promise<void>((res) => s.listen(0, "127.0.0.1", () => res()));
-    const port = (s.address() as { port: number }).port;
-    await new Promise((res) => s.close(res));
-    for (const address of ["::1", "127.0.0.2"]) {
-      if (await bindable(address, port)) return { address, port };
-    }
+  for (const address of ["::1", "127.0.0.2"]) {
+    if (!(await bindable(address, 0))) continue;
+    return { address, port: await freePort("127.0.0.1", address) };
   }
   throw new Error("no loopback address other than 127.0.0.1 to stand in for a LAN address");
 }
