@@ -41,6 +41,11 @@ export const ERROR_CODES = [
   // 4.6 "短 id" (decision record 0037): a prefix or suffix of a message id that is more than one
   // of the caller's messages; `candidates` lists whole ids.
   "ambiguous",
+  // 4.14 seat.transcript.follow (decision record 0036): the seat is on another device; it has no
+  // instance now; its host's adapter does not read records (or is not online).
+  "not_local",
+  "no_instance",
+  "not_available",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
