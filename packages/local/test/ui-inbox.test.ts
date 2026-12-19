@@ -39,7 +39,22 @@ function contentOf(over: Record<string, unknown> = {}): Record<string, unknown> 
  * A UiInbox against a fake hub behind cloud.control: proposal.confirm and proposal.reject checked
  * as the hub checks them (the signature over the content's JCS hash, the network id, the nonce).
  */
-function rig(t: TestContext, o: { lan?: boolean; content?: () => Record<string, unknown> } = {}) {
+function rig(
+  t: TestContext,
+  o: {
+    lan?: boolean;
+    content?: () => Record<string, unknown>;
+    /** The addresses of en0 (192.168.1.20 by default). */
+    addresses?: string[];
+    /** local.status's configured_accounts ([] by default: no host attached). */
+    accounts?: unknown;
+    /** hub.accept check's under_way. */
+    underWay?: unknown;
+    busy?: string;
+    /** The state proposal.confirm answers (confirmed by default). */
+    state?: string;
+  } = {},
+) {
   const sb = new Sandbox(t);
   const jwk = createConfirmKey(sb.home, PASS);
   if (o.lan !== false) {
@@ -52,9 +67,31 @@ function rig(t: TestContext, o: { lan?: boolean; content?: () => Record<string, 
     });
   }
   const ops: { op: string; params: Record<string, unknown> }[] = [];
+  const local: { op: string; params: Record<string, unknown> }[] = [];
+  const probed: string[] = [];
   const content = o.content ?? (() => contentOf());
   const inbox = new UiInbox({
     home: sb.home,
+    interfaces: () => ({
+      en0: (o.addresses ?? ["192.168.1.20"]).map((address) => ({
+        address,
+        netmask: "255.255.255.0",
+        family: "IPv4" as const,
+        mac: "00:00:00:00:00:00",
+        internal: false,
+        cidr: `${address}/24`,
+      })),
+    }),
+    probe: async (address, port) => {
+      probed.push(`${address}:${port}`);
+      return o.busy ?? null;
+    },
+    local: async (op, params) => {
+      local.push({ op, params });
+      if (op === "local.status") return { configured_accounts: o.accounts ?? [] };
+      if (params["check"] === true) return { under_way: o.underWay ?? null };
+      return { address: "192.168.1.20:7443", fingerprint: "F", epoch: 2, pid: 99 };
+    },
     control: async (op, params = {}) => {
       ops.push({ op, params });
       if (op === "proposal.list") {
@@ -80,10 +117,10 @@ function rig(t: TestContext, o: { lan?: boolean; content?: () => Record<string, 
         Buffer.from(params["signature"] as string, "base64url"),
       );
       if (!ok) throw new RequestError({ code: "bad_credential", message: "the signature" });
-      return { state: kind === "reject" ? "rejected" : "confirmed" };
+      return { state: kind === "reject" ? "rejected" : (o.state ?? "confirmed") };
     },
   });
-  return { inbox, ops };
+  return { inbox, ops, local, probed, device: deviceKey(sb.home).thumbprint };
 }
 
 const code = (p: Promise<unknown>) =>
@@ -230,5 +267,127 @@ describe("the decision inbox (4.13)", () => {
       [{ index: 4 }, { index: 4 }],
     );
     assert.equal(await code(inbox.request("join.claim", { index: "4" })), "bad_request");
+  });
+
+  // Fails if hub.addresses does not give hub start's candidates with the port listened on.
+  it("hub.addresses: the candidates, port 7443", async (t) => {
+    const { inbox } = rig(t, { addresses: ["192.168.1.20", "10.0.0.5", "8.8.8.8"] });
+    assert.deepEqual(await inbox.request("hub.addresses", {}), [
+      { address: "192.168.1.20:7443", interface: "en0" },
+      { address: "10.0.0.5:7443", interface: "en0" },
+    ]);
+  });
+});
+
+describe("hub.accept from the page (4.13, 5.11)", () => {
+  const handover = (device: string) =>
+    contentOf({ kind: "hub.handover", params: { device, device_name: "box" } });
+  const accept = (content: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
+    proposal_id: ID,
+    content_sha256: contentHash(content),
+    proof: passphrase,
+    ...over,
+  });
+  const taken = (local: { op: string; params: Record<string, unknown> }[]) =>
+    local.filter((l) => l.op === "hub.accept" && l.params["check"] !== true);
+
+  // Fails if a hand-over to this device is not confirmed (signed as the hub checks) and then
+  // taken over on the address chosen, or the reply carries more than address, fingerprint, epoch.
+  it("a hand-over to this device: confirmed, then taken over", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content });
+    content = handover(r.device);
+    assert.deepEqual(await r.inbox.request("hub.accept", accept(content)), {
+      address: "192.168.1.20:7443",
+      fingerprint: "F",
+      epoch: 2,
+    });
+    assert.ok(r.ops.some((o) => o.op === "proposal.confirm"));
+    assert.deepEqual(r.probed, ["192.168.1.20:7443"]);
+    const [t1] = taken(r.local);
+    assert.equal(t1?.params["port"], 7443);
+    const listen = t1?.params["listen"] as { address: string } | undefined;
+    assert.equal(listen?.address, "192.168.1.20");
+  });
+
+  // Fails if a hand-over to another device, or a proposal of another kind, is confirmed or taken
+  // over: refused before anything is signed.
+  it("another device's hand-over, or another kind: not_allowed, nothing signed", async (t) => {
+    for (const make of [
+      () => handover("Z".repeat(43)),
+      (me: string) => contentOf({ params: { device: me, device_name: "box" } }),
+    ]) {
+      let content: Record<string, unknown> = {};
+      const r = rig(t, { content: () => content });
+      content = make(r.device);
+      assert.equal(await code(r.inbox.request("hub.accept", accept(content))), "not_allowed");
+      assert.ok(!r.ops.some((o) => o.op === "proposal.challenge"));
+      assert.deepEqual(taken(r.local), []);
+    }
+  });
+
+  // Fails if the content changed since shown, or a port taken, lets anything be signed.
+  it("content changed or the port taken: nothing signed", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content });
+    content = handover(r.device);
+    const shown = accept(content);
+    content = { ...content, exp: 1_800_000_901 };
+    assert.equal(await code(r.inbox.request("hub.accept", shown)), "content_changed");
+    let busy: Record<string, unknown> = {};
+    const b = rig(t, { content: () => busy, busy: "the port is taken" });
+    busy = handover(b.device);
+    assert.equal(await code(b.inbox.request("hub.accept", accept(busy))), "not_allowed");
+    for (const x of [r, b]) {
+      assert.ok(!x.ops.some((o) => o.op === "proposal.challenge"));
+      assert.deepEqual(taken(x.local), []);
+    }
+  });
+
+  // Fails if a host attached does not need same_user (the consequence seen), as hub start.
+  it("a host attached: same_user needed", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content, accounts: [{ host: "claude" }] });
+    content = handover(r.device);
+    assert.equal(await code(r.inbox.request("hub.accept", accept(content))), "not_allowed");
+    assert.deepEqual(taken(r.local), []);
+    await r.inbox.request("hub.accept", accept(content, { same_user: true }));
+    assert.equal(taken(r.local).length, 1);
+  });
+
+  // Fails if listen may be anything but one of hub.addresses (or absent with only one).
+  it("listen: one of hub.addresses", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content, addresses: ["192.168.1.20", "10.0.0.5"] });
+    content = handover(r.device);
+    for (const listen of [undefined, "8.8.8.8:7443", "10.0.0.5:9000"]) {
+      assert.equal(
+        await code(r.inbox.request("hub.accept", accept(content, { listen }))),
+        "bad_request",
+        String(listen),
+      );
+    }
+    await r.inbox.request("hub.accept", accept(content, { listen: "10.0.0.5:7443" }));
+    const listen = taken(r.local)[0]?.params["listen"] as { address: string } | undefined;
+    assert.equal(listen?.address, "10.0.0.5");
+  });
+
+  // Fails if a hand-over the hub has not confirmed (pending still: the first confirmation not
+  // given) is taken over.
+  it("not confirmed by the hub: not taken over", async (t) => {
+    let content: Record<string, unknown> = {};
+    const r = rig(t, { content: () => content, state: "pending" });
+    content = handover(r.device);
+    assert.equal(await code(r.inbox.request("hub.accept", accept(content))), "not_allowed");
+    assert.deepEqual(taken(r.local), []);
+  });
+
+  // Fails if a hand-over under way for this proposal is confirmed again rather than gone on with
+  // (the hub's content is no hand-over now, as when it is no longer pending: never fetched).
+  it("under way: goes on without confirming again", async (t) => {
+    const r = rig(t, { underWay: { proposal_id: ID, stage: "transferred" } });
+    assert.equal(await code(r.inbox.request("hub.accept", accept(contentOf()))), null);
+    assert.ok(!r.ops.some((o) => o.op === "proposal.challenge"));
+    assert.equal(taken(r.local).length, 1);
   });
 });
