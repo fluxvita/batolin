@@ -25,18 +25,20 @@ import { onPath } from "../path-lookup.ts";
 
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
- * (`adapters.antigravity.enabled`, 4.15: a host with one login).
+ * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once config.json has
+ * `adapters.dsh` (process.ts builtinActive).
  */
 export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
 
 /**
  * The command each builtin host needs on PATH; none for Antigravity, whose adapter reads the
- * programs' data directories and lists nothing while there are none; dsh for dsh.
+ * programs' data directories and lists nothing while there are none; none for dsh, whose batches
+ * run the executable each seat's start.argv names.
  */
 const HOST_COMMANDS: Record<string, string | null> = {
   "claude-code": "claude",
   antigravity: null,
-  dsh: "dsh",
+  dsh: null,
 };
 
 /** A builtin adapter's entry point next to this module (main.ts from source, else .js). */

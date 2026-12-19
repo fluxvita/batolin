@@ -2154,13 +2154,18 @@ export function hostOffWith(
 }
 
 /**
- * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): every host but one
- * with one login, which only once `adapters.<host>.enabled` is true (4.13, 4.15). Not written, or
- * no configuration adopted: not enabled. The default keeps batolin out of a program's
- * conversations until a person turns it on.
+ * Whether a host is to have its builtin adapter at all (BuiltinOptions.active): Claude Code always;
+ * a host with one login only once `adapters.<host>.enabled` is true (4.13, 4.15); dsh only once
+ * config.json has `adapters.dsh` (an account taken in, or selected in start). Not written, or no
+ * configuration adopted: not active. The default keeps batolin out of a program's sessions until
+ * a person turns it on.
  */
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
-  return (host) => host !== "antigravity" || config()?.adapters.get(host)?.enabled === true;
+  return (host) => {
+    if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
+    if (host === "dsh") return config()?.adapters.has(host) === true;
+    return true;
+  };
 }
 
 /**
