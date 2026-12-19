@@ -46,6 +46,7 @@ adapter 的实测（`dsh-probes.md` §8）确认了 dsh 0.3.0 的两条路都走
   - batolin 不读用户的覆盖层，也不用 `--dump-config`：里面可能有密钥。
   - 宿主专用的启动参数一律放进 `start.options`，由适配器在 `hello` 里声明认哪几项（`start_options`）。
 - **来源固定是 `plugin:batolin`**，由一个常量给出，要有测试。写成字面量 `plugin` 会让被叫醒的那一轮以错误结束，坏消息卡在收件箱里。这是护栏。
+- **要人接入了才拉起**：自带的 dsh 适配器只在人接入了一个 dsh 账号（`account add --host dsh` 一个 `DSH_HOME`，或者在 `btl start` 里选中）之后才拉起。dsh 在 `PATH` 上只让它出现在 `btl start` 的列表里，默认不勾，同 Antigravity。
 - **其余**：
   - 没有 `attach_command`、`open_command`（dsh 的 web 不收会话参数）；
   - 会话记录逐个 zstd 帧地跟着 `session.v4.jsonl.zstd`（0036）；
