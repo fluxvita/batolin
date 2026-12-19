@@ -559,3 +559,45 @@ test("the environment reported is the configured entry for the session's DSH_HOM
   assert.deepEqual(listed.sessions[0]?.host_env, { DSH_HOME: r.dshHome });
   assert.deepEqual(listed.listed, [{ DSH_HOME: r.dshHome }]);
 });
+
+// Fails if, after the adapter restarts, a session a person opened that it held already is not
+// reached through the plugin again (the list gives the instance back; the claim is not redone).
+test("restarted: a held plugin session is reached again", async (t) => {
+  const p = await pluginRig(t, () => ({}));
+  await p.adapter.onEvent({
+    event: "instances",
+    instances: [
+      { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0, host_env: {} },
+    ],
+    scan: [{}],
+  });
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.sessions").length < 2; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.scanOnce();
+  assert.equal(p.ops("adapter.claim").length, 0, "held already: not claimed again");
+  const ref = { line: "default", seat: "review", instance: "2.1", session_id: S2, pid: 0 };
+  await p.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hi" });
+  assert.equal(p.ops("inbox.ack").at(-1)?.params["stage"], "confirmed");
+});
+
+// Fails if, once its account is taken out (the scan list no longer has it), a plugin's sessions
+// are still listed, or its connection is still heard.
+test("an account taken out: its plugin is closed and its sessions no longer listed", async (t) => {
+  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  p.send({
+    type: "sessions",
+    sessions: [{ session_id: S2, title: "default:review", status: "idle" }],
+  });
+  for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
+    await new Promise((x) => setTimeout(x, 2));
+  }
+  await p.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: "/elsewhere" }] });
+  await p.adapter.scanOnce();
+  const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as unknown[];
+  assert.deepEqual(listed, []);
+});

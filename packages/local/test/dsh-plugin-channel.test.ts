@@ -296,3 +296,75 @@ test("a path too long is not listened on; something else in its place is left al
   await assert.rejects(ch.listen());
   assert.ok(statSync(file).isFile(), "left as it was");
 });
+
+// Fails if a connection that never says hello keeps its place (sixteen of them would keep the
+// real plugin out).
+test("no hello in time: closed", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "dsh-plugin.sock");
+  const ch = new PluginChannel({
+    path,
+    version: "0.3.0",
+    log: () => {},
+    isAccount: () => true,
+    helloTimeoutMs: 50,
+  });
+  await ch.listen();
+  t.after(() => ch.close());
+  const silent = await plugin(t, path);
+  await new Promise<void>((r) => {
+    if (silent.socket.destroyed) r();
+    else silent.socket.once("close", () => r());
+  });
+  assert.equal(silent.socket.destroyed, true);
+});
+
+// Fails if a connection that does not hold a session can report its approvals or turn ends
+// (it could show the seat blocked, or clear a real approval).
+test("events of a session only from the connection holding it", async (t) => {
+  const { ch, path, events } = await channel(t);
+  const holder = await plugin(t, path);
+  const other = await plugin(t, path);
+  holder.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  other.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "tui", pid: 2 });
+  holder.send({ type: "sessions", sessions: [{ session_id: S1, title: "a", status: "idle" }] });
+  await until(() => ch.sessions().size === 1);
+  other.send({ type: "sessions", sessions: [{ session_id: S1, title: "a", status: "idle" }] });
+  other.send({ type: "approval/asked", session_id: S1, tool: "write", call_id: "x" });
+  other.send({ type: "turn/end", session_id: S1, reason: "completed" });
+  holder.send({ type: "approval/decided", session_id: S1, tool: "write", call_id: "c1" });
+  await until(() => events.length > 0);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(events, [
+    { type: "approval/decided", dshHome: "/h", sessionId: S1, tool: "write", callId: "c1" },
+  ]);
+});
+
+// Fails if a plugin of an account taken out stays heard (its sessions still listed and reached).
+test("recheck: the plugins of a DSH_HOME no longer taken in are closed", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "dsh-plugin.sock");
+  const accounts = new Set(["/h", "/k"]);
+  const ch = new PluginChannel({
+    path,
+    version: "0.3.0",
+    log: () => {},
+    isAccount: (h) => accounts.has(h),
+  });
+  await ch.listen();
+  t.after(() => ch.close());
+  const gone = await plugin(t, path);
+  const kept = await plugin(t, path);
+  gone.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  kept.send({ type: "hello", version: "0.3.0", dsh_home: "/k", profile: "web", pid: 2 });
+  gone.send({ type: "sessions", sessions: [{ session_id: S1, title: "a", status: "idle" }] });
+  kept.send({ type: "sessions", sessions: [{ session_id: S2, title: "b", status: "idle" }] });
+  await until(() => ch.sessions().size === 2);
+  accounts.delete("/h");
+  ch.recheck();
+  await until(() => ch.sessions().size === 1);
+  assert.equal(gone.socket.destroyed || gone.socket.readableEnded, true);
+  assert.ok(ch.sessions().has(sessionKey("/k", S2)));
+});
