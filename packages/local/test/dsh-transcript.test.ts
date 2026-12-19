@@ -223,13 +223,15 @@ test("zstd: a frame decoding past the cap is skipped, the others read", async (t
   const bomb = z("x".repeat(200_000));
   assert.ok(bomb.length < 1000, "small on disk");
   writeFileSync(path, Buffer.concat([z(said("a")), bomb, z(said("b"))]));
-  const { f, texts } = follow(path, 10, { maxFrameOutput: 64 * 1024 });
+  const { f, sent, texts } = follow(path, 10, { maxFrameOutput: 64 * 1024 });
   t.after(() => f.close());
   await f.start();
-  assert.deepEqual(texts(), ["a", "b"]);
+  const skipped = "[a part of the record was skipped: it decodes to more than 65536 bytes]";
+  assert.deepEqual(texts(), ["a", skipped, "b"], "the skip is said, not silent");
+  assert.equal(f2kind(sent, skipped), "unknown");
   appendFileSync(path, Buffer.concat([bomb, z(said("c"))]));
   await until(() => texts().includes("c"));
-  assert.deepEqual(texts(), ["a", "b", "c"]);
+  assert.deepEqual(texts(), ["a", skipped, "b", skipped, "c"]);
 });
 
 // Fails if a line split across frames is held past the cap (it would grow without bound), or
@@ -265,3 +267,7 @@ test("zstd: a frame larger than a read ends unreadable, at a poll and at the sta
   await start.f.start();
   assert.equal(start.sent.at(-1)?.end, "unreadable");
 });
+
+function f2kind(sent: { entries: TranscriptEntry[] }[], text: string): string | undefined {
+  return sent.flatMap((s) => s.entries).find((e) => e.text === text)?.kind;
+}

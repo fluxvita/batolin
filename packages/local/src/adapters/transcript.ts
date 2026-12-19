@@ -35,7 +35,8 @@ export function isBatch(text: string): boolean {
 /** One entry, as `adapter.transcript` takes it (4.14). */
 export interface TranscriptEntry {
   at: string | null;
-  kind: "user" | "assistant" | "tool_call" | "tool_result" | "batolin";
+  /** `unknown`: what the adapter says it could not show (a part of the record skipped). */
+  kind: "user" | "assistant" | "tool_call" | "tool_result" | "batolin" | "unknown";
   text: string;
   /** Only on tool_call and tool_result, and only when the tool's name is known. */
   tool?: string;
@@ -405,8 +406,17 @@ export class TranscriptFollower {
         }).toString("utf8");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ERR_BUFFER_TOO_LARGE") throw error;
-        // The line it may have split is not JSON without it, and is skipped when parsed.
+        // The line it may have split is not JSON without it, and is skipped when parsed. Said
+        // in the record, so the one following sees that something was left out.
         this.rest = "";
+        const max = this.o.maxFrameOutput ?? MAX_FRAME_OUTPUT;
+        out.push(
+          finish({
+            at: null,
+            kind: "unknown",
+            text: `[a part of the record was skipped: it decodes to more than ${max} bytes]`,
+          }),
+        );
         start = end;
         continue;
       }
