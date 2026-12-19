@@ -577,6 +577,19 @@ describe("system notices (4.6)", () => {
   });
 
   // Fails if a notice formatted as a block gets a reply line or another first line.
+  it("not_sent: the cloud left, or the line", () => {
+    const cloud = notice({ kind: "not_sent", seat: "dev", id: ID1, local: false });
+    assert.match(cloud.body, /was not sent: this device left the cloud\n$/);
+    const line = notice({ kind: "not_sent", seat: "dev", id: ID1, local: true, line: "team" });
+    assert.match(
+      line.body,
+      /delivered to the subscribers here, but not sent to other devices: this device no longer takes part in line team on the cloud\n$/,
+    );
+    assert.throws(() =>
+      notice({ kind: "not_sent", seat: "dev", id: ID1, local: false, line: "A B" }),
+    );
+  });
+
   it("a notice is a system block", () => {
     const n = notice({ kind: "seat_state", seat: "dev", state: "working" });
     const text = oneBlock(

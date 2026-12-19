@@ -213,7 +213,11 @@ describe("CloudSync and a line being left (0035)", () => {
     r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAV", "team", ts);
     r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAW", "ops", ts);
     const told: string[] = [];
-    r.cache.onOutboxDropped((ids) => told.push(...ids));
+    const whys: string[] = [];
+    r.cache.onOutboxDropped((ids, why) => {
+      told.push(...ids);
+      whys.push(why);
+    });
     r.leaving.add("team");
     await r.sync.leave("team");
     assert.deepEqual(
@@ -221,6 +225,28 @@ describe("CloudSync and a line being left (0035)", () => {
       ["01ARZ3NDEKTSV4RRFFQ69G5FAW"],
     );
     assert.deepEqual(told, ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    assert.deepEqual(whys, ["left_line"], "left_line, not left_cloud");
+  });
+
+  // Fails if a message out for the relay when its line is left is dropped (and its sender told it
+  // was not sent) before the relay's answer, which may well be that it was taken.
+  it("left here: one out for the relay stays for its answer", async (t) => {
+    const r = rig(t);
+    await r.sync.connected(new Hub(), { lines: ["team"] });
+    const ts = new Date(0).toISOString();
+    r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAV", "team", ts);
+    r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAW", "team", ts);
+    r.cache.sending = (id) => id === "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const told: string[] = [];
+    r.cache.onOutboxDropped((ids) => told.push(...ids));
+    r.sync.disconnected();
+    r.leaving.add("team");
+    await r.sync.leave("team");
+    assert.deepEqual(
+      r.cache.outbox().map((i) => i.messageId),
+      ["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+    );
+    assert.deepEqual(told, ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]);
   });
 
   // Fails if leaving does not take the line out here at once (its cache gone), the hub is not
