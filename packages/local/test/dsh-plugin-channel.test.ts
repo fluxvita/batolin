@@ -2,12 +2,19 @@
 // with fake plugins connecting over a real unix socket in a temporary directory.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { PluginChannel, type PluginEvent, sessionKey } from "../src/adapters/dsh/plugin-channel.ts";
+import {
+  CONNECTIONS_MAX,
+  PluginChannel,
+  type PluginEvent,
+  SESSIONS_MAX,
+  sessionKey,
+} from "../src/adapters/dsh/plugin-channel.ts";
 
 const S1 = "session-0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const S2 = "session-7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -23,8 +30,11 @@ async function until(pred: () => boolean, ms = 2000) {
 async function channel(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
   const path = join(dir, "dsh-plugin.sock");
-  // A stale file where the socket goes: replaced.
-  writeFileSync(path, "stale");
+  // A stale socket of this user where the socket goes (its adapter was killed): replaced.
+  spawnSync(process.execPath, [
+    "-e",
+    `require("node:net").createServer().listen(${JSON.stringify(path)}, () => process.kill(process.pid, "SIGKILL"))`,
+  ]);
   const events: PluginEvent[] = [];
   let changes = 0;
   const logs: string[] = [];
@@ -32,6 +42,7 @@ async function channel(t: TestContext) {
     path,
     version: "0.3.0",
     log: (l) => logs.push(l),
+    isAccount: (h) => h !== "/not-taken-in",
     onSessions: () => {
       changes += 1;
     },
@@ -71,7 +82,7 @@ async function plugin(
   return { socket, got, send };
 }
 
-test("the socket is the owner's only, and a stale file in its place is replaced", async (t) => {
+test("the socket is the owner's only, and a stale socket of this user in its place is replaced", async (t) => {
   const { path } = await channel(t);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.ok(statSync(path).isSocket());
@@ -199,4 +210,89 @@ test("a plugin that answers not ok, or goes, fails the delivery", async (t) => {
   const pending = ch.deliver("/s", S2, "turn", "x");
   silent.socket.destroy();
   assert.deepEqual(await pending, { ok: false, error: "plugin_gone" });
+});
+
+test("a plugin of a DSH_HOME that is not a dsh account taken in is refused", async (t) => {
+  const { ch, path } = await channel(t);
+  const p = await plugin(t, path);
+  p.send({ type: "hello", version: "0.3.0", dsh_home: "/not-taken-in", profile: "web", pid: 1 });
+  await until(() => p.got.length > 0);
+  assert.equal(p.got[0]?.["ok"], false);
+  assert.match(String(p.got[0]?.["error"]), /not a dsh account taken in/);
+  assert.equal(ch.sessions().size, 0);
+});
+
+test("a session two processes report is held by the first; messages go to it alone", async (t) => {
+  const { ch, path } = await channel(t);
+  const answer = (who: string) => (m: Record<string, unknown>) =>
+    m["type"] === "deliver"
+      ? { type: "delivered", delivery_id: m["delivery_id"], ok: true, error: who }
+      : null;
+  const first = await plugin(t, path, answer("first"));
+  const second = await plugin(t, path, answer("second"));
+  first.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  second.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "tui", pid: 2 });
+  first.send({
+    type: "sessions",
+    sessions: [{ session_id: S1, title: "default:a", status: "idle" }],
+  });
+  await until(() => ch.sessions().size === 1);
+  second.send({
+    type: "sessions",
+    sessions: [{ session_id: S1, title: "default:b", status: "running" }],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ch.sessions().get(sessionKey("/h", S1))?.title, "default:a", "the first holds it");
+  assert.equal((await ch.deliver("/h", S1, "turn", "x")).error, "first");
+  assert.equal(second.got.filter((m) => m["type"] === "deliver").length, 0);
+  // The first gone: the other one holds it now.
+  first.socket.destroy();
+  await until(() => ch.sessions().get(sessionKey("/h", S1))?.title === "default:b");
+  assert.equal((await ch.deliver("/h", S1, "turn", "x")).error, "second");
+});
+
+test("limits: at most 16 connections, 256 sessions in one message", async (t) => {
+  const { ch, path } = await channel(t);
+  const ps = [];
+  for (let i = 0; i < CONNECTIONS_MAX; i++) ps.push(await plugin(t, path));
+  const extra = await plugin(t, path);
+  await new Promise<void>((r) => {
+    if (extra.socket.destroyed) r();
+    else extra.socket.once("close", () => r());
+  });
+  assert.equal(extra.socket.destroyed, true, "one more is closed");
+  const p = ps[0];
+  assert.ok(p);
+  p.send({ type: "hello", version: "0.3.0", dsh_home: "/h", profile: "web", pid: 1 });
+  const many = Array.from({ length: SESSIONS_MAX + 10 }, (_, i) => ({
+    session_id: `session-0f8e2c1a-5b7d-4e3f-9a6c-${String(i).padStart(12, "0")}`,
+    title: null,
+    status: "idle",
+  }));
+  p.send({ type: "sessions", sessions: many });
+  await until(() => ch.sessions().size > 0);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ch.sessions().size, SESSIONS_MAX);
+});
+
+test("a path too long is not listened on; something else in its place is left alone", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-plg-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const long = new PluginChannel({
+    path: join(dir, "x".repeat(120), "dsh-plugin.sock"),
+    version: "0.3.0",
+    log: () => {},
+    isAccount: () => true,
+  });
+  await assert.rejects(long.listen(), /longer than 104 bytes/);
+  const file = join(dir, "dsh-plugin.sock");
+  writeFileSync(file, "not a socket");
+  const ch = new PluginChannel({
+    path: file,
+    version: "0.3.0",
+    log: () => {},
+    isAccount: () => true,
+  });
+  await assert.rejects(ch.listen());
+  assert.ok(statSync(file).isFile(), "left as it was");
 });

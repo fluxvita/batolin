@@ -48,7 +48,9 @@ export const name = "batolin";
 export const VERSION = ${JSON.stringify(version)};
 /** The source of every message this plugin writes into a session. Never the bare "plugin". */
 export const SOURCE = ${JSON.stringify(PLUGIN_SOURCE)};
-const RETRY_MS = 5000;
+/** Backoff while the adapter cannot be reached: from 1 s, doubling, at most 60 s (4.11). */
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 60000;
 
 /** The one way this plugin makes a message: always with SOURCE. */
 export function batolinMessage(text) {
@@ -73,6 +75,9 @@ export function apply(ctx, config = {}) {
   let ready = false;
   let timer = null;
   let stopped = false;
+  const retryMin = config.retryMs ?? RETRY_MIN_MS;
+  const retryMax = config.retryMaxMs ?? RETRY_MAX_MS;
+  let retry = retryMin;
 
   const send = (m) => {
     if (socket !== null && ready) socket.write(JSON.stringify(m) + "\\n");
@@ -143,24 +148,27 @@ export function apply(ctx, config = {}) {
             return;
           }
           ready = true;
+          retry = retryMin;
           sessions();
         } else if (m.type === "deliver" && ready) {
           void deliver(m);
         }
       }
     });
-    const retry = () => {
+    // Never waited on: what the session does goes on whether batolin is there or not.
+    const again = () => {
       if (socket === s) {
         socket = null;
         ready = false;
       }
       if (!stopped && timer === null) {
-        timer = setTimeout(open, config.retryMs ?? RETRY_MS);
+        timer = setTimeout(open, retry);
         timer.unref?.();
+        retry = Math.min(retry * 2, retryMax);
       }
     };
-    s.on("error", retry);
-    s.on("close", retry);
+    s.on("error", again);
+    s.on("close", again);
   };
 
   ctx.on("agent/created", ({ agent }) => {

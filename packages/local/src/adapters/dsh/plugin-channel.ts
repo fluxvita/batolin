@@ -17,14 +17,18 @@
 // socket is a guardrail, not a boundary (8.1 premise 1): a process of the same user can connect
 // and pose as the plugin, as it can read those sessions' files anyway.
 
-import { chmodSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { SESSION_ID } from "./batch.ts";
 
 /** One line's most bytes: a line longer than this ends the connection. */
 const LINE_MAX = 1024 * 1024;
-/** The most sessions one `sessions` message may list. */
-const SESSIONS_MAX = 1000;
+/** The most sessions one `sessions` message may list; the rest are dropped. */
+export const SESSIONS_MAX = 256;
+/** The most plugin connections at once; one more is closed at once. */
+export const CONNECTIONS_MAX = 16;
+/** The longest socket path a unix socket takes on macOS: a longer one is not listened on. */
+export const SOCKET_PATH_MAX = 104;
 /** How long a deliver waits for the plugin's answer. */
 const DELIVER_TIMEOUT_MS = 30_000;
 
@@ -53,6 +57,8 @@ export interface ChannelOptions {
   log: (line: string) => void;
   /** The sessions changed (any connection's list, a connection gone). */
   onSessions?: () => void;
+  /** Whether a DSH_HOME is a dsh account taken in (4.13): a plugin of another one is refused. */
+  isAccount: (dshHome: string) => boolean;
   onEvent?: (event: PluginEvent) => void;
 }
 
@@ -80,9 +86,15 @@ export class PluginChannel {
   }
 
   async listen(): Promise<void> {
-    // A socket file left by an adapter that ended without cleaning up is replaced.
+    // Too long for a unix socket: not listened on, and no shorter path elsewhere (/tmp) instead.
+    if (Buffer.byteLength(this.o.path) > SOCKET_PATH_MAX) {
+      throw new Error(`the plugin socket path is longer than ${SOCKET_PATH_MAX} bytes`);
+    }
+    // A socket left by an adapter that ended without cleaning up is removed; only that: a socket
+    // of this user. Anything else there stays, and listening fails.
     try {
-      unlinkSync(this.o.path);
+      const s = lstatSync(this.o.path);
+      if (s.isSocket() && s.uid === process.getuid?.()) unlinkSync(this.o.path);
     } catch {
       // None.
     }
@@ -109,13 +121,32 @@ export class PluginChannel {
     }
   }
 
-  /** Every session the connected plugins report, by key (a later report of a key wins). */
+  /**
+   * Every session the connected plugins report, by key. A session two connections report is the
+   * one that reported it first: it holds the session, and only it gets the session's messages.
+   */
   sessions(): Map<string, PluginSession> {
     const out = new Map<string, PluginSession>();
-    for (const c of this.conns) {
-      for (const s of c.sessions) out.set(sessionKey(s.dshHome, s.sessionId), s);
+    for (const [key, conn] of this.holders) {
+      const s = conn.sessions.find((x) => sessionKey(x.dshHome, x.sessionId) === key);
+      if (s !== undefined) out.set(key, s);
     }
     return out;
+  }
+
+  /** Which connection holds each session: the first to report it, until it stops. */
+  private readonly holders = new Map<string, Conn>();
+
+  private hold(conn: Conn): void {
+    for (const [key, c] of this.holders) {
+      if (c === conn && !conn.sessions.some((s) => sessionKey(s.dshHome, s.sessionId) === key)) {
+        this.holders.delete(key);
+      }
+    }
+    for (const s of conn.sessions) {
+      const key = sessionKey(s.dshHome, s.sessionId);
+      if (!this.holders.has(key)) this.holders.set(key, conn);
+    }
   }
 
   /**
@@ -129,9 +160,7 @@ export class PluginChannel {
     mode: "now" | "turn",
     text: string,
   ): Promise<{ ok: boolean; error: string | null }> {
-    const conn = [...this.conns].find((c) =>
-      c.sessions.some((s) => s.dshHome === dshHome && s.sessionId === sessionId),
-    );
+    const conn = this.holders.get(sessionKey(dshHome, sessionId));
     if (conn === undefined) return Promise.resolve({ ok: false, error: "no_plugin" });
     this.nextDelivery += 1;
     const id = `d${this.nextDelivery}`;
@@ -150,6 +179,11 @@ export class PluginChannel {
   }
 
   private accept(socket: Socket): void {
+    if (this.conns.size >= CONNECTIONS_MAX) {
+      this.o.log(`dsh plugin: more than ${CONNECTIONS_MAX} connections; one closed`);
+      socket.destroy();
+      return;
+    }
     const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map() };
     this.conns.add(conn);
     let buffer = "";
@@ -175,6 +209,10 @@ export class PluginChannel {
       if (!this.conns.delete(conn)) return;
       for (const w of conn.waiting.values()) w({ ok: false, error: "plugin_gone" });
       conn.waiting.clear();
+      // What it held is free: another connection reporting the session holds it next.
+      conn.sessions = [];
+      this.hold(conn);
+      for (const c of this.conns) this.hold(c);
       if (conn.sessions.length > 0) this.o.onSessions?.();
     };
     socket.on("close", gone);
@@ -189,6 +227,13 @@ export class PluginChannel {
       const dshHome = m["dsh_home"];
       if (typeof version !== "string" || typeof dshHome !== "string" || dshHome === "") {
         this.refuse(conn, "hello needs version and dsh_home");
+        return;
+      }
+      if (!this.o.isAccount(dshHome)) {
+        this.refuse(
+          conn,
+          `${dshHome} is not a dsh account taken in (batolin account add --host dsh)`,
+        );
         return;
       }
       if (major(version) !== major(this.o.version)) {
@@ -221,6 +266,7 @@ export class PluginChannel {
             },
           ];
         });
+        this.hold(conn);
         this.o.onSessions?.();
         return;
       }

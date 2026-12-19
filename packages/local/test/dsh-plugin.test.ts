@@ -58,7 +58,12 @@ async function setup(t: TestContext, o: { version?: string; flushError?: string 
     "let n = 0; export function createUserMessage(input) { n += 1; return { id: 'm' + n, role: 'user', ...input }; }\n",
   );
   const socketPath = join(dir, "dsh-plugin.sock");
-  const channel = new PluginChannel({ path: socketPath, version: "0.3.0", log: () => {} });
+  const channel = new PluginChannel({
+    path: socketPath,
+    version: "0.3.0",
+    log: () => {},
+    isAccount: () => true,
+  });
   const handlers = new Map<string, ((...a: unknown[]) => void)[]>();
   const flushed: string[] = [];
   const ctx = {
@@ -213,4 +218,38 @@ test("a plugin of another major version is refused and stops trying", async (t) 
   await until(() => s.channel.refusals.length === 1);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(s.channel.refusals.length, 1, "not retried");
+});
+
+test("while the adapter cannot be reached it retries with a doubling wait, up to a ceiling", async (t) => {
+  const s = await setup(t);
+  const { createServer } = await import("node:net");
+  const at: number[] = [];
+  // Something that takes connections and drops them at once, so each try is seen.
+  const server = createServer((c) => {
+    at.push(Date.now());
+    c.destroy();
+  });
+  const path = (s.channel as unknown as { o: { path: string } }).o.path;
+  await new Promise<void>((r) => server.listen(path, () => r()));
+  t.after(() => server.close());
+  const handlers: (() => void)[] = [];
+  s.mod.apply(
+    {
+      on: (n: string, fn: () => void) => {
+        if (n === "dispose") handlers.push(fn);
+      },
+      get: () => undefined,
+    },
+    { socketPath: path, env: { DSH_HOME: "/h" }, profile: "web", retryMs: 20, retryMaxMs: 80 },
+  );
+  t.after(() => {
+    for (const fn of handlers) fn();
+  });
+  await until(() => at.length >= 6, 5000);
+  const gaps = at.slice(1).map((v, i) => v - (at[i] as number));
+  assert.ok((gaps[1] as number) >= (gaps[0] as number) * 1.5, `doubling: ${gaps.join(",")}`);
+  assert.ok(
+    gaps.slice(3).every((g) => g < 160),
+    `capped near 80 ms: ${gaps.join(",")}`,
+  );
 });
