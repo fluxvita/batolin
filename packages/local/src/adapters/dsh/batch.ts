@@ -116,6 +116,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     o.onStarted?.(child.pid ?? null);
     let killTimer: ReturnType<typeof setTimeout> | null = null;
     const signal = (s: NodeJS.Signals) => {
+      // Never after it is gone: its pid, and its group's, may be another process's by then.
+      if (child.exitCode !== null || child.signalCode !== null) return;
       try {
         if (child.pid === undefined) return;
         process.kill(-child.pid, s);
@@ -150,6 +152,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       child.on("close", (code, sig) => {
         result.exit = code;
         result.signal = sig;
+        if (killTimer !== null) clearTimeout(killTimer);
+        killTimer = null;
         for (const w of waiting.values()) w.fail(new Error("dsh exited"));
         waiting.clear();
         done();
@@ -304,6 +308,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         clearTimeout(grace);
       })
       .finally(() => {
+        if (killTimer !== null) clearTimeout(killTimer);
         for (const a of answerTimers) clearTimeout(a);
         if (approvals.size > 0) o.onApproval?.(null);
         clearTimeout(timer);
