@@ -93,7 +93,7 @@ test("the example of 4.15 is adopted, with the model it describes", () => {
     },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify([...c.adapters])), [
-    ["claude-code", { builtin: true, env: {}, scan: [] }],
+    ["claude-code", { builtin: true, env: {}, envGiven: true, scan: [] }],
   ]);
 });
 

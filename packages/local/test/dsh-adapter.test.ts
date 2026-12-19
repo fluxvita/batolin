@@ -601,3 +601,50 @@ test("an account taken out: its plugin is closed and its sessions no longer list
   const listed = p.ops("adapter.sessions").at(-1)?.params["sessions"] as unknown[];
   assert.deepEqual(listed, []);
 });
+
+// Fails if, before the local process has said which accounts are taken in (no scan list yet), a
+// plugin of the adapter's own default DSH_HOME is taken for an account.
+test("no scan list yet: no account, a plugin is refused", async (t) => {
+  const { connect } = await import("node:net");
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sock = join(dir, "dsh-plugin.sock");
+  const adapter = new DshAdapter({
+    connect: () => new Promise(() => {}),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    env: { DSH_HOME: dir, HOME: "/nonexistent" },
+    pluginSocket: sock,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  let socket: ReturnType<typeof connect> | null = null;
+  for (let i = 0; i < 200 && socket === null; i++) {
+    try {
+      const s = connect(sock);
+      await new Promise<void>((res, rej) => {
+        s.once("connect", () => res());
+        s.once("error", rej);
+      });
+      socket = s;
+    } catch {
+      await new Promise((x) => setTimeout(x, 5));
+    }
+  }
+  assert.ok(socket);
+  t.after(() => socket?.destroy());
+  let got = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (d: string) => {
+    got += d;
+  });
+  socket.write(
+    `${JSON.stringify({ type: "hello", version: "0.0.0", dsh_home: dir, profile: "web", pid: 1 })}\n`,
+  );
+  for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
+  assert.match(got, /"ok":false/);
+});

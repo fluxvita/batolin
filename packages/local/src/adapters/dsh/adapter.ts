@@ -127,7 +127,7 @@ export class DshAdapter {
   /** Sessions held through the plugin, by session id. */
   private readonly held = new Map<string, Held>();
   /** The account environments to scan (4.14 `scan`): which DSH_HOMEs are taken in. */
-  private scanEnvs: Record<string, string>[] = [{}];
+  private scanEnvs: Record<string, string>[] = [];
   /** The last refusal logged for a claim, by session id. */
   private readonly claimRefusals = new Map<string, string>();
   /** The state last reported for each instance, and when. */

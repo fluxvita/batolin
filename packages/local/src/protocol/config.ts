@@ -94,6 +94,11 @@ export interface AdapterSettings {
   claim?: "named" | "launched";
   /** The default account environment for this host's commands (4.11). */
   env: Record<string, string>;
+  /**
+   * Whether `env` is written (even as {}). For dsh it says whether the default account (~/.dsh)
+   * is taken in at all (4.11 "dsh"): unwritten, only the accounts of `scan` are.
+   */
+  envGiven?: boolean;
   /** Further account environments to list sessions in, each shaped like `env` (4.14 `scan`). */
   scan: Record<string, string>[];
 }
@@ -541,7 +546,10 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         const enabled = c.bool(o["enabled"], [...path, "enabled"]);
         if (enabled !== null) settings.enabled = enabled;
       }
-      if (o["env"] !== undefined) settings.env = c.env(o["env"], [...path, "env"]);
+      if (o["env"] !== undefined) {
+        settings.env = c.env(o["env"], [...path, "env"]);
+        settings.envGiven = true;
+      }
       if (o["claim"] !== undefined) {
         const claim = o["claim"];
         if (claim === "named" || claim === "launched") settings.claim = claim;

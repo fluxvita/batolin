@@ -164,14 +164,16 @@ export interface AccountStatus {
 
 /** The accounts of the adopted config.json, each once: each host's `env`, then its `scan`. */
 function accountsOf(config: Config): (ConfiguredAccount & { env: Record<string, string> })[] {
-  return [...config.adapters.entries()].flatMap(([host, s]) =>
-    [s.env, ...s.scan].map((env, i) => ({
+  return [...config.adapters.entries()].flatMap(([host, s]) => {
+    // dsh's default account (~/.dsh) only when taken in itself: adapters.dsh.env written (4.11).
+    const withDefault = host !== "dsh" || s.envGiven === true;
+    return [...(withDefault ? [s.env] : []), ...s.scan].map((env, i) => ({
       host,
       env: { ...env },
       config_dir: accountDir(host, env),
-      default: i === 0,
-    })),
-  );
+      default: withDefault && i === 0,
+    }));
+  });
 }
 
 /**
