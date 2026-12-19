@@ -2,6 +2,7 @@
 // inherited on fd 3 (`--builtin=<pid>`), or on its own, connecting to the local process's endpoint.
 
 import { Socket } from "node:net";
+import { join } from "node:path";
 import { checkHome, resolveHome, UnsafeHomeError } from "../../home.ts";
 import { VERSION } from "../../version.ts";
 import { connectAdapter } from "../claude-code/wire.ts";
@@ -42,6 +43,8 @@ const adapter = new DshAdapter({
   // Both programs keep their data under ~/.gemini (research/antigravity-probes §2).
   version: VERSION,
   pid: process.pid,
+  // Where batolin's dsh plugin connects (4.11 "dsh").
+  pluginSocket: join(home, "dsh-plugin.sock"),
   builtin: BUILTIN,
   log,
 });
