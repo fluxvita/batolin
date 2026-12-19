@@ -126,3 +126,66 @@
 
 **没有测的**：ACP 续接同一个会话；`turn/end` 的 `error` 之外别的失败原因（例如额度用完、网络错误）；插件在 `web` 这种多会话的 profile 里按会话分键。
 
+## 9. 适配器的实现计划（判断，交 design 写规格）
+
+依据是 §8 的实测和对 0.3.0-rc.4 的静态阅读。凡是标「待定」的，是规格要做的选择；标「待测」的，要再实测。
+
+**宿主声明**（4.14）：
+- `accounts`：`config_dir`，`account_env` 为 `["DSH_HOME"]`（不设时 `~/.dsh`）。凭据、会话、存储都在 `DSH_HOME` 一级，各 profile 共用；profile 不是账号，是一种「应用的组合」（`web`、`sdk`、`acp`、用户自建的），由席位的 `start` 选。
+- `instances`：`resident`。batolin 启动的实例是一个常驻的 `dsh --profile sdk` 进程；建议一个席位一个进程，不让几个席位共用一个：
+  - 一个进程里一条坏消息会挡住整个进程的退出（§8 插件那条），共用时会连累别的席位；
+  - dsh 的命令执行工具不设能认出会话的环境变量，席位的环境变量（4.11 接入约定里的 line、席位名、凭据）只能经进程环境带给会话里的命令，一个进程一个席位才对得上。
+- `host_process`：`exe` 为 `dsh`（npm 装的是 `node …/@deepseek-ai/dsh/lib/bin.js`，要按参数认，待测）。
+- `session_env`：dsh 不设会话变量，留空；见下面「认定调用方」。
+- `attach_command`、`open_command`：都没有。`dsh web` 没有指定会话的参数，0.3.0 不出厂终端界面。界面写明在 dsh 的 web 里打开它。
+- `transcript`：`true`（见下）。
+
+**发现与认领**：
+- batolin 启动的：会话 ID 由适配器自己定（`session-<uuid>`，`session/prompt` 时建立），启动即知道，不用扫描。
+- 人自己开的：只能经插件。插件装进人用的 profile（例如 `web`），在 `agent/created` 时看到 agent 和会话 ID，从会话事件里的 `session/title` 拿标题，按 `<line>:<席位>` 认领（4.2），像 Claude Code 的 hook 一样连本机进程。
+- 不经插件只能「看」：`DSH_HOME/sessions/<工作区>/session-<ID>/` 下有会话记录和 `session.lock`（POSIX 上不阻塞地加锁），锁被持有就是有进程开着它。标题要从记录里读 `session/title` 事件。这只够列出、判断开没开着，送不了消息。
+- 人在 web 里开着的会话，适配器接不过来（`session/resume` 被拒，§8），只能经插件送；人关掉之后，适配器能按需用 sdk 接续。
+
+**送消息**（4.6、4.14 的投递方式）：
+- sdk 的 `session/prompt`：空闲时叫醒新的一轮，忙时排成下一轮，对应 `turn`；sdk 没有 `steer`。
+- 插件：
+  - `steer`：在当前这一步之后进会话、仍在这一轮里，对应 `now`；
+  - `followup`：空闲时自己叫醒新的一轮，忙时排到下一轮，对应 `turn`；
+  - `inject`（进下一步、不叫醒），可以做 `passive`，待测。
+- 确认：插件送完调 `ctx.get("sessions").flush(session)`，正常回来就是已经写进会话记录，`confirms` 可以为 `true`；抛错就是没送到。
+- **来源是护栏，要有测试**：来源固定写 `plugin:batolin`，由一个常量给出，构造消息的地方只认它；写成字面量 `plugin` 会让被叫醒的那一轮以 `error` 结束，坏消息卡在收件箱里，连进程都退不出（§8）。测试断言送出的每条消息的来源都是这个常量，并做变异检查。sdk 的 `session/prompt` 由 dsh 自己写来源（`user`），不经这个常量。
+- sdk 送的消息在会话里的来源是 `user`，模型和人都会当成用户说的；插件送的是 `plugin:batolin`。和 Antigravity 一样，4.6 的包装是唯一的反证。
+
+**状态**（4.7）：
+- 忙闲：sdk 是 `session.status` 的 `running`、`idle`；插件是 `agent/status`。
+- 一轮结束：`turn/end {turn, reason}`，`reason.kind` 为 `completed` 或 `error`（带 `error.message`）。先 `turn/end`、后 `idle`。别的失败原因（额度、网络）待测；归类之前只报一轮结束。
+- 问题（`question`）：dsh 没有「等人」这个状态，审批挂着时仍是 `running`。sdk 由客户端收 `approval/request {toolName, callId, reason}`；插件看 `approval/asked`、`approval/decided` 事件。
+- sdk 的审批归客户端答，也就是适配器。适配器不替人批准：
+  - 待定：`initialize` 不开 `approvalRequests` 时由谁决定（默认处理，待测），还是开着、转成 `question` 信号、等人经 batolin 或 dsh 的 web 答。
+  - 权限模式按席位声明里的 `permission_mode` 选预设（`read-only`、`workspace-write`、`danger-full-access`），`skip_permission_modes` 为 `danger-full-access`。
+
+**按需启动与续接**（4.8）：
+- 启动：`start.argv`（例如 `["dsh", "--profile", "sdk"]`）加上 `cwd` 起进程，`initialize`，新会话第一句是 `start.prompt`。
+- `initialize` 必须给 `provider` 和 `model`，sdk 不替你选，见下面「模型配置」。
+- 续接：`session/resume {sessionId, permissionMode?}`；适配器重启后照它接上。
+- 停：`shutdown`，等进程退出，超时按 pid 停。
+
+**认定调用方**（4.2）：会话里的 Agent 调 `batolin` 时，batolin 启动的实例靠进程环境里的席位变量认出（一个席位一个进程）；人自己开的会话没有会话变量，命令行认不出调用方，只能靠插件把消息送进去、回复走 `batolin reply` 时按 4.2 当作未认领的会话处理，待定。
+
+**会话记录**（0036 的 `transcript`）：
+- 在 `DSH_HOME/sessions/<工作区>/session-<ID>/session.v4.jsonl.zstd`，按批追加，每批一个 zstd 帧。Node 24 的 `zlib` 能解 zstd，所以能逐帧往后跟；共用的跟读器要加一个「按 zstd 帧而不是按行」的读法。
+- 分类：`user/message` 来源为 `user` 的是 `user`，来源为 `plugin:batolin` 的是 `batolin`；`assistant/message` 是 `assistant`；`tool/call`、`tool/result` 是 `tool_call`、`tool_result`。别的来源（`time-context`、`runtime-context`、`skill-catalog` 等，dsh 自己加的提示）和别的事件跳过。
+- 格式名里带版本（`format v4`），dsh 有从 v0 一路迁移的代码，换版本要重新核对。
+
+**信号**（4.14 `observed`）：
+- 上下文：每次请求有 `request/context` 事件，带 `contextWindow`；用量在 `assistant/message` 的 usage 里，具体字段待核对。
+- 额度：dsh 按提供方取模型，没有统一的额度出口，报 `unknown`。
+
+**模型配置（待定，交 design）**：用户在 `web` 里选的提供方和模型，写在 `profiles/web/cordis.patch.yml`，别的 profile 看不到；`initialize` 又要求明说 `provider`、`model`。可选的做法：
+1. 席位的 `start.argv` 由用户写全，例如 `["dsh", "--profile", "sdk", "--patch", "<他的 web 那份>"]`，另在席位声明里写 `provider`、`model`。batolin 只照声明传参，不读用户的配置。代价：用户要知道这些名字，换模型时要改两处。
+2. 建议用户为 batolin 的席位建一个专用的 profile（`dsh --profile batolin --from-default-profile sdk`，在里面配好模型），`start.argv` 指向它；`provider`、`model` 仍写在席位声明里。和 1 一样不碰用户的配置，profile 和日常用的分开。
+3. 适配器读用户的覆盖层，自己找出提供方和模型。要读用户的配置文件，提供方的配置里可能还有密钥；不建议。
+4. 用 `dsh --profile web --dump-config` 让 dsh 自己输出组合后的配置再取。等于 3，只是换了个读法，输出里同样可能有密钥；不建议。
+
+倾向 2，1 作为它的简化写法。
+
