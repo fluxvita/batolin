@@ -12,8 +12,11 @@ import { describe, it, type TestContext } from "node:test";
 import { WebSocket } from "ws";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
+  CHANGES,
   cspFor,
   FOLLOWS,
+  LISTED,
+  MAX_SOCKETS_PER_SESSION,
   READ_ONLY,
   sameSecret,
   type Timers,
@@ -500,8 +503,9 @@ describe("batolin ui: the token", () => {
 
 describe("batolin ui: the lists, as the specification has them", () => {
   // Fails if a request or a stream is added to (or taken from) the forwarded lists without the
-  // specification's list changing with it (4.13 "转发的范围": these, and no write).
-  it("READ_ONLY and FOLLOWS, word for word", () => {
+  // specification's list changing with it (4.13 "页面的接口": reading, changing this device,
+  // entering; the decision inbox comes later).
+  it("READ_ONLY, CHANGES and FOLLOWS, word for word", () => {
     assert.deepEqual([...READ_ONLY].sort(), [
       "account.list",
       "doctor",
@@ -509,12 +513,30 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "local.status",
       "log.query",
       "msg.get",
+      "primary.list",
       "queue.list",
       "rules.check",
+      "rules.read",
       "rules.show",
       "status.get",
+      "ui.info",
     ]);
-    assert.deepEqual([...FOLLOWS].sort(), ["log.follow", "status.follow"]);
+    assert.deepEqual([...CHANGES].sort(), [
+      "account.add",
+      "account.remove",
+      "line.use",
+      "rules.write",
+      "seat.clear",
+      "seat.enter",
+      "seat.start",
+      "seat.stop",
+    ]);
+    assert.deepEqual([...LISTED].sort(), [...READ_ONLY, ...CHANGES].sort());
+    assert.deepEqual([...FOLLOWS].sort(), [
+      "log.follow",
+      "seat.transcript.follow",
+      "status.follow",
+    ]);
   });
 });
 
@@ -575,22 +597,18 @@ describe("batolin ui: the credential and the list", () => {
     assert.equal(s.fake.calls.length, 0);
   });
 
-  // Fails if a request off the read-only list is forwarded (a write, an admin request, a
-  // stream as a request), or one on it is not.
-  it("only the read-only list is forwarded", async (t) => {
+  // Fails if a request off the list is forwarded (an admin request, a rules push or a leave
+  // the page has no business with, a stream as a request), or one on it is not.
+  it("only the list is forwarded", async (t) => {
     const s = await start(t);
     const credential = await session(s);
     const auth = { authorization: `Bearer ${credential}` };
     for (const op of [
-      "rules.write",
-      "rules.read",
-      "line.use",
-      "account.add",
-      "account.remove",
-      "seat.start",
-      "seat.stop",
-      "seat.clear",
       "local.stop",
+      "rules.push",
+      "rules.pull",
+      "cloud.leave",
+      "device.lines",
       "send",
       "status.follow",
       "log.follow",
@@ -602,16 +620,19 @@ describe("batolin ui: the credential and the list", () => {
       assert.equal(r.status, 403, op);
     }
     assert.equal(s.fake.calls.length, 0, "nothing off the list reached the local process");
-    for (const op of READ_ONLY) {
+    for (const op of LISTED) {
       const r = await post(s, "api", { op, params: { seat: "dev" }, line: "ops" }, auth);
       assert.equal(r.status, 200, op);
       assert.deepEqual(JSON.parse(r.body), { ok: true, result: { answered: op } });
     }
     assert.deepEqual(
       s.fake.calls.map((c) => c.op),
-      [...READ_ONLY],
+      [...LISTED],
     );
-    assert.deepEqual(s.fake.calls[0], { op: "local.status", params: { seat: "dev" }, line: "ops" });
+    assert.deepEqual(
+      s.fake.calls.find((c) => c.op === "local.status"),
+      { op: "local.status", params: { seat: "dev" }, line: "ops" },
+    );
   });
 
   // Fails if requests are forwarded while the local process is not connected (disconnected,
@@ -628,6 +649,42 @@ describe("batolin ui: the credential and the list", () => {
 });
 
 describe("batolin ui: the WebSocket", () => {
+  // Fails if one session may keep more than MAX_SOCKETS_PER_SESSION WebSockets open (4.13), or
+  // a closed one keeps counting. (A second session needs a second token, which only batolin ui
+  // gives: the token is used once.)
+  it("at most MAX_SOCKETS_PER_SESSION per session", async (t) => {
+    const s = await start(t);
+    const one = await session(s);
+    const ready = async (credential: string) => {
+      const c = openWs(s);
+      await c.opened;
+      c.ws.send(JSON.stringify({ auth: credential }));
+      const end = Date.now() + 3000;
+      let closed: { code: number } | null = null;
+      void c.closed.then((x) => {
+        closed = x;
+      });
+      while (c.messages.length === 0 && closed === null && Date.now() < end) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return { c, ok: c.messages[0]?.["type"] === "ready", closed: () => closed };
+    };
+    const open = [];
+    for (let i = 0; i < MAX_SOCKETS_PER_SESSION; i++) {
+      const r = await ready(one);
+      assert.equal(r.ok, true, `socket ${i + 1}`);
+      open.push(r.c);
+    }
+    const extra = await ready(one);
+    assert.equal(extra.ok, false, "one more of the same session");
+    assert.equal(((await extra.c.closed) as { code: number }).code, 1008);
+    // One closed: room for one again.
+    open[0]?.ws.close();
+    await open[0]?.closed;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await ready(one)).ok, true, "after one closed");
+  });
+
   // Fails if a first frame that is not the credential is answered, forwarded or left open.
   it("a first frame that is not the credential: closed, nothing pushed", async (t) => {
     const s = await start(t);
