@@ -27,7 +27,10 @@ If either fails, stop and tell your user what is missing. Do not install Node.js
 ```sh
 npm install --global @fluxvita/batolin@next
 btl --version      # prints batolin and the installed version
+npm view @fluxvita/batolin@next version --prefer-online   # the version that should be there
 ```
+
+If the two versions differ, npm installed from metadata it had cached: install the exact version, `npm install --global @fluxvita/batolin@<the version npm view printed>`, and check again.
 
 If npm fails with a permission error (`EACCES`), stop and tell your user. Do not retry with `sudo`. A Node.js version manager (fnm, nvm) avoids the problem. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
 

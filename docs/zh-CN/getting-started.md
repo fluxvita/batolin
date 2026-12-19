@@ -26,7 +26,10 @@
 
 ```sh
 npm install --global @fluxvita/batolin@next
+btl --version
 ```
+
+`btl --version` 打出的版本应当和 `npm view @fluxvita/batolin@next version --prefer-online` 给的一样。打出的是更旧的版本时，是 npm 用了它缓存的元数据：照那个版本号装，`npm install --global @fluxvita/batolin@<版本>`。
 
 `@next` 装的是最新的预发布版，第 8 节（几台电脑）要用它；不带它，npm 装的是最新的正式版。这个包装上 `batolin` 和它的短名 `btl`；这一页用 `btl`。用 Node.js 版本管理器（fnm、nvm）时，装上的东西属于装它时用的那个 Node.js 版本：换了 Node.js 版本之后，要重新装 batolin、执行 `btl start`。要开发 batolin 本身，改为从检出的代码安装：见 README 的 [From a checkout](../../README.md#from-a-checkout)。
 

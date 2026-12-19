@@ -695,5 +695,28 @@ describe("batolin start: Antigravity, a host with one login (4.13)", () => {
       [kept?.["selected"], kept?.["scan"], kept?.["hook"]],
       [true, "unchanged", "unchanged"],
     );
+    // An older version's plugin (as after an upgrade): start --yes updates it (#297).
+    const older = readFileSync(plugin(s.home), "utf8").replace(
+      `(batolin ${VERSION} `,
+      "(batolin 0.0.1 ",
+    );
+    writeFileSync(plugin(s.home), older);
+    const upgraded = await cli(["start", "--yes", "--json"], s.env);
+    assert.equal(antigravityOf(JSON.parse(upgraded.stdout))?.["hook"], "updated", upgraded.stderr);
+    assert.match(
+      readFileSync(plugin(s.home), "utf8"),
+      new RegExp(`\\(batolin ${VERSION.replaceAll(".", "\\.")} `),
+    );
+    // With --account (only those given, and those taken in already): still listed, and updated.
+    writeFileSync(plugin(s.home), older);
+    const account = join(s.home, ".claude-work");
+    mkdirSync(account, { recursive: true });
+    const withAccount = await cli(["start", "--yes", "--json", "--account", account], s.env);
+    const listed = antigravityOf(JSON.parse(withAccount.stdout));
+    assert.deepEqual(
+      [listed?.["selected"], listed?.["hook"]],
+      [true, "updated"],
+      withAccount.stdout,
+    );
   });
 });
