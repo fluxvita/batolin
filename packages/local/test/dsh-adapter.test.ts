@@ -515,3 +515,47 @@ test("a plugin of a DSH_HOME not taken in is refused", async (t) => {
   for (let i = 0; i < 200 && !got.includes("\n"); i++) await new Promise((x) => setTimeout(x, 2));
   assert.match(got, /"ok":false/);
 });
+
+// Fails if a batolin-started session under another DSH_HOME is looked for under the adapter's
+// own default (a data directory that may not be an account), reported with the default's
+// environment, or that default is listed as read (4.11 "dsh": ~/.dsh only when taken in).
+test("a session under another DSH_HOME is looked for there only, with that environment", async (t) => {
+  const other = mkdtempSync(join(tmpdir(), "bl-dshother-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  mkdirSync(join(other, "sessions", "-w-", S1), { recursive: true });
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  await r.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: other }] });
+  const l = launch();
+  l.start.env = { ...l.start.env, DSH_HOME: other };
+  await r.adapter.onEvent({ event: "launch", ...l });
+  await r.adapter.scanOnce();
+  assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
+    sessions: [
+      {
+        session_id: S1,
+        pid: null,
+        name: null,
+        status: null,
+        state: null,
+        host_env: { DSH_HOME: other },
+      },
+    ],
+    listed: [{ DSH_HOME: other }],
+  });
+});
+
+// Fails if a session's environment is not the configured entry for its DSH_HOME: the default
+// written as DSH_HOME itself must come back as that, not as {}.
+test("the environment reported is the configured entry for the session's DSH_HOME", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  mkdirSync(join(r.dshHome, "sessions", "-w-", S1), { recursive: true });
+  await r.adapter.onEvent({ event: "scan", scan: [{ DSH_HOME: r.dshHome }] });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  await r.adapter.scanOnce();
+  const listed = r.ops("adapter.sessions").at(-1)?.params as {
+    sessions: { host_env: unknown }[];
+    listed: unknown[];
+  };
+  assert.deepEqual(listed.sessions[0]?.host_env, { DSH_HOME: r.dshHome });
+  assert.deepEqual(listed.listed, [{ DSH_HOME: r.dshHome }]);
+});

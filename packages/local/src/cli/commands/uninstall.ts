@@ -28,8 +28,10 @@ import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { abortableSleep } from "../../cloud/join.ts";
 import { existingDataDirId } from "../../data-id.ts";
+import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
+import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
 import { Store } from "../../local/store/store.ts";
 import {
   applyPlugin,
@@ -54,6 +56,7 @@ import {
 import { sessionVarsInEnv } from "../session-env.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
+import { dshVersion, removeCommand, removePlugin } from "./dsh-account.ts";
 import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
 import { homeAccounts } from "./start.ts";
 
@@ -171,6 +174,8 @@ export interface UninstallResult {
     note: string | null;
     /** batolin's Antigravity plugin (4.13): absent when it could not be looked at. */
     plugin?: { dir: string; result: string; message: string };
+    /** batolin's dsh plugin, by account and profile (4.11 "dsh"): absent when there is none. */
+    dsh?: { dsh_home: string; profile: string; removed: boolean; message: string | null }[];
   };
   /**
    * Step 2: null when not done (no --purge, or no cloud.json); unreachable: the cloud could not be
@@ -213,9 +218,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
   return {
     name: "uninstall",
     summary: "take out what batolin added: hooks, the local process; --purge the data too",
-    usage: "batolin uninstall [--yes] [--purge [--purge-hub]] [--force]",
+    usage: "batolin uninstall [--yes] [--purge [--purge-hub]] [--force] [--dsh <path>]",
     options: {
       yes: { type: "boolean" },
+      dsh: { type: "string" },
       purge: { type: "boolean" },
       "purge-hub": { type: "boolean" },
       force: { type: "boolean" },
@@ -282,6 +288,8 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       } catch (err) {
         warn(`batolin's Antigravity plugin is not looked at: ${(err as Error).message}`);
       }
+      // batolin's dsh plugin, in the profiles accounts.json records (read directly, 4.11 "dsh").
+      const dshPlugins = recordedDshProfiles(home, warn);
       const cloud = readCloudFile(home);
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
@@ -323,6 +331,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           for (const d of dirs) say(`     ${d}`);
           if (plugin?.changes != null)
             say(`     and take batolin's Antigravity plugin out: ${plugin.dir}`);
+          for (const d of dshPlugins) {
+            say(`     and take batolin's dsh plugin out of profile ${d.profile} of ${d.dshHome}`);
+          }
         }
       });
       // Deleting the data directory is not undone: asked with no as the default.
@@ -352,6 +363,29 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         if (plugin.result === "failed") {
           warn(`${plugin.dir}: ${plugin.message}`);
           result.hooks.ok = false;
+        }
+      }
+      if (dshPlugins.length > 0) {
+        result.hooks.dsh = [];
+        const exe =
+          typeof values["dsh"] === "string" && values["dsh"] !== "" ? values["dsh"] : "dsh";
+        for (const d of dshPlugins) {
+          const v = await dshVersion(ctx, exe, d.dshHome);
+          const message = v.ok
+            ? await removePlugin(ctx, exe, d.dshHome, d.profile)
+            : `${exe} is not dsh 0.3 (${v.version}): run ${removeCommand(d.dshHome, d.profile)}, or uninstall again with --dsh <path>`;
+          result.hooks.dsh.push({
+            dsh_home: d.dshHome,
+            profile: d.profile,
+            removed: message === null,
+            message,
+          });
+          if (message === null)
+            say(`batolin's dsh plugin taken out of ${d.profile} (${d.dshHome})`);
+          else {
+            warn(`batolin's dsh plugin is still in ${d.profile} (${d.dshHome}): ${message}`);
+            result.hooks.ok = false;
+          }
         }
       }
       let failed = !result.hooks.ok;
@@ -620,4 +654,32 @@ export function notStopped(home: string, since: string): string[] {
   } finally {
     store?.close();
   }
+}
+
+/** The dsh accounts' plugin profiles accounts.json records; what cannot be read is said. */
+function recordedDshProfiles(home: string, warn: (text: string) => void) {
+  const out: { dshHome: string; profile: string }[] = [];
+  let text: string | null;
+  try {
+    text = readOwnFile(join(home, ACCOUNTS_FILE));
+  } catch (err) {
+    warn(`batolin's dsh plugin is not looked for: ${(err as Error).message}`);
+    return out;
+  }
+  if (text === null) return out;
+  try {
+    const doc = JSON.parse(text) as { accounts?: unknown };
+    for (const a of Array.isArray(doc.accounts) ? doc.accounts : []) {
+      const e = a as { host?: unknown; config_dir?: unknown; profiles?: unknown };
+      if (e.host !== "dsh" || typeof e.config_dir !== "string" || !Array.isArray(e.profiles))
+        continue;
+      for (const p of e.profiles) {
+        if (typeof p === "string" && PROFILE_NAME.test(p))
+          out.push({ dshHome: e.config_dir, profile: p });
+      }
+    }
+  } catch {
+    warn(`${ACCOUNTS_FILE} is not JSON: batolin's dsh plugin is not looked for`);
+  }
+  return out;
 }
