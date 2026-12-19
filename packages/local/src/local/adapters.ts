@@ -229,6 +229,18 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // Its seats are unknown and push falls away, whether the connection or only the stream went.
     this.o.states?.adapterGone(host);
     this.launcher?.adapterGone(host);
+    this.onAdapterGone?.(host);
+  }
+
+  /** Told when an adapter goes (what it was doing for others ends: records being read, 0036). */
+  onAdapterGone: ((host: string) => void) | null = null;
+
+  /** Sends an event on `host`'s adapter.attach stream; false when it is not attached (0036). */
+  emitTo(host: string, event: string, fields: Record<string, unknown>): boolean {
+    const a = this.attached.get(host);
+    if (a === undefined || a.stream.closed) return false;
+    a.stream.emit(event, fields);
+    return true;
   }
 
   /** The adapters online, for local.status (4.14). */

@@ -87,18 +87,7 @@ export function writeLauncher(
   url: string,
   uid: number = process.getuid?.() ?? -1,
 ): Launcher {
-  const dir = join(home, "ui");
-  try {
-    mkdirSync(dir, { mode: 0o700 });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-  }
-  const st = lstatSync(dir);
-  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a directory`);
-  if (uid !== -1 && st.uid !== uid) throw new Error(`${dir} is not owned by this user`);
-  if ((st.mode & 0o077) !== 0) {
-    throw new Error(`${dir} has mode ${(st.mode & 0o777).toString(8)}: group or other may use it`);
-  }
+  const dir = uiDir(home, uid);
   const path = join(dir, `open-${randomBytes(8).toString("hex")}.html`);
   const fd = openSync(path, "wx", 0o600);
   try {
@@ -115,6 +104,27 @@ export function writeLauncher(
       rmSync(path, { force: true });
     },
   };
+}
+
+/**
+ * `<home>/ui/`, batolin ui's own files (the launcher, seat.enter's scripts): made 0700 if missing,
+ * and refused unless it is a directory (not a link) of this user with no permission for group or
+ * other. Throws with the reason.
+ */
+export function uiDir(home: string, uid: number = process.getuid?.() ?? -1): string {
+  const dir = join(home, "ui");
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`${dir} is not a directory`);
+  if (uid !== -1 && st.uid !== uid) throw new Error(`${dir} is not owned by this user`);
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(`${dir} has mode ${(st.mode & 0o777).toString(8)}: group or other may use it`);
+  }
+  return dir;
 }
 
 /** The launcher page: straight on to `url` (only URL characters: no escaping needed beyond JSON). */

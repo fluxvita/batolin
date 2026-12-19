@@ -116,6 +116,8 @@ export interface Config {
     history_days: number;
   };
   delivery: { truncate_bytes: number };
+  /** batolin ui (4.13, 4.15 `ui`): the seats its board puts first, as written. */
+  ui: { primary: { line: string; seat: string }[] };
 }
 
 /** The initial values of the settings (4.8, 4.6, 4.12, 4.14; the example of 4.15). */
@@ -139,6 +141,7 @@ export function defaultConfig(): Config {
     launcher: { ...CONFIG_DEFAULTS.launcher },
     retention: { ...CONFIG_DEFAULTS.retention },
     delivery: { ...CONFIG_DEFAULTS.delivery },
+    ui: { primary: [] },
   };
 }
 
@@ -298,7 +301,16 @@ class Checker {
   }
 }
 
-const TOP_KEYS = ["version", "seats", "adapters", "launcher", "retention", "delivery", "templates"];
+const TOP_KEYS = [
+  "version",
+  "seats",
+  "adapters",
+  "launcher",
+  "retention",
+  "delivery",
+  "ui",
+  "templates",
+];
 const START_KEYS = ["argv", "cwd", "permission_mode", "prompt", "env", "env_pass", "requires"];
 
 function start(c: Checker, value: JsonValue | undefined, path: Path): Start | null {
@@ -572,6 +584,24 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
     history_days: true,
   });
   section("delivery", { truncate_bytes: true });
+
+  // 4.15 `ui`: `primary`, the seats batolin ui's board puts first, `<line>:<seat>` each. Only how
+  // this device's page is laid out; no right comes with it.
+  if (top["ui"] !== undefined) {
+    const o = c.object(top["ui"], ["ui"], ["primary"]);
+    if (o?.["primary"] !== undefined) {
+      const list = c.array(o["primary"], ["ui", "primary"]) ?? [];
+      for (const [i, item] of list.entries()) {
+        const at = ["ui", "primary", i];
+        const parts = typeof item === "string" ? item.split(":") : [];
+        if (parts.length !== 2 || !isName(parts[0]) || !isName(parts[1])) {
+          c.error(at, "must be <line>:<seat>, each a name: [a-z0-9_-]+, at most 64 bytes");
+          continue;
+        }
+        config.ui.primary.push({ line: parts[0] as string, seat: parts[1] as string });
+      }
+    }
+  }
 
   return { config: c.failed ? null : config, problems: c.problems };
 }

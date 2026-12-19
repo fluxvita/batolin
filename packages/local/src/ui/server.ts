@@ -41,13 +41,16 @@ export const FAILURE_HINT = 5;
 export const MAX_BODY_BYTES = 64 * 1024;
 /** The streams one WebSocket may follow at once (guardrail). */
 export const MAX_FOLLOWS = 16;
+/** The WebSockets one session may have open at once (initial value, guardrail; 4.13). */
+export const MAX_SOCKETS_PER_SESSION = 4;
 
 /**
- * The read-only requests forwarded (4.13 "转发的范围"): the local protocol's, and two this
- * process answers itself from the command line's library: `account.list` (account ls's) and
- * `doctor` (doctor --json's checks).
+ * The reading requests (4.13 "页面的接口"): the local protocol's, as they are, and those this
+ * process answers itself: `ui.info`, `account.list` (account ls's rows), `primary.list` (the
+ * board's primary seats) and `doctor` (doctor --json's checks).
  */
 export const READ_ONLY: ReadonlySet<string> = new Set([
+  "ui.info",
   "local.status",
   "line.list",
   "status.get",
@@ -56,19 +59,44 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "log.query",
   "rules.show",
   "rules.check",
+  "rules.read",
   "account.list",
+  "primary.list",
   "doctor",
 ]);
 
+/**
+ * The requests that change this device (4.13 "页面的接口"), the local protocol's as they are, and
+ * `seat.enter`, this process's own: it may open a terminal running the seat's attach command,
+ * taken only from the state object it reads itself (the page names a seat, never a command).
+ */
+export const CHANGES: ReadonlySet<string> = new Set([
+  "rules.write",
+  "line.use",
+  "account.add",
+  "account.remove",
+  "seat.start",
+  "seat.stop",
+  "seat.clear",
+  "seat.enter",
+]);
+
+/** Every request the page may make: nothing outside these is forwarded (not_listed). */
+export const LISTED: ReadonlySet<string> = new Set([...READ_ONLY, ...CHANGES]);
+
 /** The streams a WebSocket may follow. */
-export const FOLLOWS: ReadonlySet<string> = new Set(["status.follow", "log.follow"]);
+export const FOLLOWS: ReadonlySet<string> = new Set([
+  "status.follow",
+  "log.follow",
+  "seat.transcript.follow",
+]);
 
 export type UpstreamState = "connected" | "disconnected" | "disabled";
 
 /** What the server forwards to: the local process, as an operator (the command's). */
 export interface UiBackend {
   /**
-   * One request of READ_ONLY, its params as the page gave them, asked on `line`'s connection
+   * One request of LISTED, its params as the page gave them, asked on `line`'s connection
    * (null: the current line's).
    */
   request(op: string, params: Record<string, unknown>, line: string | null): Promise<unknown>;
@@ -144,6 +172,8 @@ interface Socketed {
   authed: boolean;
   timer: unknown;
   follows: Map<number, { close(): void } | null>;
+  /** The session it authenticated as (its credential's digest, hex); null before. */
+  session: string | null;
 }
 
 export class UiServer {
@@ -373,7 +403,7 @@ export class UiServer {
     const op = value["op"];
     const params = value["params"] ?? {};
     const line = value["line"] ?? null;
-    if (typeof op !== "string" || !READ_ONLY.has(op)) return this.refuse(res, 403, "not_listed");
+    if (typeof op !== "string" || !LISTED.has(op)) return this.refuse(res, 403, "not_listed");
     if (!isObject(params) || (line !== null && typeof line !== "string")) {
       return this.refuse(res, 400, "bad_request");
     }
@@ -438,6 +468,7 @@ export class UiServer {
       authed: false,
       timer: null,
       follows: new Map(),
+      session: null,
     };
     const conn = completeUpgrade(
       req,
@@ -504,6 +535,16 @@ export class UiServer {
         this.drop(s, CLOSE.policy, "not authenticated");
         return;
       }
+      // At most MAX_SOCKETS_PER_SESSION per session (4.13): the session is known only now, from
+      // its credential, so one more is closed here rather than refused at the handshake.
+      const session = digest(credential).toString("hex");
+      let open = 0;
+      for (const other of this.sockets) if (other.session === session) open++;
+      if (open >= MAX_SOCKETS_PER_SESSION) {
+        this.drop(s, CLOSE.policy, "too many connections for this session");
+        return;
+      }
+      s.session = session;
       s.authed = true;
       this.unauthenticated--;
       this.timers.clearTimeout(s.timer);

@@ -281,6 +281,8 @@ describe("an adapter's attach_command (4.14)", () => {
     refused(withAttach([]), /adapter\.attach_command must be null or a non-empty array/);
     refused(withAttach("host-cli {host_id}"), /adapter\.attach_command must be null/);
     refused(withAttach(["", "{host_id}"]), /must not start with an empty string/);
+    // A first word that is an option: batolin ui runs this command (4.13 "进入").
+    refused(withAttach(["-S", "{host_id}"]), /must start with a program, not an option/);
   });
 });
 

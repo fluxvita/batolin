@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import type { Client } from "../src/client.ts";
+import { RequestError } from "../src/client.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { hostIdWord } from "../src/local/status.ts";
+import { CliBackend, UI_API } from "../src/ui/backend.ts";
+import { quoteWord, shellLine } from "../src/ui/shell.ts";
+import { Terminals } from "../src/ui/terminal.ts";
+import { VERSION } from "../src/version.ts";
+import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
+
+assertNotRoot();
+
+// batolin ui's own requests (4.13 "页面的接口"): ui.info, primary.list (the star hubs of the rules
+// in effect, and config.json's ui.primary) and seat.enter (the attach command from the state object
+// read here, a terminal opened for this device's seat only), and the terminal it opens.
+
+type Answer = (op: string, params: Record<string, unknown>) => unknown;
+
+/** A client that answers as `answer` says, recording what it was asked. */
+function fakeClient(answer: Answer, asked: { op: string; params: unknown }[]): Client {
+  return {
+    request: async (op: string, params: Record<string, unknown> = {}) => {
+      asked.push({ op, params });
+      const a = answer(op, params);
+      if (a instanceof Error) throw a;
+      return a;
+    },
+    onClose: () => {},
+    close: () => {},
+  } as unknown as Client;
+}
+
+function backend(t: TestContext, answer: Answer, opened: { argv: string[]; env: object }[] = []) {
+  const sb = new Sandbox(t);
+  const asked: { op: string; params: unknown }[] = [];
+  const ctx = {
+    env: { BATOLIN_HOME: sb.home },
+    stdin: Readable.from([]),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    signal: new AbortController().signal,
+    json: true,
+  } as unknown as CommandContext;
+  const b = new CliBackend({
+    ctx,
+    home: sb.home,
+    connect: async () => fakeClient(answer, asked),
+    terminals: {
+      open: async (argv, env) => {
+        opened.push({ argv: [...argv], env: { ...env } });
+        return true;
+      },
+    },
+  });
+  b.begin(fakeClient(answer, asked));
+  t.after(() => b.stop());
+  return { b, sb, asked, opened };
+}
+
+const code = (p: Promise<unknown>) =>
+  p.then(
+    () => null,
+    (e: { code?: string }) => e.code,
+  );
+
+describe("ui.info and primary.list", () => {
+  // Fails if ui.info does not give the api and this version, or claims a proof of presence the
+  // process cannot take yet.
+  it("ui.info: api, version, no presence yet", async (t) => {
+    const { b, asked } = backend(t, () => ({}));
+    assert.deepEqual(await b.request("ui.info", {}, null), {
+      api: UI_API,
+      version: VERSION,
+      presence: [],
+    });
+    assert.deepEqual(asked, [], "answered here");
+  });
+
+  // Fails if a line's star hub (from the rules in effect) or config.json's ui.primary is left out,
+  // a line whose rules cannot be read stops the list, or a reason is not said.
+  it("primary.list: the star hubs, then config.json's ui.primary", async (t) => {
+    const { b, sb } = backend(t, (op, params) => {
+      if (op === "line.list") return [{ line: "default" }, { line: "team" }, { line: "broken" }];
+      if (op === "rules.show") {
+        if (params["line"] === "broken")
+          return new RequestError({ code: "internal", message: "x" });
+        return { rules: params["line"] === "team" ? { star: { hub: "orch" } } : { star: null } };
+      }
+      return null;
+    });
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({ version: 1, ui: { primary: ["default:lead", "team:orch"] } }),
+      { mode: 0o600 },
+    );
+    assert.deepEqual(await b.request("primary.list", {}, null), [
+      { line: "team", seat: "orch", why: "star" },
+      { line: "default", seat: "lead", why: "config" },
+      { line: "team", seat: "orch", why: "config" },
+    ]);
+  });
+});
+
+/** local.status as seat.enter reads it: the adapters' declared account variables. */
+const STATUS = { adapters: [{ host: "claude-code", account_env: ["CLAUDE_CONFIG_DIR"] }] };
+
+describe("seat.enter", () => {
+  const LOCAL = {
+    seat: "dev",
+    line: "team",
+    instance: "1.1",
+    host: "claude-code",
+    attach: { argv: ["claude", "attach", "abc 1"], env: { CLAUDE_CONFIG_DIR: "/home/a/.claude" } },
+  };
+
+  // Fails if this device's seat's attach command is not run in a terminal (argv and env from the
+  // state object read here, never from the page), or the command is not given back quoted with
+  // this device's name.
+  it("this device's: a terminal opened with its attach, the command given", async (t) => {
+    const opened: { argv: string[]; env: object }[] = [];
+    const { b, sb, asked } = backend(t, (op) => (op === "local.status" ? STATUS : [LOCAL]), opened);
+    writeCloudFile(sb.home, {
+      origin: "https://hub.example.test",
+      device_id: "A".repeat(43),
+      device_name: "box",
+    });
+    const r = await b.request(
+      "seat.enter",
+      { line: "team", seat: "dev", argv: ["rm", "-rf", "/"] },
+      null,
+    );
+    assert.deepEqual(
+      asked.find((a) => a.op === "status.get"),
+      { op: "status.get", params: { seat: "dev" } },
+    );
+    assert.deepEqual(opened, [{ argv: LOCAL.attach.argv, env: LOCAL.attach.env }]);
+    assert.deepEqual(r, {
+      where: "local",
+      opened: true,
+      command: {
+        argv: LOCAL.attach.argv,
+        env: LOCAL.attach.env,
+        shell: "CLAUDE_CONFIG_DIR=/home/a/.claude claude attach 'abc 1'",
+        device_name: "box",
+      },
+    });
+  });
+
+  // Fails if another device's seat is run here, or its attach_argv and device are not given.
+  it("another device's: its attach_argv given, nothing run", async (t) => {
+    const opened: { argv: string[]; env: object }[] = [];
+    const remote = {
+      seat: "dev",
+      line: "team",
+      instance: "2.1",
+      remote_reason: null,
+      device_name: "laptop",
+      attach_argv: ["claude", "attach", "xyz"],
+    };
+    const { b } = backend(t, () => [remote], opened);
+    assert.deepEqual(await b.request("seat.enter", { line: "team", seat: "dev" }, null), {
+      where: "remote",
+      opened: false,
+      command: {
+        argv: remote.attach_argv,
+        env: {},
+        shell: "claude attach xyz",
+        device_name: "laptop",
+      },
+    });
+    assert.deepEqual(opened, []);
+  });
+
+  // Fails if a seat with no way in, a malformed command, a source, an unknown seat or a bad name
+  // is anything but its refusal, or a terminal is opened for it.
+  it("no_attach, not_found, bad_request", async (t) => {
+    const opened: { argv: string[]; env: object }[] = [];
+    let answer: unknown[] = [];
+    const { b } = backend(t, (op) => (op === "local.status" ? STATUS : answer), opened);
+    for (const [objects, want] of [
+      [[{ ...LOCAL, attach: null }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: [], env: {} } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["a\u0000b"], env: {} } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["claude"], env: { "BAD NAME": "x" } } }], "no_attach"],
+      // Only the host's declared account variables: never one that changes what runs.
+      [[{ ...LOCAL, attach: { argv: ["claude"], env: { LD_PRELOAD: "/tmp/x.so" } } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["claude"], env: { PATH: "/tmp" } } }], "no_attach"],
+      [[{ ...LOCAL, host: "other", attach: LOCAL.attach }], "no_attach"],
+      // A first word that is an option or an assignment, not a program.
+      [[{ ...LOCAL, attach: { argv: ["-S", "/bin/echo injected"], env: {} } }], "no_attach"],
+      [[{ ...LOCAL, attach: { argv: ["A=B", "claude"], env: {} } }], "no_attach"],
+      [[{ seat: "dev", line: "team", state: "idle" }], "not_found"],
+      [[], "not_found"],
+    ] as const) {
+      answer = [...objects];
+      assert.equal(
+        await code(b.request("seat.enter", { line: "team", seat: "dev" }, null)),
+        want,
+        JSON.stringify(objects),
+      );
+    }
+    assert.equal(
+      await code(b.request("seat.enter", { line: "Team", seat: "dev" }, null)),
+      "bad_request",
+    );
+    assert.deepEqual(opened, []);
+  });
+});
+
+describe("the terminal seat.enter opens (4.13, 进入)", () => {
+  // Fails if the command is not handed over as a script's path only, the script is not its
+  // owner's alone, does not remove itself first, or does not hold the command quoted word by word;
+  // or the scripts left are not removed at the end.
+  it("macOS: open -a Terminal <script>; the script quoted, owner only, removed", async (t) => {
+    const sb = new Sandbox(t);
+    const started: string[][] = [];
+    const term = new Terminals({
+      home: sb.home,
+      platform: "darwin",
+      start: async (cmd, args) => {
+        started.push([cmd, ...args]);
+        return true;
+      },
+    });
+    const argv = ["claude", "attach", "it's $(bad)"];
+    assert.equal(await term.open(argv, { CLAUDE_CONFIG_DIR: "/a b" }), true);
+    assert.equal(started.length, 1);
+    const [cmd, a, terminal, script] = started[0] as string[];
+    assert.deepEqual([cmd, a, terminal], ["/usr/bin/open", "-a", "Terminal"]);
+    assert.ok(script?.startsWith(join(sb.home, "ui", "enter-")));
+    assert.equal(statSync(script as string).mode & 0o777, 0o700);
+    // Each variable exported on its own line, the command run itself (never through env, which
+    // would read a first word starting with - as its own option).
+    assert.equal(
+      readFileSync(script as string, "utf8"),
+      `#!/bin/sh\nrm -f -- ${quoteWord(script as string)}\nexport CLAUDE_CONFIG_DIR='/a b'\nexec ${argv.map(quoteWord).join(" ")}\n`,
+    );
+    await assert.rejects(term.open(["-S", "/bin/echo injected"], {}), /must be a program/);
+    term.removeAll();
+    assert.equal(existsSync(script as string), false);
+  });
+
+  // Fails if, on Linux without x-terminal-emulator on PATH, a desktop is guessed or a script is
+  // left behind; or with it, it is not run with -e and the script's path only.
+  it("Linux: x-terminal-emulator -e <script> when on PATH; otherwise nothing", async (t) => {
+    const sb = new Sandbox(t);
+    const started: string[][] = [];
+    const start = async (cmd: string, args: readonly string[]) => {
+      started.push([cmd, ...args]);
+      return true;
+    };
+    const none = new Terminals({ home: sb.home, platform: "linux", path: "", start });
+    assert.equal(await none.open(["claude"], {}), false);
+    assert.deepEqual(started, []);
+    assert.equal(
+      existsSync(join(sb.home, "ui")) && readdirSync(join(sb.home, "ui")).length > 0,
+      false,
+    );
+    const bin = join(sb.home, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "x-terminal-emulator"), "#!/bin/sh\n", { mode: 0o700 });
+    const there = new Terminals({ home: sb.home, platform: "linux", path: bin, start });
+    assert.equal(await there.open(["claude"], {}), true);
+    const first = (started as string[][])[0];
+    assert.equal(first?.[0], join(bin, "x-terminal-emulator"));
+    assert.equal(first?.[1], "-e");
+    assert.equal(first?.length, 3);
+    there.removeAll();
+  });
+
+  // Fails if a terminal that cannot be started leaves its script behind.
+  it("not started: its script removed", async (t) => {
+    const sb = new Sandbox(t);
+    const term = new Terminals({ home: sb.home, platform: "darwin", start: async () => false });
+    assert.equal(await term.open(["claude"], {}), false);
+    assert.deepEqual(readdirSync(join(sb.home, "ui")), []);
+  });
+
+  it("shellLine: the environment first, each word quoted", () => {
+    assert.equal(shellLine(["a b", "c"], { K: "v w" }), "K='v w' 'a b' c");
+  });
+});
+
+// Fails if seat.enter's script is written into a ui/ that is a link (it would land wherever the
+// link points) or that group or other may use.
+it("Terminals: a ui/ that is a link or open to others is refused", async (t) => {
+  const sb = new Sandbox(t);
+  const elsewhere = join(sb.home, "elsewhere");
+  mkdirSync(elsewhere, { mode: 0o700 });
+  symlinkSync(elsewhere, join(sb.home, "ui"));
+  const start = async () => true;
+  const linked = new Terminals({ home: sb.home, platform: "darwin", start });
+  const refused = await linked.open(["claude"], {}).then(
+    () => null,
+    (e: Error) => e.message,
+  );
+  assert.match(refused ?? "", /is not a directory/);
+  assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+// Fails if the script is written through a link left at its name (it would land wherever the link
+// points), or over a file already there, rather than refused.
+it("Terminals: a link or a file at the script's name: refused, nothing written there", async (t) => {
+  const sb = new Sandbox(t);
+  const start = async () => true;
+  const ui = join(sb.home, "ui");
+  mkdirSync(ui, { mode: 0o700 });
+  const target = join(sb.home, "target");
+  writeFileSync(target, "kept\n", { mode: 0o600 });
+  symlinkSync(target, join(ui, "enter-fixed.sh"));
+  const term = new Terminals({ home: sb.home, platform: "darwin", start, random: () => "fixed" });
+  await assert.rejects(term.open(["claude"], {}));
+  assert.equal(readFileSync(target, "utf8"), "kept\n", "the link's target not written");
+  writeFileSync(join(ui, "enter-file.sh"), "theirs\n", { mode: 0o700 });
+  const other = new Terminals({ home: sb.home, platform: "darwin", start, random: () => "file" });
+  await assert.rejects(other.open(["claude"], {}));
+  assert.equal(readFileSync(join(ui, "enter-file.sh"), "utf8"), "theirs\n", "not overwritten");
+});
+
+// Fails if, on Linux, a script path a terminal could split (here a data directory with a space)
+// is handed over instead of no terminal opened (the page then shows the command to copy).
+it("Terminals: Linux, a path that is not plain: no terminal", async (t) => {
+  const sb = new Sandbox(t);
+  const home = join(sb.home, "with space");
+  mkdirSync(home, { mode: 0o700 });
+  const bin = join(sb.home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "x-terminal-emulator"), "#!/bin/sh\n", { mode: 0o700 });
+  const started: string[][] = [];
+  const term = new Terminals({
+    home,
+    platform: "linux",
+    path: bin,
+    start: async (cmd, args) => {
+      started.push([cmd, ...args]);
+      return true;
+    },
+  });
+  assert.equal(await term.open(["claude"], {}), false);
+  assert.deepEqual(started, []);
+  assert.equal(existsSync(join(home, "ui")), false, "no script written");
+});
+
+// Fails if a host id starting with - (read as an option where it lands first), with a space or a
+// quote, or past 64 characters may go into an attach command.
+it("hostIdWord: one word, never an option", () => {
+  for (const ok of ["abc", "ab12-cd_34", "_x", "a".repeat(64)])
+    assert.equal(hostIdWord(ok), true, ok);
+  for (const no of ["-S", "--help", "a b", "a'b", "", "a".repeat(65)]) {
+    assert.equal(hostIdWord(no), false, no);
+  }
+});

@@ -10,14 +10,21 @@
 // line.list has it; at most MAX_LINE_CONNECTIONS are kept, the least recently used one with no
 // stream open closed for a new one. doctor's connections are closed once it is done.
 
+import { join } from "node:path";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
 import { sessionHint } from "../cli/session-env.ts";
-import { Client, DisabledError } from "../client.ts";
+import { Client, DisabledError, RequestError } from "../client.ts";
+import { readCloudFile } from "../cloud/cloud-file.ts";
+import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
+import { validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
+import { shellLine } from "./shell.ts";
+import type { Terminals } from "./terminal.ts";
 
 /** The first and the longest wait before connecting again (ms). */
 export const RECONNECT_MIN_MS = 1_000;
@@ -34,7 +41,12 @@ export interface CliBackendOptions {
   home: string | null;
   timers?: Timers;
   connect?: Connector;
+  /** Opens a terminal for seat.enter (4.13 "进入"); none: the command is only given. */
+  terminals?: Pick<Terminals, "open">;
 }
+
+/** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
+export const UI_API = 1;
 
 interface LineClient {
   client: Promise<Client>;
@@ -105,9 +117,13 @@ export class CliBackend implements UiBackend {
     params: Record<string, unknown>,
     line: string | null,
   ): Promise<unknown> {
+    // ui.info: what this process takes; no proof of presence yet (the decision inbox is not here).
+    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [] };
     if (op === "doctor") return this.doctor();
+    if (op === "seat.enter") return this.enter(params);
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
+    if (op === "primary.list") return this.primary(client);
     return client.request(op, params, { signal: this.o.ctx.signal });
   }
 
@@ -148,6 +164,108 @@ export class CliBackend implements UiBackend {
     this.timers.clearTimeout(this.timer);
     this.main?.close();
     this.dropLines();
+  }
+
+  /**
+   * primary.list (4.13): the board's primary seats, `[{line, seat, why}]`: each line's star hub
+   * (rules.show, the rules in effect), and config.json's `ui.primary` as it is now. One entry per
+   * reason; a line whose rules cannot be read gives none.
+   */
+  private async primary(client: Client): Promise<unknown> {
+    const signal = this.o.ctx.signal;
+    const lines = (await client.request("line.list", {}, { signal })) as { line: string }[];
+    const out: { line: string; seat: string; why: string }[] = [];
+    for (const { line } of lines) {
+      let shown: { rules?: { star?: { hub?: unknown } | null } | null };
+      try {
+        shown = (await client.request("rules.show", { line }, { signal })) as typeof shown;
+      } catch (err) {
+        if (err instanceof RequestError) continue;
+        throw err;
+      }
+      const hub = shown.rules?.star?.hub;
+      if (typeof hub === "string") out.push({ line, seat: hub, why: "star" });
+    }
+    for (const p of this.configuredPrimary()) out.push({ ...p, why: "config" });
+    return out;
+  }
+
+  /** config.json's ui.primary, read as it is now; none when it cannot be read or is not valid. */
+  private configuredPrimary(): { line: string; seat: string }[] {
+    if (this.o.home === null) return [];
+    try {
+      const text = readOwnFile(join(this.o.home, "config.json"));
+      return text === null ? [] : (validateConfig(text).config?.ui.primary ?? []);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * seat.enter (4.13 "进入"): the seat's attach command, from its state object as read here now
+   * (the page names a seat only). This device's seat: its `attach`, run in a terminal opened here
+   * when one can be; another device's: its `attach_argv`, never run. `no_attach` when it has none.
+   */
+  private async enter(params: Record<string, unknown>): Promise<unknown> {
+    const line = params["line"];
+    const seat = params["seat"];
+    if (!isName(line) || !isName(seat)) {
+      throw new RequestError({ code: "bad_request", message: "line and seat must be names" });
+    }
+    const { client } = await this.clientFor(line);
+    const objects = (await client.request(
+      "status.get",
+      { seat },
+      { signal: this.o.ctx.signal },
+    )) as Record<string, unknown>[];
+    const o = objects.find((x) => x["seat"] === seat && "instance" in x);
+    if (o === undefined) {
+      throw new RequestError({ code: "not_found", message: `no seat ${seat} on line ${line}` });
+    }
+    const noAttach = () =>
+      new RequestError({ code: "no_attach", message: `${seat} has no way to be entered now` });
+    if ("remote_reason" in o) {
+      const argv = words(o["attach_argv"]);
+      if (argv === null) throw noAttach();
+      const device = typeof o["device_name"] === "string" ? o["device_name"] : null;
+      return {
+        where: "remote",
+        opened: false,
+        command: { argv, env: {}, shell: shellLine(argv, {}), device_name: device },
+      };
+    }
+    const attach = o["attach"] as { argv?: unknown; env?: unknown } | null | undefined;
+    const argv = words(attach?.argv);
+    // Only the variables the host's adapter declares as its account's (4.14 account_env): an
+    // attach never needs another, and one such as LD_PRELOAD or PATH would change what runs.
+    const allowed = await this.accountEnv(client, typeof o["host"] === "string" ? o["host"] : null);
+    const env = variables(attach?.env, allowed);
+    if (argv === null || env === null) throw noAttach();
+    const opened = (await this.o.terminals?.open(argv, env)) ?? false;
+    return {
+      where: "local",
+      opened,
+      command: { argv, env, shell: shellLine(argv, env), device_name: this.deviceName() },
+    };
+  }
+
+  /** The account variables the host's adapter online declares (local.status), or none. */
+  private async accountEnv(client: Client, host: string | null): Promise<ReadonlySet<string>> {
+    if (host === null) return new Set();
+    const status = (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as {
+      adapters?: { host?: unknown; account_env?: unknown }[];
+    };
+    const a = (status.adapters ?? []).find((x) => x.host === host);
+    return new Set(
+      Array.isArray(a?.account_env) ? a.account_env.filter((v) => typeof v === "string") : [],
+    );
+  }
+
+  /** This device's name (cloud.json's), or null when it has joined nothing. */
+  private deviceName(): string | null {
+    if (this.o.home === null) return null;
+    const c = readCloudFile(this.o.home);
+    return c.kind === "present" ? c.file.device_name : null;
   }
 
   /** doctor's checks, on connections of its own, closed when it is done. */
@@ -280,4 +398,30 @@ export class CliBackend implements UiBackend {
 
 function notConnected(state: UpstreamState): Error {
   return Object.assign(new Error("not connected to the local process"), { code: state });
+}
+
+/**
+ * A command's words: a non-empty array of non-empty strings with no NUL, the first a program (not
+ * an option, not an assignment); null otherwise.
+ */
+function words(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  for (const w of value) if (typeof w !== "string" || w === "" || w.includes("\0")) return null;
+  const first = value[0] as string;
+  if (first.startsWith("-") || first.includes("=")) return null;
+  return value as string[];
+}
+
+/** An environment: only `allowed` names, to strings with no NUL; null otherwise. */
+function variables(value: unknown, allowed: ReadonlySet<string>): Record<string, string> | null {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!allowed.has(k) || typeof v !== "string" || v.includes("\0")) {
+      return null;
+    }
+    out[k] = v;
+  }
+  return out;
 }
