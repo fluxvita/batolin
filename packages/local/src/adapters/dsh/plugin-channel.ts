@@ -29,6 +29,8 @@ export const SESSIONS_MAX = 256;
 export const CONNECTIONS_MAX = 16;
 /** The longest socket path a unix socket takes on macOS: a longer one is not listened on. */
 export const SOCKET_PATH_MAX = 104;
+/** How long a connection has to say hello before it is closed (it holds a place meanwhile). */
+const HELLO_TIMEOUT_MS = 5_000;
 /** How long a deliver waits for the plugin's answer. */
 const DELIVER_TIMEOUT_MS = 30_000;
 
@@ -59,6 +61,8 @@ export interface ChannelOptions {
   onSessions?: () => void;
   /** Whether a DSH_HOME is a dsh account taken in (4.13): a plugin of another one is refused. */
   isAccount: (dshHome: string) => boolean;
+  /** How long a connection has to say hello (tests). */
+  helloTimeoutMs?: number;
   onEvent?: (event: PluginEvent) => void;
 }
 
@@ -108,6 +112,19 @@ export class PluginChannel {
       });
     });
     chmodSync(this.o.path, 0o600);
+  }
+
+  /**
+   * Closes the connections of a DSH_HOME no longer taken in (an account taken out): their
+   * sessions go with them. Called when the accounts change.
+   */
+  recheck(): void {
+    for (const c of [...this.conns]) {
+      if (c.hello !== null && !this.o.isAccount(c.hello.dshHome)) {
+        this.o.log(`dsh plugin of ${c.hello.dshHome}: no longer an account; disconnected`);
+        c.socket.destroy();
+      }
+    }
   }
 
   close(): void {
@@ -186,6 +203,15 @@ export class PluginChannel {
     }
     const conn: Conn = { socket, hello: null, sessions: [], waiting: new Map() };
     this.conns.add(conn);
+    // No hello in time: closed, so connections that never speak cannot keep the plugin out.
+    const helloTimer = setTimeout(() => {
+      if (conn.hello === null) {
+        this.o.log("dsh plugin: no hello in time; disconnected");
+        socket.destroy();
+      }
+    }, this.o.helloTimeoutMs ?? HELLO_TIMEOUT_MS);
+    helloTimer.unref();
+    socket.on("close", () => clearTimeout(helloTimer));
     let buffer = "";
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
@@ -275,6 +301,8 @@ export class PluginChannel {
       case "approval/decided": {
         const sessionId = m["session_id"];
         if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) return;
+        // Only from the connection that holds the session: another cannot block it or clear it.
+        if (this.holders.get(sessionKey(home, sessionId)) !== conn) return;
         if (m["type"] === "turn/end") {
           const reason = m["reason"];
           this.o.onEvent?.({

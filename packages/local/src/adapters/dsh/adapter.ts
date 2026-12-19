@@ -263,6 +263,8 @@ export class DshAdapter {
     switch (event.event) {
       case "scan":
         this.scanEnvs = event.scan.map((e) => ({ ...e }));
+        // An account taken out: its plugins are no longer heard.
+        this.channel?.recheck();
         return Promise.resolve();
       case "instances":
         if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
@@ -532,11 +534,13 @@ export class DshAdapter {
       const present = sessionsOnDisk(home);
       // Sessions a person opened, as the plugin reports them: the held ones and those titled
       // <line>:<seat> (4.2); every other title stays in this process.
-      const fromPlugin = [...(this.channel?.sessions().values() ?? [])].filter(
-        (s) =>
-          !this.launched.has(s.sessionId) &&
-          (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
-      );
+      const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
+        .filter((s) => this.isAccount(s.dshHome))
+        .filter(
+          (s) =>
+            !this.launched.has(s.sessionId) &&
+            (this.owned.has(s.sessionId) || parseSeatName(s.title) !== null),
+        );
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
       await link.request("adapter.sessions", {
         sessions: [
@@ -565,6 +569,11 @@ export class DshAdapter {
       });
       for (const s of fromPlugin) {
         if (!this.owned.has(s.sessionId)) await this.claim(link, s);
+        // Held already (an adapter restarted: the instance came back with the list): reached
+        // through the plugin again.
+        else if (!this.held.has(s.sessionId)) {
+          this.held.set(s.sessionId, { dshHome: s.dshHome, approval: null });
+        }
       }
       for (const i of this.owned.values()) await this.reportState(i.session_id, false);
       for (const id of [...this.pending.keys()]) this.pump(id);
