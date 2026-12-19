@@ -155,6 +155,69 @@ describe("leaving.json (0035)", () => {
   });
 });
 
+describe("leaving.json with this device's id not known now", () => {
+  // Fails if, cloud.json's id not readable now, the leaves recorded seem gone without a word
+  // (lines() empty, problem() null), a leave is recorded without an id, the refusal does not say
+  // why, or the leaves do not come back once the id can be read again.
+  it("said, nothing recorded, the leaves back once it is known", (t) => {
+    const dir = home(t);
+    let id: string | null = "dev-a";
+    const l = new LeavingLines(
+      dir,
+      () => {},
+      () => id,
+    );
+    l.add("team");
+    id = null;
+    assert.deepEqual(l.lines(), []);
+    assert.match(
+      l.problem() ?? "",
+      /leaves in leaving\.json \(team\) wait: this device's id cannot be read from cloud\.json/,
+    );
+    assert.throws(() => l.add("ops"), /cannot be read from cloud\.json/);
+    id = "dev-a";
+    assert.equal(l.problem(), null);
+    assert.deepEqual(l.lines(), ["team"]);
+    // No leaves recorded and no id: nothing to say, but no leave can be recorded.
+    const empty = new LeavingLines(
+      home(t),
+      () => {},
+      () => null,
+    );
+    assert.equal(empty.problem(), null);
+    assert.throws(() => empty.add("team"), /id cannot be read from cloud\.json now .*not recorded/);
+  });
+
+  // Fails if cloud.leave, the leave not recordable, answers anything but internal with the reason
+  // (it used to say only that this device had not joined a hub).
+  it("cloud.leave: internal, with why", async (t) => {
+    const leaving = new LeavingLines(
+      home(t),
+      () => {},
+      () => null,
+    );
+    const [, handler] = cloudLeaveHandlers({
+      leaving,
+      isJoined: () => true,
+      leave: async () => false,
+    })[0] as [string, (ctx: RequestContext) => unknown];
+    const r = await Promise.resolve()
+      .then(() =>
+        handler({
+          conn: {} as Conn,
+          caller: { kind: "operator", line: "default" },
+          request: { id: "l", op: "cloud.leave", frame: { line: "team" } },
+        } as unknown as RequestContext),
+      )
+      .then(
+        () => null,
+        (e: { code?: string; message?: string }) => e,
+      );
+    assert.equal(r?.code, "internal");
+    assert.match(r?.message ?? "", /cannot be read from cloud\.json now.*batolin doctor/);
+  });
+});
+
 describe("CloudSync and a line being left (0035)", () => {
   function rig(t: TestContext) {
     const store = open(t);
@@ -213,7 +276,11 @@ describe("CloudSync and a line being left (0035)", () => {
     r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAV", "team", ts);
     r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAW", "ops", ts);
     const told: string[] = [];
-    r.cache.onOutboxDropped((ids) => told.push(...ids));
+    const whys: string[] = [];
+    r.cache.onOutboxDropped((ids, why) => {
+      told.push(...ids);
+      whys.push(why);
+    });
     r.leaving.add("team");
     await r.sync.leave("team");
     assert.deepEqual(
@@ -221,6 +288,28 @@ describe("CloudSync and a line being left (0035)", () => {
       ["01ARZ3NDEKTSV4RRFFQ69G5FAW"],
     );
     assert.deepEqual(told, ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]);
+    assert.deepEqual(whys, ["left_line"], "left_line, not left_cloud");
+  });
+
+  // Fails if a message out for the relay when its line is left is dropped (and its sender told it
+  // was not sent) before the relay's answer, which may well be that it was taken.
+  it("left here: one out for the relay stays for its answer", async (t) => {
+    const r = rig(t);
+    await r.sync.connected(new Hub(), { lines: ["team"] });
+    const ts = new Date(0).toISOString();
+    r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAV", "team", ts);
+    r.cache.outboxAdd("01ARZ3NDEKTSV4RRFFQ69G5FAW", "team", ts);
+    r.cache.sending = (id) => id === "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const told: string[] = [];
+    r.cache.onOutboxDropped((ids) => told.push(...ids));
+    r.sync.disconnected();
+    r.leaving.add("team");
+    await r.sync.leave("team");
+    assert.deepEqual(
+      r.cache.outbox().map((i) => i.messageId),
+      ["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+    );
+    assert.deepEqual(told, ["01ARZ3NDEKTSV4RRFFQ69G5FAW"]);
   });
 
   // Fails if leaving does not take the line out here at once (its cache gone), the hub is not

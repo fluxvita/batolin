@@ -517,7 +517,8 @@ export type Notice =
    * Not sent to the relay: this device left the cloud (cloud.json gone, or naming another) while
    * it waited (4.6 as of !247; `local`: it was delivered to the subscribers here).
    */
-  | { kind: "not_sent"; seat: string; id: string; local: boolean }
+  /** `line`: not sent because this device no longer takes part in that line (0035). */
+  | { kind: "not_sent"; seat: string; id: string; local: boolean; line?: string }
   /** Some recipients' queues in the relay were full: they did not get it (4.6, 4.10). */
   | { kind: "limited"; seat: string; id: string; seats: string[] }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
@@ -635,15 +636,21 @@ export function notice(
         body: `message ${n.id} was refused${by} (${n.reason}); it will not be delivered${where}\n`,
       };
     }
-    case "not_sent":
+    case "not_sent": {
       checkId(n.id);
+      if (n.line !== undefined && !isName(n.line)) throw new Error(`not a line: ${n.line}`);
+      const why =
+        n.line === undefined
+          ? `this device left ${upstream}`
+          : `this device no longer takes part in line ${n.line} on ${upstream}`;
       return {
         subject: inbox,
         body: n.local
           ? `message ${n.id} was delivered to the subscribers here, but not sent to other ` +
-            `devices: this device left ${upstream}\n`
-          : `message ${n.id} was not sent: this device left ${upstream}\n`,
+            `devices: ${why}\n`
+          : `message ${n.id} was not sent: ${why}\n`,
       };
+    }
     case "limited":
       checkId(n.id);
       return {

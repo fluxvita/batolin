@@ -1198,10 +1198,17 @@ export class Messages {
         subject: m.subject,
         message_id: m.id,
         from: m.from,
-        reason: "left_cloud",
+        // Which way it was left: the cloud (its cache forgotten), or its line (0035).
+        reason: o.why ?? "left_cloud",
       });
       if (seat !== null) {
-        this.sendNotice(m.line, rules, { kind: "not_sent", seat, id: m.id, local: here });
+        this.sendNotice(m.line, rules, {
+          kind: "not_sent",
+          seat,
+          id: m.id,
+          local: here,
+          ...(o.why === "left_line" ? { line: m.line } : {}),
+        });
       }
       return;
     }

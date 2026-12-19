@@ -412,11 +412,12 @@ export class LocalProcess {
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
     if (extra.outbox !== undefined && messages !== null && store !== null) {
       extra.outbox.onOutcome = (o) => messages.relayOutcome(o);
-      // Taken out unsent when the cloud's cache is forgotten (left that cloud): told likewise.
-      store.cloudLines.onOutboxDropped((ids) => {
+      // Taken out unsent when the cloud's cache is forgotten (left that cloud) or a line is left:
+      // told likewise, with which.
+      store.cloudLines.onOutboxDropped((ids, why) => {
         for (const id of ids) {
           const message = store.getMessage(id);
-          if (message !== null) messages.relayOutcome({ kind: "left", message });
+          if (message !== null) messages.relayOutcome({ kind: "left", message, why });
         }
       });
     }
@@ -1864,6 +1865,8 @@ export function localParts(
     connected: () => cloud.status().state === "connected",
     log,
   });
+  // A line left while a message of it is out for the relay: its answer says what became of it.
+  store.cloudLines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
   sync.onReady(() => accountLink.ready());

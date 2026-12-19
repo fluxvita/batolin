@@ -18,7 +18,7 @@
 // Nothing runs while there is no connection: no timer is left waiting then.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import type { CloudLines, OutboxItem } from "../local/store/cloud-lines.ts";
+import type { CloudLines, OutboxDropped, OutboxItem } from "../local/store/cloud-lines.ts";
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";
 import { ConnectionLost } from "./connection.ts";
@@ -35,8 +35,11 @@ export type OutboxOutcome =
   | { kind: "limited"; message: StoredMessage; seats: string[] }
   | { kind: "rejected"; message: StoredMessage; reason: string }
   | { kind: "expired"; message: StoredMessage }
-  /** Taken out unsent: this device left the cloud (or the cache became another's). */
-  | { kind: "left"; message: StoredMessage };
+  /**
+   * Taken out unsent: this device left the cloud (or the cache became another's: left_cloud), or
+   * no longer takes part in its line (left_line).
+   */
+  | { kind: "left"; message: StoredMessage; why?: OutboxDropped };
 
 export interface OutboxTimers {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -49,7 +52,10 @@ const REAL_TIMERS: OutboxTimers = {
 };
 
 export interface CloudOutboxOptions {
-  lines: Pick<CloudLines, "outbox" | "outboxDone" | "outboxTaken" | "outboxLater" | "get">;
+  lines: Pick<
+    CloudLines,
+    "outbox" | "outboxDone" | "outboxTaken" | "outboxLater" | "get" | "isJoined"
+  >;
   /** The stored message (Store.getMessage). */
   message(id: string): StoredMessage | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
@@ -71,6 +77,8 @@ export class CloudOutbox {
   private againAll = false;
   /** This connection's step 6 has run: sending is allowed. */
   private readied = false;
+  /** The message out for the relay now, its answer awaited; null: none. */
+  private inFlight: string | null = null;
   private timer: unknown = null;
   /** What became of a message: told to its sender (run log, a system notice). */
   onOutcome: (o: OutboxOutcome) => void = () => {};
@@ -155,10 +163,29 @@ export class CloudOutbox {
         this.tell({ kind: "expired", message });
         continue;
       }
+      // Its line left while it was out for the relay (0035): it goes, its sender told.
+      if (!this.o.lines.isJoined(item.line)) {
+        this.o.lines.outboxDone(item.messageId);
+        this.tell({ kind: "left", message, why: "left_line" });
+        continue;
+      }
       if (!all && item.nextAt > this.now()) continue;
       if (!this.o.connected()) return;
-      const reply = await this.ask(message);
-      if (reply === "offline") return;
+      this.inFlight = item.messageId;
+      let reply: Record<string, unknown> | "offline";
+      try {
+        reply = await this.ask(message);
+      } finally {
+        this.inFlight = null;
+      }
+      if (reply === "offline") {
+        // Its line left while it was out (0035): with no answer, it goes now, its sender told.
+        if (!this.o.lines.isJoined(item.line)) {
+          this.o.lines.outboxDone(item.messageId);
+          this.tell({ kind: "left", message, why: "left_line" });
+        }
+        return;
+      }
       if (reply["ok"] !== true) {
         // For now: tried again later on this connection; the others go on.
         const attempts = item.attempts + 1;
@@ -190,6 +217,11 @@ export class CloudOutbox {
     const days = this.o.lines.get(item.line)?.retentionDays ?? DEFAULT_RETENTION_DAYS;
     const ts = Date.parse(item.ts);
     return Number.isFinite(ts) && this.now() - ts > days * DAY_MS;
+  }
+
+  /** Whether `messageId` is out for the relay now, its answer awaited (CloudLines.sending). */
+  sending(messageId: string): boolean {
+    return this.inFlight === messageId;
   }
 
   private async ask(message: StoredMessage): Promise<Record<string, unknown> | "offline"> {

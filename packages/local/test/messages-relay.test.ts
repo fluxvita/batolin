@@ -360,6 +360,29 @@ describe("msg.publish on a line on the cloud", () => {
     );
   });
 
+  // Fails if a message waiting for the relay when this device no longer takes part in its line
+  // (a leave, 0035) is dropped without its sender told, told it left the cloud, or recorded as
+  // left_cloud rather than left_line.
+  it("its line left: told so, left_line", async (t) => {
+    const s = await serve(t, () => ({ accepted: true }));
+    const dev = await s.seat("dev");
+    s.link.state = "offline";
+    const r = ok(await dev.request("msg.publish", { subject: "seat.far", body: "y" }));
+    s.store.cloudLines.setJoined([]);
+    const notices = () =>
+      s.store.messaging
+        .deliveriesIn("ops", ["queued"])
+        .filter((d) => d.seat === "dev" && d.subject === "$sys.notice.dev")
+        .map((d) => s.store.getMessage(d.messageId)?.body ?? "");
+    await until(() => notices().length === 1, 10_000);
+    assert.match(
+      notices()[0] ?? "",
+      new RegExp(`message ${r["id"]} was not sent: this device no longer takes part in line ops`),
+    );
+    const entry = s.store.events().find((e) => e.message_id === r["id"] && e.type === "not_sent");
+    assert.equal(entry?.reason, "left_line");
+  });
+
   // Fails if a message is put out for the relay outside the transaction that accepts it (a
   // failure in between leaves one without the other); or a duplicate of a source's message
   // says it was relayed (nothing new was).

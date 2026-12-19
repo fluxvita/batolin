@@ -41,7 +41,10 @@ export function cloudLeaveHandlers(o: CloudLeaveOptions): [string, RequestHandle
             o.leaving.add(line);
           } catch (err) {
             // leaving.json cannot be read (local.status cloud.leaving_problem): nothing is done.
-            throw new ProtocolError("internal", `${(err as Error).message}; see batolin doctor`);
+            throw new ProtocolError(
+              "internal",
+              `${(err as Error).message}; batolin doctor says more`,
+            );
           }
         }
         let told = false;
