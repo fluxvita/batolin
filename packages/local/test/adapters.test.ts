@@ -2719,6 +2719,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     accounts: "single",
     instances: "per_batch",
     default_capabilities: { push: ["turn"], take: ["passive"], confirms: false },
+    start_options: ["model"],
   });
 
   /** A per_batch adapter, and conversation c1 claimed as fe (while a batch runs: `pid`). */
@@ -3233,7 +3234,13 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       name: "fe",
       kind: "antigravity",
       run: "always",
-      start: { argv: ["agy", "--x"], cwd, env: { PLAIN: "p" }, env_pass: ["EXAMPLE_TOKEN"] },
+      start: {
+        argv: ["agy", "--x"],
+        cwd,
+        env: { PLAIN: "p" },
+        env_pass: ["EXAMPLE_TOKEN"],
+        options: { model: cwd === "/srv/launched" ? "m-1" : "m-2" },
+      },
     });
     const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
     const s = await serve(t, config("/srv/launched"));
@@ -3242,6 +3249,11 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     const launch = await first.event("launch");
     const env = (launch["start"] as { env: Record<string, string> }).env;
     assert.equal(env["EXAMPLE_TOKEN"], "secret-value-1", "the launch itself has it");
+    assert.deepEqual(
+      (launch["start"] as { options?: unknown }).options,
+      { model: "m-1" },
+      "start.options passed",
+    );
     const credential = env["BATOLIN_CREDENTIAL"] as string;
     ok(
       await first.conn.request("adapter.started", {
@@ -3267,9 +3279,15 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
     const fe = instances.find((i) => i["seat"] === "fe");
     const relaunch = fe?.["launch"] as {
-      start: { argv: string[]; cwd: string; env: Record<string, string> };
+      start: {
+        argv: string[];
+        cwd: string;
+        env: Record<string, string>;
+        options: Record<string, string>;
+      };
     };
     assert.deepEqual(relaunch.start.argv, ["agy", "--x"]);
+    assert.deepEqual(relaunch.start.options, { model: "m-1" }, "options as launched");
     assert.equal(relaunch.start.cwd, "/srv/launched", "as launched, not as changed");
     assert.equal(relaunch.start.env["PLAIN"], "p");
     assert.equal(relaunch.start.env["EXAMPLE_TOKEN"], "secret-value-2", "env_pass taken now");
