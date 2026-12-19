@@ -332,18 +332,31 @@ export class TranscriptFollower {
     }
     const lastNewline = all.lastIndexOf("\n");
     this.rest = lastNewline < 0 ? all : all.slice(lastNewline + 1);
-    if (this.rest.length > (this.o.maxLine ?? MAX_LINE)) {
+    // A line past maxLine is never held whole: dropped up to its newline, and said.
+    let skipped: TranscriptEntry[] = [];
+    const maxLine = this.o.maxLine ?? MAX_LINE;
+    if (this.rest.length > maxLine) {
       this.rest = "";
       this.dropping = true;
+      skipped = [
+        finish({
+          at: null,
+          kind: "unknown",
+          text: `[a line of the record was skipped: it is longer than ${maxLine} characters]`,
+        }),
+      ];
     }
-    if (lastNewline < 0) return [];
+    if (lastNewline < 0) return skipped;
     if (this.parse === null) this.parse = this.o.parser();
     const parse = this.parse;
-    return all
-      .slice(0, lastNewline)
-      .split("\n")
-      .flatMap((line) => safeParse(parse, line))
-      .map(finish);
+    return [
+      ...all
+        .slice(0, lastNewline)
+        .split("\n")
+        .flatMap((line) => safeParse(parse, line))
+        .map(finish),
+      ...skipped,
+    ];
   }
 
   /** zstd: the whole record read once, a chunk at a time; only the last `tail` entries kept. */

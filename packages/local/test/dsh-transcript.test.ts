@@ -246,7 +246,8 @@ test("zstd: a split line past the cap is dropped up to its newline", async (t) =
   await new Promise((r) => setTimeout(r, 30));
   appendFileSync(path, z(`${"y".repeat(500)}\n${said("b")}`));
   await until(() => texts().includes("b"));
-  assert.deepEqual(texts(), ["a", "b"]);
+  const skipped = "[a line of the record was skipped: it is longer than 1000 characters]";
+  assert.deepEqual(texts(), ["a", skipped, "b"], "the drop is said, not silent");
 });
 
 // Fails if a frame larger than a read is waited on for ever (the follower empty, never ending),
