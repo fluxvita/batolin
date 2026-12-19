@@ -46,7 +46,13 @@ import { AccountRefs } from "./account-refs.ts";
 import { accountHandlers } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters } from "./adapters.ts";
-import { accountRefOf, accountStatuses, adminHandlers, configuredAccounts } from "./admin.ts";
+import {
+  accountRefOf,
+  accountStatuses,
+  adminHandlers,
+  configuredAccounts,
+  type LocalStatus,
+} from "./admin.ts";
 import {
   BUILTIN_BACKOFF,
   BUILTIN_HOSTS,
@@ -75,6 +81,7 @@ import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
+import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import { DEFAULT_RULES_SOURCE, Messages, type SeatStateNotice } from "./messages.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -103,6 +110,16 @@ import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 export const STOP_INSTANCES_MS = 30_000;
 
 /** The local process: owns the socket and the lock of one data directory. */
+/** The run log's events after which local.follow looks again (what they change it shows). */
+const FOLLOW_EVENTS: ReadonlySet<string> = new Set([
+  "files",
+  "setup",
+  "state",
+  "registration",
+  "claimed",
+  "line",
+]);
+
 export class LocalProcess {
   private readonly paths: Paths;
   private readonly log: LocalLog;
@@ -153,6 +170,8 @@ export class LocalProcess {
   readonly status: Status | null;
   /** Seats' sessions' own records, read-only (4.14 seat.transcript.follow, 0036). */
   readonly transcripts: Transcripts | null;
+  /** local.follow (4.14): local.status pushed where it changes. */
+  localFollow: LocalFollow | null = null;
   /** The run log's line events (4.14): lines appearing, removed, the current one changed. */
   private readonly lineEvents: LineEvents | null;
   /** Resolves once the local process has stopped after `local.stop` (4.13). */
@@ -723,6 +742,130 @@ export class LocalProcess {
       // Handed by an earlier local process, no turn seen since: unconfirmed (4.14).
       delivery.restarted();
     }
+    // local.status's reply (4.14), for a caller; without resident_processes when `resident` is
+    // false (local.follow's later looks: it reads host processes' environments).
+    const localStatus = async (caller: { kind: string }, resident = true): Promise<LocalStatus> => {
+      const configured = configuredAccounts(extra.config?.view().config ?? null, this.accountRefs);
+      return {
+        pid: process.pid,
+        version: VERSION,
+        protocols: [...SUPPORTED_VERSIONS],
+        data_dir: this.paths.home,
+        started_at: this.startedAt ?? new Date().toISOString(),
+        // Null until set (4.13: start asks for it only then); commands use default
+        // meanwhile.
+        current_line: store?.currentLine() ?? null,
+        declared_hosts: [
+          ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
+        ].sort(),
+        configured_accounts: configured,
+        remote_accounts: (await extra.accountLink?.remote()) ?? [],
+        accounts: accountStatuses(
+          configured,
+          caller.kind === "operator",
+          (ref) => this.signals?.quota(ref) ?? null,
+        ),
+        session_only_env: [
+          ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
+            names.map((name) => ({ host, name, builtin: true })),
+          ),
+          ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
+        ],
+        resident_processes: resident ? await this.residentProcesses() : [],
+        cloud: {
+          ...(this.cloud?.status() ?? {
+            state: "none",
+            origin: null,
+            device_id: null,
+            problem: null,
+            skew_ms: null,
+            mode: null,
+            last_connected_at: null,
+          }),
+          // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds,
+          // null.
+          user_reset_at: (() => {
+            const id = this.cloud?.deviceId() ?? null;
+            return id === null ? null : (store?.cloudNotices.latest(id, "user.reset") ?? null);
+          })(),
+          // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
+          remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
+          // The lines on the cloud this device takes part in (hello's lines, 4.14).
+          lines: [...(store?.cloudLines.joined() ?? [])].sort(),
+          // Why leaving.json cannot be read (0035), or null: for doctor.
+          leaving_problem: extra.leaving?.problem() ?? null,
+          // Proposals waiting for this device's confirmation (4.13); null: not known.
+          confirmable: extra.confirmable?.count() ?? null,
+          // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
+          joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
+          inbox_rev: extra.lanInbox?.inboxRev() ?? null,
+        },
+        // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
+        // under one, sent to, is registered and started there (4.8).
+        remote_wildcard_seats: (() => {
+          const me = this.cloud?.deviceId() ?? null;
+          if (store === null || me === null) return [];
+          return store.cloudLines
+            .joined()
+            .flatMap((line) =>
+              (store.cloudLines.get(line)?.holds ?? [])
+                .filter((h) => h.device !== me)
+                .map((h) => ({ line, prefix: h.prefix })),
+            );
+        })(),
+        // The wildcard seats of the configuration in effect (4.8).
+        wildcard_seats:
+          this.wildcards?.status(
+            (line) => store?.cloudLines.isJoined(line) === true,
+            (line, prefix) => extra.declaredHolds?.state(line, prefix) ?? null,
+          ) ?? [],
+        builtin_adapters: this.builtin?.states() ?? [],
+        adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
+          const d = this.declarations.get(a.host);
+          return {
+            host: a.host,
+            version: a.version,
+            builtin: this.callers.isBuiltinAdapter(a.host),
+            online_since: a.online_since,
+            host_process: d?.host_process ?? null,
+            default_capabilities: d?.default_capabilities ?? null,
+            account_env: d?.account_env ?? [],
+            // 4.14: always both, a field the adapter left out as the value in effect.
+            accounts: d?.accounts ?? "config_dir",
+            instances: d?.instances ?? "resident",
+            session_start_hint: d?.session_start_hint ?? true,
+            permission_modes: d?.permission_modes ?? [],
+            skip_permission_modes: d?.skip_permission_modes ?? [],
+            session_env: d?.session_env ?? [],
+            session_only_env: d?.session_only_env ?? [],
+            host_tags: d?.host_tags ?? [],
+            open_command: d?.open_command ?? null,
+            attach_command: d?.attach_command ?? null,
+            scan: a.scan,
+            unlisted: a.unlisted,
+          };
+        }),
+      };
+    };
+    // local.follow (4.14): local.status pushed where its followed fields change.
+    const follow = new LocalFollow({
+      status: (resident) =>
+        localStatus({ kind: "operator" }, resident) as unknown as Promise<Record<string, unknown>>,
+      log: (l) => this.log.write(l),
+    });
+    this.localFollow = follow;
+    const touch = () => follow.touch();
+    extra.localChanges?.on(touch);
+    // Logged changes: config.json or rules adopted (accounts, wildcard seats), accounts taken in
+    // or out, seats' states and names (a wildcard seat's running and names).
+    store?.onEvent((e) => {
+      if (FOLLOW_EVENTS.has(e.type)) touch();
+    });
+    this.adapters?.onOnlineChange(touch);
+    this.builtin?.onChange(touch);
+    this.signals?.onQuota(touch);
+    extra.accountLink?.onRemoteChanged(touch);
+    store?.cloudLines.onLineChanged(touch);
     net = new Connections(
       log,
       {
@@ -776,114 +919,7 @@ export class LocalProcess {
             config: extra.config ?? null,
             declarations: this.declarations,
             sessionOnlyEnv: () => store?.sessionOnlyEnv() ?? [],
-            status: async (caller) => {
-              const configured = configuredAccounts(
-                extra.config?.view().config ?? null,
-                this.accountRefs,
-              );
-              return {
-                pid: process.pid,
-                version: VERSION,
-                protocols: [...SUPPORTED_VERSIONS],
-                data_dir: this.paths.home,
-                started_at: this.startedAt ?? new Date().toISOString(),
-                // Null until set (4.13: start asks for it only then); commands use default
-                // meanwhile.
-                current_line: store?.currentLine() ?? null,
-                declared_hosts: [
-                  ...new Set((extra.config?.view().config?.seats ?? []).map((s) => s.kind)),
-                ].sort(),
-                configured_accounts: configured,
-                remote_accounts: (await extra.accountLink?.remote()) ?? [],
-                accounts: accountStatuses(
-                  configured,
-                  caller.kind === "operator",
-                  (ref) => this.signals?.quota(ref) ?? null,
-                ),
-                session_only_env: [
-                  ...BUILTIN_SESSION_VARIABLES.flatMap(({ host, names }) =>
-                    names.map((name) => ({ host, name, builtin: true })),
-                  ),
-                  ...(store?.sessionOnlyEnvByHost() ?? []).map((e) => ({ ...e, builtin: false })),
-                ],
-                resident_processes: await this.residentProcesses(),
-                cloud: {
-                  ...(this.cloud?.status() ?? {
-                    state: "none",
-                    origin: null,
-                    device_id: null,
-                    problem: null,
-                    skew_ms: null,
-                    mode: null,
-                    last_connected_at: null,
-                  }),
-                  // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds,
-                  // null.
-                  user_reset_at: (() => {
-                    const id = this.cloud?.deviceId() ?? null;
-                    return id === null
-                      ? null
-                      : (store?.cloudNotices.latest(id, "user.reset") ?? null);
-                  })(),
-                  // Remote seats whose $sys.seat is not followed for the cap (5.10, !237).
-                  remote_follow_dropped: extra.remote?.notices.dropped() ?? [],
-                  // The lines on the cloud this device takes part in (hello's lines, 4.14).
-                  lines: [...(store?.cloudLines.joined() ?? [])].sort(),
-                  // Why leaving.json cannot be read (0035), or null: for doctor.
-                  leaving_problem: extra.leaving?.problem() ?? null,
-                  // Proposals waiting for this device's confirmation (4.13); null: not known.
-                  confirmable: extra.confirmable?.count() ?? null,
-                  // The joins waiting on a LAN hub, and the inbox's revision (4.14, 0034).
-                  joins_waiting: extra.lanInbox?.joinsWaiting() ?? null,
-                  inbox_rev: extra.lanInbox?.inboxRev() ?? null,
-                },
-                // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
-                // under one, sent to, is registered and started there (4.8).
-                remote_wildcard_seats: (() => {
-                  const me = this.cloud?.deviceId() ?? null;
-                  if (store === null || me === null) return [];
-                  return store.cloudLines
-                    .joined()
-                    .flatMap((line) =>
-                      (store.cloudLines.get(line)?.holds ?? [])
-                        .filter((h) => h.device !== me)
-                        .map((h) => ({ line, prefix: h.prefix })),
-                    );
-                })(),
-                // The wildcard seats of the configuration in effect (4.8).
-                wildcard_seats:
-                  this.wildcards?.status(
-                    (line) => store?.cloudLines.isJoined(line) === true,
-                    (line, prefix) => extra.declaredHolds?.state(line, prefix) ?? null,
-                  ) ?? [],
-                builtin_adapters: this.builtin?.states() ?? [],
-                adapters: (this.adapters?.onlineAdapters() ?? []).map((a) => {
-                  const d = this.declarations.get(a.host);
-                  return {
-                    host: a.host,
-                    version: a.version,
-                    builtin: this.callers.isBuiltinAdapter(a.host),
-                    online_since: a.online_since,
-                    host_process: d?.host_process ?? null,
-                    default_capabilities: d?.default_capabilities ?? null,
-                    account_env: d?.account_env ?? [],
-                    // 4.14: always both, a field the adapter left out as the value in effect.
-                    accounts: d?.accounts ?? "config_dir",
-                    instances: d?.instances ?? "resident",
-                    session_start_hint: d?.session_start_hint ?? true,
-                    permission_modes: d?.permission_modes ?? [],
-                    skip_permission_modes: d?.skip_permission_modes ?? [],
-                    session_env: d?.session_env ?? [],
-                    session_only_env: d?.session_only_env ?? [],
-                    host_tags: d?.host_tags ?? [],
-                    open_command: d?.open_command ?? null,
-                    attach_command: d?.attach_command ?? null,
-                    scan: a.scan,
-                    unlisted: a.unlisted,
-                  };
-                }),
-              };
-            },
+            status: (caller) => localStatus(caller),
             stop: () => void this.shutdown(),
             version: VERSION,
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
@@ -896,6 +932,7 @@ export class LocalProcess {
                   setCurrentLine: (line: string) => {
                     const was = store.currentLine();
                     store.setCurrentLine(line);
+                    // Its `line` run log event touches local.follow too.
                     if (was !== line) this.lineEvents?.current(line);
                   },
                 }),
@@ -1021,6 +1058,7 @@ export class LocalProcess {
           ...(this.status?.streams() ?? []),
           ...(this.adapters?.streams() ?? []),
           ...(this.transcripts?.streams() ?? []),
+          ...(this.localFollow?.streams() ?? []),
           ...(extra.streams ?? []),
         ]),
       },
@@ -1423,6 +1461,8 @@ export interface Registry {
   confirmable: Confirmable;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
+  /** Touched when something local.follow follows changed, in the parts made with the process. */
+  localChanges: ChangeSignal;
   /** The wildcard seats' prefixes held on the cloud (5.10 name.hold). */
   declaredHolds: DeclaredHolds;
   /** The messages accepted here for the relay (5.3 "本机待发出"). */
@@ -1718,6 +1758,7 @@ export function localParts(
   | "leaving"
   | "confirmable"
   | "lanInbox"
+  | "localChanges"
   | "declaredHolds"
   | "outbox"
   | "inbox"
@@ -1917,16 +1958,20 @@ export function localParts(
     held: store.cloudHolds,
     log,
   });
+  // What local.follow follows changed, from the parts made here (4.14).
+  const localChanges = new ChangeSignal();
   const confirmable = new Confirmable({
     request: (op, params) => cloud.request(op, params),
     lan: () => cloud.status().mode === "lan",
     log,
+    changed: () => localChanges.touch(),
   });
   // The decision inbox's counts on a LAN hub (local.status cloud.joins_waiting, inbox_rev).
   const lanInbox = new LanInbox({
     request: (op, params) => cloud.request(op, params),
     lan: () => cloud.status().mode === "lan",
     log,
+    changed: () => localChanges.touch(),
   });
   const cloud: CloudLink = new CloudLink({
     home: paths.home,
@@ -1945,6 +1990,8 @@ export function localParts(
       { state: (s) => outbox.state(s) },
       { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
       inbox,
+      // The connection's state is in local.status's cloud (local.follow).
+      { state: () => localChanges.touch() },
       // Before Confirmable: it sees proposals.changed too (and leaves it to Confirmable).
       lanInbox,
       confirmable,
@@ -2042,6 +2089,7 @@ export function localParts(
     remote,
     confirmable,
     lanInbox,
+    localChanges,
     declaredHolds,
     outbox,
     inbox,

@@ -7,7 +7,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import type { Client } from "../src/client.ts";
 import { RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
-import { CliBackend, UI_API } from "../src/ui/backend.ts";
+import { CliBackend, LOCAL_POLL_MS, UI_API } from "../src/ui/backend.ts";
 import { quoteWord, shellLine } from "../src/ui/shell.ts";
 import { Terminals } from "../src/ui/terminal.ts";
 import { VERSION } from "../src/version.ts";
@@ -284,4 +284,96 @@ it("Terminals: a ui/ that is a link or open to others is refused", async (t) => 
   );
   assert.match(refused ?? "", /is not a directory/);
   assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+describe("local.follow for the page (4.13)", () => {
+  /** A backend whose client streams local.follow as `stream` says (or has none: unknown_op). */
+  function followBackend(
+    t: TestContext,
+    o: { events?: Record<string, unknown>[]; status?: () => Record<string, unknown> },
+  ) {
+    const sb = new Sandbox(t);
+    const timers: (() => void)[] = [];
+    const client = {
+      request: async (op: string) => (op === "local.status" ? (o.status?.() ?? {}) : null),
+      stream: async (
+        _op: string,
+        _params: unknown,
+        onEvent: (e: Record<string, unknown>) => void,
+      ) => {
+        if (o.events === undefined) {
+          throw new RequestError({ code: "unknown_op", message: "unknown request" });
+        }
+        const events = o.events;
+        setImmediate(() => {
+          for (const e of events) onEvent(e);
+        });
+        return { id: "s1", result: null, ended: new Promise(() => {}), close: async () => {} };
+      },
+      onClose: () => {},
+      close: () => {},
+    } as unknown as Client;
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const b = new CliBackend({
+      ctx,
+      home: sb.home,
+      connect: async () => client,
+      timers: {
+        setTimeout: (fn) => {
+          timers.push(fn);
+          return timers.length;
+        },
+        clearTimeout: () => {},
+      },
+    });
+    b.begin(client);
+    t.after(() => b.stop());
+    return { b, timers };
+  }
+
+  // Fails if the stream's result is not the local process's first event (local.status whole), or
+  // the later events are not passed as {status: <the fields that changed>}.
+  it("the first event as the result; then each change", async (t) => {
+    const { b } = followBackend(t, {
+      events: [
+        { event: "status", status: { current_line: "a", pid: 1 } },
+        { event: "status", status: { current_line: "b" } },
+      ],
+    });
+    const events: Record<string, unknown>[] = [];
+    const s = await b.follow("local.follow", {}, null, (e) => events.push(e));
+    assert.deepEqual(s.result, { current_line: "a", pid: 1 });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [{ status: { current_line: "b" } }]);
+  });
+
+  // Fails if, the local process not knowing local.follow (unknown_op), the page's stream does not
+  // start from local.status and push what changed of the followed fields at each poll, nothing
+  // when nothing changed.
+  it("an older local process: local.status every LOCAL_POLL_MS, what changed pushed", async (t) => {
+    let line = "a";
+    const { b, timers } = followBackend(t, {
+      status: () => ({ current_line: line, pid: 1, resident_processes: [] }),
+    });
+    const events: Record<string, unknown>[] = [];
+    const s = await b.follow("local.follow", {}, null, (e) => events.push(e));
+    assert.deepEqual(s.result, { current_line: "a", pid: 1, resident_processes: [] });
+    timers.shift()?.();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [], "nothing changed");
+    line = "b";
+    timers.shift()?.();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, [{ status: { current_line: "b" } }]);
+    assert.equal(LOCAL_POLL_MS, 5000);
+    s.close();
+    assert.equal(timers.length, 1, "the last one set before close");
+  });
 });

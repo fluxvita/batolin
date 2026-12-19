@@ -89,6 +89,7 @@ export const FOLLOWS: ReadonlySet<string> = new Set([
   "status.follow",
   "log.follow",
   "seat.transcript.follow",
+  "local.follow",
 ]);
 
 export type UpstreamState = "connected" | "disconnected" | "disabled";
