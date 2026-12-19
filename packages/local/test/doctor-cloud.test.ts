@@ -4,11 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { applyPlugin, planPluginInstall } from "../src/cli/antigravity-plugin.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { cloudChecks, doctor } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
 import type { Client } from "../src/client.ts";
+import { dataDirId } from "../src/data-id.ts";
+import { hookEntryPath } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { memoryAdoption, RulesStore } from "../src/local/rules-store.ts";
@@ -245,7 +248,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
     },
     readStdin: async () => "",
   };
-  return { ctx, out, texts, lines };
+  return { sb, ctx, out, texts, lines };
 }
 
 const BASE = {
@@ -487,6 +490,46 @@ describe("batolin doctor: the onboarding hints", () => {
       .map((w) => w.code)
       .filter((k) => k !== "hook_entry");
     assert.deepEqual(kinds.sort(), ["host_untrusted", "no_hook", "turn_unavailable"]);
+  });
+});
+
+describe("batolin doctor: a just-taken Antigravity seat (4.11)", () => {
+  // Fails if doctor does not take batolin's plugin of this version as Antigravity's hook: a seat
+  // just taken there is then not warned (no_hook) but told it has not reported yet.
+  it("its plugin there: not reported yet, not no_hook", async (t) => {
+    const c = context(t, {
+      "local.status": { ...BASE, adapters: [] },
+      "rules.check": { ok: true, problems: [] },
+      "line.list": [{ line: "default", seats: 1 }],
+      "status.get": () => [
+        {
+          line: "default",
+          seat: "fe",
+          instance: "1.1",
+          host: "antigravity",
+          open: null,
+          capabilities: { take: [] },
+          account: null,
+        },
+      ],
+    });
+    // A home of its own (not the real one), with this data directory's plugin of this version.
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-home-")));
+    t.after(() => removeTree(home));
+    c.ctx.env["HOME"] = home;
+    const gemini = join(home, ".gemini", "config");
+    mkdirSync(gemini, { recursive: true });
+    const plan = planPluginInstall(
+      realpathSync(gemini),
+      VERSION,
+      dataDirId(c.sb.home),
+      hookEntryPath(c.sb.home),
+    );
+    applyPlugin(plan, realpathSync(gemini));
+    await doctor.run(c.ctx, { values: {}, positionals: [] });
+    const codes = ((c.out[0]?.["checks"] ?? []) as { code: string }[]).map((w) => w.code);
+    assert.ok(codes.includes("not_reported_yet"), JSON.stringify(codes));
+    assert.ok(!codes.includes("no_hook"), JSON.stringify(codes));
   });
 });
 
