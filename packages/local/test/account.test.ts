@@ -252,6 +252,128 @@ describe("batolin account", () => {
   });
 });
 
+describe("batolin account --host dsh (4.11 dsh)", () => {
+  async function cli(argv: string[], e: NodeJS.ProcessEnv) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    stderr.on("data", (d: Buffer) => err.push(d.toString()));
+    const c = await main(argv, { env: e, stdin: Readable.from([]), stdout, stderr }, COMMANDS);
+    await new Promise((r) => setImmediate(r));
+    return { code: c, stdout: out.join(""), stderr: err.join("") };
+  }
+
+  /** A fake dsh: reports `version`, records each plugin command with its DSH_HOME. */
+  function fakeDsh(dir: string, version: string, failAdd = false) {
+    const log = join(dir, "dsh-calls.jsonl");
+    const exe = join(dir, "dsh");
+    writeFileSync(
+      exe,
+      `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.DSH_HOME }) + "\\n");
+process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
+`,
+      { mode: 0o755 },
+    );
+    const calls = () => {
+      try {
+        return readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .filter((l) => l !== "")
+          .map((l) => JSON.parse(l) as { args: string[]; home: string });
+      } catch {
+        return [];
+      }
+    };
+    return { exe, calls };
+  }
+
+  async function setup(t: TestContext, version = "0.3.0-rc.4", failAdd = false) {
+    const s = await serve(t, { version: 1 });
+    const dshHome = join(s.accounts, ".dsh");
+    mkdirSync(join(dshHome, "profiles", "web"), { recursive: true });
+    const dsh = fakeDsh(s.accounts, version, failAdd);
+    const e = { BATOLIN_HOME: s.sb.home, HOME: s.accounts, PATH: "/usr/bin:/bin" };
+    return { ...s, dshHome, dsh, e };
+  }
+
+  // Fails if the account is not taken in under DSH_HOME (~/.dsh by default), the plugin's files
+  // are not written and installed with dsh's own command under that DSH_HOME, the profile is not
+  // recorded, or rm does not take the plugin out of it and the account out.
+  it("add --profile: the account, the plugin into the profile; rm: both out", async (t) => {
+    const s = await setup(t);
+    const added = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", s.dsh.exe, "--yes"],
+      s.e,
+    );
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh.scan, [{ DSH_HOME: s.dshHome }]);
+    const pluginDir = join(s.sb.home, "dsh-plugin");
+    assert.ok(readFileSync(join(pluginDir, "index.js"), "utf8").includes("plugin:batolin"));
+    assert.deepEqual(s.dsh.calls(), [
+      { args: ["plugin", "--profile", "web", "add", `file:${pluginDir}`], home: s.dshHome },
+    ]);
+    const stored = JSON.parse(readFileSync(join(s.sb.home, "accounts.json"), "utf8")) as {
+      accounts: { host: string; config_dir: string; profiles?: string[] }[];
+    };
+    assert.deepEqual(
+      stored.accounts.find((a) => a.host === "dsh" && a.config_dir === s.dshHome)?.profiles,
+      ["web"],
+    );
+    const rm = await cli(["account", "rm", "--host", "dsh", "--dsh", s.dsh.exe, "--yes"], s.e);
+    assert.equal(rm.code, EXIT.ok, rm.stderr);
+    assert.deepEqual(s.dsh.calls()[1], {
+      args: ["plugin", "--profile", "web", "remove", "batolin-dsh-plugin"],
+      home: s.dshHome,
+    });
+    assert.equal(fileOf(s.sb.home).adapters.dsh?.scan, undefined);
+  });
+
+  // Fails if a dsh other than 0.3 is used (a 0.2 first on PATH, say), a missing profile or no
+  // --yes outside a terminal is not refused before anything is written.
+  it("refused before writing: not dsh 0.3, no such profile, no --yes", async (t) => {
+    const s = await setup(t, "0.2.2-rc.1");
+    const old = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", s.dsh.exe, "--yes"],
+      s.e,
+    );
+    assert.equal(old.code, EXIT.usage);
+    assert.match(old.stderr, /is not dsh 0\.3 \(0\.2\.2-rc\.1\): name it with --dsh/);
+    const none = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "tui", "--dsh", s.dsh.exe, "--yes"],
+      s.e,
+    );
+    assert.match(none.stderr, /has no profile tui/);
+    const unasked = await cli(["account", "add", "--host", "dsh"], s.e);
+    assert.match(unasked.stderr, /needs --yes when not run in a terminal/);
+    assert.equal(fileOf(s.sb.home).adapters, undefined, "nothing written");
+    assert.deepEqual(s.dsh.calls(), []);
+  });
+
+  // Fails if a plugin that dsh would not install is recorded (rm would then remove it from a
+  // profile it is not in), or the failure is not said.
+  it("the plugin not installed: the account in, the profile not recorded", async (t) => {
+    const s = await setup(t, "0.3.0", true);
+    const added = await cli(
+      ["account", "add", "--host", "dsh", "--profile", "web", "--dsh", s.dsh.exe, "--yes"],
+      s.e,
+    );
+    assert.equal(added.code, EXIT.error);
+    assert.match(added.stderr, /the plugin is not in web/);
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh.scan, [{ DSH_HOME: s.dshHome }]);
+    const stored = JSON.parse(readFileSync(join(s.sb.home, "accounts.json"), "utf8")) as {
+      accounts: { host: string; config_dir: string; profiles?: string[] }[];
+    };
+    assert.equal(stored.accounts.find((a) => a.config_dir === s.dshHome)?.profiles, undefined);
+  });
+});
+
 describe("account identifiers and display names (4.13, 0033)", () => {
   const status = async (s: Awaited<ReturnType<typeof serve>>) =>
     result(await s.op.request("local.status", {})) as {
@@ -307,6 +429,24 @@ describe("a dsh account and the profiles its plugin went into (4.11 dsh)", () =>
   // Fails if a dsh account is not taken in under DSH_HOME, its profiles are not recorded (each
   // once), account.remove does not give them back before they go, or a profile is taken for
   // another host or under a name that is not a profile's.
+  // Fails if taking in dsh's default account (~/.dsh) writes nothing (its adapter starts only
+  // once config.json has adapters.dsh), taking it out leaves adapters.dsh, or it can be taken out
+  // while another dsh account is still in.
+  it("the default account: adapters.dsh written, and dropped", async (t) => {
+    const s = await serve(t, { version: 1 });
+    const home = join(homedir(), ".dsh");
+    const added = result(await s.op.request("account.add", dsh(home)));
+    assert.equal(added["changed"], true);
+    assert.deepEqual(fileOf(s.sb.home).adapters.dsh, {});
+    assert.equal(result(await s.op.request("account.add", dsh(home)))["changed"], false);
+    result(await s.op.request("account.add", dsh(s.accounts)));
+    assert.equal(code(await s.op.request("account.remove", dsh(home))), "bad_request");
+    result(await s.op.request("account.remove", dsh(s.accounts)));
+    const removed = result(await s.op.request("account.remove", dsh(home)));
+    assert.equal(removed["changed"], true);
+    assert.equal(fileOf(s.sb.home).adapters.dsh, undefined, "adapters.dsh taken out");
+  });
+
   it("account.add records profiles; account.remove gives them back", async (t) => {
     const s = await serve(t, { version: 1 });
     result(await s.op.request("account.add", dsh(s.accounts, { profile: "web" })));

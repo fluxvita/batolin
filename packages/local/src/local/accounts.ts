@@ -85,6 +85,9 @@ export interface AccountsOptions {
 
 type Env = Record<string, string>;
 
+/** What a change returns to take the host's whole entry out of config.json (dsh only). */
+const DROP = Symbol("drop");
+
 /** A path as compared: its real path, or as resolved when it is not there. */
 function real(path: string): string {
   try {
@@ -244,7 +247,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     host: string,
     change: (
       settings: AdapterSettings | undefined,
-    ) => ((mine: Record<string, unknown>) => void) | null,
+    ) => ((mine: Record<string, unknown>) => void | typeof DROP) | null,
     onMissing: () => Record<string, unknown> | null,
   ): { changed: boolean; backup: string | null } => {
     if (!present() && !o.adoption.wasAdopted(FILE)) {
@@ -274,8 +277,10 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     const doc = JSON.parse(before) as Record<string, unknown>;
     const adapters = (doc["adapters"] ?? {}) as Record<string, Record<string, unknown>>;
     const mine = { ...(adapters[host] ?? {}) };
-    apply(mine);
-    doc["adapters"] = { ...adapters, [host]: mine };
+    if (apply(mine) === DROP) {
+      const { [host]: _dropped, ...rest } = adapters;
+      doc["adapters"] = rest;
+    } else doc["adapters"] = { ...adapters, [host]: mine };
     const text = `${JSON.stringify(doc, null, 2)}\n`;
     const checked = validateConfig(text, FILE);
     if (checked.config === null) {
@@ -349,6 +354,31 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
   ];
 
   function addAccount(ctx: RequestContext, host: string, env: Env) {
+    // dsh: its adapter starts only once config.json has adapters.dsh (4.11 "dsh"), so even its
+    // default account (~/.dsh) is written in: as adapters.dsh itself, the others into scan.
+    if (host === "dsh") {
+      checkSessionDir(ctx.caller, env);
+      const want = key(host, env);
+      const isDefault = (e: Env) => key(host, e) === want;
+      return edit(
+        host,
+        (settings) => {
+          if (settings === undefined) {
+            return isDefault({})
+              ? () => {}
+              : (mine) => {
+                  mine["scan"] = [env];
+                };
+          }
+          const scan = settings.scan ?? [];
+          if (isDefault(settings.env ?? {}) || scan.some(isDefault)) return null;
+          return (mine) => {
+            mine["scan"] = [...scan, env];
+          };
+        },
+        () => (isDefault({}) ? {} : { scan: [env] }),
+      );
+    }
     // One login: turned on (4.13 `account add --host`), the rest of its settings kept.
     if (single(host)) {
       return edit(
@@ -390,6 +420,29 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       );
     }
     const want = key(host, env);
+    // dsh: its default account out is adapters.dsh out, once no other account is left in it.
+    if (host === "dsh") {
+      return edit(
+        host,
+        (settings) => {
+          if (settings === undefined) return null;
+          const scan = settings.scan ?? [];
+          if (key(host, settings.env ?? {}) === want) {
+            if (scan.length > 0) {
+              throw bad("that is the default dsh account: take the other dsh accounts out first");
+            }
+            return () => DROP;
+          }
+          const kept = scan.filter((e) => key(host, e) !== want);
+          if (kept.length === scan.length) return null;
+          return (mine) => {
+            if (kept.length > 0) mine["scan"] = kept;
+            else delete mine["scan"];
+          };
+        },
+        () => null,
+      );
+    }
     const refuseDefault = (defaultEnv: Env) => {
       if (key(host, defaultEnv) === want) {
         throw bad(
